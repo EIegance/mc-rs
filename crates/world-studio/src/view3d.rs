@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, RichText};
+use egui::{self, Color32, RichText};
 use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
 use crate::atlas3d::{self, Assets, Colormaps};
@@ -19,7 +19,8 @@ use crate::blend_preview::{self, BMsg, BlendGen, BlendRequest, RealWorld};
 use crate::camera::{self, CamMode, Camera};
 use crate::gizmo;
 use crate::gen3d::{Change3d, Gen3d, Msg3, Request, MAX_FULL, MAX_N, MIN_N};
-use crate::gl3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
+use crate::farfeed::{self, FarFeed};
+use crate::vk3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
 use crate::look::Table;
 use crate::region_pick::{self, RegionPick};
 use crate::mesh::{MeshMsg, MeshOptions, Mesher, Mode};
@@ -89,6 +90,8 @@ pub struct View3d {
     table: Option<Arc<Table>>,
     colormaps: Option<Arc<Colormaps>>,
     renderer: Renderer,
+    /// ST-VK: the far field's data (made when the far view is on).
+    far: Option<FarFeed>,
     gen: Gen3d,
     mesher: Option<Mesher>,
     threads: usize,
@@ -182,6 +185,7 @@ impl View3d {
             table: None,
             colormaps: None,
             renderer: Renderer::new(),
+            far: None,
             gen: Gen3d::new(threads),
             mesher: None,
             threads,
@@ -461,7 +465,7 @@ impl View3d {
     /// The preview statistics for the app's status bar (ST-1: they no longer sit under the viewport).
     pub fn stats_text(&self) -> String {
         let (drawn, tris) = {
-            let g = self.renderer.shared.lock().unwrap();
+            let g = self.renderer.stats();
             (g.drawn, g.triangles)
         };
         let mut s = format!("{n}x{n} chunks, {} faces, {drawn} draw calls, {}k triangles", self.status_faces, tris / 1000, n = self.n);
@@ -693,7 +697,7 @@ impl View3d {
     fn mesh_options(&self) -> MeshOptions {
         let (ox, oz) = (self.region.cx0 * 16, self.region.cz0 * 16);
         let cut = |s: Slice, o: i32| if s.on { Some((o + s.pos, s.keep_low)) } else { None };
-        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam, bands: self.band_pal.2 }
+        MeshOptions { mode: self.mode, y_max: self.y_cut, x_cut: cut(self.x_slice, ox), z_cut: cut(self.z_slice, oz), biome_overlay: self.overlay, ao: self.ao, ore_focus: if self.mode == Mode::Ores { self.ore_focus } else { None }, seam: self.blend_on && self.seam, bands: self.band_pal.2, volume: self.look.xray }
     }
 
     fn schedule_mesh(&mut self, ctx: &egui::Context) {
@@ -717,6 +721,10 @@ impl View3d {
         // streaming chunks are meshed at most every REMESH_EVERY; the moment the whole area is there, at once
         let complete = self.region.loaded() as i32 == self.n * self.n;
         if opts_changed || (!mesher.busy && (complete || self.last_mesh.elapsed() >= REMESH_EVERY)) {
+            if opts.volume {
+                // (the x-ray's volume covers the whole area; the host ignores the order when it is the frame it already has)
+                self.renderer.setup_volume(self.region.cx0, self.region.cz0, self.region.n, (self.region.height() / 16).max(1) as u32);
+            }
             mesher.request(self.region.clone(), opts);
             self.sent_opts = Some(opts);
             self.meshed_rev = self.data_rev;
@@ -731,7 +739,10 @@ impl View3d {
         let Some(mesher) = self.mesher.as_mut() else { return };
         for m in mesher.poll() {
             match m {
-                MeshMsg::Chunk { mesh, .. } => {
+                MeshMsg::Chunk { mut mesh, .. } => {
+                    if let Some(bricks) = mesh.volume.take() {
+                        self.renderer.volume_chunk(mesh.cx, mesh.cz, bricks);
+                    }
                     self.renderer.queue(Upload::Chunk { cx: mesh.cx, cz: mesh.cz, opaque: mesh.opaque, trans: mesh.trans, y_range: mesh.y_range });
                 }
                 MeshMsg::Done { ms, faces, .. } => {
@@ -845,6 +856,7 @@ impl View3d {
             }
             ui.checkbox(&mut self.overlay, "Biome colours").on_hover_text("Paint every face with its biome's colour from the 2D map; a vertical band (Vertical biomes page) paints its cells with the band biome's colour at their own height");
             ui.checkbox(&mut self.ao, "Shadows").on_hover_text("Ambient occlusion in the corners");
+            ui.checkbox(&mut self.look.xray, "Volume x-ray").on_hover_text("See through the terrain: cave air, water, lava and ores are drawn as volumes inside a ghost of the ground");
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Camera");
@@ -923,6 +935,20 @@ impl View3d {
             l.outline = if outline { Outline::Iso } else { Outline::Off };
         }
         ui.checkbox(&mut l.ore_ghost, "Ghost ore view").on_hover_text("The ore view draws the dimmed world as one clear layer with the ores on top");
+        ui.checkbox(&mut l.xray, "Cave volume x-ray").on_hover_text("See through the terrain: cave air, water, lava and ores are drawn as volumes inside a ghost of the ground");
+        egui::ComboBox::from_id_salt("look_far")
+            .selected_text(match l.far {
+                0 => "No far view",
+                1 => "Far view 0.5 km",
+                2 => "Far view 1 km",
+                _ => "Far view 2 km",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut l.far, 0, "No far view");
+                ui.selectable_value(&mut l.far, 1, "0.5 km").on_hover_text("The land beyond the area as a heightfield, made by the game's own generator");
+                ui.selectable_value(&mut l.far, 2, "1 km");
+                ui.selectable_value(&mut l.far, 3, "2 km").on_hover_text("Takes a few seconds of generation on all cores");
+            });
     }
 
     /// The blend preview's row: the switch, the seam highlight, the jump to the edge of the explored land.
@@ -1075,7 +1101,14 @@ impl View3d {
         painter.rect_filled(rect, 0.0, sky);
         let aspect = rect.width() / rect.height().max(1.0);
         let mvp = self.cam.mvp(aspect);
-        let params = FrameParams::new(&self.cam, aspect, (self.region.cx0 * 16, self.region.cz0 * 16), self.look, self.mode == Mode::Ores, self.mode != Mode::Surface);
+        let anchor = (self.region.cx0 * 16, self.region.cz0 * 16);
+        let reach = if self.mode == Mode::Surface { farfeed::reach(self.look.far) } else { 0.0 };
+        let mut params = FrameParams::with_far(&self.cam, aspect, anchor, self.look, self.mode == Mode::Ores, self.mode != Mode::Surface, reach * 1.5);
+        if reach > 0.0 && self.cam.mode != CamMode::Iso {
+            let n = self.region.width();
+            params.far = Some(render_vk::studio::FarParams { fog: (reach * 0.55, reach * 0.98), near: [anchor.0, anchor.1, anchor.0 + n, anchor.1 + n] });
+        }
+        self.feed_far(input, &ctx, anchor);
         painter.add(self.renderer.callback(rect, params));
         gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
         if let Some(p) = pick.as_deref().filter(|p| p.open) {
@@ -1102,7 +1135,7 @@ impl View3d {
             painter.line_segment([gizmo, tip], egui::Stroke::new(2.0, col));
             painter.text(tip + (tip - gizmo) * 0.25, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), col);
         }
-        if let Some(e) = &self.renderer.shared.lock().unwrap().error {
+        if let Some(e) = &self.renderer.stats().error {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("3D view unavailable: {e}"), egui::FontId::proportional(13.0), Color32::from_rgb(240, 120, 100));
         }
         if self.note_invalid {
@@ -1120,6 +1153,24 @@ impl View3d {
             painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("generating {loaded}/{total} chunks"), egui::FontId::proportional(12.0), Color32::WHITE);
         } else if self.gen.running || self.blend.running {
             painter.text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "decorating...", egui::FontId::proportional(12.0), Color32::WHITE);
+        }
+    }
+
+    /// Keeps the far field's levels around the camera filled (or forgets them when the far view is off).
+    fn feed_far(&mut self, input: &Input, ctx: &egui::Context, anchor: (i32, i32)) {
+        let want = if self.mode == Mode::Surface && self.cam.mode != CamMode::Iso { self.look.far } else { 0 };
+        if want == 0 {
+            if self.far.take().is_some() {
+                self.renderer.clear_far();
+            }
+            return;
+        }
+        let feed = self.far.get_or_insert_with(FarFeed::new);
+        let (eye, _, _) = self.cam.view();
+        let cam = [eye[0] + anchor.0 as f32, eye[2] + anchor.1 as f32];
+        let renderer = &self.renderer;
+        if feed.update(&mut |u| renderer.push_far(u), input.seed, input.hash, input.gen, want, cam, self.bias() as f32) {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 

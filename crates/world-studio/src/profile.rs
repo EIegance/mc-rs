@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use mc_core::overworld::OverworldGenerator;
 use mc_worldgen_config::{BiomeShaping, ForceBiome, GenConfig};
 

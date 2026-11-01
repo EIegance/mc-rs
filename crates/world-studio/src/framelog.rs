@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use eframe::egui;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 

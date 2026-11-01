@@ -311,7 +311,7 @@ impl Scene {
         if mips == 0 || a.layers == 0 || a.tile == 0 {
             return Ok(());
         }
-        let img = Image::new(
+        let img = Image::new_array(
             &self.device,
             vk::Extent2D { width: a.tile, height: a.tile },
             vk::Format::R8G8B8A8_UNORM,
@@ -735,7 +735,7 @@ impl Drop for Scene {
 
 /// A 1 x 1 white one-layer atlas, so the sets are valid before the real one arrives.
 fn dummy_atlas(device: &Arc<Device>) -> Result<Image, VkError> {
-    let img = Image::new(device, vk::Extent2D { width: 1, height: 1 }, vk::Format::R8G8B8A8_UNORM, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, vk::ImageAspectFlags::COLOR, 1, 1, "studio dummy atlas")?;
+    let img = Image::new_array(device, vk::Extent2D { width: 1, height: 1 }, vk::Format::R8G8B8A8_UNORM, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, vk::ImageAspectFlags::COLOR, 1, 1, "studio dummy atlas")?;
     let mut staging = HostBuffer::new(device, 16, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "studio dummy atlas staging")?;
     staging.write(0, &[255; 4])?;
     crate::particles::tex::one_time_submit(device, |cmd| {

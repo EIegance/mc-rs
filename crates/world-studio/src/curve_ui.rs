@@ -10,7 +10,7 @@
 //! The geometry (axes, hit test, the clamp that keeps the points in increasing order) and the edits are plain functions; the drawing only
 //! calls them.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::{json, Value};
 
 use crate::model::get;

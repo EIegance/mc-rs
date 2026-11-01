@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use mc_worldgen_config::GenConfig;
 
 use crate::side::{Msg, Request, SideEngine, Slice, AIR, MAX_N, MIN_N, SOLID, WATER};

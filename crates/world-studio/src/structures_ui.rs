@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32};
+use egui::{self, Color32};
 use mc_content::structures::{self as st, Air, Kind, RarityMode, Rotation, Side, StructureDef, YMode};
 use mc_core::schematic::Schematic;
 use mc_core::schematic_sponge as sponge;

@@ -64,8 +64,20 @@ pub struct Image {
 }
 
 impl Image {
+    /// A 2D image; its view is an array view when it has more than one layer.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub fn new(device: &Arc<Device>, extent: vk::Extent2D, format: vk::Format, usage: vk::ImageUsageFlags, aspect: vk::ImageAspectFlags, layers: u32, mips: u32, name: &str) -> Result<Image, VkError> {
+        Self::create(device, extent, format, usage, aspect, layers, mips, name, layers > 1)
+    }
+
+    /// [`Image::new`] with an array view whatever the layer count (a shader that reads a `texture_2d_array` needs one even for a single layer).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_array(device: &Arc<Device>, extent: vk::Extent2D, format: vk::Format, usage: vk::ImageUsageFlags, aspect: vk::ImageAspectFlags, layers: u32, mips: u32, name: &str) -> Result<Image, VkError> {
+        Self::create(device, extent, format, usage, aspect, layers, mips, name, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
         device: &Arc<Device>,
         extent: vk::Extent2D,
         format: vk::Format,
@@ -74,6 +86,7 @@ impl Image {
         layers: u32,
         mips: u32,
         name: &str,
+        array_view: bool,
     ) -> Result<Image, VkError> {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -100,7 +113,7 @@ impl Image {
             device.free(alloc);
             return Err(VkError::Vk("vkBindImageMemory", e));
         }
-        let view_type = if layers > 1 { vk::ImageViewType::TYPE_2D_ARRAY } else { vk::ImageViewType::TYPE_2D };
+        let view_type = if array_view { vk::ImageViewType::TYPE_2D_ARRAY } else { vk::ImageViewType::TYPE_2D };
         let view_info = vk::ImageViewCreateInfo::default().image(image).view_type(view_type).format(format).subresource_range(
             vk::ImageSubresourceRange::default().aspect_mask(aspect).level_count(mips.max(1)).layer_count(layers.max(1)),
         );

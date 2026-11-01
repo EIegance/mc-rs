@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use eframe::egui;
 use mc_content::item_names;
 use mc_content::loot::{self as cl, Cmp, Cond, Entry, EntryKind, Func, FuncKind, LootTable, Num, Pool, Stage, STATES, VANILLA};
 use mc_core::loot::{vanilla, Context, LootHandle, LootRegistry};

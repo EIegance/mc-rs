@@ -2,7 +2,7 @@
 //! schema (`schema::SPECS`: label, unit, tooltip, range). This module is the thin layer around `ui_pages::show_page`: the breadcrumb of
 //! the node, how many of its fields differ from vanilla, and the map from every schema field to the node that shows it.
 
-use eframe::egui::{self, RichText};
+use egui::{self, RichText};
 
 use crate::schema::{self, Page, Spec};
 use crate::shell::{Dest, COMING, GROUPS};

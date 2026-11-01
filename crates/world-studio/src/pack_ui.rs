@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, RichText};
+use egui::{self, Color32, RichText};
 use mc_worldgen_config::pack::{self, ImportPlan, Pack, PackMeta};
 use mc_worldgen_config::{BiomeRegistry, WorldgenConfig};
 

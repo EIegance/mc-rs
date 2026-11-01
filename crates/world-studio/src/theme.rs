@@ -1,7 +1,7 @@
 //! ST-SHELL: the Studio's own look: a dark neutral "production app" theme (flat panels, thin borders, one blue accent, compact rows).
 //! No Minecraft textures or fonts in the chrome. Dark is the default; a light variant stays for the View menu.
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Shadow, Stroke, Ui};
+use egui::{self, Color32, CornerRadius, Margin, Rect, Shadow, Stroke, Ui};
 
 /// The colours of one look.
 #[derive(Clone, Copy)]

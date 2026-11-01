@@ -162,6 +162,11 @@ impl Camera {
     }
 
     pub fn mvp(&self, aspect: f32) -> Mat4 {
+        self.mvp_far(aspect, 0.0)
+    }
+
+    /// [`Camera::mvp`] with the far plane at least `far_min` blocks away (ST-VK: the far field is drawn beyond the framed area).
+    pub fn mvp_far(&self, aspect: f32, far_min: f32) -> Mat4 {
         let (eye, yaw, pitch) = self.view();
         let f = Self::fwd(yaw, pitch);
         let at = [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]];
@@ -173,7 +178,7 @@ impl Camera {
             }
             _ => {
                 let (near, far) = self.clip_planes();
-                perspective(60.0f32.to_radians(), aspect, near, far)
+                perspective(60.0f32.to_radians(), aspect, near, far.max(far_min))
             }
         };
         mul(&proj, &view)

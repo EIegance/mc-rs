@@ -1,7 +1,7 @@
 //! The parameter pages: rows generated from the schema (value, vanilla value, range, reset, tooltip, inline problems).
 //! Drawing never edits the document: a changed control pushes an [`Op`], the app applies the ops after the frame.
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use egui::{self, Color32, RichText, Ui};
 use mc_worldgen_config::Issue;
 use serde_json::{json, Value};
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use eframe::egui::{self, RichText};
+use egui::{self, RichText};
 use mc_worldgen_config::admin::{AdminClient, AdminError, AdminInfo, WorldInfo};
 use mc_worldgen_config::WorldgenConfig;
 use serde_json::{json, Value};

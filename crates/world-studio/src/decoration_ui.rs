@@ -5,7 +5,7 @@
 //! `decoration` object is a key that is present or absent: an edit that leaves both lists empty takes it away, so a biome the user never decorated
 //! keeps the F3 document (and its hash).
 
-use eframe::egui::{self, Ui};
+use egui::{self, Ui};
 use mc_worldgen_config::{FeatureKind, TreeKind, MAX_FEATURE_RULES, MAX_TREE_MIX};
 use serde_json::{json, Map, Value};
 

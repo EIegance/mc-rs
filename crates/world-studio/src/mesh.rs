@@ -67,11 +67,13 @@ pub struct MeshOptions {
     pub seam: bool,
     /// Colours of the band biomes in the overlay (WG-E3): a number that changes with them (the mesher keeps the table itself).
     pub bands: u64,
+    /// ST-VK: also make the cave x-ray's volume of every chunk (`ChunkMesh::volume`): classes of the cells under the surface.
+    pub volume: bool,
 }
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        Self { mode: Mode::Surface, y_max: i32::MAX, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false, bands: 0 }
+        Self { mode: Mode::Surface, y_max: i32::MAX, x_cut: None, z_cut: None, biome_overlay: false, ao: true, ore_focus: None, seam: false, bands: 0, volume: false }
     }
 }
 
@@ -93,6 +95,8 @@ pub struct ChunkMesh {
     /// The lowest and highest vertex row of the meshes in blocks (E1: the renderer's frustum box and the camera framing use the real range,
     /// not a fixed 0..128); `(0, 0)` for an empty mesh.
     pub y_range: (f32, f32),
+    /// ST-VK: the x-ray volume of the chunk (`MeshOptions::volume`): `(brick row, 4096 classes)` of the bricks that hold anything but rock.
+    pub volume: Option<Vec<(u32, Vec<u8>)>>,
 }
 
 impl ChunkMesh {
@@ -449,6 +453,65 @@ fn covered_by_sibling(list: &[Aabb], i: usize, f: usize) -> bool {
 // ------------------------------------------------------------------ meshing one chunk
 
 pub fn mesh_chunk(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
+    let mut mesh = mesh_faces(sc, cxr, czr);
+    if sc.opts.volume {
+        mesh.volume = Some(volume_bricks(sc, cxr, czr));
+    }
+    mesh
+}
+
+/// The x-ray classes (`render_vk::studio::xray`): 0 rock (and everything open to the sky), 1 cave air, 2 water, 3 lava, 4 coal, 5 iron, 6 gold, 7 redstone,
+/// 8 diamond, 9 lapis, 10 emerald. Cells above their column's highest opaque block are the open world and class 0.
+pub fn volume_class(id: u8, below_surface: bool) -> u8 {
+    if !below_surface {
+        return 0;
+    }
+    match id {
+        0 => 1,
+        8 | 9 => 2,
+        10 | 11 => 3,
+        16 => 4,
+        15 => 5,
+        14 => 6,
+        73 | 74 => 7,
+        56 => 8,
+        21 => 9,
+        129 => 10,
+        _ => 0,
+    }
+}
+
+/// The bricks (16 x 16 x 16 cells, `x + z * 16 + y * 256`) of chunk `(cxr, czr)` of the scene's region that hold a non-rock class.
+pub fn volume_bricks(sc: &Scene, cxr: i32, czr: i32) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let w = sc.w;
+    for by in 0..(sc.hgt / 16) as i32 {
+        let mut brick = vec![0u8; 4096];
+        let mut any = false;
+        for ly in 0..16 {
+            let y = by * 16 + ly;
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let (x, z) = (cxr * 16 + lx, czr * 16 + lz);
+                    if x >= w || z >= w {
+                        continue;
+                    }
+                    let class = volume_class(sc.id(x, y, z), y <= sc.top(x, z));
+                    if class != 0 {
+                        brick[(lx + lz * 16 + ly * 256) as usize] = class;
+                        any = true;
+                    }
+                }
+            }
+        }
+        if any {
+            out.push((by as u32, brick));
+        }
+    }
+    out
+}
+
+fn mesh_faces(sc: &Scene, cxr: i32, czr: i32) -> ChunkMesh {
     let region = &sc.region;
     let (cx, cz) = (region.cx0 + cxr, region.cz0 + czr);
     let mut mesh = ChunkMesh { cx, cz, ..Default::default() };
@@ -963,7 +1026,7 @@ mod tests {
         (m.iter().map(|m| m.opaque.len() / 6).sum(), m.iter().map(|m| m.trans.len() / 6).sum())
     }
 
-    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None, seam: false, bands: 0 };
+    const NO_AO: MeshOptions = MeshOptions { mode: Mode::Surface, y_max: 127, x_cut: None, z_cut: None, biome_overlay: false, ao: false, ore_focus: None, seam: false, bands: 0, volume: false };
 
     #[test]
     fn the_seam_tints_blended_chunks_and_draws_a_line_along_the_edge_of_the_saved_ones() {
@@ -1095,6 +1158,38 @@ mod tests {
         sc.band_tints = pal;
         let got = tints(&sc);
         assert!(want.iter().all(|w| got.contains(w)), "{got:?}");
+    }
+
+    #[test]
+    fn the_xray_volume_classes_what_lies_under_the_surface_and_nothing_else() {
+        // stone up to y 40 with a cave pocket, lava, a diamond and a coal ore in column (3, 3); water above the ground is open world
+        let r = region(|x, y, z| match (x, y, z) {
+            (3, 20, 3) => 0,
+            (3, 22, 3) => 11,
+            (3, 24, 3) => 56,
+            (3, 26, 3) => 16,
+            (5, 44, 5) => 9,
+            (_, y, _) if y <= 40 => 1,
+            _ => 0,
+        });
+        let (t, cm) = tools();
+        let sc = Scene::new(r, t.clone(), cm.clone(), MeshOptions { volume: true, ..NO_AO });
+        let m = mesh_chunk(&sc, 0, 0);
+        let bricks = m.volume.expect("the volume was asked for");
+        // only the brick row with the pocket (y 16..31) holds a class; the rock rows and the open sky rows are not stored
+        assert_eq!(bricks.iter().map(|b| b.0).collect::<Vec<_>>(), vec![1]);
+        let b = &bricks[0].1;
+        assert_eq!(b.len(), 4096);
+        let at = |x: usize, y: usize, z: usize| b[x + z * 16 + (y - 16) * 256];
+        assert_eq!((at(3, 20, 3), at(3, 22, 3), at(3, 24, 3), at(3, 26, 3)), (1, 3, 8, 4));
+        assert_eq!(at(4, 20, 4), 0, "plain rock is class 0");
+        // the same chunk without the option makes no volume
+        let plain = mesh_chunk(&Scene::new(region(|_, y, _| (y <= 40) as u8), t, cm, NO_AO), 0, 0);
+        assert!(plain.volume.is_none());
+        // the class table: the open world is class 0 whatever the block
+        assert_eq!(volume_class(0, false), 0);
+        assert_eq!(volume_class(56, false), 0);
+        assert_eq!((volume_class(0, true), volume_class(8, true), volume_class(10, true), volume_class(129, true), volume_class(1, true)), (1, 2, 3, 10, 0));
     }
 
     #[test]

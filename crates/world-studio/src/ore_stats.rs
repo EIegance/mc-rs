@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::deep_gen::{DeepGenerator, BOTTOM, ROWS};
 use mc_core::world::{ChunkSource, World};

@@ -4,7 +4,7 @@
 //! (absent-looking) list needs no special path and every change is one undo step. The functions that build the edits are pure (the tests run
 //! them through the real `Editor` and the validator); the drawing only calls them.
 
-use eframe::egui::{self, RichText, Ui};
+use egui::{self, RichText, Ui};
 use serde_json::{json, Value};
 
 use crate::model::get;

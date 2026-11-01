@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, RichText};
+use egui::{self, Color32, RichText};
 use mc_worldgen_config::GenConfig;
 
 use crate::map::{self, Change, ChunkRect, MapEngine, Rarity, Spec, View};

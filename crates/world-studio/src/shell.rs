@@ -2,7 +2,7 @@
 //! field, the undo history window, the shortcut list and the help overlay. State that is only about how the window looks lives in
 //! [`Shell`]; the document and the previews stay in the app.
 
-use eframe::egui::{self, Color32, RichText};
+use egui::{self, Color32, RichText};
 use serde_json::Value;
 
 use crate::model::{get, Editor, Step};
@@ -175,8 +175,8 @@ pub fn step_text(step: &Step) -> String {
 }
 
 /// The 3D look as `key=value,key=value` (the keys the screenshot hook's spec uses), to keep it between sessions.
-pub fn look_spec(l: &crate::gl3d::ViewLook) -> String {
-    use crate::gl3d::{Aa, Outline};
+pub fn look_spec(l: &crate::vk3d::ViewLook) -> String {
+    use crate::vk3d::{Aa, Outline};
     let b = |v: bool| u8::from(v);
     let aa = match l.aa {
         Aa::Off => "off",
@@ -188,11 +188,11 @@ pub fn look_spec(l: &crate::gl3d::ViewLook) -> String {
         Outline::Iso => "iso",
         Outline::Always => "always",
     };
-    format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost))
+    format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={},xray={},far={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost), b(l.xray), l.far)
 }
 
 /// Applies a [`look_spec`] on top of `l`.
-pub fn apply_look_spec(l: &mut crate::gl3d::ViewLook, spec: &str) {
+pub fn apply_look_spec(l: &mut crate::vk3d::ViewLook, spec: &str) {
     for kv in spec.split(',') {
         if let Some((k, v)) = kv.split_once('=') {
             l.apply_kv(k, v);
@@ -491,8 +491,8 @@ mod tests {
 
     #[test]
     fn the_look_survives_a_session() {
-        use crate::gl3d::{Aa, Outline, ViewLook};
-        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, ..ViewLook::default() };
+        use crate::vk3d::{Aa, Outline, ViewLook};
+        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, xray: true, far: 2, ..ViewLook::default() };
         let text = look_spec(&l);
         let mut back = ViewLook::off();
         apply_look_spec(&mut back, &text);

@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use egui::{self, Color32, RichText, Ui};
 use mc_worldgen_config::stamps::{self, PathPoint, Shape, Stamp, StampKind, StampRef, StampScatter};
 use serde_json::Value;
 

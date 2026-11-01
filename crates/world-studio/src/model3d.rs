@@ -1,18 +1,14 @@
 //! The entity turntable of the Entities page (ST follow-up): the base mob's model (`mc-model`, the same boxes and UV layout the game client
 //! draws, in its neutral pose) with the variant's texture and size on a slowly turning platform. Drag to turn, scroll to zoom, double-click to
-//! reset. It is drawn like the 3D preview: an egui paint callback into its own framebuffer, then the finishing pass with FXAA (`gl3d`).
+//! reset. It is drawn by a small software rasteriser into an egui texture (ST-VK: the studio has no OpenGL; a mob is a few hundred triangles).
 //!
 //! A floor of one-block squares shows the size: a variant at scale 2 stands two squares tall for each square of a scale 1 mob.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use eframe::egui;
-use eframe::egui_glow;
-use eframe::glow::{self, HasContext};
 
 use crate::camera::{look_at, mul, perspective, Mat4};
-use crate::gl3d::{build, Prog, Targets, FULL_VS, POST_FS};
 
 /// Floats per vertex: position, texture coordinate, normal.
 const STRIDE_F: usize = 8;
@@ -75,223 +71,163 @@ pub fn orbit_mvp(yaw: f32, pitch: f32, target: [f32; 3], dist: f32, aspect: f32)
     (mul(&proj, &view), eye)
 }
 
-// ------------------------------------------------------------------ GL
+// ------------------------------------------------------------------ the software rasteriser
 
-const VS: &str = r#"#version 330 core
-layout(location = 0) in vec3 a_pos;
-layout(location = 1) in vec2 a_uv;
-layout(location = 2) in vec3 a_n;
-uniform mat4 u_mvp;
-out vec2 v_uv;
-out vec3 v_n;
-out vec3 v_pos;
-void main() {
-    v_uv = a_uv;
-    v_n = a_n;
-    v_pos = a_pos;
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+/// The picture's background (the dark slate of the old turntable).
+const BACKGROUND: [u8; 4] = [41, 46, 56, 255];
+
+struct Target {
+    w: usize,
+    h: usize,
+    rgba: Vec<u8>,
+    depth: Vec<f32>,
 }
-"#;
 
-const FS: &str = r#"#version 330 core
-uniform sampler2D u_tex;
-// 0 the mob, 1 the floor
-uniform int u_mode;
-uniform float u_has_tex;
-in vec2 v_uv;
-in vec3 v_n;
-in vec3 v_pos;
-out vec4 o_color;
-void main() {
-    if (u_mode == 1) {
-        vec2 c = floor(v_pos.xz + 0.0);
-        float chk = mod(c.x + c.y, 2.0);
-        vec3 col = mix(vec3(0.30, 0.33, 0.37), vec3(0.37, 0.40, 0.45), chk);
-        float edge = smoothstep(3.2, 4.0, max(abs(v_pos.x), abs(v_pos.z)));
-        o_color = vec4(mix(col, vec3(0.16, 0.18, 0.22), edge), 1.0);
-        return;
+/// A vertex after the projection: pixel position, depth, 1/w and the attributes (uv, normal, model position) divided by w.
+#[derive(Clone, Copy)]
+struct Pv {
+    x: f32,
+    y: f32,
+    z: f32,
+    rw: f32,
+    a: [f32; 8],
+}
+
+fn project_vertex(mvp: &Mat4, v: &[f32], w: usize, h: usize) -> Option<Pv> {
+    let c = crate::camera::project(mvp, [v[0], v[1], v[2]]);
+    if c[3] <= 1e-4 {
+        return None;
     }
-    vec4 base = u_has_tex > 0.5 ? texture(u_tex, v_uv) : vec4(0.72, 0.74, 0.78, 1.0);
-    if (base.a < 0.1) discard;
-    vec3 n = normalize(v_n);
-    float l = 0.52 + 0.30 * max(dot(n, normalize(vec3(0.35, 0.85, 0.45))), 0.0) + 0.18 * max(dot(n, normalize(vec3(-0.6, 0.2, 0.7))), 0.0);
-    o_color = vec4(base.rgb * l, base.a);
-}
-"#;
-
-struct Shared {
-    mesh: Vec<f32>,
-    opaque: usize,
-    shell: usize,
-    mesh_rev: u64,
-    skin: Option<Skin>,
-    skin_rev: u64,
-    mvp: Mat4,
-    error: Option<String>,
+    let rw = 1.0 / c[3];
+    let mut a = [0.0; 8];
+    for (o, s) in a.iter_mut().zip(v) {
+        *o = s * rw;
+    }
+    // position (v[0..3]) is kept in a[0..3], uv in a[3..5], normal in a[5..8]: the same order as the vertex
+    Some(Pv { x: (c[0] * rw * 0.5 + 0.5) * w as f32, y: (0.5 - c[1] * rw * 0.5) * h as f32, z: c[2] * rw, rw, a })
 }
 
-struct Res {
-    mob: Prog,
-    post: Prog,
-    vao: glow::VertexArray,
-    vbo: glow::Buffer,
-    floor_vbo: glow::Buffer,
-    tex: glow::Texture,
-    has_tex: bool,
-    mesh_rev: u64,
-    skin_rev: u64,
-    targets: Option<Targets>,
-}
+impl Target {
+    fn new(w: usize, h: usize) -> Self {
+        Target { w, h, rgba: BACKGROUND.iter().copied().cycle().take(w * h * 4).collect(), depth: vec![f32::INFINITY; w * h] }
+    }
 
-impl Res {
-    unsafe fn create(gl: &glow::Context) -> Result<Self, String> {
-        let mob = build(gl, VS, FS, "turntable")?;
-        let post = build(gl, FULL_VS, POST_FS, "turntable finish")?;
-        let vao = gl.create_vertex_array()?;
-        let vbo = gl.create_buffer()?;
-        let floor_vbo = gl.create_buffer()?;
-        let f = FLOOR;
-        let quad: [[f32; 3]; 6] = [[-f, 0.0, -f], [f, 0.0, -f], [f, 0.0, f], [-f, 0.0, -f], [f, 0.0, f], [-f, 0.0, f]];
-        let floor: Vec<f32> = quad.iter().flat_map(|p| [p[0], p[1], p[2], 0.0, 0.0, 0.0, 1.0, 0.0]).collect();
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(floor_vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(&floor), glow::STATIC_DRAW);
-        let tex = gl.create_texture()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-        for (p, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+    /// Fills one triangle; `shade` gets the perspective-correct vertex attributes (position, uv, normal) and returns the colour or `None` to discard.
+    fn triangle(&mut self, p: [Pv; 3], write_depth: bool, blend: bool, shade: &dyn Fn(&[f32; 8]) -> Option<[f32; 4]>) {
+        let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+        if area.abs() < 1e-6 {
+            return;
         }
-        Ok(Self { mob, post, vao, vbo, floor_vbo, tex, has_tex: false, mesh_rev: 0, skin_rev: 0, targets: None })
-    }
-
-    unsafe fn attribs(&self, gl: &glow::Context, buf: glow::Buffer) {
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buf));
-        let stride = (STRIDE_F * 4) as i32;
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 12);
-        gl.enable_vertex_attrib_array(2);
-        gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, stride, 20);
-    }
-
-    unsafe fn draw(&mut self, gl: &glow::Context, sh: &mut Shared, info: &egui::PaintCallbackInfo) {
-        if self.mesh_rev != sh.mesh_rev {
-            self.mesh_rev = sh.mesh_rev;
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(&sh.mesh), glow::DYNAMIC_DRAW);
-        }
-        if self.skin_rev != sh.skin_rev {
-            self.skin_rev = sh.skin_rev;
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
-            match &sh.skin {
-                Some(s) => {
-                    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, s.size.0 as i32, s.size.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&s.rgba)));
-                    self.has_tex = true;
+        let min_x = p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+        let max_x = (p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max).ceil().min(self.w as f32 - 1.0)).max(0.0) as usize;
+        let min_y = p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+        let max_y = (p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max).ceil().min(self.h as f32 - 1.0)).max(0.0) as usize;
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((p[1].x - px) * (p[2].y - py) - (p[2].x - px) * (p[1].y - py)) / area;
+                let w1 = ((p[2].x - px) * (p[0].y - py) - (p[0].x - px) * (p[2].y - py)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
                 }
-                None => self.has_tex = false,
-            }
-        }
-        let vp = info.viewport_in_pixels();
-        let clip = info.clip_rect_in_pixels();
-        let (w, h) = (vp.width_px.max(1), vp.height_px.max(1));
-        if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
-            if let Some(t) = self.targets.take() {
-                t.free(gl);
-            }
-            match Targets::create(gl, w, h) {
-                Ok(t) => self.targets = Some(t),
-                Err(e) => {
-                    sh.error = Some(e);
-                    return;
+                let z = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z;
+                let i = y * self.w + x;
+                if z >= self.depth[i] || !(-1.0..=1.0).contains(&z) {
+                    continue;
+                }
+                let rw = w0 * p[0].rw + w1 * p[1].rw + w2 * p[2].rw;
+                let mut a = [0.0f32; 8];
+                for (k, o) in a.iter_mut().enumerate() {
+                    *o = (w0 * p[0].a[k] + w1 * p[1].a[k] + w2 * p[2].a[k]) / rw;
+                }
+                let Some(c) = shade(&a) else { continue };
+                if write_depth {
+                    self.depth[i] = z;
+                }
+                let px = &mut self.rgba[i * 4..i * 4 + 4];
+                if blend {
+                    for (k, o) in px.iter_mut().take(3).enumerate() {
+                        *o = (c[k] * c[3] * 255.0 + *o as f32 * (1.0 - c[3])).clamp(0.0, 255.0) as u8;
+                    }
+                } else {
+                    for (k, o) in px.iter_mut().take(3).enumerate() {
+                        *o = (c[k] * 255.0).clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
         }
-        let t = self.targets.as_ref().unwrap();
-        // ---- the scene into its own framebuffer
-        gl.disable(glow::SCISSOR_TEST);
-        gl.viewport(0, 0, w, h);
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
-        gl.depth_mask(true);
-        gl.color_mask(true, true, true, true);
-        gl.clear_color(0.16, 0.18, 0.22, 1.0);
-        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LESS);
-        gl.disable(glow::CULL_FACE);
-        gl.disable(glow::BLEND);
-        gl.bind_vertex_array(Some(self.vao));
-        gl.use_program(Some(self.mob.p));
-        gl.uniform_matrix_4_f32_slice(self.mob.u(gl, "u_mvp").as_ref(), false, &sh.mvp);
-        gl.uniform_1_i32(self.mob.u(gl, "u_tex").as_ref(), 0);
-        gl.uniform_1_f32(self.mob.u(gl, "u_has_tex").as_ref(), self.has_tex as i32 as f32);
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
-        let u_mode = self.mob.u(gl, "u_mode");
-        // the floor
-        gl.uniform_1_i32(u_mode.as_ref(), 1);
-        self.attribs(gl, self.floor_vbo);
-        gl.draw_arrays(glow::TRIANGLES, 0, 6);
-        // the mob, then the shell
-        gl.uniform_1_i32(u_mode.as_ref(), 0);
-        self.attribs(gl, self.vbo);
-        if sh.opaque > 0 {
-            gl.draw_arrays(glow::TRIANGLES, 0, sh.opaque as i32);
-        }
-        if sh.shell > 0 {
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            gl.depth_mask(false);
-            gl.draw_arrays(glow::TRIANGLES, sh.opaque as i32, sh.shell as i32);
-            gl.depth_mask(true);
-            gl.disable(glow::BLEND);
-        }
-        // ---- the finishing pass (FXAA) into egui's framebuffer
-        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
-        gl.enable(glow::SCISSOR_TEST);
-        gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
-        gl.disable(glow::DEPTH_TEST);
-        gl.use_program(Some(self.post.p));
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, Some(t.color));
-        gl.active_texture(glow::TEXTURE1);
-        gl.bind_texture(glow::TEXTURE_2D, Some(t.depth));
-        let p = &self.post;
-        gl.uniform_1_i32(p.u(gl, "u_color").as_ref(), 0);
-        gl.uniform_1_i32(p.u(gl, "u_depth").as_ref(), 1);
-        gl.uniform_2_f32(p.u(gl, "u_texel").as_ref(), 1.0 / w as f32, 1.0 / h as f32);
-        gl.uniform_1_f32(p.u(gl, "u_fxaa").as_ref(), 1.0);
-        gl.uniform_4_f32(p.u(gl, "u_outline").as_ref(), 0.0, 0.0, 0.05, 200.0);
-        gl.uniform_4_f32(p.u(gl, "u_grade").as_ref(), 0.0, 1.0, 1.0, 0.0);
-        gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        gl.active_texture(glow::TEXTURE1);
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        // hand the state back to egui
-        gl.depth_mask(true);
-        gl.color_mask(true, true, true, true);
-        for i in 0..3 {
-            gl.disable_vertex_attrib_array(i);
-        }
-        gl.bind_vertex_array(None);
-        gl.bind_buffer(glow::ARRAY_BUFFER, None);
-        gl.use_program(None);
     }
 }
 
-fn bytes_of(v: &[f32]) -> &[u8] {
-    // f32 has no padding and any bit pattern is a valid byte string
-    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+/// A texel of the skin at a texture coordinate (nearest, clamped), as 0..1 floats.
+fn sample(skin: &Skin, uv: [f32; 2]) -> [f32; 4] {
+    let (w, h) = (skin.size.0.max(1) as usize, skin.size.1.max(1) as usize);
+    let x = ((uv[0] * w as f32).floor().max(0.0) as usize).min(w - 1);
+    let y = ((uv[1] * h as f32).floor().max(0.0) as usize).min(h - 1);
+    let i = (y * w + x) * 4;
+    match skin.rgba.get(i..i + 4) {
+        Some(p) => [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0],
+        None => [1.0, 0.0, 1.0, 1.0],
+    }
+}
+
+/// The floor's squares and the dark rim of the old shader, from the model position.
+fn floor_color(pos: [f32; 3]) -> [f32; 4] {
+    let chk = ((pos[0].floor() + pos[2].floor()).rem_euclid(2.0)) as f32;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let col = [lerp(0.30, 0.37, chk), lerp(0.33, 0.40, chk), lerp(0.37, 0.45, chk)];
+    let e = ((pos[0].abs().max(pos[2].abs()) - 3.2) / 0.8).clamp(0.0, 1.0);
+    let edge = e * e * (3.0 - 2.0 * e);
+    [lerp(col[0], 0.16, edge), lerp(col[1], 0.18, edge), lerp(col[2], 0.22, edge), 1.0]
+}
+
+/// The mob's lighting of the old fragment shader: a key light from above and a fill from the left.
+fn mob_color(skin: Option<&Skin>, uv: [f32; 2], n: [f32; 3]) -> Option<[f32; 4]> {
+    let base = skin.map_or([0.72, 0.74, 0.78, 1.0], |s| sample(s, uv));
+    if base[3] < 0.1 {
+        return None;
+    }
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+    let n = [n[0] / len, n[1] / len, n[2] / len];
+    let dir = |d: [f32; 3]| {
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]).max(0.0) / l
+    };
+    let l = 0.52 + 0.30 * dir([0.35, 0.85, 0.45]) + 0.18 * dir([-0.6, 0.2, 0.7]);
+    Some([base[0] * l, base[1] * l, base[2] * l, base[3]])
+}
+
+/// The turntable's picture: the floor, the mob, then its translucent shell, `w x h` RGBA8 with row 0 at the top.
+pub fn rasterize(mvp: &Mat4, mesh: &MeshData, skin: Option<&Skin>, w: usize, h: usize) -> Vec<u8> {
+    let mut t = Target::new(w.max(1), h.max(1));
+    let (w, h) = (t.w, t.h);
+    let f = FLOOR;
+    let quad: [[f32; 3]; 6] = [[-f, 0.0, -f], [f, 0.0, -f], [f, 0.0, f], [-f, 0.0, -f], [f, 0.0, f], [-f, 0.0, f]];
+    let floor: Vec<f32> = quad.iter().flat_map(|p| [p[0], p[1], p[2], 0.0, 0.0, 0.0, 1.0, 0.0]).collect();
+    let mut tris = |verts: &[f32], from: usize, count: usize, write_depth: bool, blend: bool, floor_mode: bool| {
+        for tri in verts.chunks_exact(STRIDE_F * 3).skip(from / 3).take(count / 3) {
+            let pv: Vec<Pv> = tri.chunks_exact(STRIDE_F).filter_map(|v| project_vertex(mvp, v, w, h)).collect();
+            let Ok(p) = <[Pv; 3]>::try_from(pv) else { continue };
+            if floor_mode {
+                t.triangle(p, write_depth, blend, &|a| Some(floor_color([a[0], a[1], a[2]])));
+            } else {
+                t.triangle(p, write_depth, blend, &|a| mob_color(skin, [a[3], a[4]], [a[5], a[6], a[7]]));
+            }
+        }
+    };
+    tris(&floor, 0, 6, true, false, true);
+    tris(&mesh.verts, 0, mesh.opaque, true, false, false);
+    tris(&mesh.verts, mesh.opaque, mesh.shell, false, true, false);
+    t.rgba
 }
 
 // ------------------------------------------------------------------ the widget
 
-/// The turntable: the camera, the input and the GL state behind one paint callback.
+/// The turntable: the camera, the input and the picture of the mob, drawn by the software rasteriser above into an egui texture.
 pub struct Turntable {
-    shared: Arc<Mutex<Shared>>,
-    res: Arc<Mutex<Option<Res>>>,
+    mesh: MeshData,
+    texture: Option<egui::TextureHandle>,
     yaw: f32,
     pitch: f32,
     zoom: f32,
@@ -300,7 +236,7 @@ pub struct Turntable {
     /// What the mesh was made for: base, scale bits.
     mesh_for: Option<(String, u32)>,
     height: f32,
-    skin_key: Option<String>,
+    skin: Option<Skin>,
     /// The vanilla textures read from the client jar, by path (`None`: the jar or the file is not there).
     vanilla: HashMap<String, Option<Skin>>,
 }
@@ -308,15 +244,15 @@ pub struct Turntable {
 impl Default for Turntable {
     fn default() -> Self {
         Self {
-            shared: Arc::new(Mutex::new(Shared { mesh: Vec::new(), opaque: 0, shell: 0, mesh_rev: 0, skin: None, skin_rev: 0, mvp: [0.0; 16], error: None })),
-            res: Arc::new(Mutex::new(None)),
+            mesh: MeshData { verts: Vec::new(), opaque: 0, shell: 0, height: 2.0 },
+            texture: None,
             yaw: std::f32::consts::PI + 0.6,
             pitch: 0.28,
             zoom: 1.0,
             touched: -1000.0,
             mesh_for: None,
             height: 2.0,
-            skin_key: None,
+            skin: None,
             vanilla: HashMap::new(),
         }
     }
@@ -370,50 +306,27 @@ impl Turntable {
             self.yaw = (self.yaw + dt * SPIN) % std::f32::consts::TAU;
         }
         ctx.request_repaint();
-        // the data for the callback
-        {
-            let mut sh = self.shared.lock().unwrap();
-            if self.mesh_for.as_ref() != Some(&want) {
-                if let Some(m) = build_mesh(base.key, scale) {
-                    sh.mesh = m.verts;
-                    sh.opaque = m.opaque;
-                    sh.shell = m.shell;
-                    sh.mesh_rev += 1;
-                    self.height = m.height;
-                    self.mesh_for = Some(want);
-                }
+        if self.mesh_for.as_ref() != Some(&want) {
+            if let Some(m) = build_mesh(base.key, scale) {
+                self.height = m.height;
+                self.mesh = m;
+                self.mesh_for = Some(want);
             }
-            let key = skin.as_ref().map(|s| s.key.clone());
-            if key != self.skin_key {
-                sh.skin = skin;
-                sh.skin_rev += 1;
-                self.skin_key = key;
-            }
-            let (target, dist) = framing(self.height, self.zoom);
-            sh.mvp = orbit_mvp(self.yaw, self.pitch, target, dist, rect.width() / rect.height()).0;
         }
-        let shared = self.shared.clone();
-        let res = self.res.clone();
-        ui.painter_at(rect).add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                let gl = painter.gl();
-                let mut sh = shared.lock().unwrap();
-                let mut slot = res.lock().unwrap();
-                if slot.is_none() {
-                    match unsafe { Res::create(gl) } {
-                        Ok(r) => *slot = Some(r),
-                        Err(e) => {
-                            sh.error = Some(e);
-                            return;
-                        }
-                    }
-                }
-                unsafe { slot.as_mut().unwrap().draw(gl, &mut sh, &info) };
-            })),
-        });
-        if let Some(e) = &self.shared.lock().unwrap().error {
-            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, format!("3D view unavailable: {e}"), egui::FontId::proportional(13.0), egui::Color32::from_rgb(240, 120, 100));
+        self.skin = skin;
+        // the picture, at the screen's pixel density (at most 2x: the rasteriser is on the CPU)
+        let ppp = ctx.pixels_per_point().clamp(1.0, 2.0);
+        let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
+        let (target, dist) = framing(self.height, self.zoom);
+        let mvp = orbit_mvp(self.yaw, self.pitch, target, dist, rect.width() / rect.height()).0;
+        let rgba = rasterize(&mvp, &self.mesh, self.skin.as_ref(), w, h);
+        let image = egui::ColorImage::from_rgba_unmultiplied([w.max(1), h.max(1)], &rgba);
+        match self.texture.as_mut() {
+            Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+            None => self.texture = Some(ctx.load_texture("turntable", image, egui::TextureOptions::LINEAR)),
+        }
+        if let Some(t) = &self.texture {
+            ui.painter_at(rect).image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
         }
         ui.painter_at(rect).rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(80)), egui::StrokeKind::Inside);
         ui.weak(format!("{:.2} blocks tall; the floor squares are one block. Drag to turn, scroll to zoom, double-click to reset.", self.height));
@@ -481,6 +394,33 @@ mod tests {
             drawn.1 = t.show(ui, blaze, 1.0, None);
         });
         assert_eq!(drawn, (true, false));
-        assert!(t.shared.lock().unwrap().opaque > 0);
+        assert!(t.mesh.opaque > 0);
+    }
+
+    #[test]
+    fn the_rasteriser_draws_the_mob_over_a_floor_on_a_background() {
+        let m = build_mesh("zombie", 1.0).unwrap();
+        let (target, dist) = framing(m.height, 1.0);
+        let (mvp, _) = orbit_mvp(0.6, 0.28, target, dist, 1.25);
+        let (w, h) = (200, 160);
+        let green = Skin { key: "g".into(), size: (1, 1), rgba: Arc::new(vec![0, 255, 0, 255]) };
+        let px = rasterize(&mvp, &m, Some(&green), w, h);
+        assert_eq!(px.len(), w * h * 4);
+        let at = |x: usize, y: usize| [px[(y * w + x) * 4], px[(y * w + x) * 4 + 1], px[(y * w + x) * 4 + 2]];
+        // the top corner is the background, the middle is the (green, lit) mob, the lower part has the floor's squares
+        assert_eq!(at(2, 2), [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2]]);
+        let mob = at(w / 2, h / 2 - 10);
+        assert!(mob[1] > 80 && mob[1] > mob[0] && mob[1] > mob[2], "{mob:?}");
+        let floor = at(w / 2, h - 6);
+        assert!(floor != [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2]] && floor[1] < 130, "{floor:?}");
+        // no skin: the mob is grey
+        let grey = rasterize(&mvp, &m, None, w, h);
+        let g = [grey[((h / 2 - 10) * w + w / 2) * 4], grey[((h / 2 - 10) * w + w / 2) * 4 + 1]];
+        assert!((g[0] as i32 - g[1] as i32).abs() < 30);
+        // a camera behind the mob's plane draws nothing but the background
+        let mut empty = MeshData { verts: Vec::new(), opaque: 0, shell: 0, height: 1.0 };
+        empty.verts.clear();
+        let none = rasterize(&[0.0; 16], &empty, None, 8, 8);
+        assert!(none.chunks(4).all(|c| c == BACKGROUND));
     }
 }
