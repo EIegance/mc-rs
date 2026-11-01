@@ -334,7 +334,7 @@ mod tests {
             for z in 0..16usize {
                 for y in 0..128usize {
                     let got = at(&blocks, &meta, x, z, y);
-                    if (x, z) == (5, 0) || y < 50 || y > 100 || (x, z, y) == (3, 4, 70) {
+                    if (x, z) == (5, 0) || !(50..=100).contains(&y) || (x, z, y) == (3, 4, 70) {
                         assert_eq!(got.0, if (x, z, y) == (3, 4, 70) { block::DIRT } else { block::STONE }, "{x} {z} {y}");
                         continue;
                     }

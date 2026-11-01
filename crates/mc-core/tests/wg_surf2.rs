@@ -239,7 +239,7 @@ fn the_distance_field_is_the_same_in_any_window_and_order() {
     });
     assert!(a && b);
     // the field has an ocean edge and an interior in this window
-    assert!(c.iter().any(|&d| d == 0.0) && c.iter().any(|&d| d >= 64.0));
+    assert!(c.contains(&0.0) && c.iter().any(|&d| d >= 64.0));
 }
 
 #[test]
