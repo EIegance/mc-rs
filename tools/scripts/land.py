@@ -3,7 +3,7 @@
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
     python -I tools/scripts/land.py [BRANCH ...] [--full [--full-both]] [--local|--remote] [--no-push] [--no-screens]
-                                    [--no-verify] [--vm azure|oracle|aws] [--dry-run]
+                                    [--no-verify] [--no-trial] [--no-bisect] [--vm azure|oracle|aws] [--dry-run]
 
 Two modes (docs/ref/WORKFLOW.md, "Landing"):
   default  the FAST land: merge, then the check on the merged main, push. No full verify, no screenshot gate. The check is
@@ -22,7 +22,11 @@ Two modes (docs/ref/WORKFLOW.md, "Landing"):
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
-  2 merge          per branch `git merge --no-ff` ("Merge <branch>: <subject of its last non-merge commit>"); a conflict
+  2 merge          with 2+ branches a TRIAL first (`git merge-tree --write-tree`, no working-tree change, ~1 s per branch):
+                   each branch is tried against main plus the branches accepted before it; one that conflicts is NOT
+                   merged and is listed with its files and the branch it conflicts with (alone: "main"; pair A+B; the
+                   merged set), the rest land (--no-trial: merge in order, the first conflict fails the land). Per
+                   branch `git merge --no-ff` ("Merge <branch>: <subject of its last non-merge commit>"); a conflict
                    is aborted and named. Then a pending decision note `docs/decisions/pending/worktree-agent-*.md` is
                    renamed to a slug of its first heading and committed ("docs: rename pending decision <slug>").
                    Right after each merge the branch's worktree golden overlay (<worktree>/oracle/golden-overlay) is
@@ -42,7 +46,10 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    still under 15 GB: fail
   4b vm-target     (fast mode, before the check) the check's target on the VM, ~/mcwt/target-s-<main checkout>: deleted when over
                    TARGET_CAP_GB (50 GiB); report only (an unreachable VM never fails the land)
-  5 check          (fast mode) the stamp test, else preland.py as above; its last line must be PRELAND OK (skipped by --no-verify)
+  5 check          (fast mode) the stamp test, else preland.py as above; its last line must be PRELAND OK (skipped by --no-verify).
+                   ONE check for the whole merged set; when it fails with 2+ branches merged, the set is bisected by halves
+                   (main reset to the pre-land head, each half merged and re-checked; a half that passes stays) and the
+                   culprit branch(es) are named in the final line and left unmerged (--no-bisect: the land fails as before)
   5 verify         (--full) verify.py HEAD --perf-layer --export --release-only on the PC, or `remote.py verify HEAD --vm <vm>` with
                    the same flags (no --release-only with --full-both)      (skipped by --no-verify)
   5b verify-targets (--full, after the gate, success or failure) ~/mcwt/target-verify and target-verify-perf deleted on the VM;
@@ -50,6 +57,9 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
   6 screens        (--full) screens.py all with MCR_CLIENT_FEATURES=perf-layer (plain first with --full-both; MC_NO_FOCUS=1), only when
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
+  5c auto-bisect   (--full, verify or screens failed) the failing tests / scenes are re-run alone on the commits since the last
+                   green full gate (reports/last-green-full.txt, written by every green --full land): binary search over
+                   `git rev-list --first-parent`; the first bad commit is named in the LAND FAILED line
   7 push           git push origin main                                         (skipped by --no-push)
   clean-merged     remote.py clean_merged_agents on each VM of remote.AUTO_VMS (azure, oracle): removes the snapshots / targets of agents whose
                    branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
@@ -58,6 +68,10 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    always kept (a running agent may be merged at its tip). It only reports: an unreachable VM or a
                    failed cleanup never fails the land
 With no BRANCH it verifies / screens / pushes the current main.
+Watchdog: the check / verify / screens commands have a time limit (MCR_LAND_CHECK_TIMEOUT_S 5400, MCR_LAND_VERIFY_TIMEOUT_S
+14400, MCR_LAND_SCREENS_TIMEOUT_S 10800). On expiry the process tree is killed; the VM jobs the output / the preland logs name are
+asked for their `done` marker: all finished -> their exit codes decide and the land goes on; one still running -> LAND FAILED
+(timed out, with the job to attach to). An unexpected exception is a LAND FAILED line too.
 
 The last (and only) stdout line is `LANDED <sha>: <n> branch(es), check OK|verify OK, screens skipped|screens OK n/n [flaky: ...], pushed` or
 `LAND FAILED at <step>: <reason> (log <path>)`. Exit code 0 / 1.
@@ -69,6 +83,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -89,12 +104,47 @@ VERIFY_TARGETS = ("target-verify", "target-verify-perf")
 # generated by np_triage.py --write-not-ported (docs/reports/np-triage.md is its copy): a merge conflict in these alone is
 # resolved by regenerating, never by hand
 GENERATED_FILES = ("docs/NOT_PORTED.md", "docs/reports/np-triage.md")
+LAST_GREEN = "last-green-full.txt"  # in the report dir: the commit of the last land whose whole --full gate was green
+# time limits of the long steps, seconds (env MCR_LAND_<STEP>_TIMEOUT_S overrides): the watchdog, see watched()
+STEP_TIMEOUTS = {"check": 90 * 60, "verify": 4 * 3600, "screens": 3 * 3600}
+PAIR_LIMIT = 10  # the pair report of the trial tries every pair of up to this many branches
 
 
 class Fail(Exception):
     def __init__(self, step, reason):
         super().__init__(f"{step}: {reason}")
         self.step, self.reason = step, reason
+
+
+class StepTimeout(Exception):
+    """A command of a step ran past its limit and was killed; `out` is what it printed."""
+
+    def __init__(self, out, timeout):
+        super().__init__(f"timed out after {timeout:.0f}s")
+        self.out, self.timeout = out, timeout
+
+
+def step_timeout(step):
+    try:
+        return float(os.environ.get(f"MCR_LAND_{step.upper()}_TIMEOUT_S") or STEP_TIMEOUTS[step])
+    except ValueError:
+        return float(STEP_TIMEOUTS[step])
+
+
+def kill_tree(p):
+    """Kills the process and its children (preland.py -> remote.py ...)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        else:
+            import signal
+            os.killpg(p.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
 
 
 class Ctx:
@@ -120,6 +170,11 @@ class Ctx:
         self.cleaned_start = False  # the start clean-merged ran, so the end one is owed (also after a failure)
         self.regenerated = False  # step_regen_np committed a changed NOT_PORTED
         self.gate_started = False  # the --full verify ran (its VM targets are cleaned after it, also on failure)
+        self.step = "start"  # the step that runs now (the name of an unexpected failure)
+        self.skipped = []  # [(branch, why)] the trial left out (conflicts), not merged
+        self.culprits = []  # [(branch, why)] the bisect of a failed check left out
+        self.failed_tests = []  # [(profile, testpar name)] of a failed --full verify (auto-bisect reruns them)
+        self.failed_scenes = []  # the screenshot scenes of a failed --full screens pass
         self._log =open(self.log_path, "w", encoding="utf-8", errors="replace")
 
     def say(self, text=""):
@@ -129,12 +184,32 @@ class Ctx:
     def close(self):
         self._log.close()
 
-    def run(self, cmd, env=None, cwd=None, check=None):
-        """Runs cmd (a list), appends '$ cmd' and the full output to the log; returns (rc, output)."""
+    def run(self, cmd, env=None, cwd=None, check=None, timeout=None):
+        """Runs cmd (a list), appends '$ cmd' and the full output to the log; returns (rc, output). With `timeout`
+        (seconds) a command that runs longer is killed with its children and StepTimeout(output so far) is raised."""
         self.say("$ " + " ".join(str(c) for c in cmd))
-        p = subprocess.run([str(c) for c in cmd], cwd=str(cwd or self.root), capture_output=True,
-                           env={**os.environ, **(env or {})})
-        out = (p.stdout + p.stderr).decode("utf-8", "replace")
+        if timeout is None:
+            p = subprocess.run([str(c) for c in cmd], cwd=str(cwd or self.root), capture_output=True,
+                               env={**os.environ, **(env or {})})
+            out = (p.stdout + p.stderr).decode("utf-8", "replace")
+        else:
+            kw = {"start_new_session": True} if os.name != "nt" else {}
+            q = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd or self.root), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, env={**os.environ, **(env or {})}, **kw)
+            try:
+                raw, _ = q.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_tree(q)
+                try:
+                    raw, _ = q.communicate(timeout=20)
+                except (subprocess.TimeoutExpired, OSError, ValueError):
+                    raw = b""
+                text = (raw or b"").decode("utf-8", "replace")
+                self.say(text.rstrip())
+                self.say(f"[timeout after {timeout:.0f}s: killed]")
+                raise StepTimeout(text, timeout)
+            p = subprocess.CompletedProcess(q.args, q.returncode)
+            out = (raw or b"").decode("utf-8", "replace")
         self.say(out.rstrip())
         self.say(f"[rc {p.returncode}]")
         if check and p.returncode != 0:
@@ -143,6 +218,15 @@ class Ctx:
 
     def git(self, *a, check=None):
         return self.run(["git", *a], check=check)
+
+    def git_out(self, *a):
+        """(rc, stdout, stderr) of a git command; both streams go to the log."""
+        self.say("$ git " + " ".join(a))
+        p = subprocess.run(["git", *a], cwd=str(self.root), capture_output=True, env=dict(os.environ))
+        so, se = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+        self.say((so + se).rstrip())
+        self.say(f"[rc {p.returncode}]")
+        return p.returncode, so, se
 
 
 def last_line(text):
@@ -242,8 +326,75 @@ def resolve_generated_conflict(c, b, files, msg):
     c.say(f"[land] {b}: conflict only in generated {', '.join(files)}: took ours, regenerated, merged")
 
 
-def step_merge(c):
-    for b in c.args.branches:
+def merge_tree(c, base, other):
+    """One trial merge without touching the working tree: `git merge-tree --write-tree` of `other` into `base`.
+    -> ("clean" | "conflict" | "error", the result tree (with conflict markers for a conflict), the conflicted files)."""
+    rc, out, _ = c.git_out("merge-tree", "--write-tree", "--name-only", "--no-messages", base, other)
+    lines = out.splitlines()
+    if rc in (0, 1) and lines and re.fullmatch(r"[0-9a-f]{40,64}", lines[0].strip()):
+        files = []
+        for ln in lines[1:]:
+            if not ln.strip():
+                break
+            files.append(ln.strip())
+        return ("clean" if rc == 0 else "conflict"), lines[0].strip(), list(dict.fromkeys(files))
+    return "error", None, []
+
+
+def real_conflict(state, files):
+    """A conflict that needs a human: not one in the generated files alone (those are regenerated by the merge step)."""
+    return state == "conflict" and not conflict_is_generated(files)
+
+
+def trial_plan(c, branches):
+    """Trial of landing `branches` in order (HZW-3). Returns (accepted, skipped [(branch, why)]), or None when the trial cannot run
+    (git without `merge-tree --write-tree`). A branch is tried against main plus the branches accepted before it (a trial commit
+    chains them, nothing is written to the working tree or a ref); one that conflicts is skipped and named with its files and
+    the branch it conflicts with: "main" (alone), an accepted branch (A+B conflict only together), or the merged set."""
+    sim, accepted, skipped = c.pre_head, [], []
+    solo = {}
+    for b in branches:
+        st, tree, files = merge_tree(c, sim, b)
+        if st == "error":
+            return None
+        if not real_conflict(st, files):
+            rc, commit, _ = c.git_out("commit-tree", tree, "-p", sim, "-p", b, "-m", f"land trial {b}")
+            if rc != 0 or not commit.strip():
+                return None
+            sim = commit.strip()
+            accepted.append(b)
+            continue
+        st0, _, files0 = merge_tree(c, c.pre_head, b)
+        if st0 == "error":
+            return None
+        if real_conflict(st0, files0):
+            solo[b] = files0
+            skipped.append((b, f"conflicts with main in {', '.join(files0)}"))
+            continue
+        partners = []
+        for a in accepted:
+            stp, _, filesp = merge_tree(c, a, b)
+            if real_conflict(stp, filesp):
+                partners.append((a, filesp))
+        if partners:
+            skipped.append((b, "; ".join(f"conflicts with {a} in {', '.join(f)}" for a, f in partners)))
+        else:
+            skipped.append((b, f"conflicts with the merged set ({', '.join(accepted)}) in {', '.join(files)}"))
+    if len(branches) <= PAIR_LIMIT:  # the per-pair report (log only): every pair that conflicts only together
+        ok = [b for b in branches if b not in solo]
+        for i, x in enumerate(ok):
+            for y in ok[i + 1:]:
+                stp, _, filesp = merge_tree(c, x, y)
+                if real_conflict(stp, filesp):
+                    c.say(f"[land] trial: {x} + {y} conflict together in {', '.join(filesp)}")
+    for b, why in skipped:
+        c.say(f"[land] trial: {b} {why}")
+    c.say(f"[land] trial: {len(accepted)} of {len(branches)} merge cleanly in order: {', '.join(accepted) or 'none'}")
+    return accepted, skipped
+
+
+def merge_branches(c, names, promote=True):
+    for b in names:
         msg = f"Merge {b}: {branch_subject(c, b)}\n\n{TRAILER}"
         rc, out = c.git("merge", "--no-ff", "-m", msg, b)
         if rc != 0:
@@ -258,7 +409,19 @@ def step_merge(c):
         c.merge_trees.append(c.git("rev-parse", "HEAD^{tree}")[1].strip())
         rename_pending(c, b)
         c.merged.append(b)
-        c.hooks.get("promote", step_promote)(c, b)
+        if promote:
+            c.hooks.get("promote", step_promote)(c, b)
+
+
+def step_merge(c):
+    names = list(c.args.branches)
+    if len(names) >= 2 and not c.args.no_trial:
+        plan = trial_plan(c, names)
+        if plan is not None:
+            names, c.skipped = plan
+            if not names:
+                raise Fail("merge", "no branch merges cleanly: " + "; ".join(f"{b} {why}" for b, why in c.skipped))
+    merge_branches(c, names)
 
 
 def step_regen_np(c):
@@ -471,9 +634,10 @@ def step_verify(c):
         cmd = [sys.executable, "-I", SCRIPTS / "remote.py", "verify", "HEAD", "--vm", c.args.vm, *flags]
     else:  # verify.py lowers its own priority (testpar.lower_priority), so cargo and the tests run below normal
         cmd = [sys.executable, "-I", SCRIPTS / "verify.py", "HEAD", *flags]
-    rc, out = c.run(cmd)
+    rc, out = watched(c, "verify", cmd)
     ll = last_line(out)
     if rc != 0 or not ll.startswith("VERIFY OK"):
+        c.failed_tests = failed_test_names(out)
         raise Fail("verify", ll)
     c.verify_note = "verify OK"
 
@@ -545,7 +709,7 @@ def check_tree(c):
     """The tree a preland-ok stamp would name for this land: the branch's tree for a land of one branch (HEAD right after its
     merge: the decision rename and the NOT_PORTED regeneration only touch docs), HEAD's tree for a land with no branch, None
     for several branches (their union was never checked as such)."""
-    if len(c.args.branches) == 1 and len(c.merge_trees) == 1:
+    if len(c.merged) == 1 and len(c.merge_trees) == 1:
         return c.merge_trees[0]
     if not c.args.branches:
         return c.git("rev-parse", "HEAD^{tree}")[1].strip()
@@ -562,7 +726,7 @@ def step_check(c):
         c.verify_note = "check OK (stamp)"
         return
     mode = ["--vm", c.args.vm] if gate_remote(c) else ["--local", "--deps"]
-    rc, out = c.run([sys.executable, "-I", SCRIPTS / "preland.py", "--quick", *mode, "--base", "origin/main", "--keep"])
+    rc, out = watched(c, "check", [sys.executable, "-I", SCRIPTS / "preland.py", "--quick", *mode, "--base", "origin/main", "--keep"])
     ll = last_line(out)
     if rc != 0 or not ll.startswith("PRELAND OK"):
         raise Fail("check", ll)
@@ -599,16 +763,17 @@ def screens_pass(c, label, features):
     if features:
         env["MCR_CLIENT_FEATURES"] = features
     screens = SCRIPTS / "screens.py"
-    rc, out = c.run([sys.executable, "-I", screens, "all"], env=env)
+    rc, out = watched(c, "screens", [sys.executable, "-I", screens, "all"], env=env)
     ok, total, bad = parse_screens(screens_line(out))
     if ok and rc == 0:
         return total
     if not bad:
         raise Fail("screens", f"{label}: {screens_line(out)}")
     c.say(f"[land] {label}: re-rendering {', '.join(bad)} on their own")
-    rc, out2 = c.run([sys.executable, "-I", screens, "all", *bad], env=env)
+    rc, out2 = watched(c, "screens", [sys.executable, "-I", screens, "all", *bad], env=env)
     ok2, _, bad2 = parse_screens(screens_line(out2))
     if not (ok2 and rc == 0):
+        c.failed_scenes = list(bad2 or bad)
         raise Fail("screens", f"{label}: {', '.join(bad2 or bad)} differ" + (" (also on the re-render)" if bad2 else ""))
     c.flaky += [n for n in bad if n not in c.flaky]
     return total
@@ -630,17 +795,211 @@ def step_push(c):
     c.git("push", "origin", "main", check="push")
 
 
+# ------------------------------------------------------------------ watchdog (HZW-3 robustness)
+JOB_LINE = re.compile(r"\[remote\] (\w+) job (\S+)")
+FAILED_HEADER = re.compile(r"^=== FAILED (\S+) (.*) \(", re.M)
+
+
+def failed_test_names(text):
+    """[(profile, testpar name)] of the `=== FAILED <profile> <name> (<log>)` headers of a testpar / verify log."""
+    return list(dict.fromkeys((m.group(1), m.group(2)) for m in FAILED_HEADER.finditer(text or "")))
+
+
+def job_result(vm, job):
+    """(exit code or None while it has no done marker, log tail) of a VM job. Tests replace it."""
+    import remote
+    return remote.job_result(vm, job)
+
+
+def job_log_text(c, since):
+    """The text of the preland logs written since `since` (they hold the `[remote] <vm> job <id>` lines of the check's jobs)."""
+    out = []
+    try:
+        for f in sorted(preland.REPORTS.glob("preland-*.log")):
+            if f.stat().st_mtime >= since - 5:
+                out.append(f.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    return "\n".join(out)
+
+
+def watched(c, step, cmd, env=None):
+    """c.run(cmd) under the step's time limit. On a timeout the process tree is killed and the VM jobs named in its output (and,
+    for the check, in the preland logs written meanwhile) are asked for their `done` marker: all finished -> (their exit status,
+    the output plus the last lines of their logs and a synthesized verdict line) as if the command had returned; one still
+    running, or none found -> Fail(step, timed out ...). So a finished VM job is never waited for, and a land never hangs."""
+    timeout = step_timeout(step)
+    t0 = time.time()
+    try:
+        return c.run(cmd, env=env, timeout=timeout)
+    except StepTimeout as e:
+        out = e.out
+    mins = f"{timeout / 60:.0f} min"
+    c.say(f"[land] watchdog: {step} timed out after {mins}")
+    text = out + "\n" + (c.hooks.get("job-logs", job_log_text)(c, t0) if step == "check" else "")
+    jobs = list(dict.fromkeys(JOB_LINE.findall(text)))
+    if not jobs:
+        raise Fail(step, f"timed out after {mins}, no VM job named in its output")
+    results = []
+    for vm, job in jobs:
+        rc, tail = c.hooks.get("job-result", job_result)(vm, job)
+        c.say(f"[land] watchdog: {vm} job {job}: {'exit ' + str(rc) if rc is not None else 'no done marker'}")
+        if rc is None:
+            raise Fail(step, f"timed out after {mins}; VM job {job} on {vm} has no result yet (remote.py attach {job} --vm {vm})")
+        results.append((vm, job, rc, tail))
+    bad = [(vm, job, rc) for vm, job, rc, _ in results if rc != 0]
+    ok_word = "VERIFY" if step == "verify" else ("PRELAND" if step == "check" else "SCREENS")
+    if step == "screens":  # no VM job in a screenshot pass
+        raise Fail(step, f"timed out after {mins}")
+    body = out + "".join(f"\n[watchdog] {job} log tail:\n{tail}" for _, job, _, tail in results)
+    if bad:
+        vm, job, rc = bad[0]
+        return 1, body + f"\n{ok_word} FAILED (watchdog: VM job {job} exited {rc})"
+    return 0, body + f"\n{ok_word} OK (watchdog: {len(results)} VM job(s) finished with exit 0 after the local command hung)"
+
+
+# ------------------------------------------------------------------ bisect of a failed check (HZW-3)
+def bisectable(c):
+    return len(c.merged) >= 2 and not c.args.no_bisect and not c.args.full
+
+
+def snapshot(c):
+    return c.git("rev-parse", "HEAD")[1].strip(), list(c.merged), list(c.merge_trees)
+
+
+def restore(c, snap):
+    head, merged, trees = snap
+    c.git("reset", "--hard", head, check="bisect")
+    c.merged[:] = merged
+    c.merge_trees[:] = trees
+
+
+def bisect_check(c, check_fn, err):
+    """The check of the merged set failed (err). Main is reset to the pre-land head and the set is landed by halves: a half that
+    passes the check stays merged (the next half goes on top of it); a half that fails is split again; a single branch that
+    fails is a culprit (left unmerged, c.culprits). A right half after a fully passing left half is known to fail without a
+    check (the whole set failed). Raises Fail when no branch passes."""
+    names = list(c.merged)
+    c.say(f"[land] bisect: the check of {', '.join(names)} failed ({err.reason}); landing by halves")
+    restore(c, (c.pre_head, [], []))
+
+    def solve(group, known):
+        """True when all of `group` landed on top of the current state. `known` = the Fail the group is known to give."""
+        snap = snapshot(c)
+        e = known
+        if e is None:
+            try:
+                merge_branches(c, group, promote=False)
+                step_regen_np(c)
+                check_fn(c)
+                return True
+            except Fail as f:
+                e = f
+                if c.git("rev-parse", "--verify", "--quiet", "MERGE_HEAD")[0] == 0:
+                    c.git("merge", "--abort")
+                restore(c, snap)
+        if len(group) == 1:
+            c.culprits.append((group[0], e.reason))
+            c.say(f"[land] bisect: culprit {group[0]}: {e.reason}")
+            return False
+        mid = len(group) // 2
+        left_ok = solve(group[:mid], None)
+        solve(group[mid:], e if left_ok else None)
+        return False
+
+    solve(names, err)
+    if not c.merged:
+        raise Fail("check", "every branch fails the check: " + "; ".join(f"{b} ({why})" for b, why in c.culprits))
+    c.verify_note = "check OK (bisected)"
+
+
+# ------------------------------------------------------------------ auto-bisect of a failed --full gate (HZW-2)
+def read_last_green(c):
+    try:
+        return (c.report_dir / LAST_GREEN).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def write_last_green(c):
+    sha = c.git("rev-parse", "HEAD")[1].strip()
+    (c.report_dir / LAST_GREEN).write_text(sha + "\n", encoding="utf-8")
+
+
+def rerun_failing(c, sha, tests, scenes):
+    """True when the failing tests / scenes still fail on commit `sha` (checked out detached in the main checkout, main restored
+    afterwards): the tests alone on the VM (`remote.py test -- -k ...`), the scenes alone (`screens.py all <scenes>`)."""
+    c.git("checkout", "-q", "--detach", sha, check="auto-bisect")
+    try:
+        if tests:
+            args = []
+            for prof in sorted({p for p, _ in tests}):
+                args += ["--profile", prof]
+            for _, n in tests:
+                args += ["-k", n]
+            rc, _ = c.run([sys.executable, "-I", SCRIPTS / "remote.py", "test", "--vm", c.args.vm, "--", *args],
+                          timeout=step_timeout("verify"))
+            if rc != 0:
+                return True
+        if scenes:
+            env = {"MC_NO_FOCUS": "1", "MCR_CLIENT_FEATURES": "perf-layer"}
+            rc, out = c.run([sys.executable, "-I", SCRIPTS / "screens.py", "all", *scenes], env=env, timeout=step_timeout("screens"))
+            if rc != 0 or not parse_screens(screens_line(out))[0]:
+                return True
+        return False
+    finally:
+        c.git("checkout", "-q", "main")
+
+
+def auto_bisect_note(c):
+    """The text added to the reason of a failed --full verify / screens: the first commit since the last green full gate on which
+    the failing tests / scenes fail (binary search over the first-parent history; each probe reruns only those). Never raises."""
+    try:
+        last = read_last_green(c)
+        if not last:
+            return f" (auto-bisect skipped: no last green full gate recorded in {c.report_dir / LAST_GREEN})"
+        if not (c.failed_tests or c.failed_scenes):
+            return " (auto-bisect skipped: the failure names no test or scene)"
+        if c.git("merge-base", "--is-ancestor", last, "HEAD")[0] != 0:
+            return f" (auto-bisect skipped: last green {last[:8]} is not an ancestor of HEAD)"
+        cands = c.git("rev-list", "--first-parent", "--reverse", f"{last}..HEAD")[1].split()
+        if not cands:
+            return f" (auto-bisect: no commit since the last green {last[:8]}: flaky or environment)"
+        rerun = c.hooks.get("bisect-run", rerun_failing)
+        lo, hi, runs = -1, len(cands) - 1, 0  # cands[hi] fails (the gate said so), cands[lo] is the last green
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            runs += 1
+            c.say(f"[land] auto-bisect: probing {cands[mid][:8]} ({hi - lo - 1} candidates between)")
+            if rerun(c, cands[mid], list(c.failed_tests), list(c.failed_scenes)):
+                hi = mid
+            else:
+                lo = mid
+        subj = c.git("log", "-1", "--format=%h %s", cands[hi])[1].strip()
+        what = ", ".join([n for _, n in c.failed_tests] + c.failed_scenes)
+        return f" (auto-bisect: first bad commit {subj}; {what} fail from it on; last green {last[:8]}, {runs} probe(s))"
+    except (Exception, SystemExit) as e:
+        c.git("checkout", "-q", "main")
+        return f" (auto-bisect failed: {e})"
+
+
 STEPS = [
     ("promote-vm", step_promote_vm, lambda c: True),
-    ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged)),
+    ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged) and not defer_clean(c)),
     ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify and gate_remote(c)),
     ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and gate_remote(c)),
     ("check", step_check, lambda c: not c.args.full and not c.args.no_verify),
+    # a land of 2+ branches cleans their worktrees only after the check: a culprit the bisect leaves unmerged keeps its branch
+    ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged) and defer_clean(c)),
     ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
     ("screens", step_screens, lambda c: c.args.full and not c.args.no_screens),
     ("push", step_push, lambda c: not c.args.no_push),
     ("clean-branch-dirs", step_clean_branch_dirs, lambda c: not c.args.no_push and bool(c.merged)),
 ]
+
+
+def defer_clean(c):
+    return len(c.args.branches) >= 2 and not c.args.full and not c.args.no_verify
 
 
 def final_line(c, ok, err=None):
@@ -649,8 +1008,10 @@ def final_line(c, ok, err=None):
     sha = c.git("rev-parse", "--short", "HEAD")[1].strip()
     n = len(c.merged)
     goldens = goldens_note(c)
+    left = [f"{b} ({why})" for b, why in c.skipped] + [f"{b} (check failed: {why})" for b, why in c.culprits]
     return (f"LANDED {sha}: {n} branch(es), {c.verify_note}, {c.screens_note}, " + (goldens + ", " if goldens else "") +
-            f"{'not pushed' if c.args.no_push else 'pushed'}")
+            f"{'not pushed' if c.args.no_push else 'pushed'}" +
+            (f"; NOT LANDED {len(left)}: " + "; ".join(left) if left else ""))
 
 
 def parse_args(argv):
@@ -666,6 +1027,8 @@ def parse_args(argv):
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--vm", choices=["azure", "oracle", "aws"], default="azure")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-trial", action="store_true", help="merge the branches in order without the trial (the first conflict fails the land)")
+    ap.add_argument("--no-bisect", action="store_true", help="a failed check of several branches fails the land (no halving)")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))
     if a.full_both:
@@ -689,13 +1052,27 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
         for name, fn, on in STEPS:
             if on(c):
                 c.say(f"==== {name}")
+                c.step = name
                 if name == "verify":
                     c.gate_started = True
-                c.hooks.get(name, fn)(c)
+                try:
+                    c.hooks.get(name, fn)(c)
+                except Fail as e:
+                    if name == "check" and bisectable(c):
+                        bisect_check(c, c.hooks.get(name, fn), e)
+                    elif c.args.full and name in ("verify", "screens"):
+                        raise Fail(e.step, e.reason + auto_bisect_note(c))
+                    else:
+                        raise
+        if c.args.full and not c.args.no_verify and not c.args.no_screens:
+            write_last_green(c)
         return final_line(c, True), 0
     except Fail as e:
         c.say(f"FAILED {e}")
         return final_line(c, False, e), 1
+    except (Exception, SystemExit, KeyboardInterrupt) as e:  # never leave a land without its final line
+        c.say(f"FAILED unexpected {type(e).__name__}: {e}")
+        return final_line(c, False, Fail(c.step, f"unexpected {type(e).__name__}: {e}")), 1
     finally:
         if c.gate_started and c.gate_vm:  # the --full gate ran on the VM: its verify targets go, success or failure
             c.hooks.get("clean-verify-targets", step_clean_verify_targets)(c)
@@ -740,7 +1117,12 @@ def main(argv):
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     LOCK.write_text(str(os.getpid()))
     try:
-        line, rc = run(argv)
+        try:
+            line, rc = run(argv)
+        except BaseException as e:  # a crash before the steps (argument error excepted) is a LAND FAILED line too
+            if isinstance(e, SystemExit) and e.code in (0, 2):
+                raise
+            line, rc = f"LAND FAILED at start: unexpected {type(e).__name__}: {e}", 1
     finally:
         try:
             if LOCK.read_text().strip() == str(os.getpid()):
