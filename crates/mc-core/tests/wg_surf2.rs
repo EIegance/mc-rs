@@ -21,7 +21,7 @@ fn config(base: f32, var: f32, rules: Vec<SurfaceRule>) -> GenConfig {
     b.name = "test_biome".into();
     b.id = ID;
     b.title = "test biome".into();
-    b.kind = BiomeKind::Plains;
+    b.kind = BiomeKind::Forest;
     b.temperature = 0.6;
     b.rainfall = 0.5;
     b.snowy = false;
@@ -30,7 +30,7 @@ fn config(base: f32, var: f32, rules: Vec<SurfaceRule>) -> GenConfig {
     b.filler_block = 3;
     b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
     b.decorator.biome = ID;
-    b.decorator.kind = BiomeKind::Plains;
+    b.decorator.kind = BiomeKind::Forest;
     b.base_height = Some(base);
     b.height_variation = Some(var);
     b.surface_rules = rules;
