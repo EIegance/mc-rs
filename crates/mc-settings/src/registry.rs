@@ -330,7 +330,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
-        .hint("Terrain past the server's view distance is drawn up to your render distance, from what the server has saved; it is never simulated.")
+        .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
@@ -940,7 +940,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
-        .hint("Far chunks: past view-distance, up to this many chunks (and the client's render distance), the server sends the chunks the save holds; never loaded, ticked or generated; 0 is off.")
+        .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
         .at(U::Server, "Server"),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()

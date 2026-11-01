@@ -170,8 +170,11 @@ fn the_saved_chunks_past_the_view_reach_the_client_and_never_enter_the_world() {
     save_world(&tmp.0, 16);
     let mut s = stage(&tmp.0, 12, 24, true);
     let want = cells(s.center, 12);
-    // (what the world held before the ring ran: the spawn search loads chunks of its own)
-    let loaded_before: HashSet<(i32, i32)> = want.iter().copied().filter(|&(x, z)| s.server.world.is_chunk_loaded_at(x, z)).collect();
+    // (what the world held before the ring ran: the spawn search and the real view load chunks of their own)
+    let snapshot = |s: &Stage| -> HashSet<(i32, i32)> { want.iter().copied().filter(|&(x, z)| s.server.world.is_chunk_loaded_at(x, z)).collect() };
+    let loaded_start = snapshot(&s);
+    assert!(tick_until(&mut s, 60, |s| s.server.net().players[s.idx].pending_chunks.is_empty()));
+    let loaded_before = snapshot(&s);
     let ok = tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= want.len());
     assert!(ok, "only {} of {} far chunks", s.server.net().far_stats.sent, want.len());
     let list = got(&mut s, 0);
@@ -184,7 +187,19 @@ fn the_saved_chunks_past_the_view_reach_the_client_and_never_enter_the_world() {
     let (cx, cz) = s.center;
     for &(x, z) in &want {
         if fr::distance(s.center, x, z) >= VIEW + 4 && !loaded_before.contains(&(x, z)) {
-            assert!(!s.server.world.is_chunk_loaded_at(x, z), "far chunk ({x}, {z}) was loaded into the world by the ring");
+            let eid = s.server.net().players[s.idx].eid;
+            let pos = match &s.server.world.entity_map[&eid] {
+                mc_core::entity::Entity::Player(p) => (p.base.x, p.base.z),
+                _ => unreachable!(),
+            };
+            assert!(
+                !s.server.world.is_chunk_loaded_at(x, z),
+                "far chunk ({x}, {z}) was loaded into the world during the ring; centre {:?}, player now at {pos:?}, {} loaded at the start, {} when the real view was in, {} now",
+                s.center,
+                loaded_start.len(),
+                loaded_before.len(),
+                snapshot(&s).len()
+            );
         }
     }
     let _ = (cx, cz);
@@ -290,7 +305,7 @@ fn the_ring_is_pulled_in_while_ticks_run_long_and_lets_out_after() {
     let allowed = s.server.net().far_brake.allowed(VIEW, 10);
     assert!(tick_until(&mut s, 60, |s| s.server.net().far_stats.sent > 40));
     for k in far_keys(&got(&mut s, 0)) {
-        assert!(fr::distance(s.center, k.0, k.1) <= allowed + 0, "{k:?} is past the pulled-in ring {allowed}");
+        assert!(fr::distance(s.center, k.0, k.1) <= allowed, "{k:?} is past the pulled-in ring {allowed}");
     }
     // the load is over
     s.server.net().far_brake = Default::default();
