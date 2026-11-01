@@ -1865,4 +1865,44 @@ mod tests {
         assert!(tmp.0.join("crash-reports").is_dir(), "the crash report");
         assert!(tmp.0.join("world").join("level.dat").exists());
     }
+
+    /// The bulk chunk packets (0x38) a fresh world sends the memory connection in `ticks` ticks: the first byte of each one's data, and its chunks
+    /// as `mc_net` decodes them.
+    fn bulk_chunks(raw: bool, ticks: usize) -> (Vec<u8>, Vec<(i32, i32, Vec<u8>)>) {
+        let tmp = Temp::new(if raw { "raw-chunks" } else { "zlib-chunks" });
+        let mut s = open(&tmp.0);
+        s.host.server.net().memory_raw_chunks = raw;
+        let pipe = s.pipe().clone();
+        s.step();
+        pipe.connect("steve");
+        let (mut buf, mut first, mut chunks) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..ticks {
+            s.step();
+            for c in pipe.recv_all() {
+                buf.extend_from_slice(&c);
+            }
+            for p in split_packets(&mut buf).expect("whole packets") {
+                if p[0] == 0x38 {
+                    // (short count, int size, boolean light, then the data)
+                    first.push(p[8]);
+                    let mut w = mc_net::packets::WorldChunks::default();
+                    w.read(&mut mc_net::In::new(&p[1..])).expect("the bulk packet decodes");
+                    for (i, d) in w.data.unwrap().into_iter().enumerate() {
+                        chunks.push((w.chunkX.as_ref().unwrap()[i], w.chunkZ.as_ref().unwrap()[i], d.unwrap()));
+                    }
+                }
+            }
+        }
+        (first, chunks)
+    }
+
+    #[test]
+    fn hz4_a_memory_connection_gets_the_same_chunks_uncompressed() {
+        let (zfirst, zchunks) = bulk_chunks(false, 40);
+        let (rfirst, rchunks) = bulk_chunks(true, 40);
+        assert!(!zchunks.is_empty(), "the world sent chunks");
+        assert!(zfirst.iter().all(|&b| b == 0x78), "off: zlib streams ({zfirst:?})");
+        assert!(!rfirst.is_empty() && rfirst.iter().all(|&b| b == mc_net::packets::RAW_CHUNK_MARKER), "on: stored ({rfirst:?})");
+        assert_eq!(zchunks, rchunks, "the client decodes the same chunks");
+    }
 }

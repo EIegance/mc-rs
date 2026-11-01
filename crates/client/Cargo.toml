@@ -11,7 +11,9 @@ path = "src/main.rs"
 
 [features]
 # The performance layer (docs/PERF.md round 2): the sandbox's chunk generation ahead on worker threads. Off by default.
-perf-layer = ["mc-core/perf-layer", "mc-server/perf-layer"]
+perf-layer = ["mc-core/perf-layer", "mc-server/perf-layer", "mimalloc"]
+# HZ-3: mimalloc as the global allocator (the integrated server runs in this process). Part of the performance layer so the shipped build has it; tests run both. Off by default.
+mimalloc = ["dep:mimalloc"]
 # MC_PROFILE=<dir>: the perf probe's sampling profiler on the main thread (src/profile.rs). Off by default.
 perf-probe = []
 # Slice M1: a counting global allocator for `MC_MEMSTAT=1` (the live heap bytes in its lines). Off by default.
@@ -46,6 +48,8 @@ cpal = "0.15.3"
 lewton = "0.10.2"
 mc-server = { version = "0.1.0", path = "../mc-server" }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+# HZ-3: pinned (libmimalloc-sys 0.1.39 builds with cc on MSVC and Linux gcc); only linked with the `mimalloc` feature
+mimalloc = { version = "=0.1.43", optional = true, default-features = false }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 # SRV-UPDATE: the signed update bundle, the download on the game port and the file swap
 mc-update = { path = "../mc-update" }

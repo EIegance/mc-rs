@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// gitignored under this name).
 const DEFAULT_LEVEL_NAME: &str = "world-rs";
 
+/// HZ-3: mimalloc (feature `mimalloc`, part of `perf-layer`): the allocator was 13-17 % of the server's profile. Nothing in the port
+/// depends on allocation addresses (audited: the one pointer-as-integer key, `extra_carvers`' foreign-mask lookup, is only a lookup).
+#[cfg(all(feature = "mimalloc", not(feature = "memstat")))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Slice M1: `--features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them with the world's counters).
 #[cfg(feature = "memstat")]
 #[global_allocator]

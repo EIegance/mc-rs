@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 38] = [
+pub const KEYS: [&str; 39] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -59,6 +59,7 @@ pub const KEYS: [&str; 38] = [
     "simulation_distance",
     "server_view_distance",
     "chunk_send_rate",
+    "local_chunks_raw",
     "announce_achievements",
     "stats_survival_only",
     "enchanting_rework",
@@ -124,6 +125,9 @@ pub struct ExtOptions {
     pub server_view_distance: u32,
     /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
     pub chunk_send_rate: u32,
+    /// HZ-4 (`local_chunks_raw`, not vanilla, default on): the integrated server sends the bulk chunk packets over the in-memory connection uncompressed
+    /// (the client skips its inflate). Read when the world opens. Off is vanilla's zlib on every chunk packet.
+    pub local_chunks_raw: bool,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -199,6 +203,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             chunk_send_rate: 0,
+            local_chunks_raw: true,
             announce_achievements: false,
             stats_survival_only: true,
             enchanting_rework: false,
@@ -261,6 +266,7 @@ impl ExtOptions {
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
+            "local_chunks_raw" => on_off(self.local_chunks_raw),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -317,6 +323,7 @@ impl ExtOptions {
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
+            "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -465,6 +472,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     if let Some(n) = env("MC_CHUNK_SEND_RATE").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.chunk_send_rate = if n <= 0 { 0 } else { n.clamp(CHUNK_SEND_RATE_RANGE.0 as i64, CHUNK_SEND_RATE_RANGE.1 as i64) as u32 };
+    }
+    if let Some(on) = env("MC_LOCAL_CHUNKS_RAW").and_then(|e| parse_bool(&e)) {
+        o.local_chunks_raw = on;
     }
     if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
@@ -732,6 +742,7 @@ mod tests {
             simulation_distance: 12,
             server_view_distance: 5,
             chunk_send_rate: 20,
+            local_chunks_raw: false,
             announce_achievements: false,
             stats_survival_only: false,
             enchanting_rework: true,
@@ -1024,6 +1035,7 @@ taau_sharpness=30");
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
             want.item_model_fix = true;
+            want.local_chunks_raw = true;
             want.survival_pick_block = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;

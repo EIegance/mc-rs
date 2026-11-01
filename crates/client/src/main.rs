@@ -4785,6 +4785,11 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1);
 }
 
+/// HZ-3: mimalloc (feature `mimalloc`, part of `perf-layer`) for the client and the integrated server in its process.
+#[cfg(all(feature = "mimalloc", not(feature = "memstat"), not(feature = "alloc-count")))]
+#[global_allocator]
+static ALLOC_MI: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Slice M1: `cargo build --features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them).
 #[cfg(all(feature = "memstat", not(feature = "alloc-count")))]
 #[global_allocator]
