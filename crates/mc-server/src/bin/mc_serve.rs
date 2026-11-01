@@ -268,6 +268,8 @@ fn main() {
         // (HZ-2: Auto paces by the client's acks; a dedicated server's links are capped in raw bytes a tick)
         net.chunk_send_auto = mc_server::chunk_send_auto_for(s.chunk_send_rate);
         net.chunk_bytes_cap = mc_server::REMOTE_CHUNK_BYTES_PER_TICK;
+        // (SRV-RD: the far ring, 0 = off)
+        net.far_max = s.max_lod_render_distance;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file

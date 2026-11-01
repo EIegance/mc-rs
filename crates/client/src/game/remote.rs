@@ -1350,6 +1350,9 @@ impl Game {
     /// the new dimension that follow it in the same read must not land in the world that is being left.
     fn remote_net_tick(&mut self, ctx: &Ctx, r: &mut RemoteGame, mut world: Box<World>) -> (Box<World>, Vec<Event>) {
         let mut events = crate::frame_log::span("net_tick", || r.net.tick(&mut world));
+        // (SRV-RD) our render distance to the server, and the far chunks that fell outside it dropped
+        let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        events.extend(r.net.far_tick(&mut world, center, ctx.options.render_distance_value()));
         while r.net.take_world_switch() {
             self.world = Some(world);
             for e in std::mem::take(&mut events) {

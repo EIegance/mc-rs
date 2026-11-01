@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 39] = [
+pub const KEYS: [&str; 40] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -60,6 +60,7 @@ pub const KEYS: [&str; 39] = [
     "server_view_distance",
     "chunk_send_rate",
     "local_chunks_raw",
+    "far_chunks",
     "announce_achievements",
     "stats_survival_only",
     "enchanting_rework",
@@ -128,6 +129,9 @@ pub struct ExtOptions {
     /// HZ-4 (`local_chunks_raw`, not vanilla, default on): the integrated server sends the bulk chunk packets over the in-memory connection uncompressed
     /// (the client skips its inflate). Read when the world opens. Off is vanilla's zlib on every chunk packet.
     pub local_chunks_raw: bool,
+    /// Far Chunks (SRV-RD, `far_chunks`, default on): a server (or the single-player server) with a far ring sends the saved chunks past its view
+    /// distance, up to this client's render distance; they are drawn, never simulated. Off lists no channel and the single-player server runs no ring.
+    pub far_chunks: bool,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -204,6 +208,7 @@ impl Default for ExtOptions {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             chunk_send_rate: 0,
             local_chunks_raw: true,
+            far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
             enchanting_rework: false,
@@ -267,6 +272,7 @@ impl ExtOptions {
             "server_view_distance" => self.server_view_distance.to_string(),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "local_chunks_raw" => on_off(self.local_chunks_raw),
+            "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -324,6 +330,7 @@ impl ExtOptions {
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
+            "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -475,6 +482,8 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     }
     if let Some(on) = env("MC_LOCAL_CHUNKS_RAW").and_then(|e| parse_bool(&e)) {
         o.local_chunks_raw = on;
+    if let Some(e) = env("MC_FAR_CHUNKS") {
+        o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
     if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
         o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
@@ -743,6 +752,7 @@ mod tests {
             server_view_distance: 5,
             chunk_send_rate: 20,
             local_chunks_raw: false,
+            far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
             enchanting_rework: true,
@@ -1048,6 +1058,8 @@ taau_sharpness=30");
             want.snow_golem_damage = 1;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
+            // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
+            want.far_chunks = true;
             want
         });
     }

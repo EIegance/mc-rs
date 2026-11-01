@@ -219,7 +219,11 @@ impl App {
         let setting = crate::ext_options::current().chunk_send_rate as i32;
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
+        // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
+        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::RENDER_DISTANCE_RANGE.1 } else { 0 };
         cfg.setup = Some(Box::new(move |net, _| {
+            net.far_max = far_max;
+            net.far_threads = 1;
             net.chunk_send_rate = chunk_send_rate;
             // (HZ-2: Auto follows the single player's own acks; no bytes cap in memory)
             net.chunk_send_auto = chunk_send_auto;

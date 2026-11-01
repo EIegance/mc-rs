@@ -171,8 +171,12 @@ impl Net {
         }
         let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
         let tick = self.ticks;
-        let pkt = data::chunk_packet(world, key.0, key.1, true, 0);
-        self.send(idx, tick, &pkt);
+        // (SRV-RD: a chunk that stays inside the player's far ring is kept by the client as a far chunk)
+        let pending = self.players[idx].pending_chunks.contains(&key);
+        if !self.far_keeps_left_chunk(idx, key, pending) {
+            let pkt = data::chunk_packet(world, key.0, key.1, true, 0);
+            self.send(idx, tick, &pkt);
+        }
         let h = self.chunk_map.holders.get_mut(&key).unwrap();
         h.players.retain(|&p| p != eid);
         if let Some(i) = self.players[idx].pending_chunks.iter().position(|&c| c == key) {
@@ -548,6 +552,10 @@ impl Net {
         self.drain_changes(world);
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
         let v = self.chunk_map.view_distance;
+        // (SRV-RD: the client starts a new world: it holds no far chunk)
+        if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
+            self.far_reset(idx);
+        }
         // the performance layer: the view square and a margin are about to be generated
         world.prefetch_around(cx, cz, v + 2);
         for gx in cx - v..=cx + v {
@@ -601,6 +609,7 @@ impl Net {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         let far = !(dx * dx + dz * dz < 64.0);
         if far {
+            self.far_begin_move(idx, cx, cz);
             let (ox, oz) = ((tx as i32) >> 4, (tz as i32) >> 4);
             let v = self.chunk_map.view_distance;
             let (ddx, ddz) = (cx - ox, cz - oz);
@@ -616,10 +625,12 @@ impl Net {
                         }
                     }
                 }
+                self.far_end_move(idx);
                 self.track_new_loaded_chunks(world, eid, x, z);
                 self.players[idx].tracked_x = x;
                 self.players[idx].tracked_z = z;
             }
+            self.far_end_move(idx);
         }
         // the world's player positions (random ticks, spawning) follow
         // (a player that left the End is off the list already)

@@ -106,6 +106,30 @@ pub fn chunk_packet_parts(world: &World, cx: i32, cz: i32, full: bool, sections:
     (p, bytes)
 }
 
+/// One chunk of the far ring (SRV-RD) as a bulk packet with its data compressed, and the raw bytes before compression. The chunk is a viewer's
+/// copy read from the save: nothing about it is in a `World`.
+pub fn far_chunk_packet(chunk: &Chunk, cx: i32, cz: i32, has_sky: bool) -> (WorldChunks, usize) {
+    let (bytes, secs, upper) = write_chunk_data(chunk, true, 65535, has_sky);
+    let raw = bytes.len();
+    let compressed = deflate_into_input_sized(&bytes);
+    let p = WorldChunks {
+        chunkX: Some(vec![cx]),
+        chunkZ: Some(vec![cz]),
+        sections: Some(vec![secs]),
+        sectionsWithBlockIdsUpper: Some(vec![upper]),
+        size: compressed.len() as i32,
+        compressedData: Some(compressed),
+        data: None,
+        light: has_sky,
+    };
+    (p, raw)
+}
+
+/// The packet that makes a client drop chunk (cx, cz) (`WorldChunkPacket(chunk, true, 0)`), without needing the chunk.
+pub fn unload_packet(cx: i32, cz: i32) -> WorldChunk {
+    WorldChunk { chunkX: cx, chunkZ: cz, sectionsWithData: 0, sectionsWithBlockIdsUpper: 0, compressedSize: 0, compressedData: Some(Vec::new()), data: Some(Vec::new()), full: true }
+}
+
 /// `new WorldChunksPacket(chunks)`.
 pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
     let (mut p, all) = chunks_packet_parts(world, chunks);

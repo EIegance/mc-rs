@@ -50,6 +50,9 @@ pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
 pub mod chunk_pace_net;
+pub mod far_ring;
+#[cfg(test)]
+mod far_ring_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
@@ -219,6 +222,8 @@ pub struct ServerPlayer {
     pub biomes: biome_net::BiomeLink,
     /// `MCRS|Chunks` (HZ-2): the client registered the channel and the send rate its acks adapt (see `chunk_pace_net`).
     pub pace: chunk_pace_net::PaceLink,
+    /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
+    pub far: far_ring::FarLink,
     /// `MCRS|Content` (ST-3): the content packs this client was offered (see `content_net`).
     pub content: content_net::ContentLink,
     pub(crate) content_offer: Option<std::sync::Arc<mc_content::wire::ServerOffer>>,
@@ -236,6 +241,7 @@ impl ServerPlayer {
             name,
             ip: None,
             pending_chunks: Vec::new(),
+            far: Default::default(),
             #[cfg(feature = "perf-layer")]
             deferred: Vec::new(),
             tracked_x: 0.0,
@@ -404,6 +410,14 @@ pub struct Net {
     pub memory_raw_chunks: bool,
     /// With Auto: the most raw (uncompressed) chunk bytes a player is sent in a tick, for a thin link (0: no cap, the integrated server).
     pub chunk_bytes_cap: usize,
+    /// `max-lod-render-distance` (SRV-RD, extension, 0 = off = vanilla): the farthest chunk, past `view-distance`, a client is sent from the save (`far_ring`).
+    pub far_max: i32,
+    /// Reader threads of the far ring.
+    pub far_threads: usize,
+    /// The far ring's brake: it follows the server's tick times.
+    pub far_brake: mc_net::far_ring::Brake,
+    pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
+    pub far_stats: far_ring::FarStats,
     /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
     pub(crate) chunks_raw_last: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
@@ -566,6 +580,11 @@ impl Net {
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
+            far_max: 0,
+            far_threads: 2,
+            far_brake: Default::default(),
+            far_pool: None,
+            far_stats: Default::default(),
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
@@ -1081,6 +1100,8 @@ impl Net {
         // WG-E2: a world with band biomes: the client gets the definitions before its chunks and the cells right after each chunk packet
         self.biomes_tick(world, idx);
         self.content_tick(idx);
+        // (SRV-RD: the far ring works only on ticks with no real chunk waiting or sent)
+        let mut real_busy = !self.players[idx].pending_chunks.is_empty();
         if !self.players[idx].pending_chunks.is_empty() {
             let mut list: Vec<(i32, i32)> = Vec::new();
             let mut entities: Vec<(i32, i32, i32)> = Vec::new();
@@ -1129,6 +1150,8 @@ impl Net {
                 }
             }
         }
+        real_busy |= !self.players[idx].pending_chunks.is_empty();
+        self.far_tick(world, idx, p.base.x, p.base.z, real_busy);
         // WG-D5: a world with bands: the bounds are announced, and the band sections in the player's vertical window are sent
         self.proto2_tick(world, idx, (p.base.x, p.base.y, p.base.z));
         // a player that has done nothing for `player-idle-timeout` minutes is kicked (`getPlayerIdleTimeout() * 1000 * 60` is an int)
@@ -1851,6 +1874,7 @@ impl Server {
     /// `getConnection().tick()`, after every world's tick, entities and tracker and before the connections' handlers tick
     /// (`IntegratedConnectionListener.tick`: a pending local login, then the handlers - the new one included).
     pub fn tick_with(&mut self, connection: impl FnOnce(&mut Server)) {
+        let started = std::time::Instant::now();
         self.with_net(|net, world| {
             net.ticks += 1;
             // (`MinecraftServer.tick`: the profiler starts at the first tick after `/debug start`)
@@ -1926,6 +1950,11 @@ impl Server {
         let t = self.net().ticks;
         for line in lines {
             console::run(self, &line, t);
+        }
+        // (SRV-RD: the far ring's brake follows the work of the tick)
+        let net = self.net();
+        if net.far_max > 0 {
+            net.far_brake.tick(started.elapsed().as_secs_f32() * 1000.0);
         }
     }
 }

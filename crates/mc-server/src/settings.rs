@@ -119,8 +119,9 @@ pub struct DedicatedSettings {
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits, 0..=20 (1 is half a heart;
     /// blazes take at least 3). Default 1; 0 is vanilla. Read only when the file has the key, and never written back.
     pub snow_golem_damage: i32,
-    /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
-    /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
+    /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
+    /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
+    /// when the file lacks the key) = off = vanilla.
     pub max_lod_render_distance: i32,
     /// The extension `simulation-distance` (D1; not a vanilla property): None when absent, which is vanilla (7) and leaves the
     /// file as vanilla writes it; read (and written back) only when the file has it.
@@ -420,7 +421,7 @@ impl DedicatedSettings {
             v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
         if self.max_lod_render_distance > 0 {
-            v.push(format!("max-lod-render-distance={}: stored for the future level-of-detail renderer, it has no effect yet", self.max_lod_render_distance));
+            v.push(format!("max-lod-render-distance={}: an extension, the far ring: Rust clients are sent the saved chunks past view-distance, up to their render distance (vanilla clients are not)", self.max_lod_render_distance));
         }
         v
     }
