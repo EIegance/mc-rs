@@ -81,10 +81,12 @@ pub const MARK_NAMES: [[&str; CAUSES]; 4] = [
 pub const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 /// ... or this long at most since its first mark, then it is compiled (the world may change every tick: lava, water).
 pub const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(2000);
-/// A far section in view that a neighbouring chunk's arrival or departure marks again: the arrivals of a row of chunks take a few ticks, one
-/// compile after them instead of one after each (these two numbers are the quiet moment and the most it waits).
+/// A far section in view that a chunk's departure marks again: the quiet moment and the most it waits.
 pub const SETTLE_QUIET_VISIBLE: std::time::Duration = std::time::Duration::from_millis(120);
 pub const SETTLE_MAX_VISIBLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// A far section that a neighbouring chunk's arrival marks again waits until the columns round it are there (or will not come), at most this
+/// long: the chunks of a row take a second to arrive (they are generated), and a compile after each was 3 compiles a section.
+pub const SETTLE_RING_MAX: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// The most sections a column can have (`WorldBounds`: 8 below the core band, 16 in it, 16 above).
 pub const MAX_SY: usize = 40;
@@ -212,6 +214,8 @@ struct Settle {
     first: std::time::Instant,
     last: std::time::Instant,
     cause: Cause,
+    /// Marked by an arrival: waits for the columns round it.
+    ring: bool,
 }
 
 /// The bounds `RenderChunk.setOrigin` computes: the section grown by 6 blocks (`float` 6.0).
@@ -459,6 +463,7 @@ impl MeshQueue {
             if let Some(st) = self.gate.as_mut().and_then(|g| g.settle.get_mut(&key)) {
                 if compiled && settles {
                     st.last = now;
+                    st.ring |= Self::needs_ring(cause);
                     self.stats.settle_merged += 1;
                     return;
                 }
@@ -486,7 +491,7 @@ impl MeshQueue {
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 if let Some(g) = self.gate.as_mut() {
-                    g.settle.insert(key, Settle { seq, first: now, last: now, cause });
+                    g.settle.insert(key, Settle { seq, first: now, last: now, cause, ring: Self::needs_ring(cause) });
                 }
                 self.stats.marks[cause as usize] += 1;
                 self.stats.settled += 1;
@@ -522,6 +527,11 @@ impl MeshQueue {
         }
     }
 
+    /// Whether the cause is the arrival of data round the section (the columns that are still to come mark it again).
+    fn needs_ring(cause: Cause) -> bool {
+        matches!(cause, Cause::Neighbour | Cause::Biome | Cause::Bands)
+    }
+
     /// Lean marking on or off (the performance layer's fill gate must be on too; `set_gate`).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_lean(&mut self, on: bool) {
@@ -531,17 +541,33 @@ impl MeshQueue {
     /// Moves the settling sections that are quiet, waited `SETTLE_MAX` (shorter in view) or came within 16 blocks of `cam` into the dirty list, with the
     /// `seq` of their first mark. Returns how many. Called once a frame (it looks at the sections at most every 5 ms).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-    pub fn release_settled(&mut self, now: std::time::Instant, cam: (f64, f64, f64)) -> usize {
+    pub fn release_settled(&mut self, now: std::time::Instant, cam: (f64, f64, f64), ring_ready: &dyn Fn(i32, i32) -> bool) -> usize {
         self.cam = cam;
         let Some(g) = self.gate.as_ref() else { return 0 };
         if g.settle.is_empty() || g.settle_checked.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(5)) {
             return 0;
         }
         let mut go: Vec<(u64, Key, Cause)> = Vec::new();
+        // (a column's answer is the same for its sections)
+        let mut ring: HashMap<(i32, i32), bool> = HashMap::default();
         for (&key, st) in &g.settle {
+            let visible = self.is_visible(key);
             // (in view the wait is short; a section that came into view has waited longer than that already)
-            let (quiet, most) = if self.is_visible(key) { (SETTLE_QUIET_VISIBLE, SETTLE_MAX_VISIBLE) } else { (SETTLE_QUIET, SETTLE_MAX) };
-            if now.saturating_duration_since(st.last) >= quiet || now.saturating_duration_since(st.first) >= most || Self::squared_distance(key, cam) <= 256.0 {
+            let (quiet, most) = match (st.ring, visible) {
+                (true, _) => (SETTLE_RING_MAX, SETTLE_RING_MAX),
+                (false, true) => (SETTLE_QUIET_VISIBLE, SETTLE_MAX_VISIBLE),
+                (false, false) => (SETTLE_QUIET, SETTLE_MAX),
+            };
+            let waited = now.saturating_duration_since(st.first);
+            let release = if Self::squared_distance(key, cam) <= 256.0 || waited >= most {
+                true
+            } else if st.ring {
+                // the arrivals round it are all in: nothing more will mark it
+                *ring.entry((key.0, key.2)).or_insert_with(|| (-1..=1).all(|dz| (-1..=1).all(|dx| ring_ready(key.0 + dx, key.2 + dz))))
+            } else {
+                now.saturating_duration_since(st.last) >= quiet
+            };
+            if release {
                 go.push((st.seq, key, st.cause));
             }
         }
@@ -2092,6 +2118,13 @@ mod tests {
 
     // ---- lean marking (mesh-waste)
 
+    /// The culling flag of a section (cull retests a visible one only every 16th pass).
+    fn set_vis(m: &mut MeshQueue, key: Key, on: bool) {
+        for _ in 0..16 {
+            m.cull(std::iter::once(key), |_| on);
+        }
+    }
+
     fn lean_q() -> MeshQueue {
         let mut m = q();
         m.set_gate(true);
@@ -2175,44 +2208,44 @@ mod tests {
         m.set_gate(true);
         m.set_lean(true);
         m.fake_now = Some(t0);
-        m.cull(std::iter::once(far), |_| false);
+        set_vis(&mut m, far, false);
         assert!(!m.is_visible(far));
-        m.release_settled(t0, cam);
+        m.release_settled(t0, cam, &all);
         // marked again: settling, not dirty
         m.notify_position_as(160, 70, 160, Cause::Block, &all);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1);
-        assert_eq!(m.release_settled(at(100), cam), 0);
+        assert_eq!(m.release_settled(at(100), cam, &all), 0);
         // another mark renews the wait
         m.fake_now = Some(at(250));
         m.notify_position_as(160, 70, 160, Cause::Light, &all);
-        assert_eq!(m.release_settled(at(400), cam), 0, "150 ms since the last mark");
+        assert_eq!(m.release_settled(at(400), cam, &all), 0, "150 ms since the last mark");
         let n = m.settling_len();
-        assert_eq!(m.release_settled(at(600), cam), n, "quiet for 350 ms");
+        assert_eq!(m.release_settled(at(600), cam, &all), n, "quiet for 350 ms");
         assert!(m.is_dirty(far) && m.settling_len() == 0);
         // marks every 100 ms: released at 2 s whatever
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.cull(std::iter::once(far), |_| false);
+        set_vis(&mut m, far, false);
         for k in 0..19 {
             m.fake_now = Some(at(1000 + k * 100));
             m.notify_position_as(160, 70, 160, Cause::Block, &all);
-            assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam), 0, "k {k}");
+            assert_eq!(m.release_settled(at(1000 + k * 100 + 50), cam, &all), 0, "k {k}");
         }
-        assert!(m.release_settled(at(1000 + 2000), cam) >= 1, "SETTLE_MAX");
+        assert!(m.release_settled(at(1000 + 2000), cam, &all) >= 1, "SETTLE_MAX");
         // it comes into view while it settles: the short wait applies (120 ms quiet)
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.cull(std::iter::once(far), |_| false);
+        set_vis(&mut m, far, false);
         m.fake_now = Some(at(5000));
         m.notify_position_as(160, 70, 160, Cause::Block, &all);
         assert!(m.settling_len() >= 1);
-        m.cull(std::iter::once(far), |_| true);
-        assert_eq!(m.release_settled(at(5060), cam), 0, "60 ms since the mark");
-        assert!(m.release_settled(at(5130), cam) >= 1, "it came into view, quiet for 130 ms");
+        set_vis(&mut m, far, true);
+        assert_eq!(m.release_settled(at(5060), cam, &all), 0, "60 ms since the mark");
+        assert!(m.release_settled(at(5130), cam, &all) >= 1, "it came into view, quiet for 130 ms");
         // in view: a neighbour's arrival settles shortly, a block change does not
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.cull(std::iter::once(far), |_| true);
+        set_vis(&mut m, far, true);
         m.fake_now = Some(at(5500));
         m.notify_position_as(160, 70, 160, Cause::Block, &all);
         assert!(m.is_dirty(far) && m.settling_len() == 0, "a block change in view is compiled at once");
@@ -2220,18 +2253,27 @@ mod tests {
         m.compiled(far, false);
         m.notify_chunk_arrived(9, 10, &all);
         assert!(!m.is_dirty(far) && m.settling_len() >= 1, "a neighbour's arrival waits");
-        assert_eq!(m.release_settled(at(5560), cam), 0);
-        assert!(m.release_settled(at(5700), cam) >= 1);
+        // ... until the columns round it are there (a column still to come: not yet), at most SETTLE_RING_MAX
+        let missing = |x: i32, z: i32| (x, z) != (11, 11);
+        assert_eq!(m.release_settled(at(5560), cam, &missing), 0);
+        assert_eq!(m.release_settled(at(6900), cam, &missing), 0, "1.4 s, the column has not come");
+        assert!(m.release_settled(at(7100), cam, &missing) >= 1, "SETTLE_RING_MAX");
+        let _ = m.take_next(cam, false);
+        m.compiled(far, false);
+        m.fake_now = Some(at(8000));
+        m.notify_chunk_arrived(9, 10, &all);
+        assert!(!m.is_dirty(far) && m.settling_len() >= 1);
+        assert!(m.release_settled(at(8010), cam, &all) >= 1, "the ring is complete: nothing more will mark it");
         // pruned with its column
         let _ = m.take_next(cam, false);
         m.compiled(far, false);
-        m.cull(std::iter::once(far), |_| false);
+        set_vis(&mut m, far, false);
         m.fake_now = Some(at(6000));
         m.notify_position_as(160, 70, 160, Cause::Block, &all);
         assert!(m.settling_len() >= 1);
         m.prune_columns(|x, z| (x, z) == (10, 10));
         assert_eq!(m.settling_len(), 0);
-        assert_eq!(m.release_settled(at(9000), cam), 0);
+        assert_eq!(m.release_settled(at(9000), cam, &all), 0);
         // a near section is never put to settle
         let near = (0, 4, 0);
         let mut n = q();
@@ -2240,7 +2282,7 @@ mod tests {
         n.compiled(near, false);
         n.set_gate(true);
         n.set_lean(true);
-        n.cull(std::iter::once(near), |_| false);
+        set_vis(&mut n, near, false);
         n.notify_position_as(8, 70, 8, Cause::Block, &all);
         assert!(n.is_dirty(near) && n.settling_len() == 0);
     }

@@ -1852,7 +1852,7 @@ impl Game {
         #[cfg(feature = "perf-layer")]
         self.release_held(cam, frustum);
         #[cfg(feature = "perf-layer")]
-        self.mesh.release_settled(std::time::Instant::now(), self.pos);
+        self.release_settled_sections();
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
         crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
@@ -2142,6 +2142,23 @@ impl Game {
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
         let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready);
+    }
+
+    /// Lean marking: the far sections that a neighbour's arrival marked again are compiled once the columns round them are in (or will not
+    /// come), the others after a quiet moment (`MeshQueue::release_settled`).
+    #[cfg(feature = "perf-layer")]
+    fn release_settled_sections(&mut self) {
+        let now = std::time::Instant::now();
+        if self.mesh.settling_len() == 0 {
+            self.mesh.release_settled(now, self.pos, &|_, _| true);
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        let chunks = w.chunk_map();
+        let confirmed = self.mesh.gate_confirmed();
+        let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
+        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        self.mesh.release_settled(now, self.pos, &ring_ready);
     }
 
     /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option
