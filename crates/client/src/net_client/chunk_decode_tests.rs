@@ -115,8 +115,8 @@ fn old_and_new(has_sky: bool, dimension: i32, bounds: Option<WorldBounds>, build
     let body = wire(&p)[1..].to_vec();
     let Ok(Decoded::Bulk { p: q, mut built, env }) = decode(56, &body, build_for.unwrap_or(env_now)) else { panic!("a bulk packet") };
     let mut events = Vec::new();
-    for i in 0..COLS.len() {
-        events.push(insert_column(&mut new, &q, i, built[i].take(), env).expect("a column"));
+    for (i, column) in built.iter_mut().enumerate() {
+        events.push(insert_column(&mut new, &q, i, column.take(), env).expect("a column"));
     }
     (old, new, old_events, events)
 }
@@ -171,8 +171,8 @@ fn a_column_the_world_has_already_is_rewritten_in_place() {
     let body = wire(&p)[1..].to_vec();
     let env = Env { has_sky: true, bounds: WorldBounds::VANILLA };
     let Ok(Decoded::Bulk { p: q, mut built, env }) = decode(56, &body, env) else { panic!("a bulk packet") };
-    for i in 0..COLS.len() {
-        insert_column(&mut new, &q, i, built[i].take(), env).unwrap();
+    for (i, column) in built.iter_mut().enumerate() {
+        insert_column(&mut new, &q, i, column.take(), env).unwrap();
     }
     same_world(&old, &new, &COLS);
     assert!(new.be_list.is_empty(), "the old chunk's block entities are forgotten");
