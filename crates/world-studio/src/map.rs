@@ -298,6 +298,9 @@ pub struct MapEngine {
     h_req: HashSet<(i32, i32)>,
     b_out: usize,
     h_out: usize,
+    /// The view (and epoch) `want` last asked everything of: asking again for the same one finds nothing missing, so it is skipped
+    /// (the walk over every chunk of the view and two set lookups per chunk, on every frame, was most of an idle frame).
+    want_done: Option<(ChunkRect, u64)>,
     /// Bumped whenever the cache changed (the picture must be made again).
     pub revision: u64,
     pub timing: Timing,
@@ -338,6 +341,7 @@ impl MapEngine {
             h_req: HashSet::new(),
             b_out: 0,
             h_out: 0,
+            want_done: None,
             revision: 0,
             timing: Timing::default(),
             failure: None,
@@ -423,6 +427,9 @@ impl MapEngine {
         for (i, v) in [rect.x0, rect.z0, rect.x1, rect.z1].into_iter().enumerate() {
             self.shared.view[i].store(v, Ordering::Relaxed);
         }
+        if self.want_done == Some((rect, self.epoch)) {
+            return;
+        }
         let (mx, mz) = rect.centre();
         let by_distance = |a: &(i32, i32), b: &(i32, i32)| {
             let d = |c: &(i32, i32)| (c.0 as f64 - mx).powi(2) + (c.1 as f64 - mz).powi(2);
@@ -440,6 +447,7 @@ impl MapEngine {
                 }
             }
         }
+        self.want_done = Some((rect, self.epoch));
         if missing_b.is_empty() && missing_h.is_empty() {
             return;
         }
@@ -496,7 +504,9 @@ impl MapEngine {
                     self.h_out = self.h_out.saturating_sub(1);
                     n += 1;
                 }
-                Msg::Skipped { epoch, kind, cx, cz } if epoch == self.epoch => match kind {
+                Msg::Skipped { epoch, kind, cx, cz } if epoch == self.epoch => {
+                    self.want_done = None;
+                    match kind {
                     Kind::Biomes => {
                         self.b_req.remove(&(cx, cz));
                         self.b_out = self.b_out.saturating_sub(1);
@@ -505,7 +515,8 @@ impl MapEngine {
                         self.h_req.remove(&(cx, cz));
                         self.h_out = self.h_out.saturating_sub(1);
                     }
-                },
+                    }
+                }
                 Msg::Failed { epoch, text } if epoch == self.epoch => {
                     self.failure = Some(text);
                 }
@@ -540,6 +551,7 @@ impl MapEngine {
             return;
         }
         let wide = ChunkRect { x0: keep.x0 - 32, z0: keep.z0 - 32, x1: keep.x1 + 32, z1: keep.z1 + 32 };
+        self.want_done = None;
         self.chunks.retain(|&(x, z), _| wide.contains(x, z));
         self.b_req.retain(|&(x, z)| wide.contains(x, z));
         self.h_req.retain(|&(x, z)| wide.contains(x, z));
@@ -1013,6 +1025,34 @@ mod tests {
         assert_eq!((c.ground[0], c.surface[0]), (40, 62));
         assert_eq!((c.ground[1], c.surface[1]), (90, 90));
         assert_eq!((c.ground[16], c.surface[16]), (0, 0));
+    }
+
+    #[test]
+    fn asking_for_the_same_view_again_queues_nothing_and_a_new_view_or_epoch_asks_again() {
+        let mut e = MapEngine::new(1);
+        let base = GenConfig::default();
+        // (no spec yet: nothing to ask)
+        e.want(ChunkRect { x0: 0, z0: 0, x1: 1, z1: 1 });
+        assert_eq!(e.pending(), 0);
+        e.set_inputs(1, &base);
+        let view = ChunkRect { x0: 0, z0: 0, x1: 3, z1: 3 };
+        e.want(view);
+        let first = e.pending();
+        assert_eq!(first, 32, "16 chunks, colours and heights");
+        e.want(view);
+        assert_eq!(e.pending(), first, "the same view again asks for nothing");
+        // a wider view asks for the new chunks only
+        e.want(ChunkRect { x0: 0, z0: 0, x1: 4, z1: 3 });
+        assert_eq!(e.pending(), first + 8);
+        // a new epoch (the cache was emptied) asks for everything again
+        let mut l = base.clone();
+        l.layers.zoom_count = 6;
+        assert_eq!(e.set_inputs(1, &l), Change::All);
+        e.want(ChunkRect { x0: 0, z0: 0, x1: 4, z1: 3 });
+        assert_eq!(e.pending(), 40);
+        // an empty view does not crash
+        e.want(ChunkRect { x0: 5, z0: 5, x1: 4, z1: 4 });
+        assert_eq!(e.pending(), 40);
     }
 
     #[test]

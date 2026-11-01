@@ -13,6 +13,7 @@ mod caves2_ui;
 mod caves_ui;
 mod curve_ui;
 mod flythrough;
+mod framelog;
 mod gizmo;
 mod gradient;
 mod gen3d;
@@ -164,6 +165,8 @@ struct App {
     confirm: Option<Action>,
     allow_close: bool,
     last_title: String,
+    /// MC_STUDIO_FRAMELOG: the frame timings.
+    framelog: Option<framelog::FrameLog>,
     /// MC_STUDIO_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
     /// The 2D seed map of the preview pane (WG-B2).
@@ -310,6 +313,7 @@ impl App {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
@@ -1089,7 +1093,31 @@ impl eframe::App for App {
         storage.set_string(UI_STATE_KEY, self.ui_state());
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(log) = self.framelog.as_mut() {
+            log.begin(ui.ctx());
+        }
+        self.ui_body(ui, frame);
+        if let Some(log) = self.framelog.as_mut() {
+            log.end();
+        }
+    }
+
+    /// MC_STUDIO_HOVER=x,y: the pointer is put there once and rests (a screenshot with a tooltip showing).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Some((x, y)) = std::env::var("MC_STUDIO_HOVER").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))) {
+            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            SENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl App {
+    fn ui_body(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let now = ctx.input(|i| i.time);
@@ -1112,25 +1140,32 @@ impl eframe::App for App {
         self.publish_profiles(ctx);
         self.shell.publish_flags(ctx);
 
+        // (the sidebar's and the summary's page counts are worked out once per edit, not once per frame)
+        ui_pages::set_stats_stamp(Some(format!("{}|{:?}|{}|{}", self.editor.hash(), self.vanilla.0, self.editor.issues().len(), self.reg_ids.len())));
+
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
             theme::apply(ctx, p);
             self.applied_dark = Some(p.dark);
         }
 
+        framelog::lap("pre");
         let mut action = None;
         egui::Panel::top("header").exact_size(34.0).frame(egui::Frame::NONE).show(ui, |ui| {
             self.header(ui, p);
         });
+        framelog::lap("header");
         let bar = if p.dark { Color32::from_gray(34) } else { Color32::from_gray(214) };
         egui::Panel::top("menu").exact_size(26.0).frame(egui::Frame::NONE.fill(bar).inner_margin(egui::Margin::symmetric(8, 1))).show(ui, |ui| {
             action = self.menu_bar(ui);
         });
+        framelog::lap("menu");
         egui::Panel::bottom("status").exact_size(24.0).frame(egui::Frame::NONE).show(ui, |ui| {
             theme::status_bar(ui, &self.tex, p);
             self.status_bar(ui);
         });
 
+        framelog::lap("status");
         let mut ops = Vec::new();
         let mut pack_actions: Vec<content_ui::PackAction> = Vec::new();
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -1162,12 +1197,14 @@ impl eframe::App for App {
                 Some(i) => Dest::Coming(i),
                 None => Dest::Page(self.page),
             };
+            framelog::lap("backdrop");
             let mut picked = None;
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left));
             if let Some(d) = self.shell.sidebar(&mut lui, current, &cx) {
                 picked = Some(d);
             }
 
+            framelog::lap("sidebar");
             // live mode: the server panel on top of the pages
             let mut pages = mid;
             if let Some(live) = self.live.as_mut() {
@@ -1266,10 +1303,12 @@ impl eframe::App for App {
                 self.page = page;
             }
 
+            framelog::lap("pages");
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right));
             rui.set_clip_rect(right.expand2(egui::vec2(0.0, 4.0)));
             Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock_big, ore_focus, self.gizmo_carver, &self.source, &self.editor, &mut rui, &cx, &mut ops);
 
+            framelog::lap("preview");
             // thin rules between the columns; the right one is the splitter that sizes the preview dock
             let rule = if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) };
             let split = egui::Rect::from_min_max(egui::pos2(right.min.x - 12.0, body.min.y), egui::pos2(right.min.x - 2.0, body.max.y));
@@ -1290,7 +1329,9 @@ impl eframe::App for App {
             }
         });
 
+        framelog::lap("splitter");
         self.apply(ops, now);
+        framelog::lap("apply");
         for a in pack_actions {
             self.run_pack_action(a);
         }
@@ -1298,6 +1339,7 @@ impl eframe::App for App {
             self.request(ctx, a);
         }
         self.dialogs(ctx);
+        framelog::lap("dialogs");
         shell::help_window(ctx, &mut self.shell.show_help);
         if self.shell.show_history {
             let ro = self.read_only();
@@ -1306,20 +1348,6 @@ impl eframe::App for App {
         self.screenshot(ctx);
     }
 
-    /// MC_STUDIO_HOVER=x,y: the pointer is put there once and rests (a screenshot with a tooltip showing).
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if SENT.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        if let Some((x, y)) = std::env::var("MC_STUDIO_HOVER").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))) {
-            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
-            SENT.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(12.0);
@@ -2018,6 +2046,7 @@ mod tests {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
@@ -2173,6 +2202,7 @@ mod tests {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
             view3d: view3d::View3d::new(),
