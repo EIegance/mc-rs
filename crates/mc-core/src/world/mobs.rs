@@ -753,7 +753,8 @@ impl World {
         let looting = attacker.filter(|a| a.player).map_or(0, |a| a.looting);
         // (ST-6) the content packs' table of this mob: its drops, equipment, rare drop and music disc; none = the 1.6.4 code
         let table = self.mob_table(l);
-        if !l.baby && self.game_rules.get_bool("doMobLoot") {
+        // (`bp_baby_zombies`: a zombie-type baby drops as an adult, else a baby drops nothing)
+        if (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
             // (ST-5) a variant's own drops, instead of the base mob's or after them
             let variant = if self.variants.is_some() { self.variant_of(l) } else { None };
             if !variant.as_ref().is_some_and(|v| v.replace_drops) {
@@ -1001,10 +1002,12 @@ impl World {
         }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
-            if mob_xp && l.player_hit_timer > 0 && !l.baby && self.game_rules.get_bool("doMobLoot") {
+            // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
+            if mob_xp && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
                 // (ST-6) the table's experience, else the mob's own
                 let table_xp = self.mob_table_xp(e, l);
-                let own = table_xp.unwrap_or(l.xp_drop);
+                let base = table_xp.unwrap_or(l.xp_drop);
+                let own = if l.baby { crate::bp_ext::baby::child_xp(base) } else { base };
                 let mut xp = match own {
                     _ if table_xp.is_some() => own,
                     -1 => 1 + self.random.next_int_bounded(3),

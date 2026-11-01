@@ -33,12 +33,14 @@ pub enum Feature {
     WitherRose,
     Observer,
     Stonecutter,
+    /// Server-only (no flag bit): baby zombies, pigmen and villager zombies drop and give experience as adults do.
+    BabyZombies,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 30] = [
+const TABLE: [(Feature, &str, Option<u8>); 31] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -69,6 +71,7 @@ const TABLE: [(Feature, &str, Option<u8>); 30] = [
     (Feature::WitherRose, "bp_wither_rose", Some(15)),
     (Feature::Observer, "bp_observer", Some(16)),
     (Feature::Stonecutter, "bp_stonecutter", Some(17)),
+    (Feature::BabyZombies, "bp_baby_zombies", None),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -82,10 +85,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 30] = {
-        let mut all = [Feature::GhastAim; 30];
+    pub const ALL: [Feature; 31] = {
+        let mut all = [Feature::GhastAim; 31];
         let mut i = 0;
-        while i < 30 {
+        while i < 31 {
             all[i] = TABLE[i].0;
             i += 1;
         }

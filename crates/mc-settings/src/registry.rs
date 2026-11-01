@@ -853,6 +853,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_boats", BackportGameplay, "Modern Boats", "Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal.")
         .integrated("bp-boats")
         .at(U::Backports, "Gameplay"),
+    bp("bp_baby_zombies", BackportGameplay, "Baby Zombie Drops", "Baby zombies, zombie pigmen and zombie villagers drop their loot, what they picked up, and experience, as adults do.")
+        .integrated("bp-baby-zombies")
+        .at(U::Backports, "Gameplay"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
         .integrated("bp-inverted-detector")
