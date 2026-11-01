@@ -110,7 +110,7 @@ Saves and options go to the "game" folder next to play.bat.
 def build_cmd(cargo, profile):
     """The cargo command of the player build: every program the zip ships, with the shipped features, in that profile."""
     return [cargo, "build", "--profile", profile, "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
-            "-p", "world-studio", "-p", "installer", "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"]
+            "-p", "world-studio", "-p", "installer", "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimalloc,client/mimalloc"]
 
 
 def main(argv):

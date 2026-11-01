@@ -70,6 +70,15 @@ pub fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
     c
 }
 
+/// HZ-4: the chunk data of a memory connection, uncompressed: a 0 byte (no zlib stream starts with it) and the bytes.
+/// `mc_net::packets` reads this form as well as zlib.
+pub fn store_uncompressed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    out.push(mc_net::packets::RAW_CHUNK_MARKER);
+    out.extend_from_slice(bytes);
+    out
+}
+
 /// `new WorldChunkPacket(chunk, full, sections)`.
 pub fn chunk_packet(world: &World, cx: i32, cz: i32, full: bool, sections: i32) -> WorldChunk {
     let (mut p, bytes) = chunk_packet_parts(world, cx, cz, full, sections);
