@@ -123,6 +123,31 @@ fn got(s: &mut Stage, from: usize) -> Vec<Got> {
     out
 }
 
+fn loaded_keys(s: &Stage) -> HashSet<(i32, i32)> {
+    s.server.world.chunk_map().keys().copied().collect()
+}
+
+/// The ring loaded nothing into the world: the same world, player and ticks without the ring (`max-lod-render-distance` 0) hold the same chunks. (The
+/// world loads some of its own: the spawn search, the real view and what the performance layer reads ahead.)
+fn assert_ring_loaded_nothing(dir: &Path, s: &mut Stage, rd: i32) {
+    let ticks = s.server.net().ticks + 40;
+    while s.server.net().ticks < ticks {
+        s.server.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let on = loaded_keys(s);
+    let mut off = stage(dir, 0, rd, true);
+    assert_eq!(off.center, s.center, "the same world puts the player in the same chunk");
+    while off.server.net().ticks < ticks {
+        off.server.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(off.server.net().far_stats.reads, 0);
+    let off_keys = loaded_keys(&off);
+    let extra: Vec<(i32, i32)> = on.difference(&off_keys).copied().collect();
+    assert!(extra.is_empty(), "the ring made the world load {} chunks: {extra:?} (on {}, off {})", extra.len(), on.len(), off_keys.len());
+}
+
 fn sent_len(s: &mut Stage) -> usize {
     s.server.net().players[s.idx].sent.len()
 }
@@ -170,11 +195,7 @@ fn the_saved_chunks_past_the_view_reach_the_client_and_never_enter_the_world() {
     save_world(&tmp.0, 16);
     let mut s = stage(&tmp.0, 12, 24, true);
     let want = cells(s.center, 12);
-    // (what the world held before the ring ran: the spawn search and the real view load chunks of their own)
-    let snapshot = |s: &Stage| -> HashSet<(i32, i32)> { want.iter().copied().filter(|&(x, z)| s.server.world.is_chunk_loaded_at(x, z)).collect() };
-    let loaded_start = snapshot(&s);
     assert!(tick_until(&mut s, 60, |s| s.server.net().players[s.idx].pending_chunks.is_empty()));
-    let loaded_before = snapshot(&s);
     let ok = tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= want.len());
     assert!(ok, "only {} of {} far chunks", s.server.net().far_stats.sent, want.len());
     let list = got(&mut s, 0);
@@ -183,26 +204,8 @@ fn the_saved_chunks_past_the_view_reach_the_client_and_never_enter_the_world() {
     let first_far = list.iter().position(|g| matches!(g, Got::Mark(fr::Mark::Expect, _))).unwrap();
     let real_before: HashSet<(i32, i32)> = list[..first_far].iter().filter_map(|g| if let Got::Bulk(k) = g { Some(k.clone()) } else { None }).flatten().collect();
     assert!(real_before.len() >= ((2 * VIEW + 1) * (2 * VIEW + 1)) as usize, "the real view is sent before any far chunk ({})", real_before.len());
-    // not one far chunk (past the spawn search and the view's margin) is in the server's world
     let (cx, cz) = s.center;
-    for &(x, z) in &want {
-        if fr::distance(s.center, x, z) >= VIEW + 4 && !loaded_before.contains(&(x, z)) {
-            let eid = s.server.net().players[s.idx].eid;
-            let pos = match &s.server.world.entity_map[&eid] {
-                mc_core::entity::Entity::Player(p) => (p.base.x, p.base.z),
-                _ => unreachable!(),
-            };
-            assert!(
-                !s.server.world.is_chunk_loaded_at(x, z),
-                "far chunk ({x}, {z}) was loaded into the world during the ring; centre {:?}, player now at {pos:?}, {} loaded at the start, {} when the real view was in, {} now",
-                s.center,
-                loaded_start.len(),
-                loaded_before.len(),
-                snapshot(&s).len()
-            );
-        }
-    }
-    let _ = (cx, cz);
+    assert_ring_loaded_nothing(&tmp.0, &mut s, 24);
     // the data is the save's
     let (x, z) = (cx + 9, cz - 7);
     let disk = mc_core::blend::read_chunk_from_disk(&tmp.0, x, z).expect("saved");
@@ -235,10 +238,7 @@ fn a_chunk_the_save_lacks_is_skipped_and_nothing_is_generated() {
     tick_until(&mut s, 3, |s| s.server.net().far_stats.absent > 0 && s.server.net().far_pool_idle());
     assert_eq!(far_keys(&got(&mut s, 0)), have_on_disk, "the chunks the save holds, and no other");
     assert!(s.server.net().far_stats.absent > 0, "the misses were looked at");
-    let (cx, cz) = s.center;
-    for d in [10, 12, 14] {
-        assert!(!s.server.world.is_chunk_loaded_at(cx + d, cz), "no chunk was generated at {d}");
-    }
+    assert_ring_loaded_nothing(&tmp.0, &mut s, 14);
     // nothing was written to the save by the ring
     assert_eq!(region_files(&tmp.0), before);
 }
