@@ -5,7 +5,9 @@ use mc_core::deep_gen::{DeepGenerator, ROWS};
 use mc_core::overworld::OverworldGenerator;
 use mc_worldgen_config::*;
 use std::sync::Arc;
-use std::time::Instant;
+#[path = "support/cpu_time.rs"]
+mod cpu_time;
+use cpu_time::cpu_ns;
 
 const SEED: i64 = 20_261_029;
 const AIR: u8 = 0;
@@ -158,7 +160,7 @@ fn a_heavy_deep_config_costs_a_few_milliseconds_per_chunk() {
     assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
     let one = |extra: Vec<ExtraCarver>| {
         let g = DeepGenerator::new(SEED, &deep_with(extra), -128);
-        let t = Instant::now();
+        let t = cpu_ns();
         let mut n = 0;
         for cx in -3..3 {
             for cz in -3..3 {
@@ -166,10 +168,10 @@ fn a_heavy_deep_config_costs_a_few_milliseconds_per_chunk() {
             }
         }
         std::hint::black_box(n);
-        t.elapsed().as_secs_f64() * 1000.0 / 36.0
+        (cpu_ns() - t) / 1.0e6 / 36.0
     };
     let g = DeepGenerator::new(SEED, &d, -128);
-    let t = Instant::now();
+    let t = cpu_ns();
     let mut air = 0;
     for cx in -3..3 {
         for cz in -3..3 {
@@ -177,7 +179,7 @@ fn a_heavy_deep_config_costs_a_few_milliseconds_per_chunk() {
             std::hint::black_box(g.cell_tags(cx, cz));
         }
     }
-    let ms = t.elapsed().as_secs_f64() * 1000.0 / 36.0;
+    let ms = (cpu_ns() - t) / 1.0e6 / 36.0;
     let base = one(Vec::new());
     eprintln!("heavy deep config (8 new kinds, rules, tags, 2 mixes): {ms:.2} ms per chunk (column + tags); default deep column {base:.2} ms; air {air}");
     for kind in [ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Rifts, ExtraKind::Geode, ExtraKind::Recipe] {

@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 /// The stages the bench reports, in pipeline order.
@@ -103,14 +104,16 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 
 struct State {
     stack: Vec<Stage>,
-    mark: Option<Instant>,
+    mark: Option<u64>,
+    /// Read the thread's CPU time instead of the wall clock (`set_thread_cpu_clock`).
+    cpu_clock: bool,
     nanos: [u64; N],
     calls: [u64; N],
     under: [[u64; N]; N],
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { stack: Vec::new(), mark: None, nanos: [0; N], calls: [0; N], under: [[0; N]; N] }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { stack: Vec::new(), mark: None, cpu_clock: false, nanos: [0; N], calls: [0; N], under: [[0; N]; N] }) };
 }
 
 /// Turns the timers on or off (a scope entered while off stays inert).
@@ -136,12 +139,55 @@ pub fn scope(stage: Stage) -> Scope {
     Scope(true)
 }
 
+/// Makes this thread's timers read its CPU time (Linux, see `thread_cpu_ns`) instead of the wall clock, so that a cost ratio does not
+/// move with the other jobs on a loaded machine. Set it before the scopes are entered (the clocks are not mixed inside a scope).
+pub fn set_thread_cpu_clock(on: bool) {
+    STATE.with(|s| s.borrow_mut().cpu_clock = on);
+}
+
+/// Nanoseconds on the clock a thread's timers use: its CPU time when `cpu` (wall time where that is not available), else wall time.
+fn clock(cpu: bool) -> u64 {
+    if cpu {
+        if let Some(ns) = thread_cpu_ns() {
+            return ns;
+        }
+    }
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// The calling thread's CPU time in ns (`CLOCK_THREAD_CPUTIME_ID`, 64-bit Linux); `None` elsewhere.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn thread_cpu_ns() -> Option<u64> {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a valid, writable struct laid out like C's `struct timespec` on 64-bit Linux.
+    if unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) } != 0 {
+        return None;
+    }
+    Some(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+}
+
+/// The calling thread's CPU time in ns; `None` on this platform (the timers then use the wall clock).
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+pub fn thread_cpu_ns() -> Option<u64> {
+    None
+}
+
 fn enter(stage: Stage) {
-    let now = Instant::now();
     STATE.with(|s| {
         let s = &mut *s.borrow_mut();
+        let now = clock(s.cpu_clock);
         if let (Some(&top), Some(mark)) = (s.stack.last(), s.mark) {
-            s.nanos[top as usize] += (now - mark).as_nanos() as u64;
+            s.nanos[top as usize] += now.saturating_sub(mark);
             s.under[top as usize][stage as usize] += 1;
         }
         s.stack.push(stage);
@@ -151,11 +197,11 @@ fn enter(stage: Stage) {
 }
 
 fn leave() {
-    let now = Instant::now();
     STATE.with(|s| {
         let s = &mut *s.borrow_mut();
+        let now = clock(s.cpu_clock);
         if let (Some(top), Some(mark)) = (s.stack.pop(), s.mark) {
-            s.nanos[top as usize] += (now - mark).as_nanos() as u64;
+            s.nanos[top as usize] += now.saturating_sub(mark);
         }
         s.mark = Some(now);
     });

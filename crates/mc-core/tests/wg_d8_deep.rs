@@ -1,6 +1,9 @@
 //! The deep band's generator in a world (world gen project, WG-D8): pristine sections are made from the seed and never stored, a changed one is,
 //! the vanilla bedrock layer's top side is untouched, its underside is irregular, the floor lies at the bottom, caves and ores are there.
 
+#[path = "support/cpu_time.rs"]
+mod cpu_time;
+use cpu_time::cpu_ns;
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::chunk::Chunk;
 use mc_core::chunk_bands::Band;
@@ -279,7 +282,7 @@ fn extreme_deep_numbers_make_chunks_without_a_panic() {
 fn deep_band_generation_cost_through_the_world() {
     // gen + light of the 9 columns around the origin, read through the world; the figure goes to the decision file
     let mut w = world();
-    let t = std::time::Instant::now();
+    let t = cpu_ns();
     let mut n = 0;
     for cx in -1..=1 {
         for cz in -1..=1 {
@@ -287,7 +290,7 @@ fn deep_band_generation_cost_through_the_world() {
             n += 1;
         }
     }
-    let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let ms = (cpu_ns() - t) / 1.0e6 / n as f64;
     let (sections, ns) = w.band_load.deep_made;
     eprintln!("deep band ready (generate + light) {ms:.2} ms per column; generator alone {:.2} ms per column ({sections} sections)", ns as f64 / 1e6 / n as f64);
     assert!(ms < 200.0);
@@ -297,12 +300,12 @@ fn deep_band_generation_cost_through_the_world() {
 fn the_generator_makes_a_chunk_in_a_few_milliseconds() {
     // (a loose bound: the real figure is in the decision file; this catches an accidental O(n^2))
     let g = mc_core::deep_gen::DeepGenerator::new(SEED, &DeepConfig::default(), -128);
-    let t = std::time::Instant::now();
+    let t = cpu_ns();
     let n = 8;
     for i in 0..n {
         let _ = g.sections(i * 3, -i, true);
     }
-    let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let ms = (cpu_ns() - t) / 1.0e6 / n as f64;
     eprintln!("deep band generation: {ms:.2} ms per chunk");
     assert!(ms < 500.0, "{ms} ms per chunk");
 }
