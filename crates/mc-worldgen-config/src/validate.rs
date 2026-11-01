@@ -737,6 +737,9 @@ impl Validator<'_> {
             self.float(&format!("{q}.y_jitter.amplitude"), j.amplitude as f64, -512.0, 512.0);
             self.int(&format!("{q}.y_jitter.octaves"), j.octaves, 1, 6);
         }
+        if let Some(b) = r.y_blend {
+            self.float(&format!("{q}.y_blend"), b as f64, 1.0, 64.0);
+        }
         if let Some(d) = &r.ocean_distance {
             self.dist_range(&format!("{q}.ocean_distance"), d.min, d.max);
         }

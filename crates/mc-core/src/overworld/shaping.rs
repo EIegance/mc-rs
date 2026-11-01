@@ -17,7 +17,7 @@ use crate::gen_config::GenConfig;
 use crate::noise::PerlinNoise;
 use mc_jvm::JavaRandom;
 use super::graph_terrain::{ColumnCtx, GraphOut, TerrainGraph};
-use super::surface2::{altitude_ok, dist_ok, DistanceFields, Pick};
+use super::surface2::{altitude_chance, altitude_ok, column_unit, dist_ok, DistanceFields, Pick};
 use crate::biome_source::BiomeSource;
 use mc_worldgen_config::{BiomeShaping, CurveInput, DistRange, DistanceTarget, HeightCurve, SurfaceRule, MAX_SHAPED_BIOMES};
 
@@ -518,6 +518,7 @@ pub(super) fn terrace(h: f64, step: f64, smooth: f64) -> f64 {
 // surface rules
 
 struct RuleBiome {
+    id: i32,
     rules: Vec<SurfaceRule>,
     noises: Vec<Option<Octaves>>,
     needs_slope: bool,
@@ -531,11 +532,15 @@ struct RuleBiome {
 pub(super) struct RuleSet {
     slot_of: [u8; 256],
     biomes: Vec<RuleBiome>,
+    seed: i64,
 }
 
 /// What the rules of one chunk read: the ground height and slope of its columns, and the noise of each rule that has one.
 pub(super) struct ChunkRules<'a> {
     set: &'a RuleSet,
+    /// The chunk (world coordinates of a column for the blend dice).
+    chunk_x: i32,
+    chunk_z: i32,
     /// Rule-biome slot of each column (index `x | z << 4`), `NONE` without rules.
     slot: [u8; 256],
     slope: [f32; 256],
@@ -548,7 +553,7 @@ pub(super) struct ChunkRules<'a> {
 
 impl RuleSet {
     pub(super) fn new(cfg: &GenConfig, seed: i64, fields: &DistanceFields) -> Option<Self> {
-        let mut set = Self { slot_of: [NONE; 256], biomes: Vec::new() };
+        let mut set = Self { slot_of: [NONE; 256], biomes: Vec::new(), seed };
         for b in cfg.band_biomes.iter().filter(|b| !b.surface_rules.is_empty()).take(255) {
             set.slot_of[b.id.clamp(0, 254) as usize] = set.biomes.len() as u8;
             let noises = b.surface_rules.iter().enumerate().map(|(r, rule)| rule.noise.map(|n| Octaves::new(seed, salt(b.id, 100 + r as i64), n.scale, n.octaves))).collect();
@@ -567,7 +572,7 @@ impl RuleSet {
                     v
                 })
                 .collect();
-            set.biomes.push(RuleBiome { rules: b.surface_rules.clone(), noises, needs_slope: b.surface_rules.iter().any(SurfaceRule::needs_slope), jitters, dists });
+            set.biomes.push(RuleBiome { id: b.id, rules: b.surface_rules.clone(), noises, needs_slope: b.surface_rules.iter().any(SurfaceRule::needs_slope), jitters, dists });
         }
         (!set.biomes.is_empty()).then_some(set)
     }
@@ -654,7 +659,7 @@ impl RuleSet {
                 }
             }
         }
-        Some(ChunkRules { set: self, slot, slope, noise, jitter, dist })
+        Some(ChunkRules { set: self, chunk_x, chunk_z, slot, slope, noise, jitter, dist })
     }
 }
 
@@ -673,8 +678,20 @@ impl ChunkRules<'_> {
                 Some(j) => y as f64 - self.jitter[s as usize][r][column] * j.amplitude as f64,
                 None => y as f64,
             };
-            if !altitude_ok(rule.min_y, rule.max_y, ey) {
-                continue;
+            match rule.y_blend {
+                // (WG-SURF2) a blend band: the rule holds with a chance that ramps across the threshold, decided by a per-column hash
+                Some(w) if w > 0.0 && (rule.min_y.is_some() || rule.max_y.is_some()) => {
+                    let p = altitude_chance(rule.min_y, rule.max_y, ey, w as f64);
+                    let (wx, wz) = (self.chunk_x.wrapping_mul(16).wrapping_add((column & 15) as i32), self.chunk_z.wrapping_mul(16).wrapping_add((column >> 4) as i32));
+                    if column_unit(self.set.seed, salt(b.id, 700 + r as i64), wx, wz) >= p {
+                        continue;
+                    }
+                }
+                _ => {
+                    if !altitude_ok(rule.min_y, rule.max_y, ey) {
+                        continue;
+                    }
+                }
             }
             if rule.min_depth.is_some_and(|m| depth < m) || rule.max_depth.is_some_and(|m| depth > m) {
                 continue;

@@ -246,6 +246,26 @@ pub(super) struct Pick {
     pub under_water: Option<(u8, u8)>,
 }
 
+/// A number in 0..1 that is a pure function of the world seed, a tag and a block column (the per-column dice of a blend band).
+#[inline]
+pub(super) fn column_unit(seed: i64, tag: i64, wx: i32, wz: i32) -> f64 {
+    let h = mix64(mix64(mix64(seed as u64 ^ mix64(tag as u64)).wrapping_add(wx as u32 as u64)).wrapping_add((wz as u32 as u64) << 1 | 1));
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The chance (0..1) that an altitude test holds at height `y` when the thresholds have a blend band of `blend` blocks centred on them.
+#[inline]
+pub(super) fn altitude_chance(min_y: Option<i32>, max_y: Option<i32>, y: f64, blend: f64) -> f64 {
+    let mut p = 1f64;
+    if let Some(m) = min_y {
+        p = p.min(((y - (m as f64 - blend / 2.0)) / blend).clamp(0.0, 1.0));
+    }
+    if let Some(m) = max_y {
+        p = p.min((((m as f64 + blend / 2.0) - y) / blend).clamp(0.0, 1.0));
+    }
+    p
+}
+
 /// Whether a rule's altitude test passes at `y` (a jitter shifts the height the test sees).
 #[inline]
 pub(super) fn altitude_ok(min_y: Option<i32>, max_y: Option<i32>, y: f64) -> bool {

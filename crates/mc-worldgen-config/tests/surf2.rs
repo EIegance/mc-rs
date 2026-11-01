@@ -46,6 +46,7 @@ fn the_new_keys_round_trip_through_the_file_format() {
     r.top_meta = Some(11);
     r.filler_meta = Some(3);
     r.depth = Some(4);
+    r.y_blend = Some(12.0);
     r.y_jitter = Some(NoiseTerm::new(48.0, 10.0, 2));
     r.ocean_distance = Some(DistRange { min: Some(2.0), max: Some(40.0) });
     r.distance = Some(DistanceCond { to: DistanceTarget::Ids(vec![7, 11]), min: None, max: Some(30.0) });
@@ -70,6 +71,7 @@ fn the_new_keys_round_trip_through_the_file_format() {
 #[test]
 fn v2_fields_and_strata_are_checked() {
     assert_eq!(bad(&|b| b.surface_rules[0].top_meta = Some(16)), ["band_biomes[0].surface_rules[0].top_meta"]);
+    assert_eq!(bad(&|b| b.surface_rules[0].y_blend = Some(0.0)), ["band_biomes[0].surface_rules[0].y_blend"]);
     assert_eq!(bad(&|b| b.surface_rules[0].depth = Some(0)), ["band_biomes[0].surface_rules[0].depth"]);
     assert_eq!(bad(&|b| b.surface_rules[0].y_jitter = Some(NoiseTerm::new(1.0, 5.0, 2))), ["band_biomes[0].surface_rules[0].y_jitter.scale"]);
     assert_eq!(

@@ -387,6 +387,11 @@ pub struct SurfaceRule {
     /// WG-SURF2: a noise that wobbles `min_y` / `max_y` (the altitude test uses `y - noise * amplitude`), so a snow line is ragged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y_jitter: Option<NoiseTerm>,
+    /// WG-SURF2: a blend band (blocks, 1..=64) round `min_y` / `max_y` instead of a hard line. Across the band (centred on the threshold, after
+    /// `y_jitter`) the chance that the rule holds in a column ramps linearly from 0 to 1; each column draws its own number from a hash of the
+    /// world seed and its coordinates, so the rule and the next one dither into each other (grass, stone, snow, ice ...). Absent = a hard line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_blend: Option<f32>,
     /// WG-SURF2: distance to the ocean (blocks on the ground, 0 on its shore; see `DistanceTarget::Ocean`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocean_distance: Option<crate::surface2::DistRange>,
@@ -417,6 +422,7 @@ impl SurfaceRule {
             filler_meta: None,
             depth: None,
             y_jitter: None,
+            y_blend: None,
             ocean_distance: None,
             distance: None,
             snow_layer: false,

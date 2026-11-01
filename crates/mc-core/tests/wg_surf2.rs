@@ -245,6 +245,8 @@ fn a_generation_order_does_not_change_chunks_with_rules_distances_and_meta() {
     r.top_meta = Some(4);
     r.ocean_distance = Some(DistRange { min: Some(8.0), max: Some(60.0) });
     r.y_jitter = Some(NoiseTerm::new(64.0, 6.0, 2));
+    r.min_y = Some(66);
+    r.y_blend = Some(10.0);
     let mut grass = SurfaceRule::new(13, 13);
     grass.min_slope = Some(0.5);
     let cfg = config(0.3, 0.5, vec![r, grass]);
@@ -298,4 +300,35 @@ fn a_snow_layer_goes_on_the_surface_and_the_sea_floor_block_goes_under_water() {
         }
     }
     assert!(clay > 100 && other * 20 < clay, "clay {clay} other {other}");
+}
+
+#[test]
+fn a_blend_band_mixes_the_two_blocks_across_the_threshold_and_nowhere_else() {
+    let mut r = SurfaceRule::new(1, 1);
+    r.min_y = Some(76);
+    r.y_blend = Some(16.0);
+    let cs = chunks(&config(0.5, 0.9, vec![r]), -16, 16);
+    let cols = biome_columns(&cs);
+    // below the band (y < 68) never stone, above it (y > 84) always, inside it both, and more stone the higher
+    let (mut inside, mut lo_stone, mut hi_stone, mut lo_n, mut hi_n) = (0, 0, 0, 0, 0);
+    for c in &cols {
+        let stone = c.4 == 1;
+        match c.5 {
+            0..=67 => assert!(!stone || c.5 < 62, "y {} stone below the band", c.5),
+            85.. => assert!(stone, "y {} not stone above the band", c.5),
+            68..=75 => {
+                lo_n += 1;
+                lo_stone += stone as i32;
+            }
+            77..=84 => {
+                hi_n += 1;
+                hi_stone += stone as i32;
+            }
+            _ => {}
+        }
+        inside += (68..=84).contains(&c.5) as i32;
+    }
+    assert!(inside > 100 && lo_n > 20 && hi_n > 20, "{inside} {lo_n} {hi_n}");
+    assert!(lo_stone > 0 && lo_stone < lo_n && hi_stone > 0 && hi_stone < hi_n, "lo {lo_stone}/{lo_n} hi {hi_stone}/{hi_n}");
+    assert!(lo_stone * hi_n < hi_stone * lo_n, "the share rises with the height");
 }
