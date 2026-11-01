@@ -2276,7 +2276,7 @@ mod tests {
         let mut lean = lean_q();
         lean.notify_chunk_arrived(0, 0, &only_own);
         assert_eq!(lean.held_len(), 16, "only the arrived column's sections");
-        assert_eq!(lean.take_stats().skipped, 8 * 16);
+        assert_eq!(lean.take_stats().skipped, 8 * 18, "(a notice's box reaches the sections below and above the column too: 18 marks a column)");
         let mut plain = q();
         plain.set_gate(true);
         plain.notify_chunk_arrived(0, 0, &only_own);
@@ -2317,8 +2317,8 @@ mod tests {
         let cleared = m.notify_chunk_unloaded(0, 0, &col1_only);
         assert_eq!(cleared, vec![(0, 4, 0), (0, 5, 0)]);
         assert!(m.section_is_empty((0, 4, 0)), "flagged empty: the mesh is gone");
-        assert_eq!(m.len(), 16, "column 1's sections (compiled before) are dirty at once");
-        assert!((0..16).all(|sy| m.is_dirty((1, sy, 0)) && !m.is_dirty((0, sy, 0))));
+        assert_eq!(m.len() + m.settling_len(), 16, "column 1's sections (compiled before) are marked: dirty, or settling when far");
+        assert!((0..16).all(|sy| m.pending((1, sy, 0)) != "-" && m.pending((0, sy, 0)) == "-"));
         assert!(m.notify_chunk_unloaded(0, 0, &col1_only).is_empty(), "nothing left to drop");
         // lean off: the column is marked and compiled to nothing, as in vanilla
         let mut v = q();
@@ -2420,6 +2420,7 @@ mod tests {
         n.set_gate(true);
         n.set_lean(true);
         set_vis(&mut n, near, false);
+        n.release_settled(t0, cam, &all);
         n.notify_position_as(8, 70, 8, Cause::Block, &all);
         assert!(n.is_dirty(near) && n.settling_len() == 0);
     }
