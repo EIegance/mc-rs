@@ -97,7 +97,8 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
             }
             let kind = match s.control {
                 mc_settings::Control::Toggle => Kind::Bool,
-                mc_settings::Control::Slider { min, max, .. } => Kind::Int(min, max),
+                // (a low notch whose file value is 0, such as Auto, widens the range down to 0)
+                mc_settings::Control::Slider { min, max, low, .. } => Kind::Int(if low.and_then(|e| e.file_value()) == Some("0") { 0 } else { min }, max),
                 mc_settings::Control::Choice(list) => Kind::Choice(list),
                 other => panic!("{key}: a server row is a toggle, a slider or a choice, not {other:?}"),
             };
