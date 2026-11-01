@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 
+type CopyProgress = Arc<Mutex<(u64, u64)>>;
+
 pub struct ImportPanel {
     data: PathBuf,
     exclude: Vec<PathBuf>,
@@ -17,7 +19,7 @@ pub struct ImportPanel {
     found: Vec<PathBuf>,
     chosen: Option<Found>,
     message: Option<String>,
-    copying: Option<(Receiver<CopyReport>, Arc<Mutex<(u64, u64)>>)>,
+    copying: Option<(Receiver<CopyReport>, CopyProgress)>,
     cancel: Arc<AtomicBool>,
     result: Option<CopyReport>,
 }

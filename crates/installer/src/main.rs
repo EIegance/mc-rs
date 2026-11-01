@@ -17,7 +17,7 @@ mod uninstall_ui;
 
 use cli::Mode;
 use eframe::egui;
-use os::{Os, Scope, NAME};
+use os::{Scope, NAME};
 use setup_ui::{SetupApp, SharedOs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -74,6 +74,7 @@ pub fn total_bytes(v: &SuiteVerified) -> u64 {
 
 /// Installs (or repairs / updates in place) the suite `v` into `opts.dir`. `self_exe` is this setup program (the source of the uninstaller).
 /// Needs an elevated process for Program Files: the caller relaunches elevated first ([`ensure_elevated`]).
+#[allow(clippy::too_many_arguments)]
 pub fn install(
     os: &dyn Os,
     opts: &Options,
@@ -416,16 +417,24 @@ mod tests {
                     match body {
                         Some(b) => {
                             let _ = write!(c, "HTTP/1.1 200 OK
+
 Content-Length: {}
+
 Connection: close
+
+
 
 ", b.len());
                             let _ = c.write_all(&b);
                         }
                         None => {
                             let _ = write!(c, "HTTP/1.1 404 Not Found
+
 Content-Length: 0
+
 Connection: close
+
+
 
 ");
                         }

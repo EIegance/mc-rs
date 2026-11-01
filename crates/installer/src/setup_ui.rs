@@ -475,7 +475,7 @@ impl SetupApp {
     fn done(&mut self, ui: &mut egui::Ui) {
         ui.heading(format!("{NAME} is installed"));
         if let Some(o) = &self.outcome {
-            ui.label(format!("Version {} in {}", o.info.version, self.dir.display()));
+            ui.label(format!("Version {} in {} ({} files installed).", o.info.version, self.dir.display(), o.report.installed));
             for w in &o.warnings {
                 ui.colored_label(RED, w);
             }
