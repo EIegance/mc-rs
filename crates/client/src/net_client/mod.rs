@@ -3,16 +3,19 @@
 //! to a client-side `World` (chunks, blocks) and to its own table of entities, and turns the rest into [`Event`]s for the game.
 
 pub mod block_entities;
+pub mod chunk_decode;
 pub mod scoreboard;
 pub mod chunks;
 pub mod conn;
 pub mod entities;
+pub mod far;
 pub mod interaction;
 pub mod mining_progress;
 pub mod predict;
 pub mod text;
 
-use conn::{Connection, OpenError, Raw};
+use chunk_decode::{ChunkDecoder, Decoded, Env, Policy, Poll, Ticket};
+use conn::{Connection, Item, OpenError, Raw};
 use entities::{stack_of, Entities};
 use mc_core::item::ItemStack;
 use mc_core::world::World;
@@ -21,7 +24,31 @@ use mc_net::packets_gen::*;
 use mc_net::{JString, Packet};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
+
+/// The chunks the client holds back at most (a bulk packet counts its columns): the read of the connection stops until the world has taken some.
+const BACKLOG_COLUMNS: usize = 256;
+
+/// A packet that was read and not yet applied.
+enum Queued {
+    Raw(Raw),
+    Chunk(ChunkSlot),
+}
+
+/// A chunk packet (51, 56) on its way into the world.
+struct ChunkSlot {
+    id: u8,
+    columns: usize,
+    ticket: Ticket,
+    ready: Option<Ready>,
+}
+
+/// A decoded chunk packet; a bulk packet goes into the world a column at a time (`next`).
+enum Ready {
+    One(Box<WorldChunk>),
+    Bulk { p: Box<WorldChunks>, built: Vec<Option<mc_core::chunk::Chunk>>, env: Env, next: usize },
+}
 
 /// What the login packet said.
 #[derive(Clone, Debug)]
@@ -340,6 +367,19 @@ pub struct Remote {
     /// it reports has seen the chunks arrive). `None`: nothing to answer (a server without Auto never announces a batch).
     pace_pending: Option<u32>,
     pace_ready: Option<u32>,
+    /// The chunk packets are inflated and built on a thread of their own (see [`chunk_decode`]).
+    decoder: ChunkDecoder,
+    /// What was read and waits to be applied, in the order it came (a chunk packet stays at its place while the decoder works on it).
+    queue: VecDeque<Queued>,
+    /// The chunks in `queue` that are not in the world yet (a bulk packet counts its columns): the read stops at [`BACKLOG_COLUMNS`].
+    queued_columns: usize,
+    decode_policy: Policy,
+    /// The time of one frame the main thread may spend putting chunks in the world, what has been spent, and the columns done in this frame.
+    chunk_budget: Duration,
+    chunk_spent: Duration,
+    chunk_done: u32,
+    /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
+    pub far: far::FarSet,
 }
 
 /// How many ticks after a use packet a window still counts as opened by it.
@@ -441,6 +481,14 @@ impl Remote {
             use_age: 0,
             pace_pending: None,
             pace_ready: None,
+            decoder: ChunkDecoder::new(),
+            queue: VecDeque::new(),
+            queued_columns: 0,
+            decode_policy: if cfg!(test) { Policy::SYNC } else { Policy::GAME },
+            chunk_budget: Duration::MAX,
+            chunk_spent: Duration::ZERO,
+            chunk_done: 0,
+            far: Default::default(),
         }
     }
 
@@ -579,6 +627,29 @@ impl Remote {
         self.pace_ready = self.pace_pending.take();
     }
 
+    /// `MCRS|Far` (SRV-RD), once a tick after the packets: tells the server our render distance when it changed, and every 20th tick drops the far
+    /// chunks that are beyond it (their events are returned). Nothing without the setting or on a server that runs no far ring.
+    pub fn far_tick(&mut self, world: &mut World, center: (i32, i32), render_distance: i32) -> Vec<Event> {
+        let mut ev = Vec::new();
+        if !crate::ext_options::current().far_chunks || self.phase != Phase::Play {
+            return ev;
+        }
+        if self.far.due() {
+            if render_distance != self.far.sent_rd {
+                let data = mc_net::far_ring::encode_distance(render_distance);
+                self.conn.send(&CustomPayload { channel: JString::from(mc_net::far_ring::CHANNEL), size: data.len() as i32, data: Some(data) });
+                self.far.sent_rd = render_distance;
+            }
+            for (x, z) in self.far.beyond(center, render_distance) {
+                if let chunks::ChunkEvent::Unloaded(x, z) = chunks::unload(world, x, z) {
+                    ev.push(Event::ChunkUnloaded(x, z));
+                }
+                self.far.unloaded((x, z));
+            }
+        }
+        ev
+    }
+
     /// `REGISTER` for `MCRS|Skin`, then the upload of our skin sheet when we share one.
     fn register_skin_channel(&mut self, skin: Option<&[u8]>) {
         // (the tests' vanilla-like client skips the announcement but still uploads: the server must drop that)
@@ -595,6 +666,10 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            // (SRV-RD: a client with Far Chunks off does not list it, and the server sends it no far chunk)
+            if crate::ext_options::current().far_chunks {
+                channels.push(mc_net::far_ring::CHANNEL);
+            }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -794,11 +869,26 @@ impl Remote {
         self.use_age = self.use_age.saturating_add(1);
         self.pace_answer();
         let mut budget = 4000;
+        self.fetch(world);
         while budget > 0 {
-            let Some(raw) = self.conn.next_packet() else { break };
+            if self.queue.is_empty() {
+                self.fetch(world);
+            }
+            let Some(front) = self.queue.pop_front() else { break };
             budget -= 1;
-            *self.packets_in.entry(raw.id()).or_insert(0) += 1;
-            self.apply(&raw, world, &mut ev);
+            match front {
+                Queued::Raw(raw) => {
+                    *self.packets_in.entry(raw.id()).or_insert(0) += 1;
+                    self.apply(&raw, world, &mut ev);
+                }
+                Queued::Chunk(mut slot) => {
+                    if !self.apply_chunk_slot(&mut slot, world, &mut ev) {
+                        // (over the frame's time, or the decoder has not finished it: it stays at the head, and everything after it waits)
+                        self.queue.push_front(Queued::Chunk(slot));
+                        break;
+                    }
+                }
+            }
             if self.phase == Phase::Closed || self.world_switch {
                 break;
             }
@@ -808,7 +898,7 @@ impl Remote {
             self.conn.flush();
             return ev;
         }
-        if self.phase != Phase::Closed {
+        if self.phase != Phase::Closed && self.queue.is_empty() {
             if let Some(r) = self.conn.closed.clone() {
                 self.phase = Phase::Closed;
                 let f = Failure::from_closed(&r);
@@ -829,6 +919,152 @@ impl Remote {
         }
         self.conn.flush();
         ev
+    }
+
+    /// A new frame: the time `budget` the main thread may spend on putting chunks in the world starts again.
+    pub fn begin_frame(&mut self, budget: Duration) {
+        self.chunk_budget = budget;
+        self.chunk_spent = Duration::ZERO;
+        self.chunk_done = 0;
+    }
+
+    /// Between two ticks: the chunk packets at the head of the queue go into the world (the ones before the first packet of another kind; that one
+    /// waits for the tick), as far as the frame's time allows. The events are the ones a tick would have returned.
+    pub fn pump_chunks(&mut self, world: &mut World) -> Vec<Event> {
+        let mut ev = Vec::new();
+        if self.phase != Phase::Play || self.world_switch {
+            return ev;
+        }
+        self.fetch(world);
+        while matches!(self.queue.front(), Some(Queued::Chunk(_))) {
+            let Some(Queued::Chunk(mut slot)) = self.queue.pop_front() else { break };
+            if !self.apply_chunk_slot(&mut slot, world, &mut ev) {
+                self.queue.push_front(Queued::Chunk(slot));
+                break;
+            }
+            if self.phase == Phase::Closed {
+                break;
+            }
+        }
+        ev
+    }
+
+    /// Reads what the connection has into the queue (a chunk packet goes to the decoder on the way), as far as the limits allow.
+    fn fetch(&mut self, world: &World) {
+        let env = Env { has_sky: world.has_sky_light, bounds: world.bounds() };
+        while self.queue.len() < 4000 && self.queued_columns < BACKLOG_COLUMNS {
+            match self.conn.next_item(Some((&mut self.decoder, env))) {
+                Some(Item::Raw(raw)) => self.queue.push_back(Queued::Raw(raw)),
+                Some(Item::Chunk { id, columns, ticket }) => {
+                    self.queued_columns += columns;
+                    self.queue.push_back(Queued::Chunk(ChunkSlot { id, columns, ticket, ready: None }));
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Puts the chunk packet at the head of the queue into the world. False: not finished (the frame's time is used up or the decoder is still on it);
+    /// ask again later.
+    fn apply_chunk_slot(&mut self, slot: &mut ChunkSlot, world: &mut World, ev: &mut Vec<Event>) -> bool {
+        crate::frame_log::span("net_apply_chunk", || self.apply_chunk_slot_inner(slot, world, ev))
+    }
+
+    fn over_budget(&self) -> bool {
+        // (one chunk a frame at least)
+        self.chunk_done > 0 && self.chunk_spent >= self.chunk_budget
+    }
+
+    fn apply_chunk_slot_inner(&mut self, slot: &mut ChunkSlot, world: &mut World, ev: &mut Vec<Event>) -> bool {
+        if slot.ready.is_none() {
+            if self.over_budget() {
+                return false;
+            }
+            match self.decoder.poll(&slot.ticket, self.decode_policy) {
+                Poll::Pending => return false,
+                Poll::Ready(Err(e)) => {
+                    // `Connection.next_packet`'s answer to a packet that does not read: the connection ends, what is still unread is dropped
+                    self.conn.fail(format!("Protocol error in packet {}: {e:?}", slot.id));
+                    self.queue.clear();
+                    self.queued_columns = 0;
+                    return true;
+                }
+                Poll::Ready(Ok(Decoded::One(p))) => slot.ready = Some(Ready::One(p)),
+                Poll::Ready(Ok(Decoded::Bulk { p, built, env })) => slot.ready = Some(Ready::Bulk { p, built, env, next: 0 }),
+            }
+        }
+        match slot.ready.as_mut() {
+            Some(Ready::One(p)) => {
+                let t = Instant::now();
+                let p = std::mem::take(p);
+                *self.packets_in.entry(slot.id).or_insert(0) += 1;
+                self.apply_single_chunk(&p, world, ev);
+                self.chunk_spent += t.elapsed();
+                self.chunk_done += 1;
+                self.queued_columns = self.queued_columns.saturating_sub(slot.columns);
+                true
+            }
+            Some(Ready::Bulk { p, built, env, next }) => {
+                let n = match chunks::bulk_len(p) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        self.note(format!("bulk chunks: {e}"));
+                        0
+                    }
+                };
+                while *next < n {
+                    if self.over_budget() {
+                        return false;
+                    }
+                    let t = Instant::now();
+                    let i = *next;
+                    *next += 1;
+                    self.queued_columns = self.queued_columns.saturating_sub(1);
+                    let column = built.get_mut(i).and_then(Option::take);
+                    match chunks::insert_column(world, p, i, column, *env) {
+                        Ok(chunks::ChunkEvent::Loaded(x, z)) => {
+                            self.chunks_loaded += 1;
+                            self.far.loaded((x, z));
+                            ev.push(Event::ChunkLoaded(x, z));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            // (`apply_chunks` stops at the column that fails: the rest of the packet is not applied)
+                            *next = n;
+                            self.note(format!("bulk chunks: {e}"));
+                        }
+                    }
+                    self.chunk_spent += t.elapsed();
+                    self.chunk_done += 1;
+                }
+                *self.packets_in.entry(slot.id).or_insert(0) += 1;
+                // (a column count that was larger than what the packet held)
+                self.queued_columns = self.queued_columns.saturating_sub(slot.columns.saturating_sub(n));
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// `handleWorldChunk` (packet 51) for the events the game needs.
+    fn apply_single_chunk(&mut self, p: &WorldChunk, world: &mut World, ev: &mut Vec<Event>) {
+        match chunks::apply_chunk(world, p) {
+            Ok(chunks::ChunkEvent::Loaded(x, z)) => {
+                self.chunks_loaded += 1;
+                self.far.loaded((x, z));
+                ev.push(Event::ChunkLoaded(x, z));
+            }
+            Ok(chunks::ChunkEvent::Updated(x, z, mask)) => {
+                self.chunks_loaded += 1;
+                ev.push(Event::ChunkUpdated(x, z, mask));
+            }
+            Ok(chunks::ChunkEvent::Unloaded(x, z)) => {
+                self.far.unloaded((x, z));
+                ev.push(Event::ChunkUnloaded(x, z));
+            }
+            Ok(chunks::ChunkEvent::Ignored) => {}
+            Err(e) => self.note(format!("chunk {} {}: {e}", p.chunkX, p.chunkZ)),
+        }
     }
 
     fn apply(&mut self, raw: &Raw, world: &mut World, ev: &mut Vec<Event>) {
@@ -858,6 +1094,7 @@ impl Remote {
                     // held are gone with it; the chunks and entities of the new one come in the packets that follow)
                     self.dimension = p.dimension;
                     self.proto2 = None;
+                    self.far.clear();
                     self.world_switch = true;
                     self.started = false;
                     self.entities.map.clear();
@@ -1090,19 +1327,7 @@ impl Remote {
             }
             51 => {
                 let p: WorldChunk = raw.parse();
-                match chunks::apply_chunk(world, &p) {
-                    Ok(chunks::ChunkEvent::Loaded(x, z)) => {
-                        self.chunks_loaded += 1;
-                        ev.push(Event::ChunkLoaded(x, z));
-                    }
-                    Ok(chunks::ChunkEvent::Updated(x, z, mask)) => {
-                        self.chunks_loaded += 1;
-                        ev.push(Event::ChunkUpdated(x, z, mask));
-                    }
-                    Ok(chunks::ChunkEvent::Unloaded(x, z)) => ev.push(Event::ChunkUnloaded(x, z)),
-                    Ok(chunks::ChunkEvent::Ignored) => {}
-                    Err(e) => self.note(format!("chunk {} {}: {e}", p.chunkX, p.chunkZ)),
-                }
+                self.apply_single_chunk(&p, world, ev);
             }
             52 => {
                 let p: BlocksUpdate = raw.parse();
@@ -1190,6 +1415,7 @@ impl Remote {
                         for e in list {
                             if let chunks::ChunkEvent::Loaded(x, z) = e {
                                 self.chunks_loaded += 1;
+                                self.far.loaded((x, z));
                                 ev.push(Event::ChunkLoaded(x, z));
                             }
                         }
@@ -1345,6 +1571,12 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_content::wire::CHANNEL {
                     self.content_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::far_ring::CHANNEL {
+                    // which chunks are far (drawn-only): announced before their chunk packets, or demoted from the real view
+                    if let Some(d) = p.data.as_deref() {
+                        self.far.message(d);
+                    }
                 }
                 if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
                     // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored
@@ -1611,6 +1843,8 @@ fn named_sound_pitch(byte: i32) -> f32 {
 
 #[cfg(test)]
 mod block_entity_tests;
+#[cfg(test)]
+mod chunk_decode_tests;
 #[cfg(test)]
 mod client_mob_tests;
 #[cfg(test)]

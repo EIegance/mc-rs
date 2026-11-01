@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub const UNINSTALLER: &str = "uninstall.exe";
-/// The launcher's first-start settings (the Rust build, the performance layer): without a file the launcher would start on a Java build that is not in the suite.
-pub const INITIAL_LAUNCHER_JSON: &str = "{\"build\": \"Rust\", \"perf_layer\": true}\n";
+pub use portable_import::INITIAL_LAUNCHER_JSON;
 /// An address the engine never connects to (every blob is already staged).
 const NO_HOST: &str = "http://127.0.0.1:9";
 

@@ -79,8 +79,10 @@ View distance (extensions, not vanilla; both keys are read only when the file ha
   `extended-view-distance=true` and it may go up to 32: the owner's choice, at the cost of memory, chunk generation and bandwidth
   per player. Vanilla clients work (they hold what they are sent; they draw only as far as their own render distance). `--view`
   obeys the same limit.
-- `max-lod-render-distance=0..80` (default 0 = off): groundwork for a future level-of-detail renderer. It is parsed, limited to
-  0..80 and stored; nothing uses it yet.
+- `max-lod-render-distance=0..80` (default 0 = off): the far ring. Past `view-distance`, up to this many chunks and up to the player's own
+  render distance, a Rust client is sent the chunks your save already holds (read from the region files on separate threads; nothing is
+  loaded, generated or ticked, no mobs and no block updates there). It pulls in by itself while ticks run long. Vanilla clients are not sent
+  anything extra. Block changes in the ring show up when the world saves them (looked at every few minutes) or when the player comes near.
 
 For a friend:
 

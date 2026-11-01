@@ -15,6 +15,11 @@
 #[cfg(windows)]
 mod sampler;
 
+/// HZ-3: the probe measures the tick thread with the shipped allocator (feature `mimalloc`, part of `perf-layer`).
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::entity::Entity;
 use mc_core::world::storage::RegionStorage;

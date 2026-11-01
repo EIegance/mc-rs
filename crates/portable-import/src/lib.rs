@@ -3,11 +3,25 @@
 //! one; [`describe`] lists what would be copied, with sizes, for the user to confirm; [`copy`] copies it. The old folder is only ever read, and a
 //! file that already exists in the new data folder is never overwritten (the one exception is the setup's own first-start `launcher.json`).
 
-use crate::install::INITIAL_LAUNCHER_JSON;
-use crate::uninstall::dir_size;
 use mc_update::suite::INSTALL_INFO;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The launcher's first-start settings (the Rust build, the performance layer): without a file the launcher would start on a Java build that is not in the suite.
+/// The setup writes it; an import lets the old install's `launcher.json` replace exactly this text.
+pub const INITIAL_LAUNCHER_JSON: &str = "{\"build\": \"Rust\", \"perf_layer\": true}\n";
+
+/// Size in bytes of a file or a folder tree (links count 0).
+pub fn dir_size(p: &Path) -> u64 {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return 0 };
+    if md.is_file() {
+        return md.len();
+    }
+    if !md.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| dir_size(&e.path())).sum()).unwrap_or(0)
+}
 
 /// Folders never searched (case-insensitive names).
 const SKIP: [&str; 16] = [

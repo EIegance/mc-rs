@@ -1,0 +1,12 @@
+[package]
+name = "portable-import"
+description = "INST-5: finding an old portable install and copying its worlds, options and profiles into a new install's data folder (shared by the setup and the launcher's first-run prompt). Std only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-update = { path = "../mc-update" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

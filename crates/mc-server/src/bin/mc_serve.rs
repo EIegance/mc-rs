@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 /// gitignored under this name).
 const DEFAULT_LEVEL_NAME: &str = "world-rs";
 
+/// HZ-3: mimalloc (feature `mimalloc`, part of `perf-layer`): the allocator was 13-17 % of the server's profile. Nothing in the port
+/// depends on allocation addresses (audited: the one pointer-as-integer key, `extra_carvers`' foreign-mask lookup, is only a lookup).
+#[cfg(all(feature = "mimalloc", not(feature = "memstat")))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Slice M1: `--features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them with the world's counters).
 #[cfg(feature = "memstat")]
 #[global_allocator]
@@ -262,6 +268,8 @@ fn main() {
         // (HZ-2: Auto paces by the client's acks; a dedicated server's links are capped in raw bytes a tick)
         net.chunk_send_auto = mc_server::chunk_send_auto_for(s.chunk_send_rate);
         net.chunk_bytes_cap = mc_server::REMOTE_CHUNK_BYTES_PER_TICK;
+        // (SRV-RD: the far ring, 0 = off)
+        net.far_max = s.max_lod_render_distance;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file

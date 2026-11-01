@@ -47,7 +47,11 @@ impl TickStat {
     pub fn report(&mut self, label: &str) {
         let v = if label == "final" { &mut self.all } else { &mut self.window };
         let text = match summarize(v) {
-            Some((mean, p95, max)) => format!("{} ticks, mean {mean:.2} ms, p95 {p95:.2} ms, max {max:.2} ms", v.len()),
+            Some((mean, p95, max)) => {
+                // (`summarize` sorted `v`)
+                let p99 = v[(v.len() * 99 / 100).min(v.len() - 1)];
+                format!("{} ticks, mean {mean:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, max {max:.2} ms", v.len())
+            }
             None => "no ticks".to_string(),
         };
         eprintln!("[{label}] {text}; {} players; memory {}", self.players, memory_text());

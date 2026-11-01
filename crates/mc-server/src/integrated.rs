@@ -119,6 +119,12 @@ impl MemoryPipe {
         (f >= 0).then_some(f)
     }
 
+    /// The server's side of the pipe for the tests of the client: bytes the client reads as if the server had sent them.
+    #[doc(hidden)]
+    pub fn feed_client(&self, bytes: Vec<u8>) {
+        self.push_to_client(bytes);
+    }
+
     /// Client: the next chunk the server sent.
     pub fn recv(&self) -> Option<Vec<u8>> {
         lock(&self.0.to_client).pop_front()
@@ -1864,5 +1870,138 @@ mod tests {
         assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(tmp.0.join("crash-reports").is_dir(), "the crash report");
         assert!(tmp.0.join("world").join("level.dat").exists());
+    }
+
+    /// A decoded column: x, z, data.
+    type Column = (i32, i32, Vec<u8>);
+
+    /// The bulk chunk packets (0x38) a fresh world sends the memory connection in `ticks` ticks: the first byte of each one's data, and its chunks
+    /// as `mc_net` decodes them.
+    fn bulk_chunks(raw: bool, ticks: usize) -> (Vec<u8>, Vec<Column>) {
+        let tmp = Temp::new(if raw { "raw-chunks" } else { "zlib-chunks" });
+        // (the clock seed is fixed: the two worlds must be the same world)
+        let mut cfg = config(&tmp.0);
+        cfg.host.clock_seed = Some(1234567);
+        let mut s = IntegratedServer::open(cfg, MemoryPipe::new()).expect("the world opens");
+        s.host.server.net().memory_raw_chunks = raw;
+        let pipe = s.pipe().clone();
+        s.step();
+        pipe.connect("steve");
+        let (mut buf, mut first, mut chunks) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..ticks {
+            s.step();
+            for c in pipe.recv_all() {
+                buf.extend_from_slice(&c);
+            }
+            for p in split_packets(&mut buf).expect("whole packets") {
+                if p[0] == 0x38 {
+                    // (short count, int size, boolean light, then the data)
+                    first.push(p[8]);
+                    let mut w = mc_net::packets::WorldChunks::default();
+                    w.read(&mut mc_net::In::new(&p[1..])).expect("the bulk packet decodes");
+                    for (i, d) in w.data.unwrap().into_iter().enumerate() {
+                        chunks.push((w.chunkX.as_ref().unwrap()[i], w.chunkZ.as_ref().unwrap()[i], d.unwrap()));
+                    }
+                }
+            }
+        }
+        (first, chunks)
+    }
+
+    /// HZ-4 measurement (set `MC_HZ4_BENCH=1` and `MC_HZ4_VIEW=12`, release; the result is written to `$TMP/hz4-bench.txt`): the CPU a view fill spends on the zlib of
+    /// the bulk chunk packets (the server's deflate and the client's inflate) against the stored form (a copy each side). Silent without the variable.
+    #[test]
+    fn hz4_fill_cost_bench() {
+        use std::fmt::Write as _;
+        if std::env::var("MC_HZ4_BENCH").is_err() {
+            return;
+        }
+        let view: i32 = std::env::var("MC_HZ4_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+        let tmp = Temp::new("fillbench");
+        let mut cfg = config(&tmp.0);
+        cfg.host.clock_seed = Some(1234567);
+        cfg.host.view_distance = view;
+        cfg.setup = Some(Box::new(|net, _| {
+            net.chunk_send_rate = 40;
+            net.memory_raw_chunks = true;
+        }));
+        let mut s = IntegratedServer::open(cfg, MemoryPipe::new()).expect("the world opens");
+        let pipe = s.pipe().clone();
+        s.step();
+        pipe.connect("steve");
+        let want = ((2 * view + 1) * (2 * view + 1)) as usize;
+        let (mut buf, mut bodies, mut columns) = (Vec::new(), Vec::new(), 0usize);
+        for _ in 0..3000 {
+            if columns >= want {
+                break;
+            }
+            s.step();
+            for c in pipe.recv_all() {
+                buf.extend_from_slice(&c);
+            }
+            for p in split_packets(&mut buf).expect("whole packets") {
+                if p[0] == 0x38 {
+                    let size = i32::from_be_bytes([p[3], p[4], p[5], p[6]]) as usize;
+                    columns += u16::from_be_bytes([p[1], p[2]]) as usize;
+                    bodies.push(p[9..8 + size].to_vec());
+                }
+            }
+        }
+        let raw_bytes: usize = bodies.iter().map(Vec::len).sum();
+        let t = std::time::Instant::now();
+        let zipped: Vec<Vec<u8>> = bodies.iter().map(|b| crate::data::deflate_into_input_sized(b)).collect();
+        let deflate = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut sink = 0usize;
+        for (z, b) in zipped.iter().zip(&bodies) {
+            let mut out = vec![0u8; b.len()];
+            mc_core::compression::inflate_once(z, &mut out).expect("inflates");
+            sink += out[out.len() / 2] as usize;
+        }
+        let inflate = t.elapsed();
+        let t = std::time::Instant::now();
+        let stored: Vec<Vec<u8>> = bodies.iter().map(|b| crate::data::store_uncompressed(b)).collect();
+        let store = t.elapsed();
+        let t = std::time::Instant::now();
+        for st in &stored {
+            let mut out = vec![0u8; st.len() - 1];
+            out.copy_from_slice(&st[1..]);
+            sink += out[out.len() / 2] as usize;
+        }
+        let copy = t.elapsed();
+        let zbytes: usize = zipped.iter().map(Vec::len).sum();
+        let per_col = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / columns.max(1) as f64;
+        let mut out = String::new();
+        writeln!(out, "[hz4] view {view}: {columns} columns, {} packets, {raw_bytes} raw bytes, {zbytes} zlib bytes (sink {sink})", bodies.len()).unwrap();
+        writeln!(out, "[hz4] ms/column: server deflate {:.3}, client inflate {:.3} | stored: server {:.4}, client copy {:.4}", per_col(deflate), per_col(inflate), per_col(store), per_col(copy)).unwrap();
+        for v in [12, 16, 24, 32] {
+            let n = ((2 * v + 1) * (2 * v + 1)) as f64;
+            writeln!(
+                out,
+                "[hz4] a view-{v} fill ({n} columns): zlib {:.0} ms server + {:.0} ms client, stored {:.1} + {:.1} ms",
+                per_col(deflate) * n,
+                per_col(inflate) * n,
+                per_col(store) * n,
+                per_col(copy) * n
+            )
+            .unwrap();
+        }
+        // (a test's stdout is hidden: the result is in a file)
+        std::fs::write(std::env::temp_dir().join("hz4-bench.txt"), &out).unwrap();
+    }
+
+    #[test]
+    fn hz4_a_memory_connection_gets_the_same_chunks_uncompressed() {
+        let (zfirst, zchunks) = bulk_chunks(false, 40);
+        let (rfirst, rchunks) = bulk_chunks(true, 40);
+        assert!(!zchunks.is_empty(), "the world sent chunks");
+        assert!(zfirst.iter().all(|&b| b == 0x78), "off: zlib streams ({zfirst:?})");
+        assert!(!rfirst.is_empty() && rfirst.iter().all(|&b| b == mc_net::packets::RAW_CHUNK_MARKER), "on: stored ({rfirst:?})");
+        let coords = |c: &[Column]| c.iter().map(|&(x, z, _)| (x, z)).collect::<Vec<_>>();
+        assert_eq!(coords(&zchunks), coords(&rchunks), "the same chunks, in the same order");
+        for (z, r) in zchunks.iter().zip(&rchunks) {
+            let diff = z.2.iter().zip(&r.2).filter(|(a, b)| a != b).count();
+            assert!(z.2 == r.2, "chunk ({}, {}): {} of {} bytes differ ({} vs {})", z.0, z.1, diff, z.2.len(), z.2.len(), r.2.len());
+        }
     }
 }
