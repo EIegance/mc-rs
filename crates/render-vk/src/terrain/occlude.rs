@@ -56,8 +56,8 @@ const WARM: u32 = 2;
 /// Words of the control buffer: see `terrain_occlude.wgsl`.
 const CTL_WORDS: usize = 16;
 const CTL_BYTES: u64 = (CTL_WORDS * 4) as u64;
-/// The control buffer at the start of a frame: the two indirect draws of the boxes (36 vertices, no instance yet) and zero counters.
-const CTL_INIT: [u32; CTL_WORDS] = [36, 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The control buffer at the start of a frame: the two indirect draws of the boxes (36 vertices, no instance yet), zero counters, and the draw count 1.
+const CTL_INIT: [u32; CTL_WORDS] = [36, 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
 /// The bytes of a box (`Box` of the shaders).
 const BOX_BYTES: u64 = 32;
 
@@ -163,6 +163,7 @@ pub struct OccStats {
     pub last_quads_visible: u32,
     /// The controller says the culling is on.
     pub on: bool,
+
 }
 
 impl OccStats {
@@ -372,6 +373,7 @@ impl Occlusion {
         s.quads_candidates += u64::from(qb);
         s.quads_visible += u64::from(qc);
         (s.last_first, s.last_candidates, s.last_visible) = (n_a, n_b, n_c);
+
         (s.last_quads_first, s.last_quads_candidates, s.last_quads_visible) = (qa, qb, qc);
         self.controller.observe(u64::from(qb.saturating_sub(qc)), u64::from(qa) + u64::from(qb));
         self.stats.on = self.controller.is_on();
@@ -556,7 +558,9 @@ impl Occlusion {
             d.cmd_set_viewport(cmd, 0, &[viewport]);
             d.cmd_set_scissor(cmd, 0, &[scissor]);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[o.set], &[o.uniform_at[usize::from(retest)]]);
-            d.cmd_draw_indirect(cmd, o.ctl, if retest { 0 } else { 16 }, 1, 16);
+            // (an indirect draw with a count: on Mesa's lavapipe a plain `vkCmdDrawIndirect` that follows the terrain's count draws draws nothing, the same
+            // fault `emit` in renderer.rs works round; the count, 1, is word 14 of the control buffer)
+            d.cmd_draw_indirect_count(cmd, o.ctl, if retest { 0 } else { 16 }, o.ctl, 56, 1, 16);
         }
     }
 

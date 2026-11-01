@@ -381,7 +381,7 @@ pub struct NativeFrame<'a> {
     pub target: PassTarget,
     /// The frame's number (the first is 1).
     pub serial: u64,
-    scope: &'a ScopeCtl<'a>,
+    scope: &'a dyn ScopeOps,
 }
 
 /// The emulator's rendering scope as a native pass may break it (see [`NativeFrame::end_scope`]).
@@ -396,17 +396,33 @@ impl std::fmt::Debug for ScopeCtl<'_> {
     }
 }
 
+/// What a native pass may do to the rendering scope (a trait object: the frame it borrows has a lifetime of its own).
+trait ScopeOps: std::fmt::Debug {
+    fn end(&self);
+    fn resume(&self);
+}
+
+impl ScopeOps for ScopeCtl<'_> {
+    fn end(&self) {
+        self.frame.borrow_mut().end_rendering(self.device);
+    }
+
+    fn resume(&self) {
+        self.frame.borrow_mut().begin_rendering(self.device, true);
+    }
+}
+
 impl NativeFrame<'_> {
     /// Ends the rendering scope on `cmd`, so the pass can record work that may not run inside one (compute, barriers on what the scope wrote). The pass
     /// must call [`NativeFrame::resume_scope`] before it returns or draws again.
     pub fn end_scope(&self) {
-        self.scope.frame.borrow_mut().end_rendering(self.scope.device);
+        self.scope.end();
     }
 
     /// Opens the rendering scope again on the same targets, keeping the colour and the depth the scope left. The pass binds its pipeline, sets and
     /// dynamic state again.
     pub fn resume_scope(&self) {
-        self.scope.frame.borrow_mut().begin_rendering(self.scope.device, true);
+        self.scope.resume();
     }
 }
 

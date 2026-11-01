@@ -627,7 +627,8 @@ fn the_occlusion_culling_draws_the_picture_the_plain_pass_draws() {
     let Some((want, _)) = occlusion_run(OcclusionMode::Off) else { return };
     let (got, stats) = occlusion_run(OcclusionMode::Always).expect("a device for the second run too");
     for (k, (g, w)) in got.iter().zip(&want).enumerate() {
-        assert!(g == w, "frame {k} differs");
+        let diffs: Vec<(u32, u32, [u8; 4], [u8; 4])> = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| px(g, x, y) != px(w, x, y)).map(|(x, y)| (x, y, px(g, x, y), px(w, x, y))).collect();
+        assert!(diffs.is_empty(), "frame {k}: {} pixels differ, the first (x, y, with the culling, without): {:?} {:?}", diffs.len(), &diffs[..diffs.len().min(4)], stats);
     }
     // (the picture is the test: the green section is behind the wall from the first camera and in view from the second)
     let green = |p: &[u8]| (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| near_px(&px(p, x, y), GREEN)).count();
