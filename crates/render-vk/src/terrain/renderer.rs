@@ -1752,7 +1752,7 @@ impl Inner {
         }
     }
 
-    /// RENDER-AUDIT, at the end of every frame: the pending uploads' age and, every [`audit::BOOK_EVERY`] frames, the scan of the whole book.
+    /// RENDER-AUDIT, at the end of every frame: the pending uploads' age and, a tiny step of the book scan every [`audit::STEP_FRAMES`] frames.
     fn audit_frame(&mut self) {
         let frame = self.submitted;
         let pending = self.pending.len();
@@ -1776,10 +1776,10 @@ impl Inner {
                 a.line(l);
             }
         }
-        if self.submitted < self.audit_quiet_until {
+        if self.submitted < self.audit_quiet_until || !audit::step_due(frame) {
             return;
         }
-        // (a step of the book per frame, not the whole book every BOOK_EVERY frames: that was one long frame in 64)
+        // (a few slots of the book every few frames: a step of 1/64 of the book in every frame cost the render thread 0.4 ms)
         let (from, to, next) = audit::step_of(self.audit_cursor, u32::try_from(self.book.slot_count()).unwrap_or(u32::MAX));
         self.audit_cursor = next;
         let waiting: std::collections::HashSet<(u32, usize)> = if self.pending.is_empty() { Default::default() } else { self.pending.iter().map(|p| (p.slot, p.layer)).collect() };
