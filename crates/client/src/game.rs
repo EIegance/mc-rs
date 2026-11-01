@@ -2001,7 +2001,7 @@ impl Game {
         };
         // (a running fill: the time out-of-view sections may use, from here)
         let invisible_until = fill_budget::invisible_budget().map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0));
-        let mut last_visible = true;
+        let mut last_visible: bool;
         loop {
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
