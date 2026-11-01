@@ -79,6 +79,8 @@ enum Transport {
 pub struct Connection {
     transport: Transport,
     rbuf: Vec<u8>,
+    /// The start of what is unread in `rbuf` (a packet taken out moves this, not the whole buffer: the buffer can hold megabytes of chunks).
+    rpos: usize,
     wbuf: Vec<u8>,
     enc: Option<Cfb8>,
     dec: Option<Cfb8>,
@@ -108,7 +110,7 @@ impl Connection {
     }
 
     fn with(transport: Transport) -> Self {
-        Self { transport, rbuf: Vec::new(), wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
+        Self { transport, rbuf: Vec::new(), rpos: 0, wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
     }
 
     /// An integrated game's block bounds, shared with the server's worlds (the pipe's; a socket's game has none).
@@ -274,6 +276,7 @@ impl Connection {
             return;
         }
         self.fill();
+        self.compact();
         let ids = mc_net::take_keepalives(&mut self.rbuf);
         for id in ids.iter() {
             self.send(&mc_net::packets_gen::KeepAlive { timeMillis: *id });
@@ -286,7 +289,31 @@ impl Connection {
     /// The connection ends with `reason` and what is unread is dropped (a packet that does not read).
     pub fn fail(&mut self, reason: String) {
         self.closed = Some(reason);
+        self.discard();
+    }
+
+    /// Drops everything unread.
+    fn discard(&mut self) {
         self.rbuf.clear();
+        self.rpos = 0;
+    }
+
+    /// Takes the consumed start off the buffer (done where the unread bytes must start at 0: the keep-alive walk, the switch to encryption).
+    fn compact(&mut self) {
+        if self.rpos > 0 {
+            self.rbuf.drain(..self.rpos);
+            self.rpos = 0;
+        }
+    }
+
+    /// `n` bytes of the unread start are consumed. The buffer shrinks when it is all read, or when the consumed start is a good part of it.
+    fn consume(&mut self, n: usize) {
+        self.rpos += n;
+        if self.rpos >= self.rbuf.len() {
+            self.discard();
+        } else if self.rpos >= (1 << 20) && self.rpos * 2 >= self.rbuf.len() {
+            self.compact();
+        }
     }
 
     /// The next complete packet (reads the socket first). `Err`: a malformed packet (the connection is then closed).
@@ -301,26 +328,27 @@ impl Connection {
     /// thread with the `Env` of the world it will be applied to (it is not inflated here); every other packet is read as before.
     pub fn next_item(&mut self, decoder: Option<(&mut ChunkDecoder, Env)>) -> Option<Item> {
         self.flush();
-        self.fill();
-        if self.rbuf.is_empty() {
+        crate::frame_log::span("net_fill", || self.fill());
+        if self.rpos >= self.rbuf.len() {
             return None;
         }
-        let id = self.rbuf[0];
+        let id = self.rbuf[self.rpos];
         if let (Some((decoder, env)), 51 | 56) = (decoder, id) {
             return crate::frame_log::span("net_parse_chunk", || {
-                match mc_net::packets::chunk_packet_len(id, &self.rbuf[1..]) {
+                match mc_net::packets::chunk_packet_len(id, &self.rbuf[self.rpos + 1..]) {
                     Ok(None) => None,
                     Err(e) => {
                         self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
-                        self.rbuf.clear();
+                        self.discard();
                         None
                     }
                     Ok(Some(len)) => {
-                        let mut taken: Vec<u8> = self.rbuf.drain(..1 + len).collect();
+                        let at = self.rpos + 1;
+                        let body = self.rbuf[at..at + len].to_vec();
+                        self.consume(1 + len);
                         // (the flight recorder lists a chunk packet as "(not decoded)")
-                        crate::flight::packet('<', id, taken.len(), String::new);
-                        let columns = if id == 56 { u16::from_be_bytes([taken[1], taken[2]]) as usize } else { 1 };
-                        let body = taken.split_off(1);
+                        crate::flight::packet('<', id, 1 + len, String::new);
+                        let columns = if id == 56 { u16::from_be_bytes([body[0], body[1]]) as usize } else { 1 };
                         Some(Item::Chunk { id, columns, ticket: decoder.submit(id, body, env) })
                     }
                 }
@@ -328,29 +356,31 @@ impl Connection {
         }
         let Some(mut p) = mc_net::create(id) else {
             self.closed = Some(format!("Bad packet id {id}"));
-            self.rbuf.clear();
+            self.discard();
             return None;
         };
-        let mut r = In::new(&self.rbuf[1..]);
+        let mut r = In::new(&self.rbuf[self.rpos + 1..]);
         // (`MC_FRAME_LOG`: the parse of a chunk packet - inflate, the split into columns - apart from every other packet's)
         let parsed = crate::frame_log::span(if id == 51 || id == 56 { "net_parse_chunk" } else { "net_parse_other" }, || p.read(&mut r));
         match parsed {
             Err(NetError::Eof) => return None,
             Err(e) => {
                 self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
-                self.rbuf.clear();
+                self.discard();
                 return None;
             }
             Ok(()) => {}
         }
-        let used = self.rbuf.len() - r.remaining();
-        let raw: Vec<u8> = self.rbuf.drain(..used).collect();
+        let used = self.rbuf.len() - self.rpos - r.remaining();
+        let raw: Vec<u8> = self.rbuf[self.rpos..self.rpos + used].to_vec();
+        self.consume(used);
         // (the flight recorder: what came in, with the packet's own field dump)
         crate::flight::packet('<', id, raw.len(), || p.dump());
         // the server's empty `ClientReply` is the last clear packet: what follows (already read in the clear) is decrypted
         if id == 252 {
             if let Some(s) = self.secret {
                 let mut d = Cfb8::new(&s);
+                self.compact();
                 d.decrypt(&mut self.rbuf);
                 self.dec = Some(d);
             }

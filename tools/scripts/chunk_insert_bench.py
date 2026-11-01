@@ -40,6 +40,7 @@ online-mode=false
 view-distance={view}
 difficulty=1
 gamemode=1
+allow-flight=true
 spawn-npcs=false
 spawn-animals=false
 spawn-monsters=false
