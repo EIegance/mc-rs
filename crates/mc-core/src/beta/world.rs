@@ -807,10 +807,11 @@ impl BWorld {
                 let above = self.liquid_state(mat, x, y + 1, z);
                 new_state = if above >= 8 { above } else { above + 8 };
             }
-            if self.adjacent_sources[k] >= 2 && mat == Mat::Water {
-                if self.get_material(x, y - 1, z).is_solid() || (self.get_material(x, y - 1, z) == mat && self.get_meta(x, y, z) == 0) {
-                    new_state = 0;
-                }
+            if self.adjacent_sources[k] >= 2
+                && mat == Mat::Water
+                && (self.get_material(x, y - 1, z).is_solid() || (self.get_material(x, y - 1, z) == mat && self.get_meta(x, y, z) == 0))
+            {
+                new_state = 0;
             }
             if lava && state < 8 && new_state < 8 && new_state > state && random.next_int_bounded(4) != 0 {
                 new_state = state;

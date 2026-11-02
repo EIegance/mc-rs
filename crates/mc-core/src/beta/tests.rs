@@ -355,7 +355,7 @@ fn generation_is_a_pure_function_of_seed_and_chunk() {
     let _ = g.generate(0, 0);
     assert_eq!(g.generate(3, -7).blocks, a.blocks);
     assert_eq!(a.blocks.len(), 32768);
-    assert!(a.blocks.iter().any(|&b| b == 7), "bedrock");
+    assert!(a.blocks.contains(&7), "bedrock");
 }
 
 #[test]
