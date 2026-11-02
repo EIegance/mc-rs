@@ -401,6 +401,10 @@ impl BWorld {
             return false;
         }
         c.blocks[i] = id;
+        {
+            let ctx = self.ctx;
+            self.events.push((x, y, z, old, id, 0, 0, ctx.0, ctx.1));
+        }
         if old != 0 {
             self.on_removed(old, x, y, z);
         }
@@ -434,7 +438,7 @@ impl BWorld {
         }
         let old_meta = c.meta[i];
         c.blocks[i] = id;
-        if old == LEAVES && id == LEAVES {
+        {
             let ctx = self.ctx;
             self.events.push((x, y, z, old, id, old_meta, meta, ctx.0, ctx.1));
         }
