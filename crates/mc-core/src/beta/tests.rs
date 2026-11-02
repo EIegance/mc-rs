@@ -396,7 +396,7 @@ fn zz_diagnose_leaf_flags() {
     for skip in [0u8, 4u8] {
         let w = load_window_skip(seed, lo, n, skip);
         if skip == 0 {
-            for e in w.events.iter().filter(|e| (e.0 == 47 && e.1 == 90 && e.2 == 50) || (e.0 == 47 && e.1 == 91 && e.2 == 51) || (e.0 == 49 && e.1 == 90 && e.2 == 50)) {
+            for e in w.events.iter().filter(|e| false) {
                 out.push_str(&format!("event near 47,90,50: {e:?}
 "));
             }
@@ -419,6 +419,16 @@ fn zz_diagnose_leaf_flags() {
                     }
                     if c.meta[i] & 8 == 0 && meta[i] & 8 != 0 {
                         golden_extra += 1;
+                        if skip == 4 && golden_extra <= 6 {
+                            let (lx, lz, y) = ((i >> 11) as i32, ((i >> 7) & 15) as i32, (i & 127) as i32);
+                            let (wx, wz) = (cx * 16 + lx, cz * 16 + lz);
+                            out.push_str(&format!("golden-only flag at {wx},{y},{wz}: ours {} golden {}
+", c.meta[i], meta[i]));
+                            for e in w.events.iter().filter(|e| (e.0 - wx).abs() <= 1 && (e.1 - y).abs() <= 1 && (e.2 - wz).abs() <= 1) {
+                                out.push_str(&format!("   event {e:?}
+"));
+                            }
+                        }
                     }
                 }
             }
