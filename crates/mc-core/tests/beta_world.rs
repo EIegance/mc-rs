@@ -80,7 +80,7 @@ fn the_population_in_the_world_equals_the_model_population() {
         for seed in [SEED, 7] {
             let mut world = beta_world(seed);
             let gen = BetaGenerator::new(seed);
-            let mut model = BWorld::new(seed ^ 0 ^ 0);
+            let mut model = BWorld::new(seed);
             let cells = [(0, 0), (1, 0), (0, 1), (1, 1)];
             for &(cx, cz) in &cells {
                 world.load_chunk(cx, cz);
