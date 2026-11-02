@@ -340,6 +340,7 @@ impl Sink<'_> {
 }
 
 /// The extra carvers of `k` for the chunk, after the vanilla carvers.
+#[cfg(test)]
 pub(super) fn carve_extras(seed: i64, k: &CarverConfig, chunk: (i32, i32), blocks: &mut [u8], biomes: Option<&[i32]>, surface_at: SurfaceAt) -> Option<CellTags> {
     carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, true, &[])
 }

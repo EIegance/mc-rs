@@ -104,7 +104,7 @@ fn lava_lies_only_deep_and_the_wall_keeps_its_thickness() {
                         let r = ((f64::from(dx) + (cx as f64 + 0.5 - anchor().cx)).hypot(f64::from(dz) + (cz as f64 + 0.5 - anchor().cz))).max(0.0);
                         if y < h.top() - 4 {
                             let outer = geom.slope_radius((f64::from(y) - f64::from(cav.ground_y)).max(0.0));
-                            assert!(r <= outer - cav.wall_min + 1.0, "y {y}: r {r} of {outer}");
+                            assert!(r <= outer - f64::from(cav.wall_min) + 1.0, "y {y}: r {r} of {outer}");
                         }
                     }
                 }
@@ -289,7 +289,7 @@ fn the_volcano_rises_gradually_and_its_hollow_is_open_to_the_sky_with_lava_only_
         let raw = g.generate(ccx, ccz);
         let (x, z) = ((rx as i32).rem_euclid(16) as usize, (rz as i32).rem_euclid(16) as usize);
         let col = &raw.blocks[(x * 16 + z) * 256..][..256];
-        let lava_top = 18 + 5;
+        let lava_top: usize = 18 + 5;
         for y in (lava_top + 1)..250 {
             assert_eq!(col[y], 0, "the axis is closed at y {y}");
         }
@@ -311,7 +311,7 @@ fn the_volcano_rises_gradually_and_its_hollow_is_open_to_the_sky_with_lava_only_
                     // ledge grass: grass well under the cone's surface (r < 60) between the lava and the crater floor
                     let (bx, bz) = (((i / 256) / 16) as i32 + (ccx + dx) * 16, ((i / 256) % 16) as i32 + (ccz + dz) * 16);
                     let r = f64::from(bx - rx as i32).hypot(f64::from(bz - rz as i32));
-                    if b == 2 && r < 60.0 && (lava_top + 11..120).contains(&(y as i32)) {
+                    if b == 2 && r < 60.0 && (lava_top + 11..120).contains(&y) {
                         grass_inside += 1;
                     }
                 }
