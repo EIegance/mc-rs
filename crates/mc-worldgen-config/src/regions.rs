@@ -58,6 +58,9 @@ fn d_edge() -> u32 {
 fn d_one() -> f64 {
     1.0
 }
+fn d_beta_shift() -> i32 {
+    -1
+}
 
 /// What the river layer and the terrain do in a biome or region.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +266,17 @@ pub enum RegionInterior {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hills: Vec<crate::types::SubBiomeRule>,
     },
+    /// WG-BETA-2: the terrain, biomes, caves and population of the region are the Beta 1.7.3 generator's (`mc_core::beta`), its 11 `beta_*` biomes
+    /// (ids 40..=50, [`crate::BandBiome::beta_set`]) resolved per block. `y_shift` moves the Beta ground by that many blocks (-1: its sea, water top
+    /// y 63, meets ours, water top y 62); `structures` lets the 1.6.4 structures (villages, mineshafts, strongholds) be placed in the region's core
+    /// chunks too (Beta had none). Across the `edge` band the density blends into the surrounding 1.6.4 terrain. The region's biome layout in the
+    /// 1.6.4 biome map is the parent biome's (the Beta biomes only exist at block resolution).
+    Beta {
+        #[serde(default = "d_beta_shift")]
+        y_shift: i32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        structures: bool,
+    },
 }
 
 impl RegionInterior {
@@ -273,6 +287,7 @@ impl RegionInterior {
             RegionInterior::Rings { rings, .. } => rings.iter().map(|b| b.biome).collect(),
             RegionInterior::Ridge { bands, .. } => bands.iter().map(|b| b.biome).collect(),
             RegionInterior::Stack { table, hills, .. } => table.iter().map(|b| b.biome).chain(hills.iter().map(|h| h.biome)).collect(),
+            RegionInterior::Beta { .. } => Vec::new(),
         }
     }
 
@@ -282,6 +297,15 @@ impl RegionInterior {
             RegionInterior::Rings { .. } => "Rings",
             RegionInterior::Ridge { .. } => "Ridge",
             RegionInterior::Stack { .. } => "Layer stack",
+            RegionInterior::Beta { .. } => "Beta 1.7.3",
+        }
+    }
+
+    /// The Beta interior's `(y_shift, structures)`.
+    pub fn beta(&self) -> Option<(i32, bool)> {
+        match self {
+            RegionInterior::Beta { y_shift, structures } => Some((*y_shift, *structures)),
+            _ => None,
         }
     }
 }
@@ -353,6 +377,19 @@ impl RegionDef {
             river_depth: None,
             edge_biome: None,
         }
+    }
+
+    /// The plan's "Beta Lands" (PRESETS-2 4.5): a rare region of the Beta 1.7.3 generator, one block lower so its sea meets ours, a 128-block blend band,
+    /// no rivers, any ground (Beta has its own seas).
+    pub fn beta_lands() -> Self {
+        let mut d = Self::new("Beta Lands", RegionInterior::Beta { y_shift: d_beta_shift(), structures: false });
+        d.spacing = 4096;
+        d.chance = 0.2;
+        d.radius = [900.0, 1400.0];
+        d.wobble.amount = 0.2;
+        d.edge = 128;
+        d.rivers = RiverMode::Avoid;
+        d
     }
 
     pub fn style(&self) -> RiverStyle {
@@ -651,6 +688,14 @@ pub fn problems(l: &crate::types::LayerConfig, known: &dyn Fn(i32) -> bool) -> V
                         put(format!("{p}.interior.hills[{j}].odds"), "must be between 1 and 1000000 (1 in N)".into());
                     }
                 }
+            }
+        }
+        if let RegionInterior::Beta { y_shift, .. } = &r.interior {
+            if !(-8..=8).contains(y_shift) {
+                put(format!("{p}.interior.y_shift"), format!("must be between -8 and 8 blocks (got {y_shift})"));
+            }
+            if !(40..=50).all(known) {
+                put(format!("{p}.interior"), "the Beta 1.7.3 interior needs the 11 beta_* biomes (ids 40 to 50, `band_biomes` = BandBiome::beta_set()); the Studio's \"Add a Beta 1.7.3 region\" button adds them".into());
             }
         }
         if let Some(e) = &r.edge_biome {

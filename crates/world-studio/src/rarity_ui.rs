@@ -345,6 +345,33 @@ pub fn add_region_op(cur: &Value) -> Op {
     Op::Set("layers.regions".into(), Value::Array(v))
 }
 
+/// WG-BETA-2: a new "Beta Lands" region (the Beta 1.7.3 generator inside a rare region, [`RegionDef::beta_lands`]) at the end of the list, and the 11 `beta_*`
+/// band biomes (ids 40..=50) it needs if the config does not have them yet.
+pub fn add_beta_region_op(cur: &Value) -> Op {
+    let n = get(cur, "layers.regions").and_then(Value::as_array).map_or(0, Vec::len);
+    let mut d = RegionDef::beta_lands();
+    if n > 0 {
+        d.name = format!("Beta Lands {}", n + 1);
+    }
+    let mut regions = get(cur, "layers.regions").and_then(Value::as_array).cloned().unwrap_or_default();
+    regions.push(serde_json::to_value(&d).unwrap_or(Value::Null));
+    let mut ops = vec![("layers.regions".to_string(), Value::Array(regions))];
+    let mut biomes = get(cur, "band_biomes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let have = |biomes: &[Value], id: i64| biomes.iter().any(|b| b.get("id").and_then(Value::as_i64) == Some(id));
+    let before = biomes.len();
+    for b in mc_worldgen_config::BandBiome::beta_set() {
+        if !have(&biomes, i64::from(b.id)) {
+            if let Ok(v) = serde_json::to_value(&b) {
+                biomes.push(v);
+            }
+        }
+    }
+    if biomes.len() != before {
+        ops.push(("band_biomes".to_string(), Value::Array(biomes)));
+    }
+    Op::Many(ops, "add-beta-region".into())
+}
+
 /// The river entry of `biome` (`normal`, no numbers, when it has none).
 pub fn biome_rivers_of(cur: &Value, biome: i64) -> BiomeRivers {
     get(cur, "layers.biome_rivers")
@@ -524,9 +551,15 @@ pub fn regions_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 }
             }
         }
-        if ui.add_enabled(!cx.read_only && layers.regions.len() < mc_worldgen_config::MAX_REGIONS, egui::Button::new("Add a region")).clicked() {
-            ops.push(add_region_op(cx.cur));
-        }
+        ui.horizontal(|ui| {
+            let room = !cx.read_only && layers.regions.len() < mc_worldgen_config::MAX_REGIONS;
+            if ui.add_enabled(room, egui::Button::new("Add a region")).clicked() {
+                ops.push(add_region_op(cx.cur));
+            }
+            if ui.add_enabled(room, egui::Button::new("Add a Beta 1.7.3 region")).on_hover_text("A rare region made by the Beta 1.7.3 generator (one block lower so its sea meets ours), blended into the 1.6.4 terrain over its edge band.").clicked() {
+                ops.push(add_beta_region_op(cx.cur));
+            }
+        });
     });
     crate::vertical::collapsing_open(ui, "Shore variants (cliff coasts)", "sec-shore-variants", |ui| {
         ui.weak("Along stretches of coast picked by a slow noise, the land within the width of the ocean becomes this biome instead of the one-cell beach. Where a stretch ends the strip narrows to nothing, so a cliff ends in a beach.");
@@ -622,12 +655,13 @@ fn interior_controls(ui: &mut Ui, i: usize, interior: &mut RegionInterior, biome
         RegionInterior::Rings { .. } => 1,
         RegionInterior::Ridge { .. } => 2,
         RegionInterior::Stack { .. } => 3,
+        RegionInterior::Beta { .. } => 4,
     };
     ui.horizontal(|ui| {
         ui.label("Layout");
         let mut now = kind;
         egui::ComboBox::from_id_salt(("region-interior", i)).width(190.0).selected_text(interior.title()).show_ui(ui, |ui| {
-            for (k, t) in ["Patchwork (Voronoi)", "Rings", "Ridge", "Layer stack"].into_iter().enumerate() {
+            for (k, t) in ["Patchwork (Voronoi)", "Rings", "Ridge", "Layer stack", "Beta 1.7.3"].into_iter().enumerate() {
                 ui.selectable_value(&mut now, k, t);
             }
         });
@@ -638,7 +672,8 @@ fn interior_controls(ui: &mut Ui, i: usize, interior: &mut RegionInterior, biome
                 0 => RegionInterior::Voronoi { cells: 8, biomes: vec![WeightedBiome { biome: b, weight: 1.0 }, WeightedBiome { biome: 2, weight: 1.0 }] },
                 1 => RegionInterior::Rings { rings: vec![RingBand { biome: b, from: 0.0, to: 0.5 }, RingBand { biome: 18, from: 0.5, to: 1.0 }], wobble: 0.1 },
                 2 => RegionInterior::Ridge { length: [2400.0, 3600.0], bands: vec![mc_worldgen_config::AxisBand { biome: b, from: -250.0, to: 250.0 }], taper: 0.5 },
-                _ => RegionInterior::Stack { table: vec![WeightedBiome { biome: b, weight: 1.0 }, WeightedBiome { biome: 4, weight: 1.0 }], zooms: 3, hills: Vec::new() },
+                3 => RegionInterior::Stack { table: vec![WeightedBiome { biome: b, weight: 1.0 }, WeightedBiome { biome: 4, weight: 1.0 }], zooms: 3, hills: Vec::new() },
+                _ => RegionInterior::Beta { y_shift: -1, structures: false },
             };
         }
     });
@@ -648,6 +683,13 @@ fn interior_controls(ui: &mut Ui, i: usize, interior: &mut RegionInterior, biome
         }
     };
     match interior {
+        RegionInterior::Beta { y_shift, structures } => {
+            ui.weak("The Beta 1.7.3 generator makes the terrain, biomes (11, per block), caves, ores, dungeons and trees inside the region; the \"Edge blend\" band above blends it into the 1.6.4 terrain. Needs the 11 beta_* biomes (the \"Add a Beta 1.7.3 region\" button adds them).");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(y_shift).range(-8..=8).prefix("shift ").suffix(" blocks")).on_hover_text("Moves the Beta ground up (+) or down (-). -1 lowers it so Beta's sea (water top y 63) meets ours (water top y 62).");
+                ui.checkbox(structures, "1.6.4 structures").on_hover_text("Also place villages, mineshafts and strongholds in the region's core (Beta had none).");
+            });
+        }
         RegionInterior::Voronoi { cells, biomes: list } => {
             ui.add(egui::DragValue::new(cells).range(2..=64).prefix("cells "));
             weighted_rows(ui, i, list, &biome_cell);
@@ -762,6 +804,26 @@ mod region_tests {
         e.set(&path, v, 3.0).unwrap();
         assert!(e.cfg().gen.layers.regions.is_empty());
         assert_eq!(e.hash(), vanilla_hash);
+    }
+
+    #[test]
+    fn a_beta_region_comes_with_the_eleven_beta_biomes_and_validates() {
+        let mut e = editor();
+        let Op::Many(ops, _) = add_beta_region_op(e.doc()) else { panic!() };
+        assert_eq!(ops.len(), 2, "the region and the biomes");
+        for (i, (path, v)) in ops.into_iter().enumerate() {
+            e.set(&path, v, 1.0 + i as f64).unwrap();
+        }
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let c = e.cfg();
+        assert_eq!(c.gen.layers.regions.len(), 1);
+        assert_eq!(c.gen.layers.regions[0].interior.beta(), Some((-1, false)));
+        assert_eq!(c.gen.band_biomes.iter().map(|b| b.id).collect::<Vec<_>>(), (40..=50).collect::<Vec<_>>());
+        // a second one adds the region but not the biomes again
+        let Op::Many(ops, _) = add_beta_region_op(e.doc()) else { panic!() };
+        assert_eq!(ops.len(), 1);
+        // the layout drop-down lists it
+        assert_eq!(c.gen.layers.regions[0].interior.title(), "Beta 1.7.3");
     }
 
     #[test]

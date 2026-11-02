@@ -1926,6 +1926,12 @@ impl World {
                 crate::populate::populate_end(self, cx, cz);
             } else if self.source.as_ref().is_some_and(|s| s.beta.is_some()) {
                 self.populate_beta(cx, cz);
+            } else if let Some((gen, shift, structures)) = self.source.as_mut().and_then(|s| s.generator.beta_populator(cx, cz)) {
+                // (WG-BETA-2) the population centre is in the core of a Beta region: the b1.7.3 populator, one block lower
+                if structures {
+                    crate::populate::place_structures_only(self, cx, cz);
+                }
+                self.populate_beta_shifted(&gen, cx, cz, shift);
             } else {
                 crate::populate::populate_chunk(self, cx, cz);
             }
