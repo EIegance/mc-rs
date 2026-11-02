@@ -48,7 +48,7 @@ const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
 mod extra_carvers;
-pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CellTags};
+pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CavityCell, CavityHollow, CellTags};
 pub use graph_terrain::terrain_graph_preview;
 mod graph_terrain;
 pub(crate) mod interior;
