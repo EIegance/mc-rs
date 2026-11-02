@@ -87,8 +87,10 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     travel(&mut server, alice, to);
     server.tick();
     let first = teleports_of(&mut server, bob, nid);
-    let spawn = spawned(&mut server, bob, nid);
+    // (the spawn packet of a traveller that arrives in a world the watcher is in can go out in the arrival's tick, not in the
+    // travel call: the log since the clear is read after the second tick)
     server.tick();
+    let spawn = spawned(&mut server, bob, nid);
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
