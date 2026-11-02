@@ -256,9 +256,9 @@ fn the_volcano_rises_gradually_and_its_hollow_is_open_to_the_sky_with_lava_only_
         let mut g = generator(&cfg, seed);
         let (ccx, ccz) = ((rx as i32).div_euclid(16), (rz as i32).div_euclid(16));
         assert_eq!(g.generate(ccx, ccz).blocks.len(), 256 * 256);
-        // the surface along the x axis through the centre, 17 chunks each way
+        // the surface along the x axis through the centre, 20 chunks each way
         let mut line: Vec<(i32, i32)> = Vec::new();
-        for dc in -17..=17 {
+        for dc in -20..=20 {
             let raw = g.generate(ccx + dc, ccz);
             let z = (rz as i32).rem_euclid(16) as usize;
             for x in 0..16 {
