@@ -228,7 +228,8 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
             let on = e.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             let (fq_label, fq_tip, sz_label, sz_tip, unit) = kind_text(kind);
             let numbers = match kind {
-                ExtraKind::Recipe if e.get("graph").is_some() => "node graph".to_string(),
+                ExtraKind::Recipe if e.get("graph").is_some() => "old node graph".to_string(),
+                ExtraKind::Recipe if e.get("cave_layers").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) => format!("{} cave layers", e.get("cave_layers").and_then(Value::as_array).map_or(0, Vec::len)),
                 ExtraKind::Recipe => format!("{} layers", e.get("recipe").and_then(Value::as_array).map_or(0, Vec::len)),
                 ExtraKind::FluidZone => format!("{} {unit}", num(f("frequency"))),
                 ExtraKind::Stamps => format!("{} stamp entries", e.get("stamps").and_then(Value::as_array).map_or(0, Vec::len)),
@@ -263,8 +264,8 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                     field(ui, cx, ops, &p("fill_level"), &format!("Fill below {y_name}"), "Carved cells below this height get the fill (lava, water) instead of air.", int_kind(0, rows - 1), y_hint(f("fill_level")));
                 });
                 if kind == ExtraKind::Recipe {
-                    // (WG-T2) a recipe is a stack of layers or a node graph
-                    if !crate::graph_ui::carver_section(ui, cx, ops, &root, i) {
+                    // (ST-LAYERS-UI) a recipe is a stack of cave layers (a plain recipe is offered the conversion; an old graph is kept)
+                    if !crate::layers_panel::cave_section(ui, cx, ops, &root, i) {
                         crate::caves2_ui::recipe_editor(ui, cx, ops, &root, i);
                     }
                 }
