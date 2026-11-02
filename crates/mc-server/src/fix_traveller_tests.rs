@@ -70,7 +70,9 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     let mut server = server(on);
     let alice = server.login("alice");
     let bob = server.login("bob");
-    for _ in 0..3 {
+    // (the watcher sees a chunk only when its view has sent it: five chunks a tick fill the view after a login, and a chunk still
+    // pending is not in view, so the arrival is not tracked yet; 150 ticks fill it)
+    for _ in 0..150 {
         server.tick();
     }
     let nid = server.net().players[alice].network_id;
@@ -80,7 +82,7 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     if watcher_dim != 0 {
         travel(&mut server, bob, watcher_dim);
     }
-    for _ in 0..3 {
+    for _ in 0..150 {
         server.tick();
     }
     server.net().players[bob].sent.clear();
@@ -91,12 +93,6 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     // travel call: the log since the clear is read after the second tick)
     server.tick();
     let spawn = spawned(&mut server, bob, nid);
-    if !spawn {
-        let ids: Vec<u8> = server.net().players[bob].sent.iter().map(|s| s.id).collect();
-        let (ad, bd) = (server.net().players[alice].dim, server.net().players[bob].dim);
-        let (ap, bp) = (place(&mut server, alice), place(&mut server, bob));
-        panic!("DIAG no spawn: alice {ap:?} (dim {ad}) bob {bp:?} (dim {bd}) bob sent ids {ids:?}");
-    }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
