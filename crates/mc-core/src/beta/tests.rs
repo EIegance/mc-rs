@@ -214,21 +214,15 @@ fn tiles_of_chunk(c: &BChunk, cx: i32, cz: i32) -> Vec<String> {
 /// The harness: a fresh world, `World.random.setSeed(seed)`, chunks loaded x outer, z inner over [lo, lo + n); each load populates what became ready
 /// (`ChunkCache.loadChunk`).
 fn load_window(seed: i64, lo: i32, n: i32) -> BWorld {
-    load_window_skip(seed, lo, n, 0)
-}
-
-fn load_window_skip(seed: i64, lo: i32, n: i32, skip: u8) -> BWorld {
     let g = BetaGenerator::new(seed);
     let rnd = JavaRandom::new(0);
     let mut w = BWorld::new(seed);
-    w.debug_skip = skip;
     let pop = |w: &mut BWorld, cx: i32, cz: i32| {
         if let Some(c) = w.chunks.get_mut(&(cx, cz)) {
             if c.populated {
                 return;
             }
             c.populated = true;
-            w.ctx = (cx, cz);
             populate(w, &g, &rnd, cx, cz);
         }
     };
@@ -372,69 +366,4 @@ fn populate_leaves_unloaded_neighbours_alone() {
     w.add_chunk(0, 0, BChunk::from_blocks(g.generate(0, 0).blocks));
     populate(&mut w, &g, &JavaRandom::new(0), 0, 0);
     assert_eq!(w.chunks.len(), 1);
-}
-
-#[test]
-fn zz_diagnose_leaf_flags() {
-    let seed = 42;
-    let Some(data) = golden(seed, "pop") else { return };
-    let mut rd = Rd(&data, 0);
-    let (_x0, _z0, nx, nz) = header(&mut rd, "B173POP1", seed);
-    let (lo, n) = (rd.i32(), rd.i32());
-    let mut golden_chunks = Vec::new();
-    for _ in 0..nx * nz {
-        let (cx, cz) = (rd.i32(), rd.i32());
-        let blocks = rd.bytes(32768).to_vec();
-        let meta = rd.bytes(16384);
-        let unpacked: Vec<u8> = (0..32768).map(|i| if i & 1 == 0 { meta[i / 2] & 15 } else { meta[i / 2] >> 4 }).collect();
-        rd.bytes(256);
-        let len = rd.i32() as usize;
-        rd.bytes(len);
-        golden_chunks.push((cx, cz, blocks, unpacked));
-    }
-    let mut out = String::new();
-    for skip in [0u8, 4u8, 8u8] {
-        let w = load_window_skip(seed, lo, n, skip);
-        if skip == 0 {
-            for e in w.events.iter().filter(|e| false) {
-                out.push_str(&format!("event near 47,90,50: {e:?}
-"));
-            }
-        }
-        let mut leaf_meta_diffs = 0;
-        let mut ours_extra = 0;
-        let mut golden_extra = 0;
-        for (cx, cz, blocks, meta) in &golden_chunks {
-            let c = &w.chunks[&(*cx, *cz)];
-            for i in 0..32768 {
-                if blocks[i] == 18 && c.blocks[i] == 18 && c.meta[i] != meta[i] {
-                    leaf_meta_diffs += 1;
-                    if c.meta[i] & 8 != 0 && meta[i] & 8 == 0 {
-                        ours_extra += 1;
-                        if skip == 99 {
-                            let (lx, lz, y) = (i >> 11, (i >> 7) & 15, i & 127);
-                            out.push_str(&format!("ours-only flag: chunk {cx},{cz} local {lx},{y},{lz} world {},{y},{} meta ours {} golden {}
-", cx * 16 + lx as i32, cz * 16 + lz as i32, c.meta[i], meta[i]));
-                        }
-                    }
-                    if c.meta[i] & 8 == 0 && meta[i] & 8 != 0 {
-                        golden_extra += 1;
-                        if skip == 4 && golden_extra <= 1 {
-                            let (lx, lz, y) = ((i >> 11) as i32, ((i >> 7) & 15) as i32, (i & 127) as i32);
-                            let (wx, wz) = (cx * 16 + lx, cz * 16 + lz);
-                            out.push_str(&format!("golden-only flag at {wx},{y},{wz}: ours {} golden {}
-", c.meta[i], meta[i]));
-                            for e in w.events.iter().filter(|e| (e.0 - wx).abs() <= 1 && (e.1 - y).abs() <= 1 && (e.2 - wz).abs() <= 1 && (e.3 == 18 || e.4 == 18 || e.3 == 17 || e.4 == 17)) {
-                                out.push_str(&format!("   event {e:?}
-"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out.push_str(&format!("skip {skip}: leaf meta diffs {leaf_meta_diffs}, flag only ours {ours_extra}, flag only golden {golden_extra}
-"));
-    }
-    panic!("{out}");
 }

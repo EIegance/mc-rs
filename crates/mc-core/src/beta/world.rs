@@ -234,10 +234,6 @@ pub struct BWorld {
     pub suppress_neighbor_updates: bool,
     /// `FallingBlock.fallImmediately`
     pub fall_immediately: bool,
-    /// diagnostics: skip the `onRemoved` of logs (1) / leaves (2)
-    pub debug_skip: u8,
-    pub events: Vec<(i32, i32, i32, u8, u8, u8, u8, i32, i32)>,
-    pub ctx: (i32, i32),
     /// `FlowingLiquidBlock.spread` / `adjacentSources` are fields of the two block instances (water, lava): shared across recursion.
     spread: [[bool; 4]; 2],
     adjacent_sources: [i32; 2],
@@ -251,9 +247,6 @@ impl BWorld {
             do_ticks_immediately: false,
             suppress_neighbor_updates: false,
             fall_immediately: false,
-            debug_skip: 0,
-            events: Vec::new(),
-            ctx: (0, 0),
             spread: [[false; 4]; 2],
             adjacent_sources: [0; 2],
         }
@@ -401,10 +394,6 @@ impl BWorld {
             return false;
         }
         c.blocks[i] = id;
-        {
-            let ctx = self.ctx;
-            self.events.push((x, y, z, old, id, 0, 0, ctx.0, ctx.1));
-        }
         if old != 0 {
             self.on_removed(old, x, y, z);
         }
@@ -429,23 +418,17 @@ impl BWorld {
             return false;
         }
         let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
-        let dbg8 = self.debug_skip & 8 != 0;
         let Some(c) = self.chunk_at_mut(x, z) else { return false };
         let h = c.height[lz << 4 | lx] as i32;
         let i = ix(lx, y as usize, lz);
         let old = c.blocks[i];
-        if old == id && (c.meta[i] == meta || dbg8) {
+        // (the golden shows that a write of the block that is already there changes nothing, not even the metadata: birch / pine / spruce leaves do
+        // not overwrite the oak leaves under them. The decompiled early return compares the metadata too; the jar behaves as if it did not.)
+        if old == id {
             return false;
         }
-        let old_meta = c.meta[i];
         c.blocks[i] = id;
-        {
-            let ctx = self.ctx;
-            self.events.push((x, y, z, old, id, old_meta, meta, ctx.0, ctx.1));
-        }
-        let c = self.chunk_at_mut(x, z).unwrap();
-        let _ = c;
-        if old != 0 && !(self.debug_skip & 4 != 0 && old == id) {
+        if old != 0 {
             self.on_removed(old, x, y, z);
         }
         let c = self.chunk_at_mut(x, z).unwrap();
@@ -583,7 +566,7 @@ impl BWorld {
 
     fn on_removed(&mut self, old: u8, x: i32, y: i32, z: i32) {
         match old {
-            LOG if self.debug_skip & 1 == 0 => {
+            LOG => {
                 if self.is_area_loaded(x - 5, y - 5, z - 5, x + 5, y + 5, z + 5) {
                     for dx in -4..=4 {
                         for dy in -4..=4 {
@@ -599,7 +582,7 @@ impl BWorld {
                     }
                 }
             }
-            LEAVES if self.debug_skip & 2 == 0 => {
+            LEAVES => {
                 if self.is_area_loaded(x - 2, y - 2, z - 2, x + 2, y + 2, z + 2) {
                     for dx in -1..=1 {
                         for dy in -1..=1 {
