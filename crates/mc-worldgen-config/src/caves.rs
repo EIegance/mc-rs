@@ -53,10 +53,13 @@ pub enum ExtraKind {
     FluidZone,
     /// Sculpted cave stamps (WG-T3): volumes and paths from the library, scattered on a lattice (`stamps`). `frequency` and `size` are not used.
     Stamps,
+    /// The hollow of a volcano (WG-VOLC): a bell under the crater of the cone of a region, open at the crater, with ledges and a lava pool. It has
+    /// no frequency or size of its own: see `cavity`; `min_y` is the bottom of the hollow.
+    Cavity,
 }
 
 impl ExtraKind {
-    pub const ALL: [ExtraKind; 12] = [
+    pub const ALL: [ExtraKind; 13] = [
         ExtraKind::Caverns,
         ExtraKind::NoiseCaves,
         ExtraKind::Shafts,
@@ -69,6 +72,7 @@ impl ExtraKind {
         ExtraKind::Recipe,
         ExtraKind::FluidZone,
         ExtraKind::Stamps,
+        ExtraKind::Cavity,
     ];
 
     pub fn title(self) -> &'static str {
@@ -85,6 +89,7 @@ impl ExtraKind {
             ExtraKind::Recipe => "Recipe",
             ExtraKind::FluidZone => "Fluid zones",
             ExtraKind::Stamps => "Sculpted stamps",
+            ExtraKind::Cavity => "Volcano hollow",
         }
     }
 
@@ -103,6 +108,7 @@ impl ExtraKind {
             ExtraKind::Recipe => (0.0, 8.0),
             ExtraKind::FluidZone => (0.02, 1.0),
             ExtraKind::Stamps => (0.0, 8.0),
+            ExtraKind::Cavity => (0.0, 0.0),
         }
     }
 
@@ -121,6 +127,7 @@ impl ExtraKind {
             ExtraKind::Recipe => (0.0, 40.0),
             ExtraKind::FluidZone => (0.0, 40.0),
             ExtraKind::Stamps => (0.0, 40.0),
+            ExtraKind::Cavity => (0.0, 0.0),
         }
     }
 
@@ -139,6 +146,7 @@ impl ExtraKind {
             ExtraKind::Recipe => "recipe",
             ExtraKind::FluidZone => "fluid_zone",
             ExtraKind::Stamps => "stamps",
+            ExtraKind::Cavity => "cavity",
         }
     }
 
@@ -240,6 +248,9 @@ pub struct ExtraCarver {
     /// Where it appears (deep-carver rarity): `None` = everywhere, as before. Left out of the file and the hash while `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<CarverPlacement>,
+    /// Cavity (WG-VOLC): the hollow of a volcano. Left out of the file and the hash while `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cavity: Option<crate::cone::Cavity>,
 }
 
 /// The rarity presets of the Studio's dropdown: label and `1 in N`.
@@ -320,8 +331,10 @@ impl ExtraCarver {
             ExtraKind::Recipe => (1.0, 1.0),
             ExtraKind::FluidZone => (0.3, 1.0),
             ExtraKind::Stamps => (0.0, 0.0),
+            ExtraKind::Cavity => (0.0, 0.0),
         };
         let (min_y, max_y) = match (kind, deep) {
+            (ExtraKind::Cavity, _) => (18, 250),
             (ExtraKind::Shafts, false) => (6, 100),
             (ExtraKind::NoiseCaves, false) => (6, 70),
             (ExtraKind::NoiseCaves, true) => (6, 110),
@@ -374,8 +387,10 @@ impl ExtraCarver {
             band_biome: None,
             stamps: Vec::new(),
             placement: None,
+            cavity: None,
         };
         match kind {
+            ExtraKind::Cavity => e.cavity = Some(crate::cone::Cavity::new(crate::cone::ConeSpec::default())),
             ExtraKind::Cheese => e.pillars = 0.5,
             ExtraKind::Geode => {
                 e.shell_block = 49;

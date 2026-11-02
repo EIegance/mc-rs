@@ -507,7 +507,8 @@ fn add_cave_builder(c: &mut GenConfig, r: &mut Rng) -> bool {
     let extras = |r: &mut Rng, rows: i32, deep: bool| -> Vec<ExtraCarver> {
         (0..r.i32(1, 3))
             .map(|_| {
-                let kind = ExtraKind::ALL[r.i32(0, ExtraKind::ALL.len() as i32 - 1) as usize];
+                // (the volcano hollow, the last kind, needs a region and a tall world: it has its own tests)
+                let kind = ExtraKind::ALL[r.i32(0, ExtraKind::ALL.len() as i32 - 2) as usize];
                 let (fl, fh) = kind.frequency_range();
                 let (sl, sh) = kind.size_range();
                 let (a, b) = (r.i32(1, rows - 2), r.i32(1, rows - 2));

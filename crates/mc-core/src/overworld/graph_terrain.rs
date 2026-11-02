@@ -18,6 +18,8 @@ enum Op {
     Ocean(f64),
     /// WG-REGION: a region field (index into `RegionField::ALL`) of the region definition `.1` (0 = any).
     Region(usize, u32),
+    /// WG-VOLC: the volcano cone of the region the column lies in (blocks above the ground, in the stretched world like a rise).
+    Cone(Box<mc_worldgen_config::ConeSpec>),
     Pos(bool),
     Const(f64),
     /// A normalised noise (index into the noises), shape 0 plain / 1 ridged / 2 billow, amplitude.
@@ -146,6 +148,17 @@ impl TerrainGraph {
                 NodeKind::InteriorDistance => Op::Dist,
                 NodeKind::OceanDistance => Op::Ocean(p("cap")),
                 NodeKind::RegionField => Op::Region((p("field") as usize).min(4), p("region") as u32),
+                NodeKind::Cone => Op::Cone(Box::new(mc_worldgen_config::ConeSpec {
+                    region: p("region") as u32,
+                    radius: [p("radius_lo") as f32, p("radius_hi") as f32],
+                    height: [p("height_lo") as f32, p("height_hi") as f32],
+                    profile: p("profile") as f32,
+                    crater_radius: p("crater_radius") as f32,
+                    crater_depth: p("crater_depth") as f32,
+                    gullies: p("gullies") as u32,
+                    gully_depth: p("gully_depth") as f32,
+                    roughness: p("roughness") as f32,
+                })),
                 NodeKind::Position => Op::Pos(p("axis") == 0.0),
                 NodeKind::Constant => Op::Const(p("value")),
                 NodeKind::Noise => {
@@ -260,6 +273,26 @@ impl TerrainGraph {
                 Op::Region(field, def) => {
                     for (i, d) in dst.iter_mut().enumerate() {
                         *d = c.regions.get(i).map_or(mc_worldgen_config::RegionField::ALL[*field].outside(), |r| r.field(*field, *def)) as f64;
+                    }
+                }
+                Op::Cone(spec) => {
+                    for (i, d) in dst.iter_mut().enumerate() {
+                        let rc = c.regions.get(i).filter(|r| r.def >= 0 && (spec.region == 0 || r.def + 1 == spec.region as i16));
+                        *d = match rc {
+                            None => 0.0,
+                            Some(r) => {
+                                let real = spec.geom(r.u, r.key).offset(f64::from(r.rel[0]), f64::from(r.rel[1]));
+                                if real <= 0.0 {
+                                    0.0
+                                } else {
+                                    // (the height is real blocks: through the stretched world and back, as the interior rise does)
+                                    let (h0, s) = (c.h0[i], c.stretch[i]);
+                                    let real_top = if h0 > c.sea { c.sea + (h0 - c.sea) * s } else { h0 } + real;
+                                    let new_h = if real_top > c.sea { c.sea + (real_top - c.sea) / s } else { real_top };
+                                    new_h - h0
+                                }
+                            }
+                        };
                     }
                 }
                 Op::Pos(is_x) => {

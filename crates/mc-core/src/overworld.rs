@@ -48,12 +48,12 @@ const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
 mod extra_carvers;
-pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CellTags};
+pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CavityCell, CavityHollow, CellTags};
 pub use graph_terrain::terrain_graph_preview;
 mod graph_terrain;
 pub(crate) mod interior;
 pub(crate) mod regions;
-pub use regions::{region_at, survey_regions, RegionSurvey};
+pub use regions::{region_at, survey_regions, RegionAnchor, RegionSurvey};
 mod shaping;
 mod formations;
 pub use formations::FormationSite;
@@ -116,6 +116,9 @@ pub struct OverworldGenerator {
     rivers: Option<Box<regions::RiverShaper>>,
     ocean_cap: Option<f32>,
     reads_regions: bool,
+    /// WG-VOLC: the region definitions the volcano hollows of the config stand in (1-based, empty = any) and how far a hollow reaches from its
+    /// centre (blocks); `None` = the config has no hollow.
+    cavity_regions: Option<(Vec<u32>, f64)>,
 }
 
 /// WG-REGION: the extra per-column numbers of one density grid (all empty for a config that needs none): the ocean distance and region fields of
@@ -202,7 +205,8 @@ impl OverworldGenerator {
             distances.ensure(&mc_worldgen_config::DistanceTarget::River, rv.cap);
         }
         let reads_regions = config.band_biomes.iter().any(|b| b.terrain_graph().is_some_and(|g| g.reads_regions()));
-        let regions = regions::RegionSet::new(&config.layers).filter(|_| reads_regions || rivers.as_ref().is_some_and(|r| r.uses_regions)).map(|mut r| {
+        let cavity_regions = cavity_regions_of(&config.carvers);
+        let regions = regions::RegionSet::new(&config.layers).filter(|_| reads_regions || cavity_regions.is_some() || rivers.as_ref().is_some_and(|r| r.uses_regions)).map(|mut r| {
             r.set_seed(seed);
             Box::new(r)
         });
@@ -241,7 +245,16 @@ impl OverworldGenerator {
             rivers,
             ocean_cap,
             reads_regions,
+            cavity_regions,
         }
+    }
+
+    /// WG-VOLC: the regions near the chunk that a volcano hollow of the config stands in (empty without a hollow). Pure: any chunk order or window
+    /// gives the same anchors.
+    pub fn cavity_anchors(&mut self, chunk_x: i32, chunk_z: i32) -> Vec<RegionAnchor> {
+        let (Some((defs, reach)), Some(set)) = (self.cavity_regions.as_ref(), self.regions.as_mut()) else { return Vec::new() };
+        let (x0, z0) = (f64::from(chunk_x) * 16.0, f64::from(chunk_z) * 16.0);
+        set.anchors_near(defs, x0, z0, x0 + 15.0, z0 + 15.0, *reach)
     }
 
     /// The top of the world (exclusive y) this generator serves; a world with a high band passes its `max_y`. The raw chunks get taller
@@ -321,9 +334,10 @@ impl OverworldGenerator {
         let biomes = self.generate_base(chunk_x, chunk_z, blocks, after);
         let cfg = self.config.clone();
         // chunk blending: caves and ravines of the old config continue into this chunk (only with an old chunk in carver reach)
+        let anchors = self.cavity_anchors(chunk_x, chunk_z);
         let tags = match self.carve_plan(chunk_x, chunk_z) {
-            None => carve_chunk_tagged(self.seed, &cfg.carvers, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
-            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+            None => carve_chunk_anchored(self.seed, &cfg.carvers, &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
         };
         self.add_cave_tags(chunk_x, chunk_z, tags);
         biomes
@@ -960,7 +974,7 @@ pub fn carve_chunk(
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, false, after);
+    carve_chunk_inner(seed, carvers, &[], chunk_x, chunk_z, blocks, biomes, custom, true, false, after);
 }
 
 /// [`carve_chunk`] that also answers the band biome cells the extra carvers made (WG-CAVES2, `ExtraCarver::band_biome`).
@@ -975,7 +989,43 @@ pub fn carve_chunk_tagged(
     custom: &crate::biome::CustomBiomes,
     after: &mut dyn FnMut(usize, &[u8]),
 ) -> Option<CellTags> {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
+    carve_chunk_inner(seed, carvers, &[], chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
+}
+
+/// [`carve_chunk_tagged`] for a config with volcano hollows (WG-VOLC): `anchors` are the regions near the chunk
+/// ([`OverworldGenerator::cavity_anchors`]).
+#[allow(clippy::too_many_arguments)]
+pub fn carve_chunk_anchored(
+    seed: i64,
+    carvers: &CarverConfig,
+    anchors: &[RegionAnchor],
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
+    after: &mut dyn FnMut(usize, &[u8]),
+) -> Option<CellTags> {
+    carve_chunk_inner(seed, carvers, anchors, chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
+}
+
+/// The region definitions the volcano hollows of a carver config stand in, and their widest reach (WG-VOLC).
+fn cavity_regions_of(k: &CarverConfig) -> Option<(Vec<u32>, f64)> {
+    let mut defs: Vec<u32> = Vec::new();
+    let mut any = false;
+    let mut reach = 0.0f64;
+    let mut found = false;
+    for e in k.extra.iter().filter(|e| e.enabled && e.kind == mc_worldgen_config::ExtraKind::Cavity) {
+        let Some(c) = &e.cavity else { continue };
+        found = true;
+        reach = reach.max(f64::from(c.radius_max) * 1.3 + 6.0);
+        if c.cone.region == 0 {
+            any = true;
+        } else if !defs.contains(&c.cone.region) {
+            defs.push(c.cone.region);
+        }
+    }
+    found.then(|| (if any { Vec::new() } else { defs }, reach))
 }
 
 /// [`carve_chunk`] for the deep band (WG-D8): a column of 128 rows without column biomes, so the extra carvers ignore their biome lists.
@@ -985,18 +1035,19 @@ pub fn carve_chunk_deep(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z
 
 /// [`carve_chunk_deep`] that also answers the band biome cells the extra carvers made (rows count from y -128: the tags are for world y -128 up).
 pub fn carve_chunk_deep_tagged(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) -> Option<CellTags> {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, false, &mut |_, _| {}).map(|t| t.at_y0(-128))
+    carve_chunk_inner(seed, carvers, &[], chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, false, &mut |_, _| {}).map(|t| t.at_y0(-128))
 }
 
 /// [`carve_chunk_deep_tagged`] for a caller that keeps only the cells: the carvers' surface rules are not applied to `blocks`.
 pub fn carve_chunk_deep_tags_only(seed: i64, carvers: &CarverConfig, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) -> Option<CellTags> {
-    carve_chunk_inner(seed, carvers, chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, true, &mut |_, _| {}).map(|t| t.at_y0(-128))
+    carve_chunk_inner(seed, carvers, &[], chunk_x, chunk_z, blocks, &[0i32; 256], &crate::biome::CustomBiomes::default(), false, true, &mut |_, _| {}).map(|t| t.at_y0(-128))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn carve_chunk_inner(
     seed: i64,
     carvers: &CarverConfig,
+    anchors: &[RegionAnchor],
     chunk_x: i32,
     chunk_z: i32,
     blocks: &mut [u8],
@@ -1026,7 +1077,7 @@ fn carve_chunk_inner(
     } else if tags_only {
         extra_carvers::carve_extras_tags_only(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at)
     } else {
-        extra_carvers::carve_extras(seed, carvers, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at)
+        extra_carvers::carve_extras_anchored(seed, carvers, anchors, (chunk_x, chunk_z), blocks, column_biomes.then_some(biomes), &surface_at)
     };
     after(3, blocks);
     tags
@@ -1041,6 +1092,7 @@ fn carve_chunk_mixed(
     seed: i64,
     carvers: &CarverConfig,
     plan: &CarvePlan,
+    anchors: &[RegionAnchor],
     chunk_x: i32,
     chunk_z: i32,
     blocks: &mut [u8],
@@ -1090,7 +1142,7 @@ fn carve_chunk_mixed(
                     }
                 };
                 let foreign = plan.olds.iter().flatten().flat_map(|c| c.carvers.extra.iter()).filter(|e| e.enabled).map(|e| e.reach_chunks()).max().unwrap_or(0);
-                tags = extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign, true);
+                tags = extra_carvers::carve_extras_owned(seed, carvers, (chunk_x, chunk_z), blocks, Some(biomes), &surface_at, &owner, foreign, true, anchors);
             }
         }
         after(stage, blocks);

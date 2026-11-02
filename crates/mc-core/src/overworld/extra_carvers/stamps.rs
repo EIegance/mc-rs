@@ -137,7 +137,7 @@ mod tests {
         use super::super::graph::{run_graph_grid, CaveGraph};
         use super::super::Sink;
         let mut blocks = vec![block::STONE; 256 * 128];
-        let mut sink = Sink { blocks: &mut blocks, col_h: 128, base_x: chunk.0 * 16, base_z: chunk.1 * 16, biomes: None, surface_at: &|_, _| block::GRASS, carved: vec![Vec::new(); 1], tags: None, foreign: false, masks: Vec::new() };
+        let mut sink = Sink { blocks: &mut blocks, col_h: 128, base_x: chunk.0 * 16, base_z: chunk.1 * 16, biomes: None, surface_at: &|_, _| block::GRASS, carved: vec![Vec::new(); 1], tags: None, foreign: false, masks: Vec::new(), anchors: &[] };
         let rule = Rule::of(e, 0);
         let prog = CaveGraph::new(e.graph.as_ref().unwrap(), None).unwrap();
         run_graph_grid(777, 0, e, &prog, &mut sink, &mut |s, x, z, row| s.carve(&rule, x, z, row), skip);

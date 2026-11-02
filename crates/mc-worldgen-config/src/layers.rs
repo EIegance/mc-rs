@@ -201,6 +201,8 @@ pub enum LayerKind {
     Overhang { amount: f32 },
     /// Sculpted stamps from the library, scattered on a lattice.
     Stamps { stamps: Vec<StampScatter> },
+    /// A volcano cone around the centre of a region (WG-VOLC): a gradual rise, a crater bowl, gullies.
+    Cone(crate::cone::ConeSpec),
     /// An old WG-T2 node graph, evaluated as before.
     LegacyGraph { graph: Graph },
 }
@@ -227,6 +229,7 @@ impl LayerKind {
             LayerKind::Peak { .. } => "Peak height",
             LayerKind::Overhang { .. } => "Overhang",
             LayerKind::Stamps { .. } => "Stamps",
+            LayerKind::Cone(_) => "Volcano cone",
             LayerKind::LegacyGraph { .. } => "Legacy graph",
         }
     }
@@ -530,6 +533,23 @@ fn value_node(
             cx.nodes.push(n);
             id
         }
+        LayerKind::Cone(c) => cx.add(
+            NodeKind::Cone,
+            &[
+                ("region", c.region as f64),
+                ("radius_lo", c.radius[0] as f64),
+                ("radius_hi", c.radius[1] as f64),
+                ("height_lo", c.height[0] as f64),
+                ("height_hi", c.height[1] as f64),
+                ("profile", c.profile as f64),
+                ("crater_radius", c.crater_radius as f64),
+                ("crater_depth", c.crater_depth as f64),
+                ("gullies", c.gullies as f64),
+                ("gully_depth", c.gully_depth as f64),
+                ("roughness", c.roughness as f64),
+            ],
+            &[],
+        ),
         LayerKind::LegacyGraph { graph } => return splice(cx, graph, gap, damp, over, warp),
         LayerKind::Terraces(_) | LayerKind::Peak { .. } | LayerKind::Overhang { .. } => unreachable!("modifiers are handled before"),
     })
@@ -878,6 +898,7 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                 }
                 out.extend(crate::stamps::list_problems(&format!("{k}.stamps"), stamps));
             }
+            LayerKind::Cone(c) => out.extend(c.problems(&k)),
             LayerKind::LegacyGraph { .. } => {}
         }
     }

@@ -206,6 +206,7 @@ fn kind_text(kind: ExtraKind) -> (&'static str, &'static str, &'static str, &'st
         ExtraKind::Recipe => ("Not used", "A recipe's cells come from its layers.", "Not used", "A recipe's cells come from its layers.", ""),
         ExtraKind::FluidZone => ("Area share", "The share of the area that lies in a flooded zone.", "Not used", "A fluid zone has no size of its own; see the zone width.", "of the area"),
         ExtraKind::Stamps => ("Not used", "How often the stamps appear is set per stamp entry below.", "Not used", "The size comes from the stamp and the entry's size range.", ""),
+        ExtraKind::Cavity => ("Not used", "A volcano hollow stands in every volcano of its region.", "Not used", "The size is set by the hollow's own numbers below.", ""),
     }
 }
 
@@ -233,6 +234,7 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 ExtraKind::Recipe => format!("{} layers", e.get("recipe").and_then(Value::as_array).map_or(0, Vec::len)),
                 ExtraKind::FluidZone => format!("{} {unit}", num(f("frequency"))),
                 ExtraKind::Stamps => format!("{} stamp entries", e.get("stamps").and_then(Value::as_array).map_or(0, Vec::len)),
+                ExtraKind::Cavity => "open at the crater".to_string(),
                 _ => format!("{} {unit}, size {}", num(f("frequency")), num(f("size"))),
             };
             let mut head = RichText::new(format!("{}{}   {}, {}{}..{}", kind.title(), if on { "" } else { " (off)" }, numbers, if deep { "rows " } else { "y " }, f("min_y") as i64, f("max_y") as i64));
@@ -247,10 +249,10 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                 egui::Grid::new((root.as_str(), "grid", i)).num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     let p = |k: &str| format!("{root}[{i}].{k}");
                     field(ui, cx, ops, &p("enabled"), "On", "Off = this carver does nothing (kept in the list).", Kind::Bool, String::new());
-                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::Stamps) {
+                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::Stamps | ExtraKind::Cavity) {
                         field(ui, cx, ops, &p("frequency"), fq_label, fq_tip, float_kind(fl, fh), format!("({} to {})", num(fl), num(fh)));
                     }
-                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::FluidZone | ExtraKind::Stamps) {
+                    if !matches!(kind, ExtraKind::Recipe | ExtraKind::FluidZone | ExtraKind::Stamps | ExtraKind::Cavity) {
                         field(ui, cx, ops, &p("size"), sz_label, sz_tip, float_kind(sl, sh), format!("({} to {})", num(sl), num(sh)));
                     }
                     crate::caves2_ui::kind_rows(ui, cx, ops, &root, i, kind);
@@ -308,7 +310,7 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Add:");
-            for kind in ExtraKind::ALL {
+            for kind in ExtraKind::ALL.into_iter().filter(|k| !(deep && *k == ExtraKind::Cavity)) {
                 if ui.add_enabled(!cx.read_only && list.len() < mc_worldgen_config::MAX_EXTRA_CARVERS, egui::Button::new(kind.title())).on_hover_text("A new carver with its usual numbers at the end of the list").clicked() {
                     ops.push(add_extra_edit(cx.cur, kind, deep));
                 }
@@ -424,12 +426,14 @@ mod tests {
     fn extras_are_added_edited_filtered_by_biome_and_removed() {
         for deep in [false, true] {
             let mut e = editor();
-            for kind in ExtraKind::ALL {
+            // (a volcano hollow needs a tall world and a region: it has its own tests)
+            let kinds: Vec<ExtraKind> = ExtraKind::ALL.into_iter().filter(|k| *k != ExtraKind::Cavity).collect();
+            for &kind in &kinds {
                 apply(&mut e, |d| add_extra_edit(d, kind, deep));
             }
             assert!(e.issues().is_empty(), "{:?}", e.issues());
             let root = carver_root(deep);
-            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), ExtraKind::ALL.len());
+            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), kinds.len());
             // a value edit
             e.set(&format!("{root}.extra[1].size"), json!(5.0), 2.0).unwrap();
             assert!(e.issues().is_empty());
@@ -446,7 +450,7 @@ mod tests {
             assert!(e.issues().is_empty());
             // removal
             apply(&mut e, |d| remove_edit(d, &format!("{root}.extra"), 0));
-            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), ExtraKind::ALL.len() - 1);
+            assert_eq!(list_len(e.doc(), &format!("{root}.extra")), kinds.len() - 1);
             // the page badge counts the entries
             let cx = Cx { cur: e.doc(), vanilla: &editor().doc().clone(), issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
             let (changed, _) = crate::ui_pages::page_stats(if deep { crate::schema::Page::Deep } else { crate::schema::Page::Caves }, &cx);
@@ -474,7 +478,7 @@ mod tests {
     #[test]
     fn the_controls_agree_with_the_validator_ranges() {
         // each extra carver field at the edge of its control range validates; one step outside does not
-        for kind in ExtraKind::ALL {
+        for kind in ExtraKind::ALL.into_iter().filter(|k| *k != ExtraKind::Cavity) {
             for deep in [false, true] {
                 let rows = if deep { DEEP_ROWS } else { SURFACE_ROWS };
                 let root = carver_root(deep);

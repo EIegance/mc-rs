@@ -160,6 +160,10 @@ fn the_validator_names_what_is_out_of_range() {
     // the defaults of every kind are valid on both sides
     for kind in ExtraKind::ALL {
         for deep in [false, true] {
+            // (a volcano hollow belongs to the surface carvers only)
+            if deep && kind == ExtraKind::Cavity {
+                continue;
+            }
             let mut cfg = WorldgenConfig::vanilla();
             let list = vec![ExtraCarver::new(kind, deep)];
             if deep {

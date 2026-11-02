@@ -349,6 +349,23 @@ impl Validator<'_> {
         self.int("carvers.ravines.y_min", r.y_min, 0, MAX_TALL_Y - 1);
         self.positive("carvers.ravines.height_ratio", r.height_ratio);
         self.cave_builder("carvers", k, MAX_TALL_Y);
+        // (WG-VOLC) the hollows of volcanoes
+        for (i, e) in k.extra.iter().enumerate() {
+            let q = format!("carvers.extra[{i}]");
+            match (&e.cavity, e.kind == crate::caves::ExtraKind::Cavity) {
+                (Some(cav), true) => {
+                    for (path, m) in cav.problems(&format!("{q}.cavity"), e.min_y, e.max_y, c.terrain.max_height) {
+                        self.err(&path, m);
+                    }
+                    if cav.cone.region as usize > c.layers.regions.len() {
+                        self.err(&format!("{q}.cavity.cone.region"), format!("region {} does not exist (layers.regions has {})", cav.cone.region, c.layers.regions.len()));
+                    }
+                }
+                (None, true) => self.err(&format!("{q}.cavity"), "a volcano hollow needs its cavity settings".into()),
+                (Some(_), false) => self.err(&format!("{q}.cavity"), "only a volcano hollow has cavity settings".into()),
+                (None, false) => {}
+            }
+        }
     }
 
     /// The cave builder's keys of one carver config (WG-F6): the width factors, and the extra carvers. `rows` is the height of the carvers' block array.
@@ -824,6 +841,11 @@ impl Validator<'_> {
         self.int("deep.lava_lake_max_y", d.lava_lake_max_y, -DEEP_ROWS + 8, -1);
         self.int("deep.lava_lake_radius", d.lava_lake_radius, 2, 12);
         self.cave_builder("deep.carvers", k, DEEP_ROWS);
+        for (i, e) in k.extra.iter().enumerate() {
+            if e.kind == crate::caves::ExtraKind::Cavity || e.cavity.is_some() {
+                self.err(&format!("deep.carvers.extra[{i}]"), "a volcano hollow belongs to the surface carvers (the deep band has no volcano)".into());
+            }
+        }
         if d.stone_mix.len() > MAX_STONE_MIX {
             self.err("deep.stone_mix", format!("at most {MAX_STONE_MIX} entries (got {})", d.stone_mix.len()));
         }
