@@ -93,11 +93,13 @@ pub fn material(id: u8) -> Mat {
     }
 }
 
-/// `Block.IS_SOLID_RENDER[id]`
+/// `Block.IS_SOLID_RENDER[id]`. Leaves are solid here: the array is filled by the `Block` constructor, which calls `LeavesBlock.isSolidRender()`
+/// (`!culling`) before `culling` is assigned, so it reads `true` (the opacity is then lowered to 1 by `setOpacity`). The goldens confirm it:
+/// birch / pine / spruce do not overwrite leaves, and mushrooms stand on them.
 pub fn is_solid_render(id: u8) -> bool {
     !matches!(
         id,
-        0 | FLOWING_WATER | WATER | FLOWING_LAVA | LAVA | LEAVES | TALLGRASS | DEADBUSH | YELLOW_FLOWER | RED_FLOWER | BROWN_MUSHROOM | RED_MUSHROOM | SPAWNER | SNOW_LAYER | ICE | CACTUS | REEDS | FIRE
+        0 | FLOWING_WATER | WATER | FLOWING_LAVA | LAVA | TALLGRASS | DEADBUSH | YELLOW_FLOWER | RED_FLOWER | BROWN_MUSHROOM | RED_MUSHROOM | SPAWNER | SNOW_LAYER | ICE | CACTUS | REEDS | FIRE
     )
 }
 
@@ -234,9 +236,6 @@ pub struct BWorld {
     pub suppress_neighbor_updates: bool,
     /// `FallingBlock.fallImmediately`
     pub fall_immediately: bool,
-    /// a cell whose changes are logged (diagnostics)
-    pub watch: Option<(i32, i32, i32)>,
-    pub trace: Vec<String>,
     /// `FlowingLiquidBlock.spread` / `adjacentSources` are fields of the two block instances (water, lava): shared across recursion.
     spread: [[bool; 4]; 2],
     adjacent_sources: [i32; 2],
@@ -250,8 +249,6 @@ impl BWorld {
             do_ticks_immediately: false,
             suppress_neighbor_updates: false,
             fall_immediately: false,
-            watch: None,
-            trace: Vec::new(),
             spread: [[false; 4]; 2],
             adjacent_sources: [0; 2],
         }
@@ -399,9 +396,6 @@ impl BWorld {
             return false;
         }
         c.blocks[i] = id;
-        if self.watch == Some((x, y, z)) {
-            self.trace.push(format!("set {old}->{id}"));
-        }
         if old != 0 {
             self.on_removed(old, x, y, z);
         }
@@ -430,9 +424,7 @@ impl BWorld {
         let h = c.height[lz << 4 | lx] as i32;
         let i = ix(lx, y as usize, lz);
         let old = c.blocks[i];
-        // (the golden shows that a write of the block that is already there changes nothing, not even the metadata: birch / pine / spruce leaves do
-        // not overwrite the oak leaves under them. The decompiled early return compares the metadata too; the jar behaves as if it did not.)
-        if old == id {
+        if old == id && c.meta[i] == meta {
             return false;
         }
         c.blocks[i] = id;

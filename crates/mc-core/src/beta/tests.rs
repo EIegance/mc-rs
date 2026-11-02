@@ -367,39 +367,3 @@ fn populate_leaves_unloaded_neighbours_alone() {
     populate(&mut w, &g, &JavaRandom::new(0), 0, 0);
     assert_eq!(w.chunks.len(), 1);
 }
-
-#[test]
-fn zz_trace_mushroom() {
-    let seed = 42;
-    let data = golden(seed, "pop").unwrap();
-    let mut rd = Rd(&data, 0);
-    let (_x0, _z0, nx, nz) = header(&mut rd, "B173POP1", seed);
-    let (lo, n) = (rd.i32(), rd.i32());
-    let w = load_window(seed, lo, n);
-    let mut out = String::new();
-    for _ in 0..nx * nz {
-        let (cx, cz) = (rd.i32(), rd.i32());
-        let blocks = rd.bytes(32768);
-        let meta = rd.bytes(16384);
-        let _ = meta;
-        rd.bytes(256);
-        let len = rd.i32() as usize;
-        rd.bytes(len);
-        if (cx, cz) == (-1, -1) {
-            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let (lx, lz) = ((2 + dx) as usize, (4 + dz) as usize);
-                let mut g = String::new();
-                let mut o = String::new();
-                for y in 66..=84usize {
-                    g.push_str(&format!("{},", blocks[(lx << 11) | (lz << 7) | y]));
-                    o.push_str(&format!("{},", w.get_block(-16 + lx as i32, y as i32, -16 + lz as i32)));
-                }
-                out.push_str(&format!("col dx {dx} dz {dz} y66..84
- golden {g}
- ours   {o}
-"));
-            }
-        }
-    }
-    panic!("{out}");
-}
