@@ -371,37 +371,35 @@ fn populate_leaves_unloaded_neighbours_alone() {
 #[test]
 fn zz_trace_mushroom() {
     let seed = 42;
-    let g = BetaGenerator::new(seed);
-    let rnd = JavaRandom::new(0);
-    let mut w = BWorld::new(seed);
-    w.watch = Some((-14, 76, -12));
+    let data = golden(seed, "pop").unwrap();
+    let mut rd = Rd(&data, 0);
+    let (_x0, _z0, nx, nz) = header(&mut rd, "B173POP1", seed);
+    let (lo, n) = (rd.i32(), rd.i32());
+    let w = load_window(seed, lo, n);
     let mut out = String::new();
-    let lo = -5;
-    let n = 10;
-    for cx in lo..lo + n {
-        for cz in lo..lo + n {
-            let raw = g.generate(cx, cz);
-            w.add_chunk(cx, cz, BChunk::from_blocks(raw.blocks));
-            for (px, pz, a, b, c2) in [(cx, cz, 1, 1, 1), (cx - 1, cz, -1, 1, 0), (cx, cz - 1, 1, -1, 0), (cx - 1, cz - 1, -1, -1, 0)] {
-                let _ = c2;
-                let ready = if (a, b) == (1, 1) { w.has_chunk(px + 1, pz + 1) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz) } else if (a, b) == (-1, 1) { w.has_chunk(px, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz) && w.has_chunk(px + 1, pz + 1) } else if (a, b) == (1, -1) { w.has_chunk(px, pz) && w.has_chunk(px + 1, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz + 1) } else { w.has_chunk(px, pz) && w.has_chunk(px + 1, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz + 1) };
-                if !ready || !w.has_chunk(px, pz) {
-                    continue;
+    for _ in 0..nx * nz {
+        let (cx, cz) = (rd.i32(), rd.i32());
+        let blocks = rd.bytes(32768);
+        let meta = rd.bytes(16384);
+        let _ = meta;
+        rd.bytes(256);
+        let len = rd.i32() as usize;
+        rd.bytes(len);
+        if (cx, cz) == (-1, -1) {
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (lx, lz) = ((2 + dx) as usize, (4 + dz) as usize);
+                let mut g = String::new();
+                let mut o = String::new();
+                for y in 66..=84usize {
+                    g.push_str(&format!("{},", blocks[(lx << 11) | (lz << 7) | y]));
+                    o.push_str(&format!("{},", w.get_block(-16 + lx as i32, y as i32, -16 + lz as i32)));
                 }
-                if w.chunks[&(px, pz)].populated {
-                    continue;
-                }
-                w.chunks.get_mut(&(px, pz)).unwrap().populated = true;
-                let before = w.trace.len();
-                populate(&mut w, &g, &rnd, px, pz);
-                for t in &w.trace[before..] {
-                    out.push_str(&format!("populate {px},{pz}: {t}
+                out.push_str(&format!("col dx {dx} dz {dz} y66..84
+ golden {g}
+ ours   {o}
 "));
-                }
             }
         }
     }
-    let l = |dy: i32| (w.get_block(-14, 76 + dy, -12), w.get_sky_light(-14, 76 + dy, -12), w.get_height(-14, -12));
-    panic!("{out}
-block/light/height around: below {:?} here {:?} above {:?}", l(-1), l(0), l(1));
+    panic!("{out}");
 }
