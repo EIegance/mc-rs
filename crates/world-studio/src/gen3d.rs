@@ -326,6 +326,7 @@ impl Gen3d {
     }
 
     /// How many chunks the running (or last) job limited its remaking to, if it was limited (an edit of band biomes only).
+    #[cfg(test)]
     pub fn dirty_count(&self) -> Option<usize> {
         self.dirty.as_ref().map(|d| d.len())
     }

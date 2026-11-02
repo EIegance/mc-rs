@@ -17,7 +17,7 @@ use mc_core::overworld::OverworldGenerator;
 use mc_worldgen_config::GenConfig;
 use render_vk::studio::proj::{self, ClipLevel};
 
-use crate::map::{palette_color, palette_of, ChunkRect, Custom, Spec};
+use crate::map::{palette_color, palette_of, Custom, Spec};
 
 /// The heights and biomes of a chunk's 4 x 4 corner columns (index `i | j << 2`: column `(4 i, 4 j)` of the chunk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub fn tile_of(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> Tile {
 
 /// Whether a clipmap level in `levels` samples chunk `(cx, cz)` outside the area a finer level covers (with a margin of one texel less than the
 /// GPU's, so a texel the GPU draws is never missing). A level of spacing 8 samples every chunk; one of spacing `16 k` every `k`-th chunk in x and z.
+#[cfg(test)]
 pub fn needed(levels: &[ClipLevel], cx: i32, cz: i32) -> bool {
     let holes = proj::holes(levels, None, 1);
     needed_with(levels, &holes, cx, cz)
@@ -212,14 +213,9 @@ impl FarEngine {
         self.tiles.values().filter(|(e, _)| *e == self.epoch).count()
     }
 
+    #[cfg(test)]
     pub fn tiles_made(&self) -> u64 {
         self.shared.made.load(Ordering::Relaxed)
-    }
-
-    /// The chunk rectangle a level spans.
-    pub fn level_rect(l: &ClipLevel) -> ChunkRect {
-        let r = l.rect();
-        ChunkRect { x0: r[0].div_euclid(16), z0: r[1].div_euclid(16), x1: r[2].div_euclid(16), z1: r[3].div_euclid(16) }
     }
 }
 
