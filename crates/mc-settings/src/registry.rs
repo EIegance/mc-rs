@@ -773,7 +773,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
         .integrated("fix-traveller-position")
-        .hint("A player who comes through a portal is shown at its real place to the players watching; vanilla shows it misplaced for about 40 seconds.")
+        .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
         .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")

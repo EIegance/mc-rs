@@ -761,7 +761,7 @@ mod tests {
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
-            fix_traveller_position: true,
+            fix_traveller_position: false,
             enchanting_rework: true,
             modern_trapdoors: false,
             mob_difficulty: true,
