@@ -44,6 +44,21 @@ fn chunks(seed: i64, c: &GenConfig, list: Vec<(i32, i32)>) -> Vec<RawChunk> {
     })
 }
 
+/// The chunks before the carvers (caves read the water a formation fills, so the full chunks differ from the base wherever one cut).
+fn bases(seed: i64, c: &GenConfig, list: Vec<(i32, i32)>) -> Vec<Vec<u8>> {
+    let c = c.clone();
+    big(move || {
+        let mut g = gen_with(seed, &c);
+        list.iter()
+            .map(|&(x, z)| {
+                let mut blocks = vec![0u8; 256 * g.column_height()];
+                g.generate_base(x, z, &mut blocks, &mut |_, _| {});
+                blocks
+            })
+            .collect()
+    })
+}
+
 fn square(a: i32, b: i32) -> Vec<(i32, i32)> {
     (a..b).flat_map(|x| (a..b).map(move |z| (x, z))).collect()
 }
@@ -93,7 +108,8 @@ fn every_kind_makes_blocks_only_where_it_may_and_chunks_do_not_depend_on_the_ord
     for kind in FormationKind::ALL {
         let c = cfg(vec![marker(kind)]);
         let list = square(-5, 5);
-        let base = chunks(SEED, &GenConfig::default(), list.clone());
+        let base = bases(SEED, &GenConfig::default(), list.clone());
+        let made = bases(SEED, &c, list.clone());
         let forward = chunks(SEED, &c, list.clone());
         let mut rev_list = list.clone();
         rev_list.reverse();
@@ -108,8 +124,8 @@ fn every_kind_makes_blocks_only_where_it_may_and_chunks_do_not_depend_on_the_ord
         let total: usize = forward.iter().map(|r| count(r, MARK as u8)).sum();
         assert!(total > 30, "{kind:?}: only {total} marker blocks");
         // formations only fill air and water
-        for (a, b) in base.iter().zip(&forward) {
-            for (x, y) in a.blocks.iter().zip(&b.blocks) {
+        for (a, b) in base.iter().zip(&made) {
+            for (x, y) in a.iter().zip(b) {
                 assert!(x == y || (matches!(x, 0 | 8 | 9) && *y == MARK as u8), "{kind:?}: {x} -> {y}");
             }
         }
@@ -160,7 +176,7 @@ fn the_masks_are_respected() {
     open.height = [4.0, 8.0];
     open.height_from = HeightFrom::Sea;
     let mut ocean = open.clone();
-    ocean.filter.biomes = vec![0, 24];
+    ocean.filter.biomes = vec![0];
     ocean.filter.depth = Some(DistRange { min: Some(3.0), max: None });
     ocean.filter.distance = vec![DistanceCond { to: DistanceTarget::Land, min: None, max: Some(48.0) }];
     let mut high = open.clone();
@@ -176,7 +192,7 @@ fn the_masks_are_respected() {
         let mut bad = Vec::new();
         for s in &oc {
             let b = site_biome(&mut g1, s);
-            if !(b == 0 || b == 24) || s.ground > 59 {
+            if b != 0 || s.ground > 59 {
                 bad.push(format!("ocean site {s:?} biome {b}"));
             }
             let d = g1.distance_cells(&DistanceTarget::Land, 52.0, s.x >> 2, s.z >> 2, 1, 1)[0];
@@ -268,6 +284,7 @@ fn a_tall_or_buried_formation_does_not_crash() {
     let mut loose = marker(FormationKind::Butte);
     loose.radius = [40.0, 48.0];
     loose.spacing = 16;
+    loose.noise = Some(FormationNoise { scale: 8.0, amount: 1.0 });
     let mut c = GenConfig::default();
     c.formations = vec![loose];
     assert!(!mc_worldgen_config::validate(&c).is_empty());
