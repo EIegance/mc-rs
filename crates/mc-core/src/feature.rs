@@ -475,6 +475,23 @@ impl PumpkinPatchFeature {
     }
 }
 
+/// (WG-TREES) `MelonFeature`: as the pumpkin patch, 64 tries on grass, a melon block (103) with no facing.
+pub struct MelonPatchFeature;
+
+impl MelonPatchFeature {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..64 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz) && world.get_block(px, py - 1, pz) == GRASS && block_logic::can_be_placed(world, 103, px, py, pz) {
+                world.set_block_with_metadata(px, py, pz, 103, 0, 2);
+            }
+        }
+        true
+    }
+}
+
 /// `LilyPadFeature`: 10 attempts.
 pub struct LilyPadFeature;
 

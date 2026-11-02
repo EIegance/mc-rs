@@ -1350,7 +1350,7 @@ mod tests {
         let gen = shaped_config();
         let base = Keys::of(1, &gen);
         let mut mix = gen.clone();
-        mix.band_biomes[0].decoration = Some(DecorationExt { trees: vec![TreeWeight { tree: TreeKind::Birch, weight: 2 }], features: vec![] });
+        mix.band_biomes[0].decoration = Some(DecorationExt { trees: vec![TreeWeight { tree: TreeKind::Birch, weight: 2 }], features: vec![], ..DecorationExt::default() });
         assert_eq!(Keys::of(1, &mix).change_from(&base), Change3d::Population);
         let mut rule = mix.clone();
         rule.band_biomes[0].decoration.as_mut().unwrap().features.push(FeatureRule::new(FeatureKind::Cactus, 2.0));

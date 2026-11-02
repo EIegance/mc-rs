@@ -10,7 +10,7 @@
 
 use crate::decorator_table::BiomeKind;
 use crate::feature::*;
-use crate::gen_config::{BiomeDecorator, DecorationExt, FeatureKind, FeatureRule, GenConfig, OreDist, Placement, TreeKind, TreeWeight, YRange};
+use crate::gen_config::{BiomeDecorator, CustomTree, DecorationExt, FeatureKind, FeatureRule, GenConfig, OreDist, Placement, TreeKind, TreeWeight, YRange};
 use crate::tree::*;
 use crate::world::World;
 use mc_jvm::JavaRandom;
@@ -419,20 +419,45 @@ fn pick_tree(kind: BiomeKind, rnd: &JavaRandom) -> TreePick {
     }
 }
 
+/// A custom biome's tree mix: the vanilla entries (WG-F4) and the custom trees (WG-TREES), in this order.
+#[derive(Clone, Copy)]
+struct Mix<'a> {
+    trees: &'a [TreeWeight],
+    custom: &'a [CustomTree],
+}
+
+impl Mix<'_> {
+    fn is_empty(&self) -> bool {
+        self.trees.is_empty() && self.custom.is_empty()
+    }
+}
+
+/// What a mix draw chose.
+enum Picked {
+    Vanilla(TreePick),
+    Custom(usize),
+}
+
 /// WG-F4: a tree of a custom biome's mix: one `nextInt(total)` draw picks the entry by weight; the jungle trees then draw their size as
-/// `pickTree` does.
-fn pick_mixed(mix: &[TreeWeight], rnd: &JavaRandom) -> TreePick {
-    let total: i64 = mix.iter().map(|t| i64::from(t.weight)).sum();
+/// `pickTree` does. (WG-TREES) The custom trees follow the vanilla entries in the same draw; one of them draws its own numbers when placed.
+fn pick_mixed(mix: Mix, rnd: &JavaRandom) -> Picked {
+    let n = mix.trees.len();
+    let weight = |i: usize| if i < n { mix.trees[i].weight } else { mix.custom[i - n].weight };
+    let all = n + mix.custom.len();
+    let total: i64 = (0..all).map(|i| i64::from(weight(i))).sum();
     let mut r = rnd.next_int_bounded(total.clamp(1, i64::from(i32::MAX)) as i32);
-    let mut tree = mix[mix.len() - 1].tree;
-    for t in mix {
-        r -= t.weight as i32;
+    let mut chosen = all - 1;
+    for i in 0..all {
+        r -= weight(i) as i32;
         if r < 0 {
-            tree = t.tree;
+            chosen = i;
             break;
         }
     }
-    match tree {
+    if chosen >= n {
+        return Picked::Custom(chosen - n);
+    }
+    Picked::Vanilla(match mix.trees[chosen].tree {
         TreeKind::Oak => TreePick::Oak,
         TreeKind::BigOak => TreePick::BigOak,
         TreeKind::Birch => TreePick::Birch,
@@ -442,23 +467,31 @@ fn pick_mixed(mix: &[TreeWeight], rnd: &JavaRandom) -> TreePick {
         TreeKind::JungleBush => TreePick::JungleBush,
         TreeKind::GiantJungle => TreePick::Giant(10 + rnd.next_int_bounded(20)),
         TreeKind::Jungle => TreePick::Jungle(4 + rnd.next_int_bounded(7)),
-    }
+    })
 }
 
 /// The tree mix of a custom biome (empty: its class's `pickTree`).
-fn mix_of(cfg: &GenConfig, biome: i32) -> &[TreeWeight] {
+fn mix_of(cfg: &GenConfig, biome: i32) -> Mix<'_> {
     if biome <= 22 {
-        return &[];
+        return Mix { trees: &[], custom: &[] };
     }
-    cfg.band_biome(biome).and_then(|b| b.decoration.as_ref()).map_or(&[][..], |d| &d.trees[..])
+    cfg.band_biome(biome).and_then(|b| b.decoration.as_ref()).map_or(Mix { trees: &[], custom: &[] }, |d| Mix { trees: &d.trees[..], custom: &d.custom_trees[..] })
 }
 
-/// `pickTree(random)`, `prepare(1, 1, 1)` and `place` at `getHeight`. The big oak is the biome's persistent
+/// `pickTree(random)`, `prepare(1, 1, 1)` and `place` at `getHeight` (or at `ground`, a cave floor). The big oak is the biome's persistent
 /// instance (taken out of the source while it places: re-entering the same biome cannot happen, the decorator
 /// would have thrown first).
-fn place_tree(world: &mut World, rnd: &JavaRandom, biome: i32, kind: BiomeKind, mix: &[TreeWeight], tx: i32, tz: i32) {
-    let pick = if mix.is_empty() { pick_tree(kind, rnd) } else { pick_mixed(mix, rnd) };
-    let ty = world.get_height(tx, tz);
+#[allow(clippy::too_many_arguments)]
+fn place_tree(world: &mut World, rnd: &JavaRandom, biome: i32, kind: BiomeKind, mix: Mix, ground: Option<i32>, tx: i32, tz: i32) {
+    let pick = if mix.is_empty() { Picked::Vanilla(pick_tree(kind, rnd)) } else { pick_mixed(mix, rnd) };
+    let ty = ground.unwrap_or_else(|| world.get_height(tx, tz));
+    let pick = match pick {
+        Picked::Custom(i) => {
+            crate::tree_custom::place_custom(world, rnd, &mix.custom[i], tx, ty, tz);
+            return;
+        }
+        Picked::Vanilla(p) => p,
+    };
     match pick {
         TreePick::Oak => {
             TreeFeature::oak().place(world, rnd, tx, ty, tz);
@@ -633,14 +666,14 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
             continue;
         }
         if cfg.bands.is_empty() {
-            place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), tx, tz);
+            place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), None, tx, tz);
         } else {
             // (WG-E1) a tree whose ground lies in a band biome: the band's class, and none where the band grows no trees
             let ty = world.get_height(tx, tz);
             match world.band_id_at(tx, ty, tz).and_then(|id| cfg.band_biome(i32::from(id))) {
-                Some(b) if b.decorator.tree_attempts > 0.0 => place_tree(world, rnd, b.id, b.decorator.kind, mix_of(cfg, b.id), tx, tz),
+                Some(b) if b.decorator.tree_attempts > 0.0 => place_tree(world, rnd, b.id, b.decorator.kind, mix_of(cfg, b.id), None, tx, tz),
                 Some(_) => {}
-                None => place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), tx, tz),
+                None => place_tree(world, rnd, d.biome, d.kind, mix_of(cfg, d.biome), None, tx, tz),
             }
         }
     }
@@ -801,7 +834,7 @@ fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d:
 
 /// WG-F4: whether a rule's `place` accepts the column (x, z): `Surface` = the top of the column is dry, `Underwater` = it is water.
 fn placement_ok(world: &mut World, place: Placement, x: i32, z: i32) -> bool {
-    if place == Placement::Anywhere {
+    if matches!(place, Placement::Anywhere | Placement::CaveFloor) {
         return true;
     }
     let top = world.get_height(x, z) - 1;
@@ -822,7 +855,7 @@ fn default_y(cfg: &GenConfig, f: FeatureKind) -> YRange {
         FeatureKind::BrownMushroom | FeatureKind::RedMushroom => r.mushroom_y,
         FeatureKind::Reeds => r.sugarcane_y,
         FeatureKind::Cactus => r.cactus_y,
-        FeatureKind::Pumpkin => r.pumpkin_y,
+        FeatureKind::Pumpkin | FeatureKind::Melon => r.pumpkin_y,
         FeatureKind::LilyPad => r.lily_pad_y,
         FeatureKind::DeadBush => r.dead_bush_y,
         FeatureKind::Ore => YRange::new(0, 64),
@@ -868,7 +901,7 @@ fn run_band_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, cx: i32,
 fn run_rules(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, d: &BiomeDecorator, ext: &DecorationExt, x: i32, z: i32, band: Option<BandCell>) {
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Plants);
     let r = &cfg.decoration;
-    let mix: &[TreeWeight] = &ext.trees;
+    let mix = Mix { trees: &ext.trees, custom: &ext.custom_trees };
     for rule in &ext.features {
         // (a band rule whose heights miss every cell of the band can place nothing)
         if band.is_some_and(|b| rule.y.is_some_and(|y| y.max <= b.min || y.min >= b.max)) {
@@ -886,7 +919,7 @@ fn run_rule_attempt(
     rnd: &JavaRandom,
     cfg: &GenConfig,
     d: &BiomeDecorator,
-    mix: &[TreeWeight],
+    mix: Mix,
     rule: &FeatureRule,
     r: &crate::gen_config::DecorationRules,
     x: i32,
@@ -899,8 +932,11 @@ fn run_rule_attempt(
     let off = if rule.feature == F::Ore { 0 } else { 8 };
     let ax = x + rnd.next_int_bounded(16) + off;
     let az = z + rnd.next_int_bounded(16) + off;
-    let ay = if rule.feature.draws_y() {
-        let range = rule.y.or(band.map(|b| YRange::new(b.min, b.max))).unwrap_or_else(|| default_y(cfg, rule.feature));
+    let cave = rule.place == Placement::CaveFloor;
+    let ay = if rule.feature.draws_y() || cave {
+        // (a cave floor rule draws a height for every feature; the ground features' default is the rock under the surface)
+        let fallback = if rule.feature.draws_y() { default_y(cfg, rule.feature) } else { YRange::new(5, 60) };
+        let range = rule.y.or(band.map(|b| YRange::new(b.min, b.max))).unwrap_or(fallback);
         y_in(rnd, range)
     } else {
         0
@@ -919,18 +955,48 @@ fn run_rule_attempt(
             return;
         }
     }
+    // (WG-TREES) the cave floor the attempt stands on, and the rule's conditions; pure, so no draws change
+    let floor = if cave {
+        match crate::placement_ext::cave_floor(world, ax, ay, az, rule.lava_gap.unwrap_or(0)) {
+            Some(f) => Some(f),
+            None => return,
+        }
+    } else {
+        None
+    };
+    if rule.has_gates() {
+        let gy = floor.unwrap_or_else(|| match rule.feature {
+            F::Tree | F::HugeMushroom => world.get_height(ax, az),
+            F::SandPatch | F::GravelPatch | F::ClayPatch => world.get_surface_height(ax, az),
+            _ => ay,
+        });
+        let seed = world.source.as_ref().map_or(0, |s| s.seed);
+        if !crate::placement_ext::gates_ok(world, rule, seed, ax, gy, az) {
+            return;
+        }
+    }
+    let ay = floor.unwrap_or(ay);
     match rule.feature {
         F::Tree => {
-            let ty = world.get_height(ax, az);
-            if in_range(ty, rule.y) && !on_blend_cliff(world, ax, az) {
-                place_tree(world, rnd, d.biome, d.kind, mix, ax, az);
+            let ty = floor.unwrap_or_else(|| world.get_height(ax, az));
+            if (cave || in_range(ty, rule.y)) && !on_blend_cliff(world, ax, az) {
+                match rule.tree.as_ref().and_then(|n| mix.custom.iter().find(|t| &t.name == n)) {
+                    Some(t) => {
+                        crate::tree_custom::place_custom(world, rnd, t, ax, ty, az);
+                    }
+                    None if rule.tree.is_some() => {}
+                    None => place_tree(world, rnd, d.biome, d.kind, mix, floor, ax, az),
+                }
             }
         }
         F::HugeMushroom => {
-            let my = world.get_height(ax, az);
-            if in_range(my, rule.y) {
+            let my = floor.unwrap_or_else(|| world.get_height(ax, az));
+            if cave || in_range(my, rule.y) {
                 HugeMushroomFeature.place(world, rnd, ax, my, az);
             }
+        }
+        F::Melon => {
+            MelonPatchFeature.place(world, rnd, ax, ay, az);
         }
         F::SandPatch | F::GravelPatch | F::ClayPatch => {
             let py = world.get_surface_height(ax, az);

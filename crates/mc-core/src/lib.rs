@@ -72,6 +72,8 @@ mod stats_json;
 pub mod stats_store;
 pub mod structure;
 pub mod tree;
+pub mod tree_custom;
+pub mod placement_ext;
 pub mod view_order;
 pub mod variants;
 pub mod village;
