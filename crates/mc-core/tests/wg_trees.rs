@@ -482,7 +482,7 @@ fn oak_rule(configure: impl FnOnce(&mut FeatureRule)) -> DecorationExt {
     // (the biome's own tree attempts keep growing oaks: the spruce has no weight in the mix, only the rule places it)
     let mut spruce = CustomTree::new("oak", TreeBase::Spruce);
     spruce.weight = 0;
-    DecorationExt { trees: vec![TreeWeight { tree: TreeKind::Oak, weight: 1000 }], custom_trees: vec![spruce], features: vec![r], ..DecorationExt::default() }
+    DecorationExt { trees: vec![TreeWeight { tree: TreeKind::Oak, weight: 1000 }], custom_trees: vec![spruce], features: vec![r] }
 }
 
 #[test]
