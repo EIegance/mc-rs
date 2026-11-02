@@ -399,11 +399,6 @@ impl RegionSet {
         self.hit(x, z).map(|h| h.def)
     }
 
-    /// WG-BETA-2: whether some region has the Beta 1.7.3 interior.
-    pub(crate) fn has_beta(&self) -> bool {
-        self.defs.iter().any(|d| d.interior.beta().is_some())
-    }
-
     /// WG-BETA-2: the Beta share `(inside 0..1, y shift, structures)` of the block column `(x, z)`; `None` outside every Beta region.
     pub(crate) fn beta_weight(&mut self, x: f64, z: f64) -> Option<(f32, i32, bool)> {
         let h = self.hit(x, z)?;
