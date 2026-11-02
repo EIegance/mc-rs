@@ -142,7 +142,7 @@ impl Default for EnchConfig {
             table_cost_offer_cap: 30,
             table_lapis: [1, 2, 3],
             table_books: false,
-            table_unbreaking_any: true,
+            table_unbreaking_any: false,
             table_vanilla_clients: VanillaClients::InventoryLapis,
             weight: DEFAULT_WEIGHT,
             bias_candidates: 3,
