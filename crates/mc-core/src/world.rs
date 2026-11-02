@@ -627,8 +627,8 @@ pub struct World {
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
     /// Entities added while their Added event waits in [`World::entity_events`]: the oracle's pin (after the server's
-    /// listener) is applied when the event has been handled (entity id, unpinned item velocity).
-    pub pending_pins: Vec<(u64, bool)>,
+    /// listener) is applied when the event has been handled (entity id, unpinned item velocity, the pinner's serial taken when it was added).
+    pub pending_pins: Vec<(u64, bool, Option<i64>)>,
     /// A mob added while a packet handler runs (its `Added` event waits) and initialized at once: the entity as it was when it
     /// was added, which is what the tracker sees when the event is handled (vanilla's tracker handles it inside `addEntity`).
     pub add_snapshots: std::collections::HashMap<u64, crate::entity::Entity>,
