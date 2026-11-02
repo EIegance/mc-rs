@@ -396,7 +396,7 @@ fn zz_diagnose_leaf_flags() {
     for skip in [0u8, 4u8] {
         let w = load_window_skip(seed, lo, n, skip);
         if skip == 0 {
-            for e in w.events.iter().filter(|e| (e.0 == 47 && e.1 == 90 && e.2 == 50 || (e.0 == 47 && e.1 == 91 && e.2 == 51) || (e.0 == 49 && e.1 == 90 && e.2 == 50)) {
+            for e in w.events.iter().filter(|e| (e.0 == 47 && e.1 == 90 && e.2 == 50) || (e.0 == 47 && e.1 == 91 && e.2 == 51) || (e.0 == 49 && e.1 == 90 && e.2 == 50)) {
                 out.push_str(&format!("event near 47,90,50: {e:?}
 "));
             }
