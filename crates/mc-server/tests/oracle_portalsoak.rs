@@ -7,6 +7,7 @@
 
 mod common;
 use common::nether::run_nether;
+use common::Ticks;
 
 type Cache = Vec<(i64, i32, i32, i32, i64)>;
 
@@ -15,7 +16,7 @@ fn want_cache(r: &mc_golden::Record) -> Cache {
     (0..n).map(|j| (r.v(2 + 5 * j).l(), r.v(3 + 5 * j).i(), r.v(4 + 5 * j).i(), r.v(5 + 5 * j).i(), r.v(6 + 5 * j).l())).collect()
 }
 
-fn region_hash(w: &mc_core::world::World, height: i32, cx0: i32, cz0: i32) -> (i32, i64) {
+fn region_hash(w: &mut mc_core::world::World, height: i32, cx0: i32, cz0: i32) -> (i32, i64) {
     let (mut loaded, mut h) = (0, 17i64);
     for cx in cx0 - 2..=cx0 + 2 {
         for cz in cz0 - 2..=cz0 + 2 {
@@ -52,7 +53,7 @@ fn portalsoak_matches_oracle() {
         assert_eq!(have1, exp[1], "tick {t}: the Nether forcer's cache");
         for r in run.records.at_tick(t).filter(|r| r.op == "phash" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (dim, cx, cz) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
-            let (loaded, h) = if dim == 0 { region_hash(&run.server.world, 256, cx, cz) } else { run.server.with_nether(|w| region_hash(w, 128, cx, cz)) };
+            let (loaded, h) = if dim == 0 { region_hash(&mut run.server.world, 256, cx, cz) } else { run.server.with_nether(|w| region_hash(w, 128, cx, cz)) };
             assert_eq!((loaded, h), (r.v(4).i(), r.v(5).l()), "tick {t}: the blocks round the arrival in dimension {dim} (chunk {cx},{cz}): loaded chunks, hash");
             hashes += 1;
         }
