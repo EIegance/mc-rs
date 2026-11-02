@@ -234,6 +234,9 @@ pub struct BWorld {
     pub suppress_neighbor_updates: bool,
     /// `FallingBlock.fallImmediately`
     pub fall_immediately: bool,
+    /// a cell whose changes are logged (diagnostics)
+    pub watch: Option<(i32, i32, i32)>,
+    pub trace: Vec<String>,
     /// `FlowingLiquidBlock.spread` / `adjacentSources` are fields of the two block instances (water, lava): shared across recursion.
     spread: [[bool; 4]; 2],
     adjacent_sources: [i32; 2],
@@ -247,6 +250,8 @@ impl BWorld {
             do_ticks_immediately: false,
             suppress_neighbor_updates: false,
             fall_immediately: false,
+            watch: None,
+            trace: Vec::new(),
             spread: [[false; 4]; 2],
             adjacent_sources: [0; 2],
         }
@@ -394,6 +399,9 @@ impl BWorld {
             return false;
         }
         c.blocks[i] = id;
+        if self.watch == Some((x, y, z)) {
+            self.trace.push(format!("set {old}->{id}"));
+        }
         if old != 0 {
             self.on_removed(old, x, y, z);
         }

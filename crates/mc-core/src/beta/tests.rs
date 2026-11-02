@@ -367,3 +367,41 @@ fn populate_leaves_unloaded_neighbours_alone() {
     populate(&mut w, &g, &JavaRandom::new(0), 0, 0);
     assert_eq!(w.chunks.len(), 1);
 }
+
+#[test]
+fn zz_trace_mushroom() {
+    let seed = 42;
+    let g = BetaGenerator::new(seed);
+    let rnd = JavaRandom::new(0);
+    let mut w = BWorld::new(seed);
+    w.watch = Some((-14, 76, -12));
+    let mut out = String::new();
+    let lo = -5;
+    let n = 10;
+    for cx in lo..lo + n {
+        for cz in lo..lo + n {
+            let raw = g.generate(cx, cz);
+            w.add_chunk(cx, cz, BChunk::from_blocks(raw.blocks));
+            for (px, pz, a, b, c2) in [(cx, cz, 1, 1, 1), (cx - 1, cz, -1, 1, 0), (cx, cz - 1, 1, -1, 0), (cx - 1, cz - 1, -1, -1, 0)] {
+                let _ = c2;
+                let ready = if (a, b) == (1, 1) { w.has_chunk(px + 1, pz + 1) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz) } else if (a, b) == (-1, 1) { w.has_chunk(px, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz) && w.has_chunk(px + 1, pz + 1) } else if (a, b) == (1, -1) { w.has_chunk(px, pz) && w.has_chunk(px + 1, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz + 1) } else { w.has_chunk(px, pz) && w.has_chunk(px + 1, pz) && w.has_chunk(px, pz + 1) && w.has_chunk(px + 1, pz + 1) };
+                if !ready || !w.has_chunk(px, pz) {
+                    continue;
+                }
+                if w.chunks[&(px, pz)].populated {
+                    continue;
+                }
+                w.chunks.get_mut(&(px, pz)).unwrap().populated = true;
+                let before = w.trace.len();
+                populate(&mut w, &g, &rnd, px, pz);
+                for t in &w.trace[before..] {
+                    out.push_str(&format!("populate {px},{pz}: {t}
+"));
+                }
+            }
+        }
+    }
+    let l = |dy: i32| (w.get_block(-14, 76 + dy, -12), w.get_sky_light(-14, 76 + dy, -12), w.get_height(-14, -12));
+    panic!("{out}
+block/light/height around: below {:?} here {:?} above {:?}", l(-1), l(0), l(1));
+}
