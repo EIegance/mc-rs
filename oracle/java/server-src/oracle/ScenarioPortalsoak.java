@@ -38,6 +38,8 @@ class ScenarioPortalsoak extends ScenarioNether {
     int pc = 0, wake = 10, awaitUntil = -1;
     boolean awaiting = false;
     final String[] lastCache = {"", ""};
+    java.lang.reflect.Field fMathSeed, fEntityRandoms;
+    long lastMath = Long.MIN_VALUE, lastEr = Long.MIN_VALUE;
     final List<int[]> hashReq = new ArrayList<int[]>();
 
     /** The total ticks the script wants (for the suite's mode string). */
@@ -265,6 +267,21 @@ class ScenarioPortalsoak extends ScenarioNether {
         // the reads of the same tick; PlayerProbe.drainIo drains the queue between ticks)
         recordNether(c, i - 1);
         D167.hashes(c, hashed);
+        // the JVM-wide randoms: Math.random()'s stream and the count of Randoms made (when they changed)
+        {
+            if (fMathSeed == null) {
+                fMathSeed = java.util.Random.class.getDeclaredField("seed");
+                fMathSeed.setAccessible(true);
+                fEntityRandoms = java.util.Random.class.getField("oracleEntityRandoms");
+            }
+            long ms = ((java.util.concurrent.atomic.AtomicLong) fMathSeed.get(ServerProbe.mathRandom())).get();
+            long er = fEntityRandoms.getLong(null);
+            if (ms != lastMath || er != lastEr) {
+                lastMath = ms;
+                lastEr = er;
+                c.lines.add("mrand i:" + (i - 1) + " l:" + ms + " l:" + er);
+            }
+        }
         // the portal caches of both worlds, when they changed (labelled with the tick they describe)
         for (int dim = 0; dim < 2; dim++) {
             String s = cacheOf(c, dim == 0 ? 0 : -1);
