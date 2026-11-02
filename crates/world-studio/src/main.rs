@@ -18,6 +18,8 @@ mod gizmo;
 mod gradient;
 mod gen3d;
 mod farfeed;
+mod farfield;
+mod regen_bench;
 mod blend_preview;
 mod live;
 mod look;
@@ -93,6 +95,12 @@ fn parse_size(text: Option<&str>) -> Option<[f32; 2]> {
 }
 
 fn main() {
+    // (ST-REGEN: the regeneration bench runs headless and writes its numbers to a file; tools/scripts/studio_bench.py)
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--regen-bench") {
+        regen_bench::run_cli(&args);
+        return;
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title(format!("World Studio - {VERSION}"))
         .with_inner_size(window_size())
@@ -1503,6 +1511,8 @@ impl App {
                 bottom_h = Some(r.response.rect.height());
             }
         }
+        // (ST-REGEN: the passes View > Preview detail leaves on)
+        self.view3d.set_detail(self.shell.dock.layout.detail);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
             Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, ui, &cx, ops);
         });

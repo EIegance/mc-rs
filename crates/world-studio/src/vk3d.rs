@@ -59,7 +59,7 @@ pub struct ViewLook {
 
 impl Default for ViewLook {
     fn default() -> Self {
-        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 0 }
+        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 2 }
     }
 }
 

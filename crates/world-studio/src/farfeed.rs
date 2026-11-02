@@ -1,9 +1,10 @@
 //! The far field's data (ST-VK, the CPU side of the clipmap in `render_vk::studio::far`): heights and top colours of the terrain around the camera, from the
-//! game's own generator through the 2D map's engine (`map.rs`: `build_terrain` per chunk, so a height is the server's value before caves), laid out as the
+//! game's own generator (the density grid's corner columns: the server's height before caves), laid out as the
 //! clipmap levels the GPU draws. The engine fills in chunks nearest-first; the levels are rebuilt as data arrives and when the camera moves a level's snap step.
 //! The GPU draws only the ring a finer level does not cover, so the nearest levels matter most and appear first.
 //!
-//! (ST-REGEN will replace the per-chunk full terrain pass by heights from the density grid's corners; the levels, their layout and this interface stay.)
+//! (ST-REGEN: the heights come from the density grid's corners through `farfield.rs` (`FarEngine`), not from a full terrain pass per chunk; only the chunks a level
+//! samples are made, and an edit that leaves the terrain alone (decoration, caves, ores) keeps every tile.)
 
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use mc_worldgen_config::GenConfig;
 use render_vk::studio::proj::{self, ClipLevel, CLIP_SIZE};
 use render_vk::studio::FarUpload;
 
-use crate::map::{ChunkRect, MapEngine};
+use crate::farfield::{FarEngine, Tile};
 
 /// Texel spacing of the finest level in blocks.
 pub const BASE_SPACING: u32 = 8;
@@ -92,8 +93,10 @@ pub struct Want<'a> {
 }
 
 pub struct FarFeed {
-    engine: MapEngine,
-    key: String,
+    engine: FarEngine,
+    /// The document hash and seed the engine was last told about, and the terrain key of them (what the tiles depend on).
+    hash: String,
+    terrain_key: String,
     built: Vec<Built>,
     last: Instant,
     levels: u8,
@@ -101,7 +104,7 @@ pub struct FarFeed {
 
 impl FarFeed {
     pub fn new() -> FarFeed {
-        FarFeed { engine: MapEngine::new(MapEngine::default_threads().div_ceil(2).max(1)), key: String::new(), built: Vec::new(), last: Instant::now() - REBUILD_EVERY, levels: 0 }
+        FarFeed { engine: FarEngine::new(FarEngine::default_threads()), hash: String::new(), terrain_key: String::new(), built: Vec::new(), last: Instant::now() - REBUILD_EVERY, levels: 0 }
     }
 
     /// How many chunks the engine still has to make.
@@ -124,16 +127,22 @@ impl FarFeed {
         if levels == 0 {
             return false;
         }
-        let key = format!("{seed}|{hash}");
-        if key != self.key {
-            self.engine.set_inputs(seed, gen);
-            self.key = key;
-            self.built.clear();
+        let hash_key = format!("{seed}|{hash}");
+        if hash_key != self.hash {
+            // (an edit that leaves the terrain alone keeps the tiles: the key is what the terrain stage reads)
+            let terrain_key = crate::gen3d::Keys::of(seed, gen).base;
+            if terrain_key != self.terrain_key {
+                self.engine.set_inputs(seed, gen);
+                self.terrain_key = terrain_key;
+                self.built.clear();
+            }
+            self.hash = hash_key;
         }
         let want = proj::clip_levels(cam[0], cam[1], BASE_SPACING, CLIP_SIZE, levels as usize);
-        let Some(outer) = want.last() else { return false };
-        let r = outer.rect();
-        self.engine.want(ChunkRect { x0: r[0].div_euclid(16), z0: r[1].div_euclid(16), x1: r[2].div_euclid(16), z1: r[3].div_euclid(16) });
+        if want.is_empty() {
+            return false;
+        }
+        self.engine.want(&want, cam);
         self.engine.poll();
         let revision = self.engine.revision;
         let changed = self.levels != levels || want.len() != self.built.len() || want.iter().zip(&self.built).any(|(w, b)| w.origin != b.level.origin || b.revision != revision);
@@ -146,11 +155,9 @@ impl FarFeed {
         let engine = &self.engine;
         for l in &want {
             let sample = |x: i32, z: i32| {
-                let c = engine.chunk(x.div_euclid(16), z.div_euclid(16))?;
-                let cols = c.heights.as_ref()?;
-                let i = (x.rem_euclid(16) | z.rem_euclid(16) << 4) as usize;
-                let biome = c.biomes.as_ref().map_or([128, 128, 128], |b| engine.color(b[i]));
-                Some(texel(biome, cols.surface[i], cols.ground[i]))
+                let t = engine.tile(x.div_euclid(16), z.div_euclid(16))?;
+                let i = Tile::index(x, z);
+                Some(texel(engine.color(t.biome[i]), t.surface[i], t.ground[i]))
             };
             let (heights, colors, known) = build_level(l, bias, sample);
             push(FarUpload { level: l.level, spacing: l.spacing, size: l.size, origin: l.origin, heights, colors });

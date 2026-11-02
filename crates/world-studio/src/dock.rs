@@ -28,7 +28,7 @@ impl BottomTab {
 }
 
 /// Which generation passes the preview runs (View > Preview detail). Kept with the workspace. The preview generator
-/// (ST-REGEN, slice 14) reads it; exported packs and real worlds always generate everything.
+/// (`gen3d::apply_detail`, `preview_base_chunk`) reads it; exported packs and real worlds always generate everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Detail(pub u8);
 
