@@ -124,8 +124,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/mining.rs:822` | a {} over {other:?} is not ported | same (dispenser / dropper over another block entity) | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:830` | a hopper over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:845` | a beacon over {other:?} is not ported | same | np1-block-arms |
-| `crates/mc-core/src/world/mining.rs:1512` | a command block over {other:?} is not ported | same | np1-block-arms |
-| `crates/mc-core/src/world/mining.rs:1850` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
+| `crates/mc-core/src/world/mining.rs:1515` | a command block over {other:?} is not ported | same | np1-block-arms |
+| `crates/mc-core/src/world/mining.rs:1853` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/world/mob_spawner.rs:229` | a spawner of {kind_name} is not ported | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites |
 | `crates/mc-core/src/world/mob_spawner.rs:352` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
 | `crates/mc-core/src/world/mob_spawner.rs:365` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
@@ -148,7 +148,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/pistons.rs:179` | Block.doEvent of block {other} not ported yet | block events are added only by blocks that have arms | np1-block-arms |
 | `crates/mc-core/src/world/pistons.rs:628` | a burning ender crystal put out while a piston moves it is not ported (its Random is not kept) | an ender crystal is removed by any damage (cactus, fire, lightning, a flame arrow), so a burning one is never in the world to be pushed; its Random is not kept | piston-entity-move-tail |
 | `crates/mc-core/src/world/pistons.rs:633` | an ender crystal in an end portal block while a piston moves it is not ported | the crystals stand on the obsidian pillars of the End island and the exit portal is far from them; no oracle case got one there | piston-entity-move-tail |
-| `crates/mc-core/src/world/pistons.rs:716` | block entity of block {id} not ported yet | BlockEntity::create covers every has_block_entity id | np1-block-arms |
+| `crates/mc-core/src/world/pistons.rs:722` | block entity of block {id} not ported yet | BlockEntity::create covers every has_block_entity id | np1-block-arms |
 | `crates/mc-core/src/world/potions.rs:27` | ClassCastException: a CustomPotionEffects that is no list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/potions.rs:30` | ClassCastException: a custom potion effect that is no compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/potions.rs:143` | a potion whose thrower was never in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
