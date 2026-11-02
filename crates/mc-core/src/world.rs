@@ -1087,7 +1087,7 @@ impl World {
             remote_sounds: Vec::new(),
             remote_particles: Vec::new(),
             quiet_neighbors: false,
-            portal_forcer: portal::PortalForcer::new(0),
+            portal_forcer: portal::PortalForcer::with_world_seed(),
             portal_log: Vec::new(),
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
