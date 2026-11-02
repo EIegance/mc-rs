@@ -83,6 +83,8 @@ pub struct EnchConfig {
     /// Lapis per option position 1, 2, 3.
     pub table_lapis: [i32; 3],
     pub table_books: bool,
+    /// `table.unbreaking-any`: Unbreaking can roll at the table on every damageable item (modern), not only tools.
+    pub table_unbreaking_any: bool,
     pub table_vanilla_clients: VanillaClients,
     /// Selection weight per enchantment ([`ENCHANTMENTS`] order).
     pub weight: [i32; 22],
@@ -140,6 +142,7 @@ impl Default for EnchConfig {
             table_cost_offer_cap: 30,
             table_lapis: [1, 2, 3],
             table_books: false,
+            table_unbreaking_any: false,
             table_vanilla_clients: VanillaClients::InventoryLapis,
             weight: DEFAULT_WEIGHT,
             bias_candidates: 3,
@@ -296,6 +299,7 @@ impl EnchConfig {
             "table.lapis.2" => self.table_lapis[1] = parse_int(v, 0, 64)?,
             "table.lapis.3" => self.table_lapis[2] = parse_int(v, 0, 64)?,
             "table.books" => self.table_books = parse_bool(v)?,
+            "table.unbreaking-any" => self.table_unbreaking_any = parse_bool(v)?,
             "table.vanilla-clients" => {
                 self.table_vanilla_clients = match v {
                     "inventory-lapis" => VanillaClients::InventoryLapis,
@@ -352,6 +356,7 @@ impl EnchConfig {
             put(&format!("table.lapis.{}", i + 1), l.to_string());
         }
         put("table.books", flag(self.table_books));
+        put("table.unbreaking-any", flag(self.table_unbreaking_any));
         put("table.vanilla-clients", self.table_vanilla_clients.name().to_string());
         for (i, (_, n)) in ENCHANTMENTS.iter().enumerate() {
             put(&format!("weight.{n}"), self.weight[i].to_string());
@@ -535,8 +540,8 @@ mod tests {
     fn the_text_has_every_key_once_and_sorted() {
         let entries = EnchConfig::default().entries();
         // 3 + 3 + 2 + 22 weights + 5 bias + 2 quality + 22 values + 3 bonus + 22 power + 1 k + 6 m0 + 1 x0 + 6 + 5 merge + 5 policy + 2 + 1 messages
-        // + 1 anvil.rename-cost
-        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1 + 1);
+        // + 1 anvil.rename-cost + 1 table.unbreaking-any
+        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1 + 1 + 1);
         let keys: Vec<&String> = entries.iter().map(|(k, _)| k).collect();
         let mut sorted = keys.clone();
         sorted.sort();

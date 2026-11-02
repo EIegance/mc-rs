@@ -78,6 +78,7 @@ pub fn keys() -> Vec<ExtKey> {
     add(s, "table.lapis.1", int(0, 64), "1", &["Lapis lazuli the first (top) enchanting option takes. Vanilla takes 1."]);
     add(s, "table.lapis.2", int(0, 64), "2", &["Lapis lazuli the second (middle) enchanting option takes. Vanilla takes 2."]);
     add(s, "table.lapis.3", int(0, 64), "3", &["Lapis lazuli the third (bottom) enchanting option takes. Vanilla takes 3."]);
+    add(s, "table.unbreaking-any", ExtKind::Bool, "false", &["true: Unbreaking can roll at the table on swords, armour, bows and tools, as in modern versions. false: only on tools, as in 1.6.4."]);
     add(s, "table.books", ExtKind::Bool, "false", &["true: books can be enchanted at the table again, as in vanilla. false: the table refuses books (they are for the anvil)."]);
     add(
         s,
@@ -224,7 +225,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 112);
+        assert_eq!(keys.len(), 113);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

@@ -155,15 +155,16 @@ def can_enchant(cat, cls):
 _AVAIL = {}
 
 
-def available(xp, item):
-    """`getAvailableEnchantmentEntries` as a Java 8 HashMap iterates it: [(id, level)]."""
-    key = (xp, item)
+def available(xp, item, extra=()):
+    """`getAvailableEnchantmentEntries` as a Java 8 HashMap iterates it: [(id, level)]. `extra`: ids any damageable
+    class may also get (the rework's table.unbreaking-any); vanilla passes none."""
+    key = (xp, item, tuple(extra))
     if key in _AVAIL:
         return _AVAIL[key]
     cls = ITEMS[item][1]
     found = {}
     for e in sorted(NAMES):
-        if can_enchant(CATEGORY[e], cls):
+        if can_enchant(CATEGORY[e], cls) or (cls != "other" and e in extra):
             for lvl in range(1, MAX_LEVEL[e] + 1):
                 if min_xp(e, lvl) <= xp <= max_xp(e, lvl):
                     found[e] = lvl
@@ -194,10 +195,10 @@ def modified_level(rng, item, offer):
     return max(v7, 1)
 
 
-def vanilla_entries(rng, item, offer):
+def vanilla_entries(rng, item, offer, extra=()):
     """`EnchantmentHelper.getEnchantmentEntries(random, item, offer)`: [(id, level)] in pick order, or None."""
     v7 = modified_level(rng, item, offer)
-    pool = available(v7, item)
+    pool = available(v7, item, extra)
     if not pool:
         return None
     out = [pick(rng, pool)]
@@ -220,6 +221,8 @@ DEFAULTS = {
     "table_cost_min": 1, "table_cost_max": 10, "table_cost_offer_cap": 30,
     # 2.2 lapis per option
     "lapis": (1, 2, 3),
+    # table.unbreaking-any: Unbreaking may roll at the table on every damageable item (swords, armour, bows, tools)
+    "table_unbreaking_any": False,
     # 2.4 quality bias
     "bias_candidates": 3,  # K: candidate outcomes drawn with the vanilla generator
     "bias_beta_max": 2.0,  # beta at offer level >= bias_full_level
@@ -291,7 +294,8 @@ def biased_entries(rng, item, offer, c=DEFAULTS):
     weight_i = max(1, floor(1024 * exp(beta(L) * (q_i - q_max)))), nextInt(sum). beta = 0 -> uniform pick of iid
     candidates = the vanilla distribution exactly (the draws differ, the law does not)."""
     k = c["bias_candidates"]
-    cands = [vanilla_entries(rng, item, offer) for _ in range(k)]
+    extra = (34,) if c["table_unbreaking_any"] else ()  # Rust: enchantment_entries_as(.., extra) in table::generate
+    cands = [vanilla_entries(rng, item, offer, extra) for _ in range(k)]
     live = [x for x in cands if x is not None]
     if not live:
         return None  # nothing enchantable at this level: the click fails as in vanilla, nothing is consumed

@@ -210,16 +210,17 @@ pub fn required_xp_level_as(random: &JavaRandom, entry: i32, mut max: i32, encha
 /// `getAvailableEnchantmentEntries(xp, item)` as a `java.util.HashMap<Integer, _>` iterates: the buckets of the table
 /// (16 slots, 32 once more than 12 were put), ids in insertion (= id) order within a bucket.
 pub fn available_entries(xp: i32, item_id: i32) -> Option<Vec<Entry>> {
-    available_entries_as(xp, item_id, item_class(item_id).0)
+    available_entries_as(xp, item_id, item_class(item_id).0, &[])
 }
 
 /// [`available_entries`] for an item class given (see [`required_xp_level_as`]).
-pub fn available_entries_as(xp: i32, item_id: i32, class: ItemClass) -> Option<Vec<Entry>> {
+/// `extra`: enchantment ids any damageable class may also get (the rework's `table.unbreaking-any`); vanilla passes none.
+pub fn available_entries_as(xp: i32, item_id: i32, class: ItemClass, extra: &[i32]) -> Option<Vec<Entry>> {
     let book = item_id == 340;
     let mut found: Vec<Entry> = Vec::new();
     for e in crate::item::enchantments_all() {
         let id = e.id;
-        if book || category(id).can_enchant_class(class) {
+        if book || category(id).can_enchant_class(class) || (class != ItemClass::Other && extra.contains(&id)) {
             for level in min_level(id)..=max_level(id) {
                 if xp >= min_xp(id, level) && xp <= max_xp(id, level) {
                     // put replaces the value in place
@@ -257,11 +258,11 @@ fn pick(random: &JavaRandom, entries: &[Entry]) -> Entry {
 
 /// `getEnchantmentEntries(random, item, xpLevel)`.
 pub fn enchantment_entries(random: &JavaRandom, item_id: i32, xp_level: i32) -> Option<Vec<Entry>> {
-    enchantment_entries_as(random, item_id, xp_level, item_class(item_id))
+    enchantment_entries_as(random, item_id, xp_level, item_class(item_id), &[])
 }
 
 /// [`enchantment_entries`] for an item class and enchantability given, as [`item_class`] returns them.
-pub fn enchantment_entries_as(random: &JavaRandom, item_id: i32, xp_level: i32, (class, enchantability): (ItemClass, i32)) -> Option<Vec<Entry>> {
+pub fn enchantment_entries_as(random: &JavaRandom, item_id: i32, xp_level: i32, (class, enchantability): (ItemClass, i32), extra: &[i32]) -> Option<Vec<Entry>> {
     let mut e = enchantability;
     if e <= 0 {
         return None;
@@ -274,7 +275,7 @@ pub fn enchantment_entries_as(random: &JavaRandom, item_id: i32, xp_level: i32, 
     if v7 < 1 {
         v7 = 1;
     }
-    let mut map = available_entries_as(v7, item_id, class)?;
+    let mut map = available_entries_as(v7, item_id, class, extra)?;
     let first = pick(random, &map);
     let mut out = vec![first];
     let mut v11 = v7;
