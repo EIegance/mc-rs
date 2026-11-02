@@ -19,23 +19,69 @@ use std::collections::HashSet;
 
 use super::book::{Book, RegionKey, SectionKey};
 
-/// The book is scanned a tiny slice at a time: [`STEP_SLOTS`] table slots every [`STEP_FRAMES`] frames, so the audit costs a few microseconds a frame
-/// whatever the frame rate. (Measured 2026-11-01: the scan of 1/64 of the book in every frame cost the render thread 0.4 ms, the fps of a fast
-/// machine fell from 1900 to 1200. A pass over a book of 6000 slots now takes 1500 frames: seconds, for a check that only finds what the listed-id
-/// audit missed.)
-pub const STEP_SLOTS: u32 = 16;
-/// The scan takes a step in a frame whose number is a multiple of this.
-pub const STEP_FRAMES: u64 = 4;
-
-/// Whether the frame numbered `frame` takes a step of the book scan.
-pub fn step_due(frame: u64) -> bool {
-    frame.is_multiple_of(STEP_FRAMES)
+/// The self-check's mode (the `chunk_audit` option, `Off` / `Light` / `Full`; the client sets it with [`set_mode`] when the option changes).
+/// `Off` does no audit work at all: no listed-id judge, no book scan, no stuck-upload check, and a lost section is not healed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    Off,
+    /// The default: today's check (the listed ids every pass, [`STEP_SLOTS`] table slots every [`STEP_FRAMES`] frames).
+    #[default]
+    Light,
+    /// For chasing missing chunks: the listed ids every pass, and the whole table once in [`FULL_PASS_FRAMES`] frames, a slice every frame.
+    Full,
 }
 
-/// The table slots `cursor..end` the next step covers, of `slots` in all, and the cursor after it (0 after the last slot: the pass is done).
-pub fn step_of(cursor: u32, slots: u32) -> (u32, u32, u32) {
+/// The frames one pass over the whole table takes in [`Mode::Full`].
+pub const FULL_PASS_FRAMES: u32 = 64;
+
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Sets the mode the audit runs in from the next frame on.
+pub fn set_mode(mode: Mode) {
+    MODE.store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The mode the audit runs in now.
+pub fn mode() -> Mode {
+    match MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Mode::Off,
+        2 => Mode::Full,
+        _ => Mode::Light,
+    }
+}
+
+/// The book is scanned a tiny slice at a time: in [`Mode::Light`] [`STEP_SLOTS`] table slots every [`STEP_FRAMES`] frames, so the audit costs a few
+/// microseconds a frame whatever the frame rate. (Measured 2026-11-01: the scan of 1/64 of the book in every frame cost the render thread 0.4 ms, the fps
+/// of a fast machine fell from 1900 to 1200. A pass over a book of 6000 slots now takes 1500 frames: seconds, for a check that only finds what the
+/// listed-id audit missed.)
+pub const STEP_SLOTS: u32 = 16;
+/// The scan takes a step in a frame whose number is a multiple of this (in [`Mode::Light`]).
+pub const STEP_FRAMES: u64 = 4;
+
+/// Whether the frame numbered `frame` takes a step of the book scan in `mode`.
+pub fn step_due(mode: Mode, frame: u64) -> bool {
+    match mode {
+        Mode::Off => false,
+        Mode::Light => frame.is_multiple_of(STEP_FRAMES),
+        Mode::Full => true,
+    }
+}
+
+/// The table slots one step covers in `mode` for a book of `slots`: [`STEP_SLOTS`] in Light, the book over [`FULL_PASS_FRAMES`] frames (at least one
+/// slot) in Full, none in Off.
+pub fn step_slots(mode: Mode, slots: u32) -> u32 {
+    match mode {
+        Mode::Off => 0,
+        Mode::Light => STEP_SLOTS,
+        Mode::Full => slots.div_ceil(FULL_PASS_FRAMES).max(1),
+    }
+}
+
+/// The table slots `cursor..end` the next step covers, of `slots` in all, `size` at most per step, and the cursor after it (0 after the last slot: the
+/// pass is done).
+pub fn step_of(cursor: u32, slots: u32, size: u32) -> (u32, u32, u32) {
     let cursor = if cursor >= slots { 0 } else { cursor };
-    let end = cursor.saturating_add(STEP_SLOTS).min(slots);
+    let end = cursor.saturating_add(size.max(1)).min(slots);
     (cursor, end, if end >= slots { 0 } else { end })
 }
 /// Frames an upload may stay pending before it is reported.
@@ -243,25 +289,73 @@ mod tests {
         assert!(check_book(&b, |r, _| (r != region).then_some(big), |slot, _| slot == s).is_empty());
     }
 
-    #[test]
-    fn the_book_steps_cover_every_slot_once_per_pass() {
-        for slots in [0u32, 1, 15, 16, 17, 4096, 10_000, 100_000] {
-            let (mut cursor, mut seen, mut steps) = (0u32, 0u64, 0u64);
-            loop {
-                let (from, to, next) = step_of(cursor, slots);
-                assert_eq!(from, cursor);
-                seen += u64::from(to - from);
-                steps += 1;
-                cursor = next;
-                if cursor == 0 {
-                    break;
-                }
+    /// Walks one whole pass of the book in `mode` (cursor from 0 to 0): the slices, their sizes and the frames it took.
+    fn pass(mode: Mode, slots: u32) -> (Vec<(u32, u32)>, u64) {
+        let (mut cursor, mut slices, mut frames) = (0u32, Vec::new(), 0u64);
+        loop {
+            let (from, to, next) = step_of(cursor, slots, step_slots(mode, slots));
+            assert_eq!(from, cursor);
+            slices.push((from, to));
+            frames += 1;
+            cursor = next;
+            if cursor == 0 || frames > 1_000_000 {
+                break;
             }
+        }
+        (slices, frames)
+    }
+
+    #[test]
+    fn the_light_steps_cover_every_slot_once_per_pass_every_fourth_frame() {
+        assert_eq!(STEP_SLOTS, 16);
+        assert_eq!(STEP_FRAMES, 4);
+        for slots in [0u32, 1, 15, 16, 17, 4096, 10_000, 100_000] {
+            let (slices, frames) = pass(Mode::Light, slots);
+            let seen: u64 = slices.iter().map(|&(a, b)| u64::from(b - a)).sum();
             assert_eq!(seen, u64::from(slots), "{slots} slots");
-            assert_eq!(steps, u64::from(slots.div_ceil(STEP_SLOTS)).max(1), "{slots} slots");
+            assert_eq!(frames, u64::from(slots.div_ceil(STEP_SLOTS)).max(1), "{slots} slots");
+            assert!(slices.iter().all(|&(a, b)| b - a <= STEP_SLOTS), "a slice is at most 16 slots");
         }
         // a cursor past the end (the book shrank) starts again
-        assert_eq!(step_of(500, 100), (0, STEP_SLOTS, STEP_SLOTS));
+        assert_eq!(step_of(500, 100, STEP_SLOTS), (0, STEP_SLOTS, STEP_SLOTS));
+        // the cadence: a step in every fourth frame
+        let due: Vec<u64> = (0..16).filter(|&f| step_due(Mode::Light, f)).collect();
+        assert_eq!(due, vec![0, 4, 8, 12]);
+    }
+
+    #[test]
+    fn the_full_steps_spread_the_whole_table_over_64_frames_with_a_slice_every_frame() {
+        assert_eq!(FULL_PASS_FRAMES, 64);
+        assert!((0..300).all(|f| step_due(Mode::Full, f)), "every frame");
+        for slots in [1u32, 15, 16, 63, 64, 65, 1000, 6000, 10_000, 100_000] {
+            let size = step_slots(Mode::Full, slots);
+            assert_eq!(size, slots.div_ceil(64).max(1), "{slots} slots");
+            let (slices, frames) = pass(Mode::Full, slots);
+            let seen: u64 = slices.iter().map(|&(a, b)| u64::from(b - a)).sum();
+            assert_eq!(seen, u64::from(slots), "{slots} slots: every slot once");
+            assert!(frames <= u64::from(FULL_PASS_FRAMES), "{slots} slots: a pass takes at most 64 frames ({frames})");
+            assert!(slices.iter().all(|&(a, b)| b - a <= size), "{slots} slots: no slice bigger than {size}");
+            assert_eq!(frames, u64::from(slots.div_ceil(size)), "{slots} slots: the slices of {size} make the pass");
+        }
+    }
+
+    #[test]
+    fn off_takes_no_step_and_covers_no_slot() {
+        assert!((0..300).all(|f| !step_due(Mode::Off, f)));
+        for slots in [0u32, 1, 6000] {
+            assert_eq!(step_slots(Mode::Off, slots), 0);
+        }
+        assert_eq!(Mode::default(), Mode::Light, "the default is today's check");
+    }
+
+    #[test]
+    fn the_mode_set_is_the_mode_read() {
+        let before = mode();
+        for m in [Mode::Full, Mode::Off, Mode::Light] {
+            set_mode(m);
+            assert_eq!(mode(), m);
+        }
+        set_mode(before);
     }
 
     #[test]
