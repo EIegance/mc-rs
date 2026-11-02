@@ -409,7 +409,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("chunk_audit", Vulkan, "Chunk Self-Check", CHUNK_AUDITS, "light", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_AUDIT"])
-        .hint("Light checks every section the frame draws and a few table slots every 4th frame, and heals what it finds; Off does no check at all; Full checks the whole table over 64 frames and the section graph every frame (for chasing missing chunks; more cost).")
+        .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
