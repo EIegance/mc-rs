@@ -367,3 +367,44 @@ fn populate_leaves_unloaded_neighbours_alone() {
     populate(&mut w, &g, &JavaRandom::new(0), 0, 0);
     assert_eq!(w.chunks.len(), 1);
 }
+
+#[test]
+fn zz_diagnose_leaf_flags() {
+    let seed = 42;
+    let Some(data) = golden(seed, "pop") else { return };
+    let mut rd = Rd(&data, 0);
+    let (_x0, _z0, nx, nz) = header(&mut rd, "B173POP1", seed);
+    let (lo, n) = (rd.i32(), rd.i32());
+    let mut golden_chunks = Vec::new();
+    for _ in 0..nx * nz {
+        let (cx, cz) = (rd.i32(), rd.i32());
+        let blocks = rd.bytes(32768).to_vec();
+        let meta = rd.bytes(16384);
+        let unpacked: Vec<u8> = (0..32768).map(|i| if i & 1 == 0 { meta[i / 2] & 15 } else { meta[i / 2] >> 4 }).collect();
+        rd.bytes(256);
+        let len = rd.i32() as usize;
+        rd.bytes(len);
+        golden_chunks.push((cx, cz, blocks, unpacked));
+    }
+    for skip in 0..4u8 {
+        let w = load_window_skip(seed, lo, n, skip);
+        let mut leaf_meta_diffs = 0;
+        let mut ours_extra = 0;
+        let mut golden_extra = 0;
+        for (cx, cz, blocks, meta) in &golden_chunks {
+            let c = &w.chunks[&(*cx, *cz)];
+            for i in 0..32768 {
+                if blocks[i] == 18 && c.blocks[i] == 18 && c.meta[i] != meta[i] {
+                    leaf_meta_diffs += 1;
+                    if c.meta[i] & 8 != 0 && meta[i] & 8 == 0 {
+                        ours_extra += 1;
+                    }
+                    if c.meta[i] & 8 == 0 && meta[i] & 8 != 0 {
+                        golden_extra += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("skip {skip}: leaf meta diffs {leaf_meta_diffs}, flag only ours {ours_extra}, flag only golden {golden_extra}");
+    }
+}

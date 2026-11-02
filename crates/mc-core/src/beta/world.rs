@@ -234,6 +234,8 @@ pub struct BWorld {
     pub suppress_neighbor_updates: bool,
     /// `FallingBlock.fallImmediately`
     pub fall_immediately: bool,
+    /// diagnostics: skip the `onRemoved` of logs (1) / leaves (2)
+    pub debug_skip: u8,
     /// `FlowingLiquidBlock.spread` / `adjacentSources` are fields of the two block instances (water, lava): shared across recursion.
     spread: [[bool; 4]; 2],
     adjacent_sources: [i32; 2],
@@ -247,6 +249,7 @@ impl BWorld {
             do_ticks_immediately: false,
             suppress_neighbor_updates: false,
             fall_immediately: false,
+            debug_skip: 0,
             spread: [[false; 4]; 2],
             adjacent_sources: [0; 2],
         }
@@ -564,7 +567,7 @@ impl BWorld {
 
     fn on_removed(&mut self, old: u8, x: i32, y: i32, z: i32) {
         match old {
-            LOG => {
+            LOG if self.debug_skip & 1 == 0 => {
                 if self.is_area_loaded(x - 5, y - 5, z - 5, x + 5, y + 5, z + 5) {
                     for dx in -4..=4 {
                         for dy in -4..=4 {
@@ -580,7 +583,7 @@ impl BWorld {
                     }
                 }
             }
-            LEAVES => {
+            LEAVES if self.debug_skip & 2 == 0 => {
                 if self.is_area_loaded(x - 2, y - 2, z - 2, x + 2, y + 2, z + 2) {
                     for dx in -1..=1 {
                         for dy in -1..=1 {
