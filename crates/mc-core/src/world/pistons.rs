@@ -667,6 +667,9 @@ impl World {
             if self.get_block(x, y, z) == MOVING_BLOCK {
                 self.set_block_with_metadata(x, y, z, moved, meta, 3);
                 self.neighbor_changed(x, y, z, moved);
+                if moved == crate::bp_ext::blocks::OBSERVER {
+                    self.observer_landed(x, y, z, meta);
+                }
             }
         }
     }
@@ -685,6 +688,9 @@ impl World {
             if self.get_block(x, y, z) == MOVING_BLOCK {
                 self.set_block_with_metadata(x, y, z, moved, meta, 3);
                 self.neighbor_changed(x, y, z, moved);
+                if moved == crate::bp_ext::blocks::OBSERVER {
+                    self.observer_landed(x, y, z, meta);
+                }
             }
         } else {
             let (progress, extending) = {

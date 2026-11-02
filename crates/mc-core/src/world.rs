@@ -3389,5 +3389,8 @@ mod hit_chip_tests;
 #[path = "world/bp13_tests.rs"]
 mod bp13_tests;
 #[cfg(test)]
+#[path = "world/bp13_modern_tests.rs"]
+mod bp13_modern_tests;
+#[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;

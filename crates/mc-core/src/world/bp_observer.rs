@@ -66,7 +66,7 @@ impl World {
                 continue;
             }
             let m = self.get_block_metadata(ox, oy, oz);
-            if m & 7 == f as i32 && m & 8 == 0 {
+            if crate::bp_ext::blocks::observer_facing(m) == f as i32 && m & 8 == 0 {
                 // (`ObserverBlock.startSignal`: a tick already waiting is kept, not doubled)
                 self.schedule_tick(ox, oy, oz, OBSERVER, OBSERVER_DELAY, 0);
             }
@@ -82,7 +82,7 @@ impl World {
             self.set_block_metadata(x, y, z, m | 8, 2);
             self.schedule_tick(x, y, z, OBSERVER, OBSERVER_DELAY, 0);
         }
-        self.observer_update_back(x, y, z, m & 7);
+        self.observer_update_back(x, y, z, crate::bp_ext::blocks::observer_facing(m));
     }
 
     /// `ObserverBlock.updateNeighborsInFront` (the output side, which is behind the observer in this numbering): the block behind and its neighbours except
@@ -94,6 +94,17 @@ impl World {
         self.update_neighbors_except(bx, by, bz, OBSERVER, facing);
     }
 
+    /// A moving block that is an observer lands (modern `PistonMovingBlockEntity` `finalTick` / `tick`: `Block.updateFromNeighbourShapes(movedState)` asks
+    /// the observer's `updateShape` of all six sides, and the one on its facing starts a pulse when it is not powered). So an observer pulses on landing,
+    /// whatever the push - a 0-tick pulse that finishes the moving block at once included - and not only when something in front of it changed. A powered
+    /// one (`meta` still has bit 8) is switched off by [`World::observer_on_added`] and does not pulse.
+    pub(super) fn observer_landed(&mut self, x: i32, y: i32, z: i32, meta: i32) {
+        if self.is_multiplayer || self.quiet_neighbors || meta & 8 != 0 || self.get_block(x, y, z) != OBSERVER {
+            return;
+        }
+        self.schedule_tick(x, y, z, OBSERVER, OBSERVER_DELAY, 0);
+    }
+
     /// `ObserverBlock.onPlace`: the chunk joins the index; a block that arrives powered (a piston put it down, a command) has lost its tick, so it is
     /// switched off at once and its back told.
     pub(super) fn observer_on_added(&mut self, x: i32, y: i32, z: i32) {
@@ -101,7 +112,7 @@ impl World {
         let m = self.get_block_metadata(x, y, z);
         if m & 8 != 0 {
             self.set_block_metadata(x, y, z, m & !8, 2);
-            self.observer_update_back(x, y, z, m & 7);
+            self.observer_update_back(x, y, z, crate::bp_ext::blocks::observer_facing(m));
         }
     }
 }

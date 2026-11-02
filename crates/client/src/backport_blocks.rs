@@ -63,12 +63,32 @@ const OBSERVER_TURNS: [[(usize, i32); 6]; 6] = [
     [(0, 270), (1, 90), (4, 0), (5, 0), (3, 0), (2, 0)],
 ];
 
-/// The model face and the turn of world face `face` of an observer watching `facing` ([`OBSERVER_TURNS`]); a stray facing (6, 7) is unturned.
+/// The model face and the turn of world face `face` of an observer with the facing bits `facing` (0..=7, [`mc_core::bp_ext::blocks::observer_facing`]):
+/// [`OBSERVER_TURNS`], where 6 and 7 are a vertical observer placed looking east / west - the model of down / up turned a quarter about the vertical
+/// axis after the vertical turn (the arrow faces land on the west and east sides; the world face takes what the face a quarter turn anticlockwise from
+/// above carried, the top and bottom textures turning with it). The arrow (model faces 0 and 1) runs towards the back: the modern models' `up` face
+/// has `uv [0, 16, 16, 0]`, so the texture's top edge points to the model's south, the back, on both of them; the mesher's code 0 of the top and
+/// bottom faces points it north, so those two take half a turn more.
 fn observer_placement(facing: i32, face: usize) -> (usize, i32) {
-    match usize::try_from(facing).ok().and_then(|f| OBSERVER_TURNS.get(f)) {
-        Some(row) => row[face],
-        None => (face, 0),
-    }
+    let across = facing == 6 || facing == 7;
+    let vertical = if across { facing - 6 } else { facing };
+    let Some(row) = usize::try_from(vertical).ok().and_then(|f| OBSERVER_TURNS.get(f)) else { return (face, 0) };
+    // (the y turn is clockwise seen from above: north -> east -> south -> west -> north, so the face at `face` had the one before it)
+    let (source, extra) = if across {
+        match face {
+            0 => (0, 270),
+            1 => (1, 90),
+            2 => (4, 0),
+            3 => (5, 0),
+            4 => (3, 0),
+            _ => (2, 0),
+        }
+    } else {
+        (face, 0)
+    };
+    let (model, turn) = row[source];
+    let turn = (turn + extra + if model < 2 { 180 } else { 0 }) % 360;
+    (model, turn)
 }
 
 /// The turn of the texture of face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of an observer that watches `facing`, in degrees
@@ -780,19 +800,25 @@ mod tests {
         // turns with its face: a y turn carries north -> east -> south -> west (clockwise seen from above), an x 90 turn carries north -> down ->
         // south -> up -> north. Each entry is (texture, degrees clockwise seen from outside) for the world faces down, up, north, south, west, east.
         let r = render(203).expect("a row for the observer");
-        let want: [[(&str, i32); 6]; 6] = [
-            // down (x 90): the front faces down, the back up, the arrow runs down the north and south faces, the sides turn 270 / 90
-            [("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_side", 270), ("bp_observer_side", 90)],
-            // up (x 270): the front faces up, the arrow runs up the north and south faces
-            [("bp_observer_back", 180), ("bp_observer_front", 180), ("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 90), ("bp_observer_side", 270)],
-            // north (none): nothing turns
-            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
-            // south (y 180): the arrow runs south on the top and bottom
-            [("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
-            // west (y 270): the arrow runs west on the top and bottom
-            [("bp_observer_top", 90), ("bp_observer_top", 270), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_front", 0), ("bp_observer_back", 0)],
-            // east (y 90): the arrow runs east on the top and bottom
-            [("bp_observer_top", 270), ("bp_observer_top", 90), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_back", 0), ("bp_observer_front", 0)],
+        // The arrow points to the back (the modern `up` face has `uv [0, 16, 16, 0]`, so the texture's top edge is at the model's south on top and
+        // bottom). 6 and 7 are a vertical observer placed looking east / west: the model of down / up turned a quarter about the vertical axis.
+        let want: [[(&str, i32); 6]; 8] = [
+            // down (x 90): the front faces down, the back up, the arrow runs up the north and south faces, the sides turn 270 / 90
+            [("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_side", 270), ("bp_observer_side", 90)],
+            // up (x 270): the front faces up, the arrow runs down the north and south faces
+            [("bp_observer_back", 180), ("bp_observer_front", 180), ("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_side", 90), ("bp_observer_side", 270)],
+            // north (none): the arrow runs south (the back) on the top and bottom
+            [("bp_observer_top", 180), ("bp_observer_top", 180), ("bp_observer_front", 0), ("bp_observer_back", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
+            // south (y 180): the arrow runs north
+            [("bp_observer_top", 0), ("bp_observer_top", 0), ("bp_observer_back", 0), ("bp_observer_front", 0), ("bp_observer_side", 0), ("bp_observer_side", 0)],
+            // west (y 270): the arrow runs east
+            [("bp_observer_top", 270), ("bp_observer_top", 90), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_front", 0), ("bp_observer_back", 0)],
+            // east (y 90): the arrow runs west
+            [("bp_observer_top", 90), ("bp_observer_top", 270), ("bp_observer_side", 0), ("bp_observer_side", 0), ("bp_observer_back", 0), ("bp_observer_front", 0)],
+            // down, placed looking east / west: the arrow runs up the west and east faces, the north and south ones carry the sides
+            [("bp_observer_front", 270), ("bp_observer_back", 90), ("bp_observer_side", 270), ("bp_observer_side", 90), ("bp_observer_top", 0), ("bp_observer_top", 0)],
+            // up, placed looking east / west: the arrow runs down the west and east faces
+            [("bp_observer_back", 90), ("bp_observer_front", 270), ("bp_observer_side", 90), ("bp_observer_side", 270), ("bp_observer_top", 180), ("bp_observer_top", 180)],
         ];
         // the mesher's codes: 90 -> 1, 270 -> 2, 180 -> 3 (`tesselate_*_face` branch on them)
         let code = |deg: i32| match deg {
@@ -801,7 +827,7 @@ mod tests {
             270 => 2,
             _ => 0,
         };
-        for facing in 0..6i32 {
+        for facing in 0..8i32 {
             let rotations = super::observer_face_rotations(facing);
             for face in 0..6usize {
                 let (tex, deg) = want[facing as usize][face];
@@ -815,8 +841,52 @@ mod tests {
                 assert_eq!(r.sprite(face as i32, facing | 8), Some(lit), "lit, facing {facing} face {face}");
             }
         }
-        // a stray facing (6, 7) is unturned
-        assert_eq!(super::observer_face_rotations(7), [0; 6]);
+    }
+
+    /// The world direction (as a step) the texture's top edge points to on world face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) after
+    /// `deg` degrees clockwise seen from outside: a face's unturned texture has its top edge up (north on the top and bottom faces), and the viewer's
+    /// right is `looking x up`.
+    fn texture_top(face: usize, deg: i32) -> [i32; 3] {
+        let (up, right) = match face {
+            0 => ([0, 0, -1], [-1, 0, 0]),
+            1 => ([0, 0, -1], [1, 0, 0]),
+            2 => ([0, 1, 0], [-1, 0, 0]),
+            3 => ([0, 1, 0], [1, 0, 0]),
+            4 => ([0, 1, 0], [0, 0, 1]),
+            _ => ([0, 1, 0], [0, 0, -1]),
+        };
+        let neg = |v: [i32; 3]| v.map(|c| -c);
+        match deg.rem_euclid(360) / 90 {
+            0 => up,
+            1 => right,
+            2 => neg(up),
+            _ => neg(right),
+        }
+    }
+
+    #[test]
+    fn the_observer_arrow_points_to_the_back_for_every_facing_and_placement() {
+        // the step of each facing: down, up, north, south, west, east
+        let step: [[i32; 3]; 6] = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
+        let r = render(203).expect("a row for the observer");
+        for meta in 0..8i32 {
+            let facing = mc_core::bp_ext::blocks::observer_facing(meta) as usize;
+            let back = step[facing].map(|c| -c);
+            let arrows: Vec<usize> = (0..6usize).filter(|&f| r.sprite(f as i32, meta) == Some("bp_observer_top")).collect();
+            assert_eq!(arrows.len(), 2, "meta {meta}: two arrow faces");
+            for f in arrows {
+                assert_eq!(texture_top(f, super::observer_turn_degrees(meta, f as i32)), back, "meta {meta} face {f}: the arrow runs towards the back");
+            }
+            // the arrow faces are the two across the facing, along the placement axis: vertical observers have them north / south, or west / east (6, 7)
+            let across: Vec<usize> = (0..6usize).filter(|&f| r.sprite(f as i32, meta) == Some("bp_observer_top")).collect();
+            let want: &[usize] = match meta {
+                0 | 1 => &[2, 3],
+                6 | 7 => &[4, 5],
+                2 | 3 => &[0, 1],
+                _ => &[0, 1],
+            };
+            assert_eq!(across, want, "meta {meta}");
+        }
     }
 
     #[test]
