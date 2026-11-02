@@ -48,8 +48,7 @@ fn portalsoak_matches_oracle() {
             changes += 1;
         }
         // (a diagnosis: the blocks the original had LOOK ticks later, compared now, before anything fails)
-        const LOOK: i32 = 3;
-        for r in run.records.at_tick(t + LOOK).filter(|r| r.op == "pdump" && r.v(0).i() == t + LOOK).cloned().collect::<Vec<_>>() {
+        for r in (1..=5).flat_map(|l| run.records.at_tick(t + l).filter(move |r| r.op == "pdump" && r.v(0).i() == t + l).cloned().collect::<Vec<_>>()).collect::<Vec<_>>() {
             let (dim, x0, y0, z0) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i());
             let want = r.bytes(5).to_vec();
             let mut bad = Vec::new();
