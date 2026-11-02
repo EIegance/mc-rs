@@ -419,5 +419,30 @@ fn zz_diagnose_leaf_flags() {
         out.push_str(&format!("skip {skip}: leaf meta diffs {leaf_meta_diffs}, flag only ours {ours_extra}, flag only golden {golden_extra}
 "));
     }
+    // a neighbourhood
+    let w = load_window_skip(seed, lo, n, 0);
+    let at_g = |x: i32, y: i32, z: i32| -> (u8, u8) {
+        let (cx, cz) = (x >> 4, z >> 4);
+        let g = golden_chunks.iter().find(|c| c.0 == cx && c.1 == cz).unwrap();
+        let i = (((x & 15) as usize) << 11) | (((z & 15) as usize) << 7) | y as usize;
+        (g.2[i], g.3[i])
+    };
+    let at_o = |x: i32, y: i32, z: i32| -> (u8, u8) { (w.get_block(x, y, z), w.get_meta(x, y, z)) };
+    for y in (88..=95).rev() {
+        out.push_str(&format!("y {y}  (ours | golden), x 46..=52, z 48..=54
+"));
+        for z in 48..=54 {
+            let mut a = String::new();
+            let mut b = String::new();
+            for x in 46..=52 {
+                let (ob, om) = at_o(x, y, z);
+                let (gb, gm) = at_g(x, y, z);
+                a.push_str(&format!("{ob:2}:{om:<2} "));
+                b.push_str(&format!("{gb:2}:{gm:<2} "));
+            }
+            out.push_str(&format!("{a}| {b}
+"));
+        }
+    }
     panic!("{out}");
 }
