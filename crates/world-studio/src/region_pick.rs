@@ -5,7 +5,7 @@
 //! The pure parts (ray to block, box normalisation and nudging, the picture of the box on screen) are here and tested; `view3d.rs` calls
 //! [`interact`] and [`draw`] from its viewport.
 
-use eframe::egui::{self, Color32, Pos2, Stroke};
+use egui::{self, Color32, Pos2, Stroke};
 
 use crate::camera::{project, Mat4};
 

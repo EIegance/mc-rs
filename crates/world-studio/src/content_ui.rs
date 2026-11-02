@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, RichText};
+use egui::{self, RichText};
 use serde_json::Value;
 
 use crate::live::Live;

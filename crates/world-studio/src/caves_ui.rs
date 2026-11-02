@@ -4,7 +4,7 @@
 //!
 //! The same editor serves the surface carvers (`carvers`, rows are the world's y) and the deep ones (`deep.carvers`, rows count up from y -128).
 
-use eframe::egui::{self, RichText, Ui};
+use egui::{self, RichText, Ui};
 use mc_worldgen_config::{apply_cave_preset, matching_cave_preset, presets_for, CarverConfig, ExtraCarver, ExtraKind, Issue, StoneMix, CAVE_PRESETS};
 use serde_json::{json, Value};
 

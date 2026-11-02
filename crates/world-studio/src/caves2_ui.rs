@@ -2,7 +2,7 @@
 //! of what it makes, the surface rules and the band biome of a carver. Like the rest of the cave builder these are edits of whole JSON lists (one
 //! `Op::Set` per edit, one undo step); the functions that build the edits are pure and the tests run them through the real `Editor` and validator.
 
-use eframe::egui::{self, Color32, RichText, Sense, Ui};
+use egui::{self, Color32, RichText, Sense, Ui};
 use mc_worldgen_config::{CaveFace, CaveRule, Combine, ExtraCarver, ExtraKind, NoiseLayer, MAX_CAVE_LAYERS, MAX_CAVE_RULES};
 use serde_json::{json, Value};
 

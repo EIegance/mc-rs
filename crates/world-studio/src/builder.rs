@@ -14,7 +14,6 @@
 
 use std::time::Duration;
 
-use eframe::egui;
 use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
 use crate::camera::CamMode;

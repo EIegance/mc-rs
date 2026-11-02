@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use mc_worldgen_config::{CurvePoint, GenConfig, Graph, GraphDomain, GraphNode, NodeKind, MAX_GRAPH_NODES, MAX_NOISE_NODES};
 use serde_json::Value;
 

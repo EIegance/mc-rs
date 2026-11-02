@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Ui};
+use egui::{self, Ui};
 use mc_worldgen_config::{Easing, GenConfig, InteriorRise};
 use serde_json::{json, Value};
 

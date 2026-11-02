@@ -6,7 +6,7 @@
 //! yet) and off again (the key leaves the ore). Every edit is an `Op` on the document; a drag is one `Set` of the point per frame, which the editor
 //! merges into one undo step. The geometry and the edits are plain functions; the drawing only calls them.
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use mc_worldgen_config::{OreDist, OreSpec, MAX_EXPOSURE, MAX_ORE_CURVE_POINTS};
 use serde_json::{json, Value};
 

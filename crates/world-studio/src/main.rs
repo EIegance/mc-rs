@@ -17,7 +17,7 @@ mod framelog;
 mod gizmo;
 mod gradient;
 mod gen3d;
-mod gl3d;
+mod farfeed;
 mod graph_ui;
 mod blend_preview;
 mod live;
@@ -51,6 +51,8 @@ mod tweak;
 mod ui_pages;
 mod vertical;
 mod view3d;
+mod vk3d;
+mod vkhost;
 mod voxel;
 #[cfg(test)]
 mod exactness_fuzz;
@@ -64,7 +66,7 @@ mod theme;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use eframe::egui::{self, Color32, RichText};
+use egui::{self, Color32, RichText};
 use mc_worldgen_config::{preset, BaseKind, GenConfig, WorldgenConfig, PRESETS};
 use serde_json::Value;
 
@@ -88,7 +90,7 @@ fn parse_size(text: Option<&str>) -> Option<[f32; 2]> {
     Some([w.trim().parse::<f32>().ok()?.clamp(960.0, 3840.0), h.trim().parse::<f32>().ok()?.clamp(560.0, 2160.0)])
 }
 
-fn main() -> eframe::Result {
+fn main() {
     let viewport = egui::ViewportBuilder::default()
         .with_title(format!("World Studio - {VERSION}"))
         .with_inner_size(window_size())
@@ -97,23 +99,20 @@ fn main() -> eframe::Result {
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
     let viewport = if std::env::var_os("MC_NO_FOCUS").is_some() { viewport.with_active(false) } else { viewport };
-    // (a remembered window position and size from the last run would win over the size asked for: MC_STUDIO_SIZE and the screenshots start fresh)
+    // (a screenshot and a run with MC_STUDIO_SIZE start from the defaults, not from what the last session left)
     let fresh = std::env::var_os("MC_STUDIO_SHOT").is_some() || std::env::var_os("MC_STUDIO_SIZE").is_some();
-    let options = eframe::NativeOptions { viewport, persist_window: !fresh, depth_buffer: 24, ..Default::default() };
-    eframe::run_native(
-        "mc-world-studio",
-        options,
-        Box::new(|cc| {
-            let mut app = App::new(&cc.egui_ctx);
-            // (a screenshot starts from the defaults, not from what the last session left)
-            if std::env::var_os("MC_STUDIO_SHOT").is_none() {
-                if let Some(storage) = cc.storage {
-                    app.restore_storage(storage);
-                }
-            }
-            Ok(Box::new(app))
-        }),
-    )
+    let result = vkhost::run(viewport, fresh, move |ctx, storage| {
+        let mut app = App::new(ctx);
+        // (a screenshot starts from the defaults, not from what the last session left)
+        if std::env::var_os("MC_STUDIO_SHOT").is_none() {
+            app.restore_storage(storage);
+        }
+        Box::new(app)
+    });
+    if let Err(e) = result {
+        eprintln!("mc-world-studio: {e}");
+        std::process::exit(1);
+    }
 }
 
 /// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
@@ -1096,7 +1095,7 @@ impl App {
     }
 }
 
-/// The key the UI state is stored under (eframe's persistence).
+/// The key the UI state is stored under (the session file, `vkhost::Storage`).
 const UI_STATE_KEY: &str = "studio-ui-state";
 
 impl App {
@@ -1129,7 +1128,7 @@ impl App {
     }
 
     /// ST-SHELL: the panels (with the saved workspaces) and the recent files from the session storage.
-    fn restore_storage(&mut self, storage: &dyn eframe::Storage) {
+    fn restore_storage(&mut self, storage: &vkhost::Storage) {
         if let Some(text) = storage.get_string(UI_STATE_KEY) {
             self.restore_ui(&text);
         }
@@ -1160,18 +1159,18 @@ impl App {
 const DOCK_KEY: &str = "studio-dock";
 const RECENT_KEY: &str = "studio-recent";
 
-impl eframe::App for App {
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+impl vkhost::StudioApp for App {
+    fn save(&mut self, storage: &mut vkhost::Storage) {
         storage.set_string(UI_STATE_KEY, self.ui_state());
         storage.set_string(DOCK_KEY, self.shell.dock.to_text());
         storage.set_string(RECENT_KEY, self.shell.recent.to_text());
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         if let Some(log) = self.framelog.as_mut() {
             log.begin(ui.ctx());
         }
-        self.ui_body(ui, frame);
+        self.ui_body(ui);
         if let Some(log) = self.framelog.as_mut() {
             log.end();
         }
@@ -1222,7 +1221,7 @@ fn tool_strip(ui: &mut egui::Ui, p: theme::Palette, tab: &mut PreviewTab, shell:
 }
 
 impl App {
-    fn ui_body(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let now = ctx.input(|i| i.time);

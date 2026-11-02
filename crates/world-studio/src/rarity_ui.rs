@@ -2,7 +2,7 @@
 //! paints, in one colour per carver, where each limited carver appears. The edits are whole-carver `Op::Set`s built by a pure function (the tests run
 //! them through the real `Editor` and validator); the overlay samples the generator's own placement field, so it shows what the world gets.
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use egui::{self, Color32, RichText, Ui};
 use mc_worldgen_config::{ExtraCarver, GenConfig, CarverPlacement, RARITY_PRESETS};
 use serde_json::Value;
 

@@ -3,7 +3,7 @@
 //!
 //! A boundary edits the same document key as the rule's panel row (an `Op` on the rule object, merged into one undo step per drag).
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::Value;
 
 use crate::gizmo::Field;

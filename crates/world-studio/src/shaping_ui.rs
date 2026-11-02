@@ -4,7 +4,7 @@
 //! and the validator); the drawing only calls them. An optional part of the config is a key that is present or absent in the document, so
 //! switching a part on writes its default object, switching it off takes the key away (one undo step each).
 
-use eframe::egui::{self, Ui};
+use egui::{self, Ui};
 use serde_json::{json, Map, Value};
 
 use crate::model::get;

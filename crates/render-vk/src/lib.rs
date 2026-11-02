@@ -22,6 +22,7 @@ pub mod particles;
 pub mod post;
 pub mod present;
 pub mod shaders;
+pub mod studio;
 pub mod terrain;
 
 pub use caps::{Caps, Tier, TierRequest};

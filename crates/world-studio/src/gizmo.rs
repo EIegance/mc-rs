@@ -6,7 +6,7 @@
 //!
 //! The maps between a number and a position are plain functions; the tests drive them with real camera rays.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
+use egui::{self, Color32, Pos2, Rect, Stroke};
 use serde_json::{json, Value};
 
 use crate::camera::Mat4;

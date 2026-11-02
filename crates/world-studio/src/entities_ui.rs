@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32};
+use egui::{self, Color32};
 use mc_content::entities::{self as ce, Ai, Base, Daylight, DropDef, EntityDef, SpawnList, SpawnRule, SpawnsFile, TimeOfDay};
 
 /// A PNG decoded and checked: normalised to RGBA8 (8 bit) and at most 256 x 256.
