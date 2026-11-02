@@ -40,6 +40,7 @@ pub use entities::{section_class, EntityColumn, SectionEntry};
 mod chunk_cache;
 mod band_load;
 mod band_biomes;
+mod beta_pop;
 pub mod biome_mobs;
 mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
@@ -1693,7 +1694,7 @@ impl World {
         // the performance layer: the same chunk (terrain, blocks, biomes, height map and sky light) made by a worker,
         // with the generator Random's state after its terrain (overworld only)
         #[cfg(feature = "perf-layer")]
-        let made = if nether || source.end.is_some() { None } else { source.terrain.as_mut().and_then(|t| t.take(cx, cz)) };
+        let made = if nether || source.end.is_some() || source.beta.is_some() { None } else { source.terrain.as_mut().and_then(|t| t.take(cx, cz)) };
         #[cfg(not(feature = "perf-layer"))]
         let made: Option<(Chunk, JavaRandom)> = None;
         let made = made.map(|(c, r)| {
@@ -1722,6 +1723,16 @@ impl World {
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
             Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None, bands: None, meta: None })
+        } else if let Some(b) = source.beta.as_ref() {
+            // the Beta 1.7.3 generator (128 high; its 11 biomes are the config's `beta_*` band biomes, ids 40..=50)
+            let raw = b.generate(cx, cz);
+            let mut biomes = [0u8; 256];
+            for x in 0..16 {
+                for z in 0..16 {
+                    biomes[z << 4 | x] = 40 + raw.biomes[x * 16 + z] as u8;
+                }
+            }
+            Some(crate::overworld::RawChunk { blocks: raw.blocks, biomes, random_after: None, bands: None, meta: None })
         } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
             // generating leaves the shared generator Random in a state population goes on with (a chunk generated in the middle
             // of a population is the vanilla cascade): a cached chunk puts the same state back
@@ -1913,6 +1924,8 @@ impl World {
                 crate::populate::populate_flat(self, cx, cz);
             } else if self.source.as_ref().is_some_and(|s| s.end.is_some()) {
                 crate::populate::populate_end(self, cx, cz);
+            } else if self.source.as_ref().is_some_and(|s| s.beta.is_some()) {
+                self.populate_beta(cx, cz);
             } else {
                 crate::populate::populate_chunk(self, cx, cz);
             }
@@ -3025,6 +3038,8 @@ pub struct ChunkSource {
     /// The superflat generator (`FlatChunkGenerator`) when the world type is FLAT: the overworld's layered generator is then
     /// only the holder of the fixed biome source.
     pub flat: Option<crate::flat::FlatGenerator>,
+    /// The Beta 1.7.3 generator (WG-BETA-1) when the world's config has `beta` set: it makes the raw chunks and populates them (`world/beta_pop.rs`).
+    pub beta: Option<std::sync::Arc<crate::beta::BetaGenerator>>,
     /// The performance layer's terrain workers (overworld only; made on the first prediction).
     #[cfg(feature = "perf-layer")]
     pub(crate) terrain: Option<Box<crate::perf::terrain::TerrainPrefetch>>,
@@ -3045,6 +3060,9 @@ impl ChunkSource {
         place_structures: bool,
         config: std::sync::Arc<crate::gen_config::GenConfig>,
     ) -> Self {
+        // (the Beta 1.7.3 mode has no villages, mineshafts, strongholds or temples)
+        let beta = config.beta.as_ref().map(|_| std::sync::Arc::new(crate::beta::BetaGenerator::new(seed)));
+        let place_structures = place_structures && beta.is_none();
         Self {
             generator: OverworldGenerator::with_config(seed, config.clone()),
             nether: None,
@@ -3075,6 +3093,7 @@ impl ChunkSource {
             generator_type,
             raw_cache: None,
             flat: None,
+            beta,
             #[cfg(feature = "perf-layer")]
             terrain: None,
             #[cfg(feature = "perf-layer")]
@@ -3151,6 +3170,11 @@ impl ChunkSource {
         for f in self.structures.iter_mut().flatten() {
             f.apply_config(&config.structures);
             f.apply_custom_biomes(&config);
+        }
+        // (WG-BETA-1: the Beta 1.7.3 mode makes its own chunks and has no structures)
+        self.beta = config.beta.as_ref().map(|_| std::sync::Arc::new(crate::beta::BetaGenerator::new(self.seed)));
+        if self.beta.is_some() {
+            self.place_structures = false;
         }
         self.config = config;
         self.gen_stamp = stamp;

@@ -41,7 +41,7 @@ impl World {
                 return;
             }
             let Some(src) = self.source.as_deref_mut() else { return };
-            if src.nether.is_some() || src.end.is_some() || src.flat.is_some() {
+            if src.nether.is_some() || src.end.is_some() || src.flat.is_some() || src.beta.is_some() {
                 return;
             }
             src.set_top(self.bounds.max_y);

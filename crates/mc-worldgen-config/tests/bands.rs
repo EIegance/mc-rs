@@ -29,7 +29,7 @@ fn a_config_without_bands_hashes_as_before() {
     let old = r#"{"format":1,"name":"vanilla"}"#;
     assert_eq!(WorldgenConfig::load(old).unwrap().content_hash(), v.content_hash());
     // every preset that has no bands keeps its hash when it takes a round trip through the new document
-    for id in preset_ids().filter(|i| *i != "tall-mountains") {
+    for id in preset_ids().filter(|i| *i != "tall-mountains" && *i != "beta-1.7.3") {
         let p = preset(id).unwrap();
         assert!(!p.hash_input().contains("band"), "{id}");
     }

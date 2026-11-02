@@ -107,7 +107,17 @@ pub struct GenConfig {
     /// left out of the document and the config hash while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formations: Vec<crate::formations::Formation>,
+    /// The Beta 1.7.3 terrain mode (WG-BETA-1, `mc-core/src/beta/`): the whole world is made by the b1.7.3 generator (its terrain, caves and population,
+    /// with the 11 `beta_*` biomes of [`BandBiome::beta_set`]). `None` (the default, and vanilla) = the 1.6.4 generator; left out of the document and
+    /// the config hash while `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta: Option<BetaTerrain>,
 }
+
+/// The settings of the Beta 1.7.3 terrain mode. Nothing to choose yet (a later slice adds the region mode's `y_shift` and the structure switch).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BetaTerrain {}
 
 impl GenConfig {
     /// The vanilla 1.6.4 config of a base (the base decides the layer stack's numbers). Takes anything that converts
@@ -129,6 +139,7 @@ impl GenConfig {
             bands: Vec::new(),
             band_biomes: Vec::new(),
             formations: Vec::new(),
+            beta: None,
         }
     }
 
@@ -1226,6 +1237,65 @@ impl BandBiome {
 
     pub fn height_variation_or_default(&self) -> f32 {
         self.height_variation.unwrap_or(Self::DEFAULT_HEIGHT_VARIATION)
+    }
+
+    /// The 11 biomes of the Beta 1.7.3 mode (ids 40..=50, `beta_<name>`), in the order of the generator's biome indices
+    /// (`mc_core::beta::BetaBiome`). Per-biome grass and foliage colours first (WG-BETA-1); the exact per-column colour of b1.7.3 comes later.
+    /// The colours are read off the 1.6.4 colour maps at the climate each biome has in the b1.7.3 lookup table.
+    pub fn beta_set() -> Vec<BandBiome> {
+        use BiomeKind as K;
+        // (name, title, kind, temperature, rainfall, snowy, rainy, top, filler, grass, foliage)
+        #[allow(clippy::type_complexity)]
+        const ROWS: [(&str, &str, BiomeKind, f32, f32, bool, bool, i32, i32, u32, u32); 11] = [
+            ("beta_rainforest", "Rainforest", K::Jungle, 1.0, 0.95, false, true, 2, 3, 0x59C93C, 0x30BB0B),
+            ("beta_swampland", "Swampland", K::Swamp, 0.6, 0.9, false, true, 2, 3, 0x6A7039, 0x6A7039),
+            ("beta_seasonal_forest", "Seasonal Forest", K::Forest, 0.85, 0.7, false, true, 2, 3, 0x69C54B, 0x44B41E),
+            ("beta_forest", "Forest", K::Forest, 0.7, 0.8, false, true, 2, 3, 0x79C05A, 0x59AE30),
+            ("beta_savanna", "Savanna", K::StoneBeach, 0.8, 0.15, false, true, 2, 3, 0xA9BB57, 0x93A62C),
+            ("beta_shrubland", "Shrubland", K::StoneBeach, 0.7, 0.3, false, true, 2, 3, 0x88BE59, 0x77AB2F),
+            ("beta_taiga", "Taiga", K::Taiga, 0.05, 0.8, true, true, 2, 3, 0x86B783, 0x68A464),
+            ("beta_desert", "Desert", K::Desert, 2.0, 0.0, false, false, 12, 12, 0xBFB755, 0xAEA42A),
+            ("beta_plains", "Plains", K::StoneBeach, 0.9, 0.4, false, true, 2, 3, 0x91BD59, 0x77AB2F),
+            ("beta_ice_desert", "Ice Desert", K::Desert, 0.0, 0.0, true, false, 12, 12, 0x80B497, 0x60A17B),
+            ("beta_tundra", "Tundra", K::Ice, 0.0, 0.3, true, true, 2, 3, 0x80B497, 0x60A17B),
+        ];
+        ROWS.iter()
+            .enumerate()
+            .map(|(i, &(name, title, kind, temperature, rainfall, snowy, rainy, top_block, filler_block, grass, foliage))| {
+                let id = 40 + i as i32;
+                BandBiome {
+                    name: name.into(),
+                    id,
+                    title: title.into(),
+                    kind,
+                    temperature,
+                    rainfall,
+                    snowy,
+                    rainy,
+                    top_block,
+                    filler_block,
+                    colors: BiomeColors::new(grass, foliage, 0xFFFFFF, 0x7BA4FF),
+                    decorator: Self::no_decoration(id, kind),
+                    spawns: BandSpawns {
+                        monsters: ["Spider", "Zombie", "Skeleton", "Creeper", "Slime"].iter().map(|n| SpawnEntry::new(n, 10, 4, 4)).collect(),
+                        creatures: vec![SpawnEntry::new("Sheep", 12, 4, 4), SpawnEntry::new("Pig", 10, 4, 4), SpawnEntry::new("Chicken", 10, 4, 4), SpawnEntry::new("Cow", 8, 4, 4)],
+                        ambient: Vec::new(),
+                        water: vec![SpawnEntry::new("Squid", 10, 4, 4)],
+                    },
+                    base_height: None,
+                    height_variation: None,
+                    shaping: None,
+                    graph: None,
+                    layers: Vec::new(),
+                    surface_rules: Vec::new(),
+                    strata: Vec::new(),
+                    decoration: None,
+                    structures: Default::default(),
+                    mobs: None,
+                    stamps: Vec::new(),
+                }
+            })
+            .collect()
     }
 
     fn no_decoration(id: i32, kind: BiomeKind) -> BiomeDecorator {

@@ -331,3 +331,12 @@ aea57bc3c8afbc3ef7c739c3809ecf2e5b65462c56e0749a949adab75e94aa4f  b173-s42-pop.g
   `World.random` seeding) and the three lighting-dependent rules. Dungeon chests must match slot by slot (the NBT in the pop file).
 - Differences from our 1.6.4 overworld (so the Beta mode must not reuse our carver/surface/trees): water surface at y 64 (top block 63), terrain bounded 0..127, bedrock rule `y <= nextInt(5)`, sandstone under
   sand, the 11 climate biomes and the SE-corner population biome, trees by the forest noise, no ravines/villages/mineshafts/strongholds/temples, no emerald/modern ores, different dungeon loot and chest table.
+
+## 13. Findings of WG-BETA-1 (the port)
+
+- The port reproduces raw chunks, populated chunks (blocks, metadata, height map, tile entities) and sky light of all goldens bit for bit (`mc-core/src/beta/tests.rs`).
+- **`IS_SOLID_RENDER[LEAVES]` is true** during generation: `LeavesBlock.isSolidRender()` returns `!culling` and the `Block` constructor fills the array before `culling`
+  is assigned. Consequences: tree leaf passes (`!IS_SOLID_RENDER[getBlock]`) never overwrite leaves, mushrooms may stand on leaves, snow layers sit on leaves; the
+  light opacity of leaves stays 1 (`setOpacity`).
+- Logs and leaves flag the leaves around a removed block (`onRemoved`: radius 4 / 1, metadata bit 8); the flag is part of the dumped metadata.
+- The populate order of `ChunkCache.loadChunk` (section 10) is reproduced exactly; no read left the 100 loaded chunks.

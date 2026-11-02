@@ -12,7 +12,7 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 6] = [
+pub const PRESETS: [PresetInfo; 7] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
@@ -22,6 +22,11 @@ pub const PRESETS: [PresetInfo; 6] = [
         id: "tall-mountains",
         title: "Tall Mountains",
         description: "Extreme hills are common and their peaks reach 300-480 blocks, snowy Frozen Peaks above y 200 and Deep Caverns under y 0, caves up into the peaks. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "beta-1.7.3",
+        title: "Beta 1.7.3",
+        description: "The whole world is made by the Beta 1.7.3 generator: its terrain, caves, ores, dungeons, trees and 11 climate biomes, 128 blocks tall.",
     },
 ];
 
@@ -71,6 +76,11 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             g.bands = vec![BandRule::deep_caverns(), BandRule::frozen_peaks()];
             // WG-G1: the deep diamonds only pay next to air (exposed 1.5x the y 11 density, hidden 0.25x)
             g.deep.ores = crate::types::DeepConfig::balanced_ores();
+        }),
+        // WG-BETA-1: the b1.7.3 generator for the whole world (`mc_core::beta`), with its 11 biomes
+        "beta-1.7.3" => make(default, &|g| {
+            g.beta = Some(crate::types::BetaTerrain::default());
+            g.band_biomes = BandBiome::beta_set();
         }),
         _ => return None,
     })
