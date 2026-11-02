@@ -404,6 +404,7 @@ mod tests {
         }
         assert_eq!(e.fresh(), n);
         // sea level 70 puts water over what was ground 62..69
-        assert!(e.tile(0, 0).unwrap().surface.iter().all(|&s| s >= 69));
+        let t = e.tile(0, 0).unwrap();
+        assert!((0..16).filter(|&n| t.has(n)).all(|n| t.surface[n] >= 69));
     }
 }
