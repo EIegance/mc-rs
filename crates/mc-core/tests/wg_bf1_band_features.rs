@@ -66,7 +66,7 @@ fn rule(above: Option<i32>, where_surface_above: Option<i32>) -> BandRule {
 }
 
 fn oak_rule(count: f64) -> DecorationExt {
-    DecorationExt { trees: oak_only(), features: vec![FeatureRule::new(FeatureKind::Tree, count)] }
+    DecorationExt { trees: oak_only(), features: vec![FeatureRule::new(FeatureKind::Tree, count)], ..DecorationExt::default() }
 }
 
 fn world(cfg: GenConfig, bounds: Option<WorldBounds>) -> World {
@@ -157,7 +157,7 @@ fn without_band_rules_or_cells_the_world_is_as_before() {
     big(|| {
         let plain = fnv(&blocks(&mut world(config(None, rule(Some(0), None)), None), 0));
         let empty = fnv(&blocks(&mut world(config(Some(DecorationExt::default()), rule(Some(0), None)), None), 0));
-        let mix = fnv(&blocks(&mut world(config(Some(DecorationExt { trees: oak_only(), features: vec![] }), rule(Some(0), None)), None), 0));
+        let mix = fnv(&blocks(&mut world(config(Some(DecorationExt { trees: oak_only(), features: vec![], ..DecorationExt::default() }), rule(Some(0), None)), None), 0));
         assert_eq!(plain, empty);
         assert_eq!(plain, mix);
         // rules, but no cell anywhere in this world (the band lies above the world's top)
@@ -194,7 +194,7 @@ fn deep_ore_grows_only_inside_the_deep() {
             assert!(c.ensure_deep_biome());
             let id = c.band_biome_named(BandBiome::THE_DEEP).unwrap().id;
             let b = c.band_biomes.iter_mut().find(|b| b.id == id).unwrap();
-            b.decoration = Some(DecorationExt { trees: vec![], features });
+            b.decoration = Some(DecorationExt { trees: vec![], features, ..DecorationExt::default() });
             assert!(mc_worldgen_config::validate(&c).is_empty(), "{:?}", mc_worldgen_config::validate(&c));
             world(c, Some(WorldBounds::TALL))
         };

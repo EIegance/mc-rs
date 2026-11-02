@@ -6,7 +6,7 @@
 //! keeps the F3 document (and its hash).
 
 use egui::{self, Ui};
-use mc_worldgen_config::{FeatureKind, TreeKind, MAX_FEATURE_RULES, MAX_TREE_MIX};
+use mc_worldgen_config::{FeatureKind, TreeBase, TreeKind, MAX_CUSTOM_TREES, MAX_FEATURE_RULES, MAX_TREE_MIX};
 use serde_json::{json, Map, Value};
 
 use crate::model::get;
@@ -27,7 +27,7 @@ pub const TREES: [(&str, &str); 9] = [
     ("giant_jungle", "Giant jungle tree"),
 ];
 
-pub const FEATURES: [(&str, &str); 21] = [
+pub const FEATURES: [(&str, &str); 22] = [
     ("tree", "Trees"),
     ("grass", "Tall grass"),
     ("fern", "Ferns"),
@@ -49,9 +49,30 @@ pub const FEATURES: [(&str, &str); 21] = [
     ("lava_lake", "Lava lakes"),
     ("water_spring", "Water springs"),
     ("lava_spring", "Lava springs"),
+    ("melon", "Melons"),
 ];
 
-const PLACES: [(&str, &str); 3] = [("anywhere", "Anywhere"), ("surface", "Dry ground only"), ("underwater", "Under water only")];
+const PLACES: [(&str, &str); 4] =
+    [("anywhere", "Anywhere"), ("surface", "Dry ground only"), ("underwater", "Under water only"), ("cave_floor", "On cave floors")];
+
+/// (document name, label) of the bases of a custom tree.
+pub const TREE_BASES: [(&str, &str); 13] = [
+    ("oak", "Oak"),
+    ("big_oak", "Big oak"),
+    ("birch", "Birch"),
+    ("spruce", "Spruce (bushy)"),
+    ("pine", "Pine (tall)"),
+    ("swamp", "Swamp tree"),
+    ("jungle", "Jungle tree"),
+    ("jungle_bush", "Jungle bush / shrub"),
+    ("giant_jungle", "Giant jungle tree"),
+    ("huge_mushroom", "Huge mushroom"),
+    ("mega_spruce", "Mega spruce (2 x 2)"),
+    ("fallen_log", "Fallen log"),
+    ("dead_tree", "Dead tree"),
+];
+
+const VARIANTS: [(&str, &str); 2] = [("brown", "Brown"), ("red", "Red")];
 
 /// The switches of `BiomeStructures`, as (key, label, tooltip).
 pub const STRUCTURES: [(&str, &str, &str); 5] = [
@@ -108,7 +129,7 @@ fn with_decoration(cur: &Value, idx: usize, edit: impl FnOnce(&mut Map<String, V
     let mut b = object_at(cur, &path)?;
     let mut d = b.get("decoration").and_then(Value::as_object).cloned().unwrap_or_default();
     edit(&mut d)?;
-    for k in ["trees", "features"] {
+    for k in ["trees", "features", "custom_trees"] {
         if d.get(k).and_then(Value::as_array).is_some_and(Vec::is_empty) {
             d.remove(k);
         }
@@ -206,6 +227,13 @@ pub fn set_rule_feature(cur: &Value, idx: usize, i: usize, feature: &str) -> Opt
         if !kind.takes_size() {
             rule.remove("size");
         }
+        if kind != FeatureKind::Tree {
+            rule.remove("tree");
+        }
+        if !kind.takes_cave_floor() && rule.get("place").and_then(Value::as_str) == Some("cave_floor") {
+            rule.remove("place");
+            rule.remove("lava_gap");
+        }
         d.insert("features".into(), Value::Array(rules));
         Some(())
     })
@@ -299,6 +327,7 @@ fn number(ui: &mut Ui, cx: &Cx, path: &str, kind: Kind, ops: &mut Vec<Op>) {
 /// The three editors under the decoration counts of a biome (`sel` is its index in `band_biomes`).
 pub fn sections(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
     trees(ui, cx, sel, ops);
+    custom_trees(ui, cx, sel, ops);
     rules(ui, cx, sel, ops);
     structures(ui, cx, sel, ops);
 }
@@ -387,6 +416,7 @@ fn rules(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
                         });
                     });
                     ui.end_row();
+                    rule_conditions(ui, cx, &rp, sel, i, rule, kind, ops);
                     if kind.is_some_and(FeatureKind::takes_block) {
                         ui.label("Block").on_hover_text("The block of the vein (it replaces stone)");
                         ui.add_enabled_ui(!cx.read_only, |ui| number(ui, cx, &format!("{rp}.block"), Kind::Block, ops));
@@ -469,6 +499,372 @@ fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value
     ui.end_row();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// WG-TREES: custom trees and the conditions of a rule
+
+/// A custom tree of `base` appended: the next free name `treeN`, every parameter left to the generator.
+pub fn add_custom_tree(cur: &Value, idx: usize, base: &str) -> Option<Op> {
+    with_decoration(cur, idx, |d| {
+        let mut v = items(d, "custom_trees");
+        if v.len() >= MAX_CUSTOM_TREES || !TREE_BASES.iter().any(|(id, _)| *id == base) {
+            return None;
+        }
+        let mut n = v.len() + 1;
+        let name = loop {
+            let c = format!("tree{n}");
+            if !v.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(c.as_str())) {
+                break c;
+            }
+            n += 1;
+        };
+        v.push(json!({"name": name, "base": base}));
+        d.insert("custom_trees".into(), Value::Array(v));
+        Some(())
+    })
+}
+
+pub fn remove_custom_tree(cur: &Value, idx: usize, i: usize) -> Option<Op> {
+    with_decoration(cur, idx, |d| {
+        let mut v = items(d, "custom_trees");
+        if i >= v.len() {
+            return None;
+        }
+        v.remove(i);
+        d.insert("custom_trees".into(), Value::Array(v));
+        Some(())
+    })
+}
+
+/// Puts `value` at `key` of custom tree `i` (`None` takes the key away).
+pub fn set_custom_key(cur: &Value, idx: usize, i: usize, key: &str, value: Option<Value>) -> Option<Op> {
+    with_decoration(cur, idx, |d| {
+        let mut v = items(d, "custom_trees");
+        let t = v.get_mut(i)?.as_object_mut()?;
+        match value {
+            Some(x) => t.insert(key.to_string(), x),
+            None => t.remove(key),
+        };
+        d.insert("custom_trees".into(), Value::Array(v));
+        Some(())
+    })
+}
+
+/// Custom tree `i` rebuilt on another base: its name and weight stay, the parameters go (they belong to the old generator).
+pub fn set_custom_base(cur: &Value, idx: usize, i: usize, base: &str) -> Option<Op> {
+    with_decoration(cur, idx, |d| {
+        if !TREE_BASES.iter().any(|(id, _)| *id == base) {
+            return None;
+        }
+        let mut v = items(d, "custom_trees");
+        let old = v.get(i)?.as_object()?.clone();
+        let mut t = Map::new();
+        for k in ["name", "weight"] {
+            if let Some(x) = old.get(k) {
+                t.insert(k.to_string(), x.clone());
+            }
+        }
+        t.insert("base".into(), json!(base));
+        v[i] = Value::Object(t);
+        d.insert("custom_trees".into(), Value::Array(v));
+        Some(())
+    })
+}
+
+/// A comma separated list of whole numbers ("2, 3"), or `None` when a part is not one.
+pub fn parse_ids(text: &str) -> Option<Vec<i64>> {
+    text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| t.parse::<i64>().ok()).collect()
+}
+
+fn ids_text(v: Option<&Value>) -> String {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).map(|n| n.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+/// A text box for a list of ids; `edit` turns the parsed list (`None` = empty = take the key away) into the document edit.
+fn id_list(ui: &mut Ui, cx: &Cx, path: &str, label: &str, tip: &str, edit: impl FnOnce(Option<Value>) -> Option<Op>, ops: &mut Vec<Op>) {
+    ui.label(label).on_hover_text(tip);
+    let id = egui::Id::new(("deco-ids", path));
+    let doc = ids_text(get(cx.cur, path));
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).filter(|t| parse_ids(t).is_none_or(|v| ids_text(Some(&json!(v))) == doc)).unwrap_or_else(|| doc.clone());
+    let bad = parse_ids(&text).is_none();
+    let changed = ui
+        .add_enabled_ui(!cx.read_only, |ui| ui.add(egui::TextEdit::singleline(&mut text).desired_width(150.0).hint_text("e.g. 2, 3")).on_hover_text(tip).changed())
+        .inner;
+    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    if bad {
+        ui.colored_label(egui::Color32::LIGHT_RED, "numbers separated by commas");
+    }
+    if changed {
+        if let Some(v) = parse_ids(&text) {
+            ops.extend(edit((!v.is_empty()).then(|| json!(v))));
+        }
+    }
+    ui.end_row();
+}
+
+/// A switch that adds the group `default` at `rp.key` and shows its numbers (`fields`: key, label, kind) beside it.
+#[allow(clippy::too_many_arguments)]
+fn opt_group(ui: &mut Ui, cx: &Cx, rp: &str, key: &str, label: &str, tip: &str, default: Value, fields: &[(&str, &str, Kind)], edit: impl FnOnce(Option<Value>) -> Option<Op>, ops: &mut Vec<Op>) {
+    ui.label(label).on_hover_text(tip);
+    let on = get(cx.cur, &format!("{rp}.{key}")).is_some();
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            let mut now = on;
+            if ui.checkbox(&mut now, "").on_hover_text(tip).changed() {
+                ops.extend(edit(now.then_some(default)));
+            }
+            if on {
+                for (k, l, kind) in fields {
+                    ui.weak(*l);
+                    number(ui, cx, &format!("{rp}.{key}.{k}"), *kind, ops);
+                }
+            }
+        });
+    });
+    ui.end_row();
+}
+
+/// The WG-TREES rows of a feature rule: the named tree, the height limits with their blend, density, biomes, slope, ground blocks, lava gap.
+#[allow(clippy::too_many_arguments)]
+fn rule_conditions(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, kind: Option<FeatureKind>, ops: &mut Vec<Op>) {
+    if kind == Some(FeatureKind::Tree) {
+        let names: Vec<String> = list(cx.cur, sel, "custom_trees").iter().filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string)).collect();
+        if !names.is_empty() {
+            ui.label("Tree").on_hover_text("Which tree this rule places: one of the biome's custom trees, or the biome's whole tree mix");
+            ui.add_enabled_ui(!cx.read_only, |ui| {
+                let now = rule.get("tree").and_then(Value::as_str).map(str::to_string);
+                egui::ComboBox::from_id_salt(("rule-tree", sel, i)).width(150.0).selected_text(now.clone().unwrap_or_else(|| "The tree mix".into())).show_ui(ui, |ui| {
+                    if ui.selectable_label(now.is_none(), "The tree mix").clicked() && now.is_some() {
+                        ops.extend(set_rule_key(cx.cur, sel, i, "tree", None));
+                    }
+                    for n in &names {
+                        if ui.selectable_label(now.as_deref() == Some(n.as_str()), n).clicked() && now.as_deref() != Some(n.as_str()) {
+                            ops.extend(set_rule_key(cx.cur, sel, i, "tree", Some(json!(n))));
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+        }
+    }
+    let y = Kind::Int { lo: -128, hi: 512 };
+    opt_number(ui, cx, rp, sel, i, rule, "min_y", "Lowest y", "Nothing is placed below this height (the ground a tree grows on, or the height of the attempt). The random numbers stay the same; attempts are only dropped", 0, y, ops);
+    opt_number(ui, cx, rp, sel, i, rule, "max_y", "Highest y", "Nothing is placed above this height: a tree line on mountains. With a blend below it thins out toward the limit", 128, y, ops);
+    if rule.get("min_y").is_some() || rule.get("max_y").is_some() {
+        opt_number(ui, cx, rp, sel, i, rule, "y_blend", "Limit blend", "Blocks inside each limit over which the chance of a placement falls from 100 % to 0, so it thins out instead of ending in a wall", 16, Kind::Dec { lo: 0.0, hi: 64.0, step: 1.0 }, ops);
+        opt_group(
+            ui,
+            cx,
+            rp,
+            "y_jitter",
+            "Ragged limits",
+            "A noise that shifts both limits up and down, so the line is not level",
+            json!({"scale": 64, "amplitude": 6, "octaves": 2}),
+            &[("scale", "size", Kind::Float { lo: 16.0, hi: 4096.0, open_lo: false }), ("amplitude", "blocks", Kind::Float { lo: 0.0, hi: 64.0, open_lo: false })],
+            |v| set_rule_key(cx.cur, sel, i, "y_jitter", v),
+            ops,
+        );
+    }
+    opt_group(
+        ui,
+        cx,
+        rp,
+        "density",
+        "Density noise",
+        "A noise over the ground that thins the attempts out: groves and clearings. Attempts where the noise is below the cutoff are dropped; over the softness the chance rises from 0 to 100 %",
+        json!({"scale": 128, "octaves": 2, "cutoff": 0.0, "soft": 0.3}),
+        &[
+            ("scale", "size", Kind::Float { lo: 16.0, hi: 2048.0, open_lo: false }),
+            ("cutoff", "cutoff", Kind::Float { lo: -1.0, hi: 1.0, open_lo: false }),
+            ("soft", "softness", Kind::Float { lo: 0.0, hi: 2.0, open_lo: false }),
+        ],
+        |v| set_rule_key(cx.cur, sel, i, "density", v),
+        ops,
+    );
+    opt_number(ui, cx, rp, sel, i, rule, "slope_max", "Steepest ground", "Only where the ground two blocks away on each side differs by at most this many blocks", 3, Kind::Int { lo: 0, hi: 64 }, ops);
+    id_list(ui, cx, &format!("{rp}.biomes"), "Only in biomes", "Biome ids (comma separated) the attempt's column must be in; empty = any", |v| set_rule_key(cx.cur, sel, i, "biomes", v), ops);
+    id_list(ui, cx, &format!("{rp}.on"), "Only on blocks", "Block ids (comma separated) the placement must stand on; empty = any", |v| set_rule_key(cx.cur, sel, i, "on", v), ops);
+    if rule.get("place").and_then(Value::as_str) == Some("cave_floor") {
+        opt_number(ui, cx, rp, sel, i, rule, "lava_gap", "Lava gap", "No lava within this many blocks below the cave floor", 3, Kind::Int { lo: 0, hi: 16 }, ops);
+    }
+}
+
+fn custom_trees(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
+    let p = biome_path(sel);
+    egui::CollapsingHeader::new(egui::RichText::new("Custom trees").strong()).id_salt(("deco-custom", sel)).default_open(hook_open()).show(ui, |ui| {
+        ui.weak("The vanilla tree generators with their numbers changed: with nothing changed a custom tree is the vanilla tree, block for block. Each joins the tree mix with its weight (0 = only a tree rule that names it places it).");
+        let trees = list(cx.cur, sel, "custom_trees");
+        for (i, t) in trees.iter().enumerate() {
+            let tp = format!("{p}.decoration.custom_trees[{i}]");
+            let base_id = t.get("base").and_then(Value::as_str).unwrap_or("oak").to_string();
+            let base = TreeBase::ALL.into_iter().find(|b| b.id() == base_id).unwrap_or(TreeBase::Oak);
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!cx.read_only, |ui| {
+                        let name_id = egui::Id::new(("deco-tree-name", &tp));
+                        let doc = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                        let mut name = ui.data_mut(|d| d.get_temp::<String>(name_id)).filter(|n| n.trim() == doc).unwrap_or_else(|| doc.clone());
+                        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0)).on_hover_text("The name tree rules refer to").changed() {
+                            ops.extend(set_custom_key(cx.cur, sel, i, "name", Some(json!(name.trim()))));
+                        }
+                        ui.data_mut(|d| d.insert_temp(name_id, name));
+                        let shown = TREE_BASES.iter().find(|(id, _)| *id == base_id).map_or(base_id.as_str(), |(_, l)| *l);
+                        egui::ComboBox::from_id_salt(("custom-base", sel, i)).width(160.0).selected_text(shown).show_ui(ui, |ui| {
+                            for (id, label) in TREE_BASES {
+                                if ui.selectable_label(id == base_id, label).clicked() && id != base_id {
+                                    ops.extend(set_custom_base(cx.cur, sel, i, id));
+                                }
+                            }
+                        });
+                        ui.label("weight");
+                        let w = t.get("weight").is_some();
+                        if !w {
+                            if ui.small_button("1").on_hover_text("Weight in the tree mix (click to change)").clicked() {
+                                ops.extend(set_custom_key(cx.cur, sel, i, "weight", Some(json!(2))));
+                            }
+                        } else {
+                            number(ui, cx, &format!("{tp}.weight"), Kind::Int { lo: 0, hi: 1000 }, ops);
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            ops.extend(remove_custom_tree(cx.cur, sel, i));
+                        }
+                    });
+                });
+                egui::Grid::new(("custom-grid", sel, i)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                    custom_params(ui, cx, &tp, sel, i, t, base, ops);
+                });
+                show_issues(ui, &issues_under(cx, &tp));
+            });
+        }
+        if trees.is_empty() {
+            ui.weak("None: the biome grows the trees of its mix or its class.");
+        }
+        ui.add_enabled_ui(!cx.read_only && trees.len() < MAX_CUSTOM_TREES, |ui| {
+            egui::ComboBox::from_id_salt(("custom-add", sel)).width(160.0).selected_text("Add a custom tree...").show_ui(ui, |ui| {
+                for (id, label) in TREE_BASES {
+                    if ui.selectable_label(false, label).clicked() {
+                        ops.extend(add_custom_tree(cx.cur, sel, id));
+                    }
+                }
+            });
+        });
+        show_issues(ui, &cx.issues.iter().filter(|i| i.path == format!("{p}.decoration.custom_trees")).collect::<Vec<_>>());
+    });
+}
+
+/// The parameter rows of one custom tree: only the ones its base takes, each with a switch (off = the generator's own number).
+#[allow(clippy::too_many_arguments)]
+fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value, base: TreeBase, ops: &mut Vec<Op>) {
+    use mc_worldgen_config::TreeParam as P;
+    let dh = base.default_height();
+    let dl = base.default_log();
+    let dv = base.default_leaves();
+    let height = Kind::Int { lo: 1, hi: 48 };
+    let block = Kind::Block;
+    let meta = Kind::Int { lo: 0, hi: 15 };
+    if base.takes(P::Height) {
+        let tip = if matches!(base, TreeBase::Jungle | TreeBase::GiantJungle) {
+            "Height range (min, max). The generator picks a size from min up to max - 2 and adds 0 to 2"
+        } else {
+            "Height range (min, max), both included"
+        };
+        opt_group(ui, cx, tp, "height", "Height", tip, json!([dh[0], dh[1]]), &[], |v| set_custom_key(cx.cur, sel, i, "height", v), ops);
+        if t.get("height").is_some() {
+            ui.label("");
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!cx.read_only, |ui| {
+                    ui.weak("from");
+                    number(ui, cx, &format!("{tp}.height[0]"), height, ops);
+                    ui.weak("to");
+                    number(ui, cx, &format!("{tp}.height[1]"), height, ops);
+                });
+            });
+            ui.end_row();
+        }
+    }
+    for (key, label, on, def) in [("log", "Log block", base.takes(P::Log), dl), ("leaves", "Leaf block", base.takes(P::Leaves), dv)] {
+        if on {
+            opt_group(
+                ui,
+                cx,
+                tp,
+                key,
+                label,
+                "The block (and its metadata) the tree is made of; off = the generator's own",
+                json!({"id": def.id, "meta": def.meta}),
+                &[("id", "block", block), ("meta", "meta", meta)],
+                |v| set_custom_key(cx.cur, sel, i, key, v),
+                ops,
+            );
+        }
+    }
+    if base.takes(P::LeafRadius) {
+        let hi = if base == TreeBase::JungleBush { 3 } else { 4 };
+        opt_number(ui, cx, tp, sel, i, t, "leaf_radius", "Leaf radius", "How far the widest layer of leaves reaches from the trunk", i64::from(base.default_leaf_radius()), Kind::Int { lo: 1, hi }, ops);
+    }
+    if base.takes(P::Vines) {
+        ui.label("Vines").on_hover_text("Vines on the trunk and hanging from the leaves (on the jungle tree also cocoa pods)");
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            let cur = t.get("vines").and_then(Value::as_bool).unwrap_or(base.default_vines());
+            let mut now = cur;
+            if ui.checkbox(&mut now, "").changed() {
+                ops.extend(set_custom_key(cx.cur, sel, i, "vines", (now != base.default_vines()).then(|| json!(now))));
+            }
+        });
+        ui.end_row();
+    }
+    for (key, label, on, def) in [("bare", "Bare trunk", base.takes(P::Bare), base.default_bare()), ("crown", "Crown length", base.takes(P::Crown), base.default_crown()), ("radius", "Widest cone", base.takes(P::Radius), base.default_radius())] {
+        if on {
+            opt_group(ui, cx, tp, key, label, "A range (min, max) the generator draws from", json!([def[0], def[1]]), &[], |v| set_custom_key(cx.cur, sel, i, key, v), ops);
+            if t.get(key).is_some() {
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!cx.read_only, |ui| {
+                        ui.weak("from");
+                        number(ui, cx, &format!("{tp}.{key}[0]"), Kind::Int { lo: 0, hi: 8 }, ops);
+                        ui.weak("to");
+                        number(ui, cx, &format!("{tp}.{key}[1]"), Kind::Int { lo: 0, hi: 8 }, ops);
+                    });
+                });
+                ui.end_row();
+            }
+        }
+    }
+    if base.takes(P::LeafDensity) {
+        opt_number(ui, cx, tp, sel, i, t, "leaf_density", "Foliage density", "How thick the leaf clusters are (vanilla 1)", 1, Kind::Float { lo: 0.3, hi: 1.6, open_lo: false }, ops);
+    }
+    if base.takes(P::BranchSlope) {
+        ui.label("Branch slope").on_hover_text("How steeply the branches rise (vanilla 0.381)");
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            let on = t.get("branch_slope").is_some();
+            let mut now = on;
+            if ui.checkbox(&mut now, "").changed() {
+                ops.extend(set_custom_key(cx.cur, sel, i, "branch_slope", now.then(|| json!(0.381))));
+            }
+            if on {
+                number(ui, cx, &format!("{tp}.branch_slope"), Kind::Float { lo: 0.15, hi: 0.7, open_lo: false }, ops);
+            }
+        });
+        ui.end_row();
+    }
+    if base.takes(P::Variant) {
+        ui.label("Cap colour").on_hover_text("Off: brown or red by chance as in vanilla");
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            let on = t.get("variant").is_some();
+            let mut now = on;
+            if ui.checkbox(&mut now, "").changed() {
+                ops.extend(set_custom_key(cx.cur, sel, i, "variant", now.then(|| json!("brown"))));
+            }
+            if on {
+                choice(ui, cx, &format!("{tp}.variant"), &VARIANTS, ops);
+            }
+        });
+        ui.end_row();
+    }
+    if base.takes(P::Soil) {
+        id_list(ui, cx, &format!("{tp}.soil"), "Grows on", "Block ids (comma separated) the tree grows on, and leaves as they are; empty = grass and dirt, which the tree turns to dirt under its trunk", |v| set_custom_key(cx.cur, sel, i, "soil", v), ops);
+    }
+}
+
 fn structures(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
     let p = biome_path(sel);
     egui::CollapsingHeader::new(egui::RichText::new("Structures").strong()).id_salt(("deco-structs", sel)).default_open(hook_open()).show(ui, |ui| {
@@ -520,6 +916,9 @@ mod tests {
         }
         for (k, (id, label)) in FeatureKind::ALL.into_iter().zip(FEATURES) {
             assert_eq!((k.id(), k.label()), (id, label));
+        }
+        for (b, (id, label)) in TreeBase::ALL.into_iter().zip(TREE_BASES) {
+            assert_eq!((b.id(), b.label()), (id, label));
         }
         for (key, ..) in STRUCTURES {
             let s: mc_worldgen_config::BiomeStructures = serde_json::from_value(json!({ key: true })).unwrap();
@@ -588,6 +987,63 @@ mod tests {
         valid(&e);
         // an index past the list edits nothing
         assert!(remove_rule(e.doc(), 0, 5).is_none() && move_rule(e.doc(), 0, 0, -1).is_none() && add_tree(e.doc(), 9).is_none());
+    }
+
+    #[test]
+    fn custom_trees_and_rule_conditions_are_added_edited_and_validated() {
+        let mut e = editor();
+        apply(&mut e, |d| add_custom_tree(d, 0, "birch"), 1.0);
+        apply(&mut e, |d| add_custom_tree(d, 0, "spruce"), 2.0);
+        valid(&e);
+        let names = |e: &Editor| e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&e), ["tree1", "tree2"]);
+        // a parameter the base takes
+        apply(&mut e, |d| set_custom_key(d, 0, 0, "height", Some(json!([8, 12]))), 3.0);
+        valid(&e);
+        // a parameter it does not take is refused with a message on the field
+        apply(&mut e, |d| set_custom_key(d, 0, 0, "bare", Some(json!([1, 2]))), 4.0);
+        assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].decoration.custom_trees[0].bare"), "{:?}", e.issues());
+        // another base drops the parameters
+        apply(&mut e, |d| set_custom_base(d, 0, 0, "pine"), 5.0);
+        valid(&e);
+        assert!(e.doc()["band_biomes"][0]["decoration"]["custom_trees"][0].get("height").is_none());
+        // a rule names the tree, with a tree line
+        apply(&mut e, |d| add_rule(d, 0, "tree"), 6.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "tree", Some(json!("tree2"))), 7.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "max_y", Some(json!(120))), 8.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "y_blend", Some(json!(24))), 9.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "y_jitter", Some(json!({"scale": 64, "amplitude": 6, "octaves": 2}))), 10.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "density", Some(json!({"scale": 128, "octaves": 2, "cutoff": 0.0, "soft": 0.3}))), 11.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "on", Some(json!([2, 3]))), 12.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "slope_max", Some(json!(3))), 13.0);
+        valid(&e);
+        let r = e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().features[0].clone();
+        assert_eq!((r.tree.as_deref(), r.max_y, r.y_blend, r.on.clone(), r.slope_max), (Some("tree2"), Some(120), 24.0, vec![2, 3], Some(3)));
+        // a tree that does not exist is refused
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "tree", Some(json!("nope"))), 14.0);
+        assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].decoration.features[0].tree"));
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "tree", None), 15.0);
+        valid(&e);
+        // cave floors, and the lava gap that belongs to them
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "place", Some(json!("cave_floor"))), 16.0);
+        apply(&mut e, |d| set_rule_key(d, 0, 0, "lava_gap", Some(json!(3))), 17.0);
+        valid(&e);
+        // the ids text
+        assert_eq!(parse_ids("2, 3,4"), Some(vec![2, 3, 4]));
+        assert_eq!(parse_ids(""), Some(vec![]));
+        assert_eq!(parse_ids("2, x"), None);
+        // removal: the key leaves the biome with the last entry
+        apply(&mut e, |d| remove_rule(d, 0, 0), 18.0);
+        apply(&mut e, |d| remove_custom_tree(d, 0, 1), 19.0);
+        apply(&mut e, |d| remove_custom_tree(d, 0, 0), 20.0);
+        assert!(e.doc()["band_biomes"][0].get("decoration").is_none());
+        for k in 0..MAX_CUSTOM_TREES + 2 {
+            if let Some(op) = add_custom_tree(e.doc(), 0, "oak") {
+                apply(&mut e, |_| Some(op), 30.0 + k as f64);
+            }
+        }
+        assert_eq!(names(&e).len(), MAX_CUSTOM_TREES);
+        valid(&e);
     }
 
     #[test]
