@@ -1257,7 +1257,7 @@ fn terrain_props(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, 
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 // the mask's own picture
-                let key = kp::key_of(&[&st.path, &to_json!(m).to_string(), &l.feather.to_string(), &j.to_string(), &k.to_string(), &base_key(cx.cur, st)]);
+                let key = kp::key_of(&[&st.path, &serde_json::to_string(m).unwrap_or_default(), &l.feather.to_string(), &j.to_string(), &k.to_string(), &base_key(cx.cur, st)]);
                 let tex = cache.get(ui.ctx(), &format!("mask-{}-{j}-{k}", st.path), key, !dragging, || {
                     let v = kp::mask_values(gen.get()?, st.biome, m, j, k, l.feather)?;
                     Some(kp::grey_image(&v, Some((0.0, 1.0))))
@@ -1414,7 +1414,7 @@ fn terrain_stack(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, layers: Ve
         Vec::new()
     } else {
         let cache = kp::Cache::of(&ctx);
-        let key = kp::key_of(&[&to_json!(layers).to_string(), &base_key(cx.cur, st)]);
+        let key = kp::key_of(&[&serde_json::to_string(&layers).unwrap_or_default(), &base_key(cx.cur, st)]);
         let dragging = ui.input(|i| i.pointer.any_down());
         cache.get_many(&ctx, &format!("rows-{}", st.path), key, !dragging, || {
             let Some(g) = gen.get() else { return Vec::new() };
