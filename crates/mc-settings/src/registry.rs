@@ -760,6 +760,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("breakable-bedrock")
         .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties.")
         .at(U::World, "Rules"),
+    tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
+        .integrated("fix-traveller-position")
+        .hint("A player who comes through a portal is shown at its real place to the players watching; vanilla shows it misplaced for about 40 seconds.")
+        .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")

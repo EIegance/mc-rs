@@ -2273,6 +2273,7 @@ mod tests {
             snow_golem_damage: 0,
             announce_achievements: false,
             stats_survival_only: false,
+            fix_traveller_position: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,

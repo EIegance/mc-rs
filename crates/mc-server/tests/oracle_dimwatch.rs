@@ -10,7 +10,10 @@ use common::dims::run_dims;
 
 #[test]
 fn dimwatch_matches_oracle() {
-    let seen = run_dims("worlddimwatch.golden", 900, &mut |run, _t| run.server.net().allow_flight = true, &mut |_run, _t| {});
+    let seen = run_dims("worlddimwatch.golden", 900, &mut |run, _t| {
+        run.server.net().allow_flight = true;
+        run.server.net().fix_traveller_position = false;
+    }, &mut |_run, _t| {});
     eprintln!("dimwatch: {seen:?}");
     assert!(seen.hops >= 1, "the player changed dimension {} times", seen.hops);
     eprintln!("dimwatch: {} packets in 900 ticks identical", seen.packets);

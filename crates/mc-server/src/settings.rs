@@ -142,6 +142,9 @@ pub struct DedicatedSettings {
     /// The extension `stats-survival-only` (STATS-SURVIVAL; not a vanilla property): no statistic counts while a player is in creative or
     /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
     pub stats_survival_only: bool,
+    pub fix_traveller_position: bool,
+    /// The extension `fix-traveller-position` (not a vanilla property): a player who comes through a portal is at its real place for the
+    /// watchers of the arrival (vanilla: the spawn packet has the old y until the forced teleport, ~40 s). Default on; never added to the file.
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
     /// `enchanting-rework.properties` next to `server.properties`. Default false (vanilla); read (and written back) only when the file has it.
     pub enchanting_rework: bool,
@@ -269,6 +272,7 @@ impl DedicatedSettings {
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
+        let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
@@ -330,6 +334,7 @@ impl DedicatedSettings {
             serve_client_updates,
             announce_achievements,
             stats_survival_only,
+            fix_traveller_position,
             enchanting_rework,
             mob_difficulty,
             breakable_bedrock,
@@ -660,6 +665,14 @@ worldgen-preset=rare-diamonds
         assert!(s.stats_survival_only && !file.contains("stats-survival-only"), "{file}");
         assert!(!read_text(b"stats-survival-only=false\n").0.stats_survival_only);
         assert!(read_text(b"stats-survival-only=true\n").0.stats_survival_only);
+    }
+
+    #[test]
+    fn fix_traveller_position_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.fix_traveller_position && !file.contains("fix-traveller-position"), "{file}");
+        assert!(!read_text(b"fix-traveller-position=false\n").0.fix_traveller_position);
+        assert!(read_text(b"fix-traveller-position=true\n").0.fix_traveller_position);
     }
 
     #[test]

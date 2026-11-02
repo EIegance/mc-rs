@@ -68,6 +68,7 @@ pub const KEYS: [&str; 40] = [
     "enchanting_hints",
     "mob_difficulty",
     "breakable_bedrock",
+    "fix_traveller_position",
     "world_gen",
     "content_packs",
     "snow_golem_damage",
@@ -135,6 +136,7 @@ pub struct ExtOptions {
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
+    pub fix_traveller_position: bool,
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
@@ -211,6 +213,7 @@ impl Default for ExtOptions {
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
+            fix_traveller_position: true,
             enchanting_rework: false,
             modern_trapdoors: true,
             mob_difficulty: false,
@@ -275,6 +278,7 @@ impl ExtOptions {
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
+            "fix_traveller_position" => on_off(self.fix_traveller_position),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
@@ -333,6 +337,7 @@ impl ExtOptions {
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
+            "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
@@ -756,6 +761,7 @@ mod tests {
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
+            fix_traveller_position: false,
             enchanting_rework: true,
             modern_trapdoors: false,
             mob_difficulty: true,
@@ -1045,6 +1051,7 @@ taau_sharpness=30");
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
+            want.fix_traveller_position = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.survival_pick_block = true;
