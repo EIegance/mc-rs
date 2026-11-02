@@ -999,7 +999,7 @@ fn choice_ref(opts: &'static [(&'static str, &'static str)]) -> Kind {
 /// The rows of a terrain layer's kind.
 fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, l: &TerrainLayer) {
     let k = format!("{}.kind", st.layer_path(j));
-    let grid = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui, &mut Vec<Op>)| {
+    let mut grid = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui, &mut Vec<Op>)| {
         egui::Grid::new(("layer-kind-grid", st.path.as_str(), j)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| f(ui, ops));
     };
     match &l.kind {
