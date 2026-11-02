@@ -56,15 +56,22 @@ pub fn run_nether(golden: &str, ticks_expected: usize, expect_log: &[&str], hook
 
 /// [`run_nether`] for a world of seed `seed`, with `spawn_monsters` as server.properties had it.
 pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> (usize, usize) {
-    run_nether_inner(golden, seed, spawn_monsters, ticks_expected, expect_log, true, hook)
+    run_nether_inner(golden, seed, spawn_monsters, ticks_expected, expect_log, true, &mut |_, _| {}, hook)
 }
 
 /// [`run_nether`] for a scenario in which the player never leaves the overworld (nobody is in the Nether).
 pub fn run_nether_stay(golden: &str, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> usize {
-    run_nether_inner(golden, 3, false, ticks_expected, expect_log, false, hook).0
+    run_nether_inner(golden, 3, false, ticks_expected, expect_log, false, &mut |_, _| {}, hook).0
 }
 
-fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], needs_nether: bool, hook: TickHook) -> (usize, usize) {
+/// [`run_nether`] with `pre` run right after each tick has been run, before anything is compared (a scenario's own state checks: they name
+/// the first difference before the packets and entities do).
+pub fn run_nether_pre(golden: &str, ticks_expected: usize, expect_log: &[&str], pre: TickHook, hook: TickHook) -> (usize, usize) {
+    run_nether_inner(golden, 3, false, ticks_expected, expect_log, true, pre, hook)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], needs_nether: bool, pre: TickHook, hook: TickHook) -> (usize, usize) {
     let mut run = start_seeded(golden, seed);
     run.server.world.spawn_animals = true;
     run.server.world.spawn_monsters = spawn_monsters;
@@ -230,6 +237,7 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
             run.server.net().attr_hashes.entry(nid).or_insert((1, 2));
         }
         run.server.tick();
+        pre(&mut run, t);
         // the entities added to the Nether this tick, in order (the original's `entadd` of the Nether's listener: not the player)
         {
             let want: Vec<i32> = run.records.at_tick(t).filter(|r| r.op == "nadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();

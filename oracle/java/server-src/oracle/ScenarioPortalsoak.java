@@ -294,6 +294,22 @@ class ScenarioPortalsoak extends ScenarioNether {
             int[] loaded = {0};
             long v = regionHash(c, h[0], h[1], h[2], loaded);
             c.lines.add("phash i:" + (i - 1) + " i:" + h[0] + " i:" + (h[1] >> 4) + " i:" + (h[2] >> 4) + " i:" + loaded[0] + " l:" + v);
+            // the blocks round the arrival, 49 x 60 x 49 from y 40 (loaded chunks only; 'ff' for the rest), for a diagnosis
+            {
+                net.minecraft.server.world.ServerWorld w = c.server.worlds[h[0] == 0 ? 0 : 1];
+                int x0 = h[1] - 24, z0 = h[2] - 24, y0 = 40;
+                StringBuilder sb = new StringBuilder();
+                for (int x = x0; x < x0 + 49; x++) {
+                    for (int z = z0; z < z0 + 49; z++) {
+                        boolean ok = w.chunkCache.hasChunk(x >> 4, z >> 4);
+                        for (int y = y0; y < y0 + 60; y++) {
+                            int id = ok ? w.getBlock(x, y, z) & 255 : 255;
+                            sb.append(Character.forDigit(id >> 4, 16)).append(Character.forDigit(id & 15, 16));
+                        }
+                    }
+                }
+                c.lines.add("pdump i:" + (i - 1) + " i:" + h[0] + " i:" + x0 + " i:" + y0 + " i:" + z0 + " x:" + sb);
+            }
         }
         hashReq.clear();
         if (i == 2) {
