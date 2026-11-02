@@ -356,7 +356,7 @@ mod tests {
     fn every_enchanting_key_has_a_control_and_a_tooltip() {
         let d = dir("controls");
         let p = ench_page(d.path());
-        assert_eq!(p.keys.len(), 112);
+        assert_eq!(p.keys.len(), 113);
         for k in &p.keys {
             let tip = hover_text(k);
             assert!(tip.lines().next().is_some_and(|l| !l.trim().is_empty()) && tip.contains("Default:"), "{}", k.key);
@@ -365,7 +365,7 @@ mod tests {
             let c = control_of(k);
             assert_eq!(matches!(c, Control::Whole | Control::Decimal), matches!(k.kind, ExtKind::Int { .. } | ExtKind::Float { .. }), "{}", k.key);
         }
-        assert_eq!(p.keys.iter().filter(|k| control_of(k) == Control::Check).count(), 9);
+        assert_eq!(p.keys.iter().filter(|k| control_of(k) == Control::Check).count(), 10);
         assert_eq!(p.keys.iter().filter(|k| control_of(k) == Control::Choose).count(), 1);
         assert_eq!(p.keys.iter().filter(|k| control_of(k) == Control::Pick).count(), 1);
         assert!(p.keys.iter().all(|k| control_of(k) != Control::Text));
@@ -492,7 +492,7 @@ mod tests {
         let d = dir("search");
         let p = ench_page(d.path());
         let keys = |q: &str| -> Vec<String> { p.visible(q).into_iter().flat_map(|(_, v)| v.into_iter().map(|k| k.key.clone())).collect() };
-        assert_eq!(keys("").len(), 112);
+        assert_eq!(keys("").len(), 113);
         assert_eq!(keys("lapis").iter().filter(|k| k.starts_with("table.lapis")).count(), 3);
         assert!(keys("LAPIS").contains(&"table.vanilla-clients".to_string()), "a comment mentions lapis");
         assert_eq!(keys("merge debt").iter().filter(|k| k.starts_with("merge.")).count(), 5);
