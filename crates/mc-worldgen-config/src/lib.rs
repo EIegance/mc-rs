@@ -25,6 +25,7 @@ pub mod document;
 pub mod frontier;
 pub mod graph;
 pub mod height;
+pub mod layers;
 pub mod mobs;
 pub mod ores;
 pub mod pack;
@@ -45,6 +46,10 @@ pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
 pub use graph::{Domain as GraphDomain, Graph, InputSpec, KindSpec, Node as GraphNode, NodeKind, ParamSpec, GRAPH_VERSION, MAX_GRAPH_NODES, MAX_NOISE_NODES};
+pub use layers::{
+    cave_layers_from_graph, cave_layers_from_recipe, compile_cave, compile_terrain, layers_from_graph, layers_from_shaping, CaveLayer, CaveMask, CurveSource, LayerBlend, LayerKind, LayerMask, MaskMode, NoiseShape,
+    TerrainLayer, MAX_LAYERS,
+};
 pub use stamps::{Blend as StampBlend, Rotation as StampRotation, Stamp, StampKind, StampRef, StampScatter, MAX_SCATTERS as MAX_STAMP_SCATTERS};
 pub use cave_kinds::*;
 pub use caves::*;

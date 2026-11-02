@@ -176,6 +176,26 @@ impl Validator<'_> {
         }
     }
 
+    /// The ranges of one recipe layer (a `recipe` entry or the `layer` of a cave layer).
+    fn noise_layer(&mut self, r: &str, l: &crate::cave_kinds::NoiseLayer, rows: i32) {
+        for (a, v) in l.scale.iter().enumerate() {
+            self.float(&format!("{r}.scale[{a}]"), *v, 4.0, 512.0);
+        }
+        self.int(&format!("{r}.octaves"), l.octaves, 1, 4);
+        self.float(&format!("{r}.threshold"), l.threshold, -1.0, 2.0);
+        self.float(&format!("{r}.gain"), l.gain, 0.01, 64.0);
+        self.float(&format!("{r}.warp"), l.warp, 0.0, 64.0);
+        for (name, f) in [("fade_in", l.fade_in), ("fade_out", l.fade_out)] {
+            if let Some(f) = f {
+                self.int(&format!("{r}.{name}.from"), f.from, -64, rows + 64);
+                self.int(&format!("{r}.{name}.to"), f.to, -64, rows + 64);
+                if f.from >= f.to {
+                    self.err(&format!("{r}.{name}"), format!("from ({}) must be below to ({})", f.from, f.to));
+                }
+            }
+        }
+    }
+
     /// A block the generator places (an ore, the gravel patch block): one the server can set during generation.
     fn block(&mut self, path: &str, v: i32) {
         if !is_generatable_block(v) {
@@ -374,7 +394,7 @@ impl Validator<'_> {
                 self.block(&format!("{q}.shell_block"), e.shell_block);
                 self.float(&format!("{q}.shell_thickness"), e.shell_thickness, 1.0, 4.0);
             }
-            ExtraKind::Recipe if e.recipe.is_empty() && e.graph.is_none() => self.err(&format!("{q}.recipe"), "a recipe needs at least one layer (or a graph)".into()),
+            ExtraKind::Recipe if e.recipe.is_empty() && e.graph.is_none() && e.cave_layers.is_empty() => self.err(&format!("{q}.recipe"), "a recipe needs at least one layer (or a graph)".into()),
             ExtraKind::FluidZone if e.fill == crate::caves::Fill::Air => self.err(&format!("{q}.fill"), "a fluid zone needs water or lava".into()),
             _ => {}
         }
@@ -395,6 +415,22 @@ impl Validator<'_> {
                 self.err(&format!("{q}.graph.{path}"), message);
             }
         }
+        if !e.cave_layers.is_empty() {
+            if e.kind != ExtraKind::Recipe {
+                self.err(&format!("{q}.cave_layers"), "only a recipe carver has cave layers".into());
+            } else if !e.recipe.is_empty() || e.graph.is_some() {
+                self.err(&format!("{q}.cave_layers"), "a recipe has layers, cave layers or a graph, only one of them".into());
+            }
+            for (path, message) in crate::layers::cave_problems(&e.cave_layers) {
+                self.err(&format!("{q}.{path}"), message);
+            }
+            for (j, l) in e.cave_layers.iter().enumerate() {
+                self.noise_layer(&format!("{q}.cave_layers[{j}].layer"), &l.layer, rows);
+            }
+            if e.cave_layers.iter().all(|l| !l.visible) {
+                self.err(&format!("{q}.cave_layers"), "at least one cave layer must be visible".into());
+            }
+        }
         if e.crystal_block != 0 {
             self.block(&format!("{q}.crystal_block"), e.crystal_block);
         }
@@ -403,23 +439,7 @@ impl Validator<'_> {
             self.err(&format!("{q}.recipe"), format!("at most {} layers (got {})", crate::cave_kinds::MAX_CAVE_LAYERS, e.recipe.len()));
         }
         for (j, l) in e.recipe.iter().enumerate() {
-            let r = format!("{q}.recipe[{j}]");
-            for (a, v) in l.scale.iter().enumerate() {
-                self.float(&format!("{r}.scale[{a}]"), *v, 4.0, 512.0);
-            }
-            self.int(&format!("{r}.octaves"), l.octaves, 1, 4);
-            self.float(&format!("{r}.threshold"), l.threshold, -1.0, 2.0);
-            self.float(&format!("{r}.gain"), l.gain, 0.01, 64.0);
-            self.float(&format!("{r}.warp"), l.warp, 0.0, 64.0);
-            for (name, f) in [("fade_in", l.fade_in), ("fade_out", l.fade_out)] {
-                if let Some(f) = f {
-                    self.int(&format!("{r}.{name}.from"), f.from, -64, rows + 64);
-                    self.int(&format!("{r}.{name}.to"), f.to, -64, rows + 64);
-                    if f.from >= f.to {
-                        self.err(&format!("{r}.{name}"), format!("from ({}) must be below to ({})", f.from, f.to));
-                    }
-                }
-            }
+            self.noise_layer(&format!("{q}.recipe[{j}]"), l, rows);
         }
         if e.rules.len() > crate::cave_kinds::MAX_CAVE_RULES {
             self.err(&format!("{q}.rules"), format!("at most {} surface rules (got {})", crate::cave_kinds::MAX_CAVE_RULES, e.rules.len()));
@@ -727,7 +747,7 @@ impl Validator<'_> {
         for (path, message) in crate::stamps::list_problems(&format!("{p}.stamps"), &b.stamps) {
             self.err(&path, message);
         }
-        if !b.stamps.is_empty() && c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
+        if !b.stamps.is_empty() && c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.layers.is_empty() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
             self.err(&format!("{p}.stamps"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping, a graph or stamps"));
         }
         if let Some(g) = &b.graph {
@@ -737,12 +757,26 @@ impl Validator<'_> {
             if b.shaping.as_ref().is_some_and(|s| s.has_terms()) {
                 self.err(&format!("{p}.graph"), "a biome shapes the ground with a graph or with shaping terms, not both (only the blend radius may stay)".into());
             }
-            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.layers.is_empty() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
                 self.err(&format!("{p}.graph"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping or a graph"));
             }
         }
+        if !b.layers.is_empty() {
+            for (path, message) in crate::layers::problems(&b.layers, c.terrain.sea_level, c.terrain.max_height) {
+                self.err(&format!("{p}.{path}"), message);
+            }
+            if b.graph.is_some() {
+                self.err(&format!("{p}.layers"), "a biome shapes the ground with layers or with a graph, not both".into());
+            }
+            if b.shaping.as_ref().is_some_and(|s| s.has_terms()) {
+                self.err(&format!("{p}.layers"), "a biome shapes the ground with layers or with shaping terms, not both (only the blend radius may stay)".into());
+            }
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.layers.is_empty() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
+                self.err(&format!("{p}.layers"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping, a graph or layers"));
+            }
+        }
         if let Some(sh) = &b.shaping {
-            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
+            if c.band_biomes.iter().filter(|x| x.shaping.is_some() || x.graph.is_some() || !x.layers.is_empty() || !x.stamps.is_empty()).count() > MAX_SHAPED_BIOMES {
                 self.err(&format!("{p}.shaping"), format!("at most {MAX_SHAPED_BIOMES} biomes may have shaping"));
             }
             for (name, term) in [("ridged", &sh.ridged), ("billow", &sh.billow)] {

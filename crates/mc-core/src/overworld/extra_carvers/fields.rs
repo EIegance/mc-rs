@@ -259,8 +259,8 @@ pub fn field_at(seed: u64, idx: usize, layers: &[NoiseLayer], x: f64, row: f64, 
 /// points four blocks apart (a hollow cell is a value above zero). Empty for a kind without layers.
 #[allow(clippy::too_many_arguments)]
 pub fn slice(seed: u64, idx: usize, e: &ExtraCarver, origin: [f64; 3], du: [f64; 3], dv: [f64; 3], w: usize, h: usize) -> Vec<f32> {
-    if let Some(g) = &e.graph {
-        return super::graph::graph_slice(seed, idx, g, None, origin, du, dv, w, h, (e.min_y, e.max_y));
+    if let Some(g) = e.field_graph() {
+        return super::graph::graph_slice(seed, idx, &g, None, origin, du, dv, w, h, (e.min_y, e.max_y));
     }
     let layers = e.compiled_layers();
     if layers.is_empty() {
@@ -295,9 +295,9 @@ fn run_grid<F: FnMut(&mut Sink, i32, i32, i32)>(seed: u64, idx: usize, e: &Extra
     if lo > hi {
         return;
     }
-    if let Some(g) = &e.graph {
-        // (WG-T2) a recipe made by a node graph
-        if let Some(prog) = super::graph::CaveGraph::new(g, None) {
+    if let Some(g) = e.field_graph() {
+        // (WG-T2) a recipe made by a node graph (or WG-LAYERS cave layers)
+        if let Some(prog) = super::graph::CaveGraph::new(&g, None) {
             super::graph::run_graph_grid(seed, idx, e, &prog, sink, cell, true);
         }
         return;

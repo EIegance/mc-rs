@@ -1171,6 +1171,10 @@ pub struct BandBiome {
     /// WG-T2: a node graph that shapes the ground instead of the classic shaping terms (`shaping` then holds at most a `blend_radius`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<crate::graph::Graph>,
+    /// WG-LAYERS: the ground of the biome as a stack of layers (compiled into the node graph; see `layers.rs`). Replaces the shaping terms and the
+    /// graph; empty = none. A hidden layer stays in the document and the hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<crate::layers::TerrainLayer>,
     /// Surface rules (WG-F2), in order; the first that holds for a column picks its top and filler blocks. Empty = the biome's own blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_rules: Vec<crate::shaping::SurfaceRule>,
@@ -1256,6 +1260,7 @@ impl BandBiome {
             height_variation: None,
             shaping: None,
             graph: None,
+            layers: Vec::new(),
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
@@ -1300,6 +1305,7 @@ impl BandBiome {
             height_variation: None,
             shaping: None,
             graph: None,
+            layers: Vec::new(),
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
@@ -1339,6 +1345,7 @@ impl BandBiome {
             height_variation: None,
             shaping: None,
             graph: None,
+            layers: Vec::new(),
             surface_rules: Vec::new(),
             decoration: None,
             structures: Default::default(),
