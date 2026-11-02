@@ -25,7 +25,7 @@ use crate::voxel::Kind;
 const SEED: i64 = 20261102;
 
 /// A surface biome (id 40) that exists only in a forced disc of `radius` blocks at the middle of the `n`-chunk area: what an edit of one biome looks like.
-fn disc_config(n: i32, radius: i32) -> GenConfig {
+pub(crate) fn disc_config(n: i32, radius: i32) -> GenConfig {
     let mut c = GenConfig::default();
     let mut b = BandBiome::frozen_peaks();
     b.name = "bench_highlands".into();
@@ -204,10 +204,16 @@ fn bench_tile(out: &mut String) {
     let mut g = crate::map::new_generator(&spec);
     let t = Instant::now();
     for &(cx, cz) in &chunks {
-        let _ = crate::farfield::tile_of(&mut g, cx, cz);
+        let _ = crate::farfield::tile_of(&mut g, cx, cz, true);
     }
     let new = t.elapsed().as_secs_f64() * 1000.0 / chunks.len() as f64;
-    let _ = writeln!(out, "tile map_pass_ms_per_chunk={old:.3} corner_tile_ms_per_chunk={new:.3}");
+    let mut g = crate::map::new_generator(&spec);
+    let t = Instant::now();
+    for &(cx, cz) in &chunks {
+        let _ = crate::farfield::tile_of(&mut g, cx, cz, false);
+    }
+    let coarse = t.elapsed().as_secs_f64() * 1000.0 / chunks.len() as f64;
+    let _ = writeln!(out, "tile map_pass_ms_per_chunk={old:.3} corner_tile_ms_per_chunk={new:.3} coarse_tile_ms_per_chunk={coarse:.3}");
 }
 
 /// `--regen-bench <out.txt> [--quick]`: runs everything and writes the lines.

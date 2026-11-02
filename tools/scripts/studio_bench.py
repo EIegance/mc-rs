@@ -38,7 +38,7 @@ def table(path):
     print("\n".join(head))
     for kind, kv in rows:
         if kind == "tile":
-            print(f"far tile, one thread: map pass {kv['map_pass_ms_per_chunk']} ms/chunk -> corner tile {kv['corner_tile_ms_per_chunk']} ms/chunk")
+            print(f"far tile, one thread: map pass {kv['map_pass_ms_per_chunk']} ms/chunk -> corner tile {kv['corner_tile_ms_per_chunk']} ms/chunk (coarse level: {kv['coarse_tile_ms_per_chunk']})")
     gen = {(kv["what"], kv["mode"], int(kv["n"])): kv for kind, kv in rows if kind == "gen"}
     whats = sorted({k[0] for k in gen}, key=lambda w: ["cold", "edit_biome_small", "edit_biome_big", "edit_carver", "edit_decoration"].index(w) if w in ("cold", "edit_biome_small", "edit_biome_big", "edit_carver", "edit_decoration") else 9)
     sizes = sorted({k[2] for k in gen})

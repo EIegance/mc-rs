@@ -458,6 +458,45 @@ impl OverworldGenerator {
         (ground, surface)
     }
 
+    /// ST-REGEN: [`corner_tops`](Self::corner_tops) for only some of the 16 corner columns (`(i, j)` with `0 <= i, j < 4` is the column `(4 i, 4 j)` of the
+    /// chunk), each from a density column of its own (one noise column instead of the grid's 25): a far tile whose texels sit 8 blocks apart needs 4 of
+    /// them, a coarser one 1. Returns `(ground, surface)` per requested column, or `None` when this generator's terrain reads more than the column itself
+    /// (an interior distance, rivers, ocean distance, regions, a wide blend kernel, chunk blending): then the caller takes the whole grid.
+    pub fn corner_tops_cols(&mut self, chunk_x: i32, chunk_z: i32, cols: &[(i32, i32)]) -> Option<Vec<(u16, u16)>> {
+        if self.interior.is_some() || self.rivers.is_some() || self.ocean_cap.is_some() || self.reads_regions || self.blend.is_some() || self.shaping.as_ref().is_some_and(|s| s.margin > 2) {
+            return None;
+        }
+        let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
+        let height = self.column_height() as i32;
+        let rows = rows_for(height as usize);
+        let sea = self.config.terrain.sea_level;
+        let ex = Extras::default();
+        let mut out = Vec::with_capacity(cols.len());
+        for &(i, j) in cols {
+            let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_add(i), chunk_z.wrapping_mul(4).wrapping_add(j));
+            let noise_biomes = self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6);
+            let (h, layers) = self.height_map(&noise_biomes, 2, ox, 0, oz, 1, rows, 1, rows > 17, None, &ex);
+            let mut top = 0u16;
+            for k in (0..layers).rev() {
+                let mut d = h[k];
+                let step = (h[k + 1] - d) * 0.125;
+                let mut best: Option<usize> = None;
+                for y8 in 0..8 {
+                    if d > 0.0 {
+                        best = Some(k * 8 + y8);
+                    }
+                    d += step;
+                }
+                if let Some(y) = best {
+                    top = y as u16;
+                    break;
+                }
+            }
+            out.push((top, top.max((sea.min(height) - 1).max(0) as u16)));
+        }
+        Some(out)
+    }
+
     /// The 5 x rows x 5 density grid of a chunk (index `(i * 5 + j) * rows + k`: i along x, j along z, k up in steps of 8 blocks; the last
     /// row/column of i and j is the neighbour's first), `rows` rows of 8 blocks (17 = the vanilla grid). With `early_out` the rows above the ones
     /// any column of the chunk can still be solid in are not evaluated (WG-D7): the answer is how many cell layers hold data, the rows

@@ -3,7 +3,9 @@
 //! A clipmap texel sits at a world block that is a multiple of 8, so it always lies on a *corner column* of its chunk's density grid (the 5 x 17 x 5
 //! grid has a column every 4 blocks). [`OverworldGenerator::corner_tops`] reads those columns' heights from the grid alone: exact at the corners
 //! (the same numbers `build_terrain` leaves, tested against the 2D map's pass), no block array filled, no surface, no caves, and the gaps between the
-//! corners are not computed at all (the GPU interpolates between texels). A tile is 16 columns of heights plus their 16 biome ids.
+//! corners are not computed at all (the GPU interpolates between texels). A tile holds the corner columns a clipmap level samples: the 4 columns 8 blocks
+//! apart for the finest level, only the chunk's first column for a coarser one, each evaluated as one density column of its own
+//! ([`OverworldGenerator::corner_tops_cols`]) instead of the grid's 25.
 //!
 //! The engine keeps tiles for chunks only where a clipmap level samples them (the coarse levels skip every other chunk: [`needed`]), makes the nearest
 //! the camera first on a pool of worker threads, drops queued work the moment the wanted area moves or the inputs change (epochs), and keeps the old
@@ -26,65 +28,100 @@ pub struct Tile {
     /// The highest non-air block (the water surface over a sea).
     pub surface: [u16; 16],
     pub biome: [u8; 16],
+    /// Bit `i | j << 2` set: that corner column was made (the others hold 0).
+    pub have: u16,
 }
 
 impl Tile {
+    /// Whether the 4 columns 8 blocks apart are all there (a finer level's tile).
+    pub fn fine(&self) -> bool {
+        self.have.count_ones() > 1
+    }
+
+    pub fn has(&self, index: usize) -> bool {
+        self.have >> index & 1 == 1
+    }
+
     /// The corner column at chunk-relative `(x, z)` (0..16): the exact one for a multiple of 4, else the nearest corner at or below it.
     pub fn index(x: i32, z: i32) -> usize {
         ((x.rem_euclid(16) >> 2) | (z.rem_euclid(16) >> 2) << 2) as usize
     }
 }
 
-/// The tile of chunk `(cx, cz)` from `gen`.
-pub fn tile_of(gen: &mut OverworldGenerator, cx: i32, cz: i32) -> Tile {
-    let (ground, surface) = gen.corner_tops(cx, cz);
-    let ids = gen.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
-    let mut biome = [0u8; 16];
-    for j in 0..4usize {
-        for i in 0..4usize {
-            biome[i | j << 2] = ids[(i * 4) | (j * 4) << 4] as u8;
+/// The tile of chunk `(cx, cz)` from `gen`: with `fine` the 4 corner columns at 0 and 8 blocks (a level of spacing 8 samples those), else the first
+/// column only (a coarser level: its texels are multiples of 16).
+pub fn tile_of(gen: &mut OverworldGenerator, cx: i32, cz: i32, fine: bool) -> Tile {
+    let cols: &[(i32, i32)] = if fine { &[(0, 0), (2, 0), (0, 2), (2, 2)] } else { &[(0, 0)] };
+    let mut t = Tile { ground: [0; 16], surface: [0; 16], biome: [0; 16], have: 0 };
+    match gen.corner_tops_cols(cx, cz, cols) {
+        Some(tops) => {
+            for (&(i, j), (g, s)) in cols.iter().zip(tops) {
+                let n = (i | j << 2) as usize;
+                (t.ground[n], t.surface[n]) = (g, s);
+                t.have |= 1 << n;
+            }
+        }
+        None => {
+            // (this config's terrain reads more than the column: the whole grid)
+            (t.ground, t.surface) = gen.corner_tops(cx, cz);
+            t.have = 0xFFFF;
         }
     }
-    Tile { ground, surface, biome }
+    let w: i32 = if t.have == 0xFFFF { 13 } else if fine { 9 } else { 1 };
+    let ids = gen.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), w, w);
+    for n in 0..16usize {
+        let (i, j) = ((n & 3) as i32, (n >> 2) as i32);
+        if t.has(n) && 4 * i < w && 4 * j < w {
+            t.biome[n] = ids[(4 * i + 4 * j * w) as usize] as u8;
+        }
+    }
+    t
 }
 
 /// Whether a clipmap level in `levels` samples chunk `(cx, cz)` outside the area a finer level covers (with a margin of one texel less than the
-/// GPU's, so a texel the GPU draws is never missing). A level of spacing 8 samples every chunk; one of spacing `16 k` every `k`-th chunk in x and z.
+/// GPU's, so a texel the GPU draws is never missing): `Some(fine)`, `fine` when a level of spacing 8 does (it samples 4 columns of the chunk). A level of
+/// spacing 8 samples every chunk; one of spacing `16 k` every `k`-th chunk in x and z.
 #[cfg(test)]
-pub fn needed(levels: &[ClipLevel], cx: i32, cz: i32) -> bool {
+pub fn needed(levels: &[ClipLevel], cx: i32, cz: i32) -> Option<bool> {
     let holes = proj::holes(levels, None, 1);
-    needed_with(levels, &holes, cx, cz)
+    need(levels, &holes, cx, cz)
 }
 
-fn needed_with(levels: &[ClipLevel], holes: &[[i32; 4]], cx: i32, cz: i32) -> bool {
+fn need(levels: &[ClipLevel], holes: &[[i32; 4]], cx: i32, cz: i32) -> Option<bool> {
     let (x, z) = (cx * 16, cz * 16);
-    levels.iter().zip(holes).enumerate().any(|(i, (l, h))| {
+    let mut any = false;
+    let mut fine = false;
+    for (i, (l, h)) in levels.iter().zip(holes).enumerate() {
         let r = l.rect();
         let every = (l.spacing as i32 / 16).max(1);
         if x + 15 < r[0] || z + 15 < r[1] || x > r[2] || z > r[3] || cx % every != 0 || cz % every != 0 {
-            return false;
+            continue;
         }
         // (inside the finer level's area: not drawn from this one; level 0 has no finer level)
-        i == 0 || !(x >= h[0] && z >= h[1] && x + 15 <= h[2] && z + 15 <= h[3])
-    })
+        if i == 0 || !(x >= h[0] && z >= h[1] && x + 15 <= h[2] && z + 15 <= h[3]) {
+            any = true;
+            fine |= l.spacing < 16;
+        }
+    }
+    any.then_some(fine)
 }
 
-/// Every chunk `levels` need, nearest `focus` (world x, z blocks) first.
-pub fn needed_chunks(levels: &[ClipLevel], focus: [f32; 2]) -> Vec<(i32, i32)> {
+/// Every chunk `levels` need (and whether the fine columns), nearest `focus` (world x, z blocks) first... in the order the workers pop: nearest last.
+pub fn needed_chunks(levels: &[ClipLevel], focus: [f32; 2]) -> Vec<(i32, i32, bool)> {
     let Some(outer) = levels.last() else { return Vec::new() };
     let r = outer.rect();
     let holes = proj::holes(levels, None, 1);
-    let mut v: Vec<(i32, i32)> = Vec::new();
+    let mut v: Vec<(i32, i32, bool)> = Vec::new();
     for cz in r[1].div_euclid(16)..=r[3].div_euclid(16) {
         for cx in r[0].div_euclid(16)..=r[2].div_euclid(16) {
-            if needed_with(levels, &holes, cx, cz) {
-                v.push((cx, cz));
+            if let Some(fine) = need(levels, &holes, cx, cz) {
+                v.push((cx, cz, fine));
             }
         }
     }
     let (fx, fz) = (focus[0] / 16.0 - 0.5, focus[1] / 16.0 - 0.5);
     v.sort_by(|a, b| {
-        let d = |c: &(i32, i32)| (c.0 as f32 - fx).powi(2) + (c.1 as f32 - fz).powi(2);
+        let d = |c: &(i32, i32, bool)| (c.0 as f32 - fx).powi(2) + (c.1 as f32 - fz).powi(2);
         d(b).total_cmp(&d(a))
     });
     // (farthest first: the workers pop from the end)
@@ -93,7 +130,7 @@ pub fn needed_chunks(levels: &[ClipLevel], focus: [f32; 2]) -> Vec<(i32, i32)> {
 
 struct Queue {
     /// Chunks to make, farthest first (a worker pops the nearest from the end).
-    items: Vec<(i32, i32)>,
+    items: Vec<(i32, i32, bool)>,
     epoch: u64,
     spec: Option<Arc<Spec>>,
     stop: bool,
@@ -161,7 +198,7 @@ impl FarEngine {
         }
         self.asked = Some((levels.to_vec(), self.epoch));
         let mut items = needed_chunks(levels, focus);
-        items.retain(|c| self.tiles.get(c).is_none_or(|(e, _)| *e != self.epoch));
+        items.retain(|&(cx, cz, fine)| self.tiles.get(&(cx, cz)).is_none_or(|(e, t)| *e != self.epoch || (fine && !t.fine())));
         // (a repeat of what is queued or in flight is harmless: a tile that arrives twice is stored twice)
         let mut q = self.shared.q.lock().unwrap();
         q.items = items;
@@ -169,7 +206,7 @@ impl FarEngine {
         self.shared.cv.notify_all();
         // keep memory bounded: tiles far outside what is wanted go
         if self.tiles.len() > 400_000 {
-            let keep: std::collections::HashSet<(i32, i32)> = needed_chunks(levels, focus).into_iter().collect();
+            let keep: std::collections::HashSet<(i32, i32)> = needed_chunks(levels, focus).into_iter().map(|c| (c.0, c.1)).collect();
             self.tiles.retain(|c, _| keep.contains(c));
         }
     }
@@ -215,7 +252,7 @@ impl FarEngine {
 fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
     let mut gen: Option<(u64, OverworldGenerator)> = None;
     loop {
-        let (epoch, spec, cx, cz) = {
+        let (epoch, spec, cx, cz, fine) = {
             let mut q = shared.q.lock().unwrap();
             loop {
                 if q.stop {
@@ -224,7 +261,7 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
                 if q.spec.is_some() {
                     if let Some(c) = q.items.pop() {
                         q.in_flight += 1;
-                        break (q.epoch, q.spec.clone().unwrap(), c.0, c.1);
+                        break (q.epoch, q.spec.clone().unwrap(), c.0, c.1, c.2);
                     }
                 }
                 q = shared.cv.wait(q).unwrap();
@@ -233,7 +270,7 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
         if gen.as_ref().is_none_or(|(id, _)| *id != spec.id) {
             gen = Some((spec.id, crate::map::new_generator(&spec)));
         }
-        let t = tile_of(&mut gen.as_mut().unwrap().1, cx, cz);
+        let t = tile_of(&mut gen.as_mut().unwrap().1, cx, cz, fine);
         // (delivered first, then no longer in flight: `pending() == 0` means every tile is in the channel)
         let _ = tx.send((epoch, cx, cz, t));
         let mut q = shared.q.lock().unwrap();
@@ -267,19 +304,25 @@ mod tests {
         let mut b = crate::map::new_generator(sp);
         let mut scratch = Vec::new();
         for &(cx, cz) in chunks {
-            let t = tile_of(&mut a, cx, cz);
             let cols = sample_heights(&mut b, cx, cz, &mut scratch);
-            for j in 0..4 {
-                for i in 0..4 {
-                    let col = (i * 4) | (j * 4) << 4;
-                    assert_eq!((t.ground[i | j << 2], t.surface[i | j << 2]), (cols.ground[col], cols.surface[col]), "chunk {cx},{cz} corner {i},{j}");
-                }
-            }
             let ids = crate::map::sample_biomes(&mut b, cx, cz);
-            for j in 0..4 {
-                for i in 0..4 {
-                    assert_eq!(t.biome[i | j << 2], ids[(i * 4) | (j * 4) << 4]);
+            // (a fine tile: the 4 columns 8 blocks apart; a coarse one: the first; both are the filled terrain's numbers there)
+            for fine in [true, false] {
+                let t = tile_of(&mut a, cx, cz, fine);
+                assert_eq!(t.fine(), fine);
+                let mut checked = 0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        if !t.has(i | j << 2) {
+                            continue;
+                        }
+                        let col = (i * 4) | (j * 4) << 4;
+                        assert_eq!((t.ground[i | j << 2], t.surface[i | j << 2]), (cols.ground[col], cols.surface[col]), "chunk {cx},{cz} corner {i},{j} fine {fine}");
+                        assert_eq!(t.biome[i | j << 2], ids[col], "biome of chunk {cx},{cz} corner {i},{j}");
+                        checked += 1;
+                    }
                 }
+                assert_eq!(checked, if t.have == 0xFFFF { 16 } else if fine { 4 } else { 1 });
             }
         }
     }
@@ -299,6 +342,13 @@ mod tests {
     }
 
     #[test]
+    fn corner_heights_equal_the_filled_terrain_of_a_shaped_biome() {
+        // (a biome with terraces and a ridged term inside a forced disc: the column's own biome blend, the shaping terms)
+        let chunks: Vec<(i32, i32)> = (0..8).flat_map(|z| (0..8).map(move |x| (x, z))).collect();
+        assert_tiles_match_the_filled_terrain(&spec(12, crate::regen_bench::disc_config(8, 40)), &chunks);
+    }
+
+    #[test]
     fn corner_heights_follow_a_changed_sea_level() {
         let mut gen = GenConfig::default();
         gen.terrain.sea_level = 90;
@@ -309,17 +359,18 @@ mod tests {
     fn a_coarse_level_needs_every_other_chunk_and_not_the_area_a_finer_level_covers() {
         let lv = proj::clip_levels(0.0, 0.0, 8, proj::CLIP_SIZE, 2);
         // level 1 (spacing 16) reaches 1024 blocks each way from the middle: a chunk 45 chunks out is only in it; level 0 spans +-512
-        assert!(needed(&lv, 45, 0) && needed(&lv, 45, 3));
-        assert!(needed(&lv, 3, 5), "level 0 samples every chunk of its rectangle");
+        assert!(needed(&lv, 45, 0).is_some() && needed(&lv, 45, 3).is_some());
+        assert_eq!(needed(&lv, 45, 0), Some(false), "level 1 (spacing 16) needs the first column only");
+        assert_eq!(needed(&lv, 3, 5), Some(true), "level 0 samples every chunk of its rectangle: 4 columns");
         let one = proj::clip_levels(0.0, 0.0, 8, proj::CLIP_SIZE, 3);
         // level 2 has spacing 32: an odd chunk beyond level 1's rectangle is never sampled
-        assert!(!needed(&one, 101, 100), "odd chunks are skipped by the coarsest level");
-        assert!(needed(&one, 100, 100));
+        assert!(needed(&one, 101, 100).is_none(), "odd chunks are skipped by the coarsest level");
+        assert!(needed(&one, 100, 100).is_some());
         let all = needed_chunks(&one, [0.0, 0.0]);
         assert!(all.len() < 65_000, "{}", all.len());
         // nearest the focus last in the list (the workers pop from the end)
         let last = *all.last().unwrap();
-        assert!(last.0.abs() <= 1 && last.1.abs() <= 1, "{last:?}");
+        assert!(last.0.abs() <= 1 && last.1.abs() <= 1 && last.2, "{last:?}");
     }
 
     #[test]
