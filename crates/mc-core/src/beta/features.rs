@@ -344,6 +344,7 @@ impl LargeOak {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_cluster(&self, w: &mut BWorld, x: i32, y: i32, z: i32, shape: f32, major: usize, block: u8) {
         let reach = (shape as f64 + 0.618) as i32;
         let a1 = MINOR_AXES[major];
@@ -704,6 +705,7 @@ pub fn dungeon(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 /// The elongated-ellipsoid walk of `VeinFeature` (`clay` = `ClayPatchFeature`, which loops its box in another order and only swaps sand).
 pub fn vein(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32, block: u8, size: i32, clay: bool) -> bool {
     if clay && w.get_material(x, y, z) != Mat::Water {

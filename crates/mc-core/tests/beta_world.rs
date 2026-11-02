@@ -9,10 +9,6 @@ use mc_core::worldgen_ext::initial_config;
 use mc_jvm::JavaRandom;
 use std::sync::Arc;
 
-#[allow(dead_code)]
-#[path = "../examples/worldgen_bench.rs"]
-mod bench;
-
 const SEED: i64 = 424242;
 
 fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -129,23 +125,4 @@ fn a_chunk_without_all_its_neighbours_is_not_populated_and_nothing_panics() {
         world.load_chunk(-5, 30);
         assert!(world.chunk(-5, 30).is_some());
     });
-}
-
-#[test]
-fn zz_print_frozen_hashes() {
-    let mut out = String::new();
-    for seed in [12345i64, 7, 42] {
-        let h = big(move || {
-            let mut world = beta_world(seed);
-            for cx in -3..=2 {
-                for cz in -3..=2 {
-                    world.load_chunk(cx, cz);
-                }
-            }
-            format!("{:016x}", bench::chunk_hash(&world).0)
-        });
-        out.push_str(&format!("1 beta-1.7.3 {seed} {h}
-"));
-    }
-    panic!("{out}");
 }

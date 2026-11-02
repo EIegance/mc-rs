@@ -340,6 +340,7 @@ impl PerlinSimplexNoise {
     }
 
     /// `getRegion(values, x, y, sizeX, sizeY, scaleX, scaleY, scaleExponent)` (the y exponent 0.5) into a fresh array.
+    #[allow(clippy::too_many_arguments)]
     pub fn get_region(&self, x: f64, y: f64, size_x: i32, size_y: i32, scale_x: f64, scale_y: f64, exponent_x: f64) -> Vec<f64> {
         let scale_x = scale_x / 1.5;
         let scale_y = scale_y / 1.5;
