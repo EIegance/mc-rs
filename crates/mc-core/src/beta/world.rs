@@ -429,7 +429,7 @@ impl BWorld {
             return false;
         }
         c.blocks[i] = id;
-        if old != 0 {
+        if old != 0 && !(self.debug_skip & 4 != 0 && old == id) {
             self.on_removed(old, x, y, z);
         }
         let c = self.chunk_at_mut(x, z).unwrap();

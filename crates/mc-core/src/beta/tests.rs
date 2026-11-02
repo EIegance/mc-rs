@@ -392,7 +392,7 @@ fn zz_diagnose_leaf_flags() {
         golden_chunks.push((cx, cz, blocks, unpacked));
     }
     let mut out = String::new();
-    for skip in 0..4u8 {
+    for skip in [0u8, 4u8] {
         let w = load_window_skip(seed, lo, n, skip);
         let mut leaf_meta_diffs = 0;
         let mut ours_extra = 0;
