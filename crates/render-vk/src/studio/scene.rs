@@ -295,7 +295,7 @@ impl Scene {
             self.copy_to(cmd, stage, at, is_trans, p, used.len() as u64);
             if is_trans {
                 chunk.trans = Some(p);
-                chunk.trans_cpu = used.chunks_exact(16).map(|v| [0, 4, 8, 12].map(|o| u32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]))).collect();
+                chunk.trans_cpu = used.as_chunks::<16>().0.iter().map(|v| [0, 4, 8, 12].map(|o| u32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]))).collect();
             } else {
                 chunk.opaque = Some(p);
             }
