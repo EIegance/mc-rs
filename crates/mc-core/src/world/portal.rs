@@ -322,11 +322,7 @@ impl World {
             dir = 1;
         }
         let last = p.base_mut().facing as usize;
-        if std::env::var("PORTAL_DEBUG").is_ok() {
-            eprintln!("PORTAL find dim {} t {} entity {:?} found {ix},{iy},{iz} dir {dir} last {last} yaw {yaw}", self.dimension, self.time, (ex, ey, ez));
-        }
         if dir > -1 {
-            // (debug)
             let mut d = dir as usize;
             let mut a = ANTICLOCKWISE[d];
             let mut ox = X_OFFSET[d];
@@ -501,9 +497,6 @@ impl World {
                     }
                 }
             }
-        }
-        if std::env::var("PORTAL_DEBUG").is_ok() {
-            eprintln!("PORTAL gen dim {} t {} entity {:?} start {start} best {best} at {bx},{by},{bz} dir {bdir} narrow {narrow}", self.dimension, self.time, (ex, ey, ez));
         }
         self.portal_log.push(if best >= 0.0 && bdir >= 0 && !narrow { "built" } else if best >= 0.0 { "built-narrow" } else { "built-platform" });
         let dir = bdir;
