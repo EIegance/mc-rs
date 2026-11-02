@@ -55,6 +55,8 @@ pub(crate) mod interior;
 pub(crate) mod regions;
 pub use regions::{region_at, survey_regions, RegionSurvey};
 mod shaping;
+mod formations;
+pub use formations::FormationSite;
 mod surface2;
 pub use surface2::{meta_get, meta_set};
 #[cfg(test)]
@@ -98,6 +100,8 @@ pub struct OverworldGenerator {
     /// of the chunk made last (`None` = no rule or stratum placed a metadata).
     distances: surface2::DistanceFields,
     strata: Option<Box<surface2::StrataSet>>,
+    /// WG-FORM: the rock formations of the config (`None` = none, the code path is the vanilla one).
+    formations: Option<Box<formations::FormationSet>>,
     last_meta: Option<Vec<u8>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
@@ -204,6 +208,7 @@ impl OverworldGenerator {
         });
         let rules = shaping::RuleSet::new(&config, seed, &distances).map(Box::new);
         let strata = surface2::StrataSet::new(&config, seed).map(Box::new);
+        let formations = formations::FormationSet::new(&config, seed, &mut distances).map(Box::new);
         let interior = interior::Interior::new(&config).map(Box::new);
         let deep_tags = (config.deep.enabled && config.deep.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()))
             .then(|| Box::new(crate::deep_gen::DeepGenerator::new(seed, &config.deep, crate::deep_gen::BOTTOM)));
@@ -227,6 +232,7 @@ impl OverworldGenerator {
             rules,
             distances,
             strata,
+            formations,
             last_meta: None,
             noise_tiles: Vec::new(),
             interior,
@@ -371,6 +377,11 @@ impl OverworldGenerator {
             crate::band_cells::evaluate(&self.config, &columns, &crate::band_cells::surface_heights(blocks), self.top.max(blocks.len() as i32 / 256))
         };
         self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| p.surface_blend()));
+        // (WG-FORM) rock formations stand on the finished surface
+        if let Some(mut fs) = self.formations.take() {
+            self.apply_formations(&mut fs, chunk_x, chunk_z, blocks);
+            self.formations = Some(fs);
+        }
         // (WG-SURF2) rock strata replace the stone left under the surface
         if let Some(st) = &self.strata {
             st.apply(chunk_x, chunk_z, blocks, &biomes, &mut self.last_meta);

@@ -23,6 +23,7 @@ pub mod custom_trees;
 pub mod decimal;
 pub mod decoration;
 pub mod document;
+pub mod formations;
 pub mod frontier;
 pub mod graph;
 pub mod height;
@@ -47,6 +48,10 @@ pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, 
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use custom_trees::*;
+pub use formations::{
+    Formation, FormationFilter, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT, MAX_FORMATION_RADIUS,
+    MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
+};
 pub use decoration::*;
 pub use shaping::*;
 pub use surface2::*;

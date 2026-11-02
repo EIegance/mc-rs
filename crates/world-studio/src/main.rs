@@ -41,6 +41,7 @@ mod sculpt;
 mod stamps_ui;
 mod structures_ui;
 mod decoration_ui;
+mod formations_ui;
 mod interior_ui;
 mod rarity_ui;
 mod shaping_ui;
