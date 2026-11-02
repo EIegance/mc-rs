@@ -75,7 +75,20 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     for _ in 0..150 {
         server.tick();
     }
+    // (the traveller starts where the watcher stands: the login spreads the players, and a watcher more than the tracking range
+    // away does not get the traveller's spawn at all, in the original too)
+    let target = place(&mut server, bob);
+    let eid = server.net().players[alice].eid;
+    server.with_net_in(0, |_n, w| {
+        if let Some(Entity::Player(p)) = w.entity_map.get_mut(&eid) {
+            let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+            mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, target.0, target.1, target.2, yaw, pitch);
+        }
+    });
     let nid = server.net().players[alice].network_id;
+    for _ in 0..3 {
+        server.tick();
+    }
     if from != 0 {
         travel(&mut server, alice, from);
     }
@@ -93,19 +106,6 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     // travel call: the log since the clear is read after the second tick)
     server.tick();
     let spawn = spawned(&mut server, bob, nid);
-    if !spawn {
-        let ap = place(&mut server, alice);
-        let bp = place(&mut server, bob);
-        let (cx, cz) = ((ap.0 / 16.0).floor() as i32, (ap.2 / 16.0).floor() as i32);
-        let view = server.net().chunk_within_view(bob, cx, cz);
-        let pending = server.net().players[bob].pending_chunks.len();
-        let (ad, bd) = (server.net().players[alice].dim, server.net().players[bob].dim);
-        let tracked = server.net().entity_map.entities.get(&nid).map(|t| t.is_some());
-        let tracked_count = server.net().entity_map.entities.key_list().len();
-        let alice_eid = server.net().players[alice].eid;
-        let in_world = server.with_net_in(0, |_n, w| (w.player_ids.len(), w.entity_map.get(&alice_eid).map(|e| (e.base().chunk_x, e.base().chunk_z, e.base().x, e.base().z))));
-        panic!("DIAG2 alice {ap:?} dim {ad} chunk ({cx},{cz}) bob {bp:?} dim {bd} view {view} pending {pending} nid {nid} tracked {tracked:?} tracked_count {tracked_count} overworld players/alice {in_world:?}");
-    }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
