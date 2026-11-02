@@ -21,7 +21,7 @@
 //! the area keeps all caches. Every change bumps the epoch; a job drops its work at the next chunk when its epoch is no longer
 //! the latest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ use mc_core::overworld::{carve_chunk_anchored, OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
+use crate::dock::Detail;
 use crate::map::ChunkRect;
 use crate::voxel::{ChunkBlocks, Kind};
 
@@ -55,6 +56,10 @@ pub struct Request {
     pub deep: bool,
     /// ST-4: the custom structures (with the Studio's test bed) the area is made with; `None` = the document's world as it is.
     pub custom: Option<Arc<mc_core::structure::custom::CustomStructures>>,
+    /// ST-REGEN: the passes the preview runs (View > Preview detail); [`Detail::FULL`] = the real generator, exactly.
+    pub detail: Detail,
+    /// ST-REGEN: where the camera looks, in chunk coordinates: the chunks nearest it are made first (`None` = the middle of the area).
+    pub focus: Option<(f64, f64)>,
 }
 
 impl Request {
@@ -90,28 +95,27 @@ pub fn load_order(full: ChunkRect) -> Vec<(i32, i32)> {
 /// What the terrain and surface stages read of the band biomes (WG-E1): the class, temperature (sea-level ice) and surface blocks.
 /// Colours, titles, spawns and decoration counts are not part of it.
 pub fn band_surface_key(gen: &GenConfig) -> String {
-    gen.band_biomes
-        .iter()
-        .map(|b| {
-            format!(
-                "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}",
-                b.name,
-                b.id,
-                b.kind,
-                b.temperature.to_bits(),
-                b.top_block,
-                b.filler_block,
-                b.base_height.map(f32::to_bits),
-                b.height_variation.map(f32::to_bits),
-                // (WG-F2) the shaping toolkit and the surface rules: `{:?}` of a float prints every bit that matters
-                b.shaping,
-                b.surface_rules,
-                // (WG-T2) the node graph, without its editor positions
-                b.graph.as_ref().map(|g| g.key()).unwrap_or_default()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(";")
+    gen.band_biomes.iter().map(band_key_one).collect::<Vec<_>>().join(";")
+}
+
+/// [`band_surface_key`] of one band biome.
+fn band_key_one(b: &mc_worldgen_config::BandBiome) -> String {
+    format!(
+        "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}",
+        b.name,
+        b.id,
+        b.kind,
+        b.temperature.to_bits(),
+        b.top_block,
+        b.filler_block,
+        b.base_height.map(f32::to_bits),
+        b.height_variation.map(f32::to_bits),
+        // (WG-F2) the shaping toolkit and the surface rules: `{:?}` of a float prints every bit that matters
+        b.shaping,
+        b.surface_rules,
+        // (WG-T2) the node graph, without its editor positions
+        b.graph.as_ref().map(|g| g.key()).unwrap_or_default()
+    )
 }
 
 /// What a change of the inputs invalidated.
@@ -150,12 +154,25 @@ pub struct Keys {
     pub pop: String,
     /// The `deep` section (WG-D8).
     pub deep: String,
+    /// ST-REGEN: the base key without the band biomes, and the band biomes one by one (name:id, what the terrain and surface read of it): an edit of
+    /// the second list alone can be limited to the chunks round that biome ([`dirty_chunks`]).
+    pub base_global: String,
+    pub biomes: Vec<(String, String)>,
 }
 
 impl Keys {
     pub fn of(seed: i64, gen: &GenConfig) -> Self {
         let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
         Self {
+            base_global: format!(
+                "{seed}|{}|{}|{}|{}|{:?}",
+                j(serde_json::to_string(&gen.terrain)),
+                j(serde_json::to_string(&gen.surface)),
+                j(serde_json::to_string(&gen.layers)),
+                j(serde_json::to_string(&gen.bands)),
+                gen.layers.test_bed
+            ),
+            biomes: gen.band_biomes.iter().map(|b| (format!("{}:{}", b.name, b.id), band_key_one(b))).collect(),
             // (the vertical biomes, WG-E1, decide surface blocks; WG-E3: only what generation reads of a band biome, so a colour or a
             // spawn list edit remakes nothing)
             base: format!(
@@ -229,6 +246,8 @@ struct Job {
     /// Chunks before the carvers (terrain + surface), kept across cave edits.
     base: RawCache,
     threads: usize,
+    /// ST-REGEN: when the edit is limited to some chunks, the ones whose stage-1 result is sent again (the other cached chunks are left as they are on screen).
+    only: Option<Arc<HashSet<(i32, i32)>>>,
 }
 
 /// How far the running job is, for the "regenerating" line.
@@ -251,6 +270,11 @@ pub struct Gen3d {
     area: Option<(i32, i32, i32)>,
     cache: RawCache,
     base: RawCache,
+    /// ST-REGEN: the config of the last update (what [`dirty_chunks`] compares with), the chunks the running job remakes when it is limited to some
+    /// (an edit of band biomes), and the switch back to the whole-area behaviour of before (the bench's "before").
+    prev: Option<Arc<GenConfig>>,
+    dirty: Option<Arc<HashSet<(i32, i32)>>>,
+    legacy: bool,
     /// What the last `update` invalidated, and how many chunks of the running job arrived.
     last_change: Change3d,
     raw_seen: usize,
@@ -280,6 +304,9 @@ impl Gen3d {
             area: None,
             cache: Arc::new(Mutex::new(HashMap::new())),
             base: Arc::new(Mutex::new(HashMap::new())),
+            prev: None,
+            dirty: None,
+            legacy: false,
             last_change: Change3d::Everything,
             raw_seen: 0,
             full_seen: 0,
@@ -291,6 +318,16 @@ impl Gen3d {
             failure: None,
             running: false,
         }
+    }
+
+    /// The behaviour of before ST-REGEN (the bench's "before"): every edit of the terrain remakes the whole area, nearest the middle first.
+    pub fn set_legacy(&mut self, on: bool) {
+        self.legacy = on;
+    }
+
+    /// How many chunks the running (or last) job limited its remaking to, if it was limited (an edit of band biomes only).
+    pub fn dirty_count(&self) -> Option<usize> {
+        self.dirty.as_ref().map(|d| d.len())
     }
 
     #[cfg(test)]
@@ -311,7 +348,19 @@ impl Gen3d {
     /// Hands over the inputs and the area. Starts a new job (cancelling the running one) when anything changed; returns what
     /// the change invalidated. The raw generation of this `raw_gen` is what the chunks of the messages carry.
     pub fn update(&mut self, req: &Request) -> Change3d {
+        // (ST-REGEN: with a pass off the generator gets the config with that pass switched off; with all on, the document's own)
+        let eff;
+        let req = if req.detail.is_full() {
+            req
+        } else {
+            eff = Request { gen: Arc::new(apply_detail(&req.gen, req.detail)), custom: if req.detail.has(Detail::STRUCTURES) { req.custom.clone() } else { None }, ..req.clone() };
+            &eff
+        };
         let mut keys = Keys::of(req.seed, &req.gen);
+        let (shape, caves) = (req.detail.0 & (Detail::TERRAIN | Detail::SURFACE), req.detail.0 & Detail::CAVES);
+        keys.base.push_str(&format!("|d{shape}"));
+        keys.base_global.push_str(&format!("|d{shape}"));
+        keys.carve.push_str(&format!("|d{caves}"));
         if let Some(c) = &req.custom {
             // (structures are placed by the population stage: a change of them remakes that stage only)
             keys.pop.push_str(&c.fingerprint());
@@ -325,11 +374,27 @@ impl Gen3d {
         if change == Change3d::None && self.area == Some(area) {
             return change;
         }
+        self.dirty = None;
         match change {
             Change3d::Everything => {
                 self.raw_gen += 1;
-                self.cache = Arc::new(Mutex::new(HashMap::new()));
-                self.base = Arc::new(Mutex::new(HashMap::new()));
+                // (an edit of some band biomes only, in the same area: only the chunks round them are remade, the rest of both caches is kept)
+                let dirty = match (&self.prev, self.legacy || self.area != Some(area)) {
+                    (Some(old), false) => dirty_chunks(old, &req.gen, &self.keys, &keys, &self.base.lock().unwrap(), req.seed),
+                    _ => None,
+                };
+                match dirty {
+                    Some(set) => {
+                        let without = |m: &RawCache| -> RawCache { Arc::new(Mutex::new(m.lock().unwrap().iter().filter(|(c, _)| !set.contains(c)).map(|(c, v)| (*c, v.clone())).collect())) };
+                        self.cache = without(&self.cache);
+                        self.base = without(&self.base);
+                        self.dirty = Some(Arc::new(set));
+                    }
+                    None => {
+                        self.cache = Arc::new(Mutex::new(HashMap::new()));
+                        self.base = Arc::new(Mutex::new(HashMap::new()));
+                    }
+                }
             }
             Change3d::Carvers => {
                 self.raw_gen += 1;
@@ -344,12 +409,13 @@ impl Gen3d {
                 }
             }
         }
+        self.prev = Some(req.gen.clone());
         self.keys = keys;
         self.area = Some(area);
         self.last_change = change;
         self.raw_seen = 0;
         self.full_seen = 0;
-        self.raw_total = (req.n * req.n) as usize;
+        self.raw_total = self.dirty.as_ref().map_or((req.n * req.n) as usize, |d| d.len().max(1));
         self.full_total = req.full_rect().count();
         self.epoch += 1;
         self.shared.latest.store(self.epoch, Ordering::SeqCst);
@@ -358,7 +424,11 @@ impl Gen3d {
         self.raw_ms = None;
         self.full_ms = None;
         self.running = true;
-        let job = Job { epoch: self.epoch, raw_gen: self.raw_gen, req: req.clone(), cache: self.cache.clone(), base: self.base.clone(), threads: self.threads };
+        let mut job_req = req.clone();
+        if self.legacy {
+            job_req.focus = None;
+        }
+        let job = Job { epoch: self.epoch, raw_gen: self.raw_gen, req: job_req, cache: self.cache.clone(), base: self.base.clone(), threads: self.threads, only: self.dirty.clone() };
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
         std::thread::Builder::new()
             .name("gen3d-job".into())
@@ -422,6 +492,202 @@ impl Drop for Gen3d {
     }
 }
 
+/// ST-REGEN: the config the preview generates with for a set of passes (View > Preview detail). A pass that is off is switched off in the config the
+/// generator and the server's population path read (no tree attempts, no ore veins, no structure starts, no lakes ...); nothing else in the pipeline
+/// changes, so with every pass on this is not called and the preview is the real generator's. Terrain, surface and caves are not config: see
+/// [`preview_base_chunk`] and the carve step of the job.
+pub fn apply_detail(gen: &GenConfig, d: Detail) -> GenConfig {
+    let mut g = gen.clone();
+    // (a count below zero draws nothing; a "1 in N" chance with N this large never hits)
+    const NONE: f64 = -999.0;
+    const NEVER: f64 = 2.0e9;
+    let (ores, trees, structures, population) = (!d.has(Detail::ORES), !d.has(Detail::TREES), !d.has(Detail::STRUCTURES), !d.has(Detail::POPULATION));
+    if ores {
+        g.ores.clear();
+        g.biome_extras.emerald_base = NONE;
+        g.biome_extras.silverfish_count = NONE;
+    }
+    if trees {
+        g.biome_extras.jungle_vines = NONE;
+        for b in g.band_biomes.iter_mut() {
+            b.decoration = None;
+        }
+    }
+    if structures {
+        g.structures.mineshaft = false;
+        g.structures.village = false;
+        g.structures.stronghold = false;
+        g.structures.temple = false;
+        g.biome_extras.desert_well_chance = NEVER;
+    }
+    if population {
+        g.features.water_lake_chance = NEVER;
+        g.features.lava_lake_chance = NEVER;
+        g.features.dungeon_attempts = NONE;
+        g.features.water_spring.count = NONE;
+        g.features.lava_spring.count = NONE;
+    }
+    if ores || trees {
+        for dec in g.decorators.iter_mut().chain(g.band_biomes.iter_mut().map(|b| &mut b.decorator)) {
+            if ores {
+                dec.gravel_patch_attempts = NONE;
+                dec.sand_patch_attempts = NONE;
+                dec.clay_patch_attempts = NONE;
+            }
+            if trees {
+                dec.tree_attempts = NONE;
+                dec.flower_attempts = NONE;
+                dec.grass_attempts = NONE;
+                dec.dead_bush_attempts = NONE;
+                dec.mushroom_attempts = NONE;
+                dec.sugarcane_attempts = NONE;
+                dec.cactus_attempts = NONE;
+                dec.lily_pad_attempts = NONE;
+                dec.huge_mushroom_attempts = NONE;
+            }
+        }
+    }
+    g
+}
+
+/// ST-REGEN: the chunk before the carvers for the passes in `d`. All of terrain and surface = [`far_chunk`] (the real generator's stages). Without the
+/// surface: the filled terrain only (stone, water, air: no top layers, no bedrock, no strata). Without the terrain shape: a flat plate at sea level `sea`
+/// (grass over dirt over stone, bedrock under it when the surface is on) in the chunk's real biomes.
+pub fn preview_base_chunk(gen: &mut OverworldGenerator, d: Detail, sea: i32, cx: i32, cz: i32) -> RawChunk {
+    let (terrain, surface) = (d.has(Detail::TERRAIN), d.has(Detail::SURFACE));
+    if terrain && surface {
+        return far_chunk(gen, cx, cz);
+    }
+    let h = gen.column_height();
+    let mut blocks = vec![0u8; 256 * h];
+    if terrain {
+        gen.build_terrain(cx, cz, &mut blocks);
+    } else {
+        flat_plate(&mut blocks, h, sea, surface);
+    }
+    let ids = gen.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
+    let mut biomes = [0u8; 256];
+    for (o, b) in biomes.iter_mut().zip(ids.iter()) {
+        *o = *b as u8;
+    }
+    RawChunk { blocks, biomes, random_after: Some(gen.random.state()), bands: None, meta: None }
+}
+
+/// The flat plate of a preview without the terrain shape: the top block at `sea`.
+fn flat_plate(blocks: &mut [u8], h: usize, sea: i32, surface: bool) {
+    use mc_core::biome::block;
+    let top = (sea.max(8) as usize).min(h - 1);
+    for col in 0..256 {
+        let c = &mut blocks[col * h..(col + 1) * h];
+        for (y, b) in c.iter_mut().enumerate().take(top + 1) {
+            *b = if !surface {
+                block::STONE
+            } else if y == 0 {
+                block::BEDROCK
+            } else if y + 4 <= top {
+                block::STONE
+            } else if y < top {
+                block::DIRT
+            } else {
+                block::GRASS
+            };
+        }
+    }
+}
+
+/// Blocks beyond a band biome's own columns that a change of its definition can move the terrain or the surface at (the vanilla blend kernel reaches 8);
+/// `None` when it can reach anywhere (a terrain graph that reads the ocean, regions or the interior distance, a stamp scatter, surface rules by distance).
+fn local_reach(b: &mc_worldgen_config::BandBiome) -> Option<i32> {
+    if let Some(g) = b.terrain_graph() {
+        if g.interior_cap().is_some() || g.ocean_cap().is_some() || g.reads_regions() {
+            return None;
+        }
+    }
+    if !b.stamps.is_empty() || b.shaping.as_ref().is_some_and(|s| s.interior_rise.is_some()) {
+        return None;
+    }
+    if b.surface_rules.iter().any(|r| r.ocean_distance.is_some() || r.distance.is_some()) {
+        return None;
+    }
+    Some(8)
+}
+
+/// ST-REGEN, dirty regions: the cached chunks (`base`: the chunks before the carvers) that an edit from `old` to `new` can change, or `None` when it can
+/// reach anywhere or is not an edit of band biomes alone (then everything is remade). Only an edit of the terrain / surface definition of some band biomes
+/// (heights, shaping, graph, surface rules, blocks) is limited: those are read where the biome's own columns lie plus the blend kernel's reach, so the
+/// chunks within `radius` chunks of a column of a changed biome are dirty. The biome map itself does not change (the layers are the same), so the
+/// answer is read off the cached biome ids; chunks next to the cache that are not cached are sampled.
+pub fn dirty_chunks(old: &GenConfig, new: &GenConfig, ok: &Keys, nk: &Keys, base: &HashMap<(i32, i32), Arc<RawChunk>>, seed: i64) -> Option<HashSet<(i32, i32)>> {
+    if ok.base_global != nk.base_global || ok.biomes.len() != nk.biomes.len() || ok.biomes.iter().zip(&nk.biomes).any(|(a, b)| a.0 != b.0) {
+        return None;
+    }
+    if !old.formations.is_empty() || !new.formations.is_empty() || !old.bands.is_empty() || !new.bands.is_empty() || old.band_biomes.len() != new.band_biomes.len() {
+        return None;
+    }
+    // (a wide blend kernel of ANY biome reads its neighbours' heights, a changed one included)
+    let mut reach = 8;
+    for b in old.band_biomes.iter().chain(new.band_biomes.iter()) {
+        if let Some(r) = b.shaping.as_ref().and_then(|s| s.blend_radius) {
+            reach = reach.max(r + 4);
+        }
+    }
+    let mut ids: HashSet<u8> = HashSet::new();
+    for (i, (a, b)) in ok.biomes.iter().zip(&nk.biomes).enumerate() {
+        if a.1 == b.1 {
+            continue;
+        }
+        let (o, n) = (&old.band_biomes[i], &new.band_biomes[i]);
+        if o.kind != n.kind || !(0..=254).contains(&n.id) {
+            return None;
+        }
+        reach = reach.max(local_reach(o)?).max(local_reach(n)?);
+        ids.insert(n.id as u8);
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    let radius = 1 + (reach - 8).max(0).saturating_add(15) / 16;
+    let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for &(cx, cz) in base.keys() {
+        x0 = x0.min(cx);
+        z0 = z0.min(cz);
+        x1 = x1.max(cx);
+        z1 = z1.max(cz);
+    }
+    if base.is_empty() {
+        return Some(HashSet::new());
+    }
+    let (x0, z0, x1, z1) = (x0 - radius, z0 - radius, x1 + radius, z1 + radius);
+    if (x1 - x0 + 1) as i64 * (z1 - z0 + 1) as i64 > 6000 {
+        return None;
+    }
+    let mut sampler: Option<OverworldGenerator> = None;
+    let mut dirty: HashSet<(i32, i32)> = HashSet::new();
+    for cz in z0..=z1 {
+        for cx in x0..=x1 {
+            let has = match base.get(&(cx, cz)) {
+                Some(c) => c.biomes.iter().any(|b| ids.contains(b)),
+                None => {
+                    let g = sampler.get_or_insert_with(|| crate::map::new_generator(&crate::map::Spec { id: 0, seed, gen: Arc::new(new.clone()) }));
+                    crate::map::sample_biomes(g, cx, cz).iter().any(|b| ids.contains(b))
+                }
+            };
+            if !has {
+                continue;
+            }
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let c = (cx + dx, cz + dz);
+                    if base.contains_key(&c) {
+                        dirty.insert(c);
+                    }
+                }
+            }
+        }
+    }
+    Some(dirty)
+}
+
 /// The top of the world the preview generates for (WG-D7): the config's `terrain.max_height` when it asks for more than the vanilla 256
 /// (the preview is a world as tall as the config makes it, up to 512), else the vanilla bounds.
 pub fn preview_top(gen: &GenConfig) -> i32 {
@@ -444,14 +710,19 @@ fn base_of(job: &Job, gen: &mut Option<OverworldGenerator>, cx: i32, cz: i32) ->
     if let Some(hit) = job.base.lock().unwrap().get(&(cx, cz)).cloned() {
         return hit;
     }
-    let g = gen.get_or_insert_with(|| {
+    let g = gen_of(job, gen);
+    let b = Arc::new(preview_base_chunk(g, job.req.detail, job.req.gen.terrain.sea_level, cx, cz));
+    job.base.lock().unwrap().insert((cx, cz), b.clone());
+    b
+}
+
+/// The worker's generator, made on first use.
+fn gen_of<'a>(job: &Job, gen: &'a mut Option<OverworldGenerator>) -> &'a mut OverworldGenerator {
+    gen.get_or_insert_with(|| {
         let mut g = OverworldGenerator::with_config(job.req.seed, job.req.gen.clone());
         g.set_top(preview_top(&job.req.gen));
         g
-    });
-    let b = Arc::new(far_chunk(g, cx, cz));
-    job.base.lock().unwrap().insert((cx, cz), b.clone());
-    b
+    })
 }
 
 fn run_job(shared: Arc<Shared>, tx: mpsc::Sender<Msg3>, job: Job) {
@@ -477,7 +748,7 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
         Raw,
         Far,
     }
-    let (mx, mz) = ((region.x0 + region.x1) as f64 / 2.0, (region.z0 + region.z1) as f64 / 2.0);
+    let (mx, mz) = job.req.focus.unwrap_or(((region.x0 + region.x1) as f64 / 2.0, (region.z0 + region.z1) as f64 / 2.0));
     let mut work: Vec<((i32, i32), Make)> = Vec::new();
     for cz in region.z0..=region.z1 {
         for cx in region.x0..=region.x1 {
@@ -517,29 +788,38 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                     match make {
                         Make::Raw => {
                             let hit = job.cache.lock().unwrap().get(&(cx, cz)).cloned();
+                            let was_cached = hit.is_some();
                             let raw = match hit {
                                 Some(r) => r,
                                 None => {
                                     let base = base_of(job, &mut gen, cx, cz);
-                                    let mut blocks = base.blocks.clone();
-                                    let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
-                                    // (the volcano hollows stand in the regions near the chunk)
-                                    let anchors = gen.as_mut().map(|g| g.cavity_anchors(cx, cz)).unwrap_or_default();
-                                    let _ = carve_chunk_anchored(job.req.seed, &job.req.gen.carvers, &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
-                                    let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() });
+                                    let r = if job.req.detail.has(Detail::CAVES) {
+                                        let mut blocks = base.blocks.clone();
+                                        let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
+                                        // (the volcano hollows stand in the regions near the chunk)
+                                        let anchors = gen_of(job, &mut gen).cavity_anchors(cx, cz);
+                                        let _ = carve_chunk_anchored(job.req.seed, &job.req.gen.carvers, &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
+                                        Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() })
+                                    } else {
+                                        // (the caves pass is off: the chunk is the one before the carvers)
+                                        base
+                                    };
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r
                                 }
                             };
-                            if shown && full.contains(cx, cz) {
+                            if shown && full.contains(cx, cz) && job.only.as_ref().is_none_or(|o| o.contains(&(cx, cz)) || !was_cached) {
                                 let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Raw, &raw)));
                                 let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
                             }
                         }
                         Make::Far => {
+                            let was_cached = job.base.lock().unwrap().contains_key(&(cx, cz));
                             let raw = base_of(job, &mut gen, cx, cz);
-                            let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Far, &raw)));
-                            let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+                            if job.only.as_ref().is_none_or(|o| o.contains(&(cx, cz)) || !was_cached) {
+                                let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Far, &raw)));
+                                let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+                            }
                         }
                     }
                 }
@@ -694,7 +974,7 @@ mod tests {
     }
 
     fn req(seed: i64, gen: &GenConfig, cx0: i32, cz0: i32, n: i32) -> Request {
-        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n, deep: false, custom: None }
+        Request { seed, gen: Arc::new(gen.clone()), cx0, cz0, n, deep: false, custom: None, detail: Detail::FULL, focus: None }
     }
 
     /// Raw chunks are exactly the generator's: the array `OverworldGenerator::generate` makes, which is what the server's
@@ -1366,5 +1646,218 @@ mod tests {
         looks.band_biomes[0].title = "Another".into();
         looks.band_biomes[0].spawns.water.push(mc_worldgen_config::SpawnEntry::new("Squid", 5, 1, 2));
         assert_eq!(Keys::of(1, &looks).change_from(&Keys::of(1, &rule)), Change3d::None);
+    }
+
+    // ---------------------------------------------------------------- ST-REGEN
+
+    /// Every message of a run: the stage-1 chunks (Raw / Far) and the final Full chunks.
+    #[allow(clippy::type_complexity)]
+    fn run_split(g: &mut Gen3d, r: &Request) -> (HashMap<(i32, i32), Arc<ChunkBlocks>>, HashMap<(i32, i32), Arc<ChunkBlocks>>, Vec<(i32, i32)>) {
+        g.update(r);
+        let (mut raw, mut full, mut order) = (HashMap::new(), HashMap::new(), Vec::new());
+        let t = Instant::now();
+        while g.running {
+            assert!(t.elapsed() < Duration::from_secs(120), "the preview job did not finish");
+            for m in g.poll() {
+                if let Msg3::Chunk { data, .. } = m {
+                    if data.kind == Kind::Full {
+                        full.insert((data.cx, data.cz), data);
+                    } else {
+                        order.push((data.cx, data.cz));
+                        raw.insert((data.cx, data.cz), data);
+                    }
+                }
+            }
+            assert!(g.failure.is_none(), "{:?}", g.failure);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (raw, full, order)
+    }
+
+    fn count(chunks: &HashMap<(i32, i32), Arc<ChunkBlocks>>, ids: &[u8]) -> usize {
+        chunks.values().map(|c| c.ids.iter().filter(|b| ids.contains(b)).count()).sum()
+    }
+
+    /// The preview detail flags: a pass that is off is missing from the preview, the others are the generator's.
+    #[test]
+    fn preview_detail_flags_skip_their_passes() {
+        let seed = 777;
+        let gen = GenConfig::default();
+        let at = |d: Detail| Request { detail: d, ..req(seed, &gen, 0, 0, 4) };
+        let without = |bits: u8| Detail(Detail::FULL.0 & !bits);
+        let mut g = Gen3d::new(3);
+        let (_, full, _) = run_split(&mut g, &at(Detail::FULL));
+        let ores = [16u8, 15, 14, 21, 56, 73, 129];
+        let plants = [17u8, 18, 31, 37, 38, 81, 86];
+        assert!(count(&full, &ores) > 0 && count(&full, &plants) > 0, "the control has ores and plants");
+        // ores off: no veins; trees & foliage off: no logs, leaves, grass, flowers
+        let (_, no_ores, _) = run_split(&mut Gen3d::new(3), &at(without(Detail::ORES)));
+        assert_eq!(count(&no_ores, &ores), 0, "no ore vein");
+        assert!(count(&no_ores, &plants) > 0, "the plants stay");
+        let (_, no_trees, _) = run_split(&mut Gen3d::new(3), &at(without(Detail::TREES)));
+        assert_eq!(count(&no_trees, &plants), 0, "no plant");
+        assert!(count(&no_trees, &ores) > 0, "the ores stay");
+        // and what is left is the server's population of the switched-off config
+        let d = without(Detail::ORES | Detail::TREES | Detail::STRUCTURES | Detail::POPULATION);
+        let (_, mixed, _) = run_split(&mut Gen3d::new(3), &at(d));
+        let world = server_chunks(seed, &apply_detail(&gen, d), &req(seed, &gen, 0, 0, 4));
+        assert_matches_server("detail", &mixed, &world);
+        // surface off: the filled terrain only (no grass, no bedrock), caves still cut
+        let (raw, _, _) = run_split(&mut Gen3d::new(3), &at(without(Detail::SURFACE)));
+        assert_eq!(count(&raw, &[2, 7]), 0, "no top layer and no bedrock");
+        // caves off: the chunk before the carvers, exactly
+        let (raw, _, _) = run_split(&mut Gen3d::new(3), &at(without(Detail::CAVES)));
+        let mut reference = OverworldGenerator::with_config(seed, Arc::new(gen.clone()));
+        for ((cx, cz), c) in raw.iter().filter(|(_, c)| c.kind == Kind::Raw) {
+            assert!(c.ids == far_chunk(&mut reference, *cx, *cz).blocks, "chunk {cx},{cz} is not the terrain + surface stage");
+        }
+        // terrain shape off (and caves off): a flat plate, one grass block and one bedrock block per column
+        let (raw, _, _) = run_split(&mut Gen3d::new(3), &at(without(Detail::TERRAIN | Detail::CAVES)));
+        let raws: Vec<_> = raw.values().filter(|c| c.kind == Kind::Raw).collect();
+        assert!(!raws.is_empty());
+        for c in raws {
+            assert_eq!((c.ids.iter().filter(|&&b| b == 2).count(), c.ids.iter().filter(|&&b| b == 7).count()), (256, 256), "chunk {},{}", c.cx, c.cz);
+        }
+    }
+
+    /// With all passes on the preview is the real generator's: the same chunks as the plain server path (the existing exactness tests run with
+    /// `Detail::FULL`, which is what the Studio starts with), and a request with passes off never changes the document's own config.
+    #[test]
+    fn full_detail_hands_the_document_config_over_untouched() {
+        let gen = GenConfig::default();
+        let off = apply_detail(&gen, Detail::FULL);
+        assert_eq!(serde_json::to_string(&off).unwrap(), serde_json::to_string(&gen).unwrap());
+        let d = Detail(Detail::FULL.0 & !Detail::STRUCTURES);
+        let g = apply_detail(&gen, d);
+        assert!(!g.structures.village && !g.structures.mineshaft && !g.structures.stronghold && !g.structures.temple);
+        assert!(gen.structures.village, "the document is not edited");
+        // each pass keys the stage it belongs to
+        let keys = |d: Detail| {
+            let mut k = Keys::of(1, &apply_detail(&gen, d));
+            k.base.push_str(&format!("|d{}", d.0 & (Detail::TERRAIN | Detail::SURFACE)));
+            k.carve.push_str(&format!("|d{}", d.0 & Detail::CAVES));
+            k
+        };
+        let full = keys(Detail::FULL);
+        assert_eq!(keys(Detail(Detail::FULL.0 & !Detail::SURFACE)).change_from(&full), Change3d::Everything);
+        assert_eq!(keys(Detail(Detail::FULL.0 & !Detail::CAVES)).change_from(&full), Change3d::Carvers);
+        assert_eq!(keys(Detail(Detail::FULL.0 & !Detail::TREES)).change_from(&full), Change3d::Population);
+        assert_eq!(keys(Detail(Detail::FULL.0 & !Detail::ORES)).change_from(&full), Change3d::Population);
+    }
+
+    /// A surface biome (id 40) only inside a forced disc at chunk (3, 3): an edit of its height has a small footprint.
+    fn disc_config() -> GenConfig {
+        let mut c = shaped_config();
+        c.layers.placements.clear();
+        c.structures.village = false;
+        c.structures.temple = false;
+        c.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 40, cx: 56, cz: 56, radius: 20 });
+        c
+    }
+
+    /// ST-REGEN: an edit of one biome's terrain remakes only the chunks round that biome, and the preview afterwards is exactly the one made from scratch.
+    #[test]
+    fn a_biome_edit_remakes_only_the_chunks_round_it_and_matches_a_fresh_preview() {
+        let seed = 9001;
+        let base = disc_config();
+        let mut edited = base.clone();
+        edited.band_biomes[0].base_height = Some(1.4);
+        edited.band_biomes[0].shaping.as_mut().unwrap().terraces = None;
+        let r = |g: &GenConfig| req(seed, g, 0, 0, 10);
+        let mut inc = Gen3d::new(4);
+        run_split(&mut inc, &r(&base));
+        assert_eq!(inc.dirty_count(), None, "the first run is not an edit");
+        let (raw_sent, full_inc, order) = run_split(&mut inc, &r(&edited));
+        let dirty = inc.dirty_count().expect("a biome edit is limited");
+        assert!(dirty > 0 && dirty < 60, "the disc and its neighbours, not the area: {dirty}");
+        assert_eq!(order.len(), raw_sent.len());
+        assert!(order.len() <= dirty, "stage 1 sent {} chunks for {dirty} dirty ones", order.len());
+        assert!(raw_sent.contains_key(&(3, 3)) && !raw_sent.contains_key(&(9, 9)), "the disc is remade, the far corner is not");
+        // from scratch
+        let (raw_fresh, full_fresh, _) = run_split(&mut Gen3d::new(4), &r(&edited));
+        for (k, c) in &raw_sent {
+            assert!(c.ids == raw_fresh[k].ids, "raw chunk {k:?} differs from a fresh preview");
+        }
+        assert_eq!(full_inc.len(), 100);
+        for (k, c) in &full_fresh {
+            assert!(c.ids == full_inc[k].ids && c.meta == full_inc[k].meta, "decorated chunk {k:?} differs from a fresh preview");
+        }
+        // the edit changed the disc and left a far chunk alone
+        let (_, full_old, _) = run_split(&mut Gen3d::new(4), &r(&base));
+        assert!(full_old[&(3, 3)].ids != full_fresh[&(3, 3)].ids);
+        assert!(full_old[&(9, 9)].ids == full_fresh[&(9, 9)].ids);
+    }
+
+    /// The same edit under `set_legacy` remakes the whole area (the "before" of the bench), and edits that can reach anywhere are never limited.
+    #[test]
+    fn edits_that_reach_anywhere_and_the_legacy_mode_remake_everything() {
+        let seed = 9002;
+        let base = disc_config();
+        let mut edited = base.clone();
+        edited.band_biomes[0].base_height = Some(1.4);
+        let r = |g: &GenConfig| req(seed, g, 0, 0, 6);
+        let mut old = Gen3d::new(3);
+        old.set_legacy(true);
+        run_split(&mut old, &r(&base));
+        let (raw, _, _) = run_split(&mut old, &r(&edited));
+        assert_eq!(old.dirty_count(), None);
+        assert_eq!(raw.len(), 36, "the legacy mode sends the whole area again");
+        // a change of the biome's kind, of the terrain section or of the layers is not an edit of one biome's definition
+        let mut g = Gen3d::new(3);
+        run_split(&mut g, &r(&base));
+        let mut kind = edited.clone();
+        kind.band_biomes[0].kind = mc_worldgen_config::BiomeKind::Plains;
+        g.update(&r(&kind));
+        assert_eq!(g.dirty_count(), None, "a kind change moves the distance fields");
+        let mut scale = base.clone();
+        scale.terrain.horizontal_scale *= 1.1;
+        g.update(&r(&scale));
+        assert_eq!(g.dirty_count(), None);
+        // a wider blend radius of any biome widens the footprint
+        let mut wide = base.clone();
+        wide.band_biomes[0].shaping.as_mut().unwrap().blend_radius = Some(48);
+        let mut w2 = wide.clone();
+        w2.band_biomes[0].base_height = Some(1.4);
+        let (ka, kb) = (Keys::of(seed, &wide), Keys::of(seed, &w2));
+        let cached: HashMap<(i32, i32), Arc<RawChunk>> = (0..10).flat_map(|z| (0..10).map(move |x| ((x, z), ()))).map(|(c, _)| (c, Arc::new(far_chunk_for_test(seed, &wide, c)))).collect();
+        let narrow = dirty_chunks(&base, &edited, &Keys::of(seed, &base), &Keys::of(seed, &edited), &cached, seed).unwrap();
+        let widened = dirty_chunks(&wide, &w2, &ka, &kb, &cached, seed).unwrap();
+        assert!(widened.len() > narrow.len(), "{} vs {}", widened.len(), narrow.len());
+    }
+
+    fn far_chunk_for_test(seed: i64, gen: &GenConfig, c: (i32, i32)) -> RawChunk {
+        let mut g = OverworldGenerator::with_config(seed, Arc::new(gen.clone()));
+        far_chunk(&mut g, c.0, c.1)
+    }
+
+    /// The scheduler makes the chunks nearest the camera first (one worker: the order is the sort).
+    #[test]
+    fn the_chunks_nearest_the_focus_come_first() {
+        let gen = GenConfig::default();
+        let mut g = Gen3d::new(1);
+        let r = Request { focus: Some((5.0, 0.0)), ..req(3, &gen, 0, 0, 6) };
+        let (_, _, order) = run_split(&mut g, &r);
+        assert_eq!(order.first(), Some(&(5, 0)));
+        let d = |c: &(i32, i32)| ((c.0 as f64 - 5.0).powi(2) + (c.1 as f64).powi(2)).sqrt();
+        assert!(order.windows(2).all(|w| d(&w[0]) <= d(&w[1]) + 1e-9), "nearest first: {order:?}");
+    }
+
+    /// A new edit while a job runs drops the old job's work: it takes fewer chunks than its whole area.
+    #[test]
+    fn a_new_edit_cancels_the_stale_job() {
+        let gen = GenConfig::default();
+        let mut g = Gen3d::new(1);
+        let mut other = gen.clone();
+        other.terrain.sea_level = 70;
+        // (the first job has 144 + 52 chunks to make; the second, 16 + 20)
+        g.update(&req(1, &gen, 0, 0, 12));
+        g.update(&req(1, &other, 0, 0, 4));
+        let t = Instant::now();
+        while g.running && t.elapsed() < Duration::from_secs(120) {
+            g.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(g.taken() >= 36, "the new job ran its whole area: {}", g.taken());
+        assert!(g.taken() < 100, "the stale job stopped early: {}", g.taken());
     }
 }

@@ -23,6 +23,7 @@ use crate::farfeed::{self, FarFeed};
 use crate::vk3d::{Aa, FrameParams, Outline, Renderer, Upload, ViewLook};
 use crate::look::Table;
 use crate::region_pick::{self, RegionPick};
+use crate::dock::Detail;
 use crate::mesh::{MeshMsg, MeshOptions, Mesher, Mode};
 use crate::voxel::{Kind, Region};
 
@@ -95,6 +96,9 @@ pub struct View3d {
     gen: Gen3d,
     mesher: Option<Mesher>,
     threads: usize,
+    /// ST-REGEN: the worker count of the preview generator, and the passes it runs (View > Preview detail).
+    gen_threads: usize,
+    detail: Detail,
     // data
     region: Region,
     /// False until the first `sync_region` (the placeholder region has no meaning, nothing to carry the camera from).
@@ -179,16 +183,21 @@ pub struct View3d {
 
 impl View3d {
     pub fn new() -> Self {
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 8);
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = cores.saturating_sub(1).clamp(1, 8);
+        // (ST-REGEN: the preview's generation uses every core; the mesher and the window thread share them)
+        let gen_threads = cores.clamp(2, 16);
         Self {
             assets: None,
             table: None,
             colormaps: None,
             renderer: Renderer::new(),
             far: None,
-            gen: Gen3d::new(threads),
+            gen: Gen3d::new(gen_threads),
             mesher: None,
             threads,
+            gen_threads,
+            detail: Detail::FULL,
             region: Region::new(0, 0, 16),
             region_set: false,
             entries: HashMap::new(),
@@ -315,6 +324,11 @@ impl View3d {
             g.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: f.biome, cx: x, cz: z, radius: f.radius });
         }
         g
+    }
+
+    /// ST-REGEN: the passes the preview runs; a change regenerates it (the next `feed` sees the new token).
+    pub fn set_detail(&mut self, d: Detail) {
+        self.detail = d;
     }
 
     pub fn apply_spec(&mut self, spec: &str) {
@@ -586,7 +600,7 @@ impl View3d {
             return;
         }
         let (cx0, cz0) = self.area_origin();
-        let mut token = format!("{}|{}|{}|{}|{}|{}|{:?}", input.hash, input.seed, cx0, cz0, self.n, self.deep, self.force);
+        let mut token = format!("{}|{}|{}|{}|{}|{}|{:?}|{}", input.hash, input.seed, cx0, cz0, self.n, self.deep, self.force, self.detail.0);
         if let Some(c) = &self.custom {
             token.push_str(&format!("|{}|{:?}|{}", c.set.fingerprint(), c.key, c.village));
         }
@@ -626,7 +640,9 @@ impl View3d {
                     self.cam_top = top;
                     self.reframe(self.cam.mode);
                 }
-                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n, deep: self.deep, custom: self.custom_for_request() };
+                let (ox, oz) = (cx0 as f64 * 16.0, cz0 as f64 * 16.0);
+                let focus = Some(((self.cam.target[0] as f64 + ox) / 16.0 - 0.5, (self.cam.target[2] as f64 + oz) / 16.0 - 0.5));
+                let req = Request { seed: input.seed, gen, cx0, cz0, n: self.n, deep: self.deep, custom: self.custom_for_request(), detail: self.detail, focus };
                 let _change: Change3d = self.gen.update(&req);
             }
             self.request_started = Some(Instant::now());
@@ -644,7 +660,7 @@ impl View3d {
             return;
         }
         self.blend_on = on;
-        self.gen = Gen3d::new(self.threads);
+        self.gen = Gen3d::new(self.gen_threads);
         self.blend.cancel();
         self.blend_note = None;
         if on && self.n > MAX_FULL {
@@ -1158,7 +1174,8 @@ impl View3d {
 
     /// Keeps the far field's levels around the camera filled (or forgets them when the far view is off).
     fn feed_far(&mut self, input: &Input, ctx: &egui::Context, anchor: (i32, i32)) {
-        let want = if self.mode == Mode::Surface && self.cam.mode != CamMode::Iso { self.look.far } else { 0 };
+        // (a preview without the terrain shape is a flat plate: the far field of the real terrain would not belong to it)
+        let want = if self.mode == Mode::Surface && self.cam.mode != CamMode::Iso && self.detail.has(Detail::TERRAIN) { self.look.far } else { 0 };
         if want == 0 {
             if self.far.take().is_some() {
                 self.renderer.clear_far();

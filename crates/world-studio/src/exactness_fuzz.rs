@@ -1012,7 +1012,7 @@ fn check_case(seed: i64, cfg: &GenConfig, cx0: i32, cz0: i32, tally: &mut Tally)
     }
 
     // (b) and (c) the preview
-    let preview = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: false, custom: None });
+    let preview = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: false, custom: None, detail: crate::dock::Detail::FULL, focus: None });
     for &c in &cells {
         match preview.raw.get(&c) {
             None => problems.push(format!("the preview sent no raw chunk {},{}", c.0, c.1)),
@@ -1030,7 +1030,7 @@ fn check_case(seed: i64, cfg: &GenConfig, cx0: i32, cz0: i32, tally: &mut Tally)
 
     // (WG-F6) the deep band of a config with cave builder fields: the preview's deep rows are the deep generator's column
     if !cfg.carvers.extra.is_empty() || !cfg.deep.carvers.extra.is_empty() || !cfg.deep.stone_mix.is_empty() || cfg.carvers.liquid != mc_worldgen_config::Fill::Lava {
-        let deep = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: true, custom: None });
+        let deep = run_gen3d(&Request { seed, gen: cfg_arc.clone(), cx0, cz0, n: AREA, deep: true, custom: None, detail: crate::dock::Detail::FULL, focus: None });
         let dg = mc_core::deep_gen::DeepGenerator::new(seed, &cfg.deep, mc_core::deep_gen::BOTTOM);
         for &c in &cells {
             match deep.raw.get(&c) {
