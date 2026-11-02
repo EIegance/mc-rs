@@ -214,15 +214,19 @@ fn bench_tile(out: &mut String) {
 pub fn run_cli(args: &[String]) {
     let path = args.iter().position(|a| a == "--regen-bench").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "regen-bench.txt".into());
     let quick = args.iter().any(|a| a == "--quick");
+    run_with(&path, if quick { &[12, 16] } else { &[12, 16, 24, 32] }, if quick { 1 } else { 3 });
+}
+
+/// The bench for `sizes` (area sides in chunks), the median of `reps` runs per number; the lines go to `path` as they are made.
+pub fn run_with(path: &str, sizes: &[i32], reps: usize) {
     let cores = std::thread::available_parallelism().map(|c| c.get()).unwrap_or(0);
-    let mut out = format!("host cores={cores} quick={quick}\n");
+    let mut out = format!("host cores={cores} reps={reps}
+");
     let write = |out: &str| {
-        let _ = std::fs::write(&path, out);
+        let _ = std::fs::write(path, out);
     };
     bench_tile(&mut out);
     write(&out);
-    let sizes: &[i32] = if quick { &[12, 16] } else { &[12, 16, 24, 32] };
-    let reps = if quick { 1 } else { 3 };
     for &n in sizes {
         for legacy in [true, false] {
             bench_generator(&mut out, n, legacy, reps);
@@ -233,6 +237,28 @@ pub fn run_cli(args: &[String]) {
         bench_far(&mut out, levels);
         write(&out);
     }
-    out.push_str("done\n");
+    out.push_str("done
+");
     write(&out);
+}
+
+#[cfg(test)]
+mod tests {
+    /// The bench as a test for the VM (`MC_REGEN_BENCH=quick|full`; without it the test does nothing). It fails on purpose with the result text, which is
+    /// how the test runner shows it.
+    #[test]
+    fn regen_bench_on_this_machine() {
+        let Ok(mode) = std::env::var("MC_REGEN_BENCH") else { return };
+        let dir = std::env::temp_dir().join(format!("regen-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt");
+        if mode == "quick" {
+            super::run_with(path.to_str().unwrap(), &[12, 16], 1);
+        } else {
+            super::run_with(path.to_str().unwrap(), &[12, 16, 24, 32], 2);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        panic!("REGEN-BENCH-RESULT
+{text}REGEN-BENCH-END");
+    }
 }
