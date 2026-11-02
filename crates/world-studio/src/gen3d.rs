@@ -832,6 +832,28 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
     }
     let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::RawDone, since_start: t0.elapsed() });
 
+    // ---- ST-REGEN: every decorating pass is off in the preview detail (terrain-only views): there is nothing for stage 2 to do, so the finished chunks are
+    // the raw ones (sent as Full, which replaces a decorated chunk of before) and the job ends here, in the time of stage 1.
+    if job.req.detail.0 & (Detail::ORES | Detail::TREES | Detail::STRUCTURES | Detail::POPULATION) == 0 {
+        for cz in full.z0..=full.z1 {
+            for cx in full.x0..=full.x1 {
+                if !region.contains(cx, cz) {
+                    continue;
+                }
+                if !live(shared) {
+                    return;
+                }
+                let raw = job.cache.lock().unwrap().get(&(cx, cz)).cloned();
+                if let Some(raw) = raw {
+                    let data = Arc::new(with_deep(ChunkBlocks::from_raw(cx, cz, Kind::Full, &raw)));
+                    let _ = tx.send(Msg3::Chunk { epoch: job.epoch, raw_gen: job.raw_gen, data });
+                }
+            }
+        }
+        let _ = tx.send(Msg3::Phase { epoch: job.epoch, phase: Phase::FullDone, since_start: t0.elapsed() });
+        return;
+    }
+
     // ---- stage 2: population through the server's load path, on the raw chunks of stage 1
     let raws: HashMap<(i32, i32), RawChunk> = {
         let cache = job.cache.lock().unwrap();
@@ -1699,7 +1721,7 @@ mod tests {
         assert_eq!(count(&no_trees, &plants), 0, "no plant");
         assert!(count(&no_trees, &ores) > 0, "the ores stay");
         // and what is left is the server's population of the switched-off config
-        let d = without(Detail::ORES | Detail::TREES | Detail::STRUCTURES | Detail::POPULATION);
+        let d = without(Detail::ORES | Detail::TREES | Detail::STRUCTURES);
         let (_, mixed, _) = run_split(&mut Gen3d::new(3), &at(d));
         let world = server_chunks(seed, &apply_detail(&gen, d), &req(seed, &gen, 0, 0, 4));
         assert_matches_server("detail", &mixed, &world);
@@ -1719,6 +1741,26 @@ mod tests {
         for c in raws {
             assert_eq!((c.ids.iter().filter(|&&b| b == 2).count(), c.ids.iter().filter(|&&b| b == 7).count()), (256, 256), "chunk {},{}", c.cx, c.cz);
         }
+    }
+
+    /// A terrain-only preview has nothing to decorate: its job ends after stage 1 and every chunk ends Full, equal to the raw chunk.
+    #[test]
+    fn a_preview_without_decoration_ends_with_the_raw_chunks() {
+        let gen = GenConfig::default();
+        let mut g = Gen3d::new(3);
+        let r = Request { detail: Detail::TERRAIN_CAVES, ..req(4, &gen, 0, 0, 4) };
+        let (raw, full, _) = run_split(&mut g, &r);
+        assert_eq!(full.len(), 16);
+        assert!(g.full_ms.is_some() && !g.running);
+        for (k, c) in &raw {
+            if c.kind == Kind::Raw {
+                assert!(c.ids == full[k].ids, "chunk {k:?}");
+            }
+        }
+        // switching a decorating pass back on decorates again (the same raw generation: the Full chunks replace the raw-equal ones)
+        let (_, full2, _) = run_split(&mut g, &req(4, &gen, 0, 0, 4));
+        assert_eq!(full2.len(), 16);
+        assert!(full2.values().any(|c| c.ids != full[&(c.cx, c.cz)].ids), "trees and ores appear");
     }
 
     /// With all passes on the preview is the real generator's: the same chunks as the plain server path (the existing exactness tests run with
