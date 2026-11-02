@@ -41,6 +41,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         snow_golem_damage: 0,
         announce_achievements: false,
         stats_survival_only: false,
+        fix_traveller_position: false,
         enchanting_rework: None,
         max_players: 8,
         spawn_protection: 0,
