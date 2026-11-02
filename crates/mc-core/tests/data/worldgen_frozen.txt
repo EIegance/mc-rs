@@ -2,6 +2,9 @@
 # the FNV hash of the 6x6 chunks around the origin, fully populated. Never edit a row; a changed output bumps the engine
 # version (mc-worldgen-config ENGINE_VERSION) and is recorded with WORLDGEN_BLESS=1.
 # engine preset seed hash
+1 beta-1.7.3 7 5dc12753f0cc35e4
+1 beta-1.7.3 42 efc50ff2c4701075
+1 beta-1.7.3 12345 14529e935e96bc52
 1 cavebuilder-big-caverns 7 51a3835bc317419b
 1 cavebuilder-big-caverns 42 3bbf702c7d307558
 1 cavebuilder-big-caverns 12345 618b277604f56b48

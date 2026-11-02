@@ -2,6 +2,7 @@
 //! recorded from the original game (`oracle/`, `tools/scripts/oracle.py`); see docs/FIDELITY.md.
 
 pub mod band_cells;
+pub mod beta;
 pub mod client_bands;
 pub mod biome;
 pub mod block;
