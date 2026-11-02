@@ -103,7 +103,7 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
         let tracked = server.net().entity_map.entities.get(&nid).map(|t| t.is_some());
         let tracked_count = server.net().entity_map.entities.key_list().len();
         let alice_eid = server.net().players[alice].eid;
-        let in_world = server.with_net_in(0, |_n, w| (w.player_ids.len(), w.entity_map.contains_key(&alice_eid)));
+        let in_world = server.with_net_in(0, |_n, w| (w.player_ids.len(), w.entity_map.get(&alice_eid).map(|e| (e.base().chunk_x, e.base().chunk_z, e.base().x, e.base().z))));
         panic!("DIAG2 alice {ap:?} dim {ad} chunk ({cx},{cz}) bob {bp:?} dim {bd} view {view} pending {pending} nid {nid} tracked {tracked:?} tracked_count {tracked_count} overworld players/alice {in_world:?}");
     }
     let total = teleports_of(&mut server, bob, nid).len();
