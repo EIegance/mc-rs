@@ -120,6 +120,7 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("rare-diamonds", "Rare Diamonds"),
     ("wild-caves", "Wild Caves"),
     ("tall-mountains", "Tall Mountains"),
+    ("beta-1.7.3", "Beta 1.7.3"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
