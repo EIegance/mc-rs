@@ -51,7 +51,9 @@ mod extra_carvers;
 pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CellTags};
 pub use graph_terrain::terrain_graph_preview;
 mod graph_terrain;
-mod interior;
+pub(crate) mod interior;
+pub(crate) mod regions;
+pub use regions::{region_at, survey_regions, RegionSurvey};
 mod shaping;
 mod surface2;
 pub use surface2::{meta_get, meta_set};
@@ -104,6 +106,22 @@ pub struct OverworldGenerator {
     /// The deep generator of a config whose deep carvers give band biomes to the cells they make (WG-CAVES2): it runs the deep carvers again
     /// to name those cells in the chunk's biome cells. `None` = no deep carver names a band biome.
     deep_tags: Option<Box<crate::deep_gen::DeepGenerator>>,
+    /// WG-REGION: the regions of the config (for the fields terrain graphs read and the river styles), the valley / canyon shaping and the widest
+    /// ocean distance any terrain graph reads. `None` = nothing of it is ever computed.
+    regions: Option<Box<regions::RegionSet>>,
+    rivers: Option<Box<regions::RiverShaper>>,
+    ocean_cap: Option<f32>,
+    reads_regions: bool,
+}
+
+/// WG-REGION: the extra per-column numbers of one density grid (all empty for a config that needs none): the ocean distance and region fields of
+/// the 5 x 5 columns (index `i * 5 + j`), the river distance of the columns and the river style of the 9 x 9 cells round them.
+#[derive(Default)]
+struct Extras {
+    ocean: Vec<f32>,
+    regions: Vec<regions::RegionCol>,
+    river_dist: Vec<f32>,
+    river_styles: Vec<u8>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -169,7 +187,21 @@ impl OverworldGenerator {
         }
         let biome_source = BiomeSource::with_gen_config(seed, &config);
         let shaping = shaping::Shaping::new(&config, seed, &biome_source, &biome_weights).map(Box::new);
-        let distances = surface2::DistanceFields::new(&config);
+        let mut distances = surface2::DistanceFields::new(&config);
+        // (WG-REGION) the ocean distance a terrain graph reads, the river distance the valleys and canyons follow, the regions
+        let ocean_cap = config.band_biomes.iter().filter_map(|b| b.terrain_graph()?.ocean_cap()).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))));
+        if let Some(cap) = ocean_cap {
+            distances.ensure(&mc_worldgen_config::DistanceTarget::Ocean, cap + 4.0);
+        }
+        let rivers = regions::RiverShaper::new(&config).map(Box::new);
+        if let Some(rv) = &rivers {
+            distances.ensure(&mc_worldgen_config::DistanceTarget::River, rv.cap);
+        }
+        let reads_regions = config.band_biomes.iter().any(|b| b.terrain_graph().is_some_and(|g| g.reads_regions()));
+        let regions = regions::RegionSet::new(&config.layers).filter(|_| reads_regions || rivers.as_ref().is_some_and(|r| r.uses_regions)).map(|mut r| {
+            r.set_seed(seed);
+            Box::new(r)
+        });
         let rules = shaping::RuleSet::new(&config, seed, &distances).map(Box::new);
         let strata = surface2::StrataSet::new(&config, seed).map(Box::new);
         let interior = interior::Interior::new(&config).map(Box::new);
@@ -199,6 +231,10 @@ impl OverworldGenerator {
             noise_tiles: Vec::new(),
             interior,
             deep_tags,
+            regions,
+            rivers,
+            ocean_cap,
+            reads_regions,
         }
     }
 
@@ -368,7 +404,43 @@ impl OverworldGenerator {
         };
         // (WG-INTERIOR) the interior distance of the 5 x 5 columns, if some biome rises with it
         let dist = self.interior.as_mut().map(|it| it.columns(&mut self.biome_source, chunk_x, chunk_z));
-        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out, dist.as_ref().map(|d| &d[..]))
+        let ex = self.extras(&noise_biomes, margin, chunk_x.wrapping_mul(cells), chunk_z.wrapping_mul(cells), sx, sz);
+        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out, dist.as_ref().map(|d| &d[..]), &ex)
+    }
+
+    /// WG-REGION: the ocean distance, region fields and river inputs of the 5 x 5 columns whose first cell is `(cx, cz)` (`noise_biomes`: the grid the
+    /// density uses, `margin` cells round the columns). Empty for a config that reads none of them.
+    fn extras(&mut self, noise_biomes: &[i32], margin: i32, cx: i32, cz: i32, sx: i32, sz: i32) -> Extras {
+        let mut ex = Extras::default();
+        if self.ocean_cap.is_none() && self.rivers.is_none() && !self.reads_regions {
+            return ex;
+        }
+        // (the distance windows are indexed `x + z * w`, the density grid `i * sz + j`)
+        let transpose = |w: Vec<f32>| -> Vec<f32> { (0..(sx * sz) as usize).map(|k| w[(k / sz as usize) + (k % sz as usize) * sx as usize]).collect() };
+        if let Some(cap) = self.ocean_cap {
+            let w = self.distances.window(&mc_worldgen_config::DistanceTarget::Ocean, cap + 4.0, &mut self.biome_source, cx, cz, sx, sz);
+            ex.ocean = transpose(w);
+        }
+        if self.reads_regions {
+            if let Some(r) = self.regions.as_mut() {
+                ex.regions = r.columns(cx, cz, sx, sz);
+            }
+        }
+        if let Some(rv) = &self.rivers {
+            let w = self.distances.window(&mc_worldgen_config::DistanceTarget::River, rv.cap, &mut self.biome_source, cx, cz, sx, sz);
+            ex.river_dist = transpose(w);
+            let stride = sx + 2 * margin + 1;
+            let (gw, gh) = (sx + 4, sz + 4);
+            for b in 0..gh {
+                for a in 0..gw {
+                    // the cell (cx + a - 2, cz + b - 2)
+                    let id = noise_biomes[((a - 2 + margin) + (b - 2 + margin) * stride) as usize];
+                    let def = if rv.uses_regions { self.regions.as_mut().and_then(|r| r.def_at((cx + a - 2) as f64 * 4.0 + 2.0, (cz + b - 2) as f64 * 4.0 + 2.0)) } else { None };
+                    ex.river_styles.push(rv.style_index(id, def));
+                }
+            }
+        }
+        ex
     }
 
     /// The interior distance (blocks) of the noise-biome cells `(cx.., cz..)` of a `w * h` window (index `x + z * w`; one cell = 4 blocks), and
@@ -490,7 +562,7 @@ impl OverworldGenerator {
     /// noise is only evaluated up to the first row from which every column of the chunk is certainly air (see [`air_rows`]), and the
     /// answer says how many cell layers that is (the rows above are `-inf`). Without `early_out` it is `sy - 1`.
     #[allow(clippy::too_many_arguments)]
-    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool, interior: Option<&[f32]>) -> (Vec<f64>, usize) {
+    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool, interior: Option<&[f32]>, ex: &Extras) -> (Vec<f64>, usize) {
         let t = &self.config.terrain;
         let horizontal = t.horizontal_scale;
         let vertical = t.vertical_scale;
@@ -580,7 +652,31 @@ impl OverworldGenerator {
                 }
                 dist.extend_from_slice(d);
             }
-            sh.apply_terms(&mut cols, &shares, x, z, sx, sz, &own, &dist);
+            sh.apply_terms(&mut cols, &shares, x, z, sx, sz, &own, &dist, &ex.ocean, &ex.regions);
+        }
+        // (WG-REGION) valleys and canyons: the ground of the biomes / regions that ask for it lowers towards the river layer's rivers
+        if let Some(rv) = self.rivers.as_ref().filter(|_| !ex.river_dist.is_empty() && !ex.river_styles.is_empty()) {
+            let gw = sx + 4;
+            for i in 0..sx {
+                for j in 0..sz {
+                    let mut styles = [0u8; 25];
+                    let mut weights = [0f32; 25];
+                    for dj in 0..5 {
+                        for di in 0..5 {
+                            styles[(di + dj * 5) as usize] = ex.river_styles[(i + di + (j + dj) * gw) as usize];
+                            weights[(di + dj * 5) as usize] = self.biome_weights[(di + dj * 5) as usize];
+                        }
+                    }
+                    if styles.iter().all(|&s| s == 0) {
+                        continue;
+                    }
+                    let c = (i * sz + j) as usize;
+                    let h0 = cols[c].center_y * 8.0;
+                    let (h, rough) = rv.column(h0, cols[c].stretch, ex.river_dist[c], &styles, &weights);
+                    cols[c].center_y = h / 8.0;
+                    cols[c].v *= rough;
+                }
+            }
         }
         let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
         let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };

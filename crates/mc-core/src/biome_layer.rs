@@ -34,6 +34,7 @@ pub mod biome {
 use biome::*;
 use mc_worldgen_config::decimal::{Chance, PickTable};
 use mc_worldgen_config::ForceBiome;
+use crate::overworld::regions::{value_noise, RegionSet, NO_RIVER};
 
 pub use crate::gen_config::LayerConfig;
 
@@ -81,6 +82,27 @@ enum Kind {
     VoronoiZoom(Box<Layer>),
     /// WG-F3 test bed: a disc of the output forced to one biome. Only built when `LayerConfig::test_bed` is set (never for a server or a saved world).
     Force(Box<Layer>, ForceBiome),
+    /// A constant (the land input of a region's private stack, WG-REGION).
+    Fill(i32),
+    /// The regions of a config (WG-REGION), right before the ocean / river mixer; only built for configs that have `regions`.
+    Region(Box<Layer>, Box<RegionSet>),
+    /// Shore variants (WG-REGION): cliff coasts; only built for configs that have `shore_variants`.
+    ShoreVar(Box<Layer>, Vec<ShoreRule>),
+}
+
+/// A shore variant ready to apply (see `mc_worldgen_config::ShoreVariant`).
+struct ShoreRule {
+    biome: i32,
+    /// The ids the variant may take the place of.
+    eligible: Box<[bool; 256]>,
+    /// The ocean set the distance is measured to.
+    members: Box<[bool; 256]>,
+    scale: f64,
+    threshold: f64,
+    taper: f64,
+    wmin: f64,
+    wmax: f64,
+    salt: u64,
 }
 
 /// `Layer`'s seed fields and its LCG.
@@ -281,15 +303,71 @@ impl Layer {
                 hills = Self::boxed(1000, Kind::HumidLakes(hills));
             }
         }
-        let smooth = Self::boxed(1000, Kind::Smooth(hills));
+        // (WG-REGION) the shore variants: cliff coasts instead of the beach strip, after the last zoom and before the smoothing
+        if !cfg.shore_variants.is_empty() {
+            hills = Self::boxed(9400, Kind::ShoreVar(hills, Self::shore_rules(cfg)));
+        }
+        let mut smooth = Self::boxed(1000, Kind::Smooth(hills));
+        // (WG-REGION) the regions replace the biomes inside their footprints, right before the mixer (so the river layer sees them)
+        if let Some(set) = RegionSet::new(cfg) {
+            smooth = Self::boxed(9300, Kind::Region(smooth, Box::new(set)));
+        }
         // an ocean-parent variant (an island in the open sea) exists only on the biome branch: the river branch sees ocean there and would overwrite it
-        let keep: Vec<i32> = cfg
+        let mut keep: Vec<i32> = cfg
             .rare_variants
             .iter()
             .filter(|v| v.parents.contains(&OCEAN))
             .flat_map(|v| std::iter::once(v.biome).chain(v.shore))
             .collect();
+        // (WG-REGION) a biome whose rivers are `avoid` keeps the river layer out
+        keep.extend(cfg.biome_rivers.iter().filter(|e| e.rivers == mc_worldgen_config::RiverMode::Avoid).map(|e| e.biome));
         Layer::new(100, Kind::OceanRiverMixer(smooth, river, keep))
+    }
+
+    /// The shore variants of a config ready to apply.
+    fn shore_rules(cfg: &LayerConfig) -> Vec<ShoreRule> {
+        cfg.shore_variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let mut eligible = Box::new([false; 256]);
+                for id in v.replaced().into_iter().chain(v.parents.iter().copied()) {
+                    if (0..256).contains(&id) {
+                        eligible[id as usize] = true;
+                    }
+                }
+                let mut members = Box::new([false; 256]);
+                members[24] = true;
+                if !v.deep_only {
+                    members[OCEAN as usize] = true;
+                }
+                ShoreRule {
+                    biome: v.biome,
+                    eligible,
+                    members,
+                    scale: v.segment.scale.max(64.0) as f64,
+                    threshold: v.segment.threshold as f64,
+                    taper: v.segment.taper as f64,
+                    wmin: v.width[0] as f64,
+                    wmax: v.width[1].max(v.width[0]) as f64,
+                    salt: 0x5405_0000 + i as u64,
+                }
+            })
+            .collect()
+    }
+
+    /// The private layer stack of a region with a `stack` interior: every cell land, the weighted pick, `zooms` enlargements, then the hill rules.
+    pub(crate) fn region_stack(table: &[mc_worldgen_config::WeightedBiome], zooms: i32, hills: &[mc_worldgen_config::SubBiomeRule]) -> Layer {
+        let pairs: Vec<(i32, f64)> = table.iter().map(|w| (w.biome, w.weight)).collect();
+        let bt = BiomeTable { table: PickTable::new(&pairs), cold_table: PickTable::new(&pairs), cold_keep: -1, cold_kept: Vec::new(), cold_fallback: -1 };
+        let mut l = Self::boxed(1, Kind::Fill(1));
+        l = Self::boxed(200, Kind::BiomeInit(l, bt));
+        l = zoom(1000, l, zooms);
+        for (i, r) in hills.iter().enumerate() {
+            let rule = SubRule { parent: r.parent, biome: r.biome, chance: Chance::new(r.odds) };
+            l = Self::boxed(9500 + i as i64, Kind::SubBiome(l, rule));
+        }
+        *l
     }
 
     /// The per-biome size rules of a config, sorted by biome id: those that grow, and those that shrink with the number of zooms after which they
@@ -329,7 +407,11 @@ impl Layer {
     pub fn set_local_world_seed(&mut self, world_seed: i64) {
         self.rng.local_world_seed = world_seed;
         match &mut self.kind {
-            Kind::Island(_) => {}
+            Kind::Island(_) | Kind::Fill(_) => {}
+            Kind::Region(p, set) => {
+                p.set_local_world_seed(world_seed);
+                set.set_seed(world_seed);
+            }
             Kind::OceanRiverMixer(a, b, _) => {
                 a.set_local_world_seed(world_seed);
                 b.set_local_world_seed(world_seed);
@@ -350,6 +432,7 @@ impl Layer {
             | Kind::Shore(p, _)
             | Kind::HumidLakes(p)
             | Kind::VoronoiZoom(p)
+            | Kind::ShoreVar(p, _)
             | Kind::Force(p, _) => p.set_local_world_seed(world_seed),
         }
         let mut s = world_seed;
@@ -762,19 +845,72 @@ impl Layer {
                 let b = biomes.get_area(x, z, sx, sz);
                 let r = rivers.get_area(x, z, sx, sz);
                 for k in 0..n {
-                    out[k] = if b[k] == OCEAN || (!keep.is_empty() && keep.contains(&b[k])) {
-                        b[k]
+                    // (WG-REGION) the region layer flags the cells of a region that keeps rivers out; vanilla ids never carry the flag
+                    let no_river = b[k] & NO_RIVER != 0;
+                    let bk = b[k] & !NO_RIVER;
+                    out[k] = if bk == OCEAN || no_river || (!keep.is_empty() && keep.contains(&bk)) {
+                        bk
                     } else if r[k] >= 0 {
-                        if b[k] == ICE_PLAINS {
+                        if bk == ICE_PLAINS {
                             FROZEN_RIVER
-                        } else if b[k] != MUSHROOM_ISLAND && b[k] != MUSHROOM_ISLAND_SHORE {
+                        } else if bk != MUSHROOM_ISLAND && bk != MUSHROOM_ISLAND_SHORE {
                             r[k]
                         } else {
                             MUSHROOM_ISLAND_SHORE
                         }
                     } else {
-                        b[k]
+                        bk
                     };
+                }
+            }
+            Kind::Fill(v) => out.fill(*v),
+            Kind::Region(p, set) => {
+                out = p.get_area(x, z, sx, sz);
+                set.apply(x, z, sx, sz, &mut out);
+            }
+            Kind::ShoreVar(p, rules) => {
+                let m = rules.iter().map(|r| (r.wmax / 4.0).ceil() as i32 + 2).max().unwrap_or(2);
+                let (w, h) = (sx + 2 * m, sz + 2 * m);
+                let parent = p.get_area(x.wrapping_sub(m), z.wrapping_sub(m), w, h);
+                for j in 0..sz {
+                    for i in 0..sx {
+                        out[(i + j * sx) as usize] = parent[(i + m + (j + m) * w) as usize];
+                    }
+                }
+                let world = rng.local_world_seed as u64;
+                for r in rules.iter() {
+                    let cap_cells = (r.wmax / 4.0).ceil() as i32 + 1;
+                    let dist = crate::overworld::interior::distance_to_set(&parent, w, h, cap_cells, &r.members);
+                    for j in 0..sz {
+                        for i in 0..sx {
+                            let k = (i + j * sx) as usize;
+                            let pk = (i + m + (j + m) * w) as usize;
+                            let id = parent[pk];
+                            // (a cell an earlier variant took is left alone)
+                            if out[k] != id || !(0..256).contains(&id) || !r.eligible[id as usize] {
+                                continue;
+                            }
+                            let d = dist[pk] as f64;
+                            if d <= 0.0 {
+                                continue;
+                            }
+                            let (bx, bz) = (x.wrapping_add(i) as f64 * 4.0, z.wrapping_add(j) as f64 * 4.0);
+                            let n = 0.5 + 0.5 * value_noise(world ^ r.salt, bx / r.scale, bz / r.scale);
+                            let t = if r.taper > 0.0 {
+                                let t = ((n - r.threshold) / r.taper).clamp(0.0, 1.0);
+                                t * t * (3.0 - 2.0 * t)
+                            } else {
+                                f64::from(n > r.threshold)
+                            };
+                            if t <= 0.0 {
+                                continue;
+                            }
+                            let wn = 0.5 + 0.5 * value_noise(world ^ r.salt ^ 0x77, bx / (r.scale * 0.5), bz / (r.scale * 0.5));
+                            if d <= (r.wmin + (r.wmax - r.wmin) * wn) * t {
+                                out[k] = r.biome;
+                            }
+                        }
+                    }
                 }
             }
             Kind::VoronoiZoom(p) => {

@@ -533,7 +533,10 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                 crate::surface::new_biome_button(ui, cx, ops);
                 crate::vertical::biomes(ui, cx, ops);
             }
-            Section::Placement => crate::surface::placements(ui, cx, ops),
+            Section::Placement => {
+                crate::surface::placements(ui, cx, ops);
+                crate::rarity_ui::regions_section(ui, cx, ops);
+            }
         }
         ui.add_space(4.0);
     }
@@ -569,6 +572,12 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
                         if get(cx.cur, root) != Some(v) {
                             out.push((root.to_string(), v.clone()));
                         }
+                    }
+                }
+                // (WG-REGION) the lists vanilla leaves out of the document: a reset empties them
+                for root in ["layers.regions", "layers.shore_variants", "layers.biome_rivers"] {
+                    if get(cx.vanilla, root).is_none() && get(cx.cur, root).and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                        out.push((root.to_string(), Value::Array(Vec::new())));
                     }
                 }
                 continue;
