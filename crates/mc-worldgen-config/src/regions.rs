@@ -689,6 +689,8 @@ pub fn problems(l: &crate::types::LayerConfig, known: &dyn Fn(i32) -> bool) -> V
                     }
                 }
             }
+            // (checked below: it needs no biome table)
+            RegionInterior::Beta { .. } => {}
         }
         if let RegionInterior::Beta { y_shift, .. } = &r.interior {
             if !(-8..=8).contains(y_shift) {
