@@ -19,6 +19,7 @@ mod gradient;
 mod gen3d;
 mod farfeed;
 mod farfield;
+mod regen_bench;
 mod blend_preview;
 mod live;
 mod look;
@@ -94,6 +95,12 @@ fn parse_size(text: Option<&str>) -> Option<[f32; 2]> {
 }
 
 fn main() {
+    // (ST-REGEN: the regeneration bench runs headless and writes its numbers to a file; tools/scripts/studio_bench.py)
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--regen-bench") {
+        regen_bench::run_cli(&args);
+        return;
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title(format!("World Studio - {VERSION}"))
         .with_inner_size(window_size())
