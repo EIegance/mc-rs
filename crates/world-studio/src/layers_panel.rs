@@ -16,7 +16,6 @@ use mc_worldgen_config::{
     cave_layers_from_graph, layers_from_graph, BandBiome, BiomeShaping, CaveLayer, CaveMask, Cliffs, Combine, CurvePoint, CurveSource, Easing, ExtraCarver, GenConfig, InteriorRise, LayerBlend, LayerKind, LayerMask, MaskMode, NoiseLayer,
     NoiseShape, SummitNoise, Terraces, TerrainLayer, MAX_CAVE_LAYERS, MAX_CURVE_POINTS, MAX_LAYERS,
 };
-use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::knob_preview as kp;
@@ -88,7 +87,11 @@ impl Stack {
 // pure edits of a stack
 
 /// What both kinds of layer share, so one set of list edits serves the two stacks.
-pub trait Item: Clone + Serialize + DeserializeOwned {
+pub trait Item: Clone {
+    /// The layers of a document value (`None` when it does not parse).
+    fn list_from(v: &Value) -> Option<Vec<Self>>;
+    /// A list of layers as the document stores it.
+    fn list_to(l: &[Self]) -> Value;
     fn name(&self) -> &str;
     fn name_mut(&mut self) -> &mut String;
     fn visible(&self) -> bool;
@@ -117,6 +120,12 @@ fn uses_salt(k: &LayerKind) -> bool {
 }
 
 impl Item for TerrainLayer {
+    fn list_from(v: &Value) -> Option<Vec<Self>> {
+        serde_json::from_value(v.clone()).ok()
+    }
+    fn list_to(l: &[Self]) -> Value {
+        to_json!(l)
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -155,6 +164,12 @@ impl Item for TerrainLayer {
 }
 
 impl Item for CaveLayer {
+    fn list_from(v: &Value) -> Option<Vec<Self>> {
+        serde_json::from_value(v.clone()).ok()
+    }
+    fn list_to(l: &[Self]) -> Value {
+        to_json!(l)
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -194,12 +209,12 @@ impl Item for CaveLayer {
 
 /// The stack of the document (empty when the key is absent).
 pub fn read<T: Item>(cur: &Value, st: &Stack) -> Vec<T> {
-    get(cur, &st.list_path()).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    get(cur, &st.list_path()).and_then(T::list_from).unwrap_or_default()
 }
 
 /// The edit that puts `list` on the owner.
 pub fn write<T: Item>(st: &Stack, list: &[T]) -> Op {
-    Op::Set(st.list_path(), to_json!(list))
+    Op::Set(st.list_path(), T::list_to(list))
 }
 
 /// Rebuilds a list from `(old position, layer)` pairs; every layer that moved keeps its noise.
