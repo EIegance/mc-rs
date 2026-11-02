@@ -45,6 +45,7 @@ ENCH-4 table server, ENCH-5 `ench_ext::anvil` and the anvil branch, ENCH-6 Rust 
 | `table.cost.max` | 10 | levels | 0..1000 | cost at the top of the scale (4.1: `cost(L)` = 10 at L = 30) | ENCH-2 |
 | `table.cost.offer-cap` | 30 | offer level L | 2..1000 | the offer level at which the cost reaches `table.cost.max` (4.1 clamps L to 1..30) | ENCH-2 |
 | `table.lapis.1` / `.2` / `.3` | 1 / 2 / 3 | lapis per option | 0..64 | lapis taken by the option in that position | ENCH-4 |
+| `table.unbreaking-any` | true | bool | - | true: Unbreaking can roll at the table on every damageable item (swords, armour, bows, tools), as in modern; false: tools only, as in 1.6.4 (user 2026-11-02) | ENCH |
 | `table.books` | false | bool | - | true: books are accepted at the table again (vanilla route) | ENCH-4 |
 | `table.vanilla-clients` | inventory-lapis | enum | inventory-lapis, refuse, vanilla | what a vanilla client gets: lapis from its inventory (default), no table (`refuse`, one chat line), or the vanilla table with the cost as its number (`vanilla`) | ENCH-4 |
 | `weight.<enchantment>` | vanilla weight (Protection 10, ...) | weight | 0..1000000 | selection weight at the extended table only (mobs and villagers keep vanilla) | ENCH-2 |
