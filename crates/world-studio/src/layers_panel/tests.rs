@@ -34,12 +34,6 @@ fn apply(e: &mut Editor, op: Option<Op>, now: f64) {
     }
 }
 
-fn apply_all(e: &mut Editor, ops: Vec<Op>, now: f64) {
-    for op in ops {
-        apply(e, Some(op), now);
-    }
-}
-
 fn biome_layers(e: &Editor) -> Vec<TerrainLayer> {
     e.cfg().gen.band_biomes[0].layers.clone()
 }

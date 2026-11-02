@@ -543,12 +543,11 @@ pub fn solo_config(ctx: &egui::Context, gen: &GenConfig) -> Option<GenConfig> {
         for (j, l) in c.carvers.extra.get_mut(i)?.cave_layers.iter_mut().enumerate() {
             l.visible = j == s.layer;
         }
-    } else if let Some(i) = index_in(&s.owner, "deep.carvers.extra[") {
+    } else {
+        let i = index_in(&s.owner, "deep.carvers.extra[")?;
         for (j, l) in c.deep.carvers.extra.get_mut(i)?.cave_layers.iter_mut().enumerate() {
             l.visible = j == s.layer;
         }
-    } else {
-        return None;
     }
     Some(c)
 }
