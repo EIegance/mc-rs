@@ -100,7 +100,11 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
         let view = server.net().chunk_within_view(bob, cx, cz);
         let pending = server.net().players[bob].pending_chunks.len();
         let (ad, bd) = (server.net().players[alice].dim, server.net().players[bob].dim);
-        panic!("DIAG2 alice {ap:?} dim {ad} chunk ({cx},{cz}) bob {bp:?} dim {bd} view {view} pending {pending}");
+        let tracked = server.net().entity_map.entities.get(&nid).map(|t| t.is_some());
+        let tracked_count = server.net().entity_map.entities.key_list().len();
+        let alice_eid = server.net().players[alice].eid;
+        let in_world = server.with_net_in(0, |_n, w| (w.player_ids.len(), w.entity_map.contains_key(&alice_eid)));
+        panic!("DIAG2 alice {ap:?} dim {ad} chunk ({cx},{cz}) bob {bp:?} dim {bd} view {view} pending {pending} nid {nid} tracked {tracked:?} tracked_count {tracked_count} overworld players/alice {in_world:?}");
     }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
