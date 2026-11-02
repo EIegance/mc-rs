@@ -312,8 +312,8 @@ fn the_volcano_rises_gradually_and_its_hollow_is_open_to_the_sky_with_lava_only_
         let (x, z) = ((rx as i32).rem_euclid(16) as usize, (rz as i32).rem_euclid(16) as usize);
         let col = &raw.blocks[(x * 16 + z) * 256..][..256];
         let lava_top: usize = 18 + 5;
-        for y in (lava_top + 1)..250 {
-            assert_eq!(col[y], 0, "the axis is closed at y {y}");
+        for (y, &b) in col.iter().enumerate().take(250).skip(lava_top + 1) {
+            assert_eq!(b, 0, "the axis is closed at y {y}");
         }
         // lava only deep (below the pool's top), over the 5 x 5 chunks round the centre; the hollow's lava is really there
         let (mut pool, mut high_lava) = (0, 0);
