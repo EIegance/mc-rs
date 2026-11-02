@@ -82,13 +82,26 @@ pub struct PortalPos {
 #[derive(Clone, Debug)]
 pub struct PortalForcer {
     pub(crate) random: JavaRandom,
+    /// The overworld's forcer is made before its world knows its seed (`PortalForcer(world)` is `new Random(world.getSeed())`): the first use
+    /// seeds it from the chunk source's seed.
+    pub(crate) seed_pending: bool,
     pub(crate) cache: HashMap<i64, PortalPos>,
     pub(crate) cache_keys: Vec<i64>,
 }
 
 impl PortalForcer {
     pub fn new(seed: i64) -> Self {
-        Self { random: JavaRandom::new(seed), cache: HashMap::new(), cache_keys: Vec::new() }
+        Self { random: JavaRandom::new(seed), seed_pending: false, cache: HashMap::new(), cache_keys: Vec::new() }
+    }
+
+    /// A forcer whose Random takes the world's seed when it is first needed (see `seed_pending`).
+    pub fn with_world_seed() -> Self {
+        Self { seed_pending: true, ..Self::new(0) }
+    }
+
+    /// The cache in insertion order: (key, x, y, z, last use) - a view for the differential tests.
+    pub fn cache_snapshot(&self) -> Vec<(i64, i32, i32, i32, i64)> {
+        self.cache_keys.iter().map(|k| self.cache.get(k).map_or((*k, 0, 0, 0, -1), |p| (*k, p.x, p.y, p.z, p.last_use))).collect()
     }
 }
 
@@ -390,6 +403,11 @@ impl World {
         let iz = crate::math_helper::floor_d(ez);
         let (mut bx, mut by, mut bz) = (ix, iy, iz);
         let mut bdir = 0;
+        if self.portal_forcer.seed_pending {
+            self.portal_forcer.seed_pending = false;
+            let seed = self.source.as_ref().map_or(0, |src| src.seed);
+            self.portal_forcer.random = JavaRandom::new(seed);
+        }
         let start = self.portal_forcer.random.next_int_bounded(4);
         let height = self.dimension_height();
         for x in ix - range..=ix + range {

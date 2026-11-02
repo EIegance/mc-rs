@@ -56,15 +56,22 @@ pub fn run_nether(golden: &str, ticks_expected: usize, expect_log: &[&str], hook
 
 /// [`run_nether`] for a world of seed `seed`, with `spawn_monsters` as server.properties had it.
 pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> (usize, usize) {
-    run_nether_inner(golden, seed, spawn_monsters, ticks_expected, expect_log, true, hook)
+    run_nether_inner(golden, seed, spawn_monsters, ticks_expected, expect_log, true, &mut |_, _| {}, hook)
 }
 
 /// [`run_nether`] for a scenario in which the player never leaves the overworld (nobody is in the Nether).
 pub fn run_nether_stay(golden: &str, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> usize {
-    run_nether_inner(golden, 3, false, ticks_expected, expect_log, false, hook).0
+    run_nether_inner(golden, 3, false, ticks_expected, expect_log, false, &mut |_, _| {}, hook).0
 }
 
-fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], needs_nether: bool, hook: TickHook) -> (usize, usize) {
+/// [`run_nether`] with `pre` run right after each tick has been run, before anything is compared (a scenario's own state checks: they name
+/// the first difference before the packets and entities do).
+pub fn run_nether_pre(golden: &str, ticks_expected: usize, expect_log: &[&str], pre: TickHook, hook: TickHook) -> (usize, usize) {
+    run_nether_inner(golden, 3, false, ticks_expected, expect_log, true, pre, hook)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], needs_nether: bool, pre: TickHook, hook: TickHook) -> (usize, usize) {
     let mut run = start_seeded(golden, seed);
     run.server.world.spawn_animals = true;
     run.server.world.spawn_monsters = spawn_monsters;
@@ -81,11 +88,16 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
+    // (the identity hashes of the attribute sets of the mobs the probe's world generation made: `attrhash i:nid i:h1 i:h2`)
+    for r in run.records.iter().filter(|r| r.op == "attrhash").cloned().collect::<Vec<_>>() {
+        run.server.net().attr_hashes.entry(r.v(0).i()).or_insert((r.v(1).i(), r.v(2).i()));
+    }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
     assert_eq!(states.len(), ticks_expected);
+    let mut exp_rand: Option<(i64, i64)> = None;
     let mut total = 0usize;
     let mut in_nether = 0;
     // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
@@ -137,6 +149,11 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 Some(B::Chest(c)) => c.inventory[r.v(4).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
                 other => panic!("not a container of the Nether: {other:?}"),
             });
+        }
+        // a console line the scenario queues (D208: console i:tick u:<UTF-16>; it runs at the end of the tick's worlds)
+        for r in run.records.at_tick(t).filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let line = String::from_utf16(r.units(1)).expect("a console line");
+            run.server.net().pending_console.push(line);
         }
         // the mobs the probe makes in the Nether
         for r in run.records.at_tick(t).filter(|r| r.op == "nmob"&& r.v(0).i() == t).cloned().collect::<Vec<_>>() {
@@ -220,6 +237,7 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
             run.server.net().attr_hashes.entry(nid).or_insert((1, 2));
         }
         run.server.tick();
+        pre(&mut run, t);
         // the entities added to the Nether this tick, in order (the original's `entadd` of the Nether's listener: not the player)
         {
             let want: Vec<i32> = run.records.at_tick(t).filter(|r| r.op == "nadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
@@ -241,6 +259,13 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 eprintln!("the port added: {log:#?}");
             }
             assert_eq!(have, want, "tick {t}: the entities added to the Nether");
+        }
+        // the JVM-wide randoms, where the scenario records them (`mrand i:tick l:Math.random seed l:Randoms made`, when they changed)
+        if let Some(r) = run.records.at_tick(t).find(|r| r.op == "mrand" && r.v(0).i() == t).cloned() {
+            exp_rand = Some((r.v(1).l(), r.v(2).l()));
+        }
+        if let Some(e) = exp_rand {
+            assert_eq!((run.server.world.math_random.internal_seed(), run.server.world.entity_randoms), e, "tick {t}: Math.random's seed, Randoms made");
         }
         check_world(&mut run, k);
         compare_estates(&run.records, &mut run.server.world, t);
@@ -358,7 +383,10 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
     }
     let log = run.server.with_nether(|w| w.portal_log.clone());
     eprintln!("portal forcer: the Nether {:?}, the overworld {:?}", log, run.server.world.portal_log);
-    assert_eq!(log, expect_log, "the PortalForcer's paths in the Nether");
+    // (`["*"]`: the scenario checks the forcers itself)
+    if expect_log != ["*"] {
+        assert_eq!(log, expect_log, "the PortalForcer's paths in the Nether");
+    }
     assert!(!needs_nether || in_nether > 40, "the player spent {in_nether} ticks in the Nether");
     (total, in_nether)
 }
