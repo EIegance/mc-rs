@@ -128,9 +128,9 @@ pub enum CurveSource {
     Interior { cap: f32 },
     /// The offset the stack below has made at the column (blocks).
     HeightSoFar,
-    /// Reserved (WG-SURF2): blocks from the nearest ocean column.
+    /// Blocks from the nearest ocean column, up to `cap` (WG-REGION).
     OceanDistance { cap: f32 },
-    /// Reserved (WG-REGION): a region field.
+    /// A region field (`radial`, `edge`, `axis`, `along`, `inside`; `"2:edge"` = the second region definition only) (WG-REGION).
     Region { field: String },
 }
 
@@ -158,9 +158,9 @@ pub enum LayerMask {
     Interior { start: f32, full: f32 },
     /// Reserved (WG-REGION): the share of other biomes.
     Biome { ids: Vec<i32>, #[serde(default, skip_serializing_if = "is_false")] share: bool },
-    /// Reserved (WG-SURF2): blocks from the ocean.
+    /// Blocks from the ocean: 1 inside `min..=max`, easing to 0 over `fade` outside (WG-REGION).
     OceanDistance { min: f32, max: f32, #[serde(default, skip_serializing_if = "is_zero")] fade: f32 },
-    /// Reserved (WG-REGION): a region field.
+    /// A region field in `min..=max` (see [`CurveSource::Region`]), easing to 0 over `fade` outside (WG-REGION).
     Region { field: String, min: f32, max: f32, #[serde(default, skip_serializing_if = "is_zero")] fade: f32 },
     /// Reserved (ST-LAYERS-UI): a painted stamp.
     Painted { stamp: String },
@@ -169,8 +169,7 @@ pub enum LayerMask {
 impl LayerMask {
     fn reserved(&self) -> Option<&'static str> {
         match self {
-            LayerMask::Biome { .. } | LayerMask::Region { .. } => Some("regions (WG-REGION)"),
-            LayerMask::OceanDistance { .. } => Some("distance fields (WG-SURF2)"),
+            LayerMask::Biome { .. } => Some("biome shares (a later slice)"),
             LayerMask::Painted { .. } => Some("painted masks (ST-LAYERS-UI)"),
             _ => None,
         }
@@ -489,10 +488,14 @@ fn value_node(
                 CurveSource::Interior { cap } => cx.add(NodeKind::InteriorDistance, &[("cap", *cap as f64)], &[]),
                 CurveSource::HeightSoFar => acc.unwrap_or_else(|| cx.constant(0.0)),
                 CurveSource::Y => unreachable!("the height warp is handled before"),
-                CurveSource::OceanDistance { .. } | CurveSource::Region { .. } => {
-                    cx.err("this curve input arrives with a later slice (distance fields, regions)");
-                    return None;
-                }
+                CurveSource::OceanDistance { cap } => cx.add(NodeKind::OceanDistance, &[("cap", cap.clamp(4.0, MAX_INTERIOR) as f64)], &[]),
+                CurveSource::Region { field } => match region_node(cx, field) {
+                    Some(n) => n,
+                    None => {
+                        cx.err(format!("unknown region field \"{field}\" (use radial, edge, axis, along or inside, optionally as \"2:radial\")"));
+                        return None;
+                    }
+                },
             };
             cx.add_curve(NodeKind::Curve, &[("smooth", f64::from(*smooth))], &[("in", src)], points.clone())
         }
@@ -570,6 +573,12 @@ fn splice(cx: &mut Cx, g: &Graph, gap: &mut Option<u16>, damp: &mut Option<u16>,
     })
 }
 
+/// A region-field node for `"radial"` / `"2:edge"`; `None` for a name that does not parse.
+fn region_node(cx: &mut Cx, field: &str) -> Option<u16> {
+    let (f, n) = crate::regions::RegionField::parse(field)?;
+    Some(cx.add(NodeKind::RegionField, &[("field", f.index() as f64), ("region", n as f64)], &[]))
+}
+
 /// `1` when the layer is plain; else the strength x mask node.
 fn mask_factor(cx: &mut Cx, l: &TerrainLayer, i: usize, acc: Option<u16>) -> Option<u16> {
     let mut m: Option<u16> = None;
@@ -596,6 +605,18 @@ fn mask_factor(cx: &mut Cx, l: &TerrainLayer, i: usize, acc: Option<u16>) -> Opt
                 let cap = full.clamp(4.0, MAX_INTERIOR) as f64;
                 let d = cx.add(NodeKind::InteriorDistance, &[("cap", cap)], &[]);
                 cx.add(NodeKind::Remap, &[("in_lo", *start as f64), ("in_hi", (*full + l.feather) as f64), ("out_lo", 0.0), ("out_hi", 1.0), ("clamp", 1.0)], &[("in", d)])
+            }
+            LayerMask::OceanDistance { min, max, fade } => {
+                let cap = (*max + *fade + l.feather + 4.0).clamp(4.0, MAX_INTERIOR) as f64;
+                let d = cx.add(NodeKind::OceanDistance, &[("cap", cap)], &[]);
+                cx.add(NodeKind::HeightMask, &[("lo", *min as f64), ("hi", *max as f64), ("falloff", (*fade + l.feather) as f64)], &[("in", d)])
+            }
+            LayerMask::Region { field, min, max, fade } => {
+                let Some(f) = region_node(cx, field) else {
+                    cx.err(format!("unknown region field \"{field}\" (use radial, edge, axis, along or inside, optionally as \"2:radial\")"));
+                    continue;
+                };
+                cx.add(NodeKind::HeightMask, &[("lo", *min as f64), ("hi", *max as f64), ("falloff", (*fade + l.feather) as f64)], &[("in", f)])
             }
             other => {
                 cx.err(format!("this mask arrives with a later slice: {}", other.reserved().unwrap_or("?")));
@@ -767,6 +788,25 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                         out.push((format!("{q}.full"), "full must be at least 4 above start".into()));
                     }
                 }
+                LayerMask::OceanDistance { min, max, fade } => {
+                    range(&mut out, format!("{q}.min"), "min", *min as f64, 0.0, MAX_INTERIOR as f64);
+                    range(&mut out, format!("{q}.max"), "max", *max as f64, 0.0, MAX_INTERIOR as f64);
+                    range(&mut out, format!("{q}.fade"), "fade", *fade as f64, 0.0, MAX_INTERIOR as f64);
+                    if min > max {
+                        out.push((q.clone(), format!("min ({min}) must not be above max ({max})")));
+                    }
+                }
+                LayerMask::Region { field, min, max, fade } => {
+                    if crate::regions::RegionField::parse(field).is_none() {
+                        out.push((format!("{q}.field"), format!("unknown region field \"{field}\" (radial, edge, axis, along or inside; \"2:radial\" = the second region only)")));
+                    }
+                    range(&mut out, format!("{q}.min"), "min", *min as f64, -1.0e5, 1.0e5);
+                    range(&mut out, format!("{q}.max"), "max", *max as f64, -1.0e5, 1.0e5);
+                    range(&mut out, format!("{q}.fade"), "fade", *fade as f64, 0.0, 1.0e5);
+                    if min > max {
+                        out.push((q.clone(), format!("min ({min}) must not be above max ({max})")));
+                    }
+                }
                 other => out.push((q, format!("this mask arrives with a later slice: {}", other.reserved().unwrap_or("?")))),
             }
         }
@@ -790,7 +830,12 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                         }
                     }
                     CurveSource::HeightSoFar => {}
-                    CurveSource::OceanDistance { .. } | CurveSource::Region { .. } => out.push((format!("{k}.input"), "this curve input arrives with a later slice (distance fields, regions)".into())),
+                    CurveSource::OceanDistance { cap } => range(&mut out, format!("{k}.input.cap"), "cap", *cap as f64, 4.0, MAX_INTERIOR as f64),
+                    CurveSource::Region { field } => {
+                        if crate::regions::RegionField::parse(field).is_none() {
+                            out.push((format!("{k}.input.field"), format!("unknown region field \"{field}\" (radial, edge, axis, along or inside; \"2:radial\" = the second region only)")));
+                        }
+                    }
                 }
                 curve_problems(&mut out, &k, points, 1);
             }
@@ -1557,8 +1602,14 @@ mod tests {
         assert!(p.iter().any(|(path, m)| path == "layers[1]" && m.contains("only one peak")), "{p:?}");
         // reserved masks and inputs
         let mut r = noise.clone();
-        r.masks = vec![LayerMask::Region { field: "radial".into(), min: 0.0, max: 1.0, fade: 0.0 }];
-        assert!(problems(&[r], 63, 256).iter().any(|(path, m)| path == "layers[0].masks[0]" && m.contains("later slice")));
+        r.masks = vec![LayerMask::Painted { stamp: "x".into() }];
+        assert!(problems(&[r.clone()], 63, 256).iter().any(|(path, m)| path == "layers[0].masks[0]" && m.contains("later slice")));
+        // the region and ocean distance masks are live (WG-REGION); a bad field name is named
+        r.masks = vec![LayerMask::Region { field: "radial".into(), min: 0.0, max: 1.0, fade: 0.0 }, LayerMask::OceanDistance { min: 0.0, max: 64.0, fade: 8.0 }];
+        assert_eq!(problems(&[r.clone()], 63, 256), vec![]);
+        assert!(compile_terrain(&[r.clone()]).is_ok());
+        r.masks = vec![LayerMask::Region { field: "nope".into(), min: 0.0, max: 1.0, fade: 0.0 }];
+        assert!(problems(&[r], 63, 256).iter().any(|(path, _)| path == "layers[0].masks[0].field"));
         // too many layers, strength outside the range
         let many = vec![noise.clone(); MAX_LAYERS + 1];
         assert!(problems(&many, 63, 256).iter().any(|(path, _)| path == "layers"));

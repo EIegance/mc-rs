@@ -1306,6 +1306,10 @@ impl Validator<'_> {
             }
             self.float(&format!("{path}.size"), s.size, crate::types::BIOME_SIZE_MIN, crate::types::BIOME_SIZE_MAX);
         }
+        // (WG-REGION) regions, shore variants and per-biome river handling
+        for (path, message) in crate::regions::problems(l, &known) {
+            self.err(&path, message);
+        }
     }
 
     fn extras_features_structures(&mut self, c: &GenConfig) {

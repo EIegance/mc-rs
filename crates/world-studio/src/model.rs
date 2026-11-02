@@ -61,7 +61,18 @@ pub fn get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 /// Replaces the value at `path`, which must exist (an edit never adds a key).
 pub fn set(v: &mut Value, path: &str, new: Value) -> Result<(), String> {
     let mut cur = v;
-    for seg in parse_path(path)? {
+    let segs = parse_path(path)?;
+    let last = segs.len().saturating_sub(1);
+    for (n, seg) in segs.into_iter().enumerate() {
+        // (WG-REGION) a key the document leaves out while it is empty (`layers.regions`) is created by the first edit
+        if n == last && n > 0 {
+            if let (Seg::Key(k), Some(o)) = (&seg, cur.as_object_mut()) {
+                if !o.contains_key(k) {
+                    o.insert(k.clone(), new);
+                    return Ok(());
+                }
+            }
+        }
         cur = match seg {
             Seg::Key(k) => cur.get_mut(&k),
             Seg::Idx(i) => cur.get_mut(i),

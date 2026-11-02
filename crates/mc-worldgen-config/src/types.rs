@@ -346,6 +346,17 @@ pub struct LayerConfig {
     /// (vanilla) = every biome as the stack makes it; left out of the hash while empty (like the placement lists). Doc: `docs/extensions/wg-biome-size.md`.
     #[serde(default)]
     pub biome_sizes: Vec<BiomeSize>,
+    /// Rare multi-biome regions (WG-REGION, `docs/extensions/worldgen/PRESETS-2.md` 3.1). Empty (vanilla) = no region layer object in the stack; left out
+    /// of the file and the hash while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<crate::regions::RegionDef>,
+    /// Shore variants (WG-REGION, 3.3): the land within some width of the ocean becomes another biome along chosen stretches of coast (cliff coasts).
+    /// Empty = the vanilla beach strip alone; left out while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shore_variants: Vec<crate::regions::ShoreVariant>,
+    /// River handling per biome (normal / avoid / valley / canyon). Empty = vanilla rivers everywhere; left out while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub biome_rivers: Vec<crate::regions::BiomeRivers>,
     /// WG-F3, the Studio's test bed only: one biome forced into a disc of the layer stack's output. Never serialised, never part of the hash, never set
     /// by a server or a saved world; `None` (always, outside the Studio's builder preview) builds the stack of the config alone.
     #[serde(skip)]
@@ -490,6 +501,9 @@ impl LayerConfig {
             rare_variants: Vec::new(),
             sub_biomes: Vec::new(),
             biome_sizes: Vec::new(),
+            regions: Vec::new(),
+            shore_variants: Vec::new(),
+            biome_rivers: Vec::new(),
             test_bed: None,
         }
     }

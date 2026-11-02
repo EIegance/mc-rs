@@ -6,6 +6,7 @@
 //! The output is, per column, the biome's height offset in blocks (before the share weighting), the shortfall of a peak height, the noise
 //! damping and the overhang; `Shaping::apply_terms` weights them by the biome's share exactly like the classic terms.
 
+use super::regions::RegionCol;
 use super::shaping::{salt, terrace, Octaves, PEAK_LIFT, PEAK_REACH};
 use mc_worldgen_config::{CurveInput, Graph, HeightCurve, InteriorRise, NodeKind};
 
@@ -13,6 +14,10 @@ enum Op {
     Height,
     Roughness,
     Dist,
+    /// WG-REGION: the ocean distance (the cap, used when the context carries no field: the Studio's thumbnails read half of it).
+    Ocean(f64),
+    /// WG-REGION: a region field (index into `RegionField::ALL`) of the region definition `.1` (0 = any).
+    Region(usize, u32),
     Pos(bool),
     Const(f64),
     /// A normalised noise (index into the noises), shape 0 plain / 1 ridged / 2 billow, amplitude.
@@ -72,6 +77,9 @@ pub(super) struct ColumnCtx<'a> {
     /// Interior distance per column (blocks) and the own noise biome id of each (empty without an interior field).
     pub dist: &'a [f32],
     pub own: &'a [i32],
+    /// WG-REGION: the ocean distance per column (blocks) and the region fields per column; empty = not computed (the graph reads neutral numbers).
+    pub ocean: &'a [f32],
+    pub regions: &'a [RegionCol],
     pub biome: usize,
     /// The grid origin in noise cells and its size.
     pub x: i32,
@@ -136,6 +144,8 @@ impl TerrainGraph {
                 NodeKind::BiomeHeight => Op::Height,
                 NodeKind::BiomeRoughness => Op::Roughness,
                 NodeKind::InteriorDistance => Op::Dist,
+                NodeKind::OceanDistance => Op::Ocean(p("cap")),
+                NodeKind::RegionField => Op::Region((p("field") as usize).min(4), p("region") as u32),
                 NodeKind::Position => Op::Pos(p("axis") == 0.0),
                 NodeKind::Constant => Op::Const(p("value")),
                 NodeKind::Noise => {
@@ -218,7 +228,9 @@ impl TerrainGraph {
         let (h0, v, stretch) = (pad(c.h0), pad(c.v), pad(c.stretch));
         let dist: Vec<f32> = if c.dist.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.dist[at(k)]).collect() };
         let own: Vec<i32> = if c.own.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.own[at(k)]).collect() };
-        let ext = ColumnCtx { h0: &h0, v: &v, stretch: &stretch, dist: &dist, own: &own, biome: c.biome, x: c.x - 1, z: c.z - 1, sx: ew, sz: eh, sea: c.sea, spacing: c.spacing };
+        let ocean: Vec<f32> = if c.ocean.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.ocean[at(k)]).collect() };
+        let regions: Vec<RegionCol> = if c.regions.is_empty() { Vec::new() } else { (0..ew * eh).map(|k| c.regions[at(k)]).collect() };
+        let ext = ColumnCtx { h0: &h0, v: &v, stretch: &stretch, dist: &dist, own: &own, ocean: &ocean, regions: &regions, biome: c.biome, x: c.x - 1, z: c.z - 1, sx: ew, sz: eh, sea: c.sea, spacing: c.spacing };
         let out = self.run_grid(&ext);
         let crop = |src: &[f64]| -> Vec<f64> { (0..c.sx * c.sz).map(|k| src[((k / c.sz) + 1) * eh + (k % c.sz) + 1]).collect() };
         GraphOut { offset: crop(&out.offset), gap: crop(&out.gap), damp: crop(&out.damp), over: crop(&out.over) }
@@ -238,6 +250,16 @@ impl TerrainGraph {
                 Op::Dist => {
                     for (i, d) in dst.iter_mut().enumerate() {
                         *d = if c.dist.is_empty() || c.own.get(i).is_none_or(|&b| b.clamp(0, 255) as usize != c.biome) { 0.0 } else { c.dist[i] as f64 };
+                    }
+                }
+                Op::Ocean(cap) => {
+                    for (i, d) in dst.iter_mut().enumerate() {
+                        *d = c.ocean.get(i).map_or(*cap * 0.5, |&v| v as f64);
+                    }
+                }
+                Op::Region(field, def) => {
+                    for (i, d) in dst.iter_mut().enumerate() {
+                        *d = c.regions.get(i).map_or(mc_worldgen_config::RegionField::ALL[*field].outside(), |r| r.field(*field, *def)) as f64;
                     }
                 }
                 Op::Pos(is_x) => {
@@ -451,6 +473,8 @@ pub fn terrain_graph_preview(cfg: &crate::gen_config::GenConfig, seed: i64, biom
         stretch: &stretch,
         dist: &dist,
         own: &own,
+        ocean: &[],
+        regions: &[],
         biome: biome.clamp(0, 255) as usize,
         x: (x0 / spacing).round() as i32,
         z: (z0 / spacing).round() as i32,

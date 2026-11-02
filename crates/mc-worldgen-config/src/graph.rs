@@ -44,6 +44,10 @@ pub enum NodeKind {
     BiomeHeight,
     BiomeRoughness,
     InteriorDistance,
+    /// WG-REGION: blocks from the nearest ocean column (a distance field of the noise-biome grid).
+    OceanDistance,
+    /// WG-REGION: a field of the region the column lies in (radial, edge, axis, along, inside).
+    RegionField,
     Position,
     Constant,
     Noise,
@@ -133,10 +137,12 @@ const AB: &[InputSpec] = &[inp("a", "A", true), inp("b", "B", true)];
 const BIG: f64 = 100_000.0;
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 29] = [
+    pub const ALL: [NodeKind; 31] = [
         NodeKind::BiomeHeight,
         NodeKind::BiomeRoughness,
         NodeKind::InteriorDistance,
+        NodeKind::OceanDistance,
+        NodeKind::RegionField,
         NodeKind::Position,
         NodeKind::Constant,
         NodeKind::Noise,
@@ -196,6 +202,33 @@ impl NodeKind {
                 params: &[pn("cap", "Cap (blocks)", 128.0, 4.0, 512.0, "The distance field stops growing here (use at least the full-rise distance of a Rise node).")],
                 curve: false,
             };
+                &S
+            }
+            NodeKind::OceanDistance => {
+                const S: KindSpec = KindSpec {
+                    title: "Ocean distance",
+                    group: "Inputs",
+                    tip: "How many blocks the column lies from the nearest ocean column (0 in the ocean itself), capped.",
+                    domain: Terrain,
+                    inputs: &[],
+                    params: &[pn("cap", "Cap (blocks)", 128.0, 4.0, 512.0, "The distance field stops growing here (use at least the widest range you read).")],
+                    curve: false,
+                };
+                &S
+            }
+            NodeKind::RegionField => {
+                const S: KindSpec = KindSpec {
+                    title: "Region field",
+                    group: "Inputs",
+                    tip: "A per-column field of the region the column lies in: radial (0 centre .. 1 edge), edge (blocks to the edge), axis (signed blocks from the ridge line), along (0..1 along it), inside (feathered 0..1). Outside every region: radial 1, the rest 0.",
+                    domain: Terrain,
+                    inputs: &[],
+                    params: &[
+                        pc("field", "Field", 0.0, &["Radial", "Edge", "Axis", "Along", "Inside"], "Which field."),
+                        pi("region", "Region (0 = any)", 0.0, 0.0, 12.0, "Which region definition (1 = the first in layers.regions); 0 = whichever region the column is in."),
+                    ],
+                    curve: false,
+                };
                 &S
             }
             NodeKind::Position => {
@@ -594,7 +627,7 @@ impl Graph {
                 continue;
             }
             let Some(n) = self.node(i) else { continue };
-            if matches!(n.kind, NodeKind::BiomeHeight | NodeKind::BiomeRoughness | NodeKind::InteriorDistance | NodeKind::Rise | NodeKind::Peak) || (n.kind == NodeKind::Terrace && n.param("world") == 1.0) {
+            if matches!(n.kind, NodeKind::BiomeHeight | NodeKind::BiomeRoughness | NodeKind::InteriorDistance | NodeKind::OceanDistance | NodeKind::RegionField | NodeKind::Rise | NodeKind::Peak) || (n.kind == NodeKind::Terrace && n.param("world") == 1.0) {
                 return false;
             }
             stack.extend(n.inputs.values().copied());
@@ -611,6 +644,22 @@ impl Graph {
             .filter(|n| n.kind == NodeKind::InteriorDistance)
             .map(|n| (n.param("cap") as f32).clamp(4.0, crate::shaping::MAX_INTERIOR))
             .fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))))
+    }
+
+    /// WG-REGION: the widest ocean distance (blocks) the graph reads (`None` without an ocean distance node).
+    pub fn ocean_cap(&self) -> Option<f32> {
+        let order = self.eval_order().ok()?;
+        order
+            .into_iter()
+            .map(|i| &self.nodes[i])
+            .filter(|n| n.kind == NodeKind::OceanDistance)
+            .map(|n| (n.param("cap") as f32).clamp(4.0, crate::shaping::MAX_INTERIOR))
+            .fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))))
+    }
+
+    /// WG-REGION: whether the graph reads a region field.
+    pub fn reads_regions(&self) -> bool {
+        self.eval_order().is_ok_and(|o| o.into_iter().any(|i| self.nodes[i].kind == NodeKind::RegionField))
     }
 
     /// The problems of the graph as `(path under the graph, message)`; empty = valid. `domain` is [`Domain::Terrain`] or [`Domain::Cave`].
