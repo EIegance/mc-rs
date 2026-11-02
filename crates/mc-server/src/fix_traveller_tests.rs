@@ -93,6 +93,15 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     // travel call: the log since the clear is read after the second tick)
     server.tick();
     let spawn = spawned(&mut server, bob, nid);
+    if !spawn {
+        let ap = place(&mut server, alice);
+        let bp = place(&mut server, bob);
+        let (cx, cz) = ((ap.0 / 16.0).floor() as i32, (ap.2 / 16.0).floor() as i32);
+        let view = server.net().chunk_within_view(bob, cx, cz);
+        let pending = server.net().players[bob].pending_chunks.len();
+        let (ad, bd) = (server.net().players[alice].dim, server.net().players[bob].dim);
+        panic!("DIAG2 alice {ap:?} dim {ad} chunk ({cx},{cz}) bob {bp:?} dim {bd} view {view} pending {pending}");
+    }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
