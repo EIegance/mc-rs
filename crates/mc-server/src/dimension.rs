@@ -172,6 +172,11 @@ impl Net {
             with_player(world, new_eid, |w, p| w.portal_on_dimension_changed(p, ox, oy, oz, oyaw));
             self.drain_entity_events(world);
         }
+        // the extension `fix-traveller-position`: the watchers the spawn packet reached get the placed position (a limbo player has no
+        // tracker entry here: the `else` branch above is the placed one)
+        if from != 1 && alive && self.fix_traveller_position {
+            self.tracker_sync_placed_player(world, nid);
+        }
         // onChangedDimension's second half: the new chunk map takes the player, the chunk it stands in is loaded
         let (x, y, z, yaw, pitch) = match &world.entity_map[&new_eid] {
             Entity::Player(p) => (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch),

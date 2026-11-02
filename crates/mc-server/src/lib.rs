@@ -53,6 +53,8 @@ pub mod chunk_pace_net;
 pub mod far_ring;
 #[cfg(test)]
 mod far_ring_tests;
+#[cfg(test)]
+mod fix_traveller_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
@@ -424,6 +426,9 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
     pub stats_survival_only: bool,
+    pub fix_traveller_position: bool,
+    /// `fix-traveller-position` (extension, default on in the servers, off in the core): a player who changed dimension is put at its
+    /// placed position for its watchers at once (`tracker_sync_placed_player`); off is vanilla's misplaced spawn.
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
@@ -588,6 +593,7 @@ impl Net {
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
+            fix_traveller_position: false,
             ench_config: None,
             modern_trapdoors: false,
             backports: mc_backports::Backports::none(),

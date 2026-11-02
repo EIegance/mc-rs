@@ -1484,6 +1484,32 @@ impl Net {
         }
     }
 
+    /// The extension `fix-traveller-position` (`Net::fix_traveller_position`; not vanilla): a player the `PortalForcer` has just placed in the
+    /// dimension it changed to. Vanilla sends the watchers its spawn packet at the position it had before the forcer moved it, and the
+    /// tracker's first tick (`ticks == 0`) sends no position packet, so they see it misplaced until its forced teleport, about 400
+    /// evaluations later. Here every watcher that has the spawn packet gets an absolute EntityTeleport at the placed position, and the
+    /// tracker's last position becomes that one, so the relative moves that follow start from it. Off: nothing.
+    pub(crate) fn tracker_sync_placed_player(&mut self, world: &World, nid: i32) {
+        if !self.fix_traveller_position {
+            return;
+        }
+        let Some(eid) = self.entity_map.entities.get(&nid).and_then(|t| t.as_ref()).map(|t| t.eid) else { return };
+        let e = &world.entity_map[&eid];
+        let b = e.base();
+        let size = size_of(b.width);
+        let (x, y, z) = (round_coordinate(size, b.x), floor_d(b.y * 32.0), round_coordinate(size, b.z));
+        let yaw = floor_f(b.yaw * 256.0f32 / 360.0f32);
+        let pitch = floor_f(pitch_of(e) * 256.0f32 / 360.0f32);
+        let t = self.tracked_mut(nid);
+        t.last_x = x;
+        t.last_y = y;
+        t.last_z = z;
+        t.last_yaw = yaw;
+        t.last_pitch = pitch;
+        t.ticks_without_vehicle = 0;
+        self.tracker_send(nid, &EntityTeleport { id: nid, x, y, z, yaw: yaw as i8, pitch: pitch as i8 });
+    }
+
     /// `TrackedEntity.updatePlayers(players)`.
     fn tracker_update_players(&mut self, world: &mut World, nid: i32) {
         let players: Vec<i32> = self.players.iter().filter(|p| world.player_ids.contains(&p.eid)).map(|p| p.network_id).collect();
