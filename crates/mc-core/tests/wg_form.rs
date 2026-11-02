@@ -25,8 +25,7 @@ fn marker(kind: FormationKind) -> Formation {
 }
 
 fn cfg(forms: Vec<Formation>) -> GenConfig {
-    let mut c = GenConfig::default();
-    c.formations = forms;
+    let c = GenConfig { formations: forms, ..GenConfig::default() };
     let issues = mc_worldgen_config::validate(&c);
     assert!(issues.is_empty(), "{issues:?}");
     c
@@ -286,7 +285,6 @@ fn a_tall_or_buried_formation_does_not_crash() {
     loose.radius = [40.0, 48.0];
     loose.spacing = 16;
     loose.noise = Some(FormationNoise { scale: 8.0, amount: 1.0 });
-    let mut c = GenConfig::default();
-    c.formations = vec![loose];
+    let c = GenConfig { formations: vec![loose], ..GenConfig::default() };
     assert!(!mc_worldgen_config::validate(&c).is_empty());
 }

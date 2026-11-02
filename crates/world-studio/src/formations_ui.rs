@@ -17,6 +17,7 @@ const TIP_FOOT: &str = "How far (blocks) the body reaches below the ground at it
 const TIP_FILTER: &str = "Placement masks. Every test that is empty or off passes. The tests read the column at the formation's centre.";
 
 /// The edit that sets formation `i` after `change` (one that does not parse gives `None`).
+#[cfg(test)]
 pub fn edit(cur: &Value, i: usize, change: impl FnOnce(&mut Formation)) -> Option<Op> {
     let path = format!("formations[{i}]");
     let mut f: Formation = serde_json::from_value(get(cur, &path)?.clone()).ok()?;
@@ -281,8 +282,7 @@ mod tests {
         assert_eq!(f.chance, 0.25);
         assert_eq!(f.kind, FormationKind::Butte);
         assert!(edit(&cur, 3, |_| {}).is_none());
-        let mut g = mc_worldgen_config::GenConfig::default();
-        g.formations = vec![sea_stacks(), f];
+        let g = mc_worldgen_config::GenConfig { formations: vec![sea_stacks(), f], ..Default::default() };
         assert!(mc_worldgen_config::validate(&g).is_empty());
     }
 }
