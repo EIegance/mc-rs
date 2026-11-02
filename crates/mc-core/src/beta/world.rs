@@ -429,11 +429,12 @@ impl BWorld {
             return false;
         }
         let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let dbg8 = self.debug_skip & 8 != 0;
         let Some(c) = self.chunk_at_mut(x, z) else { return false };
         let h = c.height[lz << 4 | lx] as i32;
         let i = ix(lx, y as usize, lz);
         let old = c.blocks[i];
-        if old == id && (c.meta[i] == meta || (self.debug_skip & 8 != 0)) {
+        if old == id && (c.meta[i] == meta || dbg8) {
             return false;
         }
         let old_meta = c.meta[i];
