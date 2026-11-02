@@ -214,9 +214,14 @@ fn tiles_of_chunk(c: &BChunk, cx: i32, cz: i32) -> Vec<String> {
 /// The harness: a fresh world, `World.random.setSeed(seed)`, chunks loaded x outer, z inner over [lo, lo + n); each load populates what became ready
 /// (`ChunkCache.loadChunk`).
 fn load_window(seed: i64, lo: i32, n: i32) -> BWorld {
+    load_window_skip(seed, lo, n, 0)
+}
+
+fn load_window_skip(seed: i64, lo: i32, n: i32, skip: u8) -> BWorld {
     let g = BetaGenerator::new(seed);
     let rnd = JavaRandom::new(0);
     let mut w = BWorld::new(seed);
+    w.debug_skip = skip;
     let pop = |w: &mut BWorld, cx: i32, cz: i32| {
         if let Some(c) = w.chunks.get_mut(&(cx, cz)) {
             if c.populated {
