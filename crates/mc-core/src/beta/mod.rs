@@ -11,6 +11,7 @@ pub mod climate;
 pub mod features;
 pub mod noise;
 pub mod populate;
+pub mod region;
 pub mod terrain;
 pub mod world;
 

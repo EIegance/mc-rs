@@ -95,6 +95,18 @@ struct Placed {
     u: [f32; 2],
 }
 
+/// WG-BETA-2: the Beta blend weights of a chunk's columns.
+pub(crate) struct BetaCols {
+    pub shift: i32,
+    pub structures: bool,
+    /// The `inside` field of the Beta region per column (`x | z << 4`; 0 outside it).
+    pub w: [f32; 256],
+    /// Some column is inside a Beta region.
+    pub any: bool,
+    /// Every column has weight 1: the chunk is Beta's own.
+    pub all: bool,
+}
+
 /// A placed region as the volcano cavity carver sees it: the centre, the draws and the hash.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegionAnchor {
@@ -387,6 +399,39 @@ impl RegionSet {
         self.hit(x, z).map(|h| h.def)
     }
 
+    /// WG-BETA-2: the Beta share `(inside 0..1, y shift, structures)` of the block column `(x, z)`; `None` outside every Beta region.
+    pub(crate) fn beta_weight(&mut self, x: f64, z: f64) -> Option<(f32, i32, bool)> {
+        let h = self.hit(x, z)?;
+        let (shift, structures) = self.defs[h.def].interior.beta()?;
+        Some((h.inside, shift, structures))
+    }
+
+    /// WG-BETA-2: the Beta blend weights of the 256 columns of chunk `(cx, cz)` (index `x | z << 4`), a pure function of the world position.
+    /// `None` when no column is in a Beta region. A column of another Beta region with a different `y_shift` than the first one in the chunk gets weight 0
+    /// (two such regions never touch in practice).
+    pub(crate) fn beta_cols(&mut self, cx: i32, cz: i32) -> Option<BetaCols> {
+        self.trim();
+        let mut cols = BetaCols { shift: 0, structures: false, w: [0.0; 256], any: false, all: true };
+        for z in 0..16 {
+            for x in 0..16 {
+                let (bx, bz) = (f64::from(cx) * 16.0 + f64::from(x) + 0.5, f64::from(cz) * 16.0 + f64::from(z) + 0.5);
+                match self.beta_weight(bx, bz) {
+                    Some((w, shift, structures)) if !cols.any || shift == cols.shift => {
+                        if !cols.any {
+                            cols.any = true;
+                            cols.shift = shift;
+                            cols.structures = structures;
+                        }
+                        cols.w[(x | z << 4) as usize] = w;
+                        cols.all &= w >= 1.0;
+                    }
+                    _ => cols.all = false,
+                }
+            }
+        }
+        cols.any.then_some(cols)
+    }
+
     /// The interior biome of region hit `h` at block `(x, z)` (`None` = keep the parent; a private stack is [`stack_id`]).
     fn interior_id(&self, h: &Hit, x: f64, z: f64) -> Option<i32> {
         let p = &self.arena[h.pid];
@@ -411,7 +456,7 @@ impl RegionSet {
                 rings.iter().find(|b| r >= b.from as f64 && r < b.to as f64).map(|b| b.biome)
             }
             RegionInterior::Ridge { bands, .. } => bands.iter().find(|b| h.axis >= b.from && h.axis < b.to).map(|b| b.biome),
-            RegionInterior::Stack { .. } => None,
+            RegionInterior::Stack { .. } | RegionInterior::Beta { .. } => None,
         }
     }
 

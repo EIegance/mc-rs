@@ -45,6 +45,12 @@ impl World {
     /// `OverworldChunkGenerator.populateChunk` of b1.7.3 for chunk (cx, cz), whose three +x / +z neighbours are loaded.
     pub(crate) fn populate_beta(&mut self, cx: i32, cz: i32) {
         let Some(gen) = self.source.as_ref().and_then(|s| s.beta.clone()) else { return };
+        self.populate_beta_shifted(&gen, cx, cz, 0);
+    }
+
+    /// [`populate_beta`](Self::populate_beta) with the Beta ground `shift` blocks away from where b1.7.3 put it (a Beta region of the 1.6.4 generator,
+    /// WG-BETA-2): the model's row `y` is the world's row `y + shift`, so every height, ore level and sea level of the original moves together.
+    pub(crate) fn populate_beta_shifted(&mut self, gen: &std::sync::Arc<crate::beta::BetaGenerator>, cx: i32, cz: i32, shift: i32) {
         // `World.random` of b1.7.3 is unseeded; here it is seeded from the world seed and the chunk, so a world generates the same everywhere
         let world_random = gen.seed ^ (cx as i64).wrapping_mul(341873128712) ^ (cz as i64).wrapping_mul(132897987541);
         let mut before: Window = Vec::with_capacity(4);
@@ -57,29 +63,38 @@ impl World {
                 for x in 0..16usize {
                     for z in 0..16usize {
                         for y in 0..128usize {
-                            let id = chunk.get_block(x as i32, y as i32, z as i32);
+                            let wy = y as i32 + shift;
                             let i = x << 11 | z << 7 | y;
+                            if wy < 0 {
+                                // (below the world: bedrock)
+                                blocks[i] = 7;
+                                continue;
+                            }
+                            let id = chunk.get_block(x as i32, wy, z as i32);
                             // (a block the b1.7.3 world has no idea of reads as stone and is never written back, as it does not change)
                             blocks[i] = if (0..256).contains(&id) { id as u8 } else { 1 };
-                            meta[i] = chunk.get_metadata(x as i32, y as i32, z as i32) as u8;
+                            meta[i] = chunk.get_metadata(x as i32, wy, z as i32) as u8;
                         }
                     }
                 }
                 before.push((key, blocks, meta));
             }
         }
-        let after = run_model(&gen, world_random, cx, cz, &before);
+        let after = run_model(gen, world_random, cx, cz, &before);
         for ((key, blocks0, meta0), (_, blocks1, meta1, _)) in before.iter().zip(after.iter()) {
             for i in 0..32768usize {
                 if blocks1[i] != blocks0[i] || meta1[i] != meta0[i] {
-                    let (x, z, y) = (key.0 * 16 + (i >> 11) as i32, key.1 * 16 + ((i >> 7) & 15) as i32, (i & 127) as i32);
+                    let (x, z, y) = (key.0 * 16 + (i >> 11) as i32, key.1 * 16 + ((i >> 7) & 15) as i32, (i & 127) as i32 + shift);
+                    if y < 0 {
+                        continue;
+                    }
                     self.set_block_with_metadata(x, y, z, blocks1[i] as i32, meta1[i] as i32, 2);
                 }
             }
         }
         for (key, _, _, tiles) in after {
             for ((lx, y, lz), tile) in tiles {
-                let (x, y, z) = (key.0 * 16 + lx as i32, y as i32, key.1 * 16 + lz as i32);
+                let (x, y, z) = (key.0 * 16 + lx as i32, y as i32 + shift, key.1 * 16 + lz as i32);
                 match tile {
                     Tile::Chest(items) => {
                         if self.get_block(x, y, z) != 54 {

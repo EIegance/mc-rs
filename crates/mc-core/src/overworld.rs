@@ -119,6 +119,8 @@ pub struct OverworldGenerator {
     /// WG-VOLC: the region definitions the volcano hollows of the config stand in (1-based, empty = any) and how far a hollow reaches from its
     /// centre (blocks); `None` = the config has no hollow.
     cavity_regions: Option<(Vec<u32>, f64)>,
+    /// WG-BETA-2: the Beta 1.7.3 generator of the regions with the Beta interior (`None` = the config has none; every code path is then the old one).
+    beta_regions: Option<crate::beta::region::BetaRegion>,
 }
 
 /// WG-REGION: the extra per-column numbers of one density grid (all empty for a config that needs none): the ocean distance and region fields of
@@ -206,7 +208,9 @@ impl OverworldGenerator {
         }
         let reads_regions = config.band_biomes.iter().any(|b| b.terrain_graph().is_some_and(|g| g.reads_regions()));
         let cavity_regions = cavity_regions_of(&config.carvers);
-        let regions = regions::RegionSet::new(&config.layers).filter(|_| reads_regions || cavity_regions.is_some() || rivers.as_ref().is_some_and(|r| r.uses_regions)).map(|mut r| {
+        // (WG-BETA-2) the Beta interior of regions; a standalone Beta world (`config.beta`) is made by the chunk source and never reaches this
+        let beta_regions = config.beta.is_none().then(|| config.layers.regions.iter().any(|r| r.interior.beta().is_some())).filter(|b| *b).map(|_| crate::beta::region::BetaRegion::new(seed));
+        let regions = regions::RegionSet::new(&config.layers).filter(|_| reads_regions || cavity_regions.is_some() || beta_regions.is_some() || rivers.as_ref().is_some_and(|r| r.uses_regions)).map(|mut r| {
             r.set_seed(seed);
             Box::new(r)
         });
@@ -246,7 +250,42 @@ impl OverworldGenerator {
             ocean_cap,
             reads_regions,
             cavity_regions,
+            beta_regions,
         }
+    }
+
+    /// WG-BETA-2: whether the config has a region with the Beta 1.7.3 interior.
+    pub fn has_beta_regions(&self) -> bool {
+        self.beta_regions.is_some()
+    }
+
+    /// WG-BETA-2: the Beta generator, its `y_shift` and the `structures` flag when chunk `(cx, cz)` is populated by Beta: its population centre (block
+    /// `(16 cx + 16, 16 cz + 16)`) is in the core of a Beta region. Every other chunk is populated by the 1.6.4 populator (with the decorators of the
+    /// biome at its centre, which is a `beta_*` biome where the column is at least half Beta). A pure function of the chunk.
+    pub fn beta_populator(&mut self, cx: i32, cz: i32) -> Option<(std::sync::Arc<crate::beta::BetaGenerator>, i32, bool)> {
+        let gen = self.beta_regions.as_ref()?.gen.clone();
+        let set = self.regions.as_mut()?;
+        let (w, shift, structures) = set.beta_weight(f64::from(cx) * 16.0 + 16.0, f64::from(cz) * 16.0 + 16.0)?;
+        (w >= 1.0).then_some((gen, shift, structures))
+    }
+
+    /// WG-BETA-2: a chunk all of whose columns are in the core of a Beta region: Beta's own chunk, shifted. `None` for every other chunk.
+    fn generate_beta_core(&mut self, chunk_x: i32, chunk_z: i32) -> Option<RawChunk> {
+        let region = self.beta_regions.clone()?;
+        let cols = self.regions.as_mut()?.beta_cols(chunk_x, chunk_z)?;
+        if !cols.all {
+            return None;
+        }
+        self.random.set_seed((chunk_x as i64).wrapping_mul(341873128712).wrapping_add((chunk_z as i64).wrapping_mul(132897987541)));
+        let (blocks, biomes) = region.core_chunk(chunk_x, chunk_z, self.column_height(), cols.shift);
+        Some(RawChunk { blocks, biomes, random_after: Some(self.random.state()), bands: None, meta: None })
+    }
+
+    /// WG-BETA-2: the Beta side of a chunk that is partly in a Beta region (`None`: the chunk is the 1.6.4 one).
+    fn beta_blend(&mut self, chunk_x: i32, chunk_z: i32) -> Option<crate::beta::region::BetaBlend> {
+        let region = self.beta_regions.as_ref()?;
+        let cols = self.regions.as_mut()?.beta_cols(chunk_x, chunk_z)?;
+        Some(region.blend(chunk_x, chunk_z, cols.shift, cols.w))
     }
 
     /// WG-VOLC: the regions near the chunk that a volcano hollow of the config stands in (empty without a hollow). Pure: any chunk order or window
@@ -296,6 +335,11 @@ impl OverworldGenerator {
 
     /// `getChunk(chunkX, chunkZ)` up to the block array and biome ids (lighting/height map are chunk concerns).
     pub fn generate(&mut self, chunk_x: i32, chunk_z: i32) -> RawChunk {
+        if self.beta_regions.is_some() {
+            if let Some(raw) = self.generate_beta_core(chunk_x, chunk_z) {
+                return raw;
+            }
+        }
         let mut blocks = vec![0u8; 256 * self.column_height()];
         let biomes = self.generate_stages(chunk_x, chunk_z, &mut blocks, &mut |_, _| {});
         let mut ids = [0u8; 256];
@@ -368,14 +412,17 @@ impl OverworldGenerator {
         self.random.set_seed((chunk_x as i64).wrapping_mul(341873128712).wrapping_add((chunk_z as i64).wrapping_mul(132897987541)));
         // chunk blending: only a chunk with an old chunk within reach gets a plan (the common answer is `None`, after a few lookups)
         let plan = if self.blend.is_some() { self.plan_blend(chunk_x, chunk_z, rows_for(blocks.len() / 256)) } else { None };
+        // (WG-BETA-2) a chunk in the edge band of a Beta region: the density is blended with Beta's, and the columns that are mostly Beta get Beta's surface
+        let beta = if self.beta_regions.is_some() && plan.is_none() { self.beta_blend(chunk_x, chunk_z) } else { None };
         match &plan {
-            None => self.build_terrain(chunk_x, chunk_z, blocks),
+            None => self.build_terrain_ext(chunk_x, chunk_z, blocks, beta.as_ref()),
             Some(p) => {
                 let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
                 self.fill_terrain(&p.grid, &p.sea, blocks)
             }
         }
         after(0, blocks);
+        let pre_surface = beta.as_ref().map(|_| blocks.to_vec());
         let mut biomes = self.biome_source.get_biomes(chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16), 16, 16);
         if let Some(p) = &plan {
             p.dither_biomes(self.seed, chunk_x, chunk_z, &mut biomes);
@@ -391,6 +438,9 @@ impl OverworldGenerator {
             crate::band_cells::evaluate(&self.config, &columns, &crate::band_cells::surface_heights(blocks), self.top.max(blocks.len() as i32 / 256))
         };
         self.build_surfaces_ext(chunk_x, chunk_z, blocks, &biomes, plan.as_ref().map(|p| p.surface_blend()));
+        if let (Some(bl), Some(pre), Some(region)) = (&beta, &pre_surface, &self.beta_regions) {
+            region.overlay_surface(chunk_x, chunk_z, bl, pre, blocks, &mut biomes);
+        }
         // (WG-FORM) rock formations stand on the finished surface
         if let Some(mut fs) = self.formations.take() {
             self.apply_formations(&mut fs, chunk_x, chunk_z, blocks);
@@ -406,11 +456,16 @@ impl OverworldGenerator {
 
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
+        self.build_terrain_ext(chunk_x, chunk_z, blocks, None);
+    }
+
+    /// [`build_terrain`](Self::build_terrain) with the Beta blend of an edge-band chunk (WG-BETA-2).
+    fn build_terrain_ext(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], beta: Option<&crate::beta::region::BetaBlend>) {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
         // (a tall column, WG-D7: the rows above the vanilla grid are only evaluated where a column can still hold stone)
         let rows = rows_for(blocks.len() / 256);
         let (h, cells) = self.density_grid_rows(chunk_x, chunk_z, rows, rows > 17);
-        self.fill_terrain_cells(&h, &[self.config.terrain.sea_level; 256], blocks, cells);
+        self.fill_terrain_cells_ext(&h, &[self.config.terrain.sea_level; 256], blocks, cells, beta);
     }
 
     /// ST-REGEN: the terrain stage's column tops at the 16 columns `(4 i, 4 j)` of a chunk (index `i | j << 2`), from the density grid's corners alone:
@@ -463,7 +518,7 @@ impl OverworldGenerator {
     /// them, a coarser one 1. Returns `(ground, surface)` per requested column, or `None` when this generator's terrain reads more than the column itself
     /// (an interior distance, rivers, ocean distance, regions, a wide blend kernel, chunk blending): then the caller takes the whole grid.
     pub fn corner_tops_cols(&mut self, chunk_x: i32, chunk_z: i32, cols: &[(i32, i32)]) -> Option<Vec<(u16, u16)>> {
-        if self.interior.is_some() || self.rivers.is_some() || self.ocean_cap.is_some() || self.reads_regions || self.blend.is_some() || self.shaping.as_ref().is_some_and(|s| s.margin > 2) {
+        if self.interior.is_some() || self.rivers.is_some() || self.ocean_cap.is_some() || self.reads_regions || self.beta_regions.is_some() || self.blend.is_some() || self.shaping.as_ref().is_some_and(|s| s.margin > 2) {
             return None;
         }
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
@@ -598,6 +653,11 @@ impl OverworldGenerator {
     /// [`fill_terrain`](Self::fill_terrain) for the first `layers` cell layers of the grid; the cells above are air (water below the sea
     /// level). The block array is `x * 16 * H + z * H + y` with `H = blocks.len() / 256` (128: the vanilla `x << 11 | z << 7 | y`).
     pub(crate) fn fill_terrain_cells(&self, h: &[f64], sea: &[i32; 256], blocks: &mut [u8], layers: usize) {
+        self.fill_terrain_cells_ext(h, sea, blocks, layers, None);
+    }
+
+    /// [`fill_terrain_cells`](Self::fill_terrain_cells) with the density of each block mixed with Beta's by the column's weight (WG-BETA-2; `None` = the plain fill).
+    fn fill_terrain_cells_ext(&self, h: &[f64], sea: &[i32; 256], blocks: &mut [u8], layers: usize, beta: Option<&crate::beta::region::BetaBlend>) {
         let height = (blocks.len() / 256) as i32;
         let (cells, size_y) = (4i32, layers as i32);
         let (sy, sz) = (rows_for(height as usize), cells + 1);
@@ -629,7 +689,11 @@ impl OverworldGenerator {
                             for zz in 0..4 {
                                 idx += height;
                                 v += sv;
-                                blocks[idx as usize] = if v > 0.0 {
+                                let dens = match beta {
+                                    Some(bl) => bl.mix((x4 + i * 4) as usize, (j * 4 + zz) as usize, k * 8 + y8, v),
+                                    None => v,
+                                };
+                                blocks[idx as usize] = if dens > 0.0 {
                                     block::STONE
                                 } else if k * 8 + y8 < sea[((x4 + i * 4) | (j * 4 + zz) << 4) as usize] {
                                     block::WATER

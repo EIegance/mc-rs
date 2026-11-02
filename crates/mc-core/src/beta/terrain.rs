@@ -57,7 +57,7 @@ impl Terrain {
     }
 
     /// `generateHeightMap(x = cx * 4, 0, z = cz * 4, 5, 17, 5)`
-    fn density(&self, cx: i32, cz: i32, climate: &Climate) -> Vec<f64> {
+    pub fn density(&self, cx: i32, cz: i32, climate: &Climate) -> Vec<f64> {
         let (x, z) = (cx * 4, cz * 4);
         let (sx, sy, sz) = (5i32, 17i32, 5i32);
         let sc = 684.412;
@@ -140,7 +140,7 @@ impl Terrain {
     }
 
     /// `buildSurfaces`: bedrock, grass / dirt / sand / gravel / sandstone by the biome.
-    fn build_surfaces(&self, r: &JavaRandom, cx: i32, cz: i32, blocks: &mut [u8], biomes: &[BetaBiome]) {
+    pub fn build_surfaces(&self, r: &JavaRandom, cx: i32, cz: i32, blocks: &mut [u8], biomes: &[BetaBiome]) {
         let sea = 64;
         let s = 0.03125;
         let sand = self.sand_gravel.get_region((cx * 16) as f64, (cz * 16) as f64, 0.0, 16, 16, 1, s, s, 1.0);
@@ -205,6 +205,33 @@ impl Terrain {
 
 /// `buildTerrain`: the trilinear fill of the density grid (accumulated floating point, as the source).
 fn build_terrain(grid: &[f64], blocks: &mut [u8], temps: &[f64]) {
+    trilinear(grid, &mut |at, column, y, v| {
+        let t = temps[column];
+        let mut id = 0u8;
+        if y < 64 {
+            if t < 0.5 && y >= 63 {
+                id = ICE;
+            } else {
+                id = WATER;
+            }
+        }
+        if v > 0.0 {
+            id = STONE;
+        }
+        blocks[at] = id;
+    });
+}
+
+/// The interpolated density of every block of the chunk (the number `buildTerrain` tests against 0), index `idx(x, z, y)`. WG-BETA-2 blends it with
+/// the 1.6.4 density across a region's edge band.
+pub fn block_density(grid: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0f64; 32768];
+    trilinear(grid, &mut |at, _, _, v| out[at] = v);
+    out
+}
+
+/// The accumulation of `buildTerrain`: calls `visit(block index, column x * 16 + z, y, density)` for every block.
+fn trilinear(grid: &[f64], visit: &mut dyn FnMut(usize, usize, usize, f64)) {
     let (cells, sy_n, sz_n) = (4usize, 17usize, 5usize);
     let g = |x: usize, z: usize, y: usize| grid[(x * sz_n + z) * sy_n + y];
     for cx in 0..cells {
@@ -231,20 +258,7 @@ fn build_terrain(grid: &[f64], blocks: &mut [u8], temps: &[f64]) {
                         let mut v = a;
                         let dv = (b - a) * k3;
                         for zs in 0..4usize {
-                            let t = temps[(cx * 4 + xs) * 16 + cz * 4 + zs];
-                            let y = cy * 8 + ys;
-                            let mut id = 0u8;
-                            if y < 64 {
-                                if t < 0.5 && y >= 63 {
-                                    id = ICE;
-                                } else {
-                                    id = WATER;
-                                }
-                            }
-                            if v > 0.0 {
-                                id = STONE;
-                            }
-                            blocks[at] = id;
+                            visit(at, (cx * 4 + xs) * 16 + cz * 4 + zs, cy * 8 + ys, v);
                             at += 128;
                             v += dv;
                         }

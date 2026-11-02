@@ -51,6 +51,29 @@ pub fn snow_and_ice(world: &mut World, chunk_x: i32, chunk_z: i32) {
     }
 }
 
+/// WG-BETA-2: the structure step of `populateChunk` alone (mineshaft, village, stronghold, temple) for a chunk of a Beta region whose `structures`
+/// flag is set, with the same population seed as the full populate.
+pub fn place_structures_only(world: &mut World, cx: i32, cz: i32) {
+    let (random, seed, place_structures) = {
+        let s = world.source.as_ref().expect("populate needs the chunk source");
+        (s.generator.random.clone(), s.seed, s.place_structures)
+    };
+    if !place_structures {
+        return;
+    }
+    let rnd: &JavaRandom = &random;
+    rnd.set_seed(seed);
+    let a = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    let b = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
+    let features = world.source.as_ref().unwrap().structures.len();
+    for i in 0..features {
+        let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
+        f.place_in_chunk(world, rnd, cx, cz);
+        world.source.as_mut().unwrap().structures[i] = Some(f);
+    }
+}
+
 /// `OverworldChunkGenerator.populateChunk(source, chunkX, chunkZ)` with the generator's shared Random.
 pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     let mut stage = crate::gen_timing::scope(crate::gen_timing::Stage::Populate);

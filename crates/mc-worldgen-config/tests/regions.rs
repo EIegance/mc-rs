@@ -82,3 +82,31 @@ fn ocean_distance_and_region_masks_compile_to_graph_nodes_and_report_their_needs
     let g = compile_terrain(&[TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: 20.0 })]).unwrap().graph;
     assert_eq!((g.ocean_cap(), g.reads_regions()), (None, false));
 }
+
+#[test]
+fn the_beta_interior_round_trips_and_needs_the_beta_biomes() {
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.layers.regions = vec![RegionDef::beta_lands()];
+    // without the 11 beta_* biomes the region is refused, with a message that says what to add
+    let issues = c.validate();
+    assert!(issues.iter().any(|i| i.path == "layers.regions[0].interior"), "{issues:?}");
+    c.gen.band_biomes = BandBiome::beta_set();
+    assert!(c.validate().is_empty(), "{:?}", c.validate());
+    assert_ne!(c.content_hash(), WorldgenConfig::vanilla().content_hash());
+    let back = WorldgenConfig::from_json_str(&c.canonical_json()).unwrap();
+    assert_eq!(back, c);
+    // the shift defaults to -1 (Beta's sea meets ours) and a file without it reads the same
+    let json = serde_json::to_value(&c.gen.layers.regions[0]).unwrap();
+    assert_eq!(json["interior"]["type"], "beta");
+    assert_eq!(json["interior"]["y_shift"], -1);
+    let short: RegionInterior = serde_json::from_str("{\"type\":\"beta\"}").unwrap();
+    assert_eq!(short.beta(), Some((-1, false)));
+    // the shift is bounded
+    c.gen.layers.regions[0].interior = RegionInterior::Beta { y_shift: 9, structures: false };
+    assert!(c.validate().iter().any(|i| i.path == "layers.regions[0].interior.y_shift"), "{:?}", c.validate());
+    // the plan's Beta Lands fits its lattice cell
+    let d = RegionDef::beta_lands();
+    assert!(d.max_extent() * 2.0 <= d.spacing as f32);
+    // vanilla is untouched
+    assert_eq!(WorldgenConfig::vanilla().content_hash(), "15e51225ee32624c");
+}
