@@ -354,7 +354,7 @@ impl Validator<'_> {
             let q = format!("carvers.extra[{i}]");
             match (&e.cavity, e.kind == crate::caves::ExtraKind::Cavity) {
                 (Some(cav), true) => {
-                    for (path, m) in cav.problems(&format!("{q}.cavity"), e.min_y, e.max_y, c.terrain.sea_level, c.terrain.max_height) {
+                    for (path, m) in cav.problems(&format!("{q}.cavity"), e.min_y, e.max_y, c.terrain.max_height) {
                         self.err(&path, m);
                     }
                     if cav.cone.region as usize > c.layers.regions.len() {

@@ -49,10 +49,10 @@ fn a_cone_in_a_biome_validates_and_bad_numbers_are_named() {
     c.band_biomes.push(b);
     c.layers.regions.push(region());
     assert!(validate(&c).is_empty(), "{:?}", validate(&c));
-    // the rim must fit under the world
+    // (a short world is fine: the cone is cut at the top)
     let mut low = c.clone();
     low.terrain.max_height = 128;
-    assert!(paths(&low).iter().any(|p| p.contains("layers[0].kind.height[1]")), "{:?}", paths(&low));
+    assert!(validate(&low).is_empty(), "{:?}", validate(&low));
     // a crater wider than the foot allows, a deeper crater than the cone
     for (name, f) in [
         ("crater_radius", Box::new(|s: &mut ConeSpec| s.crater_radius = 150.0) as Box<dyn Fn(&mut ConeSpec)>),

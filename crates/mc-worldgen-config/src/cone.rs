@@ -141,8 +141,9 @@ impl ConeSpec {
         }
     }
 
-    /// The problems of the spec as `(path, message)`; `p` is the path of the spec. `sea_level` and `max_height` are the terrain keys.
-    pub fn problems(&self, p: &str, sea_level: i32, max_height: i32) -> Vec<(String, String)> {
+    /// The problems of the spec as `(path, message)`; `p` is the path of the spec. (A rim over the top of a short world is not an error: the
+    /// terrain is cut at the world's top like any peak.)
+    pub fn problems(&self, p: &str) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut put = |path: String, m: String| out.push((path, m));
         let fin = |v: f32, lo: f32, hi: f32| v.is_finite() && v >= lo && v <= hi;
@@ -180,9 +181,6 @@ impl ConeSpec {
         }
         if !fin(self.roughness, 0.0, 0.4) {
             put(format!("{p}.roughness"), format!("the roughness must be between 0 and 0.4 (got {})", self.roughness));
-        }
-        if fin(self.height[1], 8.0, 480.0) && sea_level as f32 + self.height[1] > (max_height - 4) as f32 {
-            put(format!("{p}.height[1]"), format!("the rim would reach y {} but the world is {max_height} high (raise the world height or lower the cone)", sea_level as f32 + self.height[1]));
         }
         out
     }
@@ -313,8 +311,8 @@ impl Cavity {
     }
 
     /// The problems of the cavity as `(path, message)`; `p` is the path of the cavity, `min_y` / `max_y` the carver's rows.
-    pub fn problems(&self, p: &str, min_y: i32, max_y: i32, sea_level: i32, max_height: i32) -> Vec<(String, String)> {
-        let mut out = self.cone.problems(&format!("{p}.cone"), sea_level, max_height);
+    pub fn problems(&self, p: &str, min_y: i32, max_y: i32, max_height: i32) -> Vec<(String, String)> {
+        let mut out = self.cone.problems(&format!("{p}.cone"));
         let mut put = |path: String, m: String| out.push((path, m));
         let fin = |v: f32, lo: f32, hi: f32| v.is_finite() && v >= lo && v <= hi;
         if !(20..=max_height - 8).contains(&self.ground_y) {
@@ -389,9 +387,7 @@ mod tests {
 
     #[test]
     fn the_slope_radius_inverts_the_body() {
-        let mut s = ConeSpec::default();
-        s.gullies = 0;
-        s.roughness = 0.0;
+        let s = ConeSpec { gullies: 0, roughness: 0.0, ..ConeSpec::default() };
         let g = s.geom([0.3, 0.7], 5);
         for h in [5.0, 30.0, 60.0, 100.0] {
             let r = g.slope_radius(h);
@@ -409,9 +405,12 @@ mod tests {
     }
 
     #[test]
-    fn the_default_cavity_is_valid_for_a_tall_enough_world() {
+    fn the_default_cavity_is_valid_and_its_pieces_are_checked() {
         let c = Cavity::new(ConeSpec::default());
-        assert!(c.problems("c", 18, 254, 63, 256).is_empty(), "{:?}", c.problems("c", 18, 254, 63, 256));
-        assert!(!c.problems("c", 18, 254, 63, 128).is_empty());
+        assert!(c.problems("c", 18, 254, 256).is_empty(), "{:?}", c.problems("c", 18, 254, 256));
+        // the bottom too high for the ledges, the opening wider than the crater, the carver cut off under the rim
+        assert!(!c.problems("c", 120, 254, 256).is_empty());
+        assert!(!Cavity { radius_top: 40.0, ..c.clone() }.problems("c", 18, 254, 256).is_empty());
+        assert!(!c.problems("c", 18, 150, 256).is_empty());
     }
 }

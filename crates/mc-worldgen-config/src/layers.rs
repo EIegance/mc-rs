@@ -898,7 +898,7 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                 }
                 out.extend(crate::stamps::list_problems(&format!("{k}.stamps"), stamps));
             }
-            LayerKind::Cone(c) => out.extend(c.problems(&k, sea_level, max_height)),
+            LayerKind::Cone(c) => out.extend(c.problems(&k)),
             LayerKind::LegacyGraph { .. } => {}
         }
     }
