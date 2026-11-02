@@ -92,6 +92,18 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     if from != 0 {
         travel(&mut server, alice, from);
     }
+    // (coming back from the Nether, the traveller comes out where the Nether portal it stands at is, times 8, and the Nether's forcer
+    // may have moved it some blocks: the watcher stands there, within the tracking range; its view fills in the ticks below)
+    if watcher_dim == 0 && to == 0 {
+        let np = place(&mut server, alice);
+        let beid = server.net().players[bob].eid;
+        server.with_net_in(0, |_n, w| {
+            if let Some(Entity::Player(p)) = w.entity_map.get_mut(&beid) {
+                let (yaw, pitch, y) = (p.base.yaw, p.living.pitch, p.base.y);
+                mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, np.0 * 8.0, y, np.2 * 8.0, yaw, pitch);
+            }
+        });
+    }
     if watcher_dim != 0 {
         travel(&mut server, bob, watcher_dim);
     }
@@ -106,15 +118,6 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     // travel call: the log since the clear is read after the second tick)
     server.tick();
     let spawn = spawned(&mut server, bob, nid);
-    if !spawn {
-        let ids: Vec<u8> = server.net().players[bob].sent.iter().map(|s| s.id).collect();
-        let ap = place(&mut server, alice);
-        let bp = place(&mut server, bob);
-        let (ad, bd) = (server.net().players[alice].dim, server.net().players[bob].dim);
-        let neid = server.net().players[alice].eid;
-        let n_w0 = server.with_net_in(0, |_n, w| (w.player_ids.len(), w.entity_map.get(&neid).is_some()));
-        panic!("DIAG3 alice {ap:?} dim {ad} bob {bp:?} dim {bd} ids {ids:?} w0 {n_w0:?} nid {nid} bobnid {}", server.net().players[bob].network_id);
-    }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
