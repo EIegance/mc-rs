@@ -508,7 +508,7 @@ pub fn carver_handles(cur: &Value, deep: bool, i: usize, env: &Env) -> Vec<Handl
         });
     }
     if let (Some(kind), Some(size)) = (kind, f64_at(cur, &format!("{p}.size"))) {
-        if !matches!(kind, mc_worldgen_config::ExtraKind::Recipe | mc_worldgen_config::ExtraKind::FluidZone) {
+        if !matches!(kind, mc_worldgen_config::ExtraKind::Recipe | mc_worldgen_config::ExtraKind::FluidZone | mc_worldgen_config::ExtraKind::Cavity) {
             let (slo, shi) = kind.size_range();
             let k = size_blocks(shi);
             let mid = ((lo + hi) * 0.5) as f32 + shift;

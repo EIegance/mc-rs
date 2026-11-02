@@ -97,6 +97,38 @@ pub fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, root: &str, i: usize, 
             field(ui, cx, ops, &p("spacing"), "Sheet spacing (blocks)", "How far apart the sheets lie above each other. 0 = the usual 14.", float_kind(0.0, 64.0), "(0 = 14; 4 to 64)".into());
         }
         ExtraKind::FluidZone => field(ui, cx, ops, &p("scale"), "Zone width (blocks)", "How wide the flooded zones are. 0 = the usual 56.", float_kind(0.0, 512.0), "(0 = 56; 8 to 512)".into()),
+        ExtraKind::Cavity => {
+            // (WG-VOLC) the cone numbers repeat the Cone layer's (the hollow follows the slope it sits in); keep the two equal
+            ui.label(RichText::new("Cone (copy the Volcano cone layer's numbers)").small().weak());
+            ui.end_row();
+            field(ui, cx, ops, &p("cavity.cone.region"), "Region", "Which region (1 = the first on the Regions page) the volcano stands in. 0 = every region.", int_kind(0, 12), "(0 = any)".into());
+            field(ui, cx, ops, &p("cavity.cone.radius[0]"), "Smallest foot radius", "As on the Volcano cone layer.", float_kind(24.0, 2000.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.radius[1]"), "Largest foot radius", "As on the Volcano cone layer.", float_kind(24.0, 2000.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.height[0]"), "Lowest rim", "As on the Volcano cone layer.", float_kind(8.0, 480.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.height[1]"), "Highest rim", "As on the Volcano cone layer.", float_kind(8.0, 480.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.profile"), "Slope curve", "As on the Volcano cone layer.", float_kind(1.0, 3.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.crater_radius"), "Crater radius", "As on the Volcano cone layer.", float_kind(2.0, 400.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.crater_depth"), "Crater depth", "As on the Volcano cone layer.", float_kind(0.0, 300.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.gullies"), "Gullies", "As on the Volcano cone layer.", int_kind(0, 40), String::new());
+            field(ui, cx, ops, &p("cavity.cone.gully_depth"), "Gully depth", "As on the Volcano cone layer.", float_kind(0.0, 40.0), String::new());
+            field(ui, cx, ops, &p("cavity.cone.roughness"), "Roughness", "As on the Volcano cone layer.", float_kind(0.0, 0.4), String::new());
+            ui.label(RichText::new("Hollow").small().weak());
+            ui.end_row();
+            field(ui, cx, ops, &p("cavity.ground_y"), "Ground level (y)", "The y of the ground the cone rises from (the volcano biome's usual ground).", int_kind(20, 504), String::new());
+            field(ui, cx, ops, &p("cavity.radius_top"), "Opening radius", "The radius of the opening in the crater floor and of the shaft up to the sky (narrower than the crater).", float_kind(3.0, 60.0), String::new());
+            field(ui, cx, ops, &p("cavity.radius_max"), "Widest radius", "The radius of the widest part of the hollow.", float_kind(6.0, 160.0), String::new());
+            field(ui, cx, ops, &p("cavity.wall_min"), "Wall thickness", "The rock kept between the hollow and the outside of the cone.", float_kind(4.0, 80.0), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.count[0]"), "Fewest ledges", "Shelves left standing in the hollow.", int_kind(0, 8), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.count[1]"), "Most ledges", "Shelves left standing in the hollow.", int_kind(0, 8), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.depth[0]"), "Ledge depth, least", "How far a shelf reaches in from the wall.", float_kind(1.0, 24.0), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.depth[1]"), "Ledge depth, most", "How far a shelf reaches in from the wall.", float_kind(1.0, 24.0), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.thickness[0]"), "Ledge thickness, least", "How thick a shelf is.", float_kind(1.0, 6.0), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.thickness[1]"), "Ledge thickness, most", "How thick a shelf is.", float_kind(1.0, 6.0), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.gaps"), "Gaps", "The share of a shelf's circle that is missing.", float_kind(0.0, 0.8), String::new());
+            field(ui, cx, ops, &p("cavity.ledges.soil"), "Grass on ledges", "Top the shelves with grass over dirt (life can grow there).", Kind::Bool, String::new());
+            field(ui, cx, ops, &p("cavity.lava.level"), "Lava depth", "How many blocks of lava fill the bottom of the hollow (0 = none). Shelves stay 10 blocks above it.", int_kind(0, 40), String::new());
+            field(ui, cx, ops, &p("cavity.lava.crust"), "Obsidian crust", "The share of the wall and floor cells that touch the lava and are obsidian.", float_kind(0.0, 1.0), String::new());
+        }
         ExtraKind::Rifts => field(ui, cx, ops, &p("variant"), "Shape", "Wide and shallow troughs, deep narrow slots, or narrow slots with side branches.", Kind::Choice(RIFT_SHAPES), String::new()),
         ExtraKind::Geode => {
             field(ui, cx, ops, &p("shell_block"), "Shell block", "The block of the shell round the hollow (obsidian, glass, glowstone ...).", Kind::Block, String::new());

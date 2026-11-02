@@ -288,6 +288,7 @@ pub const TERRAIN_KINDS: &[(&str, &str, &str)] = &[
     ("overhang", "Overhang", "Ledges and arches"),
     ("warp", "Height warp", "Push the ground up or down by its height"),
     ("stamps", "Stamps", "Sculpted shapes from the library"),
+    ("cone", "Volcano cone", "A volcano around a region's centre: a gradual cone with a crater"),
 ];
 
 /// A new terrain layer of the named kind with usable starting numbers.
@@ -307,6 +308,7 @@ pub fn new_terrain_layer(key: &str) -> Option<TerrainLayer> {
         "overhang" => TerrainLayer::new(LayerKind::Overhang { amount: 1.0 }).named("Overhang"),
         "warp" => TerrainLayer::new(LayerKind::Curve { input: CurveSource::Y, points: pts(&[(0.0, 0.0), (256.0, 0.0)]), smooth: false }).named("Height warp"),
         "stamps" => TerrainLayer::new(LayerKind::Stamps { stamps: Vec::new() }).named("Stamps"),
+        "cone" => TerrainLayer::new(LayerKind::Cone(mc_worldgen_config::ConeSpec { region: 1, ..Default::default() })).named("Volcano cone"),
         _ => return None,
     })
 }
@@ -1112,6 +1114,19 @@ fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, l: &
         }),
         LayerKind::Overhang { .. } => grid(ui, &mut |ui, ops| {
             row(ui, cx, ops, &format!("{k}.amount"), "Amount", "0 = vanilla, 2 = a lot of overhangs.", fk(0.0, 2.0), json!(1.0));
+        }),
+        LayerKind::Cone(_) => grid(ui, &mut |ui, ops| {
+            row(ui, cx, ops, &format!("{k}.region"), "Region (0 = any)", "Which region (1 = the first on the Regions page) the volcano stands in; its centre is the volcano's. 0 = whichever region the ground lies in.", ik(0, 12), json!(1));
+            row(ui, cx, ops, &format!("{k}.radius[0]"), "Smallest foot radius (blocks)", "The radius of the foot of the smallest volcano. A small region draws a small volcano.", fk(24.0, 2000.0), json!(190.0));
+            row(ui, cx, ops, &format!("{k}.radius[1]"), "Largest foot radius (blocks)", "The radius of the foot of the largest volcano.", fk(24.0, 2000.0), json!(280.0));
+            row(ui, cx, ops, &format!("{k}.height[0]"), "Lowest rim (blocks)", "How high the crater rim stands over the ground, lowest volcano.", fk(8.0, 480.0), json!(105.0));
+            row(ui, cx, ops, &format!("{k}.height[1]"), "Highest rim (blocks)", "How high the crater rim stands over the ground, highest volcano (the world must be taller than the sea level plus this).", fk(8.0, 480.0), json!(150.0));
+            row(ui, cx, ops, &format!("{k}.profile"), "Slope curve", "1 = a straight cone. More = steep near the top and easing out into the plain in a gradual rise (1.7 is natural).", fk(1.0, 3.0), json!(1.7));
+            row(ui, cx, ops, &format!("{k}.crater_radius"), "Crater radius (blocks)", "The radius of the crater bowl at the top.", fk(2.0, 400.0), json!(26.0));
+            row(ui, cx, ops, &format!("{k}.crater_depth"), "Crater depth (blocks)", "How far the crater floor lies under the rim.", fk(0.0, 300.0), json!(34.0));
+            row(ui, cx, ops, &format!("{k}.gullies"), "Gullies", "Grooves running down the flanks (0 = none).", ik(0, 40), json!(14));
+            row(ui, cx, ops, &format!("{k}.gully_depth"), "Gully depth (blocks)", "How deep the grooves are.", fk(0.0, 40.0), json!(5.0));
+            row(ui, cx, ops, &format!("{k}.roughness"), "Roughness", "0 = a round foot; more = a lopsided, irregular one.", fk(0.0, 0.4), json!(0.12));
         }),
         LayerKind::Stamps { .. } => {
             let owner = st.biome.max(0) as u64;
