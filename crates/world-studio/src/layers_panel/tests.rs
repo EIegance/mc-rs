@@ -157,7 +157,7 @@ fn every_new_layer_kind_and_mask_is_valid() {
         let bad: Vec<_> = e.issues().iter().map(|i| i.to_string()).collect();
         // (a stamps layer starts with no stamp entry: the validator asks for one)
         if *key == "stamps" {
-            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(!bad.is_empty() && bad.iter().all(|m| m.contains("stamp")), "{bad:?}");
         } else {
             assert!(bad.is_empty(), "{key}: {bad:?}");
         }
