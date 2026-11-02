@@ -7,12 +7,15 @@ use super::*;
 use crate::beta::world::{BChunk, BWorld, Tile};
 use crate::item::ItemStack;
 
+/// The blocks and metadata of the chunks of a window, by chunk.
+type Window = Vec<((i32, i32), Vec<u8>, Vec<u8>)>;
+
 /// What the model made of the window: per chunk its blocks, its metadata and its tile entities (local x, y, local z).
 type Populated = Vec<((i32, i32), Vec<u8>, Vec<u8>, Vec<((u8, u8, u8), Tile)>)>;
 
 /// Runs the population of (cx, cz) on a model of the window. A spring can start a long chain of liquid ticks (the original recurses too), so it runs
 /// on a thread of its own with a big stack.
-fn run_model(gen: &crate::beta::BetaGenerator, world_random: i64, cx: i32, cz: i32, window: &[((i32, i32), Vec<u8>, Vec<u8>)]) -> Populated {
+fn run_model(gen: &crate::beta::BetaGenerator, world_random: i64, cx: i32, cz: i32, window: &Window) -> Populated {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -44,7 +47,7 @@ impl World {
         let Some(gen) = self.source.as_ref().and_then(|s| s.beta.clone()) else { return };
         // `World.random` of b1.7.3 is unseeded; here it is seeded from the world seed and the chunk, so a world generates the same everywhere
         let world_random = gen.seed ^ (cx as i64).wrapping_mul(341873128712) ^ (cz as i64).wrapping_mul(132897987541);
-        let mut before: Vec<((i32, i32), Vec<u8>, Vec<u8>)> = Vec::with_capacity(4);
+        let mut before: Window = Vec::with_capacity(4);
         for dx in 0..=1 {
             for dz in 0..=1 {
                 let key = (cx + dx, cz + dz);

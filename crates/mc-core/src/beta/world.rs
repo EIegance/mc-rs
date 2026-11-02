@@ -530,11 +530,9 @@ impl BWorld {
                     self.set_block(x, y, z, 0);
                 }
             }
-            SNOW_LAYER => {
-                if !self.snow_can_be_placed(x, y, z) {
-                    self.drop_items(id);
-                    self.set_block(x, y, z, 0);
-                }
+            SNOW_LAYER if !self.snow_can_be_placed(x, y, z) => {
+                self.drop_items(id);
+                self.set_block(x, y, z, 0);
             }
             _ => {}
         }
@@ -759,13 +757,7 @@ impl BWorld {
 
     fn can_spread_to(&self, mat: Mat, x: i32, y: i32, z: i32) -> bool {
         let m = self.get_material(x, y, z);
-        if m == mat {
-            false
-        } else if m == Mat::Lava {
-            false
-        } else {
-            !self.liquid_blocking(x, y, z)
-        }
+        m != mat && m != Mat::Lava && !self.liquid_blocking(x, y, z)
     }
 
     fn lowest_depth(&mut self, k: usize, mat: Mat, x: i32, y: i32, z: i32, depth: i32) -> i32 {
@@ -816,9 +808,7 @@ impl BWorld {
                 new_state = if above >= 8 { above } else { above + 8 };
             }
             if self.adjacent_sources[k] >= 2 && mat == Mat::Water {
-                if self.get_material(x, y - 1, z).is_solid() {
-                    new_state = 0;
-                } else if self.get_material(x, y - 1, z) == mat && self.get_meta(x, y, z) == 0 {
+                if self.get_material(x, y - 1, z).is_solid() || (self.get_material(x, y - 1, z) == mat && self.get_meta(x, y, z) == 0) {
                     new_state = 0;
                 }
             }

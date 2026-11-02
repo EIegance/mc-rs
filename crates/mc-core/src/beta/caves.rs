@@ -118,7 +118,7 @@ impl Caves {
                 if dx * dx + dz * dz - left * left > reach * reach {
                     return;
                 }
-                if !(x < cx_mid - 16.0 - radius * 2.0) && !(z < cz_mid - 16.0 - radius * 2.0) && !(x > cx_mid + 16.0 + radius * 2.0) && !(z > cz_mid + 16.0 + radius * 2.0) {
+                if x >= cx_mid - 16.0 - radius * 2.0 && z >= cz_mid - 16.0 - radius * 2.0 && x <= cx_mid + 16.0 + radius * 2.0 && z <= cz_mid + 16.0 + radius * 2.0 {
                     let mut x0 = floor_d(x - radius) - chunk_x * 16 - 1;
                     let mut x1 = floor_d(x + radius) - chunk_x * 16 + 1;
                     let mut y0 = floor_d(y - radius_y) - 1;

@@ -12,7 +12,7 @@ const PI_F: f32 = std::f32::consts::PI;
 /// `TreeFeature` (oak) and `BirchTreeFeature`.
 pub fn oak_tree(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32, birch: bool) -> bool {
     let h = r.next_int_bounded(3) + if birch { 5 } else { 4 };
-    if !(y >= 1 && y + h + 1 <= 128) {
+    if !(y >= 1 && y + h < 128) {
         return false;
     }
     let mut ok = true;
@@ -86,7 +86,7 @@ pub fn pine_tree(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32) -> bool
     let bare = h - r.next_int_bounded(2) - 3;
     let crown = h - bare;
     let max_rad = 1 + r.next_int_bounded(crown + 1);
-    if !(y >= 1 && y + h + 1 <= 128) {
+    if !(y >= 1 && y + h < 128) {
         return false;
     }
     let mut ok = true;
@@ -154,7 +154,7 @@ pub fn spruce_tree(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32) -> bo
     let bare = 1 + r.next_int_bounded(2);
     let crown = h - bare;
     let max_rad = 2 + r.next_int_bounded(2);
-    if !(y >= 1 && y + h + 1 <= 128) {
+    if !(y >= 1 && y + h < 128) {
         return false;
     }
     let mut ok = true;
@@ -266,6 +266,7 @@ impl LargeOak {
         self.foliage_density = d2;
     }
 
+    #[allow(clippy::approx_constant)]
     fn make_branches(&mut self, w: &BWorld) {
         self.trunk_height = (self.height as f64 * 0.618) as i32;
         if self.trunk_height >= self.height {
@@ -490,7 +491,7 @@ impl LargeOak {
             let to = [b[0], b[1], b[2]];
             from[1] = b[3];
             let rel = from[1] - self.origin[1];
-            if !((rel as f64) < self.height as f64 * 0.2) {
+            if (rel as f64) >= self.height as f64 * 0.2 {
                 self.place_branch(w, &from, &to, 17);
             }
         }
@@ -613,7 +614,8 @@ fn pick_loot(r: &JavaRandom) -> Option<Stack> {
     }
 }
 
-/// `DungeonFeature`
+/// `DungeonFeature` (the two removal arms are kept as in the source)
+#[allow(clippy::if_same_then_else)]
 pub fn dungeon(w: &mut BWorld, r: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
     let h = 3;
     let rx = r.next_int_bounded(2) + 2;
