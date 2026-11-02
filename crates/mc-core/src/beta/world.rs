@@ -236,6 +236,8 @@ pub struct BWorld {
     pub fall_immediately: bool,
     /// diagnostics: skip the `onRemoved` of logs (1) / leaves (2)
     pub debug_skip: u8,
+    pub events: Vec<(i32, i32, i32, u8, u8, u8, u8, i32, i32)>,
+    pub ctx: (i32, i32),
     /// `FlowingLiquidBlock.spread` / `adjacentSources` are fields of the two block instances (water, lava): shared across recursion.
     spread: [[bool; 4]; 2],
     adjacent_sources: [i32; 2],
@@ -250,6 +252,8 @@ impl BWorld {
             suppress_neighbor_updates: false,
             fall_immediately: false,
             debug_skip: 0,
+            events: Vec::new(),
+            ctx: (0, 0),
             spread: [[false; 4]; 2],
             adjacent_sources: [0; 2],
         }
@@ -428,7 +432,14 @@ impl BWorld {
         if old == id && c.meta[i] == meta {
             return false;
         }
+        let old_meta = c.meta[i];
         c.blocks[i] = id;
+        if old == LEAVES && id == LEAVES {
+            let ctx = self.ctx;
+            self.events.push((x, y, z, old, id, old_meta, meta, ctx.0, ctx.1));
+        }
+        let c = self.chunk_at_mut(x, z).unwrap();
+        let _ = c;
         if old != 0 && !(self.debug_skip & 4 != 0 && old == id) {
             self.on_removed(old, x, y, z);
         }

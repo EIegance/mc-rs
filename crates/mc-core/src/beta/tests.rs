@@ -228,6 +228,7 @@ fn load_window_skip(seed: i64, lo: i32, n: i32, skip: u8) -> BWorld {
                 return;
             }
             c.populated = true;
+            w.ctx = (cx, cz);
             populate(w, &g, &rnd, cx, cz);
         }
     };
@@ -394,6 +395,12 @@ fn zz_diagnose_leaf_flags() {
     let mut out = String::new();
     for skip in [0u8, 4u8] {
         let w = load_window_skip(seed, lo, n, skip);
+        if skip == 0 {
+            for e in w.events.iter().filter(|e| (e.0 - 47).abs() <= 1 && (e.1 - 90).abs() <= 1 && (e.2 - 50).abs() <= 1) {
+                out.push_str(&format!("event near 47,90,50: {e:?}
+"));
+            }
+        }
         let mut leaf_meta_diffs = 0;
         let mut ours_extra = 0;
         let mut golden_extra = 0;
