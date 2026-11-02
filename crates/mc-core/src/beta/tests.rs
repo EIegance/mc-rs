@@ -404,6 +404,11 @@ fn zz_diagnose_leaf_flags() {
                     leaf_meta_diffs += 1;
                     if c.meta[i] & 8 != 0 && meta[i] & 8 == 0 {
                         ours_extra += 1;
+                        if skip == 0 {
+                            let (lx, lz, y) = (i >> 11, (i >> 7) & 15, i & 127);
+                            out.push_str(&format!("ours-only flag: chunk {cx},{cz} local {lx},{y},{lz} world {},{y},{} meta ours {} golden {}
+", cx * 16 + lx as i32, cz * 16 + lz as i32, c.meta[i], meta[i]));
+                        }
                     }
                     if c.meta[i] & 8 == 0 && meta[i] & 8 != 0 {
                         golden_extra += 1;
