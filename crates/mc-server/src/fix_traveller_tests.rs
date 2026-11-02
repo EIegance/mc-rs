@@ -91,6 +91,10 @@ fn arrival(on: bool, watcher_dim: i32, from: i32, to: i32) -> (Vec<EntityTelepor
     // travel call: the log since the clear is read after the second tick)
     server.tick();
     let spawn = spawned(&mut server, bob, nid);
+    if !spawn {
+        let ids: Vec<u8> = server.net().players[bob].sent.iter().map(|s| s.id).collect();
+        panic!("DIAG no spawn: alice {:?} (dim {}) bob {:?} (dim {}) bob sent ids {:?}", place(&mut server, alice), server.net().players[alice].dim, place(&mut server, bob), server.net().players[bob].dim, ids);
+    }
     let total = teleports_of(&mut server, bob, nid).len();
     let (x, y, z, _, _) = place(&mut server, alice);
     (first, total, spawn, (x, y, z))
