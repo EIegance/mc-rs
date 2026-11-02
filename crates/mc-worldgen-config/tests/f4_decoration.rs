@@ -19,6 +19,7 @@ fn with_decorated() -> WorldgenConfig {
     a.decoration = Some(DecorationExt {
         trees: vec![TreeWeight { tree: TreeKind::Birch, weight: 3 }, TreeWeight { tree: TreeKind::BigOak, weight: 1 }],
         features: vec![FeatureRule::new(FeatureKind::Rose, 4.0), ore, reeds],
+        ..DecorationExt::default()
     });
     a.structures = BiomeStructures { villages: true, witch_hut: true, ..Default::default() };
     a.colors.fog = Some(0xAABBCC);

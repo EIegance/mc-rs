@@ -119,7 +119,7 @@ const PIN_DECORATED: &str = "0226b1fba4714a2c";
 #[test]
 fn a_tree_mix_picks_only_its_trees_by_weight() {
     big(|| {
-        let mix = |trees: Vec<TreeWeight>| with_ext(config(0.1, 8.0), DecorationExt { trees, features: vec![] });
+        let mix = |trees: Vec<TreeWeight>| with_ext(config(0.1, 8.0), DecorationExt { trees, features: vec![], ..DecorationExt::default() });
         let all = |tree| TreeWeight { tree, weight: 1 };
         // the class (forest) grows oak, big oak and birch; a spruce-only mix grows only spruce
         let classic = blocks(&mut world(config(0.1, 8.0)));
@@ -148,7 +148,7 @@ fn feature_rules_place_their_feature_in_their_height_range() {
         ore.block = Some(57);
         ore.size = Some(6);
         ore.y = Some(YRange::new(20, 30));
-        let w = blocks(&mut world(with_ext(config(0.1, 0.0), DecorationExt { trees: vec![], features: vec![ore] })));
+        let w = blocks(&mut world(with_ext(config(0.1, 0.0), DecorationExt { trees: vec![], features: vec![ore], ..DecorationExt::default() })));
         let blocks57: Vec<_> = w.iter().filter(|b| b.3 == 57).collect();
         assert!(blocks57.len() > 100, "{}", blocks57.len());
         // a vein reaches size/8 blocks round its centre, so the centres lie in 20..30 and the blocks within a few of it
@@ -156,11 +156,11 @@ fn feature_rules_place_their_feature_in_their_height_range() {
         // a cactus rule on sand grows cacti where the biome grew none
         let mut cfg = config(0.1, 0.0);
         cfg.band_biomes[0].top_block = 12;
-        let cactus = blocks(&mut world(with_ext(cfg.clone(), DecorationExt { trees: vec![], features: vec![rule(FeatureKind::Cactus, 10.0)] })));
+        let cactus = blocks(&mut world(with_ext(cfg.clone(), DecorationExt { trees: vec![], features: vec![rule(FeatureKind::Cactus, 10.0)], ..DecorationExt::default() })));
         assert!(count(&cactus, 81) > 0, "cacti");
         assert_eq!(count(&blocks(&mut world(cfg)), 81), 0);
         // a pumpkin rule, a flower rule
-        let pf = blocks(&mut world(with_ext(config(0.1, 0.0), DecorationExt { trees: vec![], features: vec![rule(FeatureKind::Pumpkin, 3.0), rule(FeatureKind::Rose, 20.0)] })));
+        let pf = blocks(&mut world(with_ext(config(0.1, 0.0), DecorationExt { trees: vec![], features: vec![rule(FeatureKind::Pumpkin, 3.0), rule(FeatureKind::Rose, 20.0)], ..DecorationExt::default() })));
         assert!(count(&pf, 86) > 0 && count(&pf, 38) > 0, "pumpkins {} roses {}", count(&pf, 86), count(&pf, 38));
     });
 }
@@ -176,7 +176,7 @@ fn a_rule_can_be_limited_to_dry_ground_or_to_water() {
             r
         };
         let run = |base: f32, place: Placement| {
-            let cfg = with_ext(config(base, 0.0), DecorationExt { trees: vec![], features: vec![diamond(place)] });
+            let cfg = with_ext(config(base, 0.0), DecorationExt { trees: vec![], features: vec![diamond(place)], ..DecorationExt::default() });
             let v = blocks(&mut world(cfg));
             count(&v, 57)
         };
