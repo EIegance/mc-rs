@@ -303,6 +303,7 @@ mod tests {
     use mc_update::suite::testing::{manifest_for, write_host_dir};
     use mc_update::suite_update;
     use std::sync::atomic::AtomicBool;
+    use std::net::Shutdown;
 
     const SEED: [u8; 32] = [41; 32];
 
@@ -495,6 +496,128 @@ mod tests {
         drop(h2);
     }
 
+    type Log = Mutex<Vec<(String, Option<String>)>>;
+
+    /// A test proxy in front of the host. It records every request (path, Range) before it forwards the request, so the log is complete
+    /// by the time the client has read any answer. With `cut` = (path, n) the first unranged answer for that path is closed after exactly
+    /// `n` body bytes: a cut at a byte offset, not at a time.
+    struct Proxy {
+        port: u16,
+        log: Arc<Log>,
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl Proxy {
+        fn start(upstream: u16, cut: Option<(String, u64)>) -> Proxy {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let log: Arc<Log> = Arc::new(Mutex::new(Vec::new()));
+            let cut = Arc::new(Mutex::new(cut));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (log2, stop2) = (log.clone(), stop.clone());
+            let join = std::thread::spawn(move || {
+                while !stop2.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((client, _)) => {
+                            let (log, cut) = (log2.clone(), cut.clone());
+                            std::thread::spawn(move || {
+                                let _ = relay(client, upstream, &log, &cut);
+                            });
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            });
+            Proxy { port, log, stop, join: Some(join) }
+        }
+
+        fn requests(&self) -> Vec<(String, Option<String>)> {
+            self.log.lock().unwrap().clone()
+        }
+
+        fn clear(&self) {
+            self.log.lock().unwrap().clear();
+        }
+    }
+
+    impl Drop for Proxy {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+
+    fn relay(mut client: TcpStream, upstream: u16, log: &Log, cut: &Mutex<Option<(String, u64)>>) -> std::io::Result<()> {
+        client.set_nonblocking(false)?;
+        client.set_read_timeout(Some(Duration::from_secs(10)))?;
+        // the request head, byte by byte up to the blank line (a GET has no body)
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() > 8192 || client.read(&mut b)? == 0 {
+                return Ok(());
+            }
+            head.push(b[0]);
+        }
+        let text = String::from_utf8_lossy(&head).to_string();
+        let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+        let range = text.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("range").then(|| v.trim().to_string())
+        });
+        let mut cut_at = None;
+        if range.is_none() {
+            let mut c = cut.lock().unwrap();
+            if c.as_ref().is_some_and(|(p, _)| *p == path) {
+                cut_at = c.take().map(|(_, at)| at);
+            }
+        }
+        log.lock().unwrap().push((path, range));
+        let mut up = TcpStream::connect(("127.0.0.1", upstream))?;
+        up.set_read_timeout(Some(Duration::from_secs(10)))?;
+        up.write_all(&head)?;
+        let mut resp = Vec::new();
+        let mut in_body = false;
+        let mut body_sent = 0u64;
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = match up.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let body: Vec<u8> = if in_body {
+                buf[..n].to_vec()
+            } else {
+                resp.extend_from_slice(&buf[..n]);
+                match resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                    Some(p) => {
+                        in_body = true;
+                        client.write_all(&resp[..p + 4])?;
+                        resp[p + 4..].to_vec()
+                    }
+                    None => continue,
+                }
+            };
+            match cut_at {
+                Some(at) if body_sent + body.len() as u64 >= at => {
+                    client.write_all(&body[..(at - body_sent) as usize])?;
+                    let _ = client.shutdown(Shutdown::Both);
+                    let _ = up.shutdown(Shutdown::Both);
+                    return Ok(());
+                }
+                _ => {
+                    client.write_all(&body)?;
+                    body_sent += body.len() as u64;
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn an_inst_1_client_updates_from_the_host_end_to_end_and_resumes_after_a_cut_connection() {
         let t = tempfile::tempdir().unwrap();
@@ -504,7 +627,10 @@ mod tests {
         let v2: Vec<(&str, &[u8])> = vec![("mc-client.exe", b"client v2 NEW"), ("keep.dat", &big), ("docs/new.txt", b"new file")];
         let store = publish(t.path(), &app, "1.0", "2026-10-31T10:00:00Z", &v1);
         let h = start(store.clone());
-        let base = format!("http://127.0.0.1:{}", h.port());
+        // the first answer for the big blob is closed after 100000 body bytes
+        let big_path = format!("/files/{}", hex(&sha256(&big)));
+        let px = Proxy::start(h.port(), Some((big_path.clone(), 100_000)));
+        let base = format!("http://127.0.0.1:{}", px.port);
         let key = key();
         // first install: everything from the host
         let inst = t.path().join("install");
@@ -515,16 +641,21 @@ mod tests {
         let r = suite_update::update(&inst, &base, &verified, Some(&key), &[], &cancel, &mut |_| {}).unwrap();
         assert_eq!(r.bytes_downloaded, (9 + big.len() + 4) as u64);
         assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
+        // the cut answer, then one resume with a Range from the byte the connection was cut at
+        let big_reqs: Vec<Option<String>> = px.requests().into_iter().filter(|(p, _)| *p == big_path).map(|(_, r)| r).collect();
+        assert_eq!(big_reqs, vec![None, Some("bytes=100000-".to_string())], "cut after 100000 bytes, resumed from there");
         mc_update::suite::write_installed(&inst, &verified).unwrap();
         // a new build is published; the client fetches only what changed and drops the file the build no longer has
         publish(t.path(), &app, "1.1", "2026-10-31T11:00:00Z", &v2);
-        let served_before = h.stats.files_served.load(Ordering::Relaxed);
         let v = suite_update::fetch_manifest(&base, Some(&key)).unwrap();
         assert_eq!(v.manifest.version, "1.1");
         let plan = suite_update::plan(&inst, &v.manifest, Some(&key));
         assert_eq!((plan.changed.len(), plan.unchanged, plan.remove.len()), (2, 1, 1));
+        px.clear();
         suite_update::update(&inst, &base, &v, Some(&key), &[], &cancel, &mut |_| {}).unwrap();
-        assert_eq!(h.stats.files_served.load(Ordering::Relaxed) - served_before, 2, "the big unchanged blob was not sent again");
+        let blob_reqs: Vec<String> = px.requests().into_iter().map(|(p, _)| p).filter(|p| p.starts_with("/files/")).collect();
+        assert_eq!(blob_reqs.len(), 2, "the big unchanged blob was not sent again: {blob_reqs:?}");
+        assert!(!blob_reqs.contains(&big_path), "the big unchanged blob was not sent again");
         assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
         assert_eq!(std::fs::read(inst.join("docs/new.txt")).unwrap(), b"new file");
         assert!(!inst.join("old/gone.txt").exists());
