@@ -1806,7 +1806,7 @@ mod tests {
         let mut g = Gen3d::new(3);
         run_split(&mut g, &r(&base));
         let mut kind = edited.clone();
-        kind.band_biomes[0].kind = mc_worldgen_config::BiomeKind::Plains;
+        kind.band_biomes[0].kind = mc_worldgen_config::BiomeKind::Forest;
         g.update(&r(&kind));
         assert_eq!(g.dirty_count(), None, "a kind change moves the distance fields");
         let mut scale = base.clone();
