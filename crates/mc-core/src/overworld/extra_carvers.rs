@@ -14,6 +14,7 @@
 //! ([`worms`]), crystal rooms ([`geode`]), the surface rules of a carver ([`rules`]) and the band biome a carver gives its cells ([`CellTags`]). The new
 //! kinds change only the rows `min_y ..= max_y` of their carver.
 
+mod cavity;
 mod fields;
 mod geode;
 mod graph;
@@ -32,6 +33,7 @@ use crate::gen_config::{CarverConfig, ExtraCarver, ExtraKind, Fill};
 use crate::math_helper::floor_d;
 use mc_jvm::JavaRandom;
 
+pub use cavity::{Cell as CavityCell, Hollow as CavityHollow};
 pub use fields::{field_at, slice as field_slice};
 pub use graph::graph_slice;
 pub use placement::{present_at as placement_present_at, weights as placement_weights};
@@ -99,6 +101,8 @@ struct Sink<'a> {
     foreign: bool,
     /// Per carver of the list being run: the columns of this chunk its placement allows (deep-carver rarity); empty = no carver is limited.
     masks: Vec<Option<placement::ColMask>>,
+    /// The regions near the chunk, for the volcano hollows (WG-VOLC; empty without a hollow).
+    anchors: &'a [crate::overworld::RegionAnchor],
 }
 
 /// A cell must hold at least this many blocks of a carver to take its band biome.
@@ -337,13 +341,26 @@ impl Sink<'_> {
 
 /// The extra carvers of `k` for the chunk, after the vanilla carvers.
 pub(super) fn carve_extras(seed: i64, k: &CarverConfig, chunk: (i32, i32), blocks: &mut [u8], biomes: Option<&[i32]>, surface_at: SurfaceAt) -> Option<CellTags> {
-    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, true)
+    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, true, &[])
+}
+
+/// [`carve_extras`] with the regions near the chunk, for the volcano hollows (WG-VOLC).
+pub(super) fn carve_extras_anchored(
+    seed: i64,
+    k: &CarverConfig,
+    anchors: &[crate::overworld::RegionAnchor],
+    chunk: (i32, i32),
+    blocks: &mut [u8],
+    biomes: Option<&[i32]>,
+    surface_at: SurfaceAt,
+) -> Option<CellTags> {
+    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, true, anchors)
 }
 
 /// [`carve_extras`] for a caller that wants the band biome cells only (the blocks are thrown away): the surface rules, which cannot change which
 /// cells the carvers make, are not applied.
 pub(super) fn carve_extras_tags_only(seed: i64, k: &CarverConfig, chunk: (i32, i32), blocks: &mut [u8], biomes: Option<&[i32]>, surface_at: SurfaceAt) -> Option<CellTags> {
-    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, false)
+    carve_extras_owned(seed, k, chunk, blocks, biomes, surface_at, &|_, _| k, 0, false, &[])
 }
 
 /// [`carve_extras`] where the starts may belong to other configs (chunk blending, WG-C3): `owner(sx, sz)` is the config whose carvers the start
@@ -359,6 +376,7 @@ pub(super) fn carve_extras_owned<'k>(
     owner: &dyn Fn(i32, i32) -> &'k CarverConfig,
     foreign_reach: i32,
     rules: bool,
+    anchors: &[crate::overworld::RegionAnchor],
 ) -> Option<CellTags> {
     let col_h = (blocks.len() / 256) as i32;
     let want_tags = k.extra.iter().any(|e| e.enabled && e.band_biome.is_some());
@@ -373,6 +391,7 @@ pub(super) fn carve_extras_owned<'k>(
         tags: want_tags.then(|| Tags::new(col_h)),
         foreign: false,
         masks: Vec::new(),
+        anchors,
     };
     let seed = seed as u64;
     sink.masks = placement::build_masks(seed, &k.extra, sink.base_x, sink.base_z);
@@ -387,6 +406,7 @@ pub(super) fn carve_extras_owned<'k>(
             ExtraKind::Cheese | ExtraKind::Noodles | ExtraKind::Sheets | ExtraKind::Recipe => fields::carve_field(seed, idx, e, &mut sink),
             ExtraKind::Tubes => worms::tubes(seed, idx, e, &mut sink),
             ExtraKind::Stamps => stamps::carve(seed, idx, e, &mut sink),
+            ExtraKind::Cavity => cavity::carve(idx, e, &mut sink),
             _ => {}
         }
     }

@@ -57,10 +57,14 @@ pub(crate) fn value_noise(seed: u64, fx: f64, fz: f64) -> f64 {
 pub(crate) struct RegionCol {
     pub def: i16,
     pub f: [f32; 5],
+    /// WG-VOLC: the block offset of the column from the region's centre, and the region's draws (see [`mc_worldgen_config::RegionDraws`]) and hash.
+    pub rel: [f32; 2],
+    pub u: [f32; 2],
+    pub key: u64,
 }
 
 impl RegionCol {
-    pub const OUTSIDE: RegionCol = RegionCol { def: -1, f: [1.0, 0.0, 0.0, 0.0, 0.0] };
+    pub const OUTSIDE: RegionCol = RegionCol { def: -1, f: [1.0, 0.0, 0.0, 0.0, 0.0], rel: [0.0, 0.0], u: [0.0, 0.0], key: 0 };
 
     pub fn field(&self, field: usize, def: u32) -> f32 {
         if def == 0 || self.def + 1 == def as i16 {
@@ -87,6 +91,19 @@ struct Placed {
     key: u64,
     /// The Voronoi points of a patchwork interior: `(u, v)` in the unit disc and the biome.
     points: Vec<(f32, f32, i32)>,
+    /// The region's draws (WG-VOLC): its size fraction and a height fraction.
+    u: [f32; 2],
+}
+
+/// A placed region as the volcano cavity carver sees it: the centre, the draws and the hash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionAnchor {
+    /// The definition (1 = the first of `layers.regions`).
+    pub def: u32,
+    pub cx: f64,
+    pub cz: f64,
+    pub u: [f32; 2],
+    pub key: u64,
 }
 
 /// A world position inside a region.
@@ -101,6 +118,8 @@ pub(crate) struct Hit {
     pub inside: f32,
     pub axis: f32,
     pub along: f32,
+    /// The offset from the region's centre (blocks).
+    pub rel: [f32; 2],
 }
 
 /// The tests a candidate has to pass need the biome stack; these are the ids that count as sea / cold.
@@ -223,7 +242,8 @@ impl RegionSet {
             }
         }
         // the tests
-        let p = Placed { def: d, cx: px, cz: pz, a, b, cos: angle.cos(), sin: angle.sin(), ext, key, points };
+        let u = [u01(h(2)) as f32, u01(hash4(key, 0xc0de, 1, 2)) as f32];
+        let p = Placed { def: d, cx: px, cz: pz, a, b, cos: angle.cos(), sin: angle.sin(), ext, key, points, u };
         if def.allow.land_fraction_min > 0.0 || def.allow.climate != mc_worldgen_config::Climate::Any {
             let centre = self.probe_id(p.cx, p.cz);
             match def.allow.climate {
@@ -310,14 +330,43 @@ impl RegionSet {
         }
         let edge = ((1.0 - rho) * p.a.min(p.b)) as f32;
         let inside = smooth((edge / def.edge.max(1) as f32) as f64) as f32;
-        Some(Hit { pid, def: p.def, rho: rho as f32, edge, inside, axis: v as f32, along: (u / (2.0 * p.a) + 0.5).clamp(0.0, 1.0) as f32 })
+        Some(Hit { pid, def: p.def, rho: rho as f32, edge, inside, axis: v as f32, along: (u / (2.0 * p.a) + 0.5).clamp(0.0, 1.0) as f32, rel: [dx as f32, dz as f32] })
+    }
+
+    /// The regions of the definitions `defs` (1-based; empty = all) whose centre lies within `reach` blocks of the box `(x0, z0)..=(x1, z1)`.
+    /// A pure function of the world: any box gives the same regions.
+    pub(crate) fn anchors_near(&mut self, defs: &[u32], x0: f64, z0: f64, x1: f64, z1: f64, reach: f64) -> Vec<RegionAnchor> {
+        self.trim();
+        let mut out = Vec::new();
+        for d in 0..self.defs.len() {
+            if !defs.is_empty() && !defs.contains(&(d as u32 + 1)) {
+                continue;
+            }
+            let sp = self.defs[d].spacing as f64;
+            let (c0, c1) = (((x0 - reach) / sp).floor() as i32, ((x1 + reach) / sp).floor() as i32);
+            let (e0, e1) = (((z0 - reach) / sp).floor() as i32, ((z1 + reach) / sp).floor() as i32);
+            for cz in e0..=e1.min(e0 + 8) {
+                for cx in c0..=c1.min(c0 + 8) {
+                    let Some(pid) = self.placed(d, cx, cz) else { continue };
+                    let p = &self.arena[pid];
+                    let (nx, nz) = (p.cx.clamp(x0, x1), p.cz.clamp(z0, z1));
+                    if (p.cx - nx).hypot(p.cz - nz) <= reach {
+                        out.push(RegionAnchor { def: d as u32 + 1, cx: p.cx, cz: p.cz, u: p.u, key: p.key });
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The region fields at a block position.
     pub(crate) fn col(&mut self, x: f64, z: f64) -> RegionCol {
         match self.hit(x, z) {
             None => RegionCol::OUTSIDE,
-            Some(h) => RegionCol { def: h.def as i16, f: [h.rho.clamp(0.0, 1.0), h.edge, h.axis, h.along, h.inside] },
+            Some(h) => {
+                let p = &self.arena[h.pid];
+                RegionCol { def: h.def as i16, f: [h.rho.clamp(0.0, 1.0), h.edge, h.axis, h.along, h.inside], rel: h.rel, u: p.u, key: p.key }
+            }
         }
     }
 

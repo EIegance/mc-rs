@@ -44,6 +44,7 @@ fn carve(e: &ExtraCarver, chunk: (i32, i32), skip: bool) -> Vec<u8> {
             tags: None,
             foreign: false,
             masks: Vec::new(),
+            anchors: &[],
         };
         let rule = Rule::of(e, 0);
         let prog = CaveGraph::new(e.graph.as_ref().unwrap(), None).unwrap();

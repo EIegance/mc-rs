@@ -48,6 +48,8 @@ pub enum NodeKind {
     OceanDistance,
     /// WG-REGION: a field of the region the column lies in (radial, edge, axis, along, inside).
     RegionField,
+    /// WG-VOLC: the height of a volcano cone at the column (blocks), around the centre of the region the column lies in.
+    Cone,
     Position,
     Constant,
     Noise,
@@ -137,12 +139,13 @@ const AB: &[InputSpec] = &[inp("a", "A", true), inp("b", "B", true)];
 const BIG: f64 = 100_000.0;
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 31] = [
+    pub const ALL: [NodeKind; 32] = [
         NodeKind::BiomeHeight,
         NodeKind::BiomeRoughness,
         NodeKind::InteriorDistance,
         NodeKind::OceanDistance,
         NodeKind::RegionField,
+        NodeKind::Cone,
         NodeKind::Position,
         NodeKind::Constant,
         NodeKind::Noise,
@@ -226,6 +229,30 @@ impl NodeKind {
                     params: &[
                         pc("field", "Field", 0.0, &["Radial", "Edge", "Axis", "Along", "Inside"], "Which field."),
                         pi("region", "Region (0 = any)", 0.0, 0.0, 12.0, "Which region definition (1 = the first in layers.regions); 0 = whichever region the column is in."),
+                    ],
+                    curve: false,
+                };
+                &S
+            }
+            NodeKind::Cone => {
+                const S: KindSpec = KindSpec {
+                    title: "Volcano cone",
+                    group: "Shape",
+                    tip: "The height of a volcano cone (blocks above the ground) around the centre of the region the column lies in: a gradual rise, a crater bowl, radial gullies. 0 outside the region.",
+                    domain: Terrain,
+                    inputs: &[],
+                    params: &[
+                        pi("region", "Region (0 = any)", 0.0, 0.0, 12.0, "Which region definition (1 = the first in layers.regions); 0 = whichever region the column is in."),
+                        pn("radius_lo", "Smallest radius (blocks)", 190.0, 24.0, 2000.0, "The radius of the foot of the smallest volcano."),
+                        pn("radius_hi", "Largest radius (blocks)", 280.0, 24.0, 2000.0, "The radius of the foot of the largest volcano."),
+                        pn("height_lo", "Lowest rim (blocks)", 105.0, 8.0, 480.0, "The height of the crater rim of the lowest volcano."),
+                        pn("height_hi", "Highest rim (blocks)", 150.0, 8.0, 480.0, "The height of the crater rim of the highest volcano."),
+                        pn("profile", "Slope curve", 1.7, 1.0, 3.0, "1 = a straight cone; more = steep near the top, easing out into the plain."),
+                        pn("crater_radius", "Crater radius (blocks)", 26.0, 2.0, 400.0, "The radius of the crater bowl."),
+                        pn("crater_depth", "Crater depth (blocks)", 34.0, 0.0, 300.0, "How far the crater floor lies under the rim."),
+                        pi("gullies", "Gullies", 14.0, 0.0, 40.0, "Radial grooves down the flanks."),
+                        pn("gully_depth", "Gully depth (blocks)", 5.0, 0.0, 40.0, "How deep the grooves are."),
+                        pn("roughness", "Roughness", 0.12, 0.0, 0.4, "How irregular the foot is (0 = a circle)."),
                     ],
                     curve: false,
                 };
@@ -627,7 +654,7 @@ impl Graph {
                 continue;
             }
             let Some(n) = self.node(i) else { continue };
-            if matches!(n.kind, NodeKind::BiomeHeight | NodeKind::BiomeRoughness | NodeKind::InteriorDistance | NodeKind::OceanDistance | NodeKind::RegionField | NodeKind::Rise | NodeKind::Peak) || (n.kind == NodeKind::Terrace && n.param("world") == 1.0) {
+            if matches!(n.kind, NodeKind::BiomeHeight | NodeKind::BiomeRoughness | NodeKind::InteriorDistance | NodeKind::OceanDistance | NodeKind::RegionField | NodeKind::Cone | NodeKind::Rise | NodeKind::Peak) || (n.kind == NodeKind::Terrace && n.param("world") == 1.0) {
                 return false;
             }
             stack.extend(n.inputs.values().copied());
@@ -659,7 +686,7 @@ impl Graph {
 
     /// WG-REGION: whether the graph reads a region field.
     pub fn reads_regions(&self) -> bool {
-        self.eval_order().is_ok_and(|o| o.into_iter().any(|i| self.nodes[i].kind == NodeKind::RegionField))
+        self.eval_order().is_ok_and(|o| o.into_iter().any(|i| matches!(self.nodes[i].kind, NodeKind::RegionField | NodeKind::Cone)))
     }
 
     /// The problems of the graph as `(path under the graph, message)`; empty = valid. `domain` is [`Domain::Terrain`] or [`Domain::Cave`].

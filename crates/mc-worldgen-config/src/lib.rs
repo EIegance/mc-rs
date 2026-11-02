@@ -18,6 +18,7 @@ pub mod biome_registry;
 pub mod bounds;
 pub mod canonical;
 pub mod cave_kinds;
+pub mod cone;
 pub mod caves;
 pub mod custom_trees;
 pub mod decimal;
@@ -48,6 +49,7 @@ pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, 
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use custom_trees::*;
+pub use cone::{Cavity, CavityLava, ConeGeom, ConeSpec, Ledges, RegionDraws, LEDGE_LAVA_GAP};
 pub use formations::{
     Formation, FormationFilter, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT, MAX_FORMATION_RADIUS,
     MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
