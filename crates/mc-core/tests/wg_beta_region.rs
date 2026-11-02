@@ -19,8 +19,7 @@ fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 
 /// One Beta region of radius 600 in the lattice cell (0, 0) of a vanilla config (a round footprint, a 128-block blend band).
 fn config() -> GenConfig {
-    let mut c = GenConfig::default();
-    c.band_biomes = BandBiome::beta_set();
+    let mut c = GenConfig { band_biomes: BandBiome::beta_set(), ..GenConfig::default() };
     let mut d = RegionDef::new("Beta Lands", RegionInterior::Beta { y_shift: -1, structures: false });
     d.spacing = 4096;
     d.chance = 1.0;
