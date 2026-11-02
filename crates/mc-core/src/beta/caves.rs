@@ -15,30 +15,27 @@ const PI_F: f32 = std::f32::consts::PI;
 
 pub struct Caves {
     seed: i64,
-    random: JavaRandom,
 }
 
 impl Caves {
     pub fn new(seed: i64) -> Self {
-        Caves { seed, random: JavaRandom::new(0) }
+        Caves { seed }
     }
 
     /// `Generator.place(source, world, chunkX, chunkZ, blocks)`
     pub fn place(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
-        let r = &self.random;
-        r.set_seed(self.seed);
+        let r = &JavaRandom::new(self.seed);
         let l1 = (r.next_long() / 2).wrapping_mul(2).wrapping_add(1);
         let l2 = (r.next_long() / 2).wrapping_mul(2).wrapping_add(1);
         for sx in chunk_x - RANGE..=chunk_x + RANGE {
             for sz in chunk_z - RANGE..=chunk_z + RANGE {
                 r.set_seed((sx as i64).wrapping_mul(l1).wrapping_add((sz as i64).wrapping_mul(l2)) ^ self.seed);
-                self.place_start(sx, sz, chunk_x, chunk_z, blocks);
+                self.place_start(r, sx, sz, chunk_x, chunk_z, blocks);
             }
         }
     }
 
-    fn place_start(&self, start_x: i32, start_z: i32, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
-        let r = &self.random;
+    fn place_start(&self, r: &JavaRandom, start_x: i32, start_z: i32, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
         let a = r.next_int_bounded(40) + 1;
         let b = r.next_int_bounded(a) + 1;
         let mut n = r.next_int_bounded(b);
@@ -53,7 +50,7 @@ impl Caves {
             let mut tunnels = 1;
             if r.next_int_bounded(4) == 0 {
                 let width = 1.0f32 + r.next_float() * 6.0f32;
-                self.carve(chunk_x, chunk_z, blocks, x, y, z, width, 0.0, 0.0, -1, -1, 0.5);
+                self.carve(r, chunk_x, chunk_z, blocks, x, y, z, width, 0.0, 0.0, -1, -1, 0.5);
                 tunnels += r.next_int_bounded(4);
             }
             for _ in 0..tunnels {
@@ -62,18 +59,18 @@ impl Caves {
                 let w1 = r.next_float() * 2.0f32;
                 let w2 = r.next_float();
                 let width = w1 + w2;
-                self.carve(chunk_x, chunk_z, blocks, x, y, z, width, yaw, pitch, 0, 0, 1.0);
+                self.carve(r, chunk_x, chunk_z, blocks, x, y, z, width, yaw, pitch, 0, 0, 1.0);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn carve(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], mut x: f64, mut y: f64, mut z: f64, base_width: f32, mut yaw: f32, mut pitch: f32, mut tunnel: i32, mut count: i32, ratio: f64) {
+    fn carve(&self, r: &JavaRandom, chunk_x: i32, chunk_z: i32, blocks: &mut [u8], mut x: f64, mut y: f64, mut z: f64, base_width: f32, mut yaw: f32, mut pitch: f32, mut tunnel: i32, mut count: i32, ratio: f64) {
         let cx_mid = (chunk_x * 16 + 8) as f64;
         let cz_mid = (chunk_z * 16 + 8) as f64;
         let mut yaw_delta = 0.0f32;
         let mut pitch_delta = 0.0f32;
-        let rnd = JavaRandom::new(self.random.next_long());
+        let rnd = JavaRandom::new(r.next_long());
         if count <= 0 {
             let m = RANGE * 16 - 16;
             count = m - rnd.next_int_bounded(m / 4);
@@ -108,9 +105,9 @@ impl Caves {
             yaw_delta += t2 * rnd.next_float() * 4.0f32;
             if !room && tunnel == split_at && base_width > 1.0f32 {
                 let w1 = rnd.next_float() * 0.5f32 + 0.5f32;
-                self.carve(chunk_x, chunk_z, blocks, x, y, z, w1, yaw - PI_F / 2.0f32, pitch / 3.0f32, tunnel, count, 1.0);
+                self.carve(r, chunk_x, chunk_z, blocks, x, y, z, w1, yaw - PI_F / 2.0f32, pitch / 3.0f32, tunnel, count, 1.0);
                 let w2 = rnd.next_float() * 0.5f32 + 0.5f32;
-                self.carve(chunk_x, chunk_z, blocks, x, y, z, w2, yaw + PI_F / 2.0f32, pitch / 3.0f32, tunnel, count, 1.0);
+                self.carve(r, chunk_x, chunk_z, blocks, x, y, z, w2, yaw + PI_F / 2.0f32, pitch / 3.0f32, tunnel, count, 1.0);
                 return;
             }
             if room || rnd.next_int_bounded(4) != 0 {

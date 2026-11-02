@@ -4,9 +4,8 @@
 //!
 //! * [`BetaGenerator::generate`] = `OverworldChunkGenerator.getChunk` up to the block array and the climate.
 //! * [`populate`] = `populateChunk` on a [`world::BWorld`], a model of the b1.7.3 world.
-//! * [`adapter`] runs a populate for a chunk of the 1.6.4 [`crate::world::World`].
+//! * `world/beta_pop.rs` runs a populate for a chunk of the 1.6.4 [`crate::world::World`] (copy the 2 x 2 chunks, populate, write back the changes).
 
-pub mod adapter;
 pub mod caves;
 pub mod climate;
 pub mod features;

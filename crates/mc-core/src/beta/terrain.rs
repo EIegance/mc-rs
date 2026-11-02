@@ -29,7 +29,6 @@ pub struct Terrain {
     scale: PerlinNoise,
     depth: PerlinNoise,
     pub forest: PerlinNoise,
-    random: JavaRandom,
 }
 
 impl Terrain {
@@ -43,16 +42,17 @@ impl Terrain {
         let scale = PerlinNoise::new(&r, 10);
         let depth = PerlinNoise::new(&r, 16);
         let forest = PerlinNoise::new(&r, 8);
-        Terrain { min_limit, max_limit, main, sand_gravel, stone_depth, scale, depth, forest, random: r }
+        Terrain { min_limit, max_limit, main, sand_gravel, stone_depth, scale, depth, forest }
     }
 
     /// The raw blocks (terrain, surface; caves are added by the caller) of a chunk.
     pub fn build(&self, cx: i32, cz: i32, climate: &Climate) -> Vec<u8> {
-        self.random.set_seed((cx as i64).wrapping_mul(341873128712).wrapping_add((cz as i64).wrapping_mul(132897987541)));
+        let r = JavaRandom::new(0);
+        r.set_seed((cx as i64).wrapping_mul(341873128712).wrapping_add((cz as i64).wrapping_mul(132897987541)));
         let mut blocks = vec![0u8; 32768];
         let grid = self.density(cx, cz, climate);
         build_terrain(&grid, &mut blocks, &climate.temperatures);
-        self.build_surfaces(cx, cz, &mut blocks, &climate.biomes);
+        self.build_surfaces(&r, cx, cz, &mut blocks, &climate.biomes);
         blocks
     }
 
@@ -140,10 +140,9 @@ impl Terrain {
     }
 
     /// `buildSurfaces`: bedrock, grass / dirt / sand / gravel / sandstone by the biome.
-    fn build_surfaces(&self, cx: i32, cz: i32, blocks: &mut [u8], biomes: &[BetaBiome]) {
+    fn build_surfaces(&self, r: &JavaRandom, cx: i32, cz: i32, blocks: &mut [u8], biomes: &[BetaBiome]) {
         let sea = 64;
         let s = 0.03125;
-        let r = &self.random;
         let sand = self.sand_gravel.get_region((cx * 16) as f64, (cz * 16) as f64, 0.0, 16, 16, 1, s, s, 1.0);
         let gravel = self.sand_gravel.get_region((cx * 16) as f64, 109.0134, (cz * 16) as f64, 16, 1, 16, s, 1.0, s);
         let stone = self.stone_depth.get_region((cx * 16) as f64, (cz * 16) as f64, 0.0, 16, 16, 1, s * 2.0, s * 2.0, s * 2.0);
