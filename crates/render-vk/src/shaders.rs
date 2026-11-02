@@ -40,6 +40,16 @@ pub fn terrain_cull_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_cull.spv")))
 }
 
+/// The occlusion culling compute half: entry points cs_split and cs_resolve (terrain_occlude.wgsl).
+pub fn terrain_occlude_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_occlude.spv")))
+}
+
+/// The occlusion culling box raster: entry points vs_box and fs_box (terrain_occlude_box.wgsl).
+pub fn terrain_occlude_box_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_occlude_box.spv")))
+}
+
 /// The ordered translucent compaction (SOD-7): entry points `cs_flag`, `cs_scan` and `cs_scatter` (`terrain_order.wgsl`).
 pub fn terrain_order_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_order.spv")))

@@ -326,8 +326,30 @@ pub struct PassPlan {
     /// Made by the ordered translucent pass (`gpuorder`): `regions` are its segments, in the order they are drawn, and a later pass of the frame with the same
     /// list and camera draws the same commands.
     pub ordered: bool,
+    /// The occlusion culling's second phase, when this opaque pass has one (see `occlude`): the plan above is phase 1.
+    pub occ: Option<super::occlude::OccPlan>,
     /// For an ordered plan: the number of the pass whose buffers hold the commands (a pass that shares the plan of an earlier one has another number).
     pub made_by: usize,
+}
+
+/// Where a pass' list of sections comes from.
+#[derive(Debug, Clone, Copy)]
+pub enum ListSrc<'a> {
+    /// The game's list, copied into the pass' buffer.
+    Host(&'a [u32]),
+    /// A buffer a compute pass filled (the occlusion culling's phases): `cap` entries at most, the tail holds `0xFFFF_FFFF` (the shader skips it).
+    Gpu { buffer: vk::Buffer, cap: u32 },
+}
+
+/// What [`GpuCull::prepare`] made ready for [`GpuCull::dispatch`].
+#[derive(Debug, Clone, Copy)]
+pub struct Prepared {
+    pub cmds: vk::Buffer,
+    pub counts: vk::Buffer,
+    set: vk::DescriptorSet,
+    uniform_at: u64,
+    groups: u32,
+    regions: u64,
 }
 
 /// The buffers one pass of one frame slot uses.
@@ -404,7 +426,7 @@ impl GpuCull {
         let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.shader).name(c"cs_main");
         let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
         self.pipeline = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
-        let max_sets = (MAX_PASSES * 4) as u32;
+        let max_sets = (MAX_PASSES * 8) as u32;
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(5 * max_sets),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(max_sets),
@@ -445,18 +467,40 @@ impl GpuCull {
         infos: &[RegionInfo],
         total_cmds: u32,
     ) -> Result<(vk::Buffer, vk::Buffer), VkError> {
+        let prepared = self.prepare(dev, slot, index, cull_table, pass, ListSrc::Host(list), infos, total_cmds)?;
+        self.dispatch(dev, cmd, &prepared);
+        Ok((prepared.cmds, prepared.counts))
+    }
+
+    /// The first half of [`GpuCull::record`]: the buffers and the descriptor set of pass number `index` of frame slot `slot` made or grown, the host-written
+    /// inputs written. Nothing is recorded, so it may run while no command buffer is open (the occlusion culling prepares its second phase with the first).
+    /// `index` counts up to `2 * MAX_PASSES`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        dev: &Device,
+        slot: usize,
+        index: usize,
+        cull_table: vk::Buffer,
+        pass: &CullPass,
+        src: ListSrc,
+        infos: &[RegionInfo],
+        total_cmds: u32,
+    ) -> Result<Prepared, VkError> {
         while self.slots.len() <= slot {
             self.slots.push(SlotBufs::default());
         }
         let gpu_loc = if self.readback { MemoryLocation::CpuToGpu } else { MemoryLocation::GpuOnly };
         let s = &mut self.slots[slot];
-        Self::ensure(&mut s.uniforms, dev, "terrain cull uniforms", UNIFORM_STRIDE * MAX_PASSES as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu)?;
+        Self::ensure(&mut s.uniforms, dev, "terrain cull uniforms", UNIFORM_STRIDE * 2 * MAX_PASSES as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu)?;
         while s.passes.len() <= index {
             s.passes.push(PassBufs::default());
         }
         let p = &mut s.passes[index];
         let regions = infos.len().max(1) as u64;
-        Self::ensure(&mut p.list, dev, "terrain cull list", (list.len() as u64 * 4).max(16), vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
+        if let ListSrc::Host(list) = src {
+            Self::ensure(&mut p.list, dev, "terrain cull list", (list.len() as u64 * 4).max(16), vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
+        }
         Self::ensure(&mut p.infos, dev, "terrain cull regions", regions * 16, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
         Self::ensure(
             &mut p.counts,
@@ -469,11 +513,17 @@ impl GpuCull {
         Self::ensure(&mut p.cmds, dev, "terrain cull commands", (u64::from(total_cmds) * CMD_BYTES).max(16), vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER, gpu_loc)?;
         p.last_regions = infos.len();
         // the host-written inputs
-        if let Some(m) = p.list.as_mut().and_then(Buf::mapped) {
-            for (i, v) in list.iter().enumerate() {
-                m[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        let (list_buffer, list_len) = match src {
+            ListSrc::Host(list) => {
+                if let Some(m) = p.list.as_mut().and_then(Buf::mapped) {
+                    for (i, v) in list.iter().enumerate() {
+                        m[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                (p.list.as_ref().map_or(vk::Buffer::null(), |b| b.buffer), list.len() as u32)
             }
-        }
+            ListSrc::Gpu { buffer, cap } => (buffer, cap),
+        };
         if let Some(m) = p.infos.as_mut().and_then(Buf::mapped) {
             for (i, r) in infos.iter().enumerate() {
                 m[i * 16..i * 16 + 4].copy_from_slice(&r.base.to_le_bytes());
@@ -481,6 +531,8 @@ impl GpuCull {
             }
         }
         let uniform_at = index as u64 * UNIFORM_STRIDE;
+        let mut pass = pass.clone();
+        pass.list_len = list_len;
         if let Some(m) = s.uniforms.as_mut().and_then(Buf::mapped) {
             let at = uniform_at as usize;
             m[at..at + UNIFORM_BYTES].copy_from_slice(&pass.to_bytes());
@@ -500,7 +552,7 @@ impl GpuCull {
         }
         let handles = [
             cull_table,
-            p.list.as_ref().map_or(vk::Buffer::null(), |b| b.buffer),
+            list_buffer,
             p.infos.as_ref().map_or(vk::Buffer::null(), |b| b.buffer),
             p.counts.as_ref().map_or(vk::Buffer::null(), |b| b.buffer),
             p.cmds.as_ref().map_or(vk::Buffer::null(), |b| b.buffer),
@@ -518,18 +570,21 @@ impl GpuCull {
             writes.push(vk::WriteDescriptorSet::default().dst_set(p.set).dst_binding(5).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&uniform_info));
             unsafe { dev.raw().update_descriptor_sets(&writes, &[]) };
         }
-        // commands
+        Ok(Prepared { cmds: handles[4], counts: handles[3], set: p.set, uniform_at, groups: list_len.div_ceil(GROUP_SIZE).max(1), regions })
+    }
+
+    /// The second half of [`GpuCull::record`]: zeroes the counters, dispatches, and makes the commands visible to the indirect draws (outside a rendering scope).
+    /// The barrier before also waits for compute writes (the occlusion culling's list is made by an earlier dispatch).
+    pub fn dispatch(&self, dev: &Device, cmd: vk::CommandBuffer, p: &Prepared) {
         let d = dev.raw();
-        let counts = handles[3];
-        let cmds = handles[4];
         unsafe {
-            d.cmd_fill_buffer(cmd, counts, 0, regions * 4, 0);
+            d.cmd_fill_buffer(cmd, p.counts, 0, p.regions * 4, 0);
             let before = vk::MemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::HOST_WRITE)
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::HOST_WRITE | vk::AccessFlags::SHADER_WRITE)
                 .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
             d.cmd_pipeline_barrier(
                 cmd,
-                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::HOST,
+                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::HOST | vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
                 &[before],
@@ -537,12 +592,11 @@ impl GpuCull {
                 &[],
             );
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
-            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[p.set], &[uniform_at as u32]);
-            d.cmd_dispatch(cmd, (list.len() as u32).div_ceil(GROUP_SIZE).max(1), 1, 1);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[p.set], &[p.uniform_at as u32]);
+            d.cmd_dispatch(cmd, p.groups, 1, 1);
             let after = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::INDIRECT_COMMAND_READ);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::DRAW_INDIRECT, vk::DependencyFlags::empty(), &[after], &[], &[]);
         }
-        Ok((cmds, counts))
     }
 
     /// The commands the pass `index` of frame slot `slot` made (only with [`GpuCull::set_readback`], once the frame is done): per region slot,

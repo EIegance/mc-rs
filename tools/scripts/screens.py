@@ -100,7 +100,10 @@ VANILLA_LOOK_ENV = {"MC_OPT_ITEM_MODEL_FIX": "off", "MC_ITEM_MODEL_FIX": "0",
                     # BP-4: the modern statistics screen (the stats scenes compare 1.6.4's screen; the xui_stats_modern scenes set it on)
                     "MC_OPT_MODERN_STATS_SCREEN": "off",
                     # the Backports master switch: new blocks grow the block atlas (stained glass, observers ...)
-                    "MC_OPT_BACKPORTS": "off"}
+                    "MC_OPT_BACKPORTS": "off",
+                    # vk_gpu_occlusion (default on): phase 2 changes the draw order, so two coplanar faces of different sections can tie differently
+                    # in a few pixels; the Vulkan scenes run without it so they stay deterministic (occlusion_diff.py is its own picture gate)
+                    "MC_OPT_VK_GPU_OCCLUSION": "off"}
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)

@@ -100,6 +100,8 @@ pub struct Features {
     /// `shaderSampledImageArrayDynamicIndexing` (core feature): a shader indexes an array of sampled images or samplers with a value it computes.
     pub shader_sampled_image_array_dynamic_indexing: bool,
     pub draw_indirect_count: bool,
+    /// fragmentStoresAndAtomics (core feature): a fragment shader writes a storage buffer (the terrain occlusion boxes).
+    pub fragment_stores_and_atomics: bool,
     pub dynamic_rendering: bool,
     pub extended_dynamic_state: bool,
     pub extended_dynamic_state2: bool,
@@ -505,6 +507,7 @@ impl Caps {
         let features = Features {
             multi_draw_indirect: b(core.multi_draw_indirect),
             draw_indirect_first_instance: b(core.draw_indirect_first_instance),
+            fragment_stores_and_atomics: b(core.fragment_stores_and_atomics),
             shader_sampled_image_array_dynamic_indexing: b(core.shader_sampled_image_array_dynamic_indexing),
             draw_indirect_count: (v12 && b(f12.draw_indirect_count)) || has("VK_KHR_draw_indirect_count"),
             dynamic_rendering: if v13 { b(f13.dynamic_rendering) } else { dyn_ext && b(dyn_render.dynamic_rendering) },

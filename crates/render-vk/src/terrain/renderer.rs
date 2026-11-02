@@ -38,7 +38,8 @@ use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, INITIAL_PALETT
 use super::check;
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
-use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
+use super::gpucull::{self, CullPass, GpuCull, LayerEntry, ListSrc, PassPlan, RegionDraw};
+use super::occlude::{self, OccStats, Occlusion, OcclusionMode};
 use super::gpuorder::{GpuOrder, OrderedList, Segment};
 use super::octree::{Class, Frustum, PassCull};
 use super::dynlight::DynLights;
@@ -105,6 +106,8 @@ pub struct TerrainStats {
     /// GFXFIX-3: the dynamic lights of the last frame's passes, and the bytes written for them (the mask words of the section table and the pass blocks' lanes).
     pub dyn_lights: u32,
     pub dyn_bytes: u64,
+    /// The occlusion culling's results (`occlude`): zero while it never ran.
+    pub occ: OccStats,
 }
 
 impl TerrainStats {
@@ -400,6 +403,13 @@ struct Inner {
     order: Option<GpuOrder>,
     /// The GPU culling failed once (a buffer could not be made): the CPU path draws from then on.
     gpu_failed: bool,
+    /// The occlusion culling (`occlude`), made at the first opaque pass that uses it.
+    occ: Option<Occlusion>,
+    occ_mode: OcclusionMode,
+    /// The occlusion culling could not be made once: it stays off.
+    occ_failed: bool,
+    /// `seen` buffers a growth replaced during the frame's culling, retired when it ends (see `cull_passes`).
+    occ_retire: Vec<Buf>,
     /// Microseconds spent recording the frame's culling dispatches (added to `DrawStats::record_us`).
     gpu_record_us: u32,
     gpu_readback: bool,
@@ -831,6 +841,24 @@ impl Terrain {
         self.lock().opts.gpu_cull = on;
     }
 
+    /// The two-phase occlusion culling of the opaque terrain (`occlude`), from the next pass on. It needs the GPU culling, `fragmentStoresAndAtomics` and the
+    /// emulator's frame; without any of them the pass is drawn as without it. `Auto` runs it while it hides enough, `Always` whatever it hides (the tests).
+    /// The picture is the same in every mode.
+    pub fn set_occlusion(&self, mode: OcclusionMode) {
+        self.lock().occ_mode = mode;
+    }
+
+    /// The mode set by [`Terrain::set_occlusion`].
+    pub fn occlusion_mode(&self) -> OcclusionMode {
+        self.lock().occ_mode
+    }
+
+    /// Whether the occlusion culling can run now: a mode other than `Off`, the GPU culling on and usable, a device that lets a fragment shader write a buffer.
+    pub fn occlusion_active(&self) -> bool {
+        let g = self.lock();
+        g.occ_mode != OcclusionMode::Off && g.opts.gpu_cull && !g.gpu_failed && !g.occ_failed && g.dev.has_indirect_count() && g.dev.has_fragment_stores()
+    }
+
     /// Turns the ordered translucent pass on the GPU (SOD-7, `gpuorder`) on or off, from the next pass on. It needs `drawIndirectCount`; without it the
     /// CPU path draws the blended pass. It does not need the GPU culling ([`Terrain::set_gpu_culling`]) of the opaque pass.
     pub fn set_gpu_translucent(&self, on: bool) {
@@ -1023,6 +1051,10 @@ impl Inner {
             gpu: None,
             order: None,
             gpu_failed: false,
+            occ: None,
+            occ_mode: OcclusionMode::Off,
+            occ_failed: false,
+            occ_retire: Vec::new(),
             gpu_record_us: 0,
             gpu_readback: false,
             last_slot: 0,
@@ -1155,6 +1187,9 @@ impl Inner {
         s.vertex_stride = self.stride();
         s.vertex_bytes = s.live_vertices * u64::from(s.vertex_stride);
         s.palette_bytes = u64::from(self.book.palette_live_words()) * 4;
+        if let Some(o) = &self.occ {
+            s.occ = o.stats;
+        }
         s
     }
 
@@ -1532,6 +1567,9 @@ impl Inner {
     fn end_frame(&mut self) {
         if self.log && self.submitted.is_multiple_of(100) {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
+            if let Some(o) = &self.occ {
+                eprintln!("[terrain-log] occlusion {:?} hidden {:.1} %", o.stats, o.stats.hidden_share() * 100.0);
+            }
         }
         self.stats.total_draws += u64::from(self.stats.draws);
         self.audit_frame();
@@ -1556,8 +1594,8 @@ impl Inner {
         let from = self.drawn;
         self.drawn = self.passes.len();
         // (the culling is compute work: it goes before the rendering scope, into the buffer that runs before the draws)
-        self.cull_passes(nf.upload_cmd, nf.target.slot, from..self.passes.len());
-        self.record_range(nf.cmd, &nf.target, from)
+        self.cull_passes(nf.upload_cmd, nf.target.slot, from..self.passes.len(), Some(&nf.target));
+        self.record_range(nf.cmd, &nf.target, from, Some(nf))
     }
 
     fn ensure_slot(&mut self, slot: usize) -> Result<(), VkError> {
@@ -1679,7 +1717,7 @@ impl Inner {
         if let Err(e) = self.record_transfers(cmd, slot) {
             self.note_transfer_failure(&e);
         }
-        self.cull_passes(cmd, slot, 0..self.passes.len());
+        self.cull_passes(cmd, slot, 0..self.passes.len(), None);
         Ok(())
     }
 
@@ -2258,7 +2296,7 @@ impl Inner {
     }
 
     fn record_draws(&mut self, cmd: vk::CommandBuffer, target: &PassTarget) -> Result<(), VkError> {
-        self.record_range(cmd, target, 0)
+        self.record_range(cmd, target, 0, None)
     }
 
     /// What the compute pass should write for a pass over `handles`, by the Rust reference (`gpucull::reference_section`): per region the commands in the
@@ -2327,7 +2365,7 @@ impl Inner {
     }
 
     /// Records the compute culling of the passes `range` into `cmd` (outside the rendering scope) and keeps what their draws need.
-    fn cull_passes(&mut self, cmd: vk::CommandBuffer, slot: usize, range: std::ops::Range<usize>) {
+    fn cull_passes(&mut self, cmd: vk::CommandBuffer, slot: usize, range: std::ops::Range<usize>, target: Option<&PassTarget>) {
         let started = Instant::now();
         self.last_slot = slot;
         for i in range {
@@ -2336,7 +2374,7 @@ impl Inner {
             if !ordered && !self.gpu_pass(&self.passes[i].params) {
                 continue;
             }
-            match if ordered { self.cull_pass_ordered(cmd, slot, i) } else { self.cull_pass(cmd, slot, i) } {
+            match if ordered { self.cull_pass_ordered(cmd, slot, i) } else { self.cull_pass(cmd, slot, i, target) } {
                 Ok(plan) => self.passes[i].plan = plan,
                 Err(e) => {
                     eprintln!("[render-vk] terrain: the GPU culling failed, the CPU draws from now on: {e}");
@@ -2344,11 +2382,14 @@ impl Inner {
                 }
             }
         }
+        for b in std::mem::take(&mut self.occ_retire) {
+            self.retire(Retired::Buf(b));
+        }
         self.gpu_record_us = self.gpu_record_us.saturating_add(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
     }
 
     /// One pass' culling: the list, the regions' room, the compute pass, and the region draws that follow.
-    fn cull_pass(&mut self, cmd: vk::CommandBuffer, slot: usize, i: usize) -> Result<Option<PassPlan>, VkError> {
+    fn cull_pass(&mut self, cmd: vk::CommandBuffer, slot: usize, i: usize, target: Option<&PassTarget>) -> Result<Option<PassPlan>, VkError> {
         if self.index_buf.is_none() {
             return Ok(None);
         }
@@ -2394,11 +2435,61 @@ impl Inner {
         room.extend((0..regions as u32).map(|rs| self.book.region_in_slot(rs).and_then(|k| self.book.region(k)).map_or(0, |r| r.layer_sections[layer] * runs)));
         let (infos, total) = gpucull::layout_regions(room);
         let gpu = self.gpu.as_mut().expect("the culling was made above");
-        let (cmds, counts) = gpu.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, list, &infos, total)?;
+        // The occlusion culling serves the opaque colour pass of the emulator's frame (where the rendering scope can be broken): the split, phase 1's compute pass
+        // and the preparation of phase 2's are recorded here, the boxes, the resolve and phase 2's dispatch where the pass is drawn.
+        let mut phase1 = None;
+        let mut occ_plan = None;
+        let want_occ = target.is_some() && layer == 0 && !params.depth_only && !self.passes[i].solid && self.occ_mode != OcclusionMode::Off && !self.occ_failed && self.dev.has_fragment_stores();
+        'occ: {
+            if !want_occ {
+                break 'occ;
+            }
+            if self.occ.is_none() {
+                match Occlusion::new(&self.dev) {
+                    Ok(o) => self.occ = Some(o),
+                    Err(e) => {
+                        eprintln!("[render-vk] terrain: the occlusion culling could not be made, it stays off: {e}");
+                        self.occ_failed = true;
+                        break 'occ;
+                    }
+                }
+            }
+            let (Some(occ), Some(t)) = (self.occ.as_mut(), target) else { break 'occ };
+            let Some(retest) = occ.decide(self.submitted, self.occ_mode, list.len()) else { break 'occ };
+            let clip = occlude::clip_of(params);
+            let began = occ.begin_pass(&self.dev, cmd, slot, i, t, self.cull_table.buffer, &cull, &clip, list, retest, self.table_entries);
+            let (o, old_seen) = match began {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("[render-vk] terrain: the occlusion culling failed, it stays off: {e}");
+                    self.occ_failed = true;
+                    break 'occ;
+                }
+            };
+            self.occ_retire.extend(old_seen);
+            let prepared = gpu
+                .prepare(&self.dev, slot, i, self.cull_table.buffer, &cull, ListSrc::Gpu { buffer: o.list_a, cap: o.cap }, &infos, total)
+                .and_then(|p1| gpu.prepare(&self.dev, slot, gpucull::MAX_PASSES + i, self.cull_table.buffer, &cull, ListSrc::Gpu { buffer: o.list_c, cap: o.cap }, &infos, total).map(|p2| (p1, p2)));
+            match prepared {
+                Ok((p1, p2)) => {
+                    gpu.dispatch(&self.dev, cmd, &p1);
+                    phase1 = Some(p1);
+                    occ_plan = Some(occlude::OccPlan { pass: o, phase2: p2 });
+                }
+                Err(e) => {
+                    eprintln!("[render-vk] terrain: the occlusion culling failed, it stays off: {e}");
+                    self.occ_failed = true;
+                }
+            }
+        }
+        let (cmds, counts) = match phase1 {
+            Some(p) => (p.cmds, p.counts),
+            None => gpu.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, list, &infos, total)?,
+        };
         // the draws: every region that has room for commands and whose box the frustum does not rule out (a section's vertices stay within 32 blocks of its origin)
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
-        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i };
+        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i, occ: occ_plan };
         let mut near: Vec<f64> = Vec::new();
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {
@@ -2540,7 +2631,7 @@ impl Inner {
             .iter()
             .map(|g| RegionDraw { arena: g.arena, cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len, region_slot: g.region_slot })
             .collect();
-        Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys, ordered: true, made_by: i }))
+        Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys, ordered: true, made_by: i, occ: None }))
     }
 
     /// The plan of an earlier ordered pass of the frame that listed the same sections for the same camera (the game's depth-only and blended
@@ -2556,7 +2647,7 @@ impl Inner {
     }
 
     /// Draws the queued passes from index `from` on.
-    fn record_range(&mut self, cmd: vk::CommandBuffer, target: &PassTarget, from: usize) -> Result<(), VkError> {
+    fn record_range(&mut self, cmd: vk::CommandBuffer, target: &PassTarget, from: usize, scope: Option<&crate::emu::NativeFrame<'_>>) -> Result<(), VkError> {
         if self.passes.len() <= from {
             return Ok(());
         }
@@ -2624,7 +2715,30 @@ impl Inner {
                 d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
             }
             if let Some(plan) = self.passes[i].plan.take() {
-                let r = draw_pass_gpu(&dev, cmd, &plan);
+                let mut r = draw_pass_gpu(&dev, cmd, &plan);
+                // The occlusion culling's phase 2: the candidates' boxes against the depth phase 1 left, then (the scope broken for the compute pass that reads
+                // what the boxes wrote) the visible candidates, then on a retest frame the seen sections' boxes against the final depth.
+                if let (Some(o), Some(nf), Some(occ), Some(gpu)) = (plan.occ.as_ref(), scope, self.occ.as_ref(), self.gpu.as_ref()) {
+                    occ.draw_boxes(&dev, cmd, &o.pass, false, viewport, scissor);
+                    nf.end_scope();
+                    occ.resolve(&dev, cmd, &o.pass);
+                    gpu.dispatch(&dev, cmd, &o.phase2);
+                    nf.resume_scope();
+                    unsafe {
+                        d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        d.cmd_set_viewport(cmd, 0, &[viewport]);
+                        d.cmd_set_scissor(cmd, 0, &[scissor]);
+                        d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline_layout, 0, &[set], &[(i as u64 * UNIFORM_STRIDE) as u32]);
+                        d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
+                    }
+                    let second = PassPlan { cmds: o.phase2.cmds, counts: o.phase2.counts, occ: None, ..plan.clone() };
+                    let r2 = draw_pass_gpu(&dev, cmd, &second);
+                    r.calls += r2.calls;
+                    r.gpu_regions += r2.gpu_regions;
+                    if o.pass.retest {
+                        occ.draw_boxes(&dev, cmd, &o.pass, true, viewport, scissor);
+                    }
+                }
                 self.passes[i].plan = Some(plan);
                 if layer == 1 && !depth_only {
                     self.stats.total_translucent_sections += u64::from(r.listed);
@@ -2969,6 +3083,12 @@ impl Drop for Inner {
         }
         if let Some(mut g) = self.order.take() {
             g.destroy(&dev);
+        }
+        if let Some(mut o) = self.occ.take() {
+            o.destroy(&dev);
+        }
+        for mut b in self.occ_retire.drain(..) {
+            b.destroy(&dev);
         }
         if let Some(mut a) = self.atlas.take() {
             dev.destroy_target(&mut a.target);
