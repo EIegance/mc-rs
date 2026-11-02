@@ -678,6 +678,29 @@ impl Chunk {
         self.get_metadata_ext(x, y, z)
     }
 
+    /// WG-SURF2: the block metadata of a raw chunk's meta plane (one nibble per block, the raw array's index `(x * 16 + z) * H + y`). Air and
+    /// fluids keep none (a carver may have replaced the block the nibble was made for).
+    pub(crate) fn apply_gen_meta(&mut self, blocks: &[u8], plane: &[u8]) {
+        let height = blocks.len() / 256;
+        for (i, &pair) in plane.iter().enumerate() {
+            if pair == 0 {
+                continue;
+            }
+            for half in 0..2 {
+                let m = (pair >> (half * 4)) & 15;
+                let idx = i * 2 + half;
+                if m == 0 || idx >= blocks.len() || matches!(blocks[idx], 0 | 8..=11) {
+                    continue;
+                }
+                let (x, z, y) = ((idx / height / 16) as i32, (idx / height % 16) as i32, (idx % height) as i32);
+                let section = if y < 256 { self.sections[(y >> 4) as usize].as_deref_mut() } else { self.ext.as_mut().and_then(|e| e.section_mut(y >> 4)) };
+                if let Some(s) = section {
+                    s.set_metadata(x, y & 15, z, m as i32);
+                }
+            }
+        }
+    }
+
     #[inline(never)]
     fn get_metadata_ext(&self, x: i32, y: i32, z: i32) -> i32 {
         self.ext.as_ref().and_then(|e| e.section(y >> 4)).map_or(0, |s| s.get_metadata(x, y & 15, z))

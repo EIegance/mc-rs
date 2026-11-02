@@ -1718,10 +1718,10 @@ impl World {
             None
         } else if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256], random_after: None, bands: None })
+            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256], random_after: None, bands: None, meta: None })
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
-            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None, bands: None })
+            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256], random_after: None, bands: None, meta: None })
         } else if let Some(raw) = source.raw_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
             // generating leaves the shared generator Random in a state population goes on with (a chunk generated in the middle
             // of a population is the vanilla cascade): a cached chunk puts the same state back
@@ -1939,6 +1939,10 @@ impl World {
         };
         c.biomes = raw.biomes.to_vec();
         c.biome3d = raw.bands.clone();
+        // (WG-SURF2) block metadata of the surface rules / strata; carved-away blocks and fluids keep none
+        if let Some(plane) = &raw.meta {
+            c.apply_gen_meta(&raw.blocks, plane);
+        }
         if !nether {
             c.populate_height_map(has_sky);
         } else {

@@ -32,13 +32,26 @@ pub(super) struct Interior {
     /// The cap in cells (the largest `full` of the rises, rounded up).
     cap_cells: i32,
     tiles: Vec<Tile>,
+    /// WG-SURF2: `Some` = the field measures the distance to the cells whose biome id is in the set (3.2) instead of to the nearest cell of
+    /// another biome.
+    members: Option<Box<[bool; 256]>>,
 }
 
 impl Interior {
     /// `None` unless some custom biome has an `interior_rise`.
     pub(super) fn new(cfg: &GenConfig) -> Option<Self> {
         let cap = Self::cap_blocks_of(cfg)?;
-        Some(Self { cap_cells: (cap / 4.0).ceil().max(1.0) as i32, tiles: Vec::new() })
+        Some(Self { cap_cells: (cap / 4.0).ceil().max(1.0) as i32, tiles: Vec::new(), members: None })
+    }
+
+    /// WG-SURF2: a field of the distance (blocks, capped at `cap_blocks`) to the nearest noise-biome cell whose id is in `members`.
+    pub(super) fn to_set(cap_blocks: f32, members: [bool; 256]) -> Self {
+        Self { cap_cells: (cap_blocks / 4.0).ceil().max(1.0) as i32, tiles: Vec::new(), members: Some(Box::new(members)) }
+    }
+
+    /// Cells of cap (a field made for another cap is another field).
+    pub(super) fn cap_cells(&self) -> i32 {
+        self.cap_cells
     }
 
     /// The per-world cap (blocks) of a config: the largest `full` of its rises (`None` without a rise).
@@ -63,7 +76,10 @@ impl Interior {
         let m = self.cap_cells + 1;
         let side = TILE + 2 * m;
         let ids = src.get_noise_biomes(tx.wrapping_mul(TILE).wrapping_sub(m), tz.wrapping_mul(TILE).wrapping_sub(m), side, side);
-        let full = distance_field(&ids, side, side, self.cap_cells);
+        let full = match &self.members {
+            None => distance_field(&ids, side, side, self.cap_cells),
+            Some(m) => distance_to_set(&ids, side, side, self.cap_cells, m),
+        };
         let mut d = vec![0f32; (TILE * TILE) as usize].into_boxed_slice();
         for z in 0..TILE {
             let from = ((z + m) * side + m) as usize;
@@ -90,6 +106,30 @@ impl Interior {
         for i in 0..5 {
             for j in 0..5 {
                 out[(i * 5 + j) as usize] = self.at(src, x0.wrapping_add(i), z0.wrapping_add(j));
+            }
+        }
+        out
+    }
+
+    /// WG-SURF2: the distance (blocks) of each of the 256 columns of a chunk (index `x | z << 4`): the cell values bilinearly interpolated
+    /// (the cell grid sits on blocks `4 * cell`), 0 for a column whose own biome (`biomes`, same index) is in the set. Pure in world coordinates.
+    pub(super) fn block_columns(&mut self, src: &mut BiomeSource, chunk_x: i32, chunk_z: i32, biomes: &[i32]) -> Box<[f32; 256]> {
+        let cells = self.columns(src, chunk_x, chunk_z);
+        let mut out = Box::new([0f32; 256]);
+        for x in 0..16usize {
+            for z in 0..16usize {
+                let (i, j, tx, tz) = (x >> 2, z >> 2, (x & 3) as f32 / 4.0, (z & 3) as f32 / 4.0);
+                let c = |a: usize, b: usize| cells[a * 5 + b];
+                let top = c(i, j) + (c(i + 1, j) - c(i, j)) * tx;
+                let bottom = c(i, j + 1) + (c(i + 1, j + 1) - c(i, j + 1)) * tx;
+                out[x | z << 4] = top + (bottom - top) * tz;
+            }
+        }
+        if let Some(m) = &self.members {
+            for (o, &b) in out.iter_mut().zip(biomes.iter()) {
+                if (0..256).contains(&b) && m[b as usize] {
+                    *o = 0.0;
+                }
             }
         }
         out
@@ -123,6 +163,20 @@ pub fn distance_field(ids: &[i32], w: i32, h: i32, cap_cells: i32) -> Vec<f32> {
             }
         }
     }
+    edt_finish(f, wu, hu, cap_cells)
+}
+
+/// WG-SURF2: the distance in blocks of every cell of a `w * h` grid of biome ids (index `x + z * w`) to the nearest cell whose id is in
+/// `members` (0 for those cells), capped at `cap_cells * 4`.
+pub fn distance_to_set(ids: &[i32], w: i32, h: i32, cap_cells: i32, members: &[bool; 256]) -> Vec<f32> {
+    let (wu, hu) = (w as usize, h as usize);
+    assert_eq!(ids.len(), wu * hu);
+    let f: Vec<f32> = ids.iter().map(|&id| if (0..256).contains(&id) && members[id as usize] { 0.0 } else { f32::INFINITY }).collect();
+    edt_finish(f, wu, hu, cap_cells)
+}
+
+/// The two Felzenszwalb passes over a grid of squared distances (seeds 0, the rest infinite), then the root and the cap.
+fn edt_finish(mut f: Vec<f32>, wu: usize, hu: usize, cap_cells: i32) -> Vec<f32> {
     let n = wu.max(hu);
     let (mut v, mut zs) = (vec![0usize; n], vec![0f32; n + 1]);
     let (mut line, mut out) = (vec![0f32; n], vec![0f32; n]);
@@ -272,5 +326,37 @@ mod tests {
                 assert!((d[(x + z * w) as usize] - best).abs() < 1e-3, "({x},{z}) {} vs {best}", d[(x + z * w) as usize]);
             }
         }
+    }
+
+    #[test]
+    fn distance_to_a_set_matches_a_brute_force_distance_and_is_zero_inside_it() {
+        let (w, h) = (41, 33);
+        let mut st = 777u32;
+        let ids: Vec<i32> = (0..w * h)
+            .map(|_| {
+                st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+                [0, 1, 2, 24][(st >> 28) as usize % 4]
+            })
+            .collect();
+        let mut members = [false; 256];
+        members[0] = true;
+        members[24] = true;
+        let d = distance_to_set(&ids, w, h, 9, &members);
+        for z in 0..h {
+            for x in 0..w {
+                let best = (0..h)
+                    .flat_map(|b| (0..w).map(move |a| (a, b)))
+                    .filter(|&(a, b)| members[ids[(a + b * w) as usize] as usize])
+                    .map(|(a, b)| (((a - x).pow(2) + (b - z).pow(2)) as f32).sqrt() * 4.0)
+                    .fold(f32::INFINITY, f32::min)
+                    .min(36.0);
+                assert!((d[(x + z * w) as usize] - best).abs() < 1e-3, "({x},{z})");
+                if members[ids[(x + z * w) as usize] as usize] {
+                    assert_eq!(d[(x + z * w) as usize], 0.0);
+                }
+            }
+        }
+        // no member at all: the cap everywhere
+        assert!(distance_to_set(&vec![5; 64], 8, 8, 3, &members).iter().all(|&e| e == 12.0));
     }
 }

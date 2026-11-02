@@ -33,6 +33,7 @@ pub mod presets;
 pub mod shaping;
 pub mod stamps;
 pub mod store;
+pub mod surface2;
 pub mod types;
 pub mod validate;
 mod vanilla;
@@ -45,6 +46,7 @@ pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FOR
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
 pub use decoration::*;
 pub use shaping::*;
+pub use surface2::*;
 pub use graph::{Domain as GraphDomain, Graph, InputSpec, KindSpec, Node as GraphNode, NodeKind, ParamSpec, GRAPH_VERSION, MAX_GRAPH_NODES, MAX_NOISE_NODES};
 pub use layers::{
     cave_layers_from_graph, cave_layers_from_recipe, compile_cave, compile_terrain, layers_from_graph, layers_from_shaping, CaveLayer, CaveMask, CurveSource, LayerBlend, LayerKind, LayerMask, MaskMode, NoiseShape,

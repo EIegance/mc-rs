@@ -449,6 +449,26 @@ pub(crate) fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value
                     opt_row(ui, cx, "Slope up to", "At most.", &rp, "max_slope", Kind::Float { lo: 0.0, hi: 16.0, open_lo: false }, json!(1.0), ops);
                     opt_row(ui, cx, "Depth from", "Blocks the surface lies under the sea level (0 on land); at least.", &rp, "min_depth", Kind::Int { lo: 0, hi: 512 }, json!(1), ops);
                     opt_row(ui, cx, "Depth up to", "At most.", &rp, "max_depth", Kind::Int { lo: 0, hi: 512 }, json!(8), ops);
+                    opt_row(ui, cx, "Blend width", "Instead of a hard line at 'From y' / 'Up to y', the rule holds in a growing share of the columns across a band this many blocks wide (centred on the line), so this block and the next one mix. Deterministic per world.", &rp, "y_blend", Kind::Float { lo: 1.0, hi: 64.0, open_lo: false }, json!(8.0), ops);
+                    ui.label("Altitude jitter").on_hover_text("A noise that raises and lowers the altitude lines of this rule by up to the amplitude, so a snow line is ragged instead of level.");
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!cx.read_only, |ui| {
+                            let mut on = rule.get("y_jitter").is_some();
+                            if ui.checkbox(&mut on, "").changed() {
+                                ops.extend(set_key(cx.cur, &rp, "y_jitter", on.then(|| json!({"scale": 64.0, "amplitude": 8.0, "octaves": 2}))));
+                            }
+                        });
+                    });
+                    ui.end_row();
+                    if rule.get("y_jitter").is_some() {
+                        field_row(ui, cx, "   Scale (blocks)", "Wavelength of the largest wobble (4 to 4096).", &format!("{rp}.y_jitter.scale"), Kind::Float { lo: 4.0, hi: 4096.0, open_lo: false }, ops);
+                        field_row(ui, cx, "   Amplitude (blocks)", "How far the lines move, up or down.", &format!("{rp}.y_jitter.amplitude"), Kind::Float { lo: -512.0, hi: 512.0, open_lo: false }, ops);
+                        field_row(ui, cx, "   Octaves", "1 to 6.", &format!("{rp}.y_jitter.octaves"), OCTAVES, ops);
+                    }
+                    opt_row(ui, cx, "Top metadata", "Block data of the top block (0 to 15, e.g. the colour of stained clay).", &rp, "top_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
+                    opt_row(ui, cx, "Filler metadata", "Block data of the filler blocks (0 to 15).", &rp, "filler_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
+                    opt_row(ui, cx, "Filler thickness", "How many filler blocks lie under the top (1 to 32), instead of the column's natural depth.", &rp, "depth", Kind::Int { lo: 1, hi: 32 }, json!(3), ops);
+                    opt_row(ui, cx, "Snow layer", "Put a layer of snow on the surface block.", &rp, "snow_layer", Kind::Bool, json!(true), ops);
                     ui.label("Noise").on_hover_text("A noise threshold: holds where the noise (-1 to 1) is above (or below) the threshold, in patches of the given size.");
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!cx.read_only, |ui| {
