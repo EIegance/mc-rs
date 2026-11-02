@@ -230,7 +230,7 @@ impl World {
             // direction towards the observer is its facing)
             203 => {
                 let m = self.get_block_metadata(x, y, z);
-                if m & 8 != 0 && m & 7 == dir { 15 } else { 0 }
+                if m & 8 != 0 && crate::bp_ext::blocks::observer_facing(m) == dir { 15 } else { 0 }
             }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
@@ -344,11 +344,11 @@ impl World {
             if nx != sx || nz != sz {
                 wire = self.wire_highest(nx, y, nz, wire);
             }
-            if self.is_solid_block(nx, y, nz) && !self.is_solid_block(x, y + 1, z) {
+            if self.is_conductor(nx, y, nz) && !self.is_conductor(x, y + 1, z) {
                 if (nx != sx || nz != sz) && y >= sy {
                     wire = self.wire_highest(nx, y + 1, nz, wire);
                 }
-            } else if !self.is_solid_block(nx, y, nz) && (nx != sx || nz != sz) && y <= sy {
+            } else if !self.is_conductor(nx, y, nz) && (nx != sx || nz != sz) && y <= sy {
                 wire = self.wire_highest(nx, y - 1, nz, wire);
             }
         }
@@ -390,7 +390,7 @@ impl World {
         self.wire_update_neighbors_of(x, y, z - 1);
         self.wire_update_neighbors_of(x, y, z + 1);
         for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            if self.is_solid_block(x + dx, y, z + dz) {
+            if self.is_conductor(x + dx, y, z + dz) {
                 self.wire_update_neighbors_of(x + dx, y + 1, z + dz);
             } else {
                 self.wire_update_neighbors_of(x + dx, y - 1, z + dz);
@@ -435,6 +435,13 @@ impl World {
         }
         if id == 0 {
             return false;
+        }
+        // `bp_observer` (modern `ObserverBlock.shouldRedstoneWireConnectTo`: `direction == FACING`): a dust connects to the observer's back only, the
+        // output side (the dust is then on the side the observer does not watch: the direction from the dust to the observer is the facing)
+        if id == crate::bp_ext::blocks::OBSERVER {
+            const SIDE_TO_FACING: [i32; 4] = [3, 4, 2, 5];
+            let f = crate::bp_ext::blocks::observer_facing(self.get_block_metadata(x, y, z));
+            return (0..4).contains(&side) && SIDE_TO_FACING[side as usize] == f;
         }
         if id != REPEATER && id != POWERED_REPEATER {
             // Block.isSignalSource: the wire's own flag is handled above; others from the table
@@ -487,24 +494,24 @@ impl World {
     /// step down beside an open cell, or the one a step up beside a solid block under open sky (`RedstoneWireBlock.getSignal`'s prologue).
     pub(super) fn wire_sides(&mut self, x: i32, y: i32, z: i32) -> (bool, bool, bool, bool) {
         let mut w = self.wire_connects_to(x - 1, y, z, 1)
-            || !self.is_solid_block(x - 1, y, z) && self.wire_connects_to(x - 1, y - 1, z, -1);
+            || !self.is_conductor(x - 1, y, z) && self.wire_connects_to(x - 1, y - 1, z, -1);
         let mut e = self.wire_connects_to(x + 1, y, z, 3)
-            || !self.is_solid_block(x + 1, y, z) && self.wire_connects_to(x + 1, y - 1, z, -1);
+            || !self.is_conductor(x + 1, y, z) && self.wire_connects_to(x + 1, y - 1, z, -1);
         let mut n = self.wire_connects_to(x, y, z - 1, 2)
-            || !self.is_solid_block(x, y, z - 1) && self.wire_connects_to(x, y - 1, z - 1, -1);
+            || !self.is_conductor(x, y, z - 1) && self.wire_connects_to(x, y - 1, z - 1, -1);
         let mut s = self.wire_connects_to(x, y, z + 1, 0)
-            || !self.is_solid_block(x, y, z + 1) && self.wire_connects_to(x, y - 1, z + 1, -1);
-        if !self.is_solid_block(x, y + 1, z) {
-            if self.is_solid_block(x - 1, y, z) && self.wire_connects_to(x - 1, y + 1, z, -1) {
+            || !self.is_conductor(x, y, z + 1) && self.wire_connects_to(x, y - 1, z + 1, -1);
+        if !self.is_conductor(x, y + 1, z) {
+            if self.is_conductor(x - 1, y, z) && self.wire_connects_to(x - 1, y + 1, z, -1) {
                 w = true;
             }
-            if self.is_solid_block(x + 1, y, z) && self.wire_connects_to(x + 1, y + 1, z, -1) {
+            if self.is_conductor(x + 1, y, z) && self.wire_connects_to(x + 1, y + 1, z, -1) {
                 e = true;
             }
-            if self.is_solid_block(x, y, z - 1) && self.wire_connects_to(x, y + 1, z - 1, -1) {
+            if self.is_conductor(x, y, z - 1) && self.wire_connects_to(x, y + 1, z - 1, -1) {
                 n = true;
             }
-            if self.is_solid_block(x, y, z + 1) && self.wire_connects_to(x, y + 1, z + 1, -1) {
+            if self.is_conductor(x, y, z + 1) && self.wire_connects_to(x, y + 1, z + 1, -1) {
                 s = true;
             }
         }
@@ -514,6 +521,13 @@ impl World {
     /// `World.isSolidBlock(x, y, z)`: `Block.isSolid` (solid-blocking material and a cube).
     pub fn is_solid_block(&mut self, x: i32, y: i32, z: i32) -> bool {
         block::is_solid(self.get_block(x, y, z))
+    }
+
+    /// Whether the block carries redstone power (modern `isRedstoneConductor`): a solid block, except the observer (`Blocks.OBSERVER` has
+    /// `.isRedstoneConductor(Blocks::never)`: it is strongly powered by nothing and relays nothing, and a dust runs past it like past glass).
+    pub(super) fn is_conductor(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        id != crate::bp_ext::blocks::OBSERVER && block::is_solid(id)
     }
 
     // ---- tripwire and tripwire hooks

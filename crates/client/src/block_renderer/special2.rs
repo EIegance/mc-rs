@@ -106,6 +106,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if var5 == 0 {
             return false;
         }
+        // `bp_observer`: a dust connects to the back of an observer only (see the server's `wire_should_connect_to`)
+        if var5 == mc_core::bp_ext::blocks::OBSERVER {
+            const SIDE_TO_FACING: [i32; 4] = [3, 4, 2, 5];
+            let f = mc_core::bp_ext::blocks::observer_facing(self.world.get_metadata(x, y, z));
+            return (0..4).contains(&side) && SIDE_TO_FACING[side as usize] == f;
+        }
         if var5 != 93 && var5 != 94 {
             return block::by_id(var5).is_some_and(|b| b.is_signal_source) && side != -1;
         }

@@ -1475,7 +1475,10 @@ impl World {
             // the output, is towards the player)
             203 => {
                 let f = Self::piston_facing_for_placement(p, x, y, z);
-                self.set_block_metadata(x, y, z, [1, 0, 3, 2, 5, 4][f as usize], 2);
+                let m = [1, 0, 3, 2, 5, 4][f as usize];
+                // a vertical observer keeps the axis the player looked along (its arrow faces turn with it): 6 / 7 = down / up for west / east
+                let m = if m < 2 && quarter & 1 == 1 { m + 6 } else { m };
+                self.set_block_metadata(x, y, z, m, 2);
             }
             // PistonBaseBlock.onPlaced: the facing, then checkExtended
             29 | 33 => {

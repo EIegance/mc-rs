@@ -75,12 +75,10 @@ impl World {
     /// `getSignal(x, y, z, dir)`: a solid block passes on the direct signals into it.
     pub fn get_signal(&mut self, x: i32, y: i32, z: i32, dir: i32) -> i32 {
         let id = self.get_block(x, y, z);
-        // `bp_observer`: a pulsing observer is a solid cube that is also a source (its back); its own output counts before the solid block's relay
+        // `bp_observer`: the observer is a solid cube that conducts no redstone (modern `isRedstoneConductor` is never), so it gives only its own
+        // output - the direct signals of the observer before it do not pass through it to the piston or torch beside it
         if id == 203 {
-            let s = self.block_signal(id, x, y, z, dir, false);
-            if s > 0 {
-                return s;
-            }
+            return self.block_signal(id, x, y, z, dir, false);
         }
         if block::is_solid(id) {
             return self.get_direct_neighbor_signal(x, y, z);

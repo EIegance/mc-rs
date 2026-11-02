@@ -28,8 +28,28 @@ pub const INVERTED_DETECTOR: i32 = ids::INVERTED_DAYLIGHT_DETECTOR as i32;
 /// Stained glass and its pane (`ids::STAINED_GLASS`, `ids::STAINED_GLASS_PANE`): the metadata is the colour, as for wool (0 white .. 15 black).
 pub const STAINED_GLASS: i32 = ids::STAINED_GLASS as i32;
 pub const STAINED_GLASS_PANE: i32 = ids::STAINED_GLASS_PANE as i32;
-/// The observer (`ids::OBSERVER`): the metadata is the facing (0..=5, the piston's numbering: the side it watches), bit 8 = powered.
+/// The observer (`ids::OBSERVER`): the metadata is the facing (0..=5, the piston's numbering: the side it watches), bit 8 = powered. A vertical
+/// observer (down 0, up 1) placed by a player looking east or west has 6 (down) or 7 (up) instead: the same facing, with its arrow faces on the west and
+/// east sides ([`observer_facing`], [`observer_arrow_across`]).
 pub const OBSERVER: i32 = ids::OBSERVER as i32;
+
+/// The facing (0 down .. 5 east, the side the observer watches) of an observer with metadata `meta`: bits 0..2, where 6 and 7 are down and up (placed
+/// looking east / west).
+#[inline]
+pub fn observer_facing(meta: i32) -> i32 {
+    match meta & 7 {
+        6 => 0,
+        7 => 1,
+        f => f,
+    }
+}
+
+/// Whether the arrow faces of a vertical observer (`meta`) are the west and east ones (it was placed by a player looking east or west) rather than the
+/// north and south ones.
+#[inline]
+pub fn observer_arrow_across(meta: i32) -> bool {
+    meta & 7 >= 6
+}
 
 /// The wither rose (`ids::WITHER_ROSE`): a cross-model flower (BP-12).
 pub const WITHER_ROSE: i32 = ids::WITHER_ROSE as i32;
