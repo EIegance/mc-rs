@@ -90,6 +90,7 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
     assert_eq!(ticks, ticks_expected);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
     assert_eq!(states.len(), ticks_expected);
+    let mut exp_rand: Option<(i64, i64)> = None;
     let mut total = 0usize;
     let mut in_nether = 0;
     // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
@@ -250,6 +251,13 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 eprintln!("the port added: {log:#?}");
             }
             assert_eq!(have, want, "tick {t}: the entities added to the Nether");
+        }
+        // the JVM-wide randoms, where the scenario records them (`mrand i:tick l:Math.random seed l:Randoms made`, when they changed)
+        if let Some(r) = run.records.at_tick(t).find(|r| r.op == "mrand" && r.v(0).i() == t).cloned() {
+            exp_rand = Some((r.v(1).l(), r.v(2).l()));
+        }
+        if let Some(e) = exp_rand {
+            assert_eq!((run.server.world.math_random.internal_seed(), run.server.world.entity_randoms), e, "tick {t}: Math.random's seed, Randoms made");
         }
         check_world(&mut run, k);
         compare_estates(&run.records, &mut run.server.world, t);

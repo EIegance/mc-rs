@@ -40,7 +40,6 @@ fn region_hash(w: &mut mc_core::world::World, height: i32, cx0: i32, cz0: i32) -
 #[test]
 fn portalsoak_matches_oracle() {
     let mut exp: [Cache; 2] = [Vec::new(), Vec::new()];
-    let mut exp_rand = (0i64, 0i64);
     let mut hashes = 0;
     let mut changes = 0;
     let (total, in_nether) = run_nether("worldportalsoak.golden", 1800, &["*"], &mut |run, t| {
@@ -48,10 +47,6 @@ fn portalsoak_matches_oracle() {
             exp[if r.v(1).i() == 0 { 0 } else { 1 }] = want_cache(&r);
             changes += 1;
         }
-        for r in run.records.at_tick(t).filter(|r| r.op == "mrand" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
-            exp_rand = (r.v(1).l(), r.v(2).l());
-        }
-        assert_eq!((run.server.world.math_random.internal_seed(), run.server.world.entity_randoms), exp_rand, "tick {t}: Math.random's seed, Randoms made");
         let have0 = run.server.world.portal_forcer.cache_snapshot();
         assert_eq!(have0, exp[0], "tick {t}: the overworld forcer's cache");
         let have1 = run.server.with_nether(|w| w.portal_forcer.cache_snapshot());
