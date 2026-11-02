@@ -303,7 +303,7 @@ pub fn new_terrain_layer(key: &str) -> Option<TerrainLayer> {
         "rise" => TerrainLayer::new(LayerKind::Rise(InteriorRise::new(8.0, 96.0, 48.0))).named("Rise"),
         "cliffs" => TerrainLayer::new(LayerKind::Cliffs(Cliffs { scale: 400.0, height: 24.0, threshold: 0.5, sharpness: 0.8 })).named("Cliffs"),
         "terraces" => TerrainLayer::new(LayerKind::Terraces(Terraces { step: 8.0, smoothness: 0.25 })).named("Terraces"),
-        "peak" => TerrainLayer::new(LayerKind::Peak { y: 200 }).named("Peak height"),
+        "peak" => TerrainLayer::new(LayerKind::Peak { y: 110 }).named("Peak height"),
         "overhang" => TerrainLayer::new(LayerKind::Overhang { amount: 1.0 }).named("Overhang"),
         "warp" => TerrainLayer::new(LayerKind::Curve { input: CurveSource::Y, points: pts(&[(0.0, 0.0), (256.0, 0.0)]), smooth: false }).named("Height warp"),
         "stamps" => TerrainLayer::new(LayerKind::Stamps { stamps: Vec::new() }).named("Stamps"),
@@ -1109,7 +1109,7 @@ fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, l: &
             }
         }),
         LayerKind::Peak { .. } => grid(ui, &mut |ui, ops| {
-            row(ui, cx, ops, &format!("{k}.y"), "Crests reach y", "The height the highest crests are stretched up to (needs a terrain height limit above it).", ik(70, 1024), json!(200));
+            row(ui, cx, ops, &format!("{k}.y"), "Crests reach y", "The height the highest crests are stretched up to (needs a terrain height limit above it).", ik(70, 1024), json!(110));
         }),
         LayerKind::Overhang { .. } => grid(ui, &mut |ui, ops| {
             row(ui, cx, ops, &format!("{k}.amount"), "Amount", "0 = vanilla, 2 = a lot of overhangs.", fk(0.0, 2.0), json!(1.0));

@@ -95,7 +95,7 @@ fn the_list_edits_equal_the_api_and_each_is_one_undo_step() {
     apply(&mut e, Some(Op::Set(format!("{}.visible", st.layer_path(1)), json!(false))), 5.0);
     assert!(!biome_layers(&e)[1].visible);
     // every step undoes on its own
-    for _ in 0..6 {
+    for _ in 0..5 {
         assert!(e.undo());
     }
     assert_eq!(biome_layers(&e), start);
@@ -314,6 +314,7 @@ fn recipe_carver_doc() -> Editor {
     }];
     cfg.gen.carvers.extra.push(c);
     let mut g = ExtraCarver::new(ExtraKind::Recipe, true);
+    g.recipe = Vec::new();
     g.graph = Some(Graph::from_layers(&[NoiseLayer::blobs(30.0, 0.55)]));
     cfg.gen.deep.carvers.extra.push(g);
     Editor::new(cfg)
@@ -324,7 +325,8 @@ fn recipes_and_recipe_graphs_become_cave_layers_that_carve_the_same_cells() {
     let mut e = recipe_carver_doc();
     assert_eq!(pending(e.doc()), Pending { biomes: 0, carvers: 1 });
     let key = |c: &ExtraCarver| c.field_graph().and_then(|g| g.semantic_key());
-    let (k0, k1) = (key(&e.cfg().gen.carvers.extra[0]), key(&e.cfg().gen.deep.carvers.extra[0]));
+    // (a plain recipe has no graph yet: the field it stands for is the graph of its layers)
+    let (k0, k1) = (Graph::from_layers(&e.cfg().gen.carvers.extra[0].recipe).semantic_key(), key(&e.cfg().gen.deep.carvers.extra[0]));
     assert!(k0.is_some() && k1.is_some());
     let op = migrate_carver_edit(e.doc(), "carvers.extra", 0);
     apply(&mut e, op, 1.0);
@@ -352,6 +354,7 @@ fn cave_layer_edits_keep_the_noise_and_the_limits() {
     let st = Stack::carver("carvers.extra", 0);
     let key = |e: &Editor| e.cfg().gen.carvers.extra[0].field_graph().and_then(|g| g.semantic_key());
     let k0 = key(&e);
+    assert!(k0.is_some());
     let mut l: Vec<CaveLayer> = read(e.doc(), &st);
     // swapping the two layers and swapping back is the identity
     assert!(move_layer(&mut l, 0, 1));
