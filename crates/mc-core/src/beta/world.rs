@@ -433,7 +433,7 @@ impl BWorld {
         let h = c.height[lz << 4 | lx] as i32;
         let i = ix(lx, y as usize, lz);
         let old = c.blocks[i];
-        if old == id && c.meta[i] == meta {
+        if old == id && (c.meta[i] == meta || (self.debug_skip & 8 != 0)) {
             return false;
         }
         let old_meta = c.meta[i];
