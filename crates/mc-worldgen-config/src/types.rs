@@ -103,6 +103,10 @@ pub struct GenConfig {
     /// The definitions of the band biomes the rules name (colours, climate, surface, decoration, spawn lists). The client is sent these (WG-E2).
     #[serde(default)]
     pub band_biomes: Vec<BandBiome>,
+    /// Rock formations (WG-FORM): sea stacks, buttes, spires, arches and boulders written into the raw chunk. Empty (the default, and vanilla) = none;
+    /// left out of the document and the config hash while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formations: Vec<crate::formations::Formation>,
 }
 
 impl GenConfig {
@@ -124,6 +128,7 @@ impl GenConfig {
             deep: DeepConfig::default(),
             bands: Vec::new(),
             band_biomes: Vec::new(),
+            formations: Vec::new(),
         }
     }
 

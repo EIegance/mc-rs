@@ -226,6 +226,7 @@ impl Validator<'_> {
         self.extras_features_structures(c);
         self.deep(c);
         self.bands(c);
+        self.formations(c);
     }
 
     fn terrain(&mut self, c: &GenConfig) {
@@ -1308,6 +1309,19 @@ impl Validator<'_> {
         }
         // (WG-REGION) regions, shore variants and per-biome river handling
         for (path, message) in crate::regions::problems(l, &known) {
+            self.err(&path, message);
+        }
+    }
+
+    /// Rock formations (WG-FORM): ranges, blocks, the biome ids and region names the filters name.
+    fn formations(&mut self, c: &GenConfig) {
+        if c.formations.is_empty() {
+            return;
+        }
+        let (ctx, ids) = (self.ctx, self.defined.clone());
+        let known = |id: i32| ctx.knows(id) || ids.contains(&id);
+        let region_known = |n: &str| c.layers.regions.iter().any(|r| r.name == n);
+        for (path, message) in crate::formations::problems(&c.formations, &known, &region_known) {
             self.err(&path, message);
         }
     }

@@ -642,6 +642,15 @@ pub fn remap_biome_ids(gen: &mut GenConfig, map: &BTreeMap<i32, i32>) {
     for rule in &mut gen.bands {
         rule.parents.iter_mut().for_each(m);
     }
+    // (WG-FORM) the biomes the formation filters name
+    for f in &mut gen.formations {
+        f.filter.biomes.iter_mut().for_each(m);
+        for d in &mut f.filter.distance {
+            if let crate::surface2::DistanceTarget::Ids(ids) = &mut d.to {
+                ids.iter_mut().for_each(m);
+            }
+        }
+    }
     // the cave builder's per-biome lists (WG-F6; the deep carvers ignore theirs, but they are rewritten too)
     for e in gen.carvers.extra.iter_mut().chain(gen.deep.carvers.extra.iter_mut()) {
         e.biomes.iter_mut().for_each(m);
