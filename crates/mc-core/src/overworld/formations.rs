@@ -407,6 +407,7 @@ impl OverworldGenerator {
     }
 
     /// Calls `f` for every accepted candidate touching the window, in the global lattice order.
+    #[allow(clippy::too_many_arguments)]
     fn visit_formations(&mut self, fs: &mut FormationSet, x0: i32, z0: i32, x1: i32, z1: i32, height: i32, mut f: impl FnMut(&mut Self, &Compiled, &Draft, i32)) {
         let rows = rows_for(height as usize);
         for fi in 0..fs.forms.len() {
