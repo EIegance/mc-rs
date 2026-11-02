@@ -10,7 +10,6 @@
 //! tile on screen until its replacement arrives (an edit does not blank the far field).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use mc_core::overworld::OverworldGenerator;
@@ -105,8 +104,6 @@ struct Queue {
 struct Shared {
     q: Mutex<Queue>,
     cv: Condvar,
-    /// Tiles made (all epochs), for the tests and the bench.
-    made: AtomicU64,
 }
 
 /// The far field's tile pool.
@@ -128,7 +125,7 @@ pub struct FarEngine {
 impl FarEngine {
     pub fn new(threads: usize) -> Self {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { q: Mutex::new(Queue { items: Vec::new(), epoch: 0, spec: None, stop: false, in_flight: 0 }), cv: Condvar::new(), made: AtomicU64::new(0) });
+        let shared = Arc::new(Shared { q: Mutex::new(Queue { items: Vec::new(), epoch: 0, spec: None, stop: false, in_flight: 0 }), cv: Condvar::new() });
         let workers = (0..threads.max(1))
             .map(|n| {
                 let (shared, tx) = (shared.clone(), tx.clone());
@@ -213,10 +210,6 @@ impl FarEngine {
         self.tiles.values().filter(|(e, _)| *e == self.epoch).count()
     }
 
-    #[cfg(test)]
-    pub fn tiles_made(&self) -> u64 {
-        self.shared.made.load(Ordering::Relaxed)
-    }
 }
 
 fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
@@ -241,7 +234,6 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
             gen = Some((spec.id, crate::map::new_generator(&spec)));
         }
         let t = tile_of(&mut gen.as_mut().unwrap().1, cx, cz);
-        shared.made.fetch_add(1, Ordering::Relaxed);
         // (delivered first, then no longer in flight: `pending() == 0` means every tile is in the channel)
         let _ = tx.send((epoch, cx, cz, t));
         let mut q = shared.q.lock().unwrap();
