@@ -18,7 +18,6 @@ mod gizmo;
 mod gradient;
 mod gen3d;
 mod farfeed;
-mod graph_ui;
 mod blend_preview;
 mod live;
 mod look;
@@ -43,6 +42,8 @@ mod structures_ui;
 mod decoration_ui;
 mod formations_ui;
 mod interior_ui;
+mod knob_preview;
+mod layers_panel;
 mod rarity_ui;
 mod shaping_ui;
 mod side;
@@ -191,6 +192,8 @@ struct App {
     gizmo_carver: Option<(bool, usize)>,
     /// The page of the last frame (a change of it is what the preview follows).
     last_page: Page,
+    /// ST-LAYERS-UI: the document holds node graphs and the one-time migration prompt is still to be answered.
+    layers_prompt: Option<layers_panel::Pending>,
     /// WG-B6: the fly-through in progress (a throw-away server and our game window), its last status, and "keep world".
     fly: Option<flythrough::Session>,
     fly_status: flythrough::Status,
@@ -326,6 +329,7 @@ impl App {
             focus_ore: None,
             gizmo_carver: None,
             last_page: Page::Biomes,
+            layers_prompt: None,
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
@@ -595,6 +599,7 @@ impl App {
         self.editor = Editor::new(cfg);
         self.reg_ids = registry_ids(&source);
         self.source = source;
+        self.layers_prompt = Some(layers_panel::pending(self.editor.doc())).filter(layers_panel::Pending::any);
     }
 
     fn new_from_preset(&mut self, id: &str) {
@@ -2057,9 +2062,9 @@ impl App {
                         Source::Live(l) => Some(blend_preview::RealWorld::Live { picked: l.folder.clone(), seed: l.seed, level: l.name.clone() }),
                         _ => None,
                     };
-                    // (WG-T2) the eye of a graph node: the 3D view shows the config with that node as the output
-                    let eye_gen = graph_ui::eye_config(ui.ctx(), input.gen);
-                    let eye_hash = format!("{}{}", input.hash, graph_ui::eye_tag(ui.ctx()));
+                    // (ST-LAYERS-UI) Alt+click on a layer's eye: the 3D view shows the config with only that layer on
+                    let eye_gen = layers_panel::solo_config(ui.ctx(), input.gen);
+                    let eye_hash = format!("{}{}", input.hash, layers_panel::solo_tag(ui.ctx()));
                     let focus = match gizmo_carver {
                         Some((deep, i)) if v3.mode() == mesh::Mode::Caves => gizmo::Focus::Carver { deep, i },
                         _ => gizmo::Focus::None,
@@ -2271,7 +2276,27 @@ impl App {
         }
     }
 
+    /// ST-LAYERS-UI: a document that still holds node graphs is offered the move to layers once, when it opens.
+    fn layers_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.layers_prompt else { return };
+        if self.shell.start_open {
+            return;
+        }
+        let Some(answer) = layers_panel::prompt(ctx, pending, self.read_only()) else { return };
+        self.layers_prompt = None;
+        let how = match answer {
+            layers_panel::Answer::Convert => layers_panel::Migrate::Convert,
+            layers_panel::Answer::KeepLegacy => layers_panel::Migrate::KeepLegacy,
+            layers_panel::Answer::Later => return,
+        };
+        let now = ctx.input(|i| i.time);
+        if let Some(op) = layers_panel::migrate_all(self.editor.doc(), how) {
+            self.apply(vec![op], now);
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.layers_dialog(ctx);
         self.upgrade_dialog(ctx);
         self.pack_dialog(ctx);
         let Some(action) = self.confirm.clone() else { return };
@@ -2339,6 +2364,7 @@ mod tests {
             focus_ore: None,
             gizmo_carver: None,
             last_page: Page::Biomes,
+            layers_prompt: None,
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
@@ -2402,6 +2428,7 @@ mod tests {
             focus_ore: None,
             gizmo_carver: None,
             last_page: Page::Biomes,
+            layers_prompt: None,
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
@@ -2567,6 +2594,7 @@ mod tests {
             focus_ore: None,
             gizmo_carver: None,
             last_page: Page::Biomes,
+            layers_prompt: None,
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
