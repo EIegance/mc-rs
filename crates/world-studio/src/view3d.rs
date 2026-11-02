@@ -1170,7 +1170,7 @@ impl View3d {
         let feed = self.far.get_or_insert_with(FarFeed::new);
         let cam = [eye[0] + anchor.0 as f32, eye[2] + anchor.1 as f32];
         let renderer = &self.renderer;
-        if feed.update(&mut |u| renderer.push_far(u), input.seed, input.hash, input.gen, want, cam, bias) {
+        if feed.update(&mut |u| renderer.push_far(u), &farfeed::Want { seed: input.seed, hash: input.hash, gen: input.gen, levels: want, cam, bias }) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

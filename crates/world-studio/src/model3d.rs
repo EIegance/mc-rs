@@ -24,6 +24,7 @@ const FOV: f32 = 38.0;
 #[derive(Clone)]
 pub struct Skin {
     /// Changes whenever the pixels do.
+    #[allow(dead_code)]
     pub key: String,
     pub size: (u32, u32),
     pub rgba: Arc<Vec<u8>>,
@@ -174,7 +175,7 @@ fn sample(skin: &Skin, uv: [f32; 2]) -> [f32; 4] {
 
 /// The floor's squares and the dark rim of the old shader, from the model position.
 fn floor_color(pos: [f32; 3]) -> [f32; 4] {
-    let chk = ((pos[0].floor() + pos[2].floor()).rem_euclid(2.0)) as f32;
+    let chk = (pos[0].floor() + pos[2].floor()).rem_euclid(2.0);
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let col = [lerp(0.30, 0.37, chk), lerp(0.33, 0.40, chk), lerp(0.37, 0.45, chk)];
     let e = ((pos[0].abs().max(pos[2].abs()) - 3.2) / 0.8).clamp(0.0, 1.0);
@@ -206,8 +207,8 @@ pub fn rasterize(mvp: &Mat4, mesh: &MeshData, skin: Option<&Skin>, w: usize, h: 
     let quad: [[f32; 3]; 6] = [[-f, 0.0, -f], [f, 0.0, -f], [f, 0.0, f], [-f, 0.0, -f], [f, 0.0, f], [-f, 0.0, f]];
     let floor: Vec<f32> = quad.iter().flat_map(|p| [p[0], p[1], p[2], 0.0, 0.0, 0.0, 1.0, 0.0]).collect();
     let mut tris = |verts: &[f32], from: usize, count: usize, write_depth: bool, blend: bool, floor_mode: bool| {
-        for tri in verts.chunks_exact(STRIDE_F * 3).skip(from / 3).take(count / 3) {
-            let pv: Vec<Pv> = tri.chunks_exact(STRIDE_F).filter_map(|v| project_vertex(mvp, v, w, h)).collect();
+        for tri in verts.as_chunks::<{ STRIDE_F * 3 }>().0.iter().skip(from / 3).take(count / 3) {
+            let pv: Vec<Pv> = tri.as_slice().as_chunks::<STRIDE_F>().0.iter().filter_map(|v| project_vertex(mvp, v, w, h)).collect();
             let Ok(p) = <[Pv; 3]>::try_from(pv) else { continue };
             if floor_mode {
                 t.triangle(p, write_depth, blend, &|a| Some(floor_color([a[0], a[1], a[2]])));

@@ -199,11 +199,13 @@ struct Frames {
     gpu_us: u64,
 }
 
+type MakeApp = Box<dyn FnOnce(&egui::Context, &Storage) -> Box<dyn StudioApp>>;
+
 struct Host {
     ctx: egui::Context,
     viewport: egui::ViewportBuilder,
     storage: Storage,
-    make: Option<Box<dyn FnOnce(&egui::Context, &Storage) -> Box<dyn StudioApp>>>,
+    make: Option<MakeApp>,
     running: Option<Running>,
     next_repaint: Option<Instant>,
     failed: Option<String>,
@@ -405,11 +407,7 @@ impl ApplicationHandler<UserEvent> for Host {
         let Some(r) = self.running.as_mut() else { return };
         match &event {
             WindowEvent::CloseRequested => r.viewport_info.events.push(ViewportEvent::Close),
-            WindowEvent::Resized(s) => {
-                if s.width > 0 && s.height > 0 {
-                    r.renderer.resize(s.width, s.height);
-                }
-            }
+            WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => r.renderer.resize(s.width, s.height),
             _ => {}
         }
         let resp = r.state.on_window_event(&r.window, &event);
@@ -458,7 +456,7 @@ mod tests {
             ui.label("hello");
             let (rect, _) = ui.allocate_exact_size(egui::vec2(100.0, 50.0), egui::Sense::hover());
             let cam = crate::camera::Camera::framing(crate::camera::CamMode::Orbit, 256.0);
-            let params = crate::vk3d::FrameParams::new(&cam, 2.0, (0, 0), crate::vk3d::ViewLook::default(), false, false);
+            let params = crate::vk3d::FrameParams::with_far(&cam, 2.0, (0, 0), crate::vk3d::ViewLook::default(), false, false, 0.0);
             ui.painter().add(queue_owner.callback(rect, params));
         });
         let work = convert(&ctx, &mut full);

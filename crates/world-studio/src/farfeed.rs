@@ -75,7 +75,20 @@ pub fn build_level(l: &ClipLevel, bias: f32, sample: impl Fn(i32, i32) -> Option
 struct Built {
     level: ClipLevel,
     revision: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     known: usize,
+}
+
+/// What one frame of feeding asks for.
+pub struct Want<'a> {
+    pub seed: i64,
+    pub hash: &'a str,
+    pub gen: &'a GenConfig,
+    pub levels: u8,
+    /// The camera's world position (x, z).
+    pub cam: [f32; 2],
+    /// The rows below world y 0 of the preview's row indices.
+    pub bias: f32,
 }
 
 pub struct FarFeed {
@@ -92,19 +105,22 @@ impl FarFeed {
     }
 
     /// How many chunks the engine still has to make.
+    #[cfg(test)]
     pub fn pending(&self) -> usize {
         self.engine.pending()
     }
 
-    /// Texels with data per level (finest first), for the status line and tests.
+    /// Texels with data per level (finest first), for the tests.
+    #[cfg(test)]
     pub fn known(&self) -> Vec<usize> {
         self.built.iter().map(|b| b.known).collect()
     }
 
     /// One frame of feeding: asks the engine for the chunks the levels need, and uploads the levels that changed. `cam` is the camera's world position,
     /// `bias` the rows below world y 0 of the preview's row indices. Returns whether another frame is wanted (data still streams in).
-    pub fn update(&mut self, push: &mut dyn FnMut(FarUpload), seed: i64, hash: &str, gen: &GenConfig, levels: u8, cam: [f32; 2], bias: f32) -> bool {
-        let levels = levels.min(3);
+    pub fn update(&mut self, push: &mut dyn FnMut(FarUpload), w: &Want) -> bool {
+        let (seed, hash, gen, cam, bias) = (w.seed, w.hash, w.gen, w.cam, w.bias);
+        let levels = w.levels.min(3);
         if levels == 0 {
             return false;
         }
@@ -196,7 +212,7 @@ mod tests {
         let start = Instant::now();
         let mut again = true;
         while again && start.elapsed() < Duration::from_secs(20) {
-            again = feed.update(&mut |u| got.push(u), 4242, "t", &gen, 1, [0.0, 0.0], 0.0);
+            again = feed.update(&mut |u| got.push(u), &Want { seed: 4242, hash: "t", gen: &gen, levels: 1, cam: [0.0, 0.0], bias: 0.0 });
             if feed.pending() == 0 && !again {
                 break;
             }
@@ -208,6 +224,6 @@ mod tests {
         assert_eq!(feed.known(), vec![(CLIP_SIZE * CLIP_SIZE) as usize]);
         assert!(last.heights.iter().all(|h| *h > 0.0 && *h < 256.0), "heights are terrain rows");
         // a level of zero is nothing
-        assert!(!feed.update(&mut |_| panic!("no upload"), 4242, "t", &gen, 0, [0.0, 0.0], 0.0));
+        assert!(!feed.update(&mut |_| panic!("no upload"), &Want { seed: 4242, hash: "t", gen: &gen, levels: 0, cam: [0.0, 0.0], bias: 0.0 }));
     }
 }

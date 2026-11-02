@@ -190,11 +190,7 @@ pub struct FrameParams {
 }
 
 impl FrameParams {
-    pub fn new(cam: &Camera, aspect: f32, anchor: (i32, i32), look: ViewLook, ore_view: bool, dark: bool) -> Self {
-        Self::with_far(cam, aspect, anchor, look, ore_view, dark, 0.0)
-    }
-
-    /// [`FrameParams::new`] with the perspective far plane at least `far_min` blocks away (the far field reaches that far).
+    /// The frame of `cam`; the perspective far plane is at least `far_min` blocks away (the far field reaches that far).
     pub fn with_far(cam: &Camera, aspect: f32, anchor: (i32, i32), look: ViewLook, ore_view: bool, dark: bool, far_min: f32) -> Self {
         let ortho = cam.mode == crate::camera::CamMode::Iso;
         let near_far = if ortho {
@@ -334,7 +330,7 @@ mod tests {
     #[test]
     fn the_x_ray_look_asks_the_host_for_the_volume_and_the_dark_views_get_a_dark_sky() {
         let cam = Camera::framing(crate::camera::CamMode::Orbit, 256.0);
-        let mut p = FrameParams::new(&cam, 1.5, (32, -16), ViewLook::default(), false, false);
+        let mut p = FrameParams::with_far(&cam, 1.5, (32, -16), ViewLook::default(), false, false, 0.0);
         assert!(p.scene().xray.is_none());
         assert_eq!(p.scene().anchor, (32, -16));
         p.look.xray = true;

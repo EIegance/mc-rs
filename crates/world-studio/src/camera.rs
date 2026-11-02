@@ -327,6 +327,7 @@ pub fn project(m: &Mat4, p: [f32; 3]) -> [f32; 4] {
 }
 
 /// The projection shifted by a sub-pixel jitter `(jx, jy)` in NDC units (TAA): `clip.xy += j * clip.w`.
+#[cfg(test)]
 pub fn jittered(m: &Mat4, jx: f32, jy: f32) -> Mat4 {
     let mut o = *m;
     for c in 0..4 {
@@ -337,6 +338,7 @@ pub fn jittered(m: &Mat4, jx: f32, jy: f32) -> Mat4 {
 }
 
 /// Whether an axis-aligned box is entirely outside the view volume.
+#[cfg(test)]
 pub fn box_outside(m: &Mat4, min: [f32; 3], max: [f32; 3]) -> bool {
     let mut out = [true; 6];
     for i in 0..8 {
