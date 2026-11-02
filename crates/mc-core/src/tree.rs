@@ -32,7 +32,7 @@ const FACING_Z: [i32; 4] = [1, 0, -1, 0];
 const OPPOSITE: [usize; 4] = [2, 3, 0, 1];
 
 /// `Feature.setBlockWithMetadata`: flags 3 when the feature notifies neighbours (sapling growth), else 2.
-fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+pub(crate) fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let flags = if world.feature_notify { 3 } else { 2 };
     world.set_block_with_metadata(x, y, z, id, meta, flags);
 }
@@ -40,7 +40,7 @@ fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
 /// The y limit of a tree's space (WG-D7): `vanilla` (256, or the 128 some trees carry in 1.6.4) in a world with the vanilla bounds, the top
 /// of the world in a world with a high band, so trees grow on tall peaks.
 #[inline]
-fn top(world: &World, vanilla: i32) -> i32 {
+pub(crate) fn top(world: &World, vanilla: i32) -> i32 {
     let b = world.bounds();
     if b.is_vanilla() {
         vanilla
@@ -182,7 +182,7 @@ impl TreeFeature {
 }
 
 /// `placeVines` of `TreeFeature` / `placeVine` of `SwampTreeFeature`: the vine, then up to 4 more below while air.
-fn hanging_vines(world: &mut World, x: i32, y: i32, z: i32, meta: i32) {
+pub(crate) fn hanging_vines(world: &mut World, x: i32, y: i32, z: i32, meta: i32) {
     set(world, x, y, z, VINE, meta);
     let mut yy = y;
     let mut left = 4;
@@ -564,6 +564,12 @@ pub struct LargeOakTreeFeature {
     max_trunk_height: i32,
     foliage_cluster_height: i32,
     branches: Vec<[i32; 4]>,
+    /// (WG-TREES) The lowest height `place` rolls (vanilla 5) and the blocks of the trunk and the foliage (17 / 18, species 0).
+    height_base: i32,
+    log_id: i32,
+    log_meta: i32,
+    leaf_id: i32,
+    leaf_meta: i32,
 }
 
 impl Default for LargeOakTreeFeature {
@@ -591,7 +597,28 @@ impl LargeOakTreeFeature {
             max_trunk_height: 12,
             foliage_cluster_height: 4,
             branches: Vec::new(),
+            height_base: 5,
+            log_id: LOG,
+            log_meta: 0,
+            leaf_id: LEAVES,
+            leaf_meta: 0,
         }
+    }
+
+    /// (WG-TREES) A custom big oak: `height` rolls `base ..= base + span - 1`, the branches rise by `slope` (vanilla 0.381), the foliage is
+    /// `density` thick (vanilla 1.0, which `prepare` sets) and the blocks are the given ones. With the vanilla numbers the tree is the
+    /// vanilla one. `prepare(1.0, 1.0, density)` is applied here.
+    pub fn custom(base: i32, span: i32, slope: f64, density: f64, log: [i32; 2], leaves: [i32; 2]) -> Self {
+        let mut f = Self::new();
+        f.prepare(1.0, 1.0, density);
+        f.height_base = base;
+        f.max_trunk_height = span;
+        f.branch_slope = slope;
+        f.log_id = log[0];
+        f.log_meta = log[1];
+        f.leaf_id = leaves[0];
+        f.leaf_meta = leaves[1];
+        f
     }
 
     /// `prepare(d0, d1, d2)`. Note `foliageClusterHeight` is never set back to 4.
@@ -681,7 +708,7 @@ impl LargeOakTreeFeature {
                     if b != 0 && b != LEAVES {
                         j += 1;
                     } else {
-                        set(world, pos[0], pos[1], pos[2], cluster_block, 0);
+                        set(world, pos[0], pos[1], pos[2], cluster_block, self.leaf_meta);
                         j += 1;
                     }
                 }
@@ -722,7 +749,7 @@ impl LargeOakTreeFeature {
         let end = base_y + self.foliage_cluster_height;
         while y < end {
             let shape = self.get_cluster_shape(y - base_y);
-            self.place_cluster(world, x, y, z, shape, 1, LEAVES);
+            self.place_cluster(world, x, y, z, shape, 1, self.leaf_id);
             y += 1;
         }
     }
@@ -761,7 +788,7 @@ impl LargeOakTreeFeature {
                         meta = 8;
                     }
                 }
-                set(world, p[0], p[1], p[2], log, meta);
+                set(world, p[0], p[1], p[2], log, meta | self.log_meta);
                 i += step;
             }
         }
@@ -781,17 +808,17 @@ impl LargeOakTreeFeature {
         let (x, y, top, z) = (self.origin[0], self.origin[1], self.origin[1] + self.trunk_height, self.origin[2]);
         let mut from = [x, y, z];
         let mut to = [x, top, z];
-        self.place_branch(world, from, to, LOG);
+        self.place_branch(world, from, to, self.log_id);
         if self.trunk_width == 2 {
             from[0] += 1;
             to[0] += 1;
-            self.place_branch(world, from, to, LOG);
+            self.place_branch(world, from, to, self.log_id);
             from[2] += 1;
             to[2] += 1;
-            self.place_branch(world, from, to, LOG);
+            self.place_branch(world, from, to, self.log_id);
             from[0] += -1;
             to[0] += -1;
-            self.place_branch(world, from, to, LOG);
+            self.place_branch(world, from, to, self.log_id);
         }
     }
 
@@ -802,7 +829,7 @@ impl LargeOakTreeFeature {
             base[1] = b[3];
             let h = base[1] - self.origin[1];
             if self.should_place_branch(h) {
-                self.place_branch(world, base, tip, LOG);
+                self.place_branch(world, base, tip, self.log_id);
             }
         }
     }
@@ -867,7 +894,7 @@ impl LargeOakTreeFeature {
         self.random.set_seed(seed);
         self.origin = [x, y, z];
         if self.height == 0 {
-            self.height = 5 + self.random.next_int_bounded(self.max_trunk_height);
+            self.height = self.height_base + self.random.next_int_bounded(self.max_trunk_height);
         }
         if !self.can_place(world) {
             return false;

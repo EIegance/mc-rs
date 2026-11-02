@@ -56,6 +56,9 @@
 //! - `vk_early_alpha=on|off` (PERF-RAIN, `renderer=vulkan`; the picture is the same): a draw with the alpha test GREATER / GEQUAL (rain, snow, entities) whose
 //!   colour x texture alpha is already below the reference skips the lightmap lookup (the lightmap's alpha is in [0, 1], so it cannot lift the alpha over the
 //!   reference). Default [`VK_EARLY_ALPHA_DEFAULT`]. Applies at once.
+//! - `chunk_audit=off|light|full` (RENDER-AUDIT self-check, `renderer=vulkan` only; not vanilla): `light` (default) is the always-on audit as it was (the listed
+//!   ids every pass, 16 table slots every 4th frame, the graph audit every 3rd frame); `full` checks the whole table over 64 frames, a slice every frame, and the
+//!   graph every frame (for chasing missing chunks); `off` does no audit work. Applies at once.
 //! - `vk_cached_clouds=on|off` (SOD-20, `renderer=vulkan` with `sky_path=native`; the picture is the same): the fancy clouds' 64 cells are not built again every frame
 //!   (about 5 600 vertices a pass, written and uploaded twice): the mesh is made once on the graphics card and its vertex shader adds the scroll with the original's
 //!   `f32` operations in the original's order. Default [`VK_CACHED_CLOUDS_DEFAULT`]. Applies at once.
@@ -208,6 +211,8 @@ pub struct GfxOptions {
     pub vk_sky_after_opaque: bool,
     /// `vk_early_alpha` (PERF-RAIN; only the Vulkan renderer's emulator reads it).
     pub vk_early_alpha: bool,
+    /// `chunk_audit` (RENDER-AUDIT self-check; the Vulkan renderer's terrain audit and the client's graph audit read it; GL keeps the light check).
+    pub chunk_audit: ChunkAudit,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -313,6 +318,7 @@ impl Default for GfxOptions {
             vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_sky_after_opaque: VK_SKY_AFTER_OPAQUE_DEFAULT,
             vk_early_alpha: VK_EARLY_ALPHA_DEFAULT,
+            chunk_audit: CHUNK_AUDIT_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             lazy_animation: default_lazy_animation("gl"),
@@ -473,6 +479,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.vk_sky_after_opaque = resolve_switch(&value, "vk_sky_after_opaque", VK_SKY_AFTER_OPAQUE_DEFAULT, warnings);
     o.vk_early_alpha = resolve_switch(&value, "vk_early_alpha", VK_EARLY_ALPHA_DEFAULT, warnings);
+    o.chunk_audit = resolve_chunk_audit(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -676,6 +683,8 @@ fn apply_live(o: &GfxOptions) {
     crate::dyn_lights::set_strength(o.dynamic_lights_strength);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
+    CHUNK_AUDIT_LIVE.store(o.chunk_audit as u8, Ordering::Relaxed);
+    crate::vk_backend::set_chunk_audit(o.chunk_audit);
 }
 
 fn install() -> &'static GfxOptions {
@@ -996,6 +1005,61 @@ pub const VK_SKY_AFTER_OPAQUE_DEFAULT: bool = true;
 /// The default of `vk_early_alpha` (PERF-RAIN): on. The fragment stage of a draw with the alpha test GREATER / GEQUAL tests colour x texture 0 alpha before it
 /// samples the lightmap and discards when the lightmap (alpha in [0, 1]) cannot lift it over the reference; the picture is the same (`MC_GFX_DIFF=vk_early_alpha`).
 pub const VK_EARLY_ALPHA_DEFAULT: bool = true;
+
+/// The RENDER-AUDIT self-check (`chunk_audit`): what the audit of the Vulkan terrain and of the client's section graph does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkAudit {
+    /// No audit work at all: no listed-id judge, no book scan, no graph audit (a lost section is not healed).
+    Off,
+    /// Today's check: the listed ids every pass, 16 table slots every 4th frame, the graph every 3rd frame.
+    Light,
+    /// The whole table over 64 frames (a slice every frame), the graph every frame.
+    Full,
+}
+
+/// The default of `chunk_audit`: light (the check that has always run).
+pub const CHUNK_AUDIT_DEFAULT: ChunkAudit = ChunkAudit::Light;
+
+/// The live value of `chunk_audit` (the renderer that runs reads it through [`chunk_audit`]).
+static CHUNK_AUDIT_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// `chunk_audit` from the file / environment value: a bad value warns and keeps the default.
+fn resolve_chunk_audit(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> ChunkAudit {
+    match value("chunk_audit") {
+        None => CHUNK_AUDIT_DEFAULT,
+        Some(v) => match v.as_str() {
+            "off" => ChunkAudit::Off,
+            "light" => ChunkAudit::Light,
+            "full" => ChunkAudit::Full,
+            _ => {
+                warnings.push(format!("chunk_audit '{v}' is not off, light or full, using light"));
+                CHUNK_AUDIT_DEFAULT
+            }
+        },
+    }
+}
+
+/// The self-check as it runs now. Only the Vulkan renderer has it: with GL the light check stays (the option is a Vulkan-only row).
+pub fn chunk_audit() -> ChunkAudit {
+    if !RD_VULKAN.load(Ordering::Relaxed) {
+        return ChunkAudit::Light;
+    }
+    match CHUNK_AUDIT_LIVE.load(Ordering::Relaxed) {
+        0 => ChunkAudit::Off,
+        2 => ChunkAudit::Full,
+        _ => ChunkAudit::Light,
+    }
+}
+
+/// Whether the client's graph audit looks at the walk of frame `frame` (counted from 1) in `mode`: every third frame in Light, every frame in Full,
+/// never in Off.
+pub fn graph_audit_due(mode: ChunkAudit, frame: u64) -> bool {
+    match mode {
+        ChunkAudit::Off => false,
+        ChunkAudit::Light => frame.is_multiple_of(3),
+        ChunkAudit::Full => true,
+    }
+}
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -1346,7 +1410,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1446,6 +1510,12 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     v.push(("vk_sky_after_opaque".into(), onoff(o.vk_sky_after_opaque)));
     v.push(("vk_early_alpha".into(), onoff(o.vk_early_alpha)));
+    v.push(("chunk_audit".into(), match o.chunk_audit {
+        ChunkAudit::Off => "off",
+        ChunkAudit::Light => "light",
+        ChunkAudit::Full => "full",
+    }
+    .into()));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -2273,6 +2343,31 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_early_alpha"), at("vk_sky_after_opaque") + 1);
+    }
+
+    #[test]
+    fn chunk_audit_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().chunk_audit, ChunkAudit::Light, "the default is the check that has always run");
+        for (text, want) in [("off", ChunkAudit::Off), ("light", ChunkAudit::Light), ("full", ChunkAudit::Full)] {
+            let (o, w) = options(&format!("chunk_audit={text}"), &[]);
+            assert_eq!((o.chunk_audit, w.len()), (want, 0), "{text}");
+            let e = entries(&GfxOptions { chunk_audit: want, ..GfxOptions::default() });
+            assert!(e.contains(&("chunk_audit".to_string(), text.to_string())), "{text} is written as its word");
+        }
+        assert_eq!(options("chunk_audit=off", &[("MC_GFX_CHUNK_AUDIT", "full")]).0.chunk_audit, ChunkAudit::Full, "the variable wins over the file");
+        let (o, w) = options("chunk_audit=maybe", &[]);
+        assert_eq!((o.chunk_audit, w.len()), (CHUNK_AUDIT_DEFAULT, 1), "a bad value warns and keeps light");
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("chunk_audit"), at("vk_early_alpha") + 1);
+    }
+
+    #[test]
+    fn the_graph_audit_looks_every_third_frame_in_light_every_frame_in_full_and_never_in_off() {
+        assert!((1..=30).all(|f| !graph_audit_due(ChunkAudit::Off, f)), "off: no graph audit");
+        let light: Vec<u64> = (1..=10).filter(|&f| graph_audit_due(ChunkAudit::Light, f)).collect();
+        assert_eq!(light, vec![3, 6, 9], "light: every third frame, as before");
+        assert!((1..=30).all(|f| graph_audit_due(ChunkAudit::Full, f)), "full: every frame");
     }
 
     #[test]

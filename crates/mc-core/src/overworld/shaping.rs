@@ -343,7 +343,7 @@ impl Shaping {
     ///
     /// `own` / `dist` (WG-INTERIOR; empty without a rise): the noise-biome id of each column's own cell and its interior distance in blocks.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_terms(&self, cols: &mut [Column], shares: &[Shares], x: i32, z: i32, sx: i32, sz: i32, own: &[i32], dist: &[f32]) {
+    pub(super) fn apply_terms(&self, cols: &mut [Column], shares: &[Shares], x: i32, z: i32, sx: i32, sz: i32, own: &[i32], dist: &[f32], ocean: &[f32], regions: &[super::regions::RegionCol]) {
         if !self.any_terms {
             return;
         }
@@ -384,7 +384,7 @@ impl Shaping {
                 .enumerate()
                 .map(|(slot, b)| {
                     let g = b.graph.as_ref().filter(|_| active[slot])?;
-                    Some(g.run(&ColumnCtx { h0: &h0, v: &rough, stretch: &stretch, dist, own, biome: b.id, x, z, sx: sx as usize, sz: sz as usize, sea, spacing: 4.0 }))
+                    Some(g.run(&ColumnCtx { h0: &h0, v: &rough, stretch: &stretch, dist, own, ocean, regions, biome: b.id, x, z, sx: sx as usize, sz: sz as usize, sea, spacing: 4.0 }))
                 })
                 .collect()
         } else {

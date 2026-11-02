@@ -618,6 +618,104 @@ impl Validator<'_> {
                     _ => self.int_because(&format!("{q}.size"), sz, 3, MAX_SAFE_PATCH, DISC_WHY),
                 }
             }
+            self.rule_gates(&q, r, d);
+        }
+        self.custom_trees(p, d);
+    }
+
+    /// WG-TREES: the conditions of one feature rule (`tree`, `min_y` ... `lava_gap`, `place: cave_floor`).
+    fn rule_gates(&mut self, q: &str, r: &crate::decoration::FeatureRule, d: &crate::decoration::DecorationExt) {
+        use crate::decoration::{FeatureKind, Placement};
+        if let Some(name) = &r.tree {
+            if r.feature != FeatureKind::Tree {
+                self.err(&format!("{q}.tree"), format!("only a tree rule names a tree ({} does not)", r.feature.id()));
+            } else if !d.custom_trees.iter().any(|t| &t.name == name) {
+                self.err(&format!("{q}.tree"), format!("no custom tree is called \"{name}\" in this biome"));
+            }
+        }
+        for (f, v) in [("min_y", r.min_y), ("max_y", r.max_y)] {
+            if let Some(v) = v {
+                self.int(&format!("{q}.{f}"), v, DEEPEST_Y, TALLEST_Y);
+            }
+        }
+        if let (Some(lo), Some(hi)) = (r.min_y, r.max_y) {
+            if lo >= hi {
+                self.err(&format!("{q}.max_y"), format!("max_y must be above min_y (min_y {lo}, max_y {hi})"));
+            }
+        }
+        self.float(&format!("{q}.y_blend"), f64::from(r.y_blend), 0.0, 64.0);
+        if r.y_blend != 0.0 && r.min_y.is_none() && r.max_y.is_none() {
+            self.err(&format!("{q}.y_blend"), "a blend band needs a min_y or a max_y".into());
+        }
+        if let Some(j) = &r.y_jitter {
+            self.float(&format!("{q}.y_jitter.scale"), f64::from(j.scale), 16.0, 4096.0);
+            self.float(&format!("{q}.y_jitter.amplitude"), f64::from(j.amplitude), 0.0, 64.0);
+            self.int(&format!("{q}.y_jitter.octaves"), j.octaves, 1, 6);
+            if r.min_y.is_none() && r.max_y.is_none() {
+                self.err(&format!("{q}.y_jitter"), "the jitter shifts min_y / max_y: set one of them".into());
+            }
+        }
+        if let Some(n) = &r.density {
+            self.float(&format!("{q}.density.scale"), f64::from(n.scale), 16.0, 2048.0);
+            self.int(&format!("{q}.density.octaves"), n.octaves, 1, 4);
+            self.float(&format!("{q}.density.cutoff"), f64::from(n.cutoff), -1.0, 1.0);
+            self.float(&format!("{q}.density.soft"), f64::from(n.soft), 0.0, 2.0);
+        }
+        if r.biomes.len() > 32 {
+            self.err(&format!("{q}.biomes"), format!("at most 32 biomes (got {})", r.biomes.len()));
+        }
+        for (i, b) in r.biomes.iter().enumerate() {
+            self.biome_id(&format!("{q}.biomes[{i}]"), *b);
+        }
+        if let Some(s) = r.slope_max {
+            self.int(&format!("{q}.slope_max"), s, 0, 64);
+        }
+        if r.on.len() > 16 {
+            self.err(&format!("{q}.on"), format!("at most 16 ground blocks (got {})", r.on.len()));
+        }
+        for (i, b) in r.on.iter().enumerate() {
+            self.block(&format!("{q}.on[{i}]"), *b);
+        }
+        if r.place == Placement::CaveFloor && !r.feature.takes_cave_floor() {
+            self.err(&format!("{q}.place"), format!("{} cannot be placed on a cave floor", r.feature.id()));
+        }
+        if let Some(g) = r.lava_gap {
+            self.int(&format!("{q}.lava_gap"), g, 0, 16);
+            if r.place != Placement::CaveFloor {
+                self.err(&format!("{q}.lava_gap"), "the lava gap belongs to a cave floor rule (place: cave_floor)".into());
+            }
+        }
+    }
+
+    /// WG-TREES: the custom trees of a biome.
+    fn custom_trees(&mut self, p: &str, d: &crate::decoration::DecorationExt) {
+        use crate::custom_trees::MAX_CUSTOM_TREES;
+        if d.custom_trees.len() > MAX_CUSTOM_TREES {
+            self.err(&format!("{p}.decoration.custom_trees"), format!("at most {MAX_CUSTOM_TREES} custom trees (got {})", d.custom_trees.len()));
+        }
+        let mut names = BTreeSet::new();
+        for (i, t) in d.custom_trees.iter().enumerate() {
+            let q = format!("{p}.decoration.custom_trees[{i}]");
+            if !names.insert(t.name.as_str()) {
+                self.err(&format!("{q}.name"), format!("\"{}\" is used twice (the names must differ)", t.name));
+            }
+            for (f, m) in t.problems() {
+                self.err(&format!("{q}.{f}"), m);
+            }
+            for (f, b) in [("log", t.log), ("leaves", t.leaves)] {
+                if let Some(b) = b {
+                    self.block(&format!("{q}.{f}.id"), b.id);
+                }
+            }
+            for (j, b) in t.soil.iter().enumerate() {
+                self.block(&format!("{q}.soil[{j}]"), *b);
+            }
+        }
+        if !d.custom_trees.is_empty() {
+            let total: u64 = d.trees.iter().map(|t| u64::from(t.weight)).sum::<u64>() + d.custom_trees.iter().map(|t| u64::from(t.weight)).sum::<u64>();
+            if total == 0 {
+                self.err(&format!("{p}.decoration.custom_trees"), "the mix has no weight: give a tree a weight above 0".into());
+            }
         }
     }
 
@@ -1207,6 +1305,10 @@ impl Validator<'_> {
                 self.err(&format!("{path}.biome"), format!("biome {} has two size entries", s.biome));
             }
             self.float(&format!("{path}.size"), s.size, crate::types::BIOME_SIZE_MIN, crate::types::BIOME_SIZE_MAX);
+        }
+        // (WG-REGION) regions, shore variants and per-biome river handling
+        for (path, message) in crate::regions::problems(l, &known) {
+            self.err(&path, message);
         }
     }
 

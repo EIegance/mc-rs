@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::custom_trees::CustomTree;
+use crate::shaping::NoiseTerm;
 use crate::types::YRange;
 
 /// The most trees in a mix.
@@ -90,6 +92,9 @@ pub enum Placement {
     Surface,
     /// Only where the top of the column is water.
     Underwater,
+    /// (WG-TREES) On the floor of a cave: the attempt draws a height in the rule's `y` (default 5 to 60) and scans down from it to the first
+    /// air over a solid block; nothing is placed when there is none within 24 blocks (or lava lies within `lava_gap` blocks below).
+    CaveFloor,
 }
 
 impl Placement {
@@ -127,10 +132,12 @@ pub enum FeatureKind {
     LavaLake,
     WaterSpring,
     LavaSpring,
+    /// (WG-TREES) A melon patch (`WorldGenMelon`): 64 tries on grass, as the pumpkin patch.
+    Melon,
 }
 
 impl FeatureKind {
-    pub const ALL: [FeatureKind; 21] = [
+    pub const ALL: [FeatureKind; 22] = [
         FeatureKind::Tree,
         FeatureKind::Grass,
         FeatureKind::Fern,
@@ -152,6 +159,7 @@ impl FeatureKind {
         FeatureKind::LavaLake,
         FeatureKind::WaterSpring,
         FeatureKind::LavaSpring,
+        FeatureKind::Melon,
     ];
 
     pub fn id(self) -> &'static str {
@@ -177,6 +185,7 @@ impl FeatureKind {
             FeatureKind::LavaLake => "lava_lake",
             FeatureKind::WaterSpring => "water_spring",
             FeatureKind::LavaSpring => "lava_spring",
+            FeatureKind::Melon => "melon",
         }
     }
 
@@ -203,6 +212,7 @@ impl FeatureKind {
             FeatureKind::LavaLake => "Lava lakes",
             FeatureKind::WaterSpring => "Water springs",
             FeatureKind::LavaSpring => "Lava springs",
+            FeatureKind::Melon => "Melons",
         }
     }
 
@@ -219,6 +229,24 @@ impl FeatureKind {
 
     pub fn takes_block(self) -> bool {
         self == FeatureKind::Ore
+    }
+
+    /// Whether `Placement::CaveFloor` makes sense for the feature.
+    pub fn takes_cave_floor(self) -> bool {
+        matches!(
+            self,
+            FeatureKind::Tree
+                | FeatureKind::HugeMushroom
+                | FeatureKind::Grass
+                | FeatureKind::Fern
+                | FeatureKind::Flower
+                | FeatureKind::Rose
+                | FeatureKind::BrownMushroom
+                | FeatureKind::RedMushroom
+                | FeatureKind::Pumpkin
+                | FeatureKind::Melon
+                | FeatureKind::DeadBush
+        )
     }
 }
 
@@ -242,11 +270,83 @@ pub struct FeatureRule {
     /// Ore: the vein size; patches: their size. Absent = the vanilla size (ore 8, sand 7, clay 4, gravel 6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<i32>,
+    /// Tree rule (WG-TREES): the custom tree of this name instead of the biome's mix (no mix draw).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    /// The lowest and highest height the finished placement may have (world y: the attempt's height, or the ground a tree / patch grows on).
+    /// Unlike `y` they never change the random numbers drawn; they only drop attempts, so a tree line thins out instead of ending in a wall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_y: Option<i32>,
+    /// Width (blocks) of the band inside `min_y` / `max_y` where the chance of an attempt falls linearly from 1 to 0 at the limit (0 = a hard
+    /// cut). A pure function of the column and the world seed.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub y_blend: f32,
+    /// Noise that shifts both limits (`amplitude` blocks at full strength), so a tree line is ragged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_jitter: Option<NoiseTerm>,
+    /// A density noise over the ground plane that thins the attempts out (clearings, groves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<DensityNoise>,
+    /// Only where the biome at the attempt's column is one of these (empty = any).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub biomes: Vec<i32>,
+    /// Only where the ground does not differ by more than this many blocks from the ground two blocks away on each side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_max: Option<i32>,
+    /// Only on these ground blocks (the block under the placement; empty = any).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<i32>,
+    /// `Placement::CaveFloor`: no lava within this many blocks below the floor (absent = 0, lava is not looked for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lava_gap: Option<i32>,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// A noise that accepts an attempt where its value (-1..1) is above `cutoff`; over `soft` more the chance rises from 0 to 1 (`soft` 0 = a hard
+/// edge).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DensityNoise {
+    /// Wavelength of the largest feature (blocks, 16..=2048).
+    pub scale: f32,
+    /// Octaves (1..=4).
+    pub octaves: i32,
+    /// -1..=1.
+    pub cutoff: f32,
+    /// 0..=2.
+    pub soft: f32,
 }
 
 impl FeatureRule {
     pub fn new(feature: FeatureKind, count: f64) -> Self {
-        Self { feature, count, y: None, place: Placement::Anywhere, block: None, size: None }
+        Self {
+            feature,
+            count,
+            y: None,
+            place: Placement::Anywhere,
+            block: None,
+            size: None,
+            tree: None,
+            min_y: None,
+            max_y: None,
+            y_blend: 0.0,
+            y_jitter: None,
+            density: None,
+            biomes: Vec::new(),
+            slope_max: None,
+            on: Vec::new(),
+            lava_gap: None,
+        }
+    }
+
+    /// Whether the rule has any of the WG-TREES conditions (a plain WG-F4 rule has none and runs exactly as before).
+    pub fn has_gates(&self) -> bool {
+        self.min_y.is_some() || self.max_y.is_some() || self.density.is_some() || !self.biomes.is_empty() || self.slope_max.is_some() || !self.on.is_empty()
     }
 }
 
@@ -261,11 +361,15 @@ pub struct DecorationExt {
     /// Rules, run in order after the biome's own decoration and ores.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<FeatureRule>,
+    /// (WG-TREES) The biome's own trees: the vanilla generators with parameters. Each one joins the mix with its `weight` (after the `trees`
+    /// entries) and can be named by a tree rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_trees: Vec<CustomTree>,
 }
 
 impl DecorationExt {
     pub fn is_empty(&self) -> bool {
-        self.trees.is_empty() && self.features.is_empty()
+        self.trees.is_empty() && self.features.is_empty() && self.custom_trees.is_empty()
     }
 }
 

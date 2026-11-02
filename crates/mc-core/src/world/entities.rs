@@ -180,8 +180,8 @@ impl World {
                 self.entity_ambient_sound(id);
             }
             if let Some(i) = self.pending_pins.iter().position(|p| p.0 == id) {
-                let (_, unpinned) = self.pending_pins.remove(i);
-                self.pin_after_notify(id, unpinned);
+                let (_, unpinned, serial) = self.pending_pins.remove(i);
+                self.apply_pin(id, unpinned, serial);
             }
         }
     }
@@ -503,23 +503,41 @@ impl World {
         // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
         // ItemPinner (registered after it) then pins the unseeded randomness
         self.entity_notify(EntityEvent::Added(id));
+        // (the pinner's serial is taken now, in the order of the adds, as `notifyEntityAdded` runs the listeners inside `addEntity`; only its
+        // effect waits for the server's listener when that one is still queued)
+        let serial = self.reserve_pin(id);
         if self.entity_events.contains(&EntityEvent::Added(id)) {
-            self.pending_pins.push((id, unpinned_item_velocity));
+            self.pending_pins.push((id, unpinned_item_velocity, serial));
         } else {
-            self.pin_after_notify(id, unpinned_item_velocity);
+            self.apply_pin(id, unpinned_item_velocity, serial);
         }
         Some(id)
     }
 
-    /// What the oracle's ItemPinner does after the server's listener saw an entity added (see `add_entity`).
-    fn pin_after_notify(&mut self, id: u64, unpinned_item_velocity: bool) {
-        match self.entity_map.get_mut(&id) {
+    /// The oracle's ItemPinner counts the items (and the primed TNT) it pins in the order they are added: that serial, taken when the entity is
+    /// added (`None`: not pinned).
+    fn reserve_pin(&mut self, id: u64) -> Option<i64> {
+        match self.entity_map.get(&id) {
             // (live play keeps the constructor's own `Math.random` angle: only the oracle pins it)
-            Some(Entity::PrimedTnt(_)) if self.live_seed.is_some() => {}
-            Some(Entity::PrimedTnt(t)) => {
-                // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
-                let r = JavaRandom::new(7000 + self.tnt_serial);
+            Some(Entity::PrimedTnt(_)) if self.live_seed.is_some() => None,
+            Some(Entity::PrimedTnt(_)) => {
                 self.tnt_serial += 1;
+                Some(self.tnt_serial - 1)
+            }
+            Some(Entity::Item(_)) => {
+                self.item_serial += 1;
+                Some(self.item_serial - 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the oracle's ItemPinner does after the server's listener saw an entity added (see `add_entity`), with the serial it took.
+    fn apply_pin(&mut self, id: u64, unpinned_item_velocity: bool, serial: Option<i64>) {
+        match self.entity_map.get_mut(&id) {
+            Some(Entity::PrimedTnt(t)) if serial.is_some() => {
+                // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
+                let r = JavaRandom::new(7000 + serial.expect("a primed TNT's serial"));
                 let a = (r.next_float() as f64 * std::f32::consts::PI as f64 * 2.0) as f32;
                 t.base.velocity_x = (-(mc_jvm::java_math::sin(a as f64) as f32) * 0.02f32) as f64;
                 t.base.velocity_z = (-(mc_jvm::java_math::cos(a as f64) as f32) * 0.02f32) as f64;
@@ -527,8 +545,7 @@ impl World {
             Some(Entity::Item(it)) => {
                 // the k-th item's yaw and x / z velocity from new Random(9000 + k), its own Random seeded with k; the
                 // velocity only if nothing set it before adding (a dispenser does: then velocity y is no longer 0.2F)
-                let k = self.item_serial;
-                self.item_serial += 1;
+                let k = serial.expect("an item's serial");
                 let r = JavaRandom::new(9000 + k);
                 it.base.yaw = r.next_float() * 360.0f32;
                 let vx = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
@@ -593,7 +610,8 @@ impl World {
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
         self.entity_notify(EntityEvent::Added(id));
-        self.pin_after_notify(id, unpinned);
+        let serial = self.reserve_pin(id);
+        self.apply_pin(id, unpinned, serial);
     }
 
     /// `WorldChunk.addEntity`: the section from y (clamped to 0..15).

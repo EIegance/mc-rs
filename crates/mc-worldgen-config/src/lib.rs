@@ -19,6 +19,7 @@ pub mod bounds;
 pub mod canonical;
 pub mod cave_kinds;
 pub mod caves;
+pub mod custom_trees;
 pub mod decimal;
 pub mod decoration;
 pub mod document;
@@ -30,6 +31,7 @@ pub mod mobs;
 pub mod ores;
 pub mod pack;
 pub mod presets;
+pub mod regions;
 pub mod shaping;
 pub mod stamps;
 pub mod store;
@@ -44,9 +46,14 @@ pub use frontier::Frontier;
 pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
+pub use custom_trees::*;
 pub use decoration::*;
 pub use shaping::*;
 pub use surface2::*;
+pub use regions::{
+    AxisBand, BiomeRivers, EdgeBiome, RegionAllow, RegionDef, RegionField, RegionInterior, RegionShape, RingBand, RiverMode, RiverStyle, ShoreSegment, ShoreVariant, WeightedBiome, Wobble, MAX_BIOME_RIVERS, MAX_REGIONS,
+    MAX_SHORE_VARIANTS, REGION_RARITY_PRESETS,
+};
 pub use graph::{Domain as GraphDomain, Graph, InputSpec, KindSpec, Node as GraphNode, NodeKind, ParamSpec, GRAPH_VERSION, MAX_GRAPH_NODES, MAX_NOISE_NODES};
 pub use layers::{
     cave_layers_from_graph, cave_layers_from_recipe, compile_cave, compile_terrain, layers_from_graph, layers_from_shaping, CaveLayer, CaveMask, CurveSource, LayerBlend, LayerKind, LayerMask, MaskMode, NoiseShape,

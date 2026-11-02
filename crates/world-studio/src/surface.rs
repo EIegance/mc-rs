@@ -188,7 +188,7 @@ pub fn without_biome(cur: &Value, id: i64) -> Vec<(String, Value)> {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // drawing
 
-fn biome_combo(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, now: i64, options: &[(i64, String)], allow_none: bool) -> Option<Option<i64>> {
+pub(crate) fn biome_combo(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, now: i64, options: &[(i64, String)], allow_none: bool) -> Option<Option<i64>> {
     let mut out = None;
     let shown = options.iter().find(|(i, _)| *i == now).map_or_else(|| if allow_none && now < 0 { "none".to_string() } else { biome_name(now) }, |(_, n)| n.clone());
     egui::ComboBox::from_id_salt(salt).width(150.0).selected_text(shown).show_ui(ui, |ui| {
@@ -202,6 +202,25 @@ fn biome_combo(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, now: i
         }
     });
     out
+}
+
+/// A multi-select of biomes over a plain list of ids (not a path of the document): the Studio's region and shore variant rows.
+pub(crate) fn id_list_of(ui: &mut Ui, options: &[(i64, String)], salt: impl std::hash::Hash + std::fmt::Debug, ids: &mut Vec<i32>) {
+    let name = |i: i64| options.iter().find(|o| o.0 == i).map_or_else(|| biome_name(i), |o| o.1.clone());
+    let shown = if ids.is_empty() { "none".to_string() } else { ids.iter().map(|&i| name(i as i64)).collect::<Vec<_>>().join(", ") };
+    let shown = if shown.len() > 28 { format!("{}...", shown.chars().take(26).collect::<String>()) } else { shown };
+    egui::ComboBox::from_id_salt(salt).width(190.0).selected_text(shown).show_ui(ui, |ui| {
+        for (i, n) in options {
+            let mut on = ids.contains(&(*i as i32));
+            if ui.checkbox(&mut on, n).changed() {
+                if on {
+                    ids.push(*i as i32);
+                } else {
+                    ids.retain(|x| *x != *i as i32);
+                }
+            }
+        }
+    });
 }
 
 /// A multi-select of biomes as a drop-down of check boxes; the closed box lists the picks.
