@@ -193,14 +193,16 @@ mod tests {
         r.max_y = Some(100);
         assert!(y_pass(&r, 7, 3, 100, 3) && !y_pass(&r, 7, 3, 101, 3));
         r.y_blend = 20.0;
-        let share = |y: i32| (0..2000).filter(|&i| y_pass(&r, 7, i, y, i * 3 + 1)).count();
-        assert_eq!(share(70), 2000, "20 blocks under the limit: untouched");
-        assert_eq!(share(100), 0, "at the limit: none");
-        let (a, b, c) = (share(82), share(90), share(98));
+        fn share(r: &FeatureRule, y: i32) -> usize {
+            (0..2000).filter(|&i| y_pass(r, 7, i, y, i * 3 + 1)).count()
+        }
+        assert_eq!(share(&r, 70), 2000, "20 blocks under the limit: untouched");
+        assert_eq!(share(&r, 100), 0, "at the limit: none");
+        let (a, b, c) = (share(&r, 82), share(&r, 90), share(&r, 98));
         assert!(a > b && b > c && c > 0, "{a} {b} {c}");
         r.min_y = Some(40);
-        assert_eq!(share(30), 0);
-        assert!(share(45) < share(55) && share(55) < share(70));
+        assert_eq!(share(&r, 30), 0);
+        assert!(share(&r, 45) < share(&r, 55) && share(&r, 55) < share(&r, 70));
     }
 
     #[test]

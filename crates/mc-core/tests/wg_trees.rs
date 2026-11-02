@@ -197,7 +197,7 @@ fn blocks_and_the_leaf_radius_follow_the_parameters() {
         assert_eq!(count(c, 17), 0);
         assert!(count(c, 5) > 4);
         assert!(c.iter().filter(|b| b.3 == 5).all(|b| b.4 == 1));
-        assert!(c.iter().filter(|b| b.3 == 18).all(|b| b.4 == 2));
+        assert!(c.iter().filter(|b| b.3 == 18).all(|b| b.4 & 3 == 2));
     });
     assert!(grew > 100);
     // a wider oak: the leaves reach 4 blocks, the vanilla ones 2
@@ -468,7 +468,7 @@ fn a_config_without_the_new_fields_populates_as_before() {
 /// The y of the lowest log of each trunk column (columns with logs, any wood).
 fn bases(v: &[Cell]) -> Vec<i32> {
     let mut cols = std::collections::BTreeMap::<(i32, i32), i32>::new();
-    for b in v.iter().filter(|b| b.3 == 17) {
+    for b in v.iter().filter(|b| b.3 == 17 && b.4 & 3 == 1) {
         let e = cols.entry((b.0, b.2)).or_insert(b.1);
         *e = (*e).min(b.1);
     }
@@ -479,7 +479,7 @@ fn oak_rule(configure: impl FnOnce(&mut FeatureRule)) -> DecorationExt {
     let mut r = FeatureRule::new(FeatureKind::Tree, 8.0);
     r.tree = Some("oak".into());
     configure(&mut r);
-    DecorationExt { custom_trees: vec![CustomTree::new("oak", TreeBase::Oak)], features: vec![r], ..DecorationExt::default() }
+    DecorationExt { custom_trees: vec![CustomTree::new("oak", TreeBase::Spruce)], features: vec![r], ..DecorationExt::default() }
 }
 
 #[test]

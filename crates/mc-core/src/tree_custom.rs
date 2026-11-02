@@ -10,6 +10,8 @@
 //! first tree's height for good, a bug that stays with the vanilla `big_oak` entry); a custom leaf block other than 18 counts as leaves for
 //! the generator's own "may I grow through this" tests, a custom log other than 17 as a log.
 
+#![allow(clippy::int_plus_one, clippy::too_many_arguments, clippy::needless_range_loop, clippy::if_same_then_else)]
+
 use crate::block::{self, Material};
 use crate::tree::{hanging_vines, set, top, LargeOakTreeFeature};
 use crate::world::World;

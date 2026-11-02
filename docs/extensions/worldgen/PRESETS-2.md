@@ -213,6 +213,12 @@ vanilla: **tall birch** (birch 8-12), **mega spruce** (2 x 2 trunk on `GiantTree
 (4-6 logs on their side, mossy cobble 48 or a mushroom on top 1 in 4), **dead tree** (oak trunk, 1-3 bare log branches), **shrub**
 (the jungle bush with oak / spruce logs). `TreeWeight` in a biome's mix may name a custom tree. Leaves colours stay biome colours.
 
+**Built (WG-TREES, 2026-11-01):** `decoration.custom_trees[]` (`CustomTree { name, base, weight, height, log, leaves, leaf_radius, vines,
+bare, crown, radius, leaf_density, branch_slope, variant, soil }`, bases = the nine vanilla generators + huge mushroom + mega spruce,
+fallen log, dead tree; tall birch and shrub are parameter sets). Every feature rule gained `tree`, `min_y` / `max_y` + `y_blend` +
+`y_jitter` (tree lines), `density`, `biomes`, `slope_max`, `on`, `lava_gap` and `place: cave_floor`; `FeatureKind::Melon`. Details and
+choices: `docs/decisions/pending/wg-trees.md`. Boulder waits for WG-FORM, `region_core` for WG-REGION.
+
 ### 3.10 Placements and features
 
 `Placement::CaveFloor { region_core: bool, min_above_lava }` (scan down from a random y to the first air-over-solid within the

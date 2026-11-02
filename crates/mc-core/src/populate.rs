@@ -956,7 +956,7 @@ fn run_rule_attempt(
         }
     }
     // (WG-TREES) the cave floor the attempt stands on, and the rule's conditions; pure, so no draws change
-    let floor = if cave {
+    let cave_y = if cave {
         match crate::placement_ext::cave_floor(world, ax, ay, az, rule.lava_gap.unwrap_or(0)) {
             Some(f) => Some(f),
             None => return,
@@ -965,7 +965,7 @@ fn run_rule_attempt(
         None
     };
     if rule.has_gates() {
-        let gy = floor.unwrap_or_else(|| match rule.feature {
+        let gy = cave_y.unwrap_or_else(|| match rule.feature {
             F::Tree | F::HugeMushroom => world.get_height(ax, az),
             F::SandPatch | F::GravelPatch | F::ClayPatch => world.get_surface_height(ax, az),
             _ => ay,
@@ -975,22 +975,22 @@ fn run_rule_attempt(
             return;
         }
     }
-    let ay = floor.unwrap_or(ay);
+    let ay = cave_y.unwrap_or(ay);
     match rule.feature {
         F::Tree => {
-            let ty = floor.unwrap_or_else(|| world.get_height(ax, az));
+            let ty = cave_y.unwrap_or_else(|| world.get_height(ax, az));
             if (cave || in_range(ty, rule.y)) && !on_blend_cliff(world, ax, az) {
                 match rule.tree.as_ref().and_then(|n| mix.custom.iter().find(|t| &t.name == n)) {
                     Some(t) => {
                         crate::tree_custom::place_custom(world, rnd, t, ax, ty, az);
                     }
                     None if rule.tree.is_some() => {}
-                    None => place_tree(world, rnd, d.biome, d.kind, mix, floor, ax, az),
+                    None => place_tree(world, rnd, d.biome, d.kind, mix, cave_y, ax, az),
                 }
             }
         }
         F::HugeMushroom => {
-            let my = floor.unwrap_or_else(|| world.get_height(ax, az));
+            let my = cave_y.unwrap_or_else(|| world.get_height(ax, az));
             if cave || in_range(my, rule.y) {
                 HugeMushroomFeature.place(world, rnd, ax, my, az);
             }
