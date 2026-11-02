@@ -42,7 +42,7 @@ pub fn sea_stacks() -> Formation {
     f.radius = [2.0, 5.0];
     f.height = [4.0, 16.0];
     f.height_from = HeightFrom::Sea;
-    f.filter.biomes = vec![0, 24];
+    f.filter.biomes = vec![0, 10];
     f.filter.depth = Some(DistRange { min: Some(2.0), max: Some(14.0) });
     f.filter.distance = vec![DistanceCond { to: DistanceTarget::Land, min: None, max: Some(48.0) }];
     f

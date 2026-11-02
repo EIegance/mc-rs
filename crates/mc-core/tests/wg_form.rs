@@ -180,6 +180,7 @@ fn the_masks_are_respected() {
     ocean.filter.depth = Some(DistRange { min: Some(3.0), max: None });
     ocean.filter.distance = vec![DistanceCond { to: DistanceTarget::Land, min: None, max: Some(48.0) }];
     let mut high = open.clone();
+    high.height_from = HeightFrom::Ground;
     high.filter.ground_y = Some(DistRange { min: Some(72.0), max: None });
     high.filter.biomes = vec![1, 4, 18, 3, 5, 6];
     let (all, oc, hi, bad) = big(move || {
