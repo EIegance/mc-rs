@@ -7,4 +7,3 @@ client/mesh_bench  # env-gated timing bench (MC_MESH_BENCH), wall-clock prints; 
 mc-server/oracle_loginnet::the_login_over_a_socket_matches_the_originals  # 5 s wait deadlines over real sockets, 2026-10-31
 mc-server/oracle_loginnet::the_play_state_over_a_socket_matches_the_originals  # 5 s wait deadlines over real sockets, 2026-10-31
 mc-server/socket_forward::the_keepalive_ping_on_loopback_is_the_round_trip_not_a_tick  # ping under 15 ms, wall clock on a loaded VM, 2026-10-31
-server-manager/build_host::tests::an_inst_1_client_updates_from_the_host_end_to_end_and_resumes_after_a_cut_connection  # cut-connection timing on a loaded VM (blob resent count), 2026-11-01

@@ -333,6 +333,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
+        .env(&["MC_FAR_CHUNKS"])
+        .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
+        .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
         .gl()
@@ -952,7 +956,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
-        .hint("Groundwork for a level-of-detail renderer: stored, nothing uses it yet; 0 is off.")
+        .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
         .at(U::Server, "Server"),
     slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
         .dedicated()

@@ -202,20 +202,24 @@ pub fn apply_look_spec(l: &mut crate::gl3d::ViewLook, spec: &str) {
 
 /// (keys, what it does) for the help overlay.
 pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+N", "The start screen: new from a preset, open, recent files"),
     ("Ctrl+S / Ctrl+Shift+S", "Save the pack / save as ..."),
     ("Ctrl+Z / Ctrl+Y", "Undo / redo (Ctrl+Shift+Z also redoes)"),
-    ("Ctrl+H", "Undo history: click a step to go back to it"),
+    ("Ctrl+H", "Undo history in the bottom panel: click a step to go back to it"),
     ("Ctrl+F", "Search every field of every page"),
     ("Ctrl+D", "Show only the rows that differ from vanilla"),
     ("Ctrl+E", "Export a world gen pack ..."),
-    ("Ctrl+1 .. Ctrl+4", "Jump to the sidebar group (World gen, Biome builder, Content, Pack)"),
-    ("Ctrl+P", "Make the preview big / small"),
-    ("Tab", "Next preview tab (seed map, 3D view, side view, biome builder)"),
+    ("Ctrl+1 .. Ctrl+4", "Jump to the document group (World gen, Biome builder, Content, Pack)"),
+    ("Ctrl+Alt+1 .. Ctrl+Alt+4", "Workspace: Essentials, Terrain, Caves, Content"),
+    ("Ctrl+P", "Hide / show the inspector (big viewport)"),
+    ("Tab", "Hide / show all panels"),
+    ("Ctrl+Tab", "Next viewport (seed map, 3D view, side view, biome builder, structures)"),
+    ("M / V / X / B / T", "Tools: seed map / 3D view / side cut / biome builder / structures"),
     ("1 / 2 / 3", "3D view: surface / caves x-ray / ores"),
     ("C", "3D view: next camera mode (orbit, fly, isometric)"),
     ("R", "3D view: frame the whole area again"),
     ("F1", "This list"),
-    ("Esc", "Close this list, the history and the search"),
+    ("Esc", "Close this list, the start screen and the search"),
 ];
 
 /// The window state that is only about looks.
@@ -226,26 +230,30 @@ pub struct Shell {
     pub changed_only: bool,
     /// The spec pattern a search hit asked to flash, and when the flash ends (egui time).
     pub flash: Option<(String, f64)>,
-    /// The width of the preview dock; `None` until the user drags the splitter (then 46 % of the body).
-    pub dock_w: Option<f32>,
-    pub dock_big: bool,
     pub show_stats: bool,
     pub show_help: bool,
-    pub show_history: bool,
     /// A placeholder page is open.
     pub coming: Option<usize>,
+    /// ST-SHELL: the docked panels, the workspaces, the start screen and the recent files.
+    pub dock: crate::dock::Dock,
+    pub start_open: bool,
+    pub recent: crate::start::RecentList,
+    /// The "Save workspace as" box: the name being typed.
+    pub ws_dialog: Option<String>,
 }
 
 pub const SEARCH_ID: &str = "studio-search";
 
 impl Shell {
-    /// The dock's width for a body of `body_w` points with a sidebar of `left_w`.
-    pub fn dock_width(&self, body_w: f32, left_w: f32) -> f32 {
-        let max = (body_w - left_w - 380.0).max(300.0);
-        if self.dock_big {
-            return max;
+    /// Shows the bottom panel on `tab`; the same tab again closes the panel.
+    pub fn open_bottom(&mut self, tab: crate::dock::BottomTab) {
+        let l = &mut self.dock.layout;
+        if l.bottom && l.bottom_tab == tab {
+            l.bottom = false;
+        } else {
+            l.bottom = true;
+            l.bottom_tab = tab;
         }
-        self.dock_w.unwrap_or(body_w * 0.40).clamp(300.0, max)
     }
 
     pub fn publish_flags(&mut self, ctx: &egui::Context) {
@@ -372,40 +380,42 @@ impl Shell {
     }
 }
 
-/// The undo history window: newest step on top, "now" marked, the steps that were undone greyed above. A click returns the document to
-/// the state right after that step. Returns whether the window is still open.
-pub fn history_window(ctx: &egui::Context, editor: &mut Editor, read_only: bool, open: &mut bool) {
+/// The undo history (bottom panel): newest step on top, "now" marked, the steps that were undone greyed above. A click returns the
+/// document to the state right after that step: the answer is (redo?, steps) for [`apply_history`].
+pub fn history_ui(ui: &mut egui::Ui, editor: &Editor, read_only: bool) -> Option<(bool, usize)> {
     let mut go: Option<(bool, usize)> = None;
-    egui::Window::new("Undo history").open(open).default_width(340.0).default_pos([320.0, 120.0]).show(ctx, |ui| {
-        let undo: Vec<String> = editor.undo_steps().iter().map(step_text).collect();
-        let redo: Vec<String> = editor.redo_steps().map(step_text).collect();
-        if undo.is_empty() && redo.is_empty() {
-            ui.weak("Nothing edited yet.");
-            return;
+    let undo: Vec<String> = editor.undo_steps().iter().map(step_text).collect();
+    let redo: Vec<String> = editor.redo_steps().map(step_text).collect();
+    if undo.is_empty() && redo.is_empty() {
+        ui.weak("Nothing edited yet.");
+        return None;
+    }
+    ui.weak("Click a step to go back (or forward) to the document right after it.");
+    egui::ScrollArea::vertical().id_salt("history").auto_shrink([false, false]).show(ui, |ui| {
+        // (the steps Redo would bring back, the furthest first)
+        for (j, text) in redo.iter().enumerate().rev() {
+            if ui.add_enabled(!read_only, egui::Button::new(RichText::new(text).weak()).frame(false)).on_hover_text("Undone: click to redo up to here").clicked() {
+                go = Some((true, j + 1));
+            }
         }
-        ui.weak("Click a step to go back (or forward) to the document right after it.");
-        egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
-            // (the steps Redo would bring back, the furthest first)
-            for (j, text) in redo.iter().enumerate().rev() {
-                if ui.add_enabled(!read_only, egui::Button::new(RichText::new(text).weak()).frame(false)).on_hover_text("Undone: click to redo up to here").clicked() {
-                    go = Some((true, j + 1));
-                }
+        ui.label(RichText::new("-- now --").strong());
+        for (k, text) in undo.iter().enumerate().rev() {
+            if ui.add_enabled(!read_only, egui::Button::new(text).frame(false)).clicked() {
+                go = Some((false, undo.len() - 1 - k));
             }
-            ui.label(RichText::new("-- now --").strong());
-            for (k, text) in undo.iter().enumerate().rev() {
-                if ui.add_enabled(!read_only, egui::Button::new(text).frame(false)).clicked() {
-                    go = Some((false, undo.len() - 1 - k));
-                }
-            }
-            if ui.add_enabled(!read_only, egui::Button::new(RichText::new("(as opened)").weak()).frame(false)).clicked() {
-                go = Some((false, undo.len()));
-            }
-        });
+        }
+        if ui.add_enabled(!read_only, egui::Button::new(RichText::new("(as opened)").weak()).frame(false)).clicked() {
+            go = Some((false, undo.len()));
+        }
     });
+    go
+}
+
+/// Runs the answer of [`history_ui`].
+pub fn apply_history(editor: &mut Editor, go: (bool, usize)) {
     match go {
-        Some((true, n)) => editor.redo_n(n),
-        Some((false, n)) => editor.undo_n(n),
-        None => {}
+        (true, n) => editor.redo_n(n),
+        (false, n) => editor.undo_n(n),
     }
 }
 
@@ -493,14 +503,15 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_keeps_room_for_the_pages() {
+    fn the_bottom_panel_toggles_by_tab() {
+        use crate::dock::BottomTab;
         let mut s = Shell::default();
-        assert!((s.dock_width(1200.0, 200.0) - 480.0).abs() < 0.1);
-        s.dock_w = Some(50.0);
-        assert_eq!(s.dock_width(1200.0, 200.0), 300.0);
-        s.dock_w = Some(5000.0);
-        assert_eq!(s.dock_width(1200.0, 200.0), 620.0);
-        s.dock_big = true;
-        assert_eq!(s.dock_width(1200.0, 200.0), 620.0);
+        assert!(!s.dock.layout.bottom);
+        s.open_bottom(BottomTab::History);
+        assert!(s.dock.layout.bottom && s.dock.layout.bottom_tab == BottomTab::History);
+        s.open_bottom(BottomTab::Problems);
+        assert!(s.dock.layout.bottom && s.dock.layout.bottom_tab == BottomTab::Problems);
+        s.open_bottom(BottomTab::Problems);
+        assert!(!s.dock.layout.bottom);
     }
 }

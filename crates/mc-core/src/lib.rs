@@ -22,6 +22,7 @@ pub mod gen_draw;
 pub mod worldgen_ext;
 pub mod worldgen_upgrade;
 pub mod blend;
+pub mod far_read;
 pub mod biome_layer;
 pub mod biome_source;
 pub mod feature;
