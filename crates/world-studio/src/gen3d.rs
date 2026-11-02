@@ -27,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_core::overworld::{carve_chunk, OverworldGenerator, RawChunk};
+use mc_core::overworld::{carve_chunk_anchored, OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
@@ -523,7 +523,9 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                     let base = base_of(job, &mut gen, cx, cz);
                                     let mut blocks = base.blocks.clone();
                                     let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
-                                    carve_chunk(job.req.seed, &job.req.gen.carvers, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
+                                    // (the volcano hollows stand in the regions near the chunk)
+                                    let anchors = gen.as_mut().map(|g| g.cavity_anchors(cx, cz)).unwrap_or_default();
+                                    let _ = carve_chunk_anchored(job.req.seed, &job.req.gen.carvers, &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
                                     let r = Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() });
                                     job.cache.lock().unwrap().insert((cx, cz), r.clone());
                                     r

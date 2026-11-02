@@ -4,7 +4,8 @@
 
 use mc_core::overworld::{carve_chunk_anchored, survey_regions, CavityCell, CavityHollow, OverworldGenerator, RawChunk, RegionAnchor};
 use mc_worldgen_config::{
-    BandBiome, BiomeColors, BiomeKind, Cavity, CarverConfig, ConeSpec, ExtraCarver, ExtraKind, GenConfig, LayerKind, RegionDef, RegionInterior, RiverMode, RingBand, TerrainLayer, LEDGE_LAVA_GAP,
+    BandBiome, BiomeColors, BiomeKind, Cavity, CarverConfig, ConeSpec, ExtraCarver, ExtraKind, GenConfig, LayerKind, RegionDef, RegionInterior, RiverMode, RingBand, SurfaceRule, TerrainLayer,
+    LEDGE_LAVA_GAP,
 };
 use std::sync::Arc;
 
@@ -209,6 +210,10 @@ fn volcano_config() -> GenConfig {
     c.terrain.max_height = 256;
     let mut volcano = variant_biome(40, "volcano");
     volcano.layers = vec![TerrainLayer::new(LayerKind::Cone(spec())).named("Volcano")];
+    // no special blocks: the ordinary stone, bare above y 125 (a WG-SURF2 rule); grass and dirt below it
+    let mut bare = SurfaceRule::new(1, 1);
+    bare.min_y = Some(125);
+    volcano.surface_rules = vec![bare];
     c.band_biomes.push(volcano);
     c.band_biomes.push(variant_biome(41, "lowlands"));
     let mut r = RegionDef::new("volcano", RegionInterior::Rings { rings: vec![RingBand { biome: 40, from: 0.0, to: 0.42 }, RingBand { biome: 41, from: 0.42, to: 1.0 }], wobble: 0.0 });
@@ -258,13 +263,30 @@ fn the_volcano_rises_gradually_and_its_hollow_is_open_to_the_sky_with_lava_only_
         assert_eq!(g.generate(ccx, ccz).blocks.len(), 256 * 256);
         // the surface along the x axis through the centre, 20 chunks each way
         let mut line: Vec<(i32, i32)> = Vec::new();
+        let mut tops: Vec<(i32, i32, u8)> = Vec::new();
         for dc in -20..=20 {
             let raw = g.generate(ccx + dc, ccz);
             let z = (rz as i32).rem_euclid(16) as usize;
             for x in 0..16 {
-                line.push(((ccx + dc) * 16 + x as i32 - rx as i32, surface_y(&raw, x, z)));
+                let (d, sy) = ((ccx + dc) * 16 + x as i32 - rx as i32, surface_y(&raw, x, z));
+                line.push((d, sy));
+                tops.push((d, sy, raw.blocks[(x * 16 + z) * 256 + sy as usize]));
             }
         }
+        // the surface rule: bare stone high on the cone, grass on the flanks and the plain around it
+        let (mut stone, mut grass) = (0, 0);
+        for &(d, y, b) in &tops {
+            if d.abs() > 18 && d.abs() < 200 {
+                if y >= 128 {
+                    assert_eq!(b, 1, "block {b} on the cone at {d} blocks, y {y}");
+                    stone += 1;
+                } else if (70..=118).contains(&y) {
+                    assert_eq!(b, 2, "block {b} on the flank at {d} blocks, y {y}");
+                    grass += 1;
+                }
+            }
+        }
+        assert!(stone > 20 && grass > 20, "stone {stone} grass {grass}");
         let at = |d: i32| line.iter().find(|p| p.0 == d).map(|p| p.1).unwrap();
         let rim = (20..=32).map(|d| at(d).max(at(-d))).max().unwrap();
         let foot = at(300).min(at(-300));
