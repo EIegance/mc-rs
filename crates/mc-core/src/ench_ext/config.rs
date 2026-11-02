@@ -540,8 +540,8 @@ mod tests {
     fn the_text_has_every_key_once_and_sorted() {
         let entries = EnchConfig::default().entries();
         // 3 + 3 + 2 + 22 weights + 5 bias + 2 quality + 22 values + 3 bonus + 22 power + 1 k + 6 m0 + 1 x0 + 6 + 5 merge + 5 policy + 2 + 1 messages
-        // + 1 anvil.rename-cost
-        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1 + 1);
+        // + 1 anvil.rename-cost + 1 table.unbreaking-any
+        assert_eq!(entries.len(), 3 + 3 + 2 + 22 + 5 + 2 + 22 + 3 + 22 + 1 + 6 + 1 + 6 + 5 + 5 + 2 + 1 + 1 + 1);
         let keys: Vec<&String> = entries.iter().map(|(k, _)| k).collect();
         let mut sorted = keys.clone();
         sorted.sort();

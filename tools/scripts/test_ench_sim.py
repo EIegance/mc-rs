@@ -47,6 +47,13 @@ class TableTest(unittest.TestCase):
         singles = sum(v for k, v in cnt.items() if len(k) == 1) / n
         self.assertTrue(0.05 < singles < 0.20, singles)
 
+    def test_unbreaking_any_is_only_with_the_option(self):
+        ids_off = {e for e, _ in s.available(30, "diamond_sword")}
+        ids_on = {e for e, _ in s.available(30, "diamond_sword", (34,))}
+        self.assertNotIn(34, ids_off)
+        self.assertIn(34, ids_on)
+        self.assertEqual(ids_on - ids_off, {34})
+
     def test_bonus_only_eligible_once(self):
         r = s.JavaRandom(3)
         for _ in range(20000):
@@ -98,6 +105,7 @@ def defaults_text():
     for i, lapis in enumerate(D["lapis"]):
         o[f"table.lapis.{i + 1}"] = lapis
     o["table.books"] = "false"
+    o["table.unbreaking-any"] = "true" if D["table_unbreaking_any"] else "false"
     o["table.vanilla-clients"] = "inventory-lapis"
     for e in s.NAMES:
         o[f"weight.{nm[e]}"] = s.WEIGHT[e]
