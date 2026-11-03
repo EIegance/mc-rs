@@ -140,7 +140,7 @@ impl World {
     /// hurts - a client's `takeDamage` is false, so that is all (`drowns`).
     pub(super) fn client_drown_tick(&mut self, e: &EntityBase, breath: &mut i32, random: &mc_jvm::JavaRandom, equipment: &[Option<crate::item::ItemStack>], rule: Option<(bool, bool)>) {
         let Some((update, drowns)) = rule else {
-            *breath = 300;
+            *breath = crate::bp_ext::air::out_of_water(self.backports.is(mc_backports::Feature::AirRefill), *breath);
             return;
         };
         if update {

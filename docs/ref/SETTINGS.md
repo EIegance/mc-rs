@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 215 rows on 7 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 216 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -137,6 +137,46 @@ Every key of the settings registry: 215 rows on 7 pages, in registry order, one 
 | `flight_seconds` | Seconds Kept | `30` | 5..120 s step 5 | `MC_FLIGHT_SECONDS` | Live | Low cost | How much history a capture holds; the memory grows with it. |
 | `flight_key` | Capture Key | `R` | `E` / `G` / `I` / `J` / `K` / `L` / `M` / `N` / `O` / `Q` / `R` / `U` / `V` / `W` / `X` / `Y` / `Z` | `MC_FLIGHT_KEY` | Live | - | The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered. |
 
+## Music & Sounds
+
+| key | label | default | values/range | env var | Live/restart | cost | description |
+|---|---|---|---|---|---|---|---|
+| **Sound** | | | | | | | |
+| `sound_master` | Master Volume | `100` | 0..100% step 1 | `MC_GFX_SOUND_MASTER` | Live | - | Scales every sound and the music, on top of the Music and Sound sliders of Options. |
+| `sound_music` | Music | `100` | 0..100% step 1 | `MC_GFX_SOUND_MUSIC` | Live | - | The background music, on top of the Music slider of Options. |
+| `sound_jukebox` | Jukebox/Note Blocks | `100` | 0..100% step 1 | `MC_GFX_SOUND_JUKEBOX` | Live | - | Records played by jukeboxes and the notes of note blocks. |
+| `sound_weather` | Weather | `100` | 0..100% step 1 | `MC_GFX_SOUND_WEATHER` | Live | - | Rain and thunder. |
+| `sound_blocks` | Blocks | `100` | 0..100% step 1 | `MC_GFX_SOUND_BLOCKS` | Live | - | Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions. |
+| `sound_hostile` | Hostile Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_HOSTILE` | Live | - | Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses. |
+| `sound_friendly` | Friendly Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_FRIENDLY` | Live | - | Animals, villagers, iron golems, bats and minecarts. |
+| `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
+| `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
+
+## Gameplay
+
+| key | label | default | values/range | env var | Live/restart | cost | description |
+|---|---|---|---|---|---|---|---|
+| **Controls** | | | | | | | |
+| `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
+| `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla. |
+| **Travel** | | | | | | | |
+| `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
+| **Enchanting** | | | | | | | |
+| `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties. |
+| `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
+| **Mobs** | | | | | | | |
+| `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties. |
+| `snow_golem_damage` | Snow Golem Damage | `1` | 0..20 step 1 | - | Next world | - | Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3. |
+| **Statistics** | | | | | | | |
+| `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
+| `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
+| `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
+| **Multiplayer** | | | | | | | |
+| `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
+| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
+| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
+
 ## Interface
 
 | key | label | default | values/range | env var | Live/restart | cost | description |
@@ -183,41 +223,6 @@ Every key of the settings registry: 215 rows on 7 pages, in registry order, one 
 | `inv_sort_buttons` | Sort Buttons | `off` | on / off | - | Live | - | Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers. |
 | `inv_sort_middle` | Middle-Click Sort | `off` | on / off | - | Live | - | The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied. |
 | `inv_sort_editor` | Edit Layouts... | absent | opens the `inv_sort` editor | - | Live | - | Set what each inventory slot should hold, and which slots a deposit leaves alone. |
-| **Sound** | | | | | | | |
-| `sound_master` | Master Volume | `100` | 0..100% step 1 | `MC_GFX_SOUND_MASTER` | Live | - | Scales every sound and the music, on top of the Music and Sound sliders of Options. |
-| `sound_music` | Music | `100` | 0..100% step 1 | `MC_GFX_SOUND_MUSIC` | Live | - | The background music, on top of the Music slider of Options. |
-| `sound_jukebox` | Jukebox/Note Blocks | `100` | 0..100% step 1 | `MC_GFX_SOUND_JUKEBOX` | Live | - | Records played by jukeboxes and the notes of note blocks. |
-| `sound_weather` | Weather | `100` | 0..100% step 1 | `MC_GFX_SOUND_WEATHER` | Live | - | Rain and thunder. |
-| `sound_blocks` | Blocks | `100` | 0..100% step 1 | `MC_GFX_SOUND_BLOCKS` | Live | - | Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions. |
-| `sound_hostile` | Hostile Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_HOSTILE` | Live | - | Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses. |
-| `sound_friendly` | Friendly Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_FRIENDLY` | Live | - | Animals, villagers, iron golems, bats and minecarts. |
-| `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
-| `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
-
-## Gameplay
-
-| key | label | default | values/range | env var | Live/restart | cost | description |
-|---|---|---|---|---|---|---|---|
-| **Controls** | | | | | | | |
-| `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
-| `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla. |
-| **Travel** | | | | | | | |
-| `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
-| **Enchanting** | | | | | | | |
-| `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties. |
-| `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
-| **Mobs** | | | | | | | |
-| `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties. |
-| `snow_golem_damage` | Snow Golem Damage | `1` | 0..20 step 1 | - | Next world | - | Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3. |
-| **Statistics** | | | | | | | |
-| `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
-| `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
-| `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
-| **Multiplayer** | | | | | | | |
-| `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
-| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
-| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
 
 ## World
 
@@ -269,6 +274,7 @@ Every key of the settings registry: 215 rows on 7 pages, in registry order, one 
 | `bp_leads` | Modern Leads | `on` | on / off | - | Next world | - | Leads stretch, break and cut as in modern Minecraft, and can hold a boat. |
 | `bp_boats` | Modern Boats | `on` | on / off | - | Next world | - | Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal. |
 | `bp_baby_zombies` | Baby Zombie Drops | `on` | on / off | - | Next world | - | Baby zombies, zombie pigmen and zombie villagers drop their loot, what they picked up, and experience, as adults do. |
+| `bp_air_refill` | Gradual Air Refill | `on` | on / off | - | Next world | - | Out of the water the air bubbles refill one by one, 4 a tick, as in modern Minecraft, not all at once. |
 | **New Blocks** | | | | | | | |
 | `bp_inverted_detector` | Inverted Detectors | `on` | on / off | - | Next world | - | Right-clicking a daylight detector inverts it: it is strongest at night. |
 | `bp_stained_glass` | Stained Glass | `on` | on / off | - | Next world | - | Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces. |

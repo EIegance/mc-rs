@@ -450,7 +450,7 @@ impl World {
                 }
             }
         } else {
-            l.breath = 300;
+            l.breath = crate::bp_ext::air::out_of_water(self.backports.is(mc_backports::Feature::AirRefill), l.breath);
         }
         l.last_tilt = l.tilt;
         if l.attack_timer > 0 {

@@ -899,6 +899,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_baby_zombies", BackportGameplay, "Baby Zombie Drops", "Baby zombies, zombie pigmen and zombie villagers drop their loot, what they picked up, and experience, as adults do.")
         .integrated("bp-baby-zombies")
         .at(U::Backports, "Gameplay"),
+    bp("bp_air_refill", BackportGameplay, "Gradual Air Refill", "Out of the water the air bubbles refill one by one, 4 a tick, as in modern Minecraft, not all at once.")
+        .integrated("bp-air-refill")
+        .at(U::Backports, "Gameplay"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
         .integrated("bp-inverted-detector")
