@@ -1487,9 +1487,9 @@ impl Game {
             b.fish_hook = r.net.entities.own_hook;
         }
         // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
-        world.client_tick_block_entities();
+        crate::frame_log::span("t_blockents", || world.client_tick_block_entities());
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
-        r.net.entities.tick_items(&mut world);
+        crate::frame_log::span("t_items", || r.net.entities.tick_items(&mut world));
         self.world = Some(world);
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
         let goto_keys = r.goto.clone().and_then(|name| {
@@ -1544,7 +1544,7 @@ impl Game {
         };
         let keys = WalkKeys { sneak: keys.sneak || r.script_sneak, ..keys };
         self.sneaking = keys.sneak;
-        self.tick_remote_body(&mut r, &keys);
+        crate::frame_log::span("t_body", || self.tick_remote_body(&mut r, &keys));
         // `WorldRenderer.tick`: the old cracks expire
         r.inter.marks.tick();
         self.tick_client_stats(ctx);
@@ -1564,16 +1564,18 @@ impl Game {
             }
             _ => None,
         }));
-        world.client_tick_chunks(&players);
+        crate::frame_log::span("t_chunks", || world.client_tick_chunks(&players));
         // (a spawner's `isNearPlayer` asks the same players)
         world.client_players = players;
             self.world = Some(world);
-            for e in events {
-                self.remote_event(ctx, &mut r, e);
-            }
+            crate::frame_log::span("t_events", || {
+                for e in events {
+                    self.remote_event(ctx, &mut r, e);
+                }
+            });
         }
         // the target, and what the buttons do with it
-        self.target = self.raycast();
+        self.target = crate::frame_log::span("t_ray", || self.raycast());
         if self.use_key_cooldown > 0 {
             self.use_key_cooldown -= 1;
         }
@@ -1614,12 +1616,12 @@ impl Game {
         }
         // `Minecraft.tick`: the random displays around the player and the particles' ticks (the client's world makes no events here)
         if let Some(r) = self.remote.take() {
-            self.fill_emit_boxes(&r);
+            crate::frame_log::span("t_emit", || self.fill_emit_boxes(&r));
             self.remote = Some(r);
         }
         let body = self.body.as_ref().map(|b| crate::particles::kinds::PlayerView { x: b.base.x, y: b.base.y, z: b.base.z, min_y: b.base.shape.min_y, velocity_y: b.base.velocity_y });
         if let Some(w) = self.world.as_mut() {
-            crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
+            crate::frame_log::span("t_part", || crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body));
         }
         if super::trace_p86() {
             self.p86_trace_line();

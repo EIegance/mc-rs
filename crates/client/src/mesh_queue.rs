@@ -46,6 +46,10 @@ pub enum Cause {
     Other,
 }
 
+/// PERF-STREAM-2: how far from the camera (blocks) a block or light change must be to count as the world's own update, not an edit: the player's
+/// reach is 6 blocks, a piston or a TNT blast a few more; such a change is meshed in its frame (`MeshQueue::pick_is_fill` is false for it).
+pub const EDIT_REACH: f32 = 32.0;
+
 /// The number of [`Cause`]s.
 pub const CAUSES: usize = 9;
 
@@ -846,24 +850,32 @@ impl MeshQueue {
     }
 
     /// A picked section leaves the dirty list: counted as a first compile or a re-mesh, by the cause that marked it.
-    fn remove_picked(&mut self, key: Key) {
+    fn remove_picked(&mut self, key: Key, cam: (f64, f64, f64)) {
         let iy = self.iy(key.1);
         let i = self.col_index[&(key.0, key.2)] as usize;
         let cause = self.cols[i].cause[iy] as usize;
+        // (PERF-STREAM-2: a change of the world farther than [`EDIT_REACH`] from the camera is nobody's edit that is seen at once: the world's own
+        // updates (water, growth, a server's far block changes, the light they move), and so is a chunk coming or going next to a section)
+        let far = Self::squared_distance(key, cam) > EDIT_REACH * EDIT_REACH;
+        let is = |c: Cause| c as usize == cause;
         if self.state.get(&(key.0, key.2)).is_some_and(|c| c[iy].compiled) {
             self.stats.redo[cause] += 1;
+            if is(Cause::Neighbour) || is(Cause::Unload) || is(Cause::Biome) || is(Cause::Bands) || (far && (is(Cause::Block) || is(Cause::Light))) {
+                self.pick_fill.insert(key);
+            }
         } else {
             self.stats.first[cause] += 1;
-            if cause != Cause::Block as usize {
+            if !is(Cause::Block) || far {
                 self.pick_fill.insert(key);
             }
         }
         self.remove(key);
     }
 
-    /// PERF-STREAM: whether a section picked since the last [`MeshQueue::clear_pick_kinds`] is fill (never compiled, not marked by a block
-    /// change), which may wait for a mesh worker; false for an edit's section (compiled before, or marked by a block change: meshed in its frame
-    /// as vanilla does) and for a key not picked.
+    /// PERF-STREAM: whether a section picked since the last [`MeshQueue::clear_pick_kinds`] is fill (never compiled and not marked by a block
+    /// change; PERF-STREAM-2: or marked by a chunk next to it, or by a change beyond [`EDIT_REACH`]), which may wait for a mesh worker; false for an
+    /// edit's section (compiled before, or marked by a block change or its light, near the camera: meshed in its frame as vanilla does) and for a key
+    /// not picked.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn pick_is_fill(&self, key: Key) -> bool {
         self.pick_fill.contains(&key)
@@ -1403,7 +1415,7 @@ impl MeshQueue {
         let mut out = sorted;
         out.extend(far);
         for &k in &out {
-            self.remove_picked(k);
+            self.remove_picked(k, cam);
         }
         (out, self.dirty_count == 0)
     }
@@ -1542,7 +1554,7 @@ impl MeshQueue {
             far_count = 1;
         }
         for &k in &out {
-            self.remove_picked(k);
+            self.remove_picked(k, cam);
         }
         (out, total == near_count + far_count)
     }
@@ -2569,7 +2581,8 @@ mod tests {
     }
 
     /// PERF-STREAM: only fill (sections never compiled, marked by a chunk's arrival) may wait for a mesh worker; a section dirtied by an edit
-    /// (a block change, or the light of one, on a compiled section; a block change anywhere) is an edit's pick, meshed in its frame.
+    /// (a block change, or the light of one, on a compiled section; a block change anywhere) within [`EDIT_REACH`] is an edit's pick, meshed in its
+    /// frame. PERF-STREAM-2: the re-meshes a neighbouring chunk's arrival or leaving causes, and the world's changes farther than the reach, wait too.
     #[test]
     fn only_fill_picks_may_wait_for_a_worker_edits_are_meshed_in_their_frame() {
         let loaded = |x: i32, z: i32| (x.abs() <= 8 && z.abs() <= 8).then_some(0u64);
@@ -2595,6 +2608,15 @@ mod tests {
         }
         m.clear_pick_kinds();
         assert!(!m.pick_is_fill((0, 4, 0)), "the frame's kinds are forgotten");
+        // a chunk arriving next to compiled sections: they are re-meshed as fill (nobody edited anything)
+        m.notify_chunk_arrived(1, 0, &loaded);
+        let nbr = drain(&mut m);
+        assert!(nbr.contains(&(0, 4, 0)), "{nbr:?}");
+        assert!(nbr.iter().all(|&k| m.pick_is_fill(k)), "a neighbour's arrival: the re-meshes are fill too");
+        for &k in &nbr {
+            m.compiled(k, false);
+        }
+        m.clear_pick_kinds();
         // a block placed or broken next to the player (or a server's block change): the compiled sections round it are edits
         m.notify_position_as(8, 72, 8, Cause::Block, &loaded);
         let edit = drain(&mut m);
@@ -2606,10 +2628,23 @@ mod tests {
         let light = drain(&mut m);
         assert!(!light.is_empty() && light.iter().all(|&k| !m.pick_is_fill(k)));
         m.clear_pick_kinds();
-        // a block change in a column never compiled is an edit as well
-        m.notify_position_as(5 * 16 + 8, 72, 5 * 16 + 8, Cause::Block, &loaded);
+        // a block change in a column never compiled is an edit as well (within the reach of an edit)
+        m.notify_position_as(24, 72, 24, Cause::Block, &loaded);
+        let near = drain(&mut m);
+        assert!(near.contains(&(1, 4, 1)) && !m.pick_is_fill((1, 4, 1)), "{near:?}");
+        m.clear_pick_kinds();
+        // ... and past that reach it is the world's own update: fill, compiled or not
+        m.notify_position_as(6 * 16 + 8, 72, 6 * 16 + 8, Cause::Block, &loaded);
         let far = drain(&mut m);
-        assert!(far.contains(&(5, 4, 5)) && far.iter().all(|&k| !m.pick_is_fill(k)), "{far:?}");
+        assert!(far.contains(&(6, 4, 6)) && far.iter().all(|&k| m.pick_is_fill(k)), "{far:?}");
+        for &k in &far {
+            m.compiled(k, false);
+        }
+        m.clear_pick_kinds();
+        m.notify_position_as(6 * 16 + 8, 72, 6 * 16 + 8, Cause::Block, &loaded);
+        m.notify_position_as(6 * 16 + 8, 72, 7 * 16 + 8, Cause::Light, &loaded);
+        let far = drain(&mut m);
+        assert!(far.contains(&(6, 4, 6)) && far.iter().all(|&k| m.pick_is_fill(k)), "a far re-mesh waits as well: {far:?}");
     }
 
     /// A section without a block (air above the terrain) is not queued: it is flagged compiled and empty, and only the sections with blocks wait.
