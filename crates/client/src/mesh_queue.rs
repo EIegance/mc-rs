@@ -1347,7 +1347,14 @@ impl MeshQueue {
     /// sections `y0..y1` of column `(x, z)`. A group that is `Inside` the frustum gets `visible = true` and one that is `Outside` gets
     /// `false` for every section `cull` would test, without `visible_in`; only a `Straddle` group runs the per-section test. The flags are
     /// the ones `cull` leaves when `class_of` is right (a group is classified only when one of its sections is tested).
-    pub fn cull_classified(&mut self, columns: impl Iterator<Item = (i32, i32)>, mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, mut visible_in: impl FnMut(Key) -> bool) {
+    pub fn cull_classified(&mut self, columns: impl Iterator<Item = (i32, i32)>, class_of: impl FnMut(i32, i32, i32, i32) -> Class, visible_in: impl FnMut(Key) -> bool) {
+        self.cull_classified_part(columns, class_of, visible_in);
+        self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    /// PERF-GEN-2: [`MeshQueue::cull_classified`] for some of the columns of one cull, without advancing `cullStep` (a cull made of several parts
+    /// ends with [`MeshQueue::end_cull`]; the columns are independent, so the parts' order does not matter).
+    pub fn cull_classified_part(&mut self, columns: impl Iterator<Item = (i32, i32)>, mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, mut visible_in: impl FnMut(Key) -> bool) {
         let step = self.cull_step;
         let count = self.count;
         let pending = self.pending_cull;
@@ -1406,7 +1413,16 @@ impl MeshQueue {
             }
             vis.store(x, z, states, rows as usize);
         }
+    }
+
+    /// `cullStep++`: the end of a cull made of [`MeshQueue::cull_classified_part`]s.
+    pub fn end_cull(&mut self) {
         self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    /// The number of columns with flags (after a cull of every loaded column: the loaded ones plus those whose chunk is gone).
+    pub fn flagged_columns(&self) -> usize {
+        self.state.len()
     }
 
     /// The columns whose sections have flags here but whose chunk `loaded` says is not there (the render chunks of a chunk that was unloaded).
@@ -1745,9 +1761,10 @@ mod tests {
             state ^= state << 17;
             (state >> 33) as u32 % n
         };
-        let (mut a, mut b) = (MeshQueue::new(4), MeshQueue::new(4));
+        let (mut a, mut b, mut c) = (MeshQueue::new(4), MeshQueue::new(4), MeshQueue::new(4));
         a.set_pending_cull(true);
         b.set_pending_cull(true);
+        c.set_pending_cull(true);
         let cols: Vec<(i32, i32)> = (0..12).flat_map(|x| (-3..9).map(move |z| (x, z))).collect();
         for frame in 0..300 {
             // the "frustum": a moving half plane over x, with a straddling band, as a class per group
@@ -1764,6 +1781,11 @@ mod tests {
             let vis_of = |k: Key| k.0 >= edge && !(k.0 == edge + 1 && k.1 % 2 == 1);
             a.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |y| (x, y, z))), vis_of);
             b.cull_classified(cols.iter().copied(), class, vis_of);
+            // (PERF-GEN-2: a cull in two parts is the same cull)
+            let (first, second) = cols.split_at(frame % cols.len());
+            c.cull_classified_part(second.iter().copied(), class, vis_of);
+            c.cull_classified_part(first.iter().copied(), class, vis_of);
+            c.end_cull();
             // writes of every kind, the same to both
             for _ in 0..4 {
                 let key = (rnd(12) as i32, rnd(16) as i32, rnd(12) as i32 - 3);
@@ -1772,16 +1794,19 @@ mod tests {
                         let empty = rnd(2) == 0;
                         a.compiled(key, empty);
                         b.compiled(key, empty);
+                        c.compiled(key, empty);
                     }
                     1 => {
                         let loaded = rnd(2) == 0;
                         a.recycle_section(key, loaded);
                         b.recycle_section(key, loaded);
+                        c.recycle_section(key, loaded);
                     }
                     2 if rnd(8) == 0 => {
                         let gone = rnd(12) as i32;
                         a.prune_columns(|x, _| x == gone);
                         b.prune_columns(|x, _| x == gone);
+                        c.prune_columns(|x, _| x == gone);
                     }
                     _ => {}
                 }
@@ -1790,11 +1815,13 @@ mod tests {
                 for y in 0..16 {
                     assert_eq!(a.is_visible((x, y, z)), b.is_visible((x, y, z)), "frame {frame} section {:?}", (x, y, z));
                     assert_eq!(a.section_is_empty((x, y, z)), b.section_is_empty((x, y, z)));
+                    assert_eq!(c.is_visible((x, y, z)), b.is_visible((x, y, z)), "two parts, frame {frame} section {:?}", (x, y, z));
                 }
             }
         }
         // a column outside the table's reach of the window and one that left: answered by the map
         let mut m = MeshQueue::new(2);
+        m.set_pending_cull(true);
         m.compiled((1, 3, 1), false);
         m.cull(std::iter::once((5, 3, 5)), |_| false);
         assert!(!m.is_visible((5, 3, 5)) && m.is_visible((1, 3, 1)) && m.is_visible((9, 3, 9)));
