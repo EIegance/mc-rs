@@ -82,6 +82,8 @@ fn host_config(
     breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
+    // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
+    mc_core::illum::set_active(ext.illumination_enchant);
     let view = ext.server_view_distance as i32;
     let simulation = ext.simulation_distance as i32;
     // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated

@@ -41,7 +41,8 @@ pub fn by_id(id: i32) -> Option<&'static ItemProps> {
 /// `Enchantment.ALL`.
 pub fn enchantments_all() -> &'static [EnchantmentProps] {
     // (`bp_fishing_enchants`: Luck of the Sea and Lure after the 22 of 1.6.4 while the switch is on)
-    crate::bp_ext::fishing::enchantments_all()
+    // (LIGHT-HELMET: Illumination after those while its switch is on)
+    crate::illum::extend(crate::bp_ext::fishing::enchantments_all())
 }
 
 /// `ItemStack`: id, size (count), metadata (damage) and the optional tag.

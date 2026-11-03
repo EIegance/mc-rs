@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 41] = [
+pub const KEYS: [&str; 42] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -64,6 +64,7 @@ pub const KEYS: [&str; 41] = [
     "announce_achievements",
     "stats_survival_only",
     "enchanting_rework",
+    "illumination_enchant",
     "modern_trapdoors",
     "enchanting_hints",
     "mob_difficulty",
@@ -140,6 +141,9 @@ pub struct ExtOptions {
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
+    /// LIGHT-HELMET (`illumination_enchant`; default on): the single-player server offers the helmet enchantment Illumination, and this client draws the light
+    /// cone of a helmet that has it (native Vulkan terrain only). The enchantment is registered when the world opens; the cones follow the option live.
+    pub illumination_enchant: bool,
     /// Trapdoors place on floors and ceilings and need no support (`modern-trapdoors`; default on). The single-player server runs it from
     /// this value; a client predicts it only when its server announces it (`MCRS|Ext`), so a vanilla server's rules win.
     pub modern_trapdoors: bool,
@@ -215,6 +219,7 @@ impl Default for ExtOptions {
             stats_survival_only: true,
             fix_traveller_position: true,
             enchanting_rework: false,
+            illumination_enchant: true,
             modern_trapdoors: true,
             mob_difficulty: false,
             breakable_bedrock: true,
@@ -280,6 +285,7 @@ impl ExtOptions {
             "stats_survival_only" => on_off(self.stats_survival_only),
             "fix_traveller_position" => on_off(self.fix_traveller_position),
             "enchanting_rework" => on_off(self.enchanting_rework),
+            "illumination_enchant" => on_off(self.illumination_enchant),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
             "breakable_bedrock" => on_off(self.breakable_bedrock),
@@ -339,6 +345,7 @@ impl ExtOptions {
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
+            "illumination_enchant" => parse_bool(value).map(|v| self.illumination_enchant = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "breakable_bedrock" => parse_bool(value).map(|v| self.breakable_bedrock = v).is_some(),
@@ -577,6 +584,11 @@ pub fn bed_chat_history() -> bool {
     current().bed_chat_history
 }
 
+/// The Illumination helmet cones are drawn (`illumination_enchant`).
+pub fn illumination_enchant() -> bool {
+    current().illumination_enchant
+}
+
 /// Shift-click into the crafting grid (`craft_shift_into_grid`).
 pub fn craft_shift_into_grid() -> bool {
     current().craft_shift_into_grid
@@ -763,6 +775,7 @@ mod tests {
             stats_survival_only: false,
             fix_traveller_position: false,
             enchanting_rework: true,
+            illumination_enchant: false,
             modern_trapdoors: false,
             mob_difficulty: true,
             breakable_bedrock: false,
@@ -1052,6 +1065,7 @@ taau_sharpness=30");
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
             want.fix_traveller_position = true;
+            want.illumination_enchant = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.survival_pick_block = true;

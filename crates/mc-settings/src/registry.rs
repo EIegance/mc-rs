@@ -779,6 +779,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties.")
         .at(U::Gameplay, "Enchanting"),
+    tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
+        .integrated("illumination-enchant")
+        .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer).")
+        .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")

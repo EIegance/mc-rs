@@ -44,7 +44,15 @@ struct Pass {
     // camera-relative xyz and the level in w (the lightmap's 0..15 units; a light reaches `level` blocks)
     dyn_count: vec4<u32>,
     dyn_lights: array<vec4<f32>, 32>,
+    // LIGHT-HELMET: per light its cone, the unit axis in xyz and the reach in w (w = 0: a point light, the loop below is then what it was)
+    dyn_cones: array<vec4<f32>, 32>,
 }
+
+// LIGHT-HELMET (render-vk/src/terrain/dynlight.rs `cone_level` is this): the cone's peak level and the cosines where its angular falloff ends (32 degrees) and
+// is full (11 degrees)
+const CONE_PEAK: f32 = 15.0;
+const CONE_COS_OUTER: f32 = 0.8480481;
+const CONE_COS_INNER: f32 = 0.9816272;
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;
@@ -219,7 +227,15 @@ fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_ligh
     for (var i = 0u; i < pass_u.dyn_count.x; i = i + 1u) {
         if ((m >> i) & 1u) != 0u {
             let l = pass_u.dyn_lights[i];
-            d = max(d, l.w - length(rel - l.xyz));
+            let v = rel - l.xyz;
+            let dist = length(v);
+            d = max(d, l.w - dist);
+            let c = pass_u.dyn_cones[i];
+            if c.w > 0.0 && dist < c.w {
+                let cos_a = select(1.0, dot(v, c.xyz) / dist, dist > 0.0001);
+                let t = dist / c.w;
+                d = max(d, CONE_PEAK * (1.0 - t * t) * smoothstep(CONE_COS_OUTER, CONE_COS_INNER, cos_a));
+            }
         }
     }
     return max(block_light, d * 16.0);

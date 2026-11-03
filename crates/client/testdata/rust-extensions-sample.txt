@@ -21,6 +21,7 @@ far_chunks=off
 announce_achievements=off
 stats_survival_only=off
 enchanting_rework=on
+illumination_enchant=off
 modern_trapdoors=off
 enchanting_hints=on
 mob_difficulty=on

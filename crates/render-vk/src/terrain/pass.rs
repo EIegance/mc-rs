@@ -145,7 +145,7 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
 /// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4, then the render-origin block, then the dynamic lights' count and the lights).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_DYN_LIGHTS + super::dynlight::MAX_LIGHTS * 16;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_DYN_CONES + super::dynlight::MAX_LIGHTS * 16;
 /// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
 /// alpha-to-coverage instead of discarding (`uniform_bytes` leaves it 0: the alpha test discards, as always).
 pub const UNIFORM_OFF_AA: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
@@ -153,6 +153,8 @@ pub const UNIFORM_OFF_AA: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
 pub const UNIFORM_OFF_DYN: usize = UNIFORM_OFF_GROUPS + GROUP_CELLS * GROUP_CELLS * 16;
 /// Where the dynamic lights themselves start.
 pub const UNIFORM_OFF_DYN_LIGHTS: usize = UNIFORM_OFF_DYN + 16;
+/// Where the lights' cones start (LIGHT-HELMET): per light a vec4, the unit axis in xyz and the reach in w (0: a point light).
+pub const UNIFORM_OFF_DYN_CONES: usize = UNIFORM_OFF_DYN_LIGHTS + super::dynlight::MAX_LIGHTS * 16;
 /// Where the render-origin block starts: `grp` (ivec4: the block x and z of the lowest of the [`GROUP_CELLS`] x [`GROUP_CELLS`] render origins, 0, 0), then
 /// per render origin (x fastest, then z) a vec4 with the translation `t1` of `model-view * T(origin - camera)`.
 pub const UNIFORM_OFF_GRP: usize = UNIFORM_OFF_AA + 16;
@@ -199,6 +201,14 @@ pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam
         for (k, v) in l.iter().enumerate() {
             let at = UNIFORM_OFF_DYN_LIGHTS + i * 16 + k * 4;
             block[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    if lights.has_cones() {
+        for (i, c) in lights.pack_cones().iter().take(lights.len()).enumerate() {
+            for (k, v) in c.iter().enumerate() {
+                let at = UNIFORM_OFF_DYN_CONES + i * 16 + k * 4;
+                block[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
         }
     }
 }
@@ -601,7 +611,7 @@ mod tests {
         let mut b = plain;
         set_dyn_lights(&mut b, &DynLights::default(), p.cam);
         assert_eq!(b, plain, "no lights: the block is untouched");
-        set_dyn_lights(&mut b, &DynLights::new(&[DynLight { pos: [101.5, 66.0, -20.0], level: 14.0 }, DynLight { pos: [90.0, 60.0, -25.0], level: 7.0 }]), p.cam);
+        set_dyn_lights(&mut b, &DynLights::new(&[DynLight::point([101.5, 66.0, -20.0], 14.0), DynLight::point([90.0, 60.0, -25.0], 7.0)]), p.cam);
         let u = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!(u(UNIFORM_OFF_DYN), 2);
@@ -609,6 +619,15 @@ mod tests {
         assert_eq!([f(UNIFORM_OFF_DYN_LIGHTS + 16), f(UNIFORM_OFF_DYN_LIGHTS + 28)], [-10.5, 7.0]);
         assert_eq!(f(UNIFORM_OFF_DYN_LIGHTS + 32), 0.0, "unused entries are zero");
         assert_eq!(&b[..UNIFORM_OFF_DYN], &plain[..UNIFORM_OFF_DYN], "nothing before the lights' block changes");
+        assert!(b[UNIFORM_OFF_DYN_CONES..].iter().all(|v| *v == 0), "point lights leave the cones' block zero");
+        // a cone writes its axis and reach beside its light
+        let mut c = plain;
+        let cone = super::super::dynlight::Cone { dir: [0.0, 0.0, 1.0], reach: 28.0 };
+        set_dyn_lights(&mut c, &DynLights::new(&[DynLight { pos: [101.5, 66.0, -20.0], level: 7.0, cone: Some(cone) }]), p.cam);
+        let g = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
+        assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
+        assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
+        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub fn enchantment_name(id: i32) -> Option<&'static str> {
         // (`bp_fishing_enchants`)
         61 if mc_core::bp_ext::fishing::enchants_active() => "Luck of the Sea",
         62 if mc_core::bp_ext::fishing::enchants_active() => "Lure",
+        // (LIGHT-HELMET)
+        8 if mc_core::illum::active() => mc_core::illum::NAME,
         _ => return None,
     })
 }

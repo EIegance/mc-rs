@@ -3371,8 +3371,11 @@ impl Game {
     /// term) and to the CPU lightmap hooks (models, hand, particles). Nothing happens with the option off, under GL or with `terrain_path=emulated`.
     fn update_dyn_lights(&mut self, ctx: &Ctx, cam: (f64, f64, f64), partial: f32, frustum: &Frustum) {
         use crate::dyn_lights as dl;
-        let mode = if crate::vk_backend::terrain_active() { dl::effective_mode() } else { dl::Mode::Off };
-        if mode == dl::Mode::Off {
+        let vulkan = crate::vk_backend::terrain_active();
+        let mode = if vulkan { dl::effective_mode() } else { dl::Mode::Off };
+        // (LIGHT-HELMET: with `dynamic_lights` off the helmet cones are still gathered while `illumination_enchant` is on)
+        let cones = vulkan && crate::ext_options::illumination_enchant();
+        if mode == dl::Mode::Off && !cones {
             if dl::active() {
                 dl::set_frame(&[]);
             }
@@ -3382,7 +3385,14 @@ impl Game {
         // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
         let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
             Some(p) => dl::probe_sources(p, cam),
-            None => dl::select(dl::scale_strength(self.dyn_light_sources(mode, cam, partial), dl::strength()), cam, f64::from(ctx.options.render_distance_blocks()), mode.max_lights(), &|lo, hi| frustum.is_visible(cam, lo, hi)),
+            None => {
+                let mut all = if mode == dl::Mode::Off { Vec::new() } else { dl::scale_strength(self.dyn_light_sources(mode, cam, partial), dl::strength()) };
+                if cones {
+                    all.extend(self.helmet_cones(cam, partial));
+                }
+                let max = if mode == dl::Mode::Off { dl::CONE_ONLY_MAX } else { mode.max_lights() };
+                dl::select(all, cam, f64::from(ctx.options.render_distance_blocks()), max, &|lo, hi| frustum.is_visible(cam, lo, hi))
+            }
         });
         if !picked.is_empty() {
             dl::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3390,6 +3400,31 @@ impl Game {
         }
         dl::set_frame(&picked);
         self.renderer.set_dyn_lights(&picked);
+    }
+
+    /// LIGHT-HELMET: the cones of the Illumination helmets in sight of the game, the other players' (from their armour and head) and the own (from the
+    /// own armour and the camera). Interpolated with `partial` (a cone follows a turning head). A viewed scene has no wearers but the ones it lists.
+    fn helmet_cones(&self, cam: (f64, f64, f64), partial: f32) -> Vec<crate::dyn_lights::Source> {
+        use crate::dyn_lights as dl;
+        let mut out = Vec::new();
+        let mut take = |e: &mc_core::entity::Entity| out.extend(dl::entity_cone(e, Some(partial)));
+        match (self.remote.as_ref(), self.world.as_ref()) {
+            (Some(r), _) => r.net.entities.iter().for_each(&mut take),
+            (None, None) => self.scene_entities.iter().for_each(&mut take),
+            (None, Some(w)) => w.entity_map.values().for_each(&mut take),
+        }
+        let level = mc_core::illum::level_of(self.player.borrow().inv.armor[3].as_ref());
+        if level > 0 {
+            // (the first person camera is the eye and looks where the view looks; in the third person views the body's eye and its own look)
+            let own = if self.perspective == 0 {
+                let (yaw, pitch) = self.view_angles();
+                dl::cone_source(level, [cam.0, cam.1, cam.2], yaw, pitch)
+            } else {
+                dl::cone_source(level, [self.pos.0, self.pos.1, self.pos.2], self.yaw, self.pitch)
+            };
+            out.extend(own);
+        }
+        out
     }
 
     /// Every light source the game holds: the entities of the live world, the server's table or the viewed scene (the dropped items, the players' held items,
@@ -3401,7 +3436,7 @@ impl Game {
         let mut take = |e: &mc_core::entity::Entity| {
             let level = dl::entity_level(e);
             if level > 0 {
-                out.push(dl::Source { pos: dl::entity_position(e, interp), level: level as f32 });
+                out.push(dl::Source::point(dl::entity_position(e, interp), level as f32));
             }
         };
         match (self.remote.as_ref(), self.world.as_ref()) {
@@ -3417,7 +3452,7 @@ impl Game {
             let eye = if interp.is_some() { cam } else { self.pos };
             // (the hand's light is at the eye; a third person view puts the body there)
             let at = if self.perspective == 0 { [eye.0, eye.1, eye.2] } else { [self.pos.0, self.pos.1, self.pos.2] };
-            out.push(dl::Source { pos: at, level: own as f32 });
+            out.push(dl::Source::point(at, own as f32));
         }
         out
     }
