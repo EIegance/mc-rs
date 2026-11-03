@@ -26,6 +26,20 @@ final class ScenarioBoatride extends EdgeBase {
     }
 
     void before(Ctx c) throws Exception {
+        // ChunkIo.waitUntilFinished() opens the probe's IO gate (PlayerProbe.drainIo) and leaves it open ("open:w<n>"): the File IO
+        // Thread then writes the tick-900 autosave's chunks while the server thread runs, so the identity-hash order of the ticking
+        // set (tickorder) depended on the machine's load (the Oracle and Azure goldens differed at tick 900, 2026-11-02). The gate is
+        // closed again before the tick, as ScenarioDims.before does.
+        String gate = System.getProperty("oracle.iogate");
+        beforeInner(c);
+        String now = System.getProperty("oracle.iogate");
+        if (gate != null && gate.startsWith("closed:") && now != null && now.startsWith("open:w")) {
+            System.setProperty("oracle.iogate", gate);
+            while (!("parked:" + gate.substring(7)).equals(System.getProperty("oracle.iogate.state"))) Thread.sleep(1L);
+        }
+    }
+
+    void beforeInner(Ctx c) throws Exception {
         net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
         if (c.i == 1) box(c);
         if (c.i >= 2) cdelta(c);
