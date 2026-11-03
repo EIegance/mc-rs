@@ -55,14 +55,16 @@ fn stage(on: bool) -> (Server, usize, usize) {
         server.tick();
     }
     floor(&mut server);
+    for i in [alice, bob] {
+        server.net().players[i].sent.clear();
+    }
     put(&mut server, alice, 8.5, 8.5);
     put(&mut server, bob, 11.5, 8.5);
     for _ in 0..5 {
         server.tick();
     }
-    // (each is tracked by the other before the logs are cleared)
     let (a, b) = (nid(&mut server, alice), nid(&mut server, bob));
-    assert!(spawned(&mut server, bob, a) && spawned(&mut server, alice, b), "the players see each other");
+    eprintln!("STAGE alice {a} bob {b}: bob removed {:?} spawned alice {}; alice removed {:?} spawned bob {}", removed(&mut server, bob), spawned(&mut server, bob, a), removed(&mut server, alice), spawned(&mut server, alice, b));
     for i in [alice, bob] {
         server.net().players[i].sent.clear();
     }

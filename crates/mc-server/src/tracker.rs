@@ -1370,7 +1370,9 @@ impl Net {
         let pidx = self.player_by_network_id(player);
         // SPECTATOR (extension `spectator-mode`): a spectator is never sent to a player who is not one (no spawn packet, no movement, no
         // name tag); a viewer who was told about it before it switched is made to forget it
-        eprintln!("DBG upd nid {nid} player {player} hidden {} has {}", Self::hidden_from(world, eid, self.players[pidx].eid), self.tracked_mut(nid).players.contains_key(&player));
+        if nid < 100 {
+            eprintln!("DBG upd nid {nid} player {player} hidden {} has {}", Self::hidden_from(world, eid, self.players[pidx].eid), self.tracked_mut(nid).players.contains_key(&player));
+        }
         if self.spectator_mode && Self::hidden_from(world, eid, self.players[pidx].eid) {
             if self.tracked_mut(nid).players.contains_key(&player) {
                 self.tracked_mut(nid).players.remove(&player);
