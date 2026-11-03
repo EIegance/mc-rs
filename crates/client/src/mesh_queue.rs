@@ -860,7 +860,7 @@ impl MeshQueue {
         let is = |c: Cause| c as usize == cause;
         if self.state.get(&(key.0, key.2)).is_some_and(|c| c[iy].compiled) {
             self.stats.redo[cause] += 1;
-            if is(Cause::Neighbour) || is(Cause::Unload) || is(Cause::Biome) || is(Cause::Bands) || (far && (is(Cause::Block) || is(Cause::Light))) {
+            if is(Cause::Own) || is(Cause::Neighbour) || is(Cause::Unload) || is(Cause::Biome) || is(Cause::Bands) || (far && (is(Cause::Block) || is(Cause::Light))) {
                 self.pick_fill.insert(key);
             }
         } else {
