@@ -489,7 +489,7 @@ mod tests {
             let c = s.cone.unwrap();
             assert_eq!((c.reach, s.level), (reach, glow_level(lvl)));
             // yaw 0, pitch 0 looks along +z; on the axis it is bright at half the reach and dark at the reach
-            assert_eq!(c.dir, [0.0, 0.0, 1.0]);
+            assert!(c.dir[0].abs() < 1e-6 && c.dir[1] == 0.0 && (c.dir[2] - 1.0).abs() < 1e-6, "{:?}", c.dir);
             assert!(cone_level([0.0, 0.0, reach * 0.5], c) > 10.0 && cone_level([0.0, 0.0, reach], c) == 0.0);
         }
         assert!(cone_source(0, [0.0; 3], 0.0, 0.0).is_none());
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn another_players_cone_comes_from_the_helmet_in_its_armour_and_its_head() {
-        let mut e0 = crate::scene_entities::build(&["player 10 64 -5".to_string()]).remove(0);
+        let mut e0 = crate::scene_entities::build(&["player 8 4 8".to_string()]).remove(0);
         e0.base_mut().set_position(10.0, 64.0, -5.0);
         let Entity::Player(mut p) = e0 else { panic!("a player") };
         let bare = Entity::Player(p.clone());

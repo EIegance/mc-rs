@@ -584,7 +584,7 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16);
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16, "the 32 lights, then their 32 cones (LIGHT-HELMET)");
         assert_eq!((UNIFORM_OFF_DYN, UNIFORM_OFF_DYN_LIGHTS), (880, 896), "the dynamic lights' count (a uvec4) and the 32 lights follow the render origins' translations");
         assert_eq!(UNIFORM_OFF_AA, 448);
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
