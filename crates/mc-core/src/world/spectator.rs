@@ -3,6 +3,7 @@
 //! `no_clip` (`PlayerEntity::apply_game_mode`), so it moves through blocks. Nothing here runs without a player in game mode 3.
 
 use super::*;
+use crate::entity::Entity;
 
 impl World {
     /// Whether any player of this world is a spectator (a cheap test for the area queries: a handful of players at most).
@@ -45,7 +46,7 @@ mod tests {
         let Entity::Player(p) = &w.entity_map[&id] else { panic!("a player") };
         let mut p = (**p).clone();
         assert!(p.is_spectator() && p.base.no_clip);
-        let a = p.abilities;
+        let a = &p.abilities;
         assert!(a.allow_flying && a.flying && a.invulnerable && !a.may_build && !a.creative_mode);
         for mode in [0, 1, 2] {
             p.game_mode = mode;
