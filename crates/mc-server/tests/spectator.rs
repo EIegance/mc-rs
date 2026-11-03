@@ -60,11 +60,13 @@ fn stage(on: bool) -> (Server, usize, usize) {
     }
     put(&mut server, alice, 8.5, 8.5);
     put(&mut server, bob, 11.5, 8.5);
-    for _ in 0..5 {
+    // (the teleports make the trackers forget the old places and take the players on again where they stand)
+    for _ in 0..40 {
         server.tick();
     }
     let (a, b) = (nid(&mut server, alice), nid(&mut server, bob));
-    eprintln!("STAGE alice {a} bob {b}: bob removed {:?} spawned alice {}; alice removed {:?} spawned bob {}", removed(&mut server, bob), spawned(&mut server, bob, a), removed(&mut server, alice), spawned(&mut server, alice, b));
+    assert!(spawned(&mut server, bob, a) || !removed(&mut server, bob).contains(&a), "bob tracks alice");
+    assert!(spawned(&mut server, alice, b) || !removed(&mut server, alice).contains(&b), "alice tracks bob");
     for i in [alice, bob] {
         server.net().players[i].sent.clear();
     }
