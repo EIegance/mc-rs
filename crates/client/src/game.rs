@@ -1950,7 +1950,7 @@ impl Game {
             Some(self.last_world_render.map_or_else(std::time::Instant::now, |t| t + std::time::Duration::from_nanos(1_000_000_000 / target)))
         };
         crate::frame_log::span("updatechunks", || {
-            self.collect_dirty();
+            crate::frame_log::span("collect_dirty", || self.collect_dirty());
             // `MCRS|Chunks` (HZ-2): the backlog and meshing rate the server's Auto chunk rate follows
             crate::chunk_pace_client::publish(self.mesh.len());
             // a running fill meshes for a time budget, not one call a frame (chunk-load-speed)
@@ -2079,7 +2079,7 @@ impl Game {
         // list, the visibility and the distances). The time limit is checked after the group instead of after each call,
         // so a frame may get more sections ready than vanilla (documented in PERF.md, round 2).
         #[cfg(feature = "perf-layer")]
-        let ahead = self.start_mesh_ahead();
+        let ahead = crate::frame_log::span("ahead_start", || self.start_mesh_ahead());
         #[cfg(not(feature = "perf-layer"))]
         let ahead = false;
         // (with meshes made ahead every `compileChunks` call is its own, as vanilla's: the time limit is checked after each)
