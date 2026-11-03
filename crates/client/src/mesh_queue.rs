@@ -197,6 +197,10 @@ pub struct MeshQueue {
     state: HashMap<(i32, i32), ColStates>,
     /// `cullStep`.
     cull_step: i32,
+    /// PT10-FOV-FIRST: a section that was never compiled is tested against the frustum every frame (not only every 16th while its flag says
+    /// visible), so a column that just arrived is not "visible" for up to 16 frames and a turn re-sorts the waiting sections at once. Off: vanilla's
+    /// culling. Only the flag the queue sorts by changes (a never-compiled section draws nothing), never which sections are compiled.
+    pending_cull: bool,
     /// The performance layer's hint (`mesh_ahead`): every section marked since the last `take_touched`, dirty already
     /// or not; None: not kept.
     touched: Option<Vec<Key>>,
@@ -276,6 +280,7 @@ impl MeshQueue {
             scan_only: false,
             state: HashMap::default(),
             cull_step: 0,
+            pending_cull: false,
             touched: None,
             gate: None,
             cause: Cause::Other,
@@ -293,6 +298,12 @@ impl MeshQueue {
             #[cfg(test)]
             fake_now: None,
         }
+    }
+
+    /// PT10-FOV-FIRST: sections that were never compiled are culled every frame (see the field). Off by default (vanilla's `cullChunks`).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_pending_cull(&mut self, on: bool) {
+        self.pending_cull = on;
     }
 
     /// Turns the fill gate on (the performance layer's vanilla-like fill order; `fill_gate.rs`) or off.
@@ -1167,6 +1178,7 @@ impl MeshQueue {
     pub fn cull(&mut self, sections: impl Iterator<Item = Key>, mut visible_in: impl FnMut(Key) -> bool) {
         let step = self.cull_step;
         let count = self.count;
+        let pending = self.pending_cull;
         // (the sections of a column usually come one after another: its entry is looked up once for them)
         let mut column: Option<((i32, i32), &mut ColStates)> = None;
         let (min, rows) = (self.sy_min, self.sy_count);
@@ -1180,7 +1192,7 @@ impl MeshQueue {
                 _ => self.state.entry(col).or_default(),
             };
             let st = &mut states[y as usize];
-            if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
+            if !st.is_empty() && (!st.visible || (pending && !st.compiled) || (idx.wrapping_add(step) & 15) == 0) {
                 st.visible = visible_in(key);
             }
             column = Some((col, states));
@@ -1195,6 +1207,7 @@ impl MeshQueue {
     pub fn cull_classified(&mut self, columns: impl Iterator<Item = (i32, i32)>, mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, mut visible_in: impl FnMut(Key) -> bool) {
         let step = self.cull_step;
         let count = self.count;
+        let pending = self.pending_cull;
         let (min, rows) = (self.sy_min, self.sy_count);
         for (x, z) in columns {
             let states = self.state.entry((x, z)).or_default();
@@ -1203,7 +1216,7 @@ impl MeshQueue {
             let mut need = 0u64;
             for (sy, st) in states.iter().take(rows as usize).enumerate() {
                 let idx = (sz * rows + sy as i32) * count + sx;
-                if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
+                if !st.is_empty() && (!st.visible || (pending && !st.compiled) || (idx.wrapping_add(step) & 15) == 0) {
                     need |= 1 << sy;
                 }
             }
@@ -2359,6 +2372,142 @@ mod tests {
         for _ in 0..16 {
             m.cull(std::iter::once(key), |_| on);
         }
+    }
+
+    // ---- PT10-FOV-FIRST: sections in view are picked before the ones out of view, from the first frame after their column arrived
+
+    /// A queue whose never-compiled sections are culled every frame (the game's setting with the performance layer).
+    fn fov_q() -> MeshQueue {
+        let mut m = q();
+        m.set_pending_cull(true);
+        m
+    }
+
+    /// Far sections of a fill (all farther than 16 blocks from `FOV_CAM`).
+    const FOV_CAM: (f64, f64, f64) = (8.0, 72.0, 8.0);
+    fn fov_keys() -> Vec<Key> {
+        (3..11).flat_map(|x| [(x, 4, 4), (x, 4, -4)]).collect()
+    }
+
+    #[test]
+    fn a_fresh_section_out_of_view_is_not_visible_by_default() {
+        let keys = fov_keys();
+        // in view: the +z side
+        let seen = |k: Key| k.2 > 0;
+        for pending in [false, true] {
+            let mut m = q();
+            m.set_pending_cull(pending);
+            for &k in &keys {
+                m.mark_section(k);
+            }
+            // one cull pass (a single frame after the column arrived)
+            m.cull(keys.iter().copied(), seen);
+            let wrong = keys.iter().filter(|&&k| !seen(k) && m.is_visible(k)).count();
+            if pending {
+                assert_eq!(wrong, 0, "every out-of-view section has its true flag after one pass");
+            } else {
+                // vanilla: only the slots on the 1/16 stagger are tested while their flag says visible
+                assert!(wrong > 0, "vanilla's default (visible) lasts until the slot's turn");
+            }
+        }
+    }
+
+    #[test]
+    fn with_a_section_in_view_pending_no_out_of_view_far_section_is_picked() {
+        let mut m = fov_q();
+        let keys = fov_keys();
+        for &k in &keys {
+            m.mark_section(k);
+        }
+        m.cull(keys.iter().copied(), |k| k.2 > 0);
+        let in_view = keys.iter().filter(|k| k.2 > 0).count();
+        let mut picked = Vec::new();
+        // each call takes one far section (none is within 16 blocks): the first `in_view` calls are all in view
+        for _ in 0..in_view {
+            let (take, _) = m.take_next(FOV_CAM, false);
+            assert_eq!(take.len(), 1);
+            picked.push(take[0]);
+        }
+        assert!(picked.iter().all(|k| k.2 > 0), "{picked:?}");
+        // the leftover goes to the ones out of view: they still load, after
+        let mut rest = Vec::new();
+        loop {
+            let (take, done) = m.take_next(FOV_CAM, false);
+            rest.extend(take);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(rest.len(), keys.len() - in_view);
+        assert!(rest.iter().all(|k| k.2 < 0));
+    }
+
+    #[test]
+    fn a_turn_mid_fill_re_sorts_the_waiting_sections_in_one_frame() {
+        let keys = fov_keys();
+        let mut m = fov_q();
+        for &k in &keys {
+            m.mark_section(k);
+        }
+        m.cull(keys.iter().copied(), |k| k.2 > 0);
+        let (take, _) = m.take_next(FOV_CAM, false);
+        assert!(take[0].2 > 0);
+        // the camera turns round: the other half is in view now; the next pass flags them, no 16-frame wait
+        m.cull(keys.iter().copied(), |k| k.2 < 0);
+        for _ in 0..7 {
+            let (take, _) = m.take_next(FOV_CAM, false);
+            assert!(take[0].2 < 0, "{take:?} was in view before the turn, not now");
+        }
+        // vanilla's flags would lag (a section flagged visible is retested on its slot's turn only)
+        let mut v = q();
+        for &k in &keys {
+            v.mark_section(k);
+        }
+        v.cull(keys.iter().copied(), |k| k.2 > 0);
+        v.cull(keys.iter().copied(), |k| k.2 < 0);
+        assert!(keys.iter().any(|&k| k.2 > 0 && v.is_visible(k)), "vanilla keeps stale flags");
+    }
+
+    #[test]
+    fn the_classified_cull_sets_the_same_flags_for_waiting_sections() {
+        let keys = fov_keys();
+        let cols: Vec<(i32, i32)> = keys.iter().map(|k| (k.0, k.2)).collect();
+        let mut a = fov_q();
+        let mut b = fov_q();
+        for &k in &keys {
+            a.mark_section(k);
+            b.mark_section(k);
+        }
+        for turn in [false, true, false] {
+            let seen = move |k: Key| (k.2 > 0) != turn;
+            a.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |y| (x, y, z))), seen);
+            // (a group is Inside or Outside by its column's side)
+            b.cull_classified(cols.iter().copied(), |_, z, _, _| if (z > 0) != turn { Class::Inside } else { Class::Outside }, seen);
+            for &k in &keys {
+                assert_eq!(a.is_visible(k), b.is_visible(k), "{k:?} turn {turn}");
+                assert_eq!(a.is_visible(k), seen(k));
+            }
+        }
+    }
+
+    #[test]
+    fn a_compiled_section_keeps_the_stagger_and_an_empty_cull_is_harmless() {
+        let mut m = fov_q();
+        // nothing marked, nothing loaded: no panic
+        m.cull(std::iter::empty(), |_| true);
+        let (take, done) = m.take_next(FOV_CAM, false);
+        assert!(take.is_empty() && done);
+        // a compiled section is tested on its slot's turn only, as in vanilla
+        let k = (0, 0, 0);
+        m.compiled(k, false);
+        let mut hits = 0;
+        for _ in 0..32 {
+            m.cull([k].into_iter(), |_| {
+                hits += 1;
+                true
+            });
+        }
+        assert_eq!(hits, 2);
     }
 
     fn lean_q() -> MeshQueue {
