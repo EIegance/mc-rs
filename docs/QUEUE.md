@@ -17,7 +17,7 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | PERF-STREAM | FPS dip while chunks stream in when running to a new area (v0.6.28+: ~800 -> ~60 briefly): keep loading fast, spread its frame cost (adaptive per-frame budget vs the frame's own time, uploads/meshing fully amortised, no stalls) | M | builder | running 2026-11-03 |
 | PERF-GEN | General client/server perf (iGPU goal reached per the user; now general improvements) - profile-led slices | L | builder | todo |
 | SPECTATOR | Spectator mode (fly through blocks, invisible, no interaction, teleport to players; gamemode 3 + command) | M | builder | todo |
-| AIR-BUBBLES | No instant air-bubble refill (modern: bubbles refill gradually on surfacing) | S | builder | todo |
+| AIR-BUBBLES | No instant air-bubble refill (modern: bubbles refill gradually on surfacing) | S | builder | landed ad824b61e (bp_air_refill, default on) |
 | LIGHT-HELMET | Helmet enchant: dynamic-light cone where you look, 3 levels of strength (needs a dynamic-light path) | M | builder | todo |
 | VOICE | Full proximity voice chat (plan + user questions first) | L | architect -> builder | todo |
 | CUSTOM-ART | Custom music discs + paintings uploaded to the server, managed in game: easel block (pick size, upload image, downsample filter), disc-writer block (upload a sound file); files hosted on the server (plan first) | L | architect -> builder | todo |
