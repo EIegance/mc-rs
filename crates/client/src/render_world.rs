@@ -1858,6 +1858,19 @@ mod tests {
         }
     }
 
+    /// A sink that takes uploads (PERF-STREAM's test of `replace`): every section gets a handle, nothing is drawn.
+    #[derive(Default)]
+    struct Takes(u32);
+
+    impl TerrainSink for Takes {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            self.0 += 1;
+            SectionHandle([self.0, 0])
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+    }
+
     impl WorldRenderer {
         /// The test's stand-in for `replace`'s last step: the slot that holds `key` copies its lists.
         fn replace_slot_of(&mut self, key: (i32, i32, i32)) {
@@ -2358,8 +2371,8 @@ mod tests {
         let w = crate::mesh_bench::biome_world("forest", 4, 2);
         let map = std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(&atlas));
         let other = std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(&atlas));
-        let mut plain = headless_with(0, Box::new(Rec::default()));
-        let mut pre = headless_with(0, Box::new(Rec::default()));
+        let mut plain = headless_with(0, Box::<Takes>::default());
+        let mut pre = headless_with(0, Box::<Takes>::default());
         plain.opaque = Some(map.clone());
         pre.opaque = Some(map.clone());
         let mut with_masks = 0;
