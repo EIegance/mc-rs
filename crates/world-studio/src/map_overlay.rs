@@ -205,7 +205,7 @@ mod tests {
         let xs: Vec<f64> = segs.iter().flat_map(|s| [s.0[0], s.0[2]]).collect();
         assert!(xs.iter().all(|x| (110.0..=130.0).contains(x)), "{xs:?}");
         // a grid that is one region has no outline at all
-        assert!(outline_segments(&vec![0i16; 12], 4, 3, 0.0, 0.0, 1.0).is_empty());
+        assert!(outline_segments(&[0i16; 12], 4, 3, 0.0, 0.0, 1.0).is_empty());
         // the border between two regions belongs to the lower index
         let two = [0i16, 1, 0, 1];
         let s = outline_segments(&two, 2, 2, 0.0, 0.0, 1.0);

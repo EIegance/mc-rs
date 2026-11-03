@@ -236,10 +236,10 @@ mod tests {
         assert_eq!(t.step(), Some(0));
         assert_eq!(t.take_go(), Some(Target::StartScreen));
         assert_eq!(t.take_go(), None, "a step asks once");
-        for want in 1..STEPS.len() {
+        for (want, step) in STEPS.iter().enumerate().skip(1) {
             t.next();
             assert_eq!(t.step(), Some(want));
-            assert_eq!(t.take_go(), Some(STEPS[want].target));
+            assert_eq!(t.take_go(), Some(step.target));
         }
         t.next();
         assert!(!t.running() && t.done(), "the last Next finishes");
