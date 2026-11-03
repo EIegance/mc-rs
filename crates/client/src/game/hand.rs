@@ -349,7 +349,7 @@ impl Game {
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
-        if !sleeping && self.perspective == 0 && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
+        if !sleeping && self.perspective == 0 && !self.is_spectator() && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
             self.render_hand(ctx, partial);
         }
         unsafe { gl::PopMatrix() };
@@ -582,7 +582,9 @@ impl Game {
     pub(super) fn body_in_wall(&self) -> bool {
         // (a scene's player is the oracle's: 0.6 wide, no body to read)
         let (width, sleeping) = self.body.as_ref().map_or((0.6, false), |b| (b.base.width, b.living.sleeping));
-        !sleeping && in_wall(width, self.pos, |x, y, z| self.solid_at(x, y, z))
+        // (SPECTATOR: a body that goes through blocks has no view of the inside of one: no dark overlay)
+        let no_clip = self.body.as_ref().is_some_and(|b| b.base.no_clip);
+        !sleeping && !no_clip && in_wall(width, self.pos, |x, y, z| self.solid_at(x, y, z))
     }
 
     /// `World.isSolidBlock(x, y, z)` of the loaded chunks.

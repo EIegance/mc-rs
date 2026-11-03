@@ -288,7 +288,7 @@ impl World {
         // (`ServerPlayerEntity.getEyeHeight()` is the constant 1.62F, not the height * 0.85 = 1.53 of `LivingEntity`: found by the
         // boat-ride oracle, P16: a rider's head 0.09 under a ceiling block)
         let eyes = p.base.y - offset + 1.62f32 as f64;
-        if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall_eyes(&p.base, eyes) {
+        if p.living.is_alive(&p.base) && !p.living.sleeping && !p.base.no_clip && self.is_in_wall_eyes(&p.base, eyes) {
             self.player_take_damage(p, PlayerDamage::InWall, 1.0);
         }
         let invulnerable = p.abilities.invulnerable;

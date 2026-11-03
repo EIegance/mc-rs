@@ -629,8 +629,20 @@ pub fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
     b
 }
 
+/// SPECTATOR: the fly speed after these wheel notches (`d` > 0 is a turn up: a fifth faster; down: a fifth slower), kept in 0.01 to 0.5.
+pub(super) fn spectator_fly_speed(speed: f32, events: &[i32]) -> f32 {
+    events.iter().fold(speed, |s, &d| (s * if d > 0 { 1.2f32 } else { 1.0 / 1.2 }).clamp(0.01, 0.5))
+}
+
 /// `WorldSettings.GameMode.apply(abilities)`.
 fn apply_mode(b: &mut PlayerEntity, mode: i32) {
+    // SPECTATOR (extension): the one mode the server sends that this body does not read off its abilities
+    if mode == mc_core::entity::SPECTATOR {
+        b.game_mode = mode;
+        b.apply_game_mode();
+        return;
+    }
+    b.base.no_clip = false;
     let creative = mode == 1;
     b.abilities.invulnerable = creative;
     b.abilities.allow_flying = creative;
@@ -662,6 +674,19 @@ impl Game {
         // (the body counts its local statistics for `Minecraft.stats`)
         b.local_stats = Some(Vec::new());
         self.body = Some(b);
+    }
+
+    /// SPECTATOR (the extension `spectator-mode`): the body is in game mode 3 (flies always, through blocks, touches nothing, no hotbar).
+    pub fn is_spectator(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.is_spectator())
+    }
+
+    /// SPECTATOR: the wheel sets the fly speed instead of the hotbar slot (`d` > 0 is a turn up: faster). Between 0.01 and 0.5, a fifth
+    /// per notch; the server resends the vanilla 0.05 with the next change of game mode.
+    pub fn spectator_wheel(&mut self, events: &[i32]) {
+        if let Some(b) = self.body.as_mut() {
+            b.abilities.fly_speed = spectator_fly_speed(b.abilities.fly_speed, events);
+        }
     }
 
     /// `LocalClientPlayerEntity.incrementStat` for what the tick counted: the body's local statistics (minutes played, distances, jumps),
@@ -2449,6 +2474,10 @@ impl Game {
 
     /// Left click in a server game: an entity is attacked (`attackEntity`); a block starts to be mined (`startMiningBlock`).
     pub(super) fn remote_break_block(&mut self) {
+        // SPECTATOR: no swing, no attack, no mining
+        if self.is_spectator() {
+            return;
+        }
         // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
         self.swing_arm();
         // an entity under the crosshair (nearer than the block) is attacked: `attackEntity`
@@ -2477,7 +2506,7 @@ impl Game {
     /// other blocks and items do comes back as the server's changes. A click the client would not have used (food, a bow) is also
     /// the item used in the air (`useItem`).
     pub(super) fn remote_use_item(&mut self) {
-        if self.is_dead() {
+        if self.is_dead() || self.is_spectator() {
             return;
         }
         // `useKeyCooldown = 4`: holding the button repeats the use every fourth tick
@@ -2791,12 +2820,19 @@ impl Game {
     /// players online or a list objective.
     pub(super) fn render_player_list(&self, ctx: &mut Ctx, width: i32) {
         // (a server game's table, or a scene's `plist=`, whose key is held)
+        let mut spectators: Vec<String> = Vec::new();
         let (players, max, integrated): (Vec<(String, i32)>, i32, bool) = match (self.remote.as_ref(), self.scene_list.as_ref()) {
             (Some(r), _) => {
                 if !self.list_playing || !ctx.keys_down.contains(&ctx.options.keys[11].code) {
                     return;
                 }
-                (r.net.online.iter().map(|o| (o.name.clone(), o.ping)).collect(), r.info.max_players, ctx.integrated)
+                let mut v: Vec<(String, i32)> = r.net.online.iter().map(|o| (o.name.clone(), o.ping)).collect();
+                // (SPECTATOR, `MCRS|Spec`: the spectators last, in grey; the order is otherwise the order they came in)
+                if !r.net.spectators.is_empty() {
+                    spectators = r.net.spectators.clone();
+                    v.sort_by_key(|(n, _)| spectators.contains(n));
+                }
+                (v, r.info.max_players, ctx.integrated)
             }
             (None, Some((max, players))) => (players.clone(), *max, true),
             _ => return,
@@ -2846,6 +2882,7 @@ impl Game {
                         sb.team_of_member(&owner).map(|t| sb.team(t).member_display_name(name))
                     })
                     .unwrap_or_else(|| name.clone());
+                let display = if spectators.contains(name) { format!("{}7{display}", char::from(0xa7u8)) } else { display };
                 ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &display, x, y, 16777215);
                 // TAB-PING: the ping in ms, right-aligned just left of the bars (2 px from them); dropped when the name leaves no room
                 let ping_draw = ping_on.then(|| crate::tab_ping::label(*ping)).flatten().and_then(|text| {
@@ -3180,6 +3217,51 @@ mod tests {
         let (w, mut b) = flat_client_world();
         b.living.client_fall = true;
         (w, b)
+    }
+
+    /// SPECTATOR: the body of game mode 3 goes through the ground (sneaking while flying lowers it), a creative one stops on it.
+    #[test]
+    fn a_spectator_body_flies_through_the_ground_and_a_creative_one_does_not() {
+        let (mut w, mut b) = game_body();
+        apply_mode(&mut b, 3);
+        assert!(b.is_spectator() && b.base.no_clip && b.abilities.flying && b.abilities.allow_flying && b.abilities.invulnerable);
+        let y0 = b.base.y;
+        for _ in 0..40 {
+            w.player_travel_input_as(&mut b, 0.0, 0.0, false, true, false, true);
+        }
+        assert!(b.base.y < y0 - 3.0, "went down through the stone: {} -> {}", y0, b.base.y);
+        // (the same sneak in creative flight stops on the floor)
+        let (mut w, mut c) = game_body();
+        apply_mode(&mut c, 1);
+        c.abilities.flying = true;
+        for _ in 0..40 {
+            w.player_travel_input_as(&mut c, 0.0, 0.0, false, true, false, true);
+        }
+        assert!(c.base.y > y0 - 1.0, "creative stops at the floor: {} -> {}", y0, c.base.y);
+    }
+
+    /// SPECTATOR: a body on the ground keeps flying, and a double jump does not toggle it; leaving the mode ends the flight and the noclip.
+    #[test]
+    fn a_spectator_keeps_flying_on_the_ground_and_leaving_the_mode_restores_the_body() {
+        let (mut w, mut b) = game_body();
+        apply_mode(&mut b, 3);
+        let mut walk = WalkClient::default();
+        for jump in [true, false, true, false, false] {
+            b.base.on_ground = true;
+            walk.tick(&mut w, &mut b, &WalkKeys { jump, ..Default::default() });
+        }
+        assert!(b.abilities.flying && walk.ability_syncs.is_empty(), "no toggle, no landing");
+        apply_mode(&mut b, 0);
+        assert!(!b.is_spectator() && !b.base.no_clip && !b.abilities.flying && !b.abilities.allow_flying && !b.abilities.invulnerable && b.abilities.may_build);
+    }
+
+    /// SPECTATOR: the wheel changes the fly speed in fifths, between 0.01 and 0.5.
+    #[test]
+    fn the_wheel_scales_the_fly_speed_of_a_spectator() {
+        assert!((spectator_fly_speed(0.05, &[1, 1, -1]) - 0.06).abs() < 1e-6);
+        assert_eq!(spectator_fly_speed(0.05, &[1; 40]), 0.5, "the top");
+        assert_eq!(spectator_fly_speed(0.05, &[-1; 40]), 0.01, "the bottom");
+        assert_eq!(spectator_fly_speed(0.05, &[]), 0.05);
     }
 
     #[test]

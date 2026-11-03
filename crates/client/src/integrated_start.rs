@@ -100,6 +100,7 @@ fn host_config(
         announce_achievements: ext.announce_achievements,
         stats_survival_only: ext.stats_survival_only,
         fix_traveller_position: ext.fix_traveller_position,
+        spectator_mode: ext.spectator_mode,
         modern_trapdoors: ext.modern_trapdoors,
         backports: crate::backport::current(),
         enderman_griefing: true,
