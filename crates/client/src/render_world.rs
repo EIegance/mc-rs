@@ -406,6 +406,102 @@ struct Listed {
     by_layer: [Vec<usize>; 2],
 }
 
+/// PERF-STREAM-2 (the performance layer): the re-sort of the window every 4 blocks moved, and the lists made from its order, on a worker thread.
+///
+/// The order is what `distance_sort` makes of the order before it and the slots' distances to the camera of the trigger, the same on a worker as on the
+/// frame thread; it only reaches `sorted` (and `listed`) a frame or three later, the frames in between draw the order before (the camera has moved a
+/// few centimetres by then). The slots' origins are recycled on the frame thread as before, at the trigger, before the worker's snapshot; no second
+/// trigger is made while a job is out. A slot whose lists appear or go while the job runs is patched into the finished lists when they are taken.
+#[derive(Default)]
+struct AsyncSort {
+    on: bool,
+    worker: Option<SortWorker>,
+    /// A job is out (its answer is not taken yet).
+    in_flight: bool,
+    /// The window's generation (`reload` bumps it): an answer made for another window is dropped.
+    gen: u64,
+    /// The slots whose "has a list in layer l" changed since the snapshot (`refresh_slot`).
+    changed: Vec<usize>,
+    /// The bits "has a list in layer l" of each slot at the snapshot.
+    snapshot_mask: Vec<u8>,
+    /// The buffer of the last answer, kept for the next snapshot.
+    spare_origins: Vec<(i32, i32, i32)>,
+}
+
+struct SortWorker {
+    tx: std::sync::mpsc::Sender<SortJob>,
+    rx: std::sync::mpsc::Receiver<SortDone>,
+}
+
+struct SortJob {
+    gen: u64,
+    cam: (f64, f64, f64),
+    /// Each slot's origin (indexed by slot) and bits "has a list in layer l".
+    origins: Vec<(i32, i32, i32)>,
+    mask: Vec<u8>,
+    /// `sorted` as it was.
+    order: Vec<usize>,
+}
+
+struct SortDone {
+    gen: u64,
+    order: Vec<usize>,
+    rank: Vec<u32>,
+    by_layer: [Vec<usize>; 2],
+    origins: Vec<(i32, i32, i32)>,
+}
+
+/// Whether the re-sort may run on a worker (`MC_SORT_ASYNC=0`: never, for A/B runs).
+#[cfg(feature = "perf-layer")]
+pub fn async_sort_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("MC_SORT_ASYNC").is_ok_and(|v| v == "0"))
+}
+
+/// The worker's job: the slots' distances in the order before, the sort of them, and the lists of the slots that have geometry.
+fn run_sort_job(job: SortJob, dist: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) -> SortDone {
+    let SortJob { gen, cam, origins, mask, mut order } = job;
+    dist.clear();
+    dist.extend(order.iter().map(|&s| (sort_distance(origins[s], cam), s)));
+    distance_sort(dist, tmp);
+    let mut rank = vec![0u32; dist.len()];
+    let mut by_layer: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (i, &(_, s)) in dist.iter().enumerate() {
+        order[i] = s;
+        rank[s] = i as u32;
+        for (layer, v) in by_layer.iter_mut().enumerate() {
+            if mask[s] >> layer & 1 != 0 {
+                v.push(s);
+            }
+        }
+    }
+    SortDone { gen, order, rank, by_layer, origins }
+}
+
+/// `DistanceChunkSorter`'s distance of a slot with `origin` to the camera.
+#[inline]
+fn sort_distance(o: (i32, i32, i32), cam: (f64, f64, f64)) -> f64 {
+    let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
+    x * x + y * y + z * z
+}
+
+fn spawn_sort_worker() -> Option<SortWorker> {
+    let (tx, jobs) = std::sync::mpsc::channel::<SortJob>();
+    let (done_tx, rx) = std::sync::mpsc::channel::<SortDone>();
+    std::thread::Builder::new()
+        .name("sort-worker".into())
+        .spawn(move || {
+            let (mut dist, mut tmp) = (Vec::new(), Vec::new());
+            while let Ok(job) = jobs.recv() {
+                if done_tx.send(run_sort_job(job, &mut dist, &mut tmp)).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some(SortWorker { tx, rx })
+}
+
 static DRAW_LISTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// `draw_lists` (PERF-1): the passes and the counts walk the lists of the slots that have geometry; off, every slot of the window as before.
@@ -519,6 +615,8 @@ pub struct WorldRenderer {
     sort_tmp: Vec<(f64, usize)>,
     /// PERF-1: the slots with a list in each layer, in `sorted` order.
     listed: Listed,
+    /// PERF-STREAM-2: the re-sort on a worker thread (off unless `set_async_sort`).
+    async_sort: AsyncSort,
     prev_cam: (f64, f64, f64),
     /// The slots have been sorted round the camera since the window was (re)made: their origins say which sections the window
     /// holds (`in_window`). False until the first `render_pass`.
@@ -593,6 +691,7 @@ impl WorldRenderer {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
@@ -661,6 +760,8 @@ impl WorldRenderer {
         }
         self.sorted = (0..n).collect();
         self.listed.valid = false;
+        self.async_sort.gen += 1;
+        self.async_sort.changed.clear();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
         self.walk.epoch += 1;
@@ -714,8 +815,14 @@ impl WorldRenderer {
         let old = self.slots[i].lists;
         let new = self.sections.get(&key).map_or([0; 2], |l| l.0);
         self.slots[i].lists = new;
+        if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
+            self.async_sort.changed.push(i);
+        }
         if self.listed.valid {
             // PERF-1: the slot enters or leaves the layer's list at its place in the order
+            // (PERF-STREAM-2: with the re-sort on a worker a slot that loses its list stays in the layer's list, which the passes skip as they skip
+            // any slot without one (a recycled window takes hundreds of slots out at once, each a move of the tail); it leaves with the next order)
+            let lazy = self.async_sort.on;
             let Listed { rank, by_layer, .. } = &mut self.listed;
             for (layer, v) in by_layer.iter_mut().enumerate() {
                 let (was, now) = (old[layer] != 0, new[layer] != 0);
@@ -723,8 +830,10 @@ impl WorldRenderer {
                     let r = rank[i];
                     let at = v.partition_point(|&s| rank[s] < r);
                     if now {
-                        v.insert(at, i);
-                    } else {
+                        if v.get(at) != Some(&i) {
+                            v.insert(at, i);
+                        }
+                    } else if !lazy {
                         debug_assert_eq!(v[at], i);
                         v.remove(at);
                     }
@@ -976,8 +1085,6 @@ impl WorldRenderer {
     fn sort_chunks(&mut self, cx: i32, cy: i32, cz: i32) {
         let _ = cy;
         self.window_sorted = true;
-        // (PERF-1: `sort_by_distance` follows, and the lists are made again from the new order)
-        self.listed.valid = false;
         let (x0, z0) = (cx - 8, cz - 8);
         let span = self.count_x * 16;
         let half = span / 2;
@@ -1019,10 +1126,7 @@ impl WorldRenderer {
     fn sort_by_distance(&mut self, cam: (f64, f64, f64)) {
         // (PERF-STREAM: each slot's distance once, kept next to its slot, and the adaptive stable sort where it is provably the same order:
         // see `distance_sort`; RD 32 sorts 67600 slots every 4 blocks moved: 5.5 ms before, ~2.5 ms now)
-        let dist_of = |o: (i32, i32, i32)| {
-            let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
-            x * x + y * y + z * z
-        };
+        let dist_of = |o: (i32, i32, i32)| sort_distance(o, cam);
         let mut v = std::mem::take(&mut self.sort_dist);
         v.clear();
         v.extend(self.sorted.iter().map(|&s| (dist_of(self.slots[s].origin), s)));
@@ -1035,6 +1139,104 @@ impl WorldRenderer {
         self.sort_tmp = tmp;
         self.sort_dist = v;
         self.listed.valid = false;
+    }
+
+    /// PERF-STREAM-2: the re-sort for camera `cam` is handed to the worker (false: no worker, the caller sorts here). Called right after `sort_chunks`.
+    fn start_async_sort(&mut self, cam: (f64, f64, f64)) -> bool {
+        if self.async_sort.worker.is_none() {
+            self.async_sort.worker = spawn_sort_worker();
+        }
+        let Some(w) = self.async_sort.worker.as_ref() else { return false };
+        let a = &mut self.async_sort;
+        let mut origins = std::mem::take(&mut a.spare_origins);
+        origins.clear();
+        let mut mask = std::mem::take(&mut a.snapshot_mask);
+        mask.clear();
+        for s in &self.slots {
+            origins.push(s.origin);
+            mask.push(u8::from(s.lists[0] != 0) | u8::from(s.lists[1] != 0) << 1);
+        }
+        let job = SortJob { gen: a.gen, cam, origins, mask: mask.clone(), order: self.sorted.clone() };
+        if w.tx.send(job).is_err() {
+            a.worker = None;
+            return false;
+        }
+        a.snapshot_mask = mask;
+        a.changed.clear();
+        a.in_flight = true;
+        crate::frame_log::count("#sort_async", 1);
+        true
+    }
+
+    /// PERF-STREAM-2: the worker's order, if it is done: `sorted` and `listed` become its, patched for the lists that came or went since the snapshot.
+    fn take_async_sort(&mut self) {
+        if !self.async_sort.in_flight {
+            return;
+        }
+        let Some(w) = self.async_sort.worker.as_ref() else {
+            self.async_sort.in_flight = false;
+            return;
+        };
+        match w.rx.try_recv() {
+            Ok(done) => self.adopt_sort(done),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.async_sort.worker = None;
+                self.async_sort.in_flight = false;
+            }
+        }
+    }
+
+    fn adopt_sort(&mut self, done: SortDone) {
+        self.async_sort.in_flight = false;
+        let SortDone { gen, order, rank, by_layer, origins } = done;
+        self.async_sort.spare_origins = origins;
+        if gen != self.async_sort.gen || order.len() != self.slots.len() {
+            // (the window was made again while the job ran)
+            self.async_sort.changed.clear();
+            return;
+        }
+        self.sorted = order;
+        self.listed = Listed { valid: true, rank, by_layer };
+        let mut changed = std::mem::take(&mut self.async_sort.changed);
+        changed.sort_unstable();
+        changed.dedup();
+        for &i in &changed {
+            let was = self.async_sort.snapshot_mask[i];
+            let lists = self.slots[i].lists;
+            let Listed { rank, by_layer, .. } = &mut self.listed;
+            for (layer, v) in by_layer.iter_mut().enumerate() {
+                let (had, now) = (was >> layer & 1 != 0, lists[layer] != 0);
+                if had != now {
+                    let r = rank[i];
+                    let at = v.partition_point(|&s| rank[s] < r);
+                    if now {
+                        v.insert(at, i);
+                    } else {
+                        debug_assert_eq!(v[at], i);
+                        v.remove(at);
+                    }
+                }
+            }
+        }
+        changed.clear();
+        self.async_sort.changed = changed;
+    }
+
+    /// Tests: waits for the job that is out and takes its order.
+    #[cfg(test)]
+    fn wait_async_sort(&mut self) {
+        if !self.async_sort.in_flight {
+            return;
+        }
+        let done = self.async_sort.worker.as_ref().expect("a worker").rx.recv().expect("the answer");
+        self.adopt_sort(done);
+    }
+
+    /// Whether the re-sort may run on a worker thread (the performance layer; the tests set it).
+    #[cfg_attr(not(any(test, feature = "perf-layer")), allow(dead_code))]
+    pub fn set_async_sort(&mut self, on: bool) {
+        self.async_sort.on = on;
     }
 
     /// PERF-1: makes `listed` from `sorted` if it is not current.
@@ -1069,11 +1271,26 @@ impl WorldRenderer {
         if view_distance != self.view_distance {
             self.reload(view_distance);
         }
+        if pass == 0 {
+            crate::frame_log::span("sort_take", || self.take_async_sort());
+        }
         let d = (pos.0 - self.prev_cam.0, pos.1 - self.prev_cam.1, pos.2 - self.prev_cam.2);
         if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 > 16.0 {
-            self.prev_cam = pos;
-            crate::frame_log::span("sort_chunks", || self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
-            crate::frame_log::span("sort_dist", || self.sort_by_distance(pos));
+            // (PERF-STREAM-2: a window that is sorted already gets its next order from the worker; a job still out holds the next trigger back)
+            let later = self.async_sort.on && self.window_sorted;
+            if !(later && self.async_sort.in_flight) {
+                self.prev_cam = pos;
+                if !later {
+                    // (PERF-1: `sort_by_distance` follows, and the lists are made again from the new order)
+                    self.listed.valid = false;
+                }
+                crate::frame_log::span("sort_chunks", || self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
+                if later && self.start_async_sort(pos) {
+                    // (the order follows in a frame or three)
+                } else {
+                    crate::frame_log::span("sort_dist", || self.sort_by_distance(pos));
+                }
+            }
         }
         // SOD-8: the first pass of the frame (the opaque layer) makes the sprites current for all of the frame's terrain passes
         if pass == 0 && crate::anim_lazy::active() {
@@ -1105,7 +1322,8 @@ impl WorldRenderer {
                 crate::frame_log::span("listed", || self.ensure_listed());
             }
             if list_check() {
-                assert_eq!(self.listed.by_layer[pass], self.scan_listed(pass), "PERF-1: the layer {pass} list differs from the scan of the window");
+                let have: Vec<usize> = self.listed.by_layer[pass].iter().copied().filter(|&s| self.slots[s].lists[pass] != 0).collect();
+                assert_eq!(have, self.scan_listed(pass), "PERF-1: the layer {pass} list differs from the scan of the window");
             }
             &self.listed.by_layer[pass]
         } else {
@@ -1908,6 +2126,7 @@ mod tests {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
@@ -2254,13 +2473,53 @@ mod tests {
     /// the sequence the scan of the whole window made, and `chunk_counts` gives the numbers the scan gave.
     #[test]
     fn the_layer_lists_match_the_scan_of_the_window_through_uploads_removals_and_sorts() {
-        layer_lists_match_the_scan(0, 16);
+        layer_lists_match_the_scan(0, 16, false);
+    }
+
+    /// PERF-STREAM-2: the same with the re-sort on a worker: the sections come and go while a job is out, and the order it brings is patched.
+    #[test]
+    fn the_layer_lists_match_the_scan_with_the_sort_on_a_worker() {
+        layer_lists_match_the_scan(0, 16, true);
+    }
+
+    /// PERF-STREAM-2: the order the worker brings is the order the frame thread's sort makes, camera after camera, and it arrives only after the
+    /// frame that asked for it; a window made again meanwhile drops the answer.
+    #[test]
+    fn the_worker_sort_gives_the_frame_threads_order_a_frame_later() {
+        let (mut a, mut b) = (headless(0), headless(0));
+        a.set_async_sort(true);
+        let visible = |_: (i32, i32, i32)| true;
+        let cams: [(f64, f64, f64); 6] = [(200.0, 70.0, 200.0), (204.5, 70.0, 200.0), (210.0, 72.0, 196.0), (8.0, 8.0, 8.0), (-100.25, 63.1, 371.9), (-96.0, 64.0, 376.0)];
+        for (i, cam) in cams.into_iter().enumerate() {
+            let before = a.sorted.clone();
+            for r in [&mut a, &mut b] {
+                r.render_pass(cam, cam, 0, 0, &visible);
+            }
+            if i > 0 {
+                assert_eq!(a.sorted, before, "camera {cam:?}: the frame that asks keeps the order it had");
+                assert!(a.async_sort.in_flight, "camera {cam:?}");
+            }
+            a.wait_async_sort();
+            assert_eq!(a.sorted, b.sorted, "camera {cam:?}");
+            assert!(!a.async_sort.in_flight);
+        }
+        // a job out while the window is made again: its answer is dropped, the new window keeps its own order
+        a.render_pass((500.0, 70.0, 500.0), (500.0, 70.0, 500.0), 0, 0, &visible);
+        assert!(a.async_sort.in_flight);
+        a.reset_window();
+        let fresh = a.sorted.clone();
+        a.wait_async_sort();
+        assert_eq!(a.sorted, fresh);
+        assert!(!a.async_sort.in_flight);
+        // (and the next frame sorts the new window on its own thread, a sorted window being the condition of the worker)
+        a.render_pass((500.0, 70.0, 500.0), (500.0, 70.0, 500.0), 0, 0, &visible);
+        assert!(!a.async_sort.in_flight, "the first sort of a window is made at once");
     }
 
     /// WG-D6: the same over a window whose columns have the sections of a world with bands (-8..32).
     #[test]
     fn the_layer_lists_match_the_scan_of_a_tall_window() {
-        layer_lists_match_the_scan(-8, 40);
+        layer_lists_match_the_scan(-8, 40, false);
     }
 
     /// PERF-STREAM: the distance sort with each slot's distance computed once gives the order of the comparator that computes both
@@ -2392,9 +2651,10 @@ mod tests {
         assert!(with_masks > 10, "{with_masks} sections with faces");
     }
 
-    fn layer_lists_match_the_scan(min_sy: i32, rows: i32) {
+    fn layer_lists_match_the_scan(min_sy: i32, rows: i32, on_worker: bool) {
         let rec = Rec::default();
         let mut r = headless_with(0, Box::new(rec.clone()));
+        r.set_async_sort(on_worker);
         r.set_section_range(min_sy, rows);
         assert_eq!(r.slots.len(), (26 * 26 * rows) as usize);
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -2446,6 +2706,10 @@ mod tests {
                 }
                 r.replace_slot_of(key);
             }
+            if on_worker {
+                // (the job the last round's pass sent is done and its order is taken, with the changes made since patched in)
+                r.wait_async_sort();
+            }
             if round % 3 == 0 {
                 // the camera moves far enough to sort again
                 cam = (cam.0 + 5.0 + next(20) as f64, cam.1, cam.2 - 6.0 + next(10) as f64);
@@ -2460,7 +2724,12 @@ mod tests {
             assert_eq!(events, vec![Ev::Draw(0, scan(&r, 0)), Ev::Draw(1, scan(&r, 1))], "round {round}");
             r.ensure_listed();
             for layer in 0..2 {
-                assert_eq!(r.listed.by_layer[layer], r.scan_listed(layer));
+                // (with the sort on a worker a slot that lost its list may stay in the list until the next order, which the passes skip)
+                let have: Vec<usize> = r.listed.by_layer[layer].iter().copied().filter(|&s| r.slots[s].lists[layer] != 0).collect();
+                assert_eq!(have, r.scan_listed(layer));
+                if !on_worker {
+                    assert_eq!(r.listed.by_layer[layer], have);
+                }
             }
             if round == 59 {
                 assert!(scan(&r, 0).len() > 100 && scan(&r, 1).len() > 100, "the test draws something");

@@ -3096,6 +3096,9 @@ impl Game {
         self.set_terrain_view();
         // (a live world: the slots `sortChunks` recycles start over, as `RenderChunk.setOrigin` does)
         self.renderer.set_reset_recycled(self.remote.is_some());
+        // (PERF-STREAM-2: the window's re-sort on a worker thread)
+        #[cfg(feature = "perf-layer")]
+        self.renderer.set_async_sort(client_layer_on() && crate::render_world::async_sort_enabled());
         // (SOD-8: block particles sample the terrain's atlas image too, and it takes its copies before the frame's first terrain pass)
         self.particle_sprites = if self.particles.layer_has(1) { self.particles.animated_block_sprites() } else { 0 };
         self.renderer.set_extra_sprites(self.particle_sprites);
