@@ -199,3 +199,15 @@ Extension lane (no oracle): unit tests + harnesses, `preland --quick` per slice;
 8. **Server default**: (a) voice on for new dedicated profiles, off for LAN worlds [recommended] (b) on everywhere (c) off everywhere until enabled.
 9. **Recording**: (a) never, no code path [recommended] (b) client-side local recording of what you hear, with an on-screen indicator (c) server-side recording for the admin.
 10. **Router help in the Server Manager**: (a) hint text + live transport per player, UPnP button optional [recommended] (b) automatic UPnP on start (c) hint text only.
+
+## User answers (2026-11-03)
+1. Push-to-talk on V.
+2. Range: conversational 48-64 blocks (default 48, server-tunable to 64), PLUS a far "shout" tail (user: "a pound player can be sorta heard from a far distance ... lightweight audio effects like a reverb and low pass, when past 48 blocks, so someone can shout that they are there but you're certainly not having a conversation"): past the conversational range the volume keeps falling on a steeper curve to ~96-128 blocks with a low-pass filter (cutoff falling with distance) and a light reverb send; cheap one-pole filters / a small shared reverb, no per-voice heavy DSP.
+3. Groups: normal + isolated, optional password (V4).
+4. Whisper: yes, hold-key, 8 blocks, no default key.
+5. Transport: UDP on the game port number + automatic TCP fallback.
+6. Encryption: ChaCha20-Poly1305 per connection - "as long as it's not heavy on the server or weak client machines": measure the per-packet cost on the server relay and a weak client in V2 (expected ~1 us per 20 ms frame); the relay forwards without decrypting where the design allows (per-recipient re-encryption only if needed - document the choice).
+7. Everyone on the server.
+8. On for new dedicated profiles, off for LAN worlds.
+9. Recording: never, no code path.
+10. Server Manager: hint text + live transport per player + optional UPnP button.
