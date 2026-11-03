@@ -8,6 +8,8 @@
 //!
 //! Nothing is recorded: the WAV options read a file the user names and write the file the user names, only when given.
 
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 use mc_voice::capture::{Capture, CaptureConfig};
 use mc_voice::gate::{GateConfig, Mode};
 use mc_voice::netsim::{NetConfig, NetSim};
