@@ -27,6 +27,7 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 | REPLAY | Replay mod + editor app (plan first) | L | architect -> builder | todo |
 | MOUSETWEAKS | MouseTweaks-style inventory mouse tweaks (drag/scroll moves) | S-M | builder | todo |
 | RAGDOLL | Ragdoll key easter egg: the player collapses into a physics ragdoll | M | builder | todo |
+| SPAWN-SONAR | Balanced cave/spawn-space finder for mob farms (user 2026-11-03: "I hate having to Xray to find caves ... feels like cheating"; "hold a key while hitting F9"; must NOT look like the light-level overlay). Proposal: a "sonar pulse" - hold the key + F9 sends a pulse; for a few seconds, dark spawnable pockets (air cells where hostile mobs can spawn: block light <= 7 per 1.6.4 rules, solid floor, 2-high space) within mob-spawn range (24-128 blocks) show THROUGH the ground as soft translucent blobs/outlines at coarse resolution (e.g. clustered 4x4x4 cells, colour/opacity by pocket size and depth), expanding ring animation, then fade; no ores/blocks shown; cooldown (e.g. 10-30 s); server switch to allow/deny (and optional cooldown) since it reveals hidden space; client computes from loaded chunk blocks+light (no new data); vanilla look off by default | M | builder | todo |
 
 ## INSTALLER + suite updates (user 2026-10-31, FIRST among features; plan docs/extensions/installer/PLAN.md)
 | # | Item | Size | Model | Status |
