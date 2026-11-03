@@ -1901,7 +1901,7 @@ impl Game {
 
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
     fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
-        let frustum = Frustum::current();
+        let frustum = crate::frame_log::span("c_frustum", Frustum::current);
         let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)
@@ -1917,9 +1917,11 @@ impl Game {
                     static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                 }
                 let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-                cols.clear();
-                cols.extend(chunks.keys().copied());
-                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                crate::frame_log::span("c_cols", || {
+                    cols.clear();
+                    cols.extend(chunks.keys().copied());
+                    self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                });
                 let (smin, scount) = self.mesh.span();
                 if crate::region_cull::enabled() {
                     // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
@@ -3310,6 +3312,10 @@ impl Game {
     }
 
     fn setup_fog(&self, ctx: &Ctx, mode: i32, cam: (f64, f64, f64)) {
+        crate::frame_log::span("s_fog", || self.setup_fog_inner(ctx, mode, cam))
+    }
+
+    fn setup_fog_inner(&self, ctx: &Ctx, mode: i32, cam: (f64, f64, f64)) {
         let creative = self.player.borrow().creative;
         let [r, g, b] = self.fog;
         unsafe {
@@ -3479,7 +3485,7 @@ impl Game {
         self.setup_fog(ctx, -1, cam);
         unsafe { gl::DepthFunc(gl::NOTEQUAL) };
         crate::vk_backend::sky_depth_flat(true);
-        self.sky_renderer.render_sky(ctx, env, self.pos.1, partial);
+        crate::frame_log::span("s_sky", || self.sky_renderer.render_sky(ctx, env, self.pos.1, partial));
         crate::vk_backend::sky_depth_flat(false);
         unsafe { gl::DepthFunc(gl::LEQUAL) };
         if ctx.options.ambient_occlusion != 0 {
@@ -3511,15 +3517,22 @@ impl Game {
                 gl::Fogf(gl::FOG_END, f.end);
             }
         }
-        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics, phase, far);
+        crate::frame_log::span("s_clouds", || self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics, phase, far));
         unsafe { gl::Disable(gl::FOG) };
         self.setup_fog(ctx, 1, cam);
         unsafe { gl::PopMatrix() };
+        let (d, n) = crate::vk_backend::cloud_counts();
+        crate::frame_log::count("#cloud_draws", d);
+        crate::frame_log::count("#cloud_native", n);
     }
 
     /// `Camera.getLiquidInside`: the block the camera is in, when a liquid (the block above it when the eye is over
     /// the liquid's surface).
     fn liquid_inside(&self, cam: (f64, f64, f64)) -> i32 {
+        crate::frame_log::span("s_liq", || self.liquid_inside_inner(cam))
+    }
+
+    fn liquid_inside_inner(&self, cam: (f64, f64, f64)) -> i32 {
         let o = self.camera_offset.get();
         let cam = (cam.0 + o.0, cam.1 + o.1, cam.2 + o.2);
         let (x, y, z) = (cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
@@ -4110,6 +4123,10 @@ impl Game {
     /// The sky state this frame: a live world's time, weather and darkness, or the viewed world's saved ones; the
     /// biome temperature at the camera (`World.getSkyColor` reads the biome under the camera entity).
     fn sky_env(&self, partial: f32) -> crate::sky::SkyEnv {
+        crate::frame_log::span("s_env", || self.sky_env_inner(partial))
+    }
+
+    fn sky_env_inner(&self, partial: f32) -> crate::sky::SkyEnv {
         let mut env = match self.world.as_ref() {
             Some(w) => crate::sky::SkyEnv {
                 day_time: w.day_time,

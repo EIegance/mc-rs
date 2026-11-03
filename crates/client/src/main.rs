@@ -2701,6 +2701,7 @@ impl App {
             frame_log::span("chunk_pump", || g.pump_remote_chunks(ctx));
         }
         frame_log::count("#ticks", ticks.max(0) as u64);
+        frame_log::lap("f_ticks");
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
             frame_log::count("#hidden", 1);
@@ -2727,12 +2728,14 @@ impl App {
         if let Some(v) = self.vk.as_ref() {
             v.begin_frame();
         }
+        frame_log::lap("f_begin");
         gpu_marks::begin();
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             gl::Enable(gl::TEXTURE_2D);
         }
+        frame_log::lap("f_clear");
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
             // (`MC_SCENE_PAN`, a test hook of the look scenes: the camera turns by that many degrees a frame of an `MC_ANIM_RUN`)
             let step = self.anim_run.as_ref().map_or(0, |r| r.index);
