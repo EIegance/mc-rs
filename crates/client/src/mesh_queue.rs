@@ -864,6 +864,7 @@ impl MeshQueue {
     /// PERF-STREAM: whether a section picked since the last [`MeshQueue::clear_pick_kinds`] is fill (never compiled, not marked by a block
     /// change), which may wait for a mesh worker; false for an edit's section (compiled before, or marked by a block change: meshed in its frame
     /// as vanilla does) and for a key not picked.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn pick_is_fill(&self, key: Key) -> bool {
         self.pick_fill.contains(&key)
     }
