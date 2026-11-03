@@ -141,7 +141,9 @@ impl Link {
     /// Reads the socket and runs the timers. Voice frames that arrived are in [`Link::take_incoming`] afterwards.
     pub fn poll(&mut self, now_ms: u64) {
         let mut buf = [0u8; wire::MAX_DATAGRAM + 64];
-        if let Some(sock) = &self.socket {
+        // (taken out for the loop: the handlers below borrow the link)
+        let socket = self.socket.take();
+        if let Some(sock) = &socket {
             // (bounded: a flood of junk cannot keep the caller in here)
             for _ in 0..512 {
                 match sock.recv_from(&mut buf) {
@@ -172,6 +174,7 @@ impl Link {
                 }
             }
         }
+        self.socket = socket;
         self.timers(now_ms);
     }
 
