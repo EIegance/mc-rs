@@ -2558,16 +2558,36 @@ pub struct PlayerEntity {
     pub eyes_over_y: bool,
 }
 
+/// The game mode id of the extension `spectator-mode`.
+pub const SPECTATOR: i32 = 3;
+
 impl PlayerEntity {
-    /// `GameMode.byId(id)`: the ids -1 (NOT_SET), 0, 1 and 2; any other id is SURVIVAL.
+    /// `GameMode.byId(id)`: the ids -1 (NOT_SET), 0, 1 and 2; any other id is SURVIVAL. The id 3 (SPECTATOR, the extension
+    /// `spectator-mode`) is kept here: the server turns it into survival where the extension is off (`Net::clamp_game_mode`).
     pub fn game_mode_by_id(id: i32) -> i32 {
-        if (-1..=2).contains(&id) { id } else { 0 }
+        if (-1..=3).contains(&id) { id } else { 0 }
+    }
+
+    /// Game mode 3 (SPECTATOR, the extension `spectator-mode`).
+    pub fn is_spectator(&self) -> bool {
+        self.game_mode == SPECTATOR
     }
 
     /// `GameMode.apply(abilities)` for this player's game mode: creative may fly, builds instantly and is invulnerable; any other
     /// mode takes those away (and stops the flight); adventure may not modify the world.
     pub fn apply_game_mode(&mut self) {
+        // SPECTATOR (extension): flies always, through blocks, invulnerable (only the void and /kill hurt), builds nothing
+        self.base.no_clip = self.game_mode == SPECTATOR;
         let a = &mut self.abilities;
+        if self.game_mode == SPECTATOR {
+            a.allow_flying = true;
+            a.flying = true;
+            a.creative_mode = false;
+            a.invulnerable = true;
+            a.may_build = false;
+            self.base.on_ground = false;
+            return;
+        }
         if self.game_mode == 1 {
             a.allow_flying = true;
             a.creative_mode = true;

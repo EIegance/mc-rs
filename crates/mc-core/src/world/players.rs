@@ -421,6 +421,10 @@ impl World {
     /// `PlayerEntity.tickMovement`'s collision loop: the entities in the box grown by (1, 0.5, 1) collide with the player
     /// (items and experience orbs are picked up, arrows too). The client's body (D130) calls it in survival.
     pub fn player_collide_entities(&mut self, p: &mut PlayerEntity) {
+        // SPECTATOR (extension): picks up nothing
+        if p.is_spectator() {
+            return;
+        }
         // PlayerEntity.mobTick: a rider reaches around itself and its vehicle
         let b = match p.base.vehicle.and_then(|v| self.entity_map.get(&v)).filter(|v| !v.base().removed) {
             Some(v) => {

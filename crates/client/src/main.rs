@@ -1662,7 +1662,8 @@ impl App {
     /// (`InventoryScreen` / `CreativeInventoryScreen` by `interactionManager.hasCreativeInventory()`).
     fn open_inventory(&mut self, event_loop: &ActiveEventLoop) {
         let Some(g) = self.game.as_ref() else { return };
-        if !g.can_edit() {
+        // (SPECTATOR: no inventory)
+        if !g.can_edit() || g.is_spectator() {
             return;
         }
         // on a horse the key asks the server for the horse's window

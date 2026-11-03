@@ -1368,6 +1368,15 @@ impl Net {
             (t.range, t.last_x, t.last_z, t.eid)
         };
         let pidx = self.player_by_network_id(player);
+        // SPECTATOR (extension `spectator-mode`): a spectator is never sent to a player who is not one (no spawn packet, no movement, no
+        // name tag); a viewer who was told about it before it switched is made to forget it
+        if self.spectator_mode && Self::hidden_from(world, eid, self.players[pidx].eid) {
+            if self.tracked_mut(nid).players.contains_key(&player) {
+                self.tracked_mut(nid).players.remove(&player);
+                self.players[pidx].removed_entities.push(nid);
+            }
+            return;
+        }
         let (px, pz) = match &world.entity_map[&self.players[pidx].eid] {
             Entity::Player(p) => (p.base.x, p.base.z),
             _ => unreachable!(),
@@ -1508,6 +1517,33 @@ impl Net {
         t.last_pitch = pitch;
         t.ticks_without_vehicle = 0;
         self.tracker_send(nid, &EntityTeleport { id: nid, x, y, z, yaw: yaw as i8, pitch: pitch as i8 });
+    }
+
+    /// SPECTATOR: whether the entity `tracked` is a spectator and `viewer` is not (the viewer is not told about it).
+    fn hidden_from(world: &World, tracked: u64, viewer: u64) -> bool {
+        matches!(world.entity_map.get(&tracked), Some(Entity::Player(t)) if t.is_spectator())
+            && !matches!(world.entity_map.get(&viewer), Some(Entity::Player(v)) if v.is_spectator())
+    }
+
+    /// SPECTATOR: a player's game mode changed, so who sees whom may have: every tracked player is offered to every player of the world
+    /// again (`tracker_update_player` adds the ones now visible and removes the ones now hidden).
+    pub(crate) fn tracker_refresh_spectators(&mut self, world: &mut World) {
+        let tracked: Vec<i32> = self
+            .entity_map
+            .entities
+            .key_list()
+            .into_iter()
+            .filter(|&k| {
+                let eid = self.tracked_mut(k).eid;
+                matches!(world.entity_map.get(&eid), Some(Entity::Player(_)))
+            })
+            .collect();
+        let viewers: Vec<i32> = self.players.iter().filter(|p| world.player_ids.contains(&p.eid)).map(|p| p.network_id).collect();
+        for nid in tracked {
+            for &v in &viewers {
+                self.tracker_update_player(world, nid, v);
+            }
+        }
     }
 
     /// `TrackedEntity.updatePlayers(players)`.

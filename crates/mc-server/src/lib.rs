@@ -46,6 +46,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
+pub mod spectator;
 pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
@@ -429,6 +430,11 @@ pub struct Net {
     pub fix_traveller_position: bool,
     /// `fix-traveller-position` (extension, default on in the servers, off in the core): a player who changed dimension is put at its
     /// placed position for its watchers at once (`tracker_sync_placed_player`); off is vanilla's misplaced spawn.
+    /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
+    /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
+    pub spectator_mode: bool,
+    /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
+    pub spectators: Vec<String>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
@@ -594,6 +600,8 @@ impl Net {
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,
+            spectator_mode: false,
+            spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
             backports: mc_backports::Backports::none(),
@@ -853,7 +861,10 @@ impl Net {
         if let Some(m) = self.pm_default_game_mode {
             p.game_mode = m;
         }
+        // (SPECTATOR: the mode 3 of a saved player or a level is survival where the extension is off)
+        p.game_mode = self.clamp_game_mode(p.game_mode);
         apply_game_mode(&mut p);
+        let game_mode_of_login = p.game_mode;
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         let (yaw, pitch) = (p.base.yaw, p.living.pitch);
         let name = p.name.clone();
@@ -912,6 +923,7 @@ impl Net {
             let info = PlayerInfo { playerName: js(&self.players[i].name), online: true, ping: self.players[i].ping };
             self.send(idx, tick, &info);
         }
+        self.spectator_login(idx, game_mode_of_login);
         {
             // ServerPlayNetworkHandler.teleport: the client must answer with this position
             let sp = &mut self.players[idx];
@@ -1014,6 +1026,7 @@ impl Net {
         self.departed.push(gone);
         let info = PlayerInfo { playerName: js(&name), online: false, ping: 9999 };
         self.broadcast(tick, &info);
+        self.spectator_left(&name);
     }
 
     /// `AlphaWorldStorage.savePlayerData(player)`: players/NAME.dat (gzip; via .dat.tmp).
@@ -1747,6 +1760,7 @@ impl Server {
         self.with_net_in(dim, |net, world| {
             net.log_tick = Some(tick);
             let eid = net.players[idx].eid;
+            let mode = net.clamp_game_mode(mode);
             if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
                 p.game_mode = mode;
                 apply_game_mode(p);
@@ -1755,6 +1769,7 @@ impl Server {
                 net.send(idx, tick, &pkt);
             }
             net.send(idx, tick, &GameEvent { event: 3, data: mode });
+            net.spectator_mode_changed(world, idx, mode);
             net.log_tick = None;
         });
     }

@@ -1,0 +1,93 @@
+//! The extension `spectator-mode` (SPECTATOR, game mode 3): the world's side. A spectator is in no area query
+//! ([`World::entities_in_box_of`] drops it), so no pressure plate, tripwire, arrow, blast, piston or pickup meets it; its body has
+//! `no_clip` (`PlayerEntity::apply_game_mode`), so it moves through blocks. Nothing here runs without a player in game mode 3.
+
+use super::*;
+
+impl World {
+    /// Whether any player of this world is a spectator (a cheap test for the area queries: a handful of players at most).
+    pub fn has_spectator(&self) -> bool {
+        self.player_ids.iter().any(|id| self.is_spectator_id(*id))
+    }
+
+    /// Whether `id` is a player in game mode 3.
+    pub fn is_spectator_id(&self, id: u64) -> bool {
+        matches!(self.entity_map.get(&id), Some(Entity::Player(p)) if p.is_spectator())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::{Aabb, Entity, PlayerEntity, SPECTATOR};
+    use crate::world::World;
+
+    fn world_with_player(mode: i32) -> (World, u64) {
+        let mut w = crate::server::start_with(3, crate::biome_layer::WorldGeneratorType::Default, true).world;
+        let mut p = w.new_server_player("watcher", (8, 64, 8), 16, 0);
+        p.game_mode = mode;
+        p.apply_game_mode();
+        let at = (p.base.x, p.base.y, p.base.z);
+        w.add_entity(Entity::Player(Box::new(p)));
+        let id = *w.entity_order.last().expect("added");
+        w.player_ids.push(id);
+        w.players.push(at);
+        (w, id)
+    }
+
+    fn big_box(w: &World, id: u64) -> Aabb {
+        let b = w.entity_map[&id].base();
+        Aabb::new(b.x - 4.0, b.y - 4.0, b.z - 4.0, b.x + 4.0, b.y + 4.0, b.z + 4.0)
+    }
+
+    #[test]
+    fn the_mode_gives_a_flying_invulnerable_no_clip_body_and_leaving_it_takes_that_away() {
+        let (w, id) = world_with_player(SPECTATOR);
+        let Entity::Player(p) = &w.entity_map[&id] else { panic!("a player") };
+        let mut p = (**p).clone();
+        assert!(p.is_spectator() && p.base.no_clip);
+        let a = p.abilities;
+        assert!(a.allow_flying && a.flying && a.invulnerable && !a.may_build && !a.creative_mode);
+        for mode in [0, 1, 2] {
+            p.game_mode = mode;
+            p.apply_game_mode();
+            assert!(!p.is_spectator() && !p.base.no_clip, "mode {mode}: the body collides again");
+        }
+        p.game_mode = 0;
+        p.apply_game_mode();
+        assert!(!p.abilities.flying && !p.abilities.allow_flying && !p.abilities.invulnerable && p.abilities.may_build);
+    }
+
+    #[test]
+    fn the_mode_id_3_is_kept_and_other_ids_are_survival() {
+        assert_eq!([-1, 0, 1, 2, 3, 4, 99].map(PlayerEntity::game_mode_by_id), [-1, 0, 1, 2, 3, 0, 0]);
+    }
+
+    #[test]
+    fn a_spectator_is_in_no_area_query_and_a_survival_player_is() {
+        let (w, id) = world_with_player(SPECTATOR);
+        assert!(w.has_spectator() && w.is_spectator_id(id));
+        assert!(!w.entities_in_box(None, &big_box(&w, id)).contains(&id), "a spectator is left out of the area queries");
+        let (w, id) = world_with_player(0);
+        assert!(!w.has_spectator() && !w.is_spectator_id(id));
+        assert!(w.entities_in_box(None, &big_box(&w, id)).contains(&id), "a survival player is found");
+    }
+
+    #[test]
+    fn the_saved_player_keeps_the_mode_and_the_body_follows_it_when_it_is_read() {
+        let (mut w, _) = world_with_player(0);
+        let mut p = w.new_server_player("saved", (8, 64, 8), 16, 0);
+        p.game_mode = SPECTATOR;
+        p.apply_game_mode();
+        let nbt = crate::entity_nbt::write_player(&p);
+        let mut q = w.new_server_player("saved", (8, 64, 8), 16, 0);
+        crate::entity_nbt::read_player(&mut q, &nbt).expect("reads");
+        assert_eq!(q.game_mode, SPECTATOR);
+        assert!(q.base.no_clip && q.abilities.flying && q.abilities.invulnerable);
+        // an old world's player (mode 0) reads as before
+        let old = w.new_server_player("old", (8, 64, 8), 16, 0);
+        let nbt = crate::entity_nbt::write_player(&old);
+        let mut r = w.new_server_player("old", (8, 64, 8), 16, 0);
+        crate::entity_nbt::read_player(&mut r, &nbt).expect("reads");
+        assert_eq!((r.game_mode, r.base.no_clip), (0, false));
+    }
+}

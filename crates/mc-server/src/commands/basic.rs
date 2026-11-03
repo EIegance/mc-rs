@@ -11,7 +11,17 @@ fn game_mode_key(mode: i32) -> &'static str {
         0 => "survival",
         1 => "creative",
         2 => "adventure",
+        3 => "spectator",
         _ => "",
+    }
+}
+
+/// The text of a game mode in a command's answer: the vanilla modes are translated (`gameMode.survival` ...), the extension's is literal.
+fn game_mode_text(mode: i32) -> Tx {
+    if mode == mc_core::entity::SPECTATOR {
+        Tx::lit("Spectator Mode".to_string())
+    } else {
+        Tx::key(&format!("gameMode.{}", game_mode_key(mode)))
     }
 }
 
@@ -70,7 +80,11 @@ impl Net {
     // ---- game modes
 
     /// `GameModeCommand.parseGameMode`.
-    fn parse_game_mode(s: &str) -> R<i32> {
+    fn parse_game_mode(&self, s: &str) -> R<i32> {
+        // SPECTATOR (extension): `spectator`, `sp` or 3 while the switch is on
+        if self.spectator_mode && (s.eq_ignore_ascii_case("spectator") || s.eq_ignore_ascii_case("sp")) {
+            return Ok(mc_core::entity::SPECTATOR);
+        }
         if s.eq_ignore_ascii_case("survival") || s.eq_ignore_ascii_case("s") {
             Ok(0)
         } else if s.eq_ignore_ascii_case("creative") || s.eq_ignore_ascii_case("c") {
@@ -78,7 +92,7 @@ impl Net {
         } else if s.eq_ignore_ascii_case("adventure") || s.eq_ignore_ascii_case("a") {
             Ok(2)
         } else {
-            Self::parse_int_range(s, 0, 2)
+            Self::parse_int_range(s, 0, if self.spectator_mode { 3 } else { 2 })
         }
     }
 
@@ -86,7 +100,7 @@ impl Net {
         if args.is_empty() {
             return Err(CmdErr::usage("commands.gamemode.usage"));
         }
-        let mode = Self::parse_game_mode(&args[0])?;
+        let mode = self.parse_game_mode(&args[0])?;
         let idx = if args.len() >= 2 { self.parse_player(world, src, &args[1])? } else { self.as_player(src)? };
         let tick = self.ticks;
         self.set_game_mode(world, idx, tick, mode);
@@ -97,7 +111,7 @@ impl Net {
                 p.base.fall_distance = 0.0;
             }
         });
-        let mode_text = Tx::key(&format!("gameMode.{}", game_mode_key(mode)));
+        let mode_text = game_mode_text(mode);
         if self.source_index(src) != Some(idx) {
             let name = self.players[idx].name.clone();
             self.send_success(src, 1, "commands.gamemode.success.other", vec![Tx::lit(name), mode_text]);
@@ -111,7 +125,7 @@ impl Net {
         if args.is_empty() {
             return Err(CmdErr::usage("commands.defaultgamemode.usage"));
         }
-        let mode = Self::parse_game_mode(&args[0])?;
+        let mode = self.parse_game_mode(&args[0])?;
         // MinecraftServer.setDefaultGameMode: every world's data; new players start in it. (`IntegratedServer.setDefaultGameMode`
         // gives it to the player manager only: level.dat keeps its GameType, the next login takes the manager's mode.)
         if self.dedicated {
@@ -132,7 +146,7 @@ impl Net {
                 });
             }
         }
-        self.send_success(src, 0, "commands.defaultgamemode.success", vec![Tx::key(&format!("gameMode.{}", game_mode_key(mode)))]);
+        self.send_success(src, 0, "commands.defaultgamemode.success", vec![game_mode_text(mode)]);
         Ok(())
     }
 

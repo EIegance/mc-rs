@@ -338,9 +338,9 @@ impl Net {
             return;
         }
         let g = 0.0625f32 as f64;
-        let (free_before, was_on_ground, creative) = with_player(world, eid, |w, p| {
+        let (free_before, was_on_ground, creative, spectator) = with_player(world, eid, |w, p| {
             let b = p.base.shape.contract(g, g, g);
-            (w.collisions_empty(&b), p.base.on_ground, p.abilities.creative_mode)
+            (w.collisions_empty(&b), p.base.on_ground, p.abilities.creative_mode, p.is_spectator())
         });
         with_player(world, eid, |w, p| {
             if was_on_ground && !pk.on_ground && dy > 0.0 && !p.abilities.invulnerable {
@@ -386,7 +386,8 @@ impl Net {
             self.swap_to(world, cur);
             r
         };
-        if free_before && (moved_wrongly || !free_after) {
+        // (SPECTATOR: a body that goes through blocks is never set back for standing in one)
+        if free_before && !spectator && (moved_wrongly || !free_after) {
             // (the teleport target is whatever the handler last set: changeDimension's teleport moved it)
             let (tx, ty, tz) = self.players[idx].teleport_target;
             self.handler_teleport(world, idx, tx, ty, tz, nyaw, npitch);
@@ -464,6 +465,10 @@ impl Net {
             if self.net_mode && sp.closed_at.is_none() {
                 sp.closed_at = Some(sp.outbox.len());
             }
+            return;
+        }
+        // SPECTATOR (extension): a spectator breaks, places, uses, attacks and clicks nothing
+        if self.spectator_drops(world, idx, id) {
             return;
         }
         let mut r = In::new(&bytes[1..]);

@@ -558,12 +558,18 @@ impl World {
     /// `section_class` bits): exactly the entries of the full result whose entity is in one of those groups
     /// (a dragon's part follows its dragon: group `MOB`), in the same order. For a caller that discards all other kinds.
     pub(super) fn entities_in_box_of(&self, except: Option<u64>, b: &Aabb, mask: u8) -> Vec<u64> {
-        if mask == section_class::PLAYER {
+        let mut out = if mask == section_class::PLAYER {
             let out = self.players_in_box(except, b);
             debug_assert_eq!(out, self.entities_in_box_scan(except, b, mask), "the player slots disagree with the section lists");
-            return out;
+            out
+        } else {
+            self.entities_in_box_scan(except, b, mask)
+        };
+        // SPECTATOR (extension): a spectator is in no area query (no plate, arrow, blast, push or pickup meets it)
+        if self.has_spectator() {
+            out.retain(|id| !self.is_spectator_id(*id));
         }
-        self.entities_in_box_scan(except, b, mask)
+        out
     }
 
     /// [`World::entities_in_box_of`] for the players: the entries of the `PLAYER` group are in `player_slots` (with the list
