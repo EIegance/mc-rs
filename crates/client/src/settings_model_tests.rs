@@ -13,10 +13,10 @@ fn row(key: &str) -> &'static Setting {
 }
 
 #[test]
-fn the_six_pages_list_every_visible_row_once() {
+fn the_six_pages_and_the_sound_window_list_every_visible_row_once() {
     for env in ENVS {
         let mut keys = Vec::new();
-        for p in UI_PAGES {
+        for p in UI_PAGES.into_iter().chain([UiPage::Sounds]) {
             let rows = ui_rows(p, env);
             assert!(!rows.is_empty(), "{p:?} is empty in {env:?}");
             for s in rows {
@@ -131,9 +131,9 @@ fn search_matches_label_and_description_across_the_pages() {
     assert!(keys("fishing line", VULKAN_RUNS).contains(&"rod_fix"));
     // every word must match, in any order
     assert!(keys("line fishing", VULKAN_RUNS).contains(&"rod_fix") && !keys("fishing zoom", VULKAN_RUNS).contains(&"rod_fix"));
-    // across the pages, in the order of the pages
+    // across the pages, in the order of the pages (Music & Sounds is a window of its own, so "sound" finds the big pages' rows only)
     let hits = search("sound", VULKAN_RUNS);
-    assert!(hits.iter().any(|s| s.ui == UiPage::Interface) && hits.windows(2).all(|w| UI_PAGES.iter().position(|p| *p == w[0].ui) <= UI_PAGES.iter().position(|p| *p == w[1].ui)));
+    assert!(!hits.is_empty() && hits.iter().all(|s| s.ui != UiPage::Sounds) && hits.windows(2).all(|w| UI_PAGES.iter().position(|p| *p == w[0].ui) <= UI_PAGES.iter().position(|p| *p == w[1].ui)));
     // an empty query matches nothing, a query nothing has matches nothing
     assert!(search("", VULKAN_RUNS).is_empty() && search("   ", VULKAN_RUNS).is_empty() && search("qqqzzz", VULKAN_RUNS).is_empty());
     // the Vulkan rows are not found in a build without Vulkan
@@ -148,7 +148,7 @@ fn search_matches_label_and_description_across_the_pages() {
 #[test]
 fn an_old_page_opens_its_big_page_at_its_first_category() {
     assert_eq!(place_of(PageId::Video), Some((UiPage::Graphics, "Rendering")));
-    assert_eq!(place_of(PageId::Sounds), Some((UiPage::Interface, "Sound")));
+    assert_eq!(place_of(PageId::Sounds), Some((UiPage::Sounds, "Sound")));
     assert_eq!(place_of(PageId::FrameRate), Some((UiPage::Performance, "Frame Rate")));
     assert_eq!(place_of(PageId::Zoom), Some((UiPage::Interface, "Camera")));
     assert_eq!(place_of(PageId::Server), None);

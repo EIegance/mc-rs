@@ -569,23 +569,23 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Performance, "Particles").cost(C::SavesTime),
     // ---- Music & Sounds ----
     pct("sound_master", Sounds, "Master Volume").env(&["MC_GFX_SOUND_MASTER"]).hint("Scales every sound and the music, on top of the Music and Sound sliders of Options.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_music", Sounds, "Music").env(&["MC_GFX_SOUND_MUSIC"]).hint("The background music, on top of the Music slider of Options.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_jukebox", Sounds, "Jukebox/Note Blocks").env(&["MC_GFX_SOUND_JUKEBOX"]).hint("Records played by jukeboxes and the notes of note blocks.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_weather", Sounds, "Weather").env(&["MC_GFX_SOUND_WEATHER"]).hint("Rain and thunder.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_blocks", Sounds, "Blocks").env(&["MC_GFX_SOUND_BLOCKS"]).hint("Footsteps, digging and placing, doors, chests, pistons, fire, water, lava and explosions.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_hostile", Sounds, "Hostile Creatures").env(&["MC_GFX_SOUND_HOSTILE"]).hint("Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches and the bosses.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_friendly", Sounds, "Friendly Creatures").env(&["MC_GFX_SOUND_FRIENDLY"]).hint("Animals, villagers, iron golems, bats and minecarts.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_players", Sounds, "Players").env(&["MC_GFX_SOUND_PLAYERS"]).hint("Damage and falls, eating and drinking, experience, bows and tool breaks.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal.")
-        .at(U::Interface, "Sound"),
+        .at(U::Sounds, "Sound"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])

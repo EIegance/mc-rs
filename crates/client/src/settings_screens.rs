@@ -2,7 +2,7 @@
 //! pages (Graphics, Performance, Gameplay, Interface, Backports, World), one tab each. A page is a scrolling list: a yellow header for each
 //! category, and under it the rows, each a control in vanilla's style (150 px, the vanilla font) with its description beside it, wrapped, and in
 //! front of it on graphics and performance rows a coloured cost tag (`No cost`, `Low cost`, `Saves time` green, `Medium cost` yellow, `High cost`
-//! red). A search box above the list filters the rows of all the pages by label and description. Music & Sounds is also a button of Options
+//! red). A search box above the list filters the rows of all the pages by label and description. Music & Sounds is a window of its own (`sound_screen.rs`), opened from Options
 //! (decision 5b.2); Video Settings' "Rust Graphics..." opens the Graphics page. The vanilla Options and Video Settings screens stay vanilla.
 //!
 //! The screen is built from the `mc-settings` registry, the one table of the non-vanilla options (`settings_model.rs` holds what a row shows and
@@ -182,7 +182,7 @@ pub struct SettingsScreen {
     /// The controls of the rows (their ids are `ITEM_ID` + the row's number in `rows`).
     list: Base,
     page: UiPage,
-    /// The category the list scrolls to when the screen opens (Music & Sounds opens the Interface page at its Sound header).
+    /// The category the list scrolls to when the screen opens.
     jump: Option<&'static str>,
     env: Env,
     /// The rows listed now: the page's, or the search's results.
@@ -251,6 +251,9 @@ impl SettingsScreen {
             let mut s = Self::hub();
             s.query = q.to_string();
             return Some(Box::new(s));
+        }
+        if model::parse_page(&n) == Some(mc_settings::PageId::Sounds) {
+            return Some(Box::new(crate::sound_screen::SoundScreen::open()));
         }
         crate::inv_sort_screen::named(&n).or_else(|| model::parse_page(&n).and_then(model::place_of).map(|(p, c)| Box::new(Self::at(p, c)) as Box<dyn Screen>))
     }
