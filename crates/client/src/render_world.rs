@@ -370,6 +370,24 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
+/// (`bring_sprites_up_to_date`) goes over these instead of every slot of the window with a read each. Every slot with both is in `list`
+/// once (`member`) while `valid`: `refresh_slot` adds a slot that has them, the catch-up drops (lazily) the ones that lost either. `valid`
+/// is false after the window was made again; the next catch-up builds the list from the slots.
+#[derive(Default)]
+struct AnimSlots {
+    valid: bool,
+    list: Vec<u32>,
+    member: Vec<bool>,
+}
+
+impl Slot {
+    /// The slot has a display list (in either layer) and animated sprites among its layers' sprites.
+    fn has_list_and_anim(&self) -> bool {
+        (self.lists[0] | self.lists[1]) != 0 && (self.anim[0] | self.anim[1]) != 0
+    }
+}
+
 /// PERF-1: the slots that have a display list in a layer, in `sorted` order (what `render_pass` and `chunk_counts` walk instead of every slot of the
 /// window). `rank` is each slot's position in `sorted`; `by_layer[l]` holds the slots whose `lists[l]` is not 0, ascending by rank. Made from `sorted`
 /// when it is invalid (the window or the sort changed) and patched by `refresh_slot` when a slot's lists appear or go.
@@ -469,6 +487,8 @@ pub struct WorldRenderer {
     section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
     /// SOD-8: the animated sprites the frame's block particles sample (`set_extra_sprites`).
     extra_sprites: u64,
+    /// PERF-GEN: the slots with a list and animated sprites (see [`AnimSlots`]).
+    anim_slots: AnimSlots,
     /// Where the compiled sections live and are drawn from (slice VK8): the display lists (`GlTerrainSink`).
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
@@ -550,6 +570,7 @@ impl WorldRenderer {
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             section_anim: HashMap::default(),
             extra_sprites: 0,
+            anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
             view: None,
@@ -619,6 +640,7 @@ impl WorldRenderer {
         let n = (self.count_x * self.sy_count * self.count_z) as usize;
         self.slots.clear();
         self.listed.valid = false;
+        self.anim_slots.valid = false;
         for i in 0..n as i32 {
             let x = i % self.count_x;
             let y = i / self.count_x % self.sy_count + self.sy_min;
@@ -702,6 +724,22 @@ impl WorldRenderer {
         }
         self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
         self.slots[i].graph = self.graph.get(&key).cloned().unwrap_or_default();
+        if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
+            self.anim_slots.list.push(i as u32);
+        }
+    }
+
+    /// PERF-GEN: makes [`AnimSlots`] from the slots if the window was made again since.
+    fn ensure_anim_slots(&mut self) {
+        if self.anim_slots.valid {
+            return;
+        }
+        let AnimSlots { list, member, valid } = &mut self.anim_slots;
+        list.clear();
+        member.clear();
+        member.extend(self.slots.iter().map(Slot::has_list_and_anim));
+        list.extend(member.iter().enumerate().filter(|&(_, &m)| m).map(|(i, _)| i as u32));
+        *valid = true;
     }
 
     /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
@@ -1440,22 +1478,32 @@ impl WorldRenderer {
         if self.mip_levels > 0 {
             mask = crate::anim_lazy::ALL;
         } else {
-            for &s in &self.sorted {
-                let slot = &self.slots[s];
-                if slot.lists[0] | slot.lists[1] == 0 {
+            // (PERF-GEN: only the bits of `behind` are taken from `mask` below, and the order of the sections does not change what they add, so the
+            // scan goes over the slots that have a list and animated sprites, and asks the visibility of those that sample a sprite the texture is
+            // behind with. A sprite no section shows keeps `behind` set for good: the scan then went over every slot of the window, with a flag
+            // lookup for each that has a list, every frame)
+            self.ensure_anim_slots();
+            let AnimSlots { list, member, .. } = &mut self.anim_slots;
+            let slots = &self.slots;
+            let mut i = 0;
+            while i < list.len() {
+                let s = list[i] as usize;
+                let slot = &slots[s];
+                if !slot.has_list_and_anim() {
+                    member[s] = false;
+                    list.swap_remove(i);
                     continue;
                 }
-                // (PERF-GEN: only the bits of `behind` are taken from `mask` below, so a section that samples none of the sprites the texture is
-                // behind with adds nothing and its visibility is not asked: a sprite no section shows keeps `behind` set for good, and the scan
-                // then went over every section with a flag lookup each, every frame)
-                if (slot.anim[0] | slot.anim[1]) & behind == 0 {
+                i += 1;
+                let bits = slot.anim[0] | slot.anim[1];
+                if bits & behind == 0 {
                     continue;
                 }
                 let o = slot.origin;
                 if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                     continue;
                 }
-                mask |= slot.anim[0] | slot.anim[1];
+                mask |= bits;
                 if mask & behind == behind {
                     break;
                 }
@@ -1735,6 +1783,7 @@ mod tests {
             sections: HashMap::default(),
             section_anim: HashMap::default(),
             extra_sprites: 0,
+            anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
             view: None,
@@ -1842,6 +1891,35 @@ mod tests {
         pass(&mut r, 0, &|_| false);
         assert_eq!(rec.0.borrow().as_slice(), &[(32, 16)]);
         r.set_extra_sprites(0);
+        rec.0.borrow_mut().clear();
+        // PERF-GEN: section a loses its lists; the water sprite is behind but no section shows it any more, and the catch-up drops a from the index of
+        // the slots with lists and sprites (b and c stay), then draws nothing
+        let a_slot = r.slot_of(a).unwrap();
+        assert!(r.anim_slots.valid && r.anim_slots.member[a_slot]);
+        r.replace(a, None);
+        pass(&mut r, 0, &not_c);
+        assert!(rec.0.borrow().is_empty(), "water is behind, fire too but its section is out of view");
+        assert!(!r.anim_slots.member[a_slot]);
+        let mut left: Vec<_> = r.anim_slots.list.iter().map(|&s| r.slots[s as usize].origin).collect();
+        left.sort_unstable();
+        assert_eq!(left, vec![(16, 64, 0), (48, 64, 0)]);
+        // a section that gets sprites later enters the index, once however often its slot is refreshed
+        r.sections.insert(a, SectionHandle([7, 0]));
+        r.section_anim.insert(a, [0b001, 0]);
+        r.refresh_slot(a_slot);
+        r.refresh_slot(a_slot);
+        assert_eq!(r.anim_slots.list.iter().filter(|&&s| s as usize == a_slot).count(), 1);
+        // the window made again: the index is rebuilt from the slots at the next catch-up, with the same members
+        r.reset_window();
+        assert!(!r.anim_slots.valid);
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        r.ensure_anim_slots();
+        let mut again: Vec<_> = r.anim_slots.list.iter().map(|&s| r.slots[s as usize].origin).collect();
+        again.sort_unstable();
+        assert_eq!(again, vec![(0, 64, 0), (16, 64, 0), (48, 64, 0)]);
         crate::anim_lazy::disable();
     }
 
