@@ -36,8 +36,9 @@ fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
     // PERF-GEN-3: the normal matrix is a function of the upper 3x3 alone (an inverse, a division and a square root in `f64`), and the parts of a model
     // that are only moved (no rotation of their own) share the 3x3 of the part drawn just before: the last answer is kept, keyed by the nine floats' bits
     // (the same bits, the same answer: nothing about the result changes).
+    type Kept = Option<([u32; 9], [[f32; 4]; 3])>;
     thread_local! {
-        static LAST: std::cell::Cell<Option<([u32; 9], [[f32; 4]; 3])>> = const { std::cell::Cell::new(None) };
+        static LAST: std::cell::Cell<Kept> = const { std::cell::Cell::new(None) };
     }
     let m = &mv.0;
     let key = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]].map(f32::to_bits);

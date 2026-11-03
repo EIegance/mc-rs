@@ -7,6 +7,15 @@ Each run is `perf_bench.py run rust` in a world copied from a screens scene's ca
 still after the warm-up and turning (spin). Printed per place and view: the medians over the measured frames of wall ms, main-thread CPU ms
 (`cpu_total`), the render thread's CPU (`emu_worker_cpu`) and busy ms (`#emu_worker_us`), the GPU ms of the frame (`#gpu_us`), and the main
 thread's biggest spans. `--gpupass` adds `MC_GPU_PASS=1` (GPU ms per lap, `#g_*`). Without `--json` the numbers are only printed.
+
+PERF-GEN-3 additions:
+  --fly N [--speed S]   measure N ticks of flight (S blocks per tick, 0.28 = sprinting; the camera moves every frame, chunks stream in) instead of the spin
+  places nether (the plains world with the player in dimension -1; the Nether is generated on demand), rain (plains, level.dat raining), snow (the taiga of
+        leaves_spruce, raining: snow), fx (build_world.py `fxfield`: fire on netherrack, torches, nether portals, burn-out torch clocks, powered dust, lava)
+  --scenes a,b [--wait N]   screens scenes (crowds, item piles, particles) through walk_bench.one, medians of --rounds runs
+  --env MC_PROFILE=DIR [MC_PROFILE_RT=1] [MC_PROFILE_US=500] [MC_PROFILE_FROM=<bench tick> | MC_PROFILE_FROM_FRAME=<frame>]
+        the sampling profile (client feature `perf-probe`; the pdb must lie next to the exe as mc_client.pdb): DIR/profile.txt is the main thread,
+        DIR/rt/profile.txt the render thread (`emu-worker`); the _FROM variables leave the warm-up out
 """
 import argparse
 import gzip
