@@ -11,7 +11,7 @@ fn a_config_without_regions_hashes_and_writes_as_before() {
     for key in ["regions", "shore_variants", "biome_rivers"] {
         assert!(!text.contains(key), "{key}");
     }
-    for id in preset_ids() {
+    for id in older_preset_ids() {
         let t = preset(id).unwrap().canonical_json();
         assert!(!t.contains("\"regions\"") && !t.contains("shore_variants") && !t.contains("biome_rivers"), "{id}");
     }

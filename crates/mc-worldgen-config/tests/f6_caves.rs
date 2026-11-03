@@ -24,7 +24,7 @@ fn old_document(cfg: &WorldgenConfig) -> Value {
 
 #[test]
 fn a_document_without_the_f6_keys_is_the_document_of_before() {
-    for id in preset_ids().chain(LEGACY_PRESET_IDS) {
+    for id in older_preset_ids().chain(LEGACY_PRESET_IDS) {
         let cfg = preset(id).unwrap();
         let old = WorldgenConfig::from_value(old_document(&cfg)).unwrap();
         assert_eq!(old, cfg, "{id}");

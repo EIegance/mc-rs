@@ -21,6 +21,8 @@ use crate::cave_kinds::{Combine, NoiseLayer, MAX_CAVE_LAYERS};
 use crate::graph::{Domain, Graph, Node, NodeKind, SEED_BILLOW, SEED_CLIFF, SEED_CURVE, SEED_RIDGED, SEED_SUMMIT};
 use crate::shaping::{BiomeShaping, Cliffs, CurveInput, CurvePoint, Easing, InteriorRise, NoiseTerm, SummitNoise, Terraces, MAX_CURVE_POINTS, MAX_INTERIOR};
 use crate::stamps::StampScatter;
+
+const WALL_WIDTH_F: f64 = crate::plateau::WALL_WIDTH as f64;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -203,6 +205,8 @@ pub enum LayerKind {
     Stamps { stamps: Vec<StampScatter> },
     /// A volcano cone around the centre of a region (WG-VOLC): a gradual rise, a crater bowl, gullies.
     Cone(crate::cone::ConeSpec),
+    /// A mesa: a flat tableland with stepped flanks and canyons (WG-PRESETS-A, `plateau.rs`).
+    Plateau(crate::plateau::PlateauSpec),
     /// An old WG-T2 node graph, evaluated as before.
     LegacyGraph { graph: Graph },
 }
@@ -230,6 +234,7 @@ impl LayerKind {
             LayerKind::Overhang { .. } => "Overhang",
             LayerKind::Stamps { .. } => "Stamps",
             LayerKind::Cone(_) => "Volcano cone",
+            LayerKind::Plateau(_) => "Plateau",
             LayerKind::LegacyGraph { .. } => "Legacy graph",
         }
     }
@@ -550,9 +555,36 @@ fn value_node(
             ],
             &[],
         ),
+        LayerKind::Plateau(pl) => plateau_node(cx, pl, salt),
         LayerKind::LegacyGraph { graph } => return splice(cx, graph, gap, damp, over, warp),
         LayerKind::Terraces(_) | LayerKind::Peak { .. } | LayerKind::Overhang { .. } => unreachable!("modifiers are handled before"),
     })
+}
+
+/// The nodes of a plateau layer: `A(d) + B(d) * (top - steps)` with `d` the interior distance, minus the canyons.
+fn plateau_node(cx: &mut Cx, pl: &crate::plateau::PlateauSpec, salt: &dyn Fn(u32) -> f64) -> u16 {
+    let c = pl.curves();
+    let dist = cx.add(NodeKind::InteriorDistance, &[("cap", (c.cap as f64).clamp(4.0, MAX_INTERIOR as f64))], &[]);
+    let a = cx.add_curve(NodeKind::Curve, &[("smooth", 0.0)], &[("in", dist)], c.a);
+    let b = cx.add_curve(NodeKind::Curve, &[("smooth", 0.0)], &[("in", dist)], c.b);
+    let n = cx.add(NodeKind::Noise, &[("shape", 0.0), ("scale", pl.scale as f64), ("octaves", 2.0), ("amplitude", 1.0), ("seed", salt(0))], &[]);
+    let top = cx.add(NodeKind::Remap, &[("in_lo", -0.7), ("in_hi", 0.7), ("out_lo", pl.level[0] as f64), ("out_hi", pl.level[1] as f64), ("clamp", 1.0)], &[("in", n)]);
+    let sum = cx.constant(c.steps_sum as f64);
+    let rest = cx.bin(NodeKind::Subtract, top, sum);
+    let wall = cx.bin(NodeKind::Multiply, b, rest);
+    let mut res = cx.bin(NodeKind::Add, a, wall);
+    if let Some(e) = pl.erosion.filter(|e| e.amplitude > 0.0) {
+        let r = cx.add(NodeKind::Noise, &[("shape", 1.0), ("scale", e.scale as f64), ("octaves", e.octaves as f64), ("amplitude", 1.0), ("seed", salt(1))], &[]);
+        let m = cx.add(NodeKind::Remap, &[("in_lo", 0.80), ("in_hi", 0.95), ("out_lo", 0.0), ("out_hi", 1.0), ("clamp", 1.0)], &[("in", r)]);
+        // (canyons only on the top and the wall, not on the lower terraces)
+        let from = (pl.steps_width() as f64).max(1.0);
+        let gate = cx.add(NodeKind::Remap, &[("in_lo", from), ("in_hi", from + WALL_WIDTH_F), ("out_lo", 0.0), ("out_hi", 1.0), ("clamp", 1.0)], &[("in", dist)]);
+        let cut = cx.bin(NodeKind::Multiply, m, gate);
+        let amp = cx.constant(e.amplitude as f64);
+        let cut = cx.bin(NodeKind::Multiply, cut, amp);
+        res = cx.bin(NodeKind::Subtract, res, cut);
+    }
+    res
 }
 
 /// Copies a legacy graph into the stack under its own node ids; returns its ground offset. Its extra outputs fill the stack's free sockets.
@@ -899,6 +931,7 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
                 out.extend(crate::stamps::list_problems(&format!("{k}.stamps"), stamps));
             }
             LayerKind::Cone(c) => out.extend(c.problems(&k)),
+            LayerKind::Plateau(pl) => out.extend(pl.problems(&k)),
             LayerKind::LegacyGraph { .. } => {}
         }
     }

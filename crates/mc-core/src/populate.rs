@@ -969,8 +969,9 @@ fn run_rule_attempt(
     }
     if let Some(b) = band {
         // the cell that holds the attempt: at the height drawn, or where the feature starts (the ground of a tree, a mushroom or a patch)
+        // (a cave floor rule is judged where its height was drawn, a tree's ground included)
         let probe = match rule.feature {
-            F::Tree | F::HugeMushroom => world.get_height(ax, az),
+            F::Tree | F::HugeMushroom if !cave => world.get_height(ax, az),
             F::SandPatch | F::GravelPatch | F::ClayPatch => world.get_surface_height(ax, az),
             _ => ay,
         };
@@ -999,6 +1000,8 @@ fn run_rule_attempt(
         }
     }
     let ay = cave_y.unwrap_or(ay);
+    // (a cave floor rule places plants in the dark: they need no light there)
+    world.plants_ignore_light = cave;
     match rule.feature {
         F::Tree => {
             let ty = cave_y.unwrap_or_else(|| world.get_height(ax, az));
@@ -1085,6 +1088,7 @@ fn run_rule_attempt(
             LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, ax, ay, az);
         }
     }
+    world.plants_ignore_light = false;
 }
 
 

@@ -60,7 +60,7 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
         // PlantBlock (flowers, tall grass, dead bush, crops): enough light or sky access, and the right soil
         YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | WHEAT | CARROTS | POTATOES | SAPLING | PUMPKIN_STEM | MELON_STEM => {
-            (world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
+            (world.plants_ignore_light || world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
                 && plant_soil(id, world.get_block(x, y - 1, z))
         }
         // the wither rose: the soil only (modern flowers have no light rule)
@@ -131,6 +131,8 @@ pub fn can_be_placed(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool
             (here == 0 || block::by_id(here).expect("registered").material.props().replaceable)
                 && world.has_solid_top(x, y - 1, z)
         }
+        // MelonBlock (WG-PRESETS-A): the plain `Block.canBePlaced` (air or replaceable); `MelonPatchFeature` asks for grass under it itself
+        103 => block_can_be_placed(world, x, y, z),
         // SnowLayerBlock: on a full snow layer stack (metadata & 7 == 7), else on leaves or a solid-rendering block
         // (the instance method) whose material blocks movement
         SNOW_LAYER => {

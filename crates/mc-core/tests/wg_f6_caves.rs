@@ -38,7 +38,7 @@ fn caverns(freq: f64, size: f64) -> ExtraCarver {
 #[test]
 fn every_released_preset_has_the_f6_defaults() {
     // (the document of the F5 time loads as these values: `mc-worldgen-config/tests/f6_caves.rs`; the frozen hashes pin the output)
-    for id in preset_ids().chain(LEGACY_PRESET_IDS) {
+    for id in older_preset_ids().chain(LEGACY_PRESET_IDS) {
         let c = preset(id).unwrap();
         assert!(c.gen.carvers.extra.is_empty() && c.gen.deep.carvers.extra.is_empty() && c.gen.deep.stone_mix.is_empty(), "{id}");
         assert!(c.gen.carvers.liquid == Fill::Lava && c.gen.carvers.caves.size == 1.0 && c.gen.carvers.ravines.size == 1.0, "{id}");
