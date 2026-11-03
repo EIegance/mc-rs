@@ -2,6 +2,7 @@
 //! `unsafe-libopus` (libopus 1.3.1 transpiled to Rust, so no C toolchain is needed on any platform).
 
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
+#[allow(clippy::unsafe_removed_from_name)]
 use unsafe_libopus as opus;
 
 /// The largest packet the wrapper will produce (a 48 kbit/s frame is 120 bytes; libopus caps a packet at 1275).

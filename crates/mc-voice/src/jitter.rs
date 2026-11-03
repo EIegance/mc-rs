@@ -238,19 +238,8 @@ impl JitterBuffer {
 
     /// Frames in the queue that follow each other from the oldest one.
     fn contiguous(&self) -> u32 {
-        let mut n = 0;
-        let mut expect = match self.queue.keys().next() {
-            Some(&k) => k,
-            None => return 0,
-        };
-        for &k in self.queue.keys() {
-            if k != expect {
-                break;
-            }
-            n += 1;
-            expect += 1;
-        }
-        n
+        let Some(&first) = self.queue.keys().next() else { return 0 };
+        self.queue.keys().zip(first..).take_while(|(k, e)| *k == e).count() as u32
     }
 
     /// The decision for the tick at `now_ms` (call once per 20 ms).

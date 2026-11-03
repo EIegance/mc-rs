@@ -14,6 +14,9 @@
 //!
 //! Nothing in this crate records or stores audio.
 
+// (the frames are a runtime-sized `Vec` slice everywhere; `as_chunks` would only change the spelling)
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 pub mod agc;
 pub mod capture;
 pub mod codec;
