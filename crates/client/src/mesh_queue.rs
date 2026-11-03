@@ -157,6 +157,83 @@ impl std::ops::DerefMut for ColStates {
     }
 }
 
+/// PERF-GEN-2: one column of the dense mirror of `MeshQueue::state` (see [`VisTable`]).
+#[derive(Clone, Copy)]
+struct VisCol {
+    x: i32,
+    /// `VIS_NONE`: the entry is free.
+    z: i32,
+    /// A bit per section (from the queue's lowest): the flag `visible` is false.
+    hidden: u64,
+    /// A bit per section: not `RenderChunk.isEmpty` (not compiled, or compiled with a layer that holds something).
+    ne: u64,
+}
+
+const VIS_NONE: i32 = i32::MIN;
+const VIS_FREE: VisCol = VisCol { x: 0, z: VIS_NONE, hidden: 0, ne: 0 };
+
+/// PERF-GEN-2: a dense, direct-mapped mirror of the per-column flags `MeshQueue::state` keeps (two masks per column), so that the draw passes' per-section
+/// `is_visible` and the cull's per-column "nothing to change" test are an array read instead of a hash lookup. It never decides anything the map
+/// does not: an entry exists only while its column's flags were mirrored (every write of `state` stores the column again), and a column whose slot
+/// another column holds, or that has no entry, is answered by the map. The table is `size x size` with `size` the window's width rounded up to a
+/// power of two (the index is two masks, no division).
+struct VisTable {
+    cols: Vec<VisCol>,
+    mask: i32,
+    shift: u32,
+}
+
+impl VisTable {
+    fn new(count: i32) -> Self {
+        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0 };
+        t.resize(count);
+        t
+    }
+
+    /// Frees every entry; the table fits a window `count` columns wide.
+    fn resize(&mut self, count: i32) {
+        let size = (count.max(1) as u32).next_power_of_two();
+        self.shift = size.trailing_zeros();
+        self.mask = size as i32 - 1;
+        self.cols.clear();
+        self.cols.resize((size as usize) * (size as usize), VIS_FREE);
+    }
+
+    #[inline]
+    fn index(&self, x: i32, z: i32) -> usize {
+        (((x & self.mask) << self.shift) | (z & self.mask)) as usize
+    }
+
+    /// The entry of column `(x, z)` if it is mirrored.
+    #[inline]
+    fn get(&self, x: i32, z: i32) -> Option<&VisCol> {
+        self.cols.get(self.index(x, z)).filter(|e| e.x == x && e.z == z)
+    }
+
+    /// Mirrors the flags of column `(x, z)` (its `rows` sections); a slot another column holds stays with it.
+    fn store(&mut self, x: i32, z: i32, states: &ColStates, rows: usize) {
+        let i = self.index(x, z);
+        let Some(e) = self.cols.get_mut(i) else { return };
+        if e.z != VIS_NONE && (e.x, e.z) != (x, z) {
+            return;
+        }
+        let (mut hidden, mut ne) = (0u64, 0u64);
+        for (sy, st) in states.iter().take(rows).enumerate() {
+            hidden |= u64::from(!st.visible) << sy;
+            ne |= u64::from(!st.is_empty()) << sy;
+        }
+        *e = VisCol { x, z, hidden, ne };
+    }
+
+    /// The column's flags are gone.
+    fn release(&mut self, x: i32, z: i32) {
+        let i = self.index(x, z);
+        if let Some(e) = self.cols.get_mut(i).filter(|e| e.x == x && e.z == z) {
+            *e = VIS_FREE;
+        }
+    }
+}
+
 impl State {
     /// `RenderChunk.isEmpty`.
     fn is_empty(&self) -> bool {
@@ -199,6 +276,8 @@ pub struct MeshQueue {
     scan_only: bool,
     /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
     state: HashMap<(i32, i32), ColStates>,
+    /// PERF-GEN-2: the dense mirror of `state`'s `visible` / empty flags (`VisTable`); every write of `state` stores its column here.
+    vis: VisTable,
     /// `cullStep`.
     cull_step: i32,
     /// PT10-FOV-FIRST: a section that was never compiled is tested against the frustum every frame (not only every 16th while its flag says
@@ -286,6 +365,7 @@ impl MeshQueue {
             #[cfg(test)]
             scan_only: false,
             state: HashMap::default(),
+            vis: VisTable::new(chunk_count),
             cull_step: 0,
             pending_cull: false,
             touched: None,
@@ -499,6 +579,7 @@ impl MeshQueue {
         self.col_index.clear();
         self.dirty_count = 0;
         self.state.clear();
+        self.vis.resize(chunk_count);
         if let Some(g) = self.gate.as_mut() {
             g.held.clear();
             g.settle.clear();
@@ -540,7 +621,21 @@ impl MeshQueue {
     }
 
     pub fn is_visible(&self, key: Key) -> bool {
-        self.state.get(&(key.0, key.2)).is_none_or(|c| !self.in_span(key.1) || c[self.iy(key.1)].visible)
+        let slow = || self.state.get(&(key.0, key.2)).is_none_or(|c| !self.in_span(key.1) || c[self.iy(key.1)].visible);
+        let seen = match self.vis.get(key.0, key.2) {
+            Some(e) => !self.in_span(key.1) || e.hidden >> self.iy(key.1) & 1 == 0,
+            None => slow(),
+        };
+        debug_assert_eq!(seen, slow(), "the visible mirror differs at {key:?}");
+        seen
+    }
+
+    /// Mirrors the flags of column `(x, z)` into the dense table (after a write of `state`).
+    fn sync_col(&mut self, x: i32, z: i32) {
+        match self.state.get(&(x, z)) {
+            Some(c) => self.vis.store(x, z, c, self.sy_count as usize),
+            None => self.vis.release(x, z),
+        }
     }
 
     /// The cause a mark of `key` gets in the notice being made.
@@ -658,6 +753,7 @@ impl MeshQueue {
         changed |= !(st.compiled && st.layers_empty);
         st.compiled = true;
         st.layers_empty = true;
+        self.sync_col(key.0, key.2);
         // (counted once: a notice's boxes mark a section from several sides)
         self.stats.air += changed as u64;
     }
@@ -960,6 +1056,7 @@ impl MeshQueue {
                 }
             }
         }
+        self.sync_col(cx, cz);
         out
     }
 
@@ -1024,6 +1121,11 @@ impl MeshQueue {
         self.stats.dropped_dirty += dirty.len() as u64;
         for k in dirty {
             self.remove(k);
+        }
+        for &(x, z) in self.state.keys() {
+            if gone(x, z) {
+                self.vis.release(x, z);
+            }
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
@@ -1214,6 +1316,7 @@ impl MeshQueue {
         // (the sections of a column usually come one after another: its entry is looked up once for them)
         let mut column: Option<((i32, i32), &mut ColStates)> = None;
         let (min, rows) = (self.sy_min, self.sy_count);
+        let vis = &mut self.vis;
         for key in sections {
             // the index into `WorldRenderer.chunks`: `(z * chunkCountY + y) * chunkCountX + x` of the slot
             let (x, y, z) = (key.0.rem_euclid(count), key.1 - min, key.2.rem_euclid(count));
@@ -1221,13 +1324,21 @@ impl MeshQueue {
             let col = (key.0, key.2);
             let states = match column.take() {
                 Some((c, s)) if c == col => s,
-                _ => self.state.entry(col).or_default(),
+                prev => {
+                    if let Some((c, s)) = prev {
+                        vis.store(c.0, c.1, s, rows as usize);
+                    }
+                    self.state.entry(col).or_default()
+                }
             };
             let st = &mut states[y as usize];
             if !st.is_empty() && (!st.visible || (pending && !st.compiled) || (idx.wrapping_add(step) & 15) == 0) {
                 st.visible = visible_in(key);
             }
             column = Some((col, states));
+        }
+        if let Some((c, s)) = column {
+            vis.store(c.0, c.1, s, rows as usize);
         }
         self.cull_step = self.cull_step.wrapping_add(1);
     }
@@ -1241,7 +1352,24 @@ impl MeshQueue {
         let count = self.count;
         let pending = self.pending_cull;
         let (min, rows) = (self.sy_min, self.sy_count);
+        let all = (1u64 << rows) - 1;
+        let vis = &mut self.vis;
         for (x, z) in columns {
+            // PERF-GEN-2: a column that is wholly out of the frustum and has no section left to hide (every section that `cull` would test is
+            // hidden already), or wholly in with none left to show, would be written with what it holds: nothing to do (`class_of` is pure)
+            let mut mirrored = false;
+            let mut whole = None;
+            if let Some(e) = vis.get(x, z) {
+                mirrored = true;
+                let (live, dead) = (e.ne & !e.hidden & all, e.ne & e.hidden & all);
+                if live == 0 || dead == 0 {
+                    let c = class_of(x, z, min, min + rows);
+                    if (c == Class::Outside && live == 0) || (c == Class::Inside && dead == 0) {
+                        continue;
+                    }
+                    whole = Some(c);
+                }
+            }
             let states = self.state.entry((x, z)).or_default();
             // the sections `cull` tests: not empty, and not visible or in this frame's 1/16
             let (sx, sz) = (x.rem_euclid(count), z.rem_euclid(count));
@@ -1253,9 +1381,12 @@ impl MeshQueue {
                 }
             }
             if need == 0 {
+                if !mirrored {
+                    vis.store(x, z, states, rows as usize);
+                }
                 continue;
             }
-            let whole = class_of(x, z, min, min + rows);
+            let whole = whole.unwrap_or_else(|| class_of(x, z, min, min + rows));
             // (groups of 4 sections from the column's lowest; a column of another height ends with a shorter group)
             for q in 0..(rows + 3) / 4 {
                 if (need >> (q * 4)) & 15 == 0 {
@@ -1273,6 +1404,7 @@ impl MeshQueue {
                     }
                 }
             }
+            vis.store(x, z, states, rows as usize);
         }
         self.cull_step = self.cull_step.wrapping_add(1);
     }
@@ -1296,6 +1428,7 @@ impl MeshQueue {
         if loaded || self.state.contains_key(&(key.0, key.2)) {
             let iy = self.iy(key.1);
             self.state.entry((key.0, key.2)).or_default()[iy] = State { visible: false, compiled: false, layers_empty: true };
+            self.sync_col(key.0, key.2);
         }
         if loaded {
             self.add(key);
@@ -1339,6 +1472,7 @@ impl MeshQueue {
         st.compiled = true;
         st.layers_empty = layers_empty;
         self.stats.empty += layers_empty as u64;
+        self.sync_col(key.0, key.2);
     }
 
     /// `RenderChunk.squaredDistanceToCenter(camera)`, in `float`.
@@ -1597,6 +1731,75 @@ mod tests {
     fn sorted(mut v: Vec<Key>) -> Vec<Key> {
         v.sort();
         v
+    }
+
+    /// PERF-GEN-2: the dense mirror answers exactly as the map does (`is_visible` asserts it in debug builds too), over columns that share a slot
+    /// of the table (a window of 4 holds columns 0..12 here), writes of every kind and pruned columns; and `cull_classified` with its "nothing to
+    /// change" skips leaves the flags `cull` leaves, frame after frame.
+    #[test]
+    fn the_visible_mirror_and_the_skips_follow_the_map() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as u32 % n
+        };
+        let (mut a, mut b) = (MeshQueue::new(4), MeshQueue::new(4));
+        a.set_pending_cull(true);
+        b.set_pending_cull(true);
+        let cols: Vec<(i32, i32)> = (0..12).flat_map(|x| (-3..9).map(move |z| (x, z))).collect();
+        for frame in 0..300 {
+            // the "frustum": a moving half plane over x, with a straddling band, as a class per group
+            let edge = (frame % 40) as i32 - 10;
+            let class = |x: i32, _z: i32, _y0: i32, _y1: i32| {
+                if x + 1 < edge {
+                    Class::Outside
+                } else if x > edge + 1 {
+                    Class::Inside
+                } else {
+                    Class::Straddle
+                }
+            };
+            let vis_of = |k: Key| k.0 >= edge && !(k.0 == edge + 1 && k.1 % 2 == 1);
+            a.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |y| (x, y, z))), vis_of);
+            b.cull_classified(cols.iter().copied(), class, vis_of);
+            // writes of every kind, the same to both
+            for _ in 0..4 {
+                let key = (rnd(12) as i32, rnd(16) as i32, rnd(12) as i32 - 3);
+                match rnd(4) {
+                    0 => {
+                        let empty = rnd(2) == 0;
+                        a.compiled(key, empty);
+                        b.compiled(key, empty);
+                    }
+                    1 => {
+                        let loaded = rnd(2) == 0;
+                        a.recycle_section(key, loaded);
+                        b.recycle_section(key, loaded);
+                    }
+                    2 if rnd(8) == 0 => {
+                        let gone = rnd(12) as i32;
+                        a.prune_columns(|x, _| x == gone);
+                        b.prune_columns(|x, _| x == gone);
+                    }
+                    _ => {}
+                }
+            }
+            for &(x, z) in &cols {
+                for y in 0..16 {
+                    assert_eq!(a.is_visible((x, y, z)), b.is_visible((x, y, z)), "frame {frame} section {:?}", (x, y, z));
+                    assert_eq!(a.section_is_empty((x, y, z)), b.section_is_empty((x, y, z)));
+                }
+            }
+        }
+        // a column outside the table's reach of the window and one that left: answered by the map
+        let mut m = MeshQueue::new(2);
+        m.compiled((1, 3, 1), false);
+        m.cull(std::iter::once((5, 3, 5)), |_| false);
+        assert!(!m.is_visible((5, 3, 5)) && m.is_visible((1, 3, 1)) && m.is_visible((9, 3, 9)));
+        m.prune_columns(|x, _| x == 5);
+        assert!(m.is_visible((5, 3, 5)));
     }
 
     #[test]
