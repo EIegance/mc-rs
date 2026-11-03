@@ -11,6 +11,23 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 - TREES/DECOR Y LIMITS (user 2026-11-01): every tree / foliage / decoration placement gets optional min/max y (with the same noise blend as surface rules) - add to WG-TREES (slice 7) brief. PARTLY: tree rules have min_y (29349d618); foliage/decor Y limits unchecked.
 - ENCH-UNBREAKING-ALL (user 2026-11-02 yes): enchanting rework option - Unbreaking may roll at the table on every damageable item (weapon, armour pieces, bow, digger), like modern; default ON for the rework; per-class weight keys in the rework config (weight.unbreaking.<class> or class membership configurable); vanilla (rework off) unchanged. Haiku-sized. NEXT agent after WG-TREES (one-at-a-time rule). PARTLY: landed b9b3f547a; key defaults off (0800b7b1f), default-on not applied.
 
+## USER ROADMAP 2026-11-03 (optimisation first; then features in this order, lower rows much lower; memory roadmap-2026-11-03)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PERF-STREAM | FPS dip while chunks stream in when running to a new area (v0.6.28+: ~800 -> ~60 briefly): keep loading fast, spread its frame cost (adaptive per-frame budget vs the frame's own time, uploads/meshing fully amortised, no stalls) | M | builder | running 2026-11-03 |
+| PERF-GEN | General client/server perf (iGPU goal reached per the user; now general improvements) - profile-led slices | L | builder | todo |
+| SPECTATOR | Spectator mode (fly through blocks, invisible, no interaction, teleport to players; gamemode 3 + command) | M | builder | todo |
+| AIR-BUBBLES | No instant air-bubble refill (modern: bubbles refill gradually on surfacing) | S | builder | todo |
+| LIGHT-HELMET | Helmet enchant: dynamic-light cone where you look, 3 levels of strength (needs a dynamic-light path) | M | builder | todo |
+| VOICE | Full proximity voice chat (plan + user questions first) | L | architect -> builder | todo |
+| CUSTOM-ART | Custom music discs + paintings uploaded to the server, managed in game: easel block (pick size, upload image, downsample filter), disc-writer block (upload a sound file); files hosted on the server (plan first) | L | architect -> builder | todo |
+| LOD | Level of detail: mainly Voxy's methods + look, useful Distant Horizons features; server max LOD distance for clients (80 for now); VoxySeedGen-style fast seed-math LOD chunks + VoxyServer-style voxel storage so LOD-only areas are never hard-generated/saved (later worldgen changes still apply); distant players in LODs (RenderDistantPlayers); Smooth-Skies option (off by default). Plan first (builds on FAR RING) | L | architect -> builder | todo |
+| COMMANDS | Modern commands backport (/summon, /locate, others) + names instead of ids for /give /effect /enchant etc. | M | builder | todo |
+| SHINE | Shine-inspired, all configurable on a settings page: coloured light tint on lit blocks (vanilla style), emissive glow for things visible in the dark (xp orbs, redstone...), optional masked-pixel bloom | M | builder | todo |
+| REPLAY | Replay mod + editor app (plan first) | L | architect -> builder | todo |
+| MOUSETWEAKS | MouseTweaks-style inventory mouse tweaks (drag/scroll moves) | S-M | builder | todo |
+| RAGDOLL | Ragdoll key easter egg: the player collapses into a physics ragdoll | M | builder | todo |
+
 ## INSTALLER + suite updates (user 2026-10-31, FIRST among features; plan docs/extensions/installer/PLAN.md)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
