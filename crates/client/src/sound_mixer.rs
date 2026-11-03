@@ -203,20 +203,24 @@ impl Mixer {
     }
 
     /// VOICE: the streams playing (not counting the ones fading out).
+    #[allow(dead_code)] // (the voice stats of V3)
     pub fn stream_count(&self) -> usize {
         self.state.lock().unwrap().streams.iter().filter(|v| !v.stopping).count()
     }
 
     /// VOICE: the underruns of the stream `key` so far.
+    #[allow(dead_code)]
     pub fn stream_underruns(&self, key: i64) -> u32 {
         self.state.lock().unwrap().streams.iter().find(|v| v.key == key).map_or(0, |v| v.underruns)
     }
 
     /// The sample rate of the output device.
+    #[allow(dead_code)]
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     /// VOICE: mixes the streams into `out` (interleaved L R) and runs the shared reverb on their sends.
     fn mix_streams(&self, st: &mut State, out: &mut [f32], max_move: f32) {
         if st.streams.is_empty() && st.reverb_left == 0 {
@@ -881,6 +885,7 @@ mod pack_tests {
 
 /// VOICE (V1): the streaming sources of the mixer.
 #[cfg(test)]
+#[allow(clippy::chunks_exact_to_as_chunks)]
 mod stream_tests {
     use super::*;
     use mc_voice::distance::RangeParams;
