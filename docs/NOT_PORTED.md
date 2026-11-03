@@ -188,10 +188,10 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-server/src/commands/mod.rs:531` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/commands/text.rs:41` | a colored sibling text is not ported | the only Seq is built in basic.rs and passed to source_message | np2-closed-sets |
 | `crates/mc-server/src/commands/text.rs:49` | an italic sibling text is not ported | same | np2-closed-sets |
-| `crates/mc-server/src/dimension.rs:78` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
-| `crates/mc-server/src/dimension.rs:289` | a dead entity changing dimension is not ported: {} | every queue site checks removed first | np7-dimension-portals |
-| `crates/mc-server/src/dimension.rs:360` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
-| `crates/mc-server/src/dimension.rs:361` | a dead entity changing dimension is not ported | every queue site checks removed first | np7-dimension-portals |
+| `crates/mc-server/src/dimension.rs:81` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
+| `crates/mc-server/src/dimension.rs:292` | a dead entity changing dimension is not ported: {} | every queue site checks removed first | np7-dimension-portals |
+| `crates/mc-server/src/dimension.rs:363` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
+| `crates/mc-server/src/dimension.rs:364` | a dead entity changing dimension is not ported | every queue site checks removed first | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:144` | a player changing dimension outside the server's tick is not ported | hoist and base tick read the same portal state | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:754` | handling packet {other} is not ported | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/integrated.rs:385` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
