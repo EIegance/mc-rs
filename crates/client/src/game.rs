@@ -2117,13 +2117,13 @@ impl Game {
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
             // of the frame's time limit instead of always being `workers` calls long
             let group = if all { max_group } else { mesh_sched::group_for(remaining_ms(deadline), max_group) };
-            let (mut take, mut done) = self.mesh.take_next(self.pos, false);
+            let (mut take, mut done) = crate::frame_log::span("take_next", || self.mesh.take_next(self.pos, false));
             let mut calls = 1;
             for _ in 1..group {
                 if done {
                     break;
                 }
-                let (more, d) = self.mesh.take_next(self.pos, false);
+                let (more, d) = crate::frame_log::span("take_next", || self.mesh.take_next(self.pos, false));
                 take.extend(more);
                 done = d;
                 calls += 1;
@@ -2403,16 +2403,16 @@ impl Game {
                             waited += 1;
                             self.deferred.keep(e);
                         }
-                        Step::Integrate => match a.take(key, live, &env) {
+                        Step::Integrate => match crate::frame_log::span("defer_take", || a.take(key, live, &env)) {
                             Some(m) => out.push((key, m)),
                             // (the copy was stale: the world changed under it without marking the section)
-                            None if !all && Deferred::retry(&mut e) && a.rush(key, live, &env) => self.deferred.keep(e),
+                            None if !all && Deferred::retry(&mut e) && crate::frame_log::span("defer_rush", || a.rush(key, live, &env)) => self.deferred.keep(e),
                             None => {
                                 inline += 1;
                                 out.push((key, mesh_inline(key)));
                             }
                         },
-                        Step::Rush if Deferred::retry(&mut e) && a.rush(key, live, &env) => self.deferred.keep(e),
+                        Step::Rush if Deferred::retry(&mut e) && crate::frame_log::span("defer_rush", || a.rush(key, live, &env)) => self.deferred.keep(e),
                         Step::Rush | Step::Inline => {
                             a.withdraw(key);
                             inline += 1;
@@ -2425,7 +2425,7 @@ impl Game {
                     }
                 }
             }
-            self.integrate(out);
+            crate::frame_log::span("integrate", || self.integrate(out));
             if exhausted {
                 break;
             }
@@ -2484,7 +2484,7 @@ impl Game {
                                 a.note_waiting();
                                 true
                             }
-                            crate::mesh_ahead::JobState::None => a.rush(k, w.chunk_map(), &env),
+                            crate::mesh_ahead::JobState::None => crate::frame_log::span("defer_rush", || a.rush(k, w.chunk_map(), &env)),
                         };
                     if wait {
                         self.deferred.push(k, now);
