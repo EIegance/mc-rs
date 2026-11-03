@@ -28,6 +28,15 @@ impl Net {
         }
     }
 
+    /// A player read from saved data (`nbt`) whose `playerGameType` is 3: with the extension on (and no `force-gamemode`) it is a spectator
+    /// again, body and abilities included (`read_player` is vanilla's and reads the 3 as survival).
+    pub(crate) fn restore_spectator(&self, p: &mut mc_core::entity::PlayerEntity, nbt: &mc_core::nbt::NbtCompound) {
+        if self.spectator_mode && !self.force_game_mode && matches!(nbt.get("playerGameType"), Some(mc_core::nbt::Nbt::Int(3))) {
+            p.game_mode = SPECTATOR;
+            p.apply_game_mode();
+        }
+    }
+
     /// Whether the packet `id` of player `idx` is dropped: a spectator breaks, places, uses, attacks and clicks nothing.
     pub(crate) fn spectator_drops(&self, world: &World, idx: usize, id: u8) -> bool {
         self.spectator_mode

@@ -59,8 +59,8 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_id_3_is_kept_and_other_ids_are_survival() {
-        assert_eq!([-1, 0, 1, 2, 3, 4, 99].map(PlayerEntity::game_mode_by_id), [-1, 0, 1, 2, 3, 0, 0]);
+    fn the_mode_id_3_is_survival_for_the_vanilla_reader() {
+        assert_eq!([-1, 0, 1, 2, 3, 4, 99].map(PlayerEntity::game_mode_by_id), [-1, 0, 1, 2, 0, 0, 0]);
     }
 
     #[test]
@@ -74,15 +74,18 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_player_keeps_the_mode_and_the_body_follows_it_when_it_is_read() {
+    fn the_saved_player_has_the_mode_and_the_old_reader_reads_it_as_survival() {
         let (mut w, _) = world_with_player(0);
         let mut p = w.new_server_player("saved", (8, 64, 8), 16, 0);
         p.game_mode = SPECTATOR;
         p.apply_game_mode();
         let nbt = crate::entity_nbt::write_player(&p);
         let mut q = w.new_server_player("saved", (8, 64, 8), 16, 0);
+        assert!(matches!(nbt.get("playerGameType"), Some(crate::nbt::Nbt::Int(3))));
         crate::entity_nbt::read_player(&mut q, &nbt).expect("reads");
-        assert_eq!(q.game_mode, SPECTATOR);
+        assert_eq!(q.game_mode, 0, "the reader is vanilla's; the server restores the 3");
+        q.game_mode = SPECTATOR;
+        q.apply_game_mode();
         assert!(q.base.no_clip && q.abilities.flying && q.abilities.invulnerable);
         // an old world's player (mode 0) reads as before
         let old = w.new_server_player("old", (8, 64, 8), 16, 0);

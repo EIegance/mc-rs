@@ -1717,6 +1717,7 @@ impl Server {
                 if net.force_game_mode && c.get("playerGameType").is_some() {
                     p.game_mode = net.property_game_mode;
                 }
+                net.restore_spectator(&mut p, &c);
                 world.player_read_asleep(&mut p);
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
@@ -1731,6 +1732,7 @@ impl Server {
                             if net.force_game_mode && root.compound.get("playerGameType").is_some() {
                                 p.game_mode = net.property_game_mode;
                             }
+                            net.restore_spectator(&mut p, &root.compound);
                             world.player_read_asleep(&mut p);
                             if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
                                 riding = Some(c.clone());

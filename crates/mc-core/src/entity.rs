@@ -2563,9 +2563,10 @@ pub const SPECTATOR: i32 = 3;
 
 impl PlayerEntity {
     /// `GameMode.byId(id)`: the ids -1 (NOT_SET), 0, 1 and 2; any other id is SURVIVAL. The id 3 (SPECTATOR, the extension
-    /// `spectator-mode`) is kept here: the server turns it into survival where the extension is off (`Net::clamp_game_mode`).
+    /// `spectator-mode`) is read as survival here, as in vanilla; the server puts a saved 3 back where the extension is on
+    /// (`Net::restore_spectator`).
     pub fn game_mode_by_id(id: i32) -> i32 {
-        if (-1..=3).contains(&id) { id } else { 0 }
+        if (-1..=2).contains(&id) { id } else { 0 }
     }
 
     /// Game mode 3 (SPECTATOR, the extension `spectator-mode`).
