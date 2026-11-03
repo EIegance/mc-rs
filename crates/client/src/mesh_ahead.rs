@@ -61,6 +61,9 @@ pub struct MeshEnv {
     pub has_sky: bool,
     /// The sink's converter (the native terrain's compact vertices), run on the worker that made the mesh.
     pub preparer: Option<Arc<dyn SectionPreparer>>,
+    /// PERF-STREAM: the renderer's opaque-texel map (None: no occlusion culling): the worker makes the section's culling facts too
+    /// (`render_world::PreCull`, used only where the renderer still has this map).
+    pub opaque: Option<Arc<crate::occlusion::OpaqueMap>>,
 }
 
 impl MeshEnv {
@@ -277,6 +280,17 @@ struct Done {
     mesh: Option<Option<CompiledChunk>>,
 }
 
+/// Where a section's job is ([`MeshAhead::state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobState {
+    /// No job (never guessed, taken, dropped or evicted).
+    None,
+    /// Queued or running.
+    Busy,
+    /// Its result is waiting.
+    Done,
+}
+
 /// Frames of picks remembered for the depth of the guesses.
 const HISTORY: usize = 8;
 
@@ -352,6 +366,9 @@ impl MeshAhead {
             if let (Some(p), Some(m)) = (e.preparer.as_ref(), mesh.as_mut()) {
                 m.prepared = p.prepare([m.layers[0].as_ref(), m.layers[1].as_ref()]);
             }
+            if let (Some(o), Some(m)) = (e.opaque.as_ref(), mesh.as_mut()) {
+                m.pre = Some(Box::new(render_world::PreCull::make([m.layers[0].as_ref(), m.layers[1].as_ref()], o)));
+            }
             Done { env: job.env, input: job.input, mesh: (!bound.escaped.get()).then_some(mesh) }
         });
         Self {
@@ -400,6 +417,48 @@ impl MeshAhead {
             }
             Err(_) => None,
         }
+    }
+
+    /// Where the job of section `key` is (PERF-STREAM, `mesh_defer`): none, queued or running, or done.
+    pub fn state(&self, key: Key) -> JobState {
+        if self.pool.is_done(&key) {
+            JobState::Done
+        } else if self.pool.knows(&key) {
+            JobState::Busy
+        } else {
+            JobState::None
+        }
+    }
+
+    /// PERF-STREAM: a pick whose job is still queued or running is left to its worker (not meshed inline): counted as a pick not
+    /// done in time, as [`MeshAhead::take`] counts the ones it drops.
+    pub fn note_waiting(&mut self) {
+        let f = &mut self.frames[self.frame];
+        f.picks += 1;
+        f.jobs += 1;
+        f.late += 1;
+    }
+
+    /// PERF-STREAM: copies section `key` and queues its job ahead of the guesses (a pick the main thread will not mesh itself). False when
+    /// it is not worth a worker (no column or no block there: the inline compile only scans it) or the pool is full; the caller meshes it inline.
+    pub fn rush(&mut self, key: Key, live: &ChunkMap<Chunk>, env: &MeshEnv) -> bool {
+        let Some(sec) = live.get(&(key.0, key.2)).and_then(|c| c.section_at(key.1.wrapping_mul(16))) else { return false };
+        if sec.blocks.iter().all(|&b| b == 0) {
+            return false;
+        }
+        let job = Job { env: env.clone(), input: MeshInput::capture(live, key, &mut self.cache) };
+        let ok = self.pool.submit_front(key, job);
+        if ok {
+            let f = &mut self.frames[self.frame];
+            f.picks += 1;
+            f.jobs += 1;
+        }
+        ok
+    }
+
+    /// PERF-STREAM: drops the job of a section the main thread meshes itself after all.
+    pub fn withdraw(&mut self, key: Key) {
+        self.pool.discard(&key);
     }
 
     /// Forgets what was made ahead for sections whose blocks or light changed since (the dirty marks): a hint only,
@@ -695,7 +754,7 @@ mod tests {
         let mut live = started.world.chunk_map().clone();
         let (sx, sz) = (started.spawn.0 >> 4, started.spawn.2 >> 4);
         let (atlas, colors) = (Arc::new(atlas), Arc::new(colors));
-        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, preparer: None };
+        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, opaque: None, preparer: None };
         set_options(true, true);
         let mut q = MeshQueue::new(33);
         for &(x, z) in live.keys() {
@@ -790,7 +849,7 @@ mod tests {
             }
         };
         let (atlas, colors) = (Arc::new(atlas), Arc::new(colors));
-        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, preparer: None };
+        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, opaque: None, preparer: None };
         let workers: usize = std::env::var("MC_PERF_WORKERS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let frames: usize = std::env::var("MC_AHEAD_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
         let rounds: usize = std::env::var("MC_AHEAD_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);

@@ -151,6 +151,25 @@ where
         true
     }
 
+    /// [`Pool::submit`] at the head of the queue: the next free worker runs it before the jobs queued earlier (a value
+    /// needed now rather than a guess). True if queued.
+    pub fn submit_front(&mut self, k: K, input: I) -> bool {
+        let mut g = self.shared.state.lock().unwrap();
+        if g.results.contains_key(&k) || g.running.contains(&k) || g.queued.contains(&k) {
+            return false;
+        }
+        if g.queue.len() + g.results.len() >= self.cap {
+            return false;
+        }
+        g.discarded.remove(&k);
+        g.queue.push_front((k, input));
+        g.queued.insert(k);
+        drop(g);
+        self.stats.submitted += 1;
+        self.shared.work.notify_one();
+        true
+    }
+
     /// [`Pool::submit`] for many keys under one lock, in order, until the pool is full. Returns how many were queued.
     pub fn submit_many(&mut self, jobs: impl IntoIterator<Item = (K, I)>) -> usize {
         let mut g = self.shared.state.lock().unwrap();
@@ -335,5 +354,43 @@ mod tests {
         p.evict_to(4);
         assert_eq!(p.sizes().2, 4);
         assert_eq!(p.take(&9), Some(9));
+    }
+
+    #[test]
+    fn a_job_submitted_at_the_front_runs_before_the_queue() {
+        // one worker held on a gate: the queue is what it runs next, in order
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (g2, o2) = (gate.clone(), order.clone());
+        let mut p: Pool<i32, (), i32> = Pool::new("t", 1, 10, None, || (), move |_, k, _| {
+            let (m, c) = &*g2;
+            let mut open = m.lock().unwrap();
+            while !*open {
+                open = c.wait(open).unwrap();
+            }
+            o2.lock().unwrap().push(k);
+            k
+        });
+        assert!(p.submit(0, ()));
+        while p.sizes().1 == 0 {
+            std::thread::yield_now();
+        }
+        for k in 1..4 {
+            assert!(p.submit(k, ()));
+        }
+        assert!(p.submit_front(9, ()));
+        assert!(!p.submit_front(2, ()), "a known key is not queued twice");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        while p.sizes().2 < 5 {
+            std::thread::yield_now();
+        }
+        assert_eq!(*order.lock().unwrap(), vec![0, 9, 1, 2, 3]);
+        let mut full: Pool<i32, (), i32> = Pool::new("t", 1, 1, None, || (), |_, k, _| k);
+        full.submit(1, ());
+        while full.sizes().2 == 0 {
+            std::thread::yield_now();
+        }
+        assert!(!full.submit_front(2, ()), "a full pool refuses");
     }
 }

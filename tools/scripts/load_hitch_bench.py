@@ -5,6 +5,8 @@ scripted flight over a pregenerated world, per render distance, for single-playe
     python -I tools/scripts/load_hitch_bench.py run --exe mc-client.exe [--serve mc_serve.exe] --label before [--modes sp] [--views 12,16,24] [--rounds 1]
     python -I tools/scripts/load_hitch_bench.py table LABEL...
     python -I tools/scripts/load_hitch_bench.py spans LABEL-MODE-VIEW-ROUND   the stage table of one run (frames over 25 ms: which span carried them)
+    python -I tools/scripts/load_hitch_bench.py tp --exe mc-client.exe --label L --views 12,16    teleports into new terrain: frame stats and fill times per fill
+    python -I tools/scripts/load_hitch_bench.py fills L-tp-16-0                  the fill times (50 / 90 / 95 % of the sections meshed) of a tp run again
 
 The player stands `warm` ticks at the start (the first fill), then flies `fly` ticks at `speed` blocks per tick along +x (`tools/perf` path of `bench.rs`) so
 new columns arrive all the time (the world is generated: they come from disk). The FLIGHT WINDOW is the frames whose path tick (`#bt`) is inside the flight.
@@ -106,7 +108,45 @@ def fill_windows(path, gap_ms=1000.0, skip_ms=2000.0):
     return wins
 
 
+def fill_times(path, span_ms=10000.0, gap_ms=3000.0, skip_ms=2000.0):
+    """PERF-STREAM: per teleport fill (chunks arriving after `gap_ms` without any), the ms until 50 / 90 / 95 % of the sections meshed in the
+    `span_ms` after its first chunk were meshed (`#integrated`, or `#sections` for builds without it), and until 90 % of its chunks arrived."""
+    rows = cb.read_frames(path)
+    key = "#integrated" if any("#integrated" in c for _, c in rows) else "#sections"
+    t, starts, last = 0.0, [], None
+    stamped = []
+    for w, c in rows:
+        t += w
+        stamped.append((t, c))
+        if t < skip_ms or c.get("#chunks_in", 0) <= 0:
+            continue
+        if last is None or t - last > gap_ms:
+            starts.append(t)
+        last = t
+    out = []
+    for t0 in starts:
+        win = [(tt - t0, c) for tt, c in stamped if t0 <= tt < t0 + span_ms]
+        tot = sum(c.get(key, 0) for _, c in win)
+        ch = sum(c.get("#chunks_in", 0) for _, c in win)
+        if tot <= 0:
+            continue
+        marks, acc, chacc, ch90 = {}, 0.0, 0.0, None
+        for tt, c in win:
+            acc += c.get(key, 0)
+            chacc += c.get("#chunks_in", 0)
+            if ch90 is None and chacc >= 0.9 * ch:
+                ch90 = tt
+            for f in (0.5, 0.9, 0.95):
+                if f not in marks and acc >= f * tot:
+                    marks[f] = tt
+        out.append({"sections": tot, "chunks": ch, "t50": marks[0.5], "t90": marks[0.9], "t95": marks[0.95], "chunks90": ch90 or 0.0})
+    return out
+
+
 def tp_report(path, over=25.0):
+    for f in fill_times(path):
+        print(f"  fill time: {f['sections']:.0f} sections / {f['chunks']:.0f} chunks in 10 s: 50 % {f['t50']:.0f} ms, 90 % {f['t90']:.0f} ms, "
+              f"95 % {f['t95']:.0f} ms (chunks 90 % {f['chunks90']:.0f} ms)")
     for i, win in enumerate(fill_windows(path)):
         walls = [w for w, _ in win]
         chunks = sum(c.get("#chunks_in", 0) for _, c in win)
@@ -229,6 +269,8 @@ def table_cmd(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    ft = sub.add_parser("fills", help="the fill times of a tp run's frame log (PERF-STREAM)")
+    ft.add_argument("tag")
     tp = sub.add_parser("tp")
     tp.add_argument("--exe", required=True)
     tp.add_argument("--label", required=True)
@@ -259,7 +301,7 @@ def main():
             p.add_argument("tag")
             p.add_argument("--over", type=float, default=25.0)
     a = ap.parse_args()
-    {"run": run, "table": table_cmd, "spans": spans, "tp": run_tp}[a.cmd](a)
+    {"run": run, "table": table_cmd, "spans": spans, "tp": run_tp, "fills": lambda a: tp_report(cb.RESULTS / f"{a.tag}.frames")}[a.cmd](a)
 
 
 if __name__ == "__main__":

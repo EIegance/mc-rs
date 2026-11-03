@@ -66,6 +66,32 @@ pub struct CompiledChunk {
     /// SOD-8: per layer, the animated sprites the quads sample (a bit per animator slot, `anim_lazy::AnimGrid::scan`); None where the mesher did
     /// not look (the lazy uploads were off): the section stands for every sprite.
     pub anim: Option<[u64; 2]>,
+    /// PERF-STREAM: the culling facts the renderer makes of the layers (`replace`), made on the meshing worker too; None: made at the upload.
+    pub pre: Option<Box<PreCull>>,
+}
+
+/// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
+/// that meshed it (a pure function of the layers, the opaque-texel map and the graph's seam setting): the renderer uses it when its map is the
+/// one it was made with and the seam setting is the same, otherwise it scans the layers itself as before.
+pub struct PreCull {
+    pub opaque: std::sync::Arc<crate::occlusion::OpaqueMap>,
+    /// `FaceMasks::scan` of layer 0.
+    pub masks: Option<Box<crate::occlusion::FaceMasks>>,
+    /// The section graph's entry (`section_graph::wanted()` on the worker) and the seam setting it was built with.
+    pub graph: Option<(crate::section_graph::Entry, bool)>,
+}
+
+impl PreCull {
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn make(layers: [Option<&TessBuffer>; 2], opaque: &std::sync::Arc<crate::occlusion::OpaqueMap>) -> Self {
+        let masks = layers[0].and_then(|b| crate::occlusion::FaceMasks::scan(b, opaque));
+        let graph = crate::section_graph::wanted().then(|| {
+            let seams = crate::section_graph::seams_open();
+            let vis = layers[0].and(masks.as_deref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+            (crate::section_graph::Entry { vis, spill: crate::section_graph::spill(&layers) }, seams)
+        });
+        Self { opaque: opaque.clone(), masks, graph }
+    }
 }
 
 impl Drop for CompiledChunk {
@@ -267,7 +293,7 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
         let grid = atlas.anim_grid();
         layers.each_ref().map(|l| l.as_ref().map_or(0, |b| grid.scan(b)))
     });
-    Some(CompiledChunk { key, layers, prepared: [None, None], anim })
+    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None })
 }
 
 /// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
@@ -488,6 +514,9 @@ pub struct WorldRenderer {
     slots: Vec<Slot>,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
+    /// PERF-STREAM: the sort's scratch (each slot's distance, the merge buffer), kept between sorts.
+    sort_dist: Vec<(f64, usize)>,
+    sort_tmp: Vec<(f64, usize)>,
     /// PERF-1: the slots with a list in each layer, in `sorted` order.
     listed: Listed,
     prev_cam: (f64, f64, f64),
@@ -497,7 +526,7 @@ pub struct WorldRenderer {
     /// Occlusion culling (`occlusion`): the faces each section's layer-0 list draws, made when the list is (re)made, and the
     /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
     occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
-    opaque: Option<crate::occlusion::OpaqueMap>,
+    opaque: Option<std::sync::Arc<crate::occlusion::OpaqueMap>>,
     /// SOD-6 (`section_graph`): the graph data of each section's lists, made when they are (re)made while the graph is wanted.
     graph: HashMap<(i32, i32, i32), crate::section_graph::Entry>,
     /// SOD-6b: the seam rule `graph`'s data was made under (`section_graph::seams_open`) and its generation.
@@ -561,11 +590,13 @@ impl WorldRenderer {
             sy_count: 16,
             slots: Vec::new(),
             sorted: Vec::new(),
+            sort_dist: Vec::new(),
+            sort_tmp: Vec::new(),
             listed: Listed::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
             occ: HashMap::default(),
-            opaque: wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
+            opaque: wants_faces().then(|| std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(atlas))),
             graph: HashMap::default(),
             graph_seams: crate::section_graph::seams_open(),
             graph_seams_gen: crate::section_graph::seams_generation(),
@@ -763,7 +794,7 @@ impl WorldRenderer {
     /// compiled again (`WorldRenderer.reload()`: the caller marks them all).
     pub fn replace_atlas(&mut self, atlas: &Atlas) {
         self.reset_atlas_first_frames(atlas);
-        self.opaque = wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas));
+        self.opaque = wants_faces().then(|| std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(atlas)));
     }
 
     /// The atlas texture (the animation uploads sprite frames into it).
@@ -790,6 +821,12 @@ impl WorldRenderer {
     #[allow(dead_code)] // asked for by the performance layer
     pub fn preparer(&self) -> Option<std::sync::Arc<dyn SectionPreparer>> {
         self.sink.preparer()
+    }
+
+    /// PERF-STREAM: the opaque-texel map of the occlusion culling (None: off), for the meshing workers' [`PreCull`].
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn opaque_map(&self) -> Option<std::sync::Arc<crate::occlusion::OpaqueMap>> {
+        self.opaque.clone()
     }
 
     /// Sprites of the atlas changed to the given frames `(sprite index, strip frame)` (`AtlasAnimator::tick`): a sink that
@@ -878,12 +915,21 @@ impl WorldRenderer {
         self.occ.remove(&key);
         let old_vis = self.slot_of(key).and_then(|i| (self.slots[i].lists[0] != 0).then(|| self.slots[i].graph.vis.clone()).flatten());
         self.graph.remove(&key);
+        // (PERF-STREAM: what the meshing worker made of the layers, when it was made with this renderer's map)
+        let pre = mesh.and_then(|m| m.pre.as_deref()).filter(|p| self.opaque.as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(o, &p.opaque)));
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
-            if let Some(masks) = crate::occlusion::FaceMasks::scan(buf, opaque) {
+            let masks = match pre {
+                Some(p) => p.masks.clone(),
+                None => crate::frame_log::span("rp_faces", || crate::occlusion::FaceMasks::scan(buf, opaque)),
+            };
+            if let Some(masks) = masks {
                 self.occ.insert(key, masks);
             }
         }
-        if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
+        let pre_graph = pre.and_then(|p| p.graph.as_ref()).filter(|g| g.1 == crate::section_graph::seams_open());
+        if let (true, Some(g)) = (crate::section_graph::wanted() && mesh.is_some(), pre_graph) {
+            self.graph.insert(key, crate::section_graph::Entry { vis: g.0.vis.clone(), spill: g.0.spill });
+        } else if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
             let (vis, spill) = crate::frame_log::span("graph_build", || {
                 let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
@@ -892,19 +938,21 @@ impl WorldRenderer {
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
         }
         if let Some(old) = self.sections.remove(&key) {
-            self.sink.remove_section(key, old);
+            crate::frame_log::span("rp_remove", || self.sink.remove_section(key, old));
         }
         self.section_anim.remove(&key);
         if let Some(m) = mesh {
             self.section_anim.insert(key, m.anim.unwrap_or([crate::anim_lazy::ALL; 2]));
-            let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()], prepared: [m.prepared[0].as_ref(), m.prepared[1].as_ref()] });
+            let handle = crate::frame_log::span("rp_sink", || {
+                self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()], prepared: [m.prepared[0].as_ref(), m.prepared[1].as_ref()] })
+            });
             self.sections.insert(key, handle);
         }
         // (the slot that holds this section now, if the window holds its column)
         if let Some(i) = self.slot_index(key) {
             if let Some(slot) = self.slots.get(i) {
                 if slot.origin == (key.0 << 4, key.1 << 4, key.2 << 4) {
-                    self.refresh_slot(i);
+                    crate::frame_log::span("rp_slot", || self.refresh_slot(i));
                     // SOD-6: quads that blocked and are gone or changed may open a line of sight (quads that come where there were none only block more)
                     let slot = &self.slots[i];
                     let now = if slot.lists[0] != 0 { slot.graph.vis.as_deref() } else { None };
@@ -969,51 +1017,23 @@ impl WorldRenderer {
 
     /// `Arrays.sort(sortedChunks, new DistanceChunkSorter(camera))` (a stable merge sort).
     fn sort_by_distance(&mut self, cam: (f64, f64, f64)) {
-        let slots = &self.slots;
-        let cmp = |a: usize, b: usize| -> i32 {
-            let d = |s: usize| {
-                let o = slots[s].origin;
-                let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
-                x * x + y * y + z * z
-            };
-            ((d(a) - d(b)) * 1024.0) as i32
+        // (PERF-STREAM: each slot's distance once, kept next to its slot, and the adaptive stable sort where it is provably the same order:
+        // see `distance_sort`; RD 32 sorts 67600 slots every 4 blocks moved: 5.5 ms before, ~2.5 ms now)
+        let dist_of = |o: (i32, i32, i32)| {
+            let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
+            x * x + y * y + z * z
         };
-        let mut v = std::mem::take(&mut self.sorted);
-        let mut tmp = v.clone();
-        let n = v.len();
-        let mut width = 1;
-        while width < n {
-            let mut i = 0;
-            while i < n {
-                let mid = (i + width).min(n);
-                let hi = (i + 2 * width).min(n);
-                let (mut l, mut r, mut k) = (i, mid, i);
-                while l < mid && r < hi {
-                    if cmp(v[r], v[l]) < 0 {
-                        tmp[k] = v[r];
-                        r += 1;
-                    } else {
-                        tmp[k] = v[l];
-                        l += 1;
-                    }
-                    k += 1;
-                }
-                while l < mid {
-                    tmp[k] = v[l];
-                    l += 1;
-                    k += 1;
-                }
-                while r < hi {
-                    tmp[k] = v[r];
-                    r += 1;
-                    k += 1;
-                }
-                i += 2 * width;
-            }
-            std::mem::swap(&mut v, &mut tmp);
-            width *= 2;
+        let mut v = std::mem::take(&mut self.sort_dist);
+        v.clear();
+        v.extend(self.sorted.iter().map(|&s| (dist_of(self.slots[s].origin), s)));
+        let mut tmp = std::mem::take(&mut self.sort_tmp);
+        distance_sort(&mut v, &mut tmp);
+        crate::frame_log::count("#sort_n", v.len() as u64);
+        for (dst, &(_, s)) in self.sorted.iter_mut().zip(v.iter()) {
+            *dst = s;
         }
-        self.sorted = v;
+        self.sort_tmp = tmp;
+        self.sort_dist = v;
         self.listed.valid = false;
     }
 
@@ -1052,8 +1072,8 @@ impl WorldRenderer {
         let d = (pos.0 - self.prev_cam.0, pos.1 - self.prev_cam.1, pos.2 - self.prev_cam.2);
         if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 > 16.0 {
             self.prev_cam = pos;
-            self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32);
-            self.sort_by_distance(pos);
+            crate::frame_log::span("sort_chunks", || self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
+            crate::frame_log::span("sort_dist", || self.sort_by_distance(pos));
         }
         // SOD-8: the first pass of the frame (the opaque layer) makes the sprites current for all of the frame's terrain passes
         if pass == 0 && crate::anim_lazy::active() {
@@ -1081,7 +1101,9 @@ impl WorldRenderer {
         draws.clear();
         // (PERF-1: only the slots that have a list in this layer, in the order of `sorted`)
         let order: &[usize] = if draw_lists() {
-            self.ensure_listed();
+            if !self.listed.valid {
+                crate::frame_log::span("listed", || self.ensure_listed());
+            }
             if list_check() {
                 assert_eq!(self.listed.by_layer[pass], self.scan_listed(pass), "PERF-1: the layer {pass} list differs from the scan of the window");
             }
@@ -1137,7 +1159,7 @@ impl WorldRenderer {
     /// SOD-6 switched on while the game runs: the sections meshed from now on have their faces (`wants_faces`).
     pub fn ensure_faces(&mut self, atlas: &Atlas) {
         if self.opaque.is_none() && wants_faces() {
-            self.opaque = Some(crate::occlusion::OpaqueMap::from_atlas(atlas));
+            self.opaque = Some(std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(atlas)));
         }
     }
 
@@ -1654,6 +1676,136 @@ pub fn draw_outline(bounds: [f64; 6], cam: (f64, f64, f64)) {
     }
 }
 
+/// `DistanceChunkSorter.compare`: `(int) ((d(a) - d(b)) * 1024.0)`, negative when `a` goes first.
+fn distance_cmp(da: f64, db: f64) -> i32 {
+    ((da - db) * 1024.0) as i32
+}
+
+/// `Arrays.sort(sortedChunks, new DistanceChunkSorter(camera))` over `(distance, slot)` pairs in the previous order: the order of the stable
+/// bottom-up merge sort the port was made with ([`merge_sort_distances`]), found (PERF-STREAM) by the standard library's adaptive stable sort by
+/// distance plus a replay of the merges inside each group of near ties.
+///
+/// The comparator truncates `(da - db) * 1024`, so two sections less than 1/1024 apart compare equal while each may differ from a third: not an
+/// ordering, and the merge sort's answer depends on its own steps. Sorted by distance, cut the list wherever two neighbours compare as "before"
+/// through the comparator itself: the float subtraction, the product and the truncation are monotone, so every element of a group then compares
+/// "before" every element of a later group, and the merges, which keep their runs grouped, put the groups in this order. Inside a group the merges
+/// decide between two of its elements exactly as they would with the others removed, except that the runs are the blocks of the WHOLE list
+/// (positions `k * 2w ..`), so a group of near ties is merged again by the original positions of its elements ([`merge_group`]); a group of equal
+/// distances, or of distances all within 1/1024 of each other (the comparator says equal for every pair), keeps the previous order (the merge
+/// sort takes the left run on equality). The previous order is nearly sorted after a move of 4 blocks, which the adaptive sort takes fast
+/// (RD 32: 67600 slots in 2 ms; the merge sort took 5.5 ms).
+fn distance_sort(v: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) {
+    let n = v.len();
+    // (the distance and the position in the previous order)
+    tmp.clear();
+    tmp.extend(v.iter().enumerate().map(|(i, p)| (p.0, i)));
+    tmp.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut groups, mut grouped) = (0u64, 0u64);
+    let mut i = 0;
+    while i < n {
+        let mut j = i + 1;
+        let mut near = false;
+        while j < n && distance_cmp(tmp[j - 1].0, tmp[j].0) >= 0 {
+            near |= tmp[j - 1].0 != tmp[j].0;
+            j += 1;
+        }
+        if near {
+            if distance_cmp(tmp[i].0, tmp[j - 1].0) == 0 {
+                // (the whole group compares equal, its ends too: usually distances equal but for the last bit of the float sums; equal
+                // elements keep the previous order in every merge)
+                tmp[i..j].sort_unstable_by_key(|e| e.1);
+            } else {
+                groups += 1;
+                grouped += (j - i) as u64;
+                merge_group(&mut tmp[i..j], n);
+            }
+        }
+        i = j;
+    }
+    crate::frame_log::count("#sort_groups", groups);
+    crate::frame_log::count("#sort_grouped", grouped);
+    for t in tmp.iter_mut() {
+        t.1 = v[t.1].1;
+    }
+    std::mem::swap(v, tmp);
+}
+
+/// The bottom-up merges of a list of `n` restricted to one group of near ties (`(distance, position in the list)`): the group's elements in the
+/// order the whole list's merge sort gives them (see [`distance_sort`]).
+fn merge_group(group: &mut [(f64, usize)], n: usize) {
+    group.sort_by_key(|e| e.1);
+    // (each run: its block at this width, and its elements)
+    let mut runs: Vec<(usize, Vec<(f64, usize)>)> = group.iter().map(|&e| (e.1, vec![e])).collect();
+    let mut width = 1;
+    while width < n {
+        let mut next = Vec::with_capacity(runs.len());
+        let mut it = runs.into_iter().peekable();
+        while let Some((block, left)) = it.next() {
+            if block & 1 == 0 && it.peek().is_some_and(|r| r.0 == block + 1) {
+                let (_, right) = it.next().unwrap();
+                let mut out = Vec::with_capacity(left.len() + right.len());
+                let (mut l, mut r) = (0, 0);
+                while l < left.len() && r < right.len() {
+                    if distance_cmp(right[r].0, left[l].0) < 0 {
+                        out.push(right[r]);
+                        r += 1;
+                    } else {
+                        out.push(left[l]);
+                        l += 1;
+                    }
+                }
+                out.extend_from_slice(&left[l..]);
+                out.extend_from_slice(&right[r..]);
+                next.push((block >> 1, out));
+            } else {
+                next.push((block >> 1, left));
+            }
+        }
+        runs = next;
+        width *= 2;
+    }
+    let mut k = 0;
+    for (_, run) in runs {
+        for e in run {
+            group[k] = e;
+            k += 1;
+        }
+    }
+}
+
+/// The bottom-up stable merge sort the port was made with, through `distance_cmp`: the reference of `distance_sort` (its tests).
+#[cfg(test)]
+fn merge_sort_distances(v: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) {
+    tmp.clear();
+    tmp.extend_from_slice(v);
+    let n = v.len();
+    let mut width = 1;
+    while width < n {
+        let mut i = 0;
+        while i < n {
+            let mid = (i + width).min(n);
+            let hi = (i + 2 * width).min(n);
+            let (mut l, mut r, mut k) = (i, mid, i);
+            while l < mid && r < hi {
+                if distance_cmp(v[r].0, v[l].0) < 0 {
+                    tmp[k] = v[r];
+                    r += 1;
+                } else {
+                    tmp[k] = v[l];
+                    l += 1;
+                }
+                k += 1;
+            }
+            tmp[k..k + (mid - l)].copy_from_slice(&v[l..mid]);
+            k += mid - l;
+            tmp[k..k + (hi - r)].copy_from_slice(&v[r..hi]);
+            i += 2 * width;
+        }
+        std::mem::swap(v, tmp);
+        width *= 2;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1706,6 +1858,19 @@ mod tests {
         }
     }
 
+    /// A sink that takes uploads (PERF-STREAM's test of `replace`): every section gets a handle, nothing is drawn.
+    #[derive(Default)]
+    struct Takes(u32);
+
+    impl TerrainSink for Takes {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            self.0 += 1;
+            SectionHandle([self.0, 0])
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+    }
+
     impl WorldRenderer {
         /// The test's stand-in for `replace`'s last step: the slot that holds `key` copies its lists.
         fn replace_slot_of(&mut self, key: (i32, i32, i32)) {
@@ -1740,6 +1905,8 @@ mod tests {
             sy_count: 16,
             slots: Vec::new(),
             sorted: Vec::new(),
+            sort_dist: Vec::new(),
+            sort_tmp: Vec::new(),
             listed: Listed::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -2094,6 +2261,135 @@ mod tests {
     #[test]
     fn the_layer_lists_match_the_scan_of_a_tall_window() {
         layer_lists_match_the_scan(-8, 40);
+    }
+
+    /// PERF-STREAM: the distance sort with each slot's distance computed once gives the order of the comparator that computes both
+    /// distances in every comparison (`DistanceChunkSorter`, ported first), from the same previous order, camera after camera.
+    #[test]
+    fn the_distance_sort_keeps_its_order_with_the_distances_made_once() {
+        fn reference(prev: &[usize], slots: &[Slot], cam: (f64, f64, f64)) -> Vec<usize> {
+            let cmp = |a: usize, b: usize| -> i32 {
+                let d = |s: usize| {
+                    let o = slots[s].origin;
+                    let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
+                    x * x + y * y + z * z
+                };
+                ((d(a) - d(b)) * 1024.0) as i32
+            };
+            let mut v = prev.to_vec();
+            let mut tmp = v.clone();
+            let n = v.len();
+            let mut width = 1;
+            while width < n {
+                let mut i = 0;
+                while i < n {
+                    let mid = (i + width).min(n);
+                    let hi = (i + 2 * width).min(n);
+                    let (mut l, mut r, mut k) = (i, mid, i);
+                    while l < mid && r < hi {
+                        if cmp(v[r], v[l]) < 0 {
+                            tmp[k] = v[r];
+                            r += 1;
+                        } else {
+                            tmp[k] = v[l];
+                            l += 1;
+                        }
+                        k += 1;
+                    }
+                    tmp[k..k + (mid - l)].copy_from_slice(&v[l..mid]);
+                    k += mid - l;
+                    tmp[k..k + (hi - r)].copy_from_slice(&v[r..hi]);
+                    i += 2 * width;
+                }
+                std::mem::swap(&mut v, &mut tmp);
+                width *= 2;
+            }
+            v
+        }
+        let mut r = headless_with(0, Box::new(Rec::default()));
+        r.set_section_range(0, 16);
+        // (cameras on block centres and section centres give equal distances and near ties)
+        let cams: [(f64, f64, f64); 7] = [(200.0, 70.0, 200.0), (204.5, 70.0, 200.0), (208.0, 72.0, 196.0), (8.0, 8.0, 8.0), (-100.25, 63.1, 371.9), (-96.0, 64.0, 376.0), (1.0e5 + 0.5, 90.0, -3.0e4)];
+        for cam in cams {
+            r.sort_chunks(cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
+            let prev = r.sorted.clone();
+            let want = reference(&prev, &r.slots, cam);
+            r.sort_by_distance(cam);
+            assert_eq!(r.sorted, want, "camera {cam:?}");
+        }
+        assert!(r.sorted.len() > 10_000);
+    }
+
+    /// PERF-STREAM: the adaptive sort with the merges replayed inside the groups of near ties (under 1/1024 apart, where the comparator is not
+    /// an ordering) gives the merge sort's order on any input.
+    #[test]
+    fn the_distance_sort_falls_back_to_the_merge_sort_on_near_ties() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..3000 {
+            let n = 1 + (next() % if round % 10 == 0 { 3000 } else { 300 }) as usize;
+            let v: Vec<(f64, usize)> = (0..n)
+                .map(|i| {
+                    let base = (next() % 40) as f64 * 16.0;
+                    // some exact ties, some near ties (chains of them a ten-thousandth apart), most far apart
+                    let d = match next() % 10 {
+                        0 => base,
+                        1 | 2 => base + (next() % 8) as f64 * 0.0003,
+                        _ => base + (next() % 1000) as f64 * 0.37,
+                    };
+                    (d, i)
+                })
+                .collect();
+            let mut want = v.clone();
+            merge_sort_distances(&mut want, &mut Vec::new());
+            let mut got = v.clone();
+            distance_sort(&mut got, &mut Vec::new());
+            assert_eq!(got.iter().map(|p| p.1).collect::<Vec<_>>(), want.iter().map(|p| p.1).collect::<Vec<_>>(), "round {round}");
+        }
+        // a near tie the comparator cannot order: the fallback gives the merge sort's answer
+        let v = vec![(1.0005, 0), (1.0, 1), (1.0009, 2), (1.0002, 3)];
+        let mut want = v.clone();
+        merge_sort_distances(&mut want, &mut Vec::new());
+        let mut got = v;
+        distance_sort(&mut got, &mut Vec::new());
+        assert_eq!(got, want);
+    }
+
+    /// PERF-STREAM: a section whose culling facts the meshing worker made (`PreCull`) gets the occlusion masks and the section graph entry the
+    /// renderer makes itself from the layers; one made with another map is scanned again.
+    #[test]
+    fn the_culling_facts_made_on_the_worker_are_the_renderers() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let w = crate::mesh_bench::biome_world("forest", 4, 2);
+        let map = std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(&atlas));
+        let other = std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(&atlas));
+        let mut plain = headless_with(0, Box::<Takes>::default());
+        let mut pre = headless_with(0, Box::<Takes>::default());
+        plain.opaque = Some(map.clone());
+        pre.opaque = Some(map.clone());
+        let mut with_masks = 0;
+        for (i, &key) in w.keys.iter().enumerate() {
+            let Some(mut m) = compile_chunk(&w.chunks, &atlas, &colors, true, 2, true, key) else { continue };
+            plain.replace(key, Some(&m));
+            // every fifth with a map that is not the renderer's: not used
+            let used = if i % 5 == 0 { &other } else { &map };
+            m.pre = Some(Box::new(PreCull::make([m.layers[0].as_ref(), m.layers[1].as_ref()], used)));
+            pre.replace(key, Some(&m));
+            let bits = |r: &WorldRenderer| r.occ.get(&key).map(|f| (0..6).map(|d| f.dir_bits(d).copied()).collect::<Vec<_>>());
+            assert_eq!(bits(&plain), bits(&pre), "{key:?}: the masks");
+            with_masks += usize::from(plain.occ.contains_key(&key));
+            let g = |r: &WorldRenderer| r.graph.get(&key).map(|e| (e.vis.as_deref().map(|v| format!("{v:?}")), e.spill));
+            assert_eq!(g(&plain), g(&pre), "{key:?}: the section graph entry");
+        }
+        assert!(with_masks > 10, "{with_masks} sections with faces");
     }
 
     fn layer_lists_match_the_scan(min_sy: i32, rows: i32) {

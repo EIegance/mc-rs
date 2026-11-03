@@ -85,9 +85,12 @@ fn client_layer_on() -> bool {
 /// The fill budget (chunk-load-speed): while a fill is running (many sections waiting) `update_chunks` meshes for a time budget
 /// of the main thread per frame instead of the vanilla count (one `compileChunks` call at "max" frame rate, the rest of a cap's
 /// 8 ms otherwise, which a slow frame has spent already). With the meshes made ahead a call costs ~0.1 ms (integrate and upload),
-/// so the budget is 15 to 60 sections a frame. The budget is a share of the frame (1.5 to 6 ms, `budget_ms`): a fast frame takes a small hitch,
+/// so the budget is 15 to 60 sections a frame. The budget is a share of the frame (0.5 to 6 ms, `budget_ms`): a fast frame takes a small hitch,
 /// not 6 ms, and out-of-view sections get only a third of it once the ones in view are done. Which sections are picked, in which order, is
 /// unchanged (`take_next`), and with nothing waiting the vanilla deadline is used as before.
+/// PERF-STREAM: the share is taken of the frame WITHOUT its meshing (the smoothed frame minus the time `compile_dirty` took in it), so a fill
+/// does not lengthen its own budget: at 800 fps (1.2 ms frames) the frame gets ~0.8 ms of meshing, not 1.5 ms; at 60 fps the same 6 ms as before.
+/// (With the misses meshed on the workers, `mesh_defer.rs`, the main thread only integrates: ~0.05 to 0.15 ms a section.)
 mod fill_budget {
     use std::time::{Duration, Instant};
 
@@ -95,11 +98,13 @@ mod fill_budget {
     pub const BACKLOG: usize = 64;
     /// The most main-thread time one frame spends on meshing while a fill runs (ms). Frames stay far under 33 ms.
     pub const MAX_BUDGET_MS: f64 = 6.0;
-    /// The least (ms): a fast frame (500 per second and more) takes a meshing hitch of this size, not the whole maximum (measured 2026-11-01: a 6 ms budget
-    /// made 1300 frames of 800 over 5 ms while flying into new terrain; 1.5 ms made 120, the fill reached the same share of its sections at the same second).
-    pub const MIN_BUDGET_MS: f64 = 1.5;
-    /// The share of a frame (its smoothed length) the meshing may take: a 60 fps frame gets the maximum, a 500 fps frame the minimum.
-    pub const SHARE: f64 = 0.4;
+    /// The least (ms): a fast frame (1000 per second and more) takes a meshing hitch of this size, not the whole maximum (measured 2026-11-01: a 6 ms budget
+    /// made 1300 frames of 800 over 5 ms while flying into new terrain; 1.5 ms made 120, the fill reached the same share of its sections at the same second;
+    /// PERF-STREAM 2026-11-03: with the misses on the workers 0.5 ms keeps the fill as fast, see docs/decisions/pending/perf-stream.md).
+    pub const MIN_BUDGET_MS: f64 = 0.5;
+    /// The share of a frame without its meshing (smoothed) the meshing may take: a 60 fps frame gets the maximum, a 1000+ fps frame the minimum.
+    /// (2/3 of the frame without meshing is the 0.4 of the whole frame the budget was before PERF-STREAM, at a frame that uses all of it.)
+    pub const SHARE: f64 = 2.0 / 3.0;
     /// The part of the budget out-of-view sections may use in a frame: the sections in view are meshed first (`DirtyChunkSorter`), and once a call took
     /// none, the frame is not spent on what nobody sees (the invisible ones follow in the next frames).
     pub const INVISIBLE_SHARE: f64 = 0.35;
@@ -107,13 +112,39 @@ mod fill_budget {
     thread_local! {
         /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
         static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// The smoothed frame length (ms) and when `deadline` was last called.
+        /// The smoothed frame length without its meshing (ms) and when `deadline` was last called.
         static FRAME: std::cell::Cell<(f64, Option<Instant>)> = const { std::cell::Cell::new((16.0, None)) };
+        /// The meshing time of the frame since the last `deadline` (ms, [`spent`]).
+        static SPENT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     }
 
-    /// The meshing budget (ms) for frames of `frame_ms`: [`SHARE`] of the frame between the minimum and the maximum.
-    pub fn budget_ms(frame_ms: f64) -> f64 {
-        (frame_ms * SHARE).clamp(MIN_BUDGET_MS, MAX_BUDGET_MS)
+    /// The tunables (`MC_FILL_SHARE`, `MC_FILL_MIN_MS`, `MC_FILL_MAX_MS`: A/B runs) or the constants.
+    fn tuned() -> (f64, f64, f64) {
+        static T: std::sync::OnceLock<(f64, f64, f64)> = std::sync::OnceLock::new();
+        *T.get_or_init(|| {
+            let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+            (env("MC_FILL_SHARE", SHARE), env("MC_FILL_MIN_MS", MIN_BUDGET_MS), env("MC_FILL_MAX_MS", MAX_BUDGET_MS))
+        })
+    }
+
+    /// The meshing budget (ms) for frames of `base_ms` without their meshing: [`SHARE`] of it between the minimum and the maximum.
+    pub fn budget_ms(base_ms: f64) -> f64 {
+        let (share, min, max) = tuned();
+        budget_with(base_ms, share, min, max)
+    }
+
+    fn budget_with(base_ms: f64, share: f64, min: f64, max: f64) -> f64 {
+        (base_ms * share).clamp(min, max.max(min))
+    }
+
+    /// The frame's meshing took `ms` (`compile_dirty`'s wall time): left out of the frame length the budget follows.
+    pub fn spent(ms: f64) {
+        SPENT.set(SPENT.get() + ms.max(0.0));
+    }
+
+    /// The length of a frame without its meshing: `dt_ms` less the `spent_ms` of meshing in it (at least a tenth of a millisecond).
+    pub fn base_of(dt_ms: f64, spent_ms: f64) -> f64 {
+        (dt_ms - spent_ms).max(0.1)
     }
 
     /// The time out-of-view sections may use in a frame whose budget is `budget_ms` (ms).
@@ -143,8 +174,9 @@ mod fill_budget {
     pub fn deadline(vanilla: Option<Instant>, now: Instant, waiting: usize) -> Option<Instant> {
         let (mut frame_ms, last) = FRAME.get();
         if let Some(t) = last {
-            frame_ms = smooth(frame_ms, now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+            frame_ms = smooth(frame_ms, base_of(now.saturating_duration_since(t).as_secs_f64() * 1000.0, SPENT.get()));
         }
+        SPENT.set(0.0);
         FRAME.set((frame_ms, Some(now)));
         let mut active = ACTIVE.get();
         let d = deadline_with(&mut active, vanilla, now, waiting, budget_ms(frame_ms));
@@ -171,7 +203,7 @@ mod fill_budget {
 
         /// A frame loop in virtual time: `render_ms` of drawing per frame (the frame is at least `1000 / fps` ms), then the
         /// compile loop of `compile_dirty` (one call at least, more while the deadline has not passed) at `call_ms` a call.
-        /// Returns the seconds until `n` sections are meshed and the longest frame in ms.
+        /// Returns the seconds until `n` sections are meshed and the longest frame in ms (after the first 30: the smoothed length starts at 16 ms).
         fn fill(n: usize, fps: f64, render_ms: f64, call_ms: f64, capped: bool) -> (f64, f64) {
             let t0 = Instant::now();
             let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
@@ -180,11 +212,14 @@ mod fill_budget {
             let mut last_render_end = 0.0f64;
             let mut active = false;
             let mut frame_ms = 16.0f64;
+            let mut frames = 0;
             while left > 0 {
+                frames += 1;
                 let frame_start = now;
                 now += render_ms;
                 let vanilla = capped.then(|| at(last_render_end + 1000.0 / 120.0));
-                let dl = deadline_with(&mut active, vanilla, at(now), left, budget_ms(frame_ms));
+                let dl = deadline_with(&mut active, vanilla, at(now), left, budget_with(frame_ms, SHARE, MIN_BUDGET_MS, MAX_BUDGET_MS));
+                let mesh_start = now;
                 loop {
                     now += call_ms;
                     left -= 1;
@@ -198,8 +233,10 @@ mod fill_budget {
                 }
                 last_render_end = now;
                 now = now.max(frame_start + min_frame);
-                worst = worst.max(now - frame_start);
-                frame_ms = smooth(frame_ms, now - frame_start);
+                if frames > 30 {
+                    worst = worst.max(now - frame_start);
+                }
+                frame_ms = smooth(frame_ms, base_of(now - frame_start, last_render_end - mesh_start));
             }
             (now / 1000.0, worst)
         }
@@ -236,16 +273,26 @@ mod fill_budget {
             assert_eq!(deadline_with(&mut a, None, now, 0, 6.0), None, "an empty queue ends it");
             assert_eq!(deadline_with(&mut a, None, now, 3, 6.0), None);
             // a fast frame gets the small budget
-            assert_eq!(deadline_with(&mut a, None, now, 500, budget_ms(1.7)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
+            let b = |base: f64| budget_with(base, SHARE, MIN_BUDGET_MS, MAX_BUDGET_MS);
+            assert_eq!(deadline_with(&mut a, None, now, 500, b(0.5)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
         }
 
         #[test]
         fn the_budget_follows_the_frame_between_its_bounds() {
-            assert_eq!(budget_ms(1.7), MIN_BUDGET_MS, "600 fps");
-            assert_eq!(budget_ms(16.7), MAX_BUDGET_MS, "60 fps");
-            assert_eq!(budget_ms(100.0), MAX_BUDGET_MS);
-            assert!((budget_ms(8.0) - 3.2).abs() < 1e-9, "125 fps");
-            assert!(invisible_ms(budget_ms(1.7)) < 0.6 && invisible_ms(MAX_BUDGET_MS) < 2.2);
+            let b = |base: f64| budget_with(base, SHARE, MIN_BUDGET_MS, MAX_BUDGET_MS);
+            assert_eq!(b(0.5), MIN_BUDGET_MS, "2000 fps");
+            assert!((b(1.2) - 0.8).abs() < 1e-9, "800 fps: under a millisecond, not the 1.5 ms of before");
+            assert_eq!(b(10.7), MAX_BUDGET_MS, "60 fps with 6 ms of meshing: the same 6 ms as before");
+            assert_eq!(b(100.0), MAX_BUDGET_MS);
+            assert!((b(4.8) - 3.2).abs() < 1e-9, "125 fps whose frame has 3.2 ms of meshing: the 3.2 ms it had before");
+            assert!(invisible_ms(b(1.2)) < 0.3 && invisible_ms(MAX_BUDGET_MS) < 2.2);
+            // the tunables: a share, a floor that wins over the share, a maximum under the floor is the floor
+            assert_eq!(budget_with(10.0, 0.1, 0.5, 6.0), 1.0);
+            assert_eq!(budget_with(1.0, 0.1, 0.5, 6.0), 0.5);
+            assert_eq!(budget_with(100.0, 1.0, 2.0, 1.0), 2.0);
+            // the meshing of a frame is left out of the length the budget follows (a fill does not feed its own budget)
+            assert_eq!(base_of(2.0, 0.8), 1.2);
+            assert_eq!(base_of(2.0, 5.0), 0.1, "a clock step never gives a zero or negative frame");
             // the smoothed length follows the frames and a pause does not run away
             let mut f = 16.0;
             for _ in 0..40 {
@@ -257,6 +304,10 @@ mod fill_budget {
 
         #[test]
         fn a_fill_takes_the_same_frames_at_any_frame_rate() {
+            // (a fast PC: 1.2 ms of drawing, unlimited; the frames of the fill stay under 2.5 times that)
+            let (t_fast_pc, w_fast_pc) = fill(6000, 5000.0, 1.2, 0.1, false);
+            assert!(w_fast_pc <= 1.2 + 0.8 + 0.1 + 1e-6, "800 fps: frames of {w_fast_pc} ms");
+            assert!(t_fast_pc < 9.0, "800 fps: {t_fast_pc} s");
             // 0.1 ms a call (a mesh made ahead): ~60 sections in a 6 ms budget; the frame rate only sets how long a frame is
             let n = 6000;
             let (t_slow, w_slow) = fill(n, 30.0, 27.0, 0.1, true);
@@ -501,6 +552,9 @@ pub struct Game {
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
     #[cfg(feature = "perf-layer")]
     mesh_ahead: Option<crate::mesh_ahead::MeshAhead>,
+    /// PERF-STREAM: picks waiting for their mesh worker instead of being meshed on the frame thread (`mesh_defer.rs`).
+    #[cfg(feature = "perf-layer")]
+    deferred: crate::mesh_defer::Deferred,
     /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
     mesh_hashes: Option<MeshHashes>,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
@@ -824,6 +878,8 @@ impl Game {
             mesh,
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
+            #[cfg(feature = "perf-layer")]
+            deferred: Default::default(),
             mesh_hashes: None,
             sneaking: false,
             zoom: crate::zoom::ZoomState::default(),
@@ -1604,6 +1660,8 @@ impl Game {
         if let Some(a) = self.mesh_ahead.as_mut() {
             a.clear();
         }
+        #[cfg(feature = "perf-layer")]
+        self.deferred.clear();
         if let Some(w) = self.world.as_ref() {
             let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
             for (x, z) in keys {
@@ -1622,6 +1680,8 @@ impl Game {
         if let Some(a) = self.mesh_ahead.as_mut() {
             a.clear();
         }
+        #[cfg(feature = "perf-layer")]
+        self.deferred.clear();
         match self.world.as_ref() {
             Some(w) => {
                 let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
@@ -1894,8 +1954,11 @@ impl Game {
             // `MCRS|Chunks` (HZ-2): the backlog and meshing rate the server's Auto chunk rate follows
             crate::chunk_pace_client::publish(self.mesh.len());
             // a running fill meshes for a time budget, not one call a frame (chunk-load-speed)
-            let deadline = fill_budget::deadline(deadline, std::time::Instant::now(), self.mesh.len() + self.mesh.held_len());
+            let deadline = fill_budget::deadline(deadline, std::time::Instant::now(), self.mesh.len() + self.mesh.held_len() + self.deferred_len());
+            let started = std::time::Instant::now();
             self.compile_dirty(false, deadline);
+            // (the frame's meshing time: the budget follows the frames without it)
+            fill_budget::spent(started.elapsed().as_secs_f64() * 1000.0);
         });
     }
 
@@ -2008,7 +2071,7 @@ impl Game {
     /// wait for the time budget), otherwise one `compileChunks` call, then more while the queue is not done and
     /// `deadline` (`renderTimeLimit`) is less than a second ahead and not passed.
     fn compile_dirty(&mut self, all: bool, deadline: Option<std::time::Instant>) {
-        if self.mesh.is_empty() || self.world.is_none() {
+        if (self.mesh.is_empty() && self.deferred_len() == 0) || self.world.is_none() {
             return;
         }
         // the performance layer (feature perf-layer): the picks of several `compileChunks` calls at once, compiled side
@@ -2025,6 +2088,17 @@ impl Game {
         #[cfg(not(feature = "perf-layer"))]
         let max_group = 1;
         let _ = ahead;
+        // PERF-STREAM: picks the workers have not meshed yet wait for them (`mesh_defer.rs`); the ones whose mesh is done since come
+        // first, in pick order (`all`: every one now)
+        #[cfg(feature = "perf-layer")]
+        let defer = ahead && !all && crate::mesh_defer::enabled();
+        #[cfg(feature = "perf-layer")]
+        let max_waiting = crate::mesh_defer::max_pending(mc_core::perf::config().workers);
+        // (the integration of what is done keeps to the frame's time limit; with none, one millisecond)
+        #[cfg(feature = "perf-layer")]
+        let deferred_limit = (!all).then(|| deadline.unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_millis(1)));
+        #[cfg(feature = "perf-layer")]
+        self.integrate_deferred(all, deferred_limit);
         let remaining_ms = |d: Option<std::time::Instant>| match d {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
             None => MESH_GROUP_MS,
@@ -2034,6 +2108,11 @@ impl Game {
         let mut invisible_spent_ms = 0.0f64;
         let mut last_visible: bool;
         loop {
+            // PERF-STREAM: enough picks wait for the workers; the rest stay in the queue, in order, for the next frames
+            #[cfg(feature = "perf-layer")]
+            if defer && self.deferred.len() >= max_waiting {
+                break;
+            }
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
             // of the frame's time limit instead of always being `workers` calls long
@@ -2055,36 +2134,13 @@ impl Game {
                 crate::mesh_order_log::camera(self.pos);
                 crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
                 let started = std::time::Instant::now();
+                #[cfg(feature = "perf-layer")]
+                let meshed = self.compile_picked(&take, defer);
+                #[cfg(not(feature = "perf-layer"))]
                 let meshed = self.compile_picked(&take);
                 crate::chunk_pace_client::compiled(take.len());
                 crate::frame_log::count("#sections", take.len() as u64);
-                for (key, mesh) in meshed {
-                    // `RenderChunk.updateCounter++` (a section compiled with blocks in it)
-                    if mesh.is_some() {
-                        crate::debug_info::chunk_update();
-                    }
-                    self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
-                    if let Some(hashes) = self.mesh_hashes.as_mut() {
-                        hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
-                    }
-                    self.renderer.replace(key, mesh.as_ref());
-                    // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
-                    // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
-                    if self.remote.is_some() {
-                        if let Some(w) = self.world.as_mut() {
-                            w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16);
-                        }
-                    }
-                }
-                // `RenderChunk.compile` asks the world for the block entity of every block that has one: a client that never got one
-                // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
-                if self.remote.is_some() {
-                    if let Some(w) = self.world.as_mut() {
-                        for &k in &take {
-                            create_block_entities(w, k);
-                        }
-                    }
-                }
+                self.integrate(meshed);
                 mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }
             if !last_visible {
@@ -2109,13 +2165,19 @@ impl Game {
                 }
             }
         }
+        // PERF-STREAM: what the workers finished while this frame picked (the jobs made at the head of their queue are often done by now)
+        #[cfg(feature = "perf-layer")]
+        if defer {
+            self.integrate_deferred(false, deferred_limit);
+        }
         // the performance layer: the sections the next calls will likely pick, meshed ahead from copies
         #[cfg(feature = "perf-layer")]
         if let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) {
-            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer(), opaque: self.renderer.opaque_map() };
             crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
+        self.mesh.clear_pick_kinds();
         self.count_mark_stats();
     }
 
@@ -2253,6 +2315,132 @@ impl Game {
         }
     }
 
+    /// Makes the meshes of one group drawable, in their order: `RenderChunk.compile`'s end (the counters, the queue's flags, the upload)
+    /// and the block entities the compile asks the world for.
+    fn integrate(&mut self, meshed: Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)>) {
+        if meshed.is_empty() {
+            return;
+        }
+        crate::frame_log::count("#integrated", meshed.len() as u64);
+        for (key, mesh) in &meshed {
+            let key = *key;
+            // `RenderChunk.updateCounter++` (a section compiled with blocks in it)
+            if mesh.is_some() {
+                crate::debug_info::chunk_update();
+            }
+            self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
+            if let Some(hashes) = self.mesh_hashes.as_mut() {
+                hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
+            }
+            crate::frame_log::span("mesh_upload", || self.renderer.replace(key, mesh.as_ref()));
+            // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
+            // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
+            if self.remote.is_some() {
+                if let Some(w) = self.world.as_mut() {
+                    w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16);
+                }
+            }
+        }
+        // `RenderChunk.compile` asks the world for the block entity of every block that has one: a client that never got one
+        // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
+        if self.remote.is_some() {
+            if let Some(w) = self.world.as_mut() {
+                for (k, _) in &meshed {
+                    create_block_entities(w, *k);
+                }
+            }
+        }
+    }
+
+    /// PERF-STREAM: the sections waiting for their worker (`mesh_defer.rs`).
+    #[cfg(feature = "perf-layer")]
+    fn deferred_len(&self) -> usize {
+        self.deferred.len()
+    }
+
+    #[cfg(not(feature = "perf-layer"))]
+    fn deferred_len(&self) -> usize {
+        0
+    }
+
+    /// PERF-STREAM: integrates the waiting sections whose job is done, in pick order, until `limit` (None: no limit); the rest wait on, unless
+    /// they have waited too long or their job keeps coming back stale (meshed here then). `all`: every one now (a done job's mesh, else meshed here).
+    #[cfg(feature = "perf-layer")]
+    fn integrate_deferred(&mut self, all: bool, limit: Option<std::time::Instant>) {
+        use crate::mesh_defer::{step, Deferred, Step};
+        if self.deferred.is_empty() {
+            return;
+        }
+        // (a few at a time, then the clock: the uploads are what costs)
+        const BATCH: usize = 4;
+        let now = std::time::Instant::now();
+        let mut list = self.deferred.take_all().into_iter();
+        let (mut inline, mut waited) = (0u64, 0u64);
+        loop {
+            let mut out = Vec::with_capacity(BATCH);
+            let mut exhausted = true;
+            {
+                let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) else {
+                    self.deferred.clear();
+                    return;
+                };
+                let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer(), opaque: self.renderer.opaque_map() };
+                let live = w.chunk_map();
+                let mesh_inline = |key| crate::frame_log::span("mesh_inline", || render_world::compile_chunk(live, &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key));
+                for mut e in list.by_ref() {
+                    let key = e.key;
+                    // (its column left while it waited: the queue dropped the column's sections, so does this)
+                    if w.chunk(key.0, key.2).is_none() {
+                        a.withdraw(key);
+                        continue;
+                    }
+                    let mut st = step(a.state(key), &e, now);
+                    if all && matches!(st, Step::Wait | Step::Rush) {
+                        st = Step::Inline;
+                    }
+                    match st {
+                        Step::Wait => {
+                            waited += 1;
+                            self.deferred.keep(e);
+                        }
+                        Step::Integrate => match a.take(key, live, &env) {
+                            Some(m) => out.push((key, m)),
+                            // (the copy was stale: the world changed under it without marking the section)
+                            None if !all && Deferred::retry(&mut e) && a.rush(key, live, &env) => self.deferred.keep(e),
+                            None => {
+                                inline += 1;
+                                out.push((key, mesh_inline(key)));
+                            }
+                        },
+                        Step::Rush if Deferred::retry(&mut e) && a.rush(key, live, &env) => self.deferred.keep(e),
+                        Step::Rush | Step::Inline => {
+                            a.withdraw(key);
+                            inline += 1;
+                            out.push((key, mesh_inline(key)));
+                        }
+                    }
+                    if out.len() == BATCH {
+                        exhausted = false;
+                        break;
+                    }
+                }
+            }
+            self.integrate(out);
+            if exhausted {
+                break;
+            }
+            // (the frame's time is up: the rest wait, in their order)
+            if limit.is_some_and(|l| std::time::Instant::now() >= l) {
+                for e in list {
+                    self.deferred.keep(e);
+                }
+                break;
+            }
+        }
+        crate::frame_log::count("#defer_inline", inline);
+        crate::frame_log::count("#defer_waiting", waited);
+    }
+
     /// The performance layer: makes the workers of `mesh_ahead` on first use (unless `MC_MESH_AHEAD=0` or the layer is
     /// off) and drops what they made for sections marked since. Whether they are on.
     #[cfg(feature = "perf-layer")]
@@ -2266,19 +2454,50 @@ impl Game {
             self.mesh.keep_touched();
         }
         let touched = self.mesh.take_touched();
+        // (a waiting section marked again is dirty again: it is picked again, its old job goes)
+        self.deferred.forget(&touched);
         self.mesh_ahead.as_mut().unwrap().forget(touched);
         true
     }
 
     /// The meshes of the sections one `compileChunks` call picked, in their order: a mesh made ahead where it is the
     /// one `compile_chunk` would make now (`mesh_ahead.rs`), the rest compiled now on this thread.
-    fn compile_picked(&mut self, take: &[(i32, i32, i32)]) -> Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)> {
+    /// PERF-STREAM (`defer`): a pick whose job is not done (or that has none) is left to a worker and waits in `deferred` instead of being
+    /// meshed here; it is not in the result.
+    #[cfg(feature = "perf-layer")]
+    fn compile_picked(&mut self, take: &[(i32, i32, i32)], defer: bool) -> Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)> {
         let w = self.world.as_ref().unwrap();
-        #[cfg(feature = "perf-layer")]
         if let Some(a) = self.mesh_ahead.as_mut() {
-            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer(), opaque: self.renderer.opaque_map() };
             let (u0, r0, l0) = (a.used, a.refused, a.late);
             let rev0 = crate::mesh_rev::rev_counts();
+            let mut kept: Vec<(i32, i32, i32)> = Vec::with_capacity(take.len());
+            if defer {
+                let now = std::time::Instant::now();
+                let mut n = 0u64;
+                for &k in take {
+                    // (an edit's section is meshed in its frame, as vanilla does: only fill waits for a worker)
+                    let wait = self.mesh.pick_is_fill(k)
+                        && match a.state(k) {
+                            crate::mesh_ahead::JobState::Done => false,
+                            crate::mesh_ahead::JobState::Busy => {
+                                a.note_waiting();
+                                true
+                            }
+                            crate::mesh_ahead::JobState::None => a.rush(k, w.chunk_map(), &env),
+                        };
+                    if wait {
+                        self.deferred.push(k, now);
+                        n += 1;
+                    } else {
+                        kept.push(k);
+                    }
+                }
+                crate::frame_log::count("#deferred", n);
+            } else {
+                kept.extend_from_slice(take);
+            }
+            let take = &kept[..];
             let ready: Vec<Option<Option<render_world::CompiledChunk>>> = crate::frame_log::span("ahead_take", || take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect());
             crate::frame_log::count("#ahead_used", a.used - u0);
             crate::frame_log::count("#ahead_refused", a.refused - r0);
@@ -2290,9 +2509,16 @@ impl Game {
             return take
                 .iter()
                 .zip(ready)
-                .map(|(&k, r)| (k, r.unwrap_or_else(|| render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, k))))
+                .map(|(&k, r)| (k, r.unwrap_or_else(|| crate::frame_log::span("mesh_inline", || render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, k)))))
                 .collect();
         }
+        render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, take)
+    }
+
+    /// The meshes of the sections one `compileChunks` call picked, in their order (without the performance layer: all compiled now).
+    #[cfg(not(feature = "perf-layer"))]
+    fn compile_picked(&mut self, take: &[(i32, i32, i32)]) -> Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)> {
+        let w = self.world.as_ref().unwrap();
         render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, take)
     }
 

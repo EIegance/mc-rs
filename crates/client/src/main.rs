@@ -112,6 +112,8 @@ mod map_render;
 mod main_priority;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
+#[cfg(feature = "perf-layer")]
+mod mesh_defer;
 mod mesh_rev;
 #[cfg(all(test, feature = "perf-layer"))]
 mod mesh_cost;
