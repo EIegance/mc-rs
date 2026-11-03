@@ -319,13 +319,26 @@ fn every_row_has_a_ui_page_and_a_category_of_that_page() {
     }
     assert!(UI_PAGES.iter().all(|p| p.in_game()) && !UiPage::Server.in_game());
     // no header without a row, no category twice
-    for page in UI_PAGES.iter().copied().chain([UiPage::Server]) {
+    for page in UI_PAGES.iter().copied().chain([UiPage::Sounds, UiPage::Server]) {
         let cats = page.categories();
         let unique: HashSet<_> = cats.iter().collect();
         assert_eq!(unique.len(), cats.len(), "{page:?} lists a category twice");
         for c in cats {
             assert!(SETTINGS.iter().any(|s| s.ui == page && s.category == *c), "{page:?} / {c} has no row");
         }
+    }
+}
+
+/// Music & Sounds is its own window (SET-UI follow-up): `ui_page_settings(UiPage::Sounds)` lists exactly the rows of the `Sounds` page, in
+/// their order, and no big page of the game lists one of them.
+#[test]
+fn music_and_sounds_is_its_own_window_with_only_its_page_rows() {
+    let window: Vec<&str> = ui_page_settings(UiPage::Sounds).iter().map(|s| s.key).collect();
+    let sounds: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Sounds && s.has_ui_row()).map(|s| s.key).collect();
+    assert!(!sounds.is_empty());
+    assert_eq!(window, sounds);
+    for page in UI_PAGES {
+        assert!(ui_page_settings(page).iter().all(|s| !window.contains(&s.key)), "{page:?} lists a sound row");
     }
 }
 
@@ -350,7 +363,7 @@ fn cost_tags_are_on_graphics_and_performance_rows_only() {
 #[test]
 fn the_ui_pages_list_every_game_row_once_in_category_order() {
     let mut seen = HashSet::new();
-    for page in UI_PAGES {
+    for page in UI_PAGES.into_iter().chain([UiPage::Sounds]) {
         let rows = ui_page_settings(page);
         assert!(!rows.is_empty(), "{page:?} is empty");
         let cats = page.categories();

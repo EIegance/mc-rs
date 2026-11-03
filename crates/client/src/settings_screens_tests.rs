@@ -101,9 +101,9 @@ fn the_sections_follow_the_categories_and_a_search_names_the_page() {
                 assert!(row.desc.starts_with(s.hint));
             }
         }
-        let found = model::search("sound", env);
+        let found = model::search("zoom", env);
         let sections = sections_of(&found, true, env, &v);
-        assert!(sections.iter().any(|s| s.header == "Interface: Sound"), "{:?}", sections.iter().map(|s| &s.header).collect::<Vec<_>>());
+        assert!(sections.iter().any(|s| s.header.starts_with("Interface: ")), "{:?}", sections.iter().map(|s| &s.header).collect::<Vec<_>>());
         assert!(sections.iter().all(|s| s.header.contains(": ")));
     }
 }
@@ -174,14 +174,14 @@ fn a_header_is_found_by_name_for_the_jump() {
     let v = Values::defaults(env);
     let g = layout::geometry(427, 240);
     let l = layout::build(&g, &sections_of(&model::ui_rows(UiPage::Interface, env), false, env, &v), &measure);
-    let (hud, sound) = (l.header_y("HUD").unwrap(), l.header_y("Sound").unwrap());
+    let (hud, last) = (l.header_y("HUD").unwrap(), l.header_y("Inventory Sorting").unwrap());
     assert_eq!(hud, 0);
-    assert!(sound > hud && l.header_y("Nope").is_none());
+    assert!(last > hud && l.header_y("Nope").is_none());
     // the jump clamps to the end of the list
-    assert!(layout::clamp_scroll(sound as f32, l.content_h, g.view_h()) <= layout::max_scroll(l.content_h, g.view_h()) as f32);
+    assert!(layout::clamp_scroll(last as f32, l.content_h, g.view_h()) <= layout::max_scroll(l.content_h, g.view_h()) as f32);
     // the control of a row of the section sits under its header
-    let first_sound = l.entries.iter().find(|e| e.y > sound && matches!(e.kind, Kind::Row(_))).unwrap();
-    assert_eq!(first_sound.y, sound + layout::HEADER_H);
+    let first_row = l.entries.iter().find(|e| e.y > last && matches!(e.kind, Kind::Row(_))).unwrap();
+    assert_eq!(first_row.y, last + layout::HEADER_H);
 }
 
 #[test]
@@ -241,8 +241,8 @@ fn every_screen_can_be_opened_by_name() {
 
 #[test]
 fn a_named_page_is_the_page_and_the_jump_the_old_pages_category() {
-    let s = SettingsScreen::at(UiPage::Interface, "Sound");
-    assert_eq!((s.page, s.jump), (UiPage::Interface, Some("Sound")));
+    let s = SettingsScreen::at(UiPage::Interface, "Camera");
+    assert_eq!((s.page, s.jump), (UiPage::Interface, Some("Camera")));
     let hub = SettingsScreen::page(UiPage::Gameplay);
     assert_eq!((hub.page, hub.jump), (UiPage::Gameplay, None));
     assert!(!hub.searching());

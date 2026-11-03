@@ -102,7 +102,7 @@ impl Screen for OptionsScreen {
                 104 => Some(Box::new(SnooperScreen::new())),
                 105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
                 Self::EXTENSIONS => Some(Box::new(crate::settings_screens::SettingsScreen::hub())),
-                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::settings_screens::SettingsScreen::at(mc_settings::UiPage::Interface, "Sound"))),
+                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::sound_screen::SoundScreen::open())),
                 200 => {
                     ctx.options.save();
                     return Action::Back;

@@ -47,6 +47,7 @@ mod settings_store;
 mod settings_layout;
 mod settings_model;
 mod settings_screens;
+mod sound_screen;
 #[cfg(test)]
 mod settings_registry_tests;
 mod fps_slider;

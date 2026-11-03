@@ -101,11 +101,13 @@ pub enum UiPage {
     Interface,
     Backports,
     World,
+    /// Music & Sounds: its own window, opened from Options (not a tab of `UI_PAGES`): the nine sound sliders of the `Sounds` page.
+    Sounds,
     /// The dedicated server's keys (Server Manager only; no page of the game).
     Server,
 }
 
-/// The pages of the game's screen, in the order of its tabs.
+/// The pages of the game's screen, in the order of its tabs (Music & Sounds is a window of its own, `UiPage::Sounds`).
 pub const UI_PAGES: [UiPage; 6] = [UiPage::Graphics, UiPage::Performance, UiPage::Gameplay, UiPage::Interface, UiPage::Backports, UiPage::World];
 
 impl UiPage {
@@ -118,6 +120,7 @@ impl UiPage {
             UiPage::Interface => "Interface",
             UiPage::Backports => "Backports",
             UiPage::World => "World",
+            UiPage::Sounds => "Music & Sounds",
             UiPage::Server => "Server",
         }
     }
@@ -143,9 +146,10 @@ impl UiPage {
             UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer"],
-            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Sound"],
+            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
+            UiPage::Sounds => &["Sound"],
             UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates"],
         }
     }
