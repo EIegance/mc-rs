@@ -49,11 +49,9 @@ fn enddragon_matches_oracle() {
 }
 
 /// `worldleftdragon` (ScenarioLeftdragon, D225): the player dies in the End and respawns in the overworld; the dragon's target is
-/// the object of a player that left the world. IGNORED: the first difference is not about the dragon (before it holds a stale
-/// target) but the overworld after the respawn from the End: tick 83, 47 pending scheduled ticks against the original's 40
-/// (a death in the End is not covered by another test; D225 records it).
+/// the object of a player that left the world. (Was ignored for a difference at tick 83, 47 pending scheduled ticks against the
+/// original's 40; identical since the portal soak's fixes, B4d.)
 #[test]
-#[ignore = "death in the End and the respawn into the overworld differ at tick 83 (scheduled ticks); see D225"]
 fn leftdragon_matches_oracle() {
     let total = run_end(
         "worldleftdragon.golden",

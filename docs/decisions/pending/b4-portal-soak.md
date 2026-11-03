@@ -26,9 +26,10 @@ forced; the portal cooldown is renewed while touching a portal; the End platform
 object's move goes on in the DESTINATION world at the scaled coordinates (End -> overworld at x*8: it reads and so generates chunks there, 4*289 draws of
 `World.random` for a spider on the chunk border: `b4endout2`); a made entity burns one Random and 3 `Math.random`.
 
-**Open.** `b4endout2` (tail in the destination world, see above); `b4mp2crowd` (tenth arrival onto the platform: pushes differ at ticks 66-71, suspect chunk
-section order); maps of two players in different dimensions (holder removal); `read_entity` panics on a "Riding" compound; a bobber touching an end portal
-panics; the death respawn path lacks `PlayerEntity.remove()` drops; `leftdragon` (scheduled ticks 47 vs 40) untouched.
+**Open (B4d, 2026-11-03).** Nothing of the original list is open any more: `b4endout2`, `b4mp2crowd` (B4b: the move tail in the destination), maps of two
+dimensions (B4c `b4cmap`), `read_entity` + `Riding` (B4b `b4ride`), the bobber in an end portal (B4b `b4bobber{,2}`), the respawn's `PlayerEntity.remove()` drops
+(B4b `b4qdead2`) and `leftdragon` (identical, un-ignored) all pass; all 35 `oracle_b4*` re-run identical. Last piece: the End EXIT (`leave_the_end`) did not call
+`PlayerEntity.remove()` (cursor stack + crafting grid drop in the End at once): fixed, oracle `b4qend`.
 
 **Mutants** (`tests/mutants/b4_portal_soak{,2,3}.py`, `remote.py mutate -n 2 --vm oracle`): 32 mutants of the transfer code, 19 killed. 3 equivalent
 (yaw of the arrival, `y = 50` before `place_at`, the old object's position before the NBT copy). 10 survive all 25 tests: ghost position of the leaving
