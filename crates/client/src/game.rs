@@ -121,6 +121,13 @@ mod fill_budget {
         budget_ms * INVISIBLE_SHARE
     }
 
+    /// Whether the frame's out-of-view budget (`budget_ms`) is used up: the last group had nothing in view and the groups like it have taken
+    /// `spent_ms`. The time spent on sections in view is not counted: out-of-view sections get a share of what is left, never before the
+    /// ones in view (PT10-FOV-FIRST).
+    pub fn invisible_spent_out(last_visible: bool, spent_ms: f64, budget_ms: f64) -> bool {
+        !last_visible && spent_ms >= budget_ms
+    }
+
     /// The smoothed frame length (ms) after a frame that took `dt_ms` (a long pause counts as 100 ms).
     pub fn smooth(prev_ms: f64, dt_ms: f64) -> f64 {
         0.8 * prev_ms + 0.2 * dt_ms.min(100.0)
@@ -195,6 +202,15 @@ mod fill_budget {
                 frame_ms = smooth(frame_ms, now - frame_start);
             }
             (now / 1000.0, worst)
+        }
+
+        #[test]
+        fn out_of_view_work_is_cut_by_its_own_time_only() {
+            // a group with a section in view never ends the frame's meshing, whatever it took
+            assert!(!invisible_spent_out(true, 50.0, 2.0));
+            // groups without one end it once they have used their share, not before: the time spent on the sections in view is not theirs
+            assert!(!invisible_spent_out(false, 1.9, 2.0));
+            assert!(invisible_spent_out(false, 2.0, 2.0));
         }
 
         #[test]
@@ -2013,8 +2029,9 @@ impl Game {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
             None => MESH_GROUP_MS,
         };
-        // (a running fill: the time out-of-view sections may use, from here)
-        let invisible_until = fill_budget::invisible_budget().map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0));
+        // (a running fill: the time out-of-view sections may use in this frame, and what the groups without a section in view have used so far)
+        let invisible_ms = fill_budget::invisible_budget();
+        let mut invisible_spent_ms = 0.0f64;
         let mut last_visible: bool;
         loop {
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
@@ -2033,6 +2050,7 @@ impl Game {
                 calls += 1;
             }
             last_visible = take.iter().any(|&k| self.mesh.is_visible(k));
+            let group_started = std::time::Instant::now();
             if !take.is_empty() {
                 crate::mesh_order_log::camera(self.pos);
                 crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
@@ -2069,6 +2087,9 @@ impl Game {
                 }
                 mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }
+            if !last_visible {
+                invisible_spent_ms += group_started.elapsed().as_secs_f64() * 1000.0;
+            }
             if done {
                 break;
             }
@@ -2082,8 +2103,8 @@ impl Game {
                 break;
             }
             // the sections in view come first (`DirtyChunkSorter`); once a call took none, only the invisible budget is left
-            if let Some(until) = invisible_until {
-                if now >= until && !last_visible {
+            if let Some(ms) = invisible_ms {
+                if fill_budget::invisible_spent_out(last_visible, invisible_spent_ms, ms) {
                     break;
                 }
             }
@@ -2218,6 +2239,10 @@ impl Game {
     /// "Chunk Fill: Fastest", read when the world is opened).
     #[cfg(feature = "perf-layer")]
     pub(crate) fn start_fill_gate(&mut self) {
+        if client_layer_on() {
+            // PT10-FOV-FIRST: a section waiting for its first compile is culled every frame (a fresh column is not "in view" by default)
+            self.mesh.set_pending_cull(true);
+        }
         if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
             // (lean marking: no compiles of columns that are not there, far re-marks out of view settle; `MC_MESH_LEAN=0` turns it off)
