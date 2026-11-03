@@ -31,7 +31,7 @@ PLACES = {
 }
 
 
-def medians(tag, warm, spin):
+def medians(tag, warm, spin, fly=0):
     """{column: median} over the frames of the measured phase of a frame log (steady frames only: cpu_total at least half the 90th percentile)."""
     lines = (pb.RESULTS / f"{tag}.frames").read_text(encoding="utf-8").splitlines()
     ni = next(i for i, l in enumerate(lines) if l.startswith("names "))
@@ -44,7 +44,7 @@ def medians(tag, warm, spin):
             continue
         v = [float(x) for x in p[1:]]
         v += [0.0] * (len(names) - len(v))
-        if warm <= v[ib] < warm + spin:
+        if (warm + spin <= v[ib] < warm + spin + fly) if fly else (warm <= v[ib] < warm + spin):
             rows.append(v)
     if not rows:
         return None
@@ -91,6 +91,8 @@ def main():
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--warm", type=int, default=0)
     ap.add_argument("--spin", type=int, default=500)
+    ap.add_argument("--fly", type=int, default=0, help="measure the flight phase instead (--spin 0): ticks of flight at --speed blocks per tick (walking 0.215)")
+    ap.add_argument("--speed", type=float, default=0.28)
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--label", default="run")
     ap.add_argument("--json", default="")
@@ -110,7 +112,7 @@ def main():
                 warm = a.warm or {12: 1500, 16: 2000}.get(view, 3500)
                 tag = f"gen-{a.label}-{place}-{view}-{rnd}"
                 cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--seed", str(seed), "--view", str(min(view, 32)),
-                       "--render", "0", "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(a.spin), "--fly", "0", "--timeout", "1500",
+                       "--render", "0", "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(a.spin), "--fly", str(a.fly), "--speed", str(a.speed), "--timeout", "1500",
                        "--env", "MC_GFX_RENDERER=vulkan", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", "MC_GPU_TIMER=1", "--env", "MC_GFX_FPS_LIMIT=unlimited"]
                 if a.gpupass:
                     cmd += ["--env", "MC_GPU_PASS=1"]
@@ -119,7 +121,7 @@ def main():
                 if gb.wait_idle(0):
                     print(f"{tag}: another client still runs, measured anyway", flush=True)
                 r = subprocess.run(cmd, capture_output=True, text=True)
-                m = medians(tag, warm, a.spin) if (pb.RESULTS / f"{tag}.frames").exists() else None
+                m = medians(tag, warm, a.spin, a.fly) if (pb.RESULTS / f"{tag}.frames").exists() else None
                 if m is None:
                     print(f"{tag}: no result\n{r.stdout[-1500:]}{r.stderr[-1500:]}", flush=True)
                     continue

@@ -16,6 +16,21 @@ thread_local! {
 /// Starts sampling the calling (main) thread every millisecond if `MC_PROFILE` is set.
 pub fn start() {
     let Some(dir) = std::env::var_os("MC_PROFILE") else { return };
+    if std::env::var_os("MC_PROFILE_FROM").is_some() {
+        return; // started by `poll` at that bench tick
+    }
+    let s = sampler::Sampler::start(1000);
+    RUNNING.with(|r| *r.borrow_mut() = Some((s, dir.into())));
+}
+
+/// With `MC_PROFILE_FROM=<bench tick>`: starts the sampling at the first frame at or after that tick of the bench path (so a profile covers
+/// the measured phase only, not the warm-up). Called once per frame on the main thread.
+pub fn poll() {
+    let Some(from) = std::env::var("MC_PROFILE_FROM").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+    if crate::bench::tick_index() < from || RUNNING.with(|r| r.borrow().is_some()) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("MC_PROFILE") else { return };
     let s = sampler::Sampler::start(1000);
     RUNNING.with(|r| *r.borrow_mut() = Some((s, dir.into())));
 }
