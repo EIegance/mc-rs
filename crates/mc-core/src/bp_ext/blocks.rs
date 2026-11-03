@@ -15,7 +15,7 @@ use crate::crafting::Grid;
 use crate::item::ItemStack;
 use crate::item_table::ItemProps;
 use mc_backports::{ids, Backports, Feature};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The first and last block id of the reserved range (`mc_backports::ids::BLOCK_RANGE`).
 pub const FIRST: i32 = 200;
@@ -386,7 +386,7 @@ pub fn survives_load(id: i32) -> bool {
 }
 
 /// The process-wide set the furnace reads (it has no world at hand): the server sets it with the other process flags.
-static ACTIVE: AtomicU32 = AtomicU32::new(0);
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
 
 /// Sets the process-wide set ([`crate::bp_ext::set_process_flags`]).
 pub fn set_active(b: Backports) {

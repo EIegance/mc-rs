@@ -323,7 +323,7 @@ impl World {
                 }
             }
         } else {
-            p.living.breath = 300;
+            p.living.breath = crate::bp_ext::air::out_of_water(self.backports.is(mc_backports::Feature::AirRefill), p.living.breath);
         }
         let (e, l) = (&mut p.base, &mut p.living);
         l.last_tilt = l.tilt;

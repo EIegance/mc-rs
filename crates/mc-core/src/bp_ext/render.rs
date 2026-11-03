@@ -5,13 +5,13 @@
 
 use mc_backports::{Backports, Feature};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-static BITS: AtomicU32 = AtomicU32::new(0);
+static BITS: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     /// A test's own set for its thread (the tests of one process run in parallel and must not see each other's).
-    static SCOPED: Cell<Option<u32>> = const { Cell::new(None) };
+    static SCOPED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Sets the process-wide set the mesher reads.

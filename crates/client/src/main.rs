@@ -2971,8 +2971,10 @@ impl App {
         // the GL call trace (feature gl-trace): the frame mark, right after the swap
         render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
-        // (`emu_thread`: the emulator worker's share of the frame that was just submitted)
-        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().and_then(|v| v.take_emu_stats()) {
+        // (`emu_thread`: the emulator worker's share of the frame that was just submitted; PERF-GEN: only the frame log reads these, so a run
+        // without `MC_FRAME_LOG` neither locks the terrain's statistics nor reads the worker's)
+        let logging = frame_log::enabled();
+        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().filter(|_| logging).and_then(|v| v.take_emu_stats()) {
             frame_log::count("#emu_worker_us", worker_us);
             frame_log::count("#emu_wait_us", wait_us);
             frame_log::count("#emu_syncs", syncs);
@@ -2980,7 +2982,7 @@ impl App {
             frame_log::count("emu_worker_cpu", worker_cycles);
         }
         // (the native terrain's recording cost and draw calls of the last frame that ended, SOD-7's bench)
-        if let Some((record_us, calls, cmds)) = vk_backend::terrain_frame_figures() {
+        if let Some((record_us, calls, cmds)) = if logging { vk_backend::terrain_frame_figures() } else { None } {
             frame_log::count("#terrain_record_us", record_us);
             frame_log::count("#terrain_calls", calls);
             frame_log::count("#terrain_cmds", cmds);

@@ -1986,14 +1986,22 @@ impl Game {
                 }
                 let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
                 cols.clear();
-                cols.extend(chunks.keys().copied());
-                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                 let (smin, scount) = self.mesh.span();
                 if crate::region_cull::enabled() {
                     // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
                     let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam).with_span(smin, scount);
-                    self.mesh.cull_classified(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
+                    let mut visible = visible;
+                    // (PERF-GEN-2: the loaded columns first, from the map itself; the cull gives each flags, so that more columns with flags than
+                    // loaded ones are the ones whose chunk is gone, which are looked for (a hash lookup per column) only then)
+                    self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    if self.mesh.flagged_columns() > chunks.len() {
+                        self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                        self.mesh.cull_classified_part(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    }
+                    self.mesh.end_cull();
                 } else {
+                    cols.extend(chunks.keys().copied());
+                    self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                     self.mesh.cull(cols.iter().flat_map(|&(x, z)| (smin..smin + scount).map(move |sy| (x, sy, z))), visible);
                 }
                 COLS.with(|c| *c.borrow_mut() = cols);

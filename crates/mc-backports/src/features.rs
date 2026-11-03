@@ -36,12 +36,14 @@ pub enum Feature {
     /// Server-only (no flag bit): baby zombies, pigmen and villager zombies drop and give experience as adults do.
     BabyZombies,
     DustDots,
+    /// Server-only in the game logic (flag bit 21 tells a client to predict it): out of the water the air rises by 4 a tick, not 300 at once.
+    AirRefill,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
-/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots and each new block); a client
+/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 32] = [
+const TABLE: [(Feature, &str, Option<u8>); 33] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -74,6 +76,7 @@ const TABLE: [(Feature, &str, Option<u8>); 32] = [
     (Feature::Stonecutter, "bp_stonecutter", Some(17)),
     (Feature::BabyZombies, "bp_baby_zombies", None),
     (Feature::DustDots, "bp_dust_dots", Some(20)),
+    (Feature::AirRefill, "bp_air_refill", Some(21)),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -87,10 +90,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 32] = {
-        let mut all = [Feature::GhastAim; 32];
+    pub const ALL: [Feature; 33] = {
+        let mut all = [Feature::GhastAim; 33];
         let mut i = 0;
-        while i < 32 {
+        while i < 33 {
             all[i] = TABLE[i].0;
             i += 1;
         }
@@ -123,14 +126,14 @@ impl Feature {
     }
 }
 
-/// Every feature's bit: all 32 bits once there are 32 features (a shift by 32 would overflow).
-const ALL_BITS: u32 = if Feature::ALL.len() >= 32 { u32::MAX } else { (1u32 << Feature::ALL.len()) - 1 };
+/// Every feature's bit: all 64 bits once there are 64 features (a shift by 64 would overflow). The set is 64 bits since the 33rd feature.
+const ALL_BITS: u64 = if Feature::ALL.len() >= 64 { u64::MAX } else { (1u64 << Feature::ALL.len()) - 1 };
 
 /// The set of backports in force. **`Backports::default()` is none**: the faithful core, the oracle tests and every world of a server that did
 /// not switch them on see vanilla 1.6.4. The settings are all on by default, so a game started by the launcher has [`Backports::all`] unless
 /// the player switched some off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Backports(u32);
+pub struct Backports(u64);
 
 impl Backports {
     pub const fn none() -> Backports {
@@ -158,12 +161,12 @@ impl Backports {
     }
 
     /// The set as bits (bit `Feature::index()`), for a flag a thread other than the world's reads (the mesher's, `mc_core::bp_ext::render`).
-    pub const fn bits(self) -> u32 {
+    pub const fn bits(self) -> u64 {
         self.0
     }
 
     /// The set of [`Backports::bits`].
-    pub const fn from_bits(bits: u32) -> Backports {
+    pub const fn from_bits(bits: u64) -> Backports {
         Backports(bits & (ALL_BITS))
     }
 
