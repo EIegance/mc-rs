@@ -234,6 +234,7 @@ fn the_server_defaults_are_server_rows_and_the_registry_keeps_the_core_default()
     // (the game, the launcher and a dedicated server all default to on; the core's Net default stays off for the parity tests)
     assert_eq!(setting("stats_survival_only").unwrap().default_value(false, true), Some("on"));
     assert_eq!(setting("fix_traveller_position").unwrap().default_value(false, true), Some("on"));
+    assert_eq!(setting("spectator_mode").unwrap().default_value(false, true), Some("on"));
 }
 
 /// BEDROCK-TNT's switch: an in-game button on Gameplay > World Rules (Gameplay itself is full at 12 controls and navs), on by default, and the
@@ -248,7 +249,7 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
     // the rows of the two pages: the sub-page holds the four world rules, Gameplay keeps the rest with its sub-page button under the cap
-    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "modern_trapdoors", "world_gen", "content_packs"]);
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "spectator_mode", "modern_trapdoors", "world_gen", "content_packs"]);
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
     assert_eq!(gameplay, 11, "Gameplay has {gameplay} controls and navs (the update row and the World Rules button among them)");
     assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);

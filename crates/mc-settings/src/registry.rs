@@ -796,6 +796,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("fix-traveller-position")
         .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
         .at(U::World, "Rules"),
+    tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
+        .integrated("spectator-mode")
+        .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
+        .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")

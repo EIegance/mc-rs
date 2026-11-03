@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 216 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 218 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -164,6 +164,7 @@ Every key of the settings registry: 216 rows on 8 pages, in registry order, one 
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
 | **Enchanting** | | | | | | | |
 | `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties. |
+| `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer). |
 | `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
 | **Mobs** | | | | | | | |
 | `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties. |
@@ -233,6 +234,7 @@ Every key of the settings registry: 216 rows on 8 pages, in registry order, one 
 | **Rules** | | | | | | | |
 | `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
+| `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | **Simulation** | | | | | | | |

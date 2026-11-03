@@ -104,6 +104,8 @@ pub enum GameMode {
     Survival,
     Creative,
     Adventure,
+    /// The extension `spectator-mode` (SPECTATOR, not vanilla): id 3. A vanilla `byId` reads it as survival.
+    Spectator,
 }
 
 impl GameMode {
@@ -113,11 +115,12 @@ impl GameMode {
             GameMode::Survival => 0,
             GameMode::Creative => 1,
             GameMode::Adventure => 2,
+            GameMode::Spectator => 3,
         }
     }
     /// `byId`: the first mode with the id, else survival.
     pub fn by_id(id: i32) -> GameMode {
-        [GameMode::NotSet, GameMode::Survival, GameMode::Creative, GameMode::Adventure]
+        [GameMode::NotSet, GameMode::Survival, GameMode::Creative, GameMode::Adventure, GameMode::Spectator]
             .into_iter()
             .find(|m| m.id() == id)
             .unwrap_or(GameMode::Survival)
@@ -131,6 +134,7 @@ impl Dump for GameMode {
             GameMode::Survival => "SURVIVAL",
             GameMode::Creative => "CREATIVE",
             GameMode::Adventure => "ADVENTURE",
+            GameMode::Spectator => "SPECTATOR",
         }
         .into()
     }

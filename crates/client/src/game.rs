@@ -1084,6 +1084,11 @@ impl Game {
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
     pub fn wheel(&mut self, ctx: &Ctx, events: &[i32]) {
+        // SPECTATOR (extension): the wheel is the fly speed
+        if self.is_spectator() {
+            self.spectator_wheel(events);
+            return;
+        }
         // ORBIT-CAM (not vanilla): the wheel zooms the orbit view; the hotbar keeps its slot
         if let Some(o) = self.orbit.as_mut() {
             o.zoom(events, &crate::orbit_cam::params());
@@ -1981,14 +1986,22 @@ impl Game {
                 }
                 let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
                 cols.clear();
-                cols.extend(chunks.keys().copied());
-                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                 let (smin, scount) = self.mesh.span();
                 if crate::region_cull::enabled() {
                     // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
                     let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam).with_span(smin, scount);
-                    self.mesh.cull_classified(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), visible);
+                    let mut visible = visible;
+                    // (PERF-GEN-2: the loaded columns first, from the map itself; the cull gives each flags, so that more columns with flags than
+                    // loaded ones are the ones whose chunk is gone, which are looked for (a hash lookup per column) only then)
+                    self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    if self.mesh.flagged_columns() > chunks.len() {
+                        self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                        self.mesh.cull_classified_part(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    }
+                    self.mesh.end_cull();
                 } else {
+                    cols.extend(chunks.keys().copied());
+                    self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                     self.mesh.cull(cols.iter().flat_map(|&(x, z)| (smin..smin + scount).map(move |sy| (x, sy, z))), visible);
                 }
                 COLS.with(|c| *c.borrow_mut() = cols);
@@ -4737,7 +4750,8 @@ impl Game {
         // item's name are left out; nothing else changes, so with `nothing` every call below is the same as before)
         let zoom_hide = if self.zoom.is_held() { crate::gfx_options::zoom().hide } else { crate::zoom::Hide::Nothing };
         // (ORBIT-CAM: the crosshair would point where the player looks, not where the camera does)
-        let (no_crosshair, no_bars) = (zoom_hide.crosshair() || self.orbit.is_some(), zoom_hide.hud());
+        // (SPECTATOR: no hotbar, no status bars, no experience: the crosshair stays)
+        let (no_crosshair, no_bars) = (zoom_hide.crosshair() || self.orbit.is_some(), zoom_hide.hud() || self.is_spectator());
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self

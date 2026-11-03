@@ -27,6 +27,7 @@ pub mod vehicle_channel;
 pub mod proto2;
 mod registry;
 pub mod skin_channel;
+pub mod spec_channel;
 
 pub use registry::create;
 pub use keepalive::take_keepalives;

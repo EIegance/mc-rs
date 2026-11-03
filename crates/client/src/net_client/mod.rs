@@ -321,6 +321,8 @@ pub struct Remote {
     pub packets_in: BTreeMap<u8, u32>,
     /// `ClientNetworkHandler.onlinePlayers`: the player list (packet 201), in the order the players came.
     pub online: Vec<OnlinePlayer>,
+    /// `MCRS|Spec` (SPECTATOR): the names of the players in game mode 3; the tab list shows them last, in grey.
+    pub spectators: Vec<String>,
     /// `world.getScoreboard()`: the objectives, scores and teams the server sent (packets 206 to 209).
     pub scoreboard: std::rc::Rc<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>,
     ignored: BTreeSet<u8>,
@@ -459,6 +461,7 @@ impl Remote {
             log: Vec::new(),
             packets_in: BTreeMap::new(),
             online: Vec::new(),
+            spectators: Vec::new(),
             scoreboard: std::rc::Rc::new(std::cell::RefCell::new(mc_core::scoreboard::Scoreboard::new())),
             ignored: BTreeSet::new(),
             sent: Sent::default(),
@@ -1560,6 +1563,12 @@ impl Remote {
                 if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
                 }
+                if p.channel.to_string() == mc_net::spec_channel::CHANNEL {
+                    // the spectators online (a message that does not decode is ignored)
+                    if let Some(names) = p.data.as_deref().and_then(mc_net::spec_channel::decode) {
+                        self.spectators = names;
+                    }
+                }
                 if p.channel.to_string() == mc_net::dust_channel::CHANNEL {
                     self.dust_message(p.data.as_deref(), world, ev);
                 }
@@ -2274,6 +2283,7 @@ mod tests {
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,
+            spectator_mode: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
