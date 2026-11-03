@@ -215,6 +215,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Tab", "Hide / show all panels"),
     ("Ctrl+Tab", "Next viewport (seed map, 3D view, side view, biome builder, structures)"),
     ("M / V / X / B / T", "Tools: seed map / 3D view / side cut / biome builder / structures"),
+    ("I / P / L", "Click tools for the map and the 3D view: Probe (what is here?), Place (drop a region to look at), Ruler (distance and height). Press again or Esc to stop"),
     ("1 / 2 / 3", "3D view: surface / caves x-ray / ores"),
     ("C", "3D view: next camera mode (orbit, fly, isometric)"),
     ("R", "3D view: frame the whole area again"),

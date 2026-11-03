@@ -377,6 +377,11 @@ pub struct LayerConfig {
     /// by a server or a saved world; `None` (always, outside the Studio's builder preview) builds the stack of the config alone.
     #[serde(skip)]
     pub test_bed: Option<ForceBiome>,
+    /// ST-ONBOARD, the Studio's Region-place tool only: regions forced into the world for the preview, `(definition index, centre x, centre z)`. The
+    /// definition's own draws (radius, shape, interior) apply, its chance and land / climate tests do not. Never serialised, never part of the hash,
+    /// never set by a server or a saved world; empty (always, outside the Studio's preview) leaves the placement of the config alone.
+    #[serde(skip)]
+    pub test_regions: Vec<(usize, i32, i32)>,
 }
 
 /// A biome forced into a disc of block coordinates (WG-F3 test bed): every 1/4-resolution cell of the stack's output whose centre lies within
@@ -521,6 +526,7 @@ impl LayerConfig {
             shore_variants: Vec::new(),
             biome_rivers: Vec::new(),
             test_bed: None,
+            test_regions: Vec::new(),
         }
     }
 

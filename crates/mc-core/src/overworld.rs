@@ -53,7 +53,7 @@ pub use graph_terrain::terrain_graph_preview;
 mod graph_terrain;
 pub(crate) mod interior;
 pub(crate) mod regions;
-pub use regions::{region_at, survey_regions, RegionAnchor, RegionSurvey};
+pub use regions::{region_at, region_footprints, region_grid, survey_regions, RegionAnchor, RegionSurvey};
 mod shaping;
 mod formations;
 pub use formations::FormationSite;

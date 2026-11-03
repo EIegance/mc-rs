@@ -96,7 +96,7 @@ pub fn blend_title(b: LayerBlend) -> &'static str {
 // the pictures
 
 /// The config the previews of `biome` are made under: the biome with exactly `layers` (and nothing else shaping it).
-fn with_layers(gen: &GenConfig, biome: i32, layers: Vec<TerrainLayer>) -> Option<GenConfig> {
+pub fn with_layers(gen: &GenConfig, biome: i32, layers: Vec<TerrainLayer>) -> Option<GenConfig> {
     let mut c = gen.clone();
     let b = c.band_biomes.iter_mut().find(|b| b.id == biome)?;
     b.layers = layers;
@@ -174,6 +174,77 @@ pub fn grey_image(values: &[f64], fixed: Option<(f64, f64)>) -> ColorImage {
         })
         .collect();
     ColorImage::from_gray([SIDE, SIDE], &px)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ST-ONBOARD: the low / current / high strip of a numeric knob
+
+/// The three values a knob is previewed at: lower, current, higher (ascending, inside `lo..=hi`; `whole` rounds them). Half and double the current
+/// value, so the strip shows what a nudge does; at 0 it uses a quarter of the range's ends; a value that cannot move one way uses the range's end.
+pub fn knob_values(cur: f64, lo: f64, hi: f64, whole: bool) -> [f64; 3] {
+    let (lo, hi) = (lo.max(-1.0e9), hi.min(1.0e9));
+    let cur = cur.clamp(lo, hi);
+    let (mut a, mut b) = if cur > 0.0 {
+        (cur / 2.0, cur * 2.0)
+    } else if cur < 0.0 {
+        (cur * 2.0, cur / 2.0)
+    } else {
+        (if lo < 0.0 { lo * 0.25 } else { 0.0 }, if hi > 0.0 { hi * 0.25 } else { 0.0 })
+    };
+    a = a.clamp(lo, hi);
+    b = b.clamp(lo, hi);
+    let r = |v: f64| if whole { v.round() } else { v };
+    let (mut a, cur, mut b) = (r(a), r(cur), r(b));
+    if a >= cur {
+        a = r(lo);
+    }
+    if b <= cur {
+        b = r(hi);
+    }
+    [a.min(cur), cur, b.max(cur)]
+}
+
+/// Which knob of which layer a document path names: `band_biomes[3].layers[2].kind.amplitude` -> `(3, 2, "kind.amplitude")`.
+pub fn parse_knob_path(path: &str) -> Option<(usize, usize, &str)> {
+    let rest = path.strip_prefix("band_biomes[")?;
+    let (i, rest) = rest.split_once(']')?;
+    let rest = rest.strip_prefix(".layers[")?;
+    let (j, leaf) = rest.split_once("].")?;
+    Some((i.parse().ok()?, j.parse().ok()?, leaf))
+}
+
+/// What layer `j` adds to the ground when its knob `leaf` (a path inside the layer, `kind.amplitude`) is set to each of `values`: one 24 x 24 window
+/// per value (`None` when that variant does not parse or compile), in the real generator. The windows share one grey range, so a bigger value
+/// looks brighter / darker, not just re-stretched. The layers above `j` are not part of it.
+pub fn knob_images(gen: &GenConfig, biome: i32, layers: &[TerrainLayer], j: usize, leaf: &str, values: [f64; 3], whole: bool) -> Option<[Option<ColorImage>; 3]> {
+    let layer = layers.get(j)?;
+    let before = &layers[..j];
+    let before_values = if before.iter().any(|l| l.visible) { with_layers(gen, biome, before.to_vec()).and_then(|c| mc_core::overworld::terrain_graph_preview(&c, PREVIEW_SEED, biome, None, 0.0, 0.0, SIDE, SIDE, STEP)) } else { None };
+    let mut out: [Option<Vec<f64>>; 3] = [None, None, None];
+    for (k, v) in values.iter().enumerate() {
+        let mut doc = serde_json::to_value(layer).ok()?;
+        let num = if whole { serde_json::json!(v.round() as i64) } else { serde_json::json!(v) };
+        crate::model::set(&mut doc, leaf, num).ok()?;
+        let Ok(variant) = serde_json::from_value::<TerrainLayer>(doc) else { continue };
+        let mut ls = before.to_vec();
+        ls.push(variant);
+        let Some(c) = with_layers(gen, biome, ls) else { continue };
+        let Some(now) = mc_core::overworld::terrain_graph_preview(&c, PREVIEW_SEED, biome, None, 0.0, 0.0, SIDE, SIDE, STEP) else { continue };
+        out[k] = Some(match &before_values {
+            Some(b) => now.iter().zip(b).map(|(a, b)| a - b).collect(),
+            None => now,
+        });
+    }
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for v in out.iter().flatten().flatten().filter(|v| v.is_finite()) {
+        lo = lo.min(*v);
+        hi = hi.max(*v);
+    }
+    if lo > hi {
+        return Some([None, None, None]);
+    }
+    let range = Some((lo, hi));
+    Some(out.map(|v| v.map(|v| grey_image(&v, range))))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -314,6 +385,52 @@ mod tests {
         // an interior mask with the synthetic column (half the cap deep inside) is a constant
         let flat = mask_values(&g, 41, &LayerMask::Height { min: -1000.0, max: 1000.0, fade: 0.0 }, 0, 0, 0.0).unwrap();
         assert!(flat.iter().all(|x| (x - 1.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_knob_strip_has_three_ascending_values_inside_the_range() {
+        for (cur, lo, hi, whole) in [(24.0, -512.0, 512.0, false), (3.0, 1.0, 6.0, true), (0.0, 0.0, 1.0, false), (-30.0, -512.0, 512.0, false), (256.0, 16.0, 4096.0, false), (6.0, 1.0, 6.0, true), (1.0, 1.0, 6.0, true)] {
+            let v = knob_values(cur, lo, hi, whole);
+            assert!(v[0] <= v[1] && v[1] <= v[2], "{v:?}");
+            assert!(v.iter().all(|x| *x >= lo && *x <= hi), "{v:?} in {lo}..{hi}");
+            assert_eq!(v[1], cur);
+            if whole {
+                assert!(v.iter().all(|x| x.fract() == 0.0), "{v:?}");
+            }
+            assert!(v[0] < v[2], "the strip must show a difference: {v:?}");
+        }
+    }
+
+    #[test]
+    fn knob_paths_name_their_layer() {
+        assert_eq!(parse_knob_path("band_biomes[3].layers[2].kind.amplitude"), Some((3, 2, "kind.amplitude")));
+        assert_eq!(parse_knob_path("band_biomes[0].layers[11].strength"), Some((0, 11, "strength")));
+        assert_eq!(parse_knob_path("band_biomes[0].cave_layers[1].x"), None);
+        assert_eq!(parse_knob_path("carvers.extra[1].cave_layers[0].strength"), None);
+    }
+
+    #[test]
+    fn the_amplitude_strip_grows_with_the_value_and_the_middle_one_is_the_layer_itself() {
+        let g = gen_with(vec![noise(30.0), noise(10.0)]);
+        let layers = g.band_biomes[0].layers.clone();
+        let vals = knob_values(10.0, -512.0, 512.0, false);
+        let strip = knob_images(&g, 41, &layers, 1, "kind.amplitude", vals, false).expect("a strip");
+        assert!(strip.iter().all(Option::is_some));
+        // the current value's picture is the layer's own contribution
+        let p = prefix_values(&g, 41, &layers);
+        let own = contribution(&p, 1).unwrap();
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let spread = |img: &ColorImage| img.pixels.iter().map(|c| c.r() as i32).max().unwrap() - img.pixels.iter().map(|c| c.r() as i32).min().unwrap();
+        let widths: Vec<i32> = strip.iter().map(|i| spread(i.as_ref().unwrap())).collect();
+        assert!(widths[0] < widths[2], "double the amplitude spreads wider than half: {widths:?}");
+        for v in &own {
+            lo = lo.min(*v);
+            hi = hi.max(*v);
+        }
+        assert!(hi - lo > 1.0, "the layer adds relief");
+        // a knob that is not in the layer gives no strip
+        assert!(knob_images(&g, 41, &layers, 1, "kind.nothing_here", vals, false).is_some_and(|s| s.iter().all(Option::is_none)));
+        assert!(knob_images(&g, 41, &layers, 9, "kind.amplitude", vals, false).is_none());
     }
 
     #[test]
