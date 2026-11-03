@@ -42,7 +42,8 @@ fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
     let m = &mv.0;
     let key = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]].map(f32::to_bits);
     if let Some((k, rows)) = LAST.with(std::cell::Cell::get) {
-        if k == key {
+        // (the nine words xor-folded: an array `==` of this size calls `memcmp`)
+        if k.iter().zip(&key).fold(0u32, |d, (a, b)| d | (a ^ b)) == 0 {
             return rows;
         }
     }
