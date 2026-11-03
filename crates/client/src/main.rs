@@ -108,6 +108,7 @@ mod taau;
 mod level_slice;
 mod lang;
 mod map_render;
+mod main_priority;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
 mod mesh_rev;
@@ -4865,7 +4866,9 @@ fn main() {
     if !ext.perf_layer && std::env::var_os("MC_PERF_LAYER").is_none() {
         std::env::set_var("MC_PERF_LAYER", "0");
     }
-    let bg = bg_fps::BgFps::from_cap((ext.background_fps > 0).then_some(ext.background_fps), oracle);
+    // the frame thread gets a core before the layer's workers do (main_priority.rs)
+    main_priority::apply(std::env::var("MC_PERF_LAYER").map_or(ext.perf_layer, |v| v != "0"));
+    let bg =bg_fps::BgFps::from_cap((ext.background_fps > 0).then_some(ext.background_fps), oracle);
     // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it
     if ext.entity_distance > 100 {
         eprintln!("[client] entity render distance x{} (not vanilla; Options > Extensions, --entity-distance / MC_ENTITY_DISTANCE)", f64::from(ext.entity_distance) / 100.0);
