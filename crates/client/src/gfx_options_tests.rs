@@ -50,7 +50,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.particles.amounts, [50, 0, 10, 20, 30, 40, 60, 70, 80, 90]);
     assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
     assert_eq!(o.details.fog_scale, 1.5);
-    assert_eq!(o.sound_levels, [90, 80, 70, 60, 50, 40, 30, 20, 10]);
+    assert_eq!(o.sound_levels, [90, 80, 70, 60, 50, 40, 30, 20, 10, 5]);
     assert_eq!((o.zoom_amount, o.zoom_easing, o.zoom_easing_speed, o.zoom_scroll, o.zoom_hide, o.depth_fog), (7, true, 8, true, crate::zoom::Hide::Both, 30));
     assert_eq!(o.hud, crate::hud_fade::HudOptions { link: true, hotbar: 80, status: 70, crosshair: 60, chat: 50, fade: true, delay: 30, fade_time: 4 });
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);

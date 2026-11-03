@@ -258,6 +258,8 @@ fn on_off(on: bool) -> &'static str {
 fn value_text(t: &Setting, v: &Values) -> String {
     match t.control {
         Control::Toggle => on_off(v.is_on(t.key)).to_string(),
+        // (VOICE: the Microphone button shows the device's name)
+        Control::Choice(_) if t.key == "voice_mic_device" => crate::voice::mic_label(v.get(t.key)),
         Control::Choice(list) => v.get(t.key).and_then(|w| list.iter().find(|(f, _)| *f == w)).map_or("?", |(_, l)| *l).to_string(),
         Control::Slider { .. } => {
             let n = notches(t).expect("a slider");

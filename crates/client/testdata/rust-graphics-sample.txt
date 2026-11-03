@@ -82,6 +82,7 @@ sound_hostile=40
 sound_friendly=30
 sound_players=20
 sound_ambient=10
+sound_voice=5
 fog_scale=1.5
 sky=off
 stars=off

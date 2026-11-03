@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 218 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 228 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -151,6 +151,7 @@ Every key of the settings registry: 218 rows on 8 pages, in registry order, one 
 | `sound_friendly` | Friendly Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_FRIENDLY` | Live | - | Animals, villagers, iron golems, bats and minecarts. |
 | `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
 | `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
+| `sound_voice` | Voice Chat | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
 
 ## Gameplay
 
@@ -177,6 +178,16 @@ Every key of the settings registry: 218 rows on 8 pages, in registry order, one 
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
 | `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
 | `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
+| **Voice Chat** | | | | | | | |
+| `voice_enabled` | Voice Chat | `on` | on / off | - | Live | - | Proximity voice chat; off never opens the microphone and sends or plays nothing. |
+| `voice_mode` | Talk Mode | `ptt` | `ptt` / `activation` | - | Live | - | Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak. |
+| `voice_mic_device` | Microphone | `default` | `default` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | - | Live | - | Which input device to use; Default follows the system. |
+| `voice_activation_db` | Activation Level | `-50` | -80..0 dB step 1 | - | Live | - | The level your voice must reach to open the microphone in Activation mode. |
+| `voice_mic_gain` | Mic Volume | `100` | 0..400% step 5 | - | Live | - | Amplifies or lowers the microphone before anything else. |
+| `voice_denoise` | Noise Suppression | `on` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk. |
+| `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down. |
+| `voice_bitrate` | Voice Quality | `24` | `16` / `24` / `32` / `48` | - | Live | - | Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it. |
+| `voice_mic_test` | Mic Test | `off` | on / off | - | Live | - | Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start. |
 
 ## Interface
 

@@ -91,8 +91,9 @@ pub fn key_acts(code: i32, orbit_key: i32, no_screen: bool, on: bool) -> bool {
 /// Whether two bindings may hold the same key without the Controls screen marking a clash: the orbit key and Inventory Sorting's Deposit key
 /// are both V by default, and never act together (one in the world with no screen open, the other with a container open).
 pub fn share_a_key(a: &str, b: &str) -> bool {
-    let pair = (KEY_NAME, crate::inv_sort::DEPOSIT_KEY_NAME);
-    (a, b) == pair || (b, a) == pair
+    // (the voice chat key, V as well, holds to talk: V1 has no voice session in the world, so nothing meets yet; see docs/decisions/pending/voice-v1.md)
+    let family = [KEY_NAME, crate::inv_sort::DEPOSIT_KEY_NAME, crate::voice::KEY_NAME];
+    a != b && family.contains(&a) && family.contains(&b)
 }
 
 /// The settings now (the store's words, live).
@@ -482,7 +483,7 @@ mod tests {
         }
         // the orbit key sits right after the light overlay key and before the sorting keys
         assert_eq!(KEY_INDEX, crate::light_overlay::KEY_INDEX + 1);
-        assert_eq!(crate::inv_sort::KEY_INDEX, KEY_INDEX + 1);
+        assert_eq!(crate::voice::KEY_INDEX, KEY_INDEX + 1);
     }
 
     #[test]

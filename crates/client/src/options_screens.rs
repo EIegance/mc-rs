@@ -352,6 +352,7 @@ impl ControlsScreen {
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
             crate::inv_sort::DEPOSIT_KEY_NAME => "Deposit".to_string(),
             crate::orbit_cam::KEY_NAME => "Orbit Camera".to_string(),
+            crate::voice::KEY_NAME => "Voice Chat".to_string(),
             name => ctx.lang.translate(name),
         }
     }

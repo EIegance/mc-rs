@@ -44,6 +44,7 @@ pub static PAGES: &[Page] = &[
     page(LowEnd, "Low-End", None, "Low-End..."),
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
+    page(VoiceChat, "Voice Chat", Some(Sounds), "Voice Chat..."),
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
     page(Zoom, "Camera", Some(QualityOfLife), "Camera..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
@@ -95,6 +96,11 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
     Setting { control: Control::Slider { min, max, step, unit, low, high, file_div }, ..s }
 }
 
+/// The microphones by position in the system's list (the game shows the device's name in place of "Device 3").
+const MIC_DEVICES: &[(&str, &str)] =
+    &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8")];
+const TALK_MODES: &[(&str, &str)] = &[("ptt", "Push to Talk"), ("activation", "Activation")];
+const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s"), ("32", "32 kbit/s"), ("48", "48 kbit/s")];
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
@@ -586,6 +592,44 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Sounds, "Sound"),
     pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal.")
         .at(U::Sounds, "Sound"),
+    pct("sound_voice", Sounds, "Voice Chat").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
+        .at(U::Sounds, "Sound"),
+    // ---- Voice Chat (VOICE V1: the microphone side; the network comes with V2) ----
+    tog("voice_enabled", VoiceChat, "Voice Chat", "on", Live)
+        .hint("Proximity voice chat; off never opens the microphone and sends or plays nothing.")
+        .at(U::Gameplay, "Voice Chat"),
+    choice("voice_mode", VoiceChat, "Talk Mode", TALK_MODES, "ptt", Live)
+        .needs("voice_enabled")
+        .hint("Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak.")
+        .at(U::Gameplay, "Voice Chat"),
+    choice("voice_mic_device", VoiceChat, "Microphone", MIC_DEVICES, "default", Live)
+        .needs("voice_enabled")
+        .hint("Which input device to use; Default follows the system.")
+        .at(U::Gameplay, "Voice Chat"),
+    slider("voice_activation_db", VoiceChat, "Activation Level", -80, 0, 1, " dB", "-50", Live)
+        .needs("voice_enabled")
+        .hint("The level your voice must reach to open the microphone in Activation mode.")
+        .at(U::Gameplay, "Voice Chat"),
+    slider("voice_mic_gain", VoiceChat, "Mic Volume", 0, 400, 5, "%", "100", Live)
+        .needs("voice_enabled")
+        .hint("Amplifies or lowers the microphone before anything else.")
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_denoise", VoiceChat, "Noise Suppression", "on", Live)
+        .needs("voice_enabled")
+        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
+        .needs("voice_enabled")
+        .hint("Evens out how loud you are, quiet voices up and shouts down.")
+        .at(U::Gameplay, "Voice Chat"),
+    choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
+        .needs("voice_enabled")
+        .hint("Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it.")
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_mic_test", VoiceChat, "Mic Test", "off", Live)
+        .needs("voice_enabled")
+        .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
+        .at(U::Gameplay, "Voice Chat"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])
