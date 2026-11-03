@@ -8,7 +8,10 @@ Spec: `docs/extensions/voice/PLAN.md` + the user's answers. Where V2 chose, clos
    Controls screen marks any two equal codes; a test pins that the defaults share none.
 2. **Crypto.** `chacha20poly1305` 0.10 (RustCrypto), per-connection 32-byte key + u32 session from the server's RNG, sent in the Hello over the encrypted
    game connection. The relay opens each Mic datagram once and seals the Voice copy per listener (each connection has its own key, so no frame can be
-   forwarded undecrypted; the audio is never decoded). Cost: `voice_relay_bench` (numbers in the report / PLAN status).
+   forwarded undecrypted; the audio is never decoded). Cost (`voice_relay_bench --quick`, Azure D16 under a load of 70, so pessimistic): seal 1.9 us, open 2.0 us
+   per 101-byte datagram (a client: 0.02 % of a core per talking neighbour); the relay thread, everyone talking at 50 frames/s: 2 players 0.12 % of one core,
+   10 players (4500 forwarded/s) 3.7 %, 40 players (78000/s) 60 %; about 8 us per forwarded copy, mostly the `sendto`. 1-2 talkers among 10 is well under 1 %.
+   Off the tick thread by design (the tick only builds a snapshot of the players once a tick).
 3. **Transport.** UDP on the game port's number (`voice-port` 0) in a thread of its own; fallback = packet 248 `VoiceFrame` on the game connection, chosen by
    the client (no pong in 3 s, > 50 % of the pings of 10 s lost, or no pong for 5 s), told to the server with the `Transport` message; UDP is retried every
    60 s. Frames of fallback listeners wait in a queue the socket layer writes between ticks (not tied to the 50 ms tick). A client on the integrated
