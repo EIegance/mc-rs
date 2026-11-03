@@ -4197,16 +4197,19 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "world-studio"
 version = "0.1.0"
 dependencies = [
- "eframe",
+ "egui",
+ "egui-winit",
  "mc-content",
  "mc-core",
  "mc-jvm",
  "mc-model",
  "mc-worldgen-config",
  "png",
+ "render-vk",
  "rfd",
  "serde_json",
  "tempfile",
+ "winit",
  "winresource",
  "zip",
 ]
