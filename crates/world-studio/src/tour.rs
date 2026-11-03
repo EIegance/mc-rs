@@ -95,10 +95,12 @@ impl Tour {
         self.step.is_some()
     }
 
+    #[cfg(test)]
     pub fn done(&self) -> bool {
         self.done
     }
 
+    #[cfg(test)]
     pub fn step(&self) -> Option<usize> {
         self.step
     }
@@ -151,7 +153,7 @@ impl Tour {
     }
 
     /// `step=2` / `done=1` / `step=none;done=0`: the session storage form.
-    pub fn to_text(&self) -> String {
+    pub fn to_text(self) -> String {
         format!("step={};done={}", self.step.map_or("none".to_string(), |i| i.to_string()), u8::from(self.done))
     }
 

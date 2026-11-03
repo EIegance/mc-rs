@@ -93,6 +93,7 @@ impl RegionOutlines {
         self.layers.is_some()
     }
 
+    #[cfg(test)]
     pub fn region_count(&self) -> usize {
         self.layers.as_ref().map_or(0, |l| l.regions.len())
     }
