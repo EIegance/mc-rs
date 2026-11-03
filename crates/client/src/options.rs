@@ -240,6 +240,22 @@ pub fn java_float(v: f32) -> String {
     format!("{mant}E{exp}")
 }
 
+/// The old default of the orbit camera key and of the Deposit key, V (LWJGL 47): the voice chat took V for push-to-talk (user 2026-11-03).
+const OLD_V_DEFAULT: i32 = 47;
+
+/// A stored binding of the key `name` read from options.txt: a binding that still is the old default V moves to the new default (F4 for the
+/// orbit camera, G for the Deposit key); anything else, a custom key included, stays as it was stored.
+pub fn migrate_key(name: &str, stored: i32) -> i32 {
+    if stored != OLD_V_DEFAULT {
+        return stored;
+    }
+    match name {
+        crate::orbit_cam::KEY_NAME => crate::orbit_cam::DEFAULT_KEY,
+        crate::inv_sort::DEPOSIT_KEY_NAME => crate::inv_sort::DEPOSIT_DEFAULT_KEY,
+        _ => stored,
+    }
+}
+
 impl GameOptions {
     /// `new GameOptions(minecraft, gameDir)`: defaults, then `load()`.
     pub fn new(game_dir: &std::path::Path) -> Self {
@@ -408,7 +424,8 @@ impl GameOptions {
             _ => {
                 for i in 0..self.keys.len() {
                     if key == format!("key_{}", self.keys[i].name) {
-                        self.keys[i].code = int(val())?;
+                        let name = self.keys[i].name;
+                        self.keys[i].code = migrate_key(name, int(val())?);
                     }
                 }
             }
@@ -741,6 +758,44 @@ mod tests {
         o.save();
         o.save();
         assert!(saves() >= before + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stored_orbit_or_deposit_key_that_is_the_old_v_default_moves_to_the_new_default() {
+        let dir = std::env::temp_dir().join(format!("mcr-options-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("options.txt"),
+            "key_key.orbitcam:47\nkey_key.sortdeposit:47\nkey_key.voice:47\nkey_key.zoom:47\nkey_key.sort:19\n",
+        )
+        .unwrap();
+        let o = GameOptions::new(&dir);
+        let code = |name: &str| o.keys.iter().find(|k| k.name == name).unwrap().code;
+        assert_eq!(code(crate::orbit_cam::KEY_NAME), 62, "F4");
+        assert_eq!(code(crate::inv_sort::DEPOSIT_KEY_NAME), 34, "G");
+        // the voice key stays V (it is V's owner now); another binding that happens to hold 47 is not touched
+        assert_eq!(code(crate::voice::KEY_NAME), 47);
+        assert_eq!(code("key.zoom"), 47);
+        assert_eq!(code("key.sort"), 19);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_orbit_and_deposit_keys_stay_as_stored() {
+        assert_eq!(migrate_key(crate::orbit_cam::KEY_NAME, 36), 36);
+        assert_eq!(migrate_key(crate::inv_sort::DEPOSIT_KEY_NAME, 21), 21);
+        assert_eq!(migrate_key(crate::orbit_cam::KEY_NAME, -100), -100);
+        // the new defaults themselves are stable
+        assert_eq!(migrate_key(crate::orbit_cam::KEY_NAME, 62), 62);
+        assert_eq!(migrate_key(crate::inv_sort::DEPOSIT_KEY_NAME, 34), 34);
+        // saved with the new defaults, a second load leaves them
+        let dir = std::env::temp_dir().join(format!("mcr-options-migrate2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        GameOptions::new(&dir).save();
+        let o = GameOptions::new(&dir);
+        assert_eq!(o.keys[crate::orbit_cam::KEY_INDEX].code, 62);
+        assert_eq!(o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].code, 34);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

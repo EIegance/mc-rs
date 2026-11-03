@@ -393,7 +393,7 @@ impl Screen for ControlsScreen {
         let n = Self::rows(ctx);
         for i in 0..n {
             let code = ctx.options.keys[i].code;
-            let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code && !crate::orbit_cam::share_a_key(ctx.options.keys[i].name, ctx.options.keys[j].name));
+            let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
             self.base.buttons[i].message = if self.selected == i as i32 {
                 "\u{a7}f> \u{a7}e??? \u{a7}f<".into()
             } else if clash {

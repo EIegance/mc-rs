@@ -15,8 +15,7 @@ use mc_voice::capture::CaptureConfig;
 use mc_voice::gate::{GateConfig, Mode};
 
 /// The push-to-talk key in `GameOptions::keys` (the eighteenth binding, after the orbit camera key), its name in options.txt and the LWJGL code
-/// of V. The orbit camera key and Inventory Sorting's Deposit key are V as well (see `orbit_cam::share_a_key`); the voice key will hold to talk in
-/// the world from V2 on.
+/// of V. The orbit camera key (F4) and Inventory Sorting's Deposit key (G) moved away from V (user 2026-11-03): V is push-to-talk only.
 pub const KEY_INDEX: usize = 17;
 pub const KEY_NAME: &str = "key.voice";
 pub const DEFAULT_KEY: i32 = 47;

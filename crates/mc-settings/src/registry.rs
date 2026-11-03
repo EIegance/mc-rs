@@ -693,7 +693,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Camera"),
     // ---- Quality of Life > Camera (the Zoom page, which takes the orbit camera too: Quality of Life holds twelve controls already) ----
     tog("orbit_cam", Zoom, "Orbit Camera", "on", Live)
-        .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it.")
+        .hint("The orbit key (F4, set in Controls) swings the view out to look at yourself from every side; off disables it.")
         .at(U::Interface, "Camera"),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
         .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in.")

@@ -10,6 +10,8 @@
 //!   reverb send) and the cheap DSP it drives (one-pole low-pass, a small shared reverb).
 //! - [`ring`]: the lock-free sample ring between the audio callbacks and the voice thread.
 //! - [`synth`]: a speech-like test signal for the tests and the harness.
+//! - V2, the network (`docs/extensions/voice/PLAN.md` section 2): [`wire`] (the AEAD datagram), [`control`] (the `MCRS|Voice` plugin channel), [`route`] (who hears
+//!   whom), [`relay`] (the server's voice thread) and [`link`] (the client's UDP socket with the automatic TCP fallback).
 //! - [`netsim`]: a seeded network simulator (loss, Gilbert-Elliott bursts, jitter, reorder, duplicates) for the tests and the loopback harness.
 //!
 //! Nothing in this crate records or stores audio.
@@ -20,17 +22,22 @@
 pub mod agc;
 pub mod capture;
 pub mod codec;
+pub mod control;
 pub mod denoise;
 pub mod distance;
 pub mod filter;
 pub mod gate;
 pub mod jitter;
+pub mod link;
 pub mod netsim;
+pub mod relay;
 pub mod resample;
 pub mod reverb;
 pub mod ring;
+pub mod route;
 pub mod stream;
 pub mod synth;
+pub mod wire;
 
 /// The codec's sample rate (the device side is resampled to it).
 pub const SAMPLE_RATE: u32 = 48_000;

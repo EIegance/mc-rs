@@ -1912,7 +1912,7 @@ impl App {
                     }
                     // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
                     c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
-                    // the orbit camera key (V; ORBIT-CAM, not vanilla): this branch is the game with no screen open
+                    // the orbit camera key (F4; ORBIT-CAM, not vanilla): this branch is the game with no screen open
                     c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
                         if let Some(g) = self.game.as_mut() {
                             g.toggle_orbit();

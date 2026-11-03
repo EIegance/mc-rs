@@ -14,3 +14,5 @@ path = "src/bin/voice_loopback.rs"
 unsafe-libopus = "0.2.0"
 # RNNoise in pure Rust (the CLI and dasp parts are off).
 nnnoiseless = { version = "0.5.2", default-features = false }
+# V2: the voice datagrams are ChaCha20-Poly1305 (RustCrypto, pure Rust, no features needed for the in-place API)
+chacha20poly1305 = { version = "0.10", default-features = false }
