@@ -1073,6 +1073,7 @@ mod cost_bench {
                 packets.push(mc_server::data::chunk_packet(&server, sx + dx, sz + dz, true, 65535));
             }
         }
+        let mut out: Vec<String> = Vec::new();
         for round in 0..3 {
             for on in [false, true] {
                 OPTION_HERE.with(|c| c.set(Some(on)));
@@ -1091,12 +1092,13 @@ mod cost_bench {
                         on_chunk_loaded(&mut client, p.chunkX, p.chunkZ);
                     }
                     let again = t.elapsed();
-                    eprintln!("round {round} on : {:.3} ms a chunk through apply_chunk; hook alone on the filled world {:.3} ms a chunk", all.as_secs_f64() * 1e3 / n, again.as_secs_f64() * 1e3 / n);
+                    out.push(format!("round {round} on : {:.3} ms a chunk through apply_chunk; hook alone on the filled world {:.3} ms a chunk", all.as_secs_f64() * 1e3 / n, again.as_secs_f64() * 1e3 / n));
                 } else {
-                    eprintln!("round {round} off: {:.3} ms a chunk through apply_chunk", all.as_secs_f64() * 1e3 / n);
+                    out.push(format!("round {round} off: {:.3} ms a chunk through apply_chunk", all.as_secs_f64() * 1e3 / n));
                 }
             }
         }
         OPTION_HERE.with(|c| c.set(None));
+        panic!("BENCH {}", out.join(" | "));
     }
 }
