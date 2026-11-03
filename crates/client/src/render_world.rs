@@ -1445,6 +1445,12 @@ impl WorldRenderer {
                 if slot.lists[0] | slot.lists[1] == 0 {
                     continue;
                 }
+                // (PERF-GEN: only the bits of `behind` are taken from `mask` below, so a section that samples none of the sprites the texture is
+                // behind with adds nothing and its visibility is not asked: a sprite no section shows keeps `behind` set for good, and the scan
+                // then went over every section with a flag lookup each, every frame)
+                if (slot.anim[0] | slot.anim[1]) & behind == 0 {
+                    continue;
+                }
                 let o = slot.origin;
                 if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                     continue;

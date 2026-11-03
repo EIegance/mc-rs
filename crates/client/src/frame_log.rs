@@ -92,6 +92,11 @@ pub fn init() {
     });
 }
 
+/// Whether `MC_FRAME_LOG` is on: the callers that only feed the log (statistics read off other threads, locks) skip them otherwise.
+pub fn enabled() -> bool {
+    LOG.with(|l| l.borrow().is_some())
+}
+
 /// Runs `f`, adding its CPU time to span `name` of the current frame. Nested spans count in both (the outer one is
 /// inclusive). A span that names a subsystem (`gui`, `terrain`, `entities`, `particles`) also tags the emulator's profile
 /// (`render_gl::emu_tag`, `MC_EMU_PROFILE`) with that subsystem while `f` runs; nothing else changes with or without the log.
