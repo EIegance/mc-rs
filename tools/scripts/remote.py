@@ -36,6 +36,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     whose branch is merged into main or gone (land.py runs it at start and end)
   remote.py clean-agent [--vm]                      delete this checkout's agent target dirs (target-s-agent-<id>*) on the VM
                                                     unless a running process uses one (preland.py runs it after its jobs)
+  remote.py nightly [--vm azure]                    the newest nightly full-gate report (HZW-5, nightly.py runs on the VM at 09:00 UTC;
+                                                    nightly_install.py sets it up). The PC's main reaches the VM by `remote.py sync main`
 
 Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
 the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
@@ -1424,6 +1426,16 @@ def cmd_clean_merged(a):
     return 0 if rc == 0 else 1
 
 
+def cmd_nightly(a):
+    """Prints the newest nightly report from the VM (nightly.py --latest); the nightly itself runs there, unattended."""
+    rc, out, err = ssh(a.vm, "python3 -I ~/mcwt/nightly/nightly.py --latest", check=False)
+    if rc != 0:
+        print(f"[remote] no nightly on {a.vm} (rc {rc}): {err.decode(errors='replace')[-400:]}")
+        return 1
+    sys.stdout.write(out.decode("utf-8", "replace"))
+    return 0
+
+
 def main(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -1484,6 +1496,7 @@ def main(argv):
     p.set_defaults(f=cmd_promote)
     p = sub.add_parser("clean-merged"); vm_arg(p); p.set_defaults(f=cmd_clean_merged)
     p = sub.add_parser("clean-agent"); vm_arg(p); p.set_defaults(f=cmd_clean_agent)
+    p = sub.add_parser("nightly"); vm_arg(p); p.set_defaults(f=cmd_nightly)
     a = ap.parse_args(argv)
     a.args = tail
     if a.vm == AUTO and a.cmd not in ("test", "clippy"):
