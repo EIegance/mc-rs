@@ -76,6 +76,19 @@ final class ScenarioCarts extends Scenario {
     double[] at;
 
     void before(Ctx c) throws Exception {
+        // ChunkIo.waitUntilFinished() opens the probe's IO gate (PlayerProbe.drainIo) and leaves it open for the tick: the File IO
+        // Thread then writes the queued saves while the server thread works, and the identity-hash order of the ticking set depends
+        // on the machine's load (see ScenarioBoatride.before). The gate is closed again after the tick's setup, as ScenarioDims.before does.
+        String gate = System.getProperty("oracle.iogate");
+        beforeInner(c);
+        String now = System.getProperty("oracle.iogate");
+        if (gate != null && gate.startsWith("closed:") && now != null && now.startsWith("open:w")) {
+            System.setProperty("oracle.iogate", gate);
+            while (!("parked:" + gate.substring(7)).equals(System.getProperty("oracle.iogate.state"))) Thread.sleep(1L);
+        }
+    }
+
+    void beforeInner(Ctx c) throws Exception {
         net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
         // the client answers a teleport (a mount or a dismount sends one) with its position at the target: at 11 for the
         // mount at 10, at 151 for the dismount at 150

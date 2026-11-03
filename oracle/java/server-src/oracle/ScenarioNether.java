@@ -229,6 +229,19 @@ class ScenarioNether extends ScenarioPortal {
     }
 
     void before(Ctx c) throws Exception {
+        // ChunkIo.waitUntilFinished() opens the probe's IO gate (PlayerProbe.drainIo) and leaves it open for the tick: the File IO
+        // Thread then writes the queued saves while the server thread works, and the identity-hash order of the ticking set depends
+        // on the machine's load (see ScenarioBoatride.before). The gate is closed again after the tick's setup, as ScenarioDims.before does.
+        String gate = System.getProperty("oracle.iogate");
+        beforeInner(c);
+        String now = System.getProperty("oracle.iogate");
+        if (gate != null && gate.startsWith("closed:") && now != null && now.startsWith("open:w")) {
+            System.setProperty("oracle.iogate", gate);
+            while (!("parked:" + gate.substring(7)).equals(System.getProperty("oracle.iogate.state"))) Thread.sleep(1L);
+        }
+    }
+
+    void beforeInner(Ctx c) throws Exception {
         int i = c.i;
         // (see ScenarioPortal.before: the File IO thread's queue is emptied before every tick; the call stays for the
         // kept goldens' identity-hash stream - it loads ChunkIo on this thread at tick 1)
