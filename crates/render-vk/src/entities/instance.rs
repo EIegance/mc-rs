@@ -33,6 +33,25 @@ pub fn is_affine(mv: &Mat4) -> bool {
 
 /// The rows of the normal matrix of an instance (see [`Instance::nrm`]) under `mv`: the emulator's `lighting::normal_matrix`.
 fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
+    // PERF-GEN-3: the normal matrix is a function of the upper 3x3 alone (an inverse, a division and a square root in `f64`), and the parts of a model
+    // that are only moved (no rotation of their own) share the 3x3 of the part drawn just before: the last answer is kept, keyed by the nine floats' bits
+    // (the same bits, the same answer: nothing about the result changes).
+    thread_local! {
+        static LAST: std::cell::Cell<Option<([u32; 9], [[f32; 4]; 3])>> = const { std::cell::Cell::new(None) };
+    }
+    let m = &mv.0;
+    let key = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]].map(f32::to_bits);
+    if let Some((k, rows)) = LAST.with(std::cell::Cell::get) {
+        if k == key {
+            return rows;
+        }
+    }
+    let rows = nrm_rows_of(mv);
+    LAST.with(|l| l.set(Some((key, rows))));
+    rows
+}
+
+fn nrm_rows_of(mv: &Mat4) -> [[f32; 4]; 3] {
     // (a singular modelview has no inverse: the emulator's block holds the identity then)
     let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
     [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
@@ -99,6 +118,40 @@ mod tests {
 
     fn f32_at(b: &[u8], off: usize) -> f32 {
         f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+    }
+
+    /// PERF-GEN-3: the kept answer is the computed one, for repeated, changed and singular matrices alike (a matrix that differs only in a
+    /// translation, a sign of zero or a NaN is judged by the 3x3's bits).
+    #[test]
+    fn the_kept_normal_matrix_is_the_computed_one() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32 / 16_777_216.0 - 0.5) * 4.0
+        };
+        let mut mv = Mat4::IDENTITY;
+        for round in 0..400 {
+            if round % 3 == 0 {
+                for i in [0, 1, 2, 4, 5, 6, 8, 9, 10] {
+                    mv.0[i] = next();
+                }
+            }
+            // (the translation moves on; the 3x3 may stay)
+            mv.0[12] = next();
+            mv.0[13] = next();
+            match round {
+                50 => mv.0[0] = 0.0,
+                51 => mv.0[0] = -0.0,
+                52 => mv.0[5] = f32::NAN,
+                53 => mv.0 = [0.0; 16],
+                _ => {}
+            }
+            let got = nrm_rows(&mv);
+            let want = nrm_rows_of(&mv);
+            assert_eq!(got.map(|r| r.map(f32::to_bits)), want.map(|r| r.map(f32::to_bits)), "round {round}");
+        }
     }
 
     #[test]
