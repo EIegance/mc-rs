@@ -982,7 +982,7 @@ mod stream_tests {
     #[test]
     fn a_far_voice_is_low_passed_and_gets_a_reverb_tail_but_a_near_one_does_not() {
         // alternating samples are the highest frequency the stream can hold
-        let nyquist: Vec<f32> = (0..4800).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let nyquist: Vec<f32> = (0..2400).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
         let run = |dist: f32| {
             let m = mixer_at_origin(48_000);
             let ring = Ring::new(8192);

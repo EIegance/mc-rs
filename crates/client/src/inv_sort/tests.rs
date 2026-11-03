@@ -802,8 +802,8 @@ fn the_deposit_key_is_the_nineteenth_binding_and_v_by_default() {
     assert_eq!(super::DEPOSIT_KEY_INDEX, super::KEY_INDEX + 1);
     assert_eq!(o.keys.len(), super::DEPOSIT_KEY_INDEX + 1);
     assert_eq!((o.keys[super::DEPOSIT_KEY_INDEX].name, o.keys[super::DEPOSIT_KEY_INDEX].code), ("key.sortdeposit", 47));
-    // free but for the orbit camera key (V too: it acts in the world with no screen open, this one with a container open)
-    assert_eq!(o.keys.iter().filter(|k| k.code == 47).map(|k| k.name).collect::<Vec<_>>(), [crate::orbit_cam::KEY_NAME, super::DEPOSIT_KEY_NAME]);
+    // free but for the orbit camera key and the voice chat key (V too: they act in the world with no screen open, this one with a container open)
+    assert_eq!(o.keys.iter().filter(|k| k.code == 47).map(|k| k.name).collect::<Vec<_>>(), [crate::orbit_cam::KEY_NAME, crate::voice::KEY_NAME, super::DEPOSIT_KEY_NAME]);
 }
 
 #[test]

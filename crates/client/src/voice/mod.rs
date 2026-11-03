@@ -81,6 +81,18 @@ impl Settings {
     }
 }
 
+/// `(key, word)` of every voice key as the settings screens show it: the store's word, else the default.
+pub fn words() -> Vec<(String, String)> {
+    KEYS.iter()
+        .map(|&k| {
+            let row = mc_settings::setting(k).expect("a registry row");
+            let word = settings_store::with(|s| s.effective(k, &|name| std::env::var(name).ok()));
+            let word = word.filter(|w| row.accepts(w)).unwrap_or_else(|| row.default_value(false, false).unwrap_or("off").to_string());
+            (k.to_string(), word)
+        })
+        .collect()
+}
+
 /// The text of the Microphone button for the word `w` of `voice_mic_device`: the device's name, cut to fit a button.
 pub fn mic_label(w: Option<&str>) -> String {
     match w.and_then(|w| w.parse::<usize>().ok()) {

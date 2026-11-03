@@ -596,11 +596,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Sounds, "Sound"),
     // ---- Voice Chat (VOICE V1: the microphone side; the network comes with V2) ----
     tog("voice_enabled", VoiceChat, "Voice Chat", "on", Live)
-        .hint("Proximity voice chat. Off: the microphone is never opened and nothing is sent or played.")
+        .hint("Proximity voice chat; off never opens the microphone and sends or plays nothing.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_mode", VoiceChat, "Talk Mode", TALK_MODES, "ptt", Live)
         .needs("voice_enabled")
-        .hint("Push to Talk: hold the Voice Chat key (V). Activation: the microphone opens when you speak.")
+        .hint("Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_mic_device", VoiceChat, "Microphone", MIC_DEVICES, "default", Live)
         .needs("voice_enabled")
@@ -608,7 +608,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     slider("voice_activation_db", VoiceChat, "Activation Level", -80, 0, 1, " dB", "-50", Live)
         .needs("voice_enabled")
-        .hint("Activation mode: the level your voice must reach to open the microphone.")
+        .hint("The level your voice must reach to open the microphone in Activation mode.")
         .at(U::Gameplay, "Voice Chat"),
     slider("voice_mic_gain", VoiceChat, "Mic Volume", 0, 400, 5, "%", "100", Live)
         .needs("voice_enabled")
@@ -624,11 +624,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
         .needs("voice_enabled")
-        .hint("Opus bitrate of your voice; higher sounds better and sends more data. A server may cap it.")
+        .hint("Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_mic_test", VoiceChat, "Mic Test", "off", Live)
         .needs("voice_enabled")
-        .hint("Plays your microphone back to you through the game with these settings (hold the Voice Chat key in push-to-talk). Use headphones; it turns off at the next start.")
+        .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
         .at(U::Gameplay, "Voice Chat"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
