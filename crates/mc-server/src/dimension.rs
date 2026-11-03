@@ -62,6 +62,9 @@ impl Net {
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
         }
+        // `World.removeEntity(player)` is `entity.remove()` first: `PlayerEntity.remove()` closes the menus at once (the cursor stack and the
+        // crafting grid fall as items where the player stands, a chest's viewer count goes down)
+        self.player_removed_menus(world, idx);
         if let Some(k) = world.player_ids.iter().position(|&e| e == eid) {
             world.players.remove(k);
             world.player_ids.remove(k);
