@@ -1055,11 +1055,13 @@ mod tests {
 mod cost_bench {
     use super::*;
 
-    /// VK-L2: the main-thread cost of the overlay hook per arriving chunk (`-- --ignored vk_l2_cost --nocapture`): the same chunk
+    /// VK-L2: the main-thread cost of the overlay hook per arriving chunk (`MC_VKL2_BENCH=1`, `-k vk_l2_cost`): the same chunk
     /// packets through `apply_chunk` with the option off and on (the difference is the light), then the hook alone on the filled world.
     #[test]
-    #[ignore]
     fn vk_l2_cost() {
+        if std::env::var_os("MC_VKL2_BENCH").is_none() {
+            return;
+        }
         use crate::net_client::chunks;
         use mc_core::biome_layer::WorldGeneratorType;
         let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
