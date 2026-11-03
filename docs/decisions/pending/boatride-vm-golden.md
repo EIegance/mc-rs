@@ -32,3 +32,21 @@ reference.
 `ScenarioCreativeuse`, `ScenarioCov3d`, `ScenarioPortalsoak`) has the same pattern. They pass only because their runs have no
 autosave with chunks in the save queue while the gate is open, or no VM split was seen. Not changed here (out of scope of this
 slice); worth a sweep: compare the same suite on both VMs after a 900-tick run.
+
+## Sweep (commit 1f184f0f0): every scenario that left the IO gate open
+
+Fixed (`before` runs as `beforeInner`, then the gate is closed again): ScenarioBoats, Carts, Carts2, Carts3, Cov3d,
+Creativeuse, End, Horseglide, Horseride, Nether, Npmob, Npmob2, Pigride, Portal, Spwn2. Subclasses that reach these bodies
+through inheritance or super.before get the restore too: 69 suites in all, listed in the commit's scratchpad list; every
+one was re-captured on Azure and Oracle. ScenarioPortalsoak, Mpsoak and Mpsoak2 needed no edit of their own (Mpsoak's
+restore now happens inside ScenarioPortal.before). Dims and Boatride were already restored.
+
+Both VMs: all 69 captures `deterministic`; sizes and sha256 (first 16 hex) identical on Azure and Oracle for every suite.
+Examples: worldboatride 86837424 bytes 000181b2c76d1f76 (the Azure golden, unchanged); worldportalsoak 555617016 bytes
+28d0c6f5b9d6e96b; worldmpsoak 85443522 bytes 1e093708fa0fe550.
+
+Rust: 53 oracle test names cover the 69 goldens (oracle_portal covers the Portal, Creativenether and Np7 suites).
+`remote.py test --vm azure -k ...`: 76 passed, 0 failed. No Rust code changed, so no parity difference was revealed.
+
+Note for later: the golden overlays of the 69 suites are replaced on both VMs (not promoted to the shared dir); land.py
+promotes them after the merge.
