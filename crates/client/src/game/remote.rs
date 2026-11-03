@@ -1570,7 +1570,13 @@ impl Game {
             self.world = Some(world);
             crate::frame_log::span("t_events", || {
                 for e in events {
-                    self.remote_event(ctx, &mut r, e);
+                    let name = match &e {
+                        Event::ChunkLoaded(..) | Event::ChunkUpdated(..) | Event::ChunkUnloaded(..) | Event::BandsLoaded(..) | Event::BiomesLoaded(..) => "ev_chunk",
+                        Event::Sound { .. } | Event::Aux { .. } => "ev_sound",
+                        Event::Particle { .. } => "ev_part",
+                        _ => "ev_other",
+                    };
+                    crate::frame_log::span(name, || self.remote_event(ctx, &mut r, e));
                 }
             });
         }
