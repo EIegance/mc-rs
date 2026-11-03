@@ -248,10 +248,10 @@ fn a_client_that_changes_address_is_rebound_by_its_next_valid_datagram() {
 fn a_flood_is_rate_limited_and_an_oversized_frame_is_dropped() {
     let mut fx = fixture(&[(1, 0, 0.0), (2, 0, 5.0)], &[true; 2]);
     fx.all_udp();
+    fx.client(1).link.send_mic(9999, 0, &vec![1u8; 700]);
     for i in 0..400 {
         fx.client(1).link.send_mic(i, 0, &frame(i));
     }
-    fx.client(1).link.send_mic(9999, 0, &vec![1u8; 700]);
     fx.pump_ms(300);
     let st = fx.host.stats();
     assert!(st.rate_limited > 0, "{st:?}");
@@ -298,6 +298,7 @@ fn the_fallback_frames_of_a_connection_that_left_are_ignored() {
     assert_eq!(fx.clients[0].link.stats.pongs, before);
 }
 
+#[cfg(feature = "audio")]
 #[test]
 fn speech_survives_a_lossy_network_end_to_end_through_the_relay() {
     use crate::codec::VoiceEncoder;

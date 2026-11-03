@@ -632,6 +632,7 @@ impl Net {
                     self.content_register(idx, p.data.as_deref());
                     self.pace_register(idx, p.data.as_deref());
                     self.far_register(idx, p.data.as_deref());
+                    self.voice_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
@@ -651,6 +652,9 @@ impl Net {
                 }
                 if ch == mc_net::far_ring::CHANNEL {
                     return self.far_message(idx, p.data.as_deref());
+                }
+                if ch == mc_voice::control::CHANNEL {
+                    return self.voice_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::pick_channel::CHANNEL {
                     return self.pick_message(world, idx, p.data.as_deref());

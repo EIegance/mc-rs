@@ -180,6 +180,11 @@ impl VoiceHost {
         self.with_entry(conn, |e| e.tcp = tcp);
     }
 
+    /// Whether a session id is taken.
+    pub fn has_session_id(&self, id: u32) -> bool {
+        self.shared.sessions.lock().unwrap().by_session.contains_key(&id)
+    }
+
     /// Whether the connection has a session.
     pub fn has_session(&self, conn: u32) -> bool {
         self.shared.sessions.lock().unwrap().by_conn.contains_key(&conn)

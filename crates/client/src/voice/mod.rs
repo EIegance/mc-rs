@@ -21,8 +21,8 @@ pub const KEY_NAME: &str = "key.voice";
 pub const DEFAULT_KEY: i32 = 47;
 
 /// The registry keys of the voice settings that have no typed view: the store holds their words.
-pub const KEYS: [&str; 9] =
-    ["voice_enabled", "voice_mode", "voice_mic_device", "voice_activation_db", "voice_mic_gain", "voice_denoise", "voice_agc", "voice_bitrate", "voice_mic_test"];
+pub const KEYS: [&str; 10] =
+    ["voice_enabled", "voice_mode", "voice_mic_device", "voice_activation_db", "voice_mic_gain", "voice_denoise", "voice_agc", "voice_bitrate", "voice_mic_test", "voice_lan"];
 
 /// The voice settings now.
 #[derive(Clone, Debug, PartialEq)]

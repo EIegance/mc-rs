@@ -20,9 +20,12 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod agc;
+#[cfg(feature = "audio")]
 pub mod capture;
+#[cfg(feature = "audio")]
 pub mod codec;
 pub mod control;
+#[cfg(feature = "audio")]
 pub mod denoise;
 pub mod distance;
 pub mod filter;
@@ -35,6 +38,7 @@ pub mod resample;
 pub mod reverb;
 pub mod ring;
 pub mod route;
+#[cfg(feature = "audio")]
 pub mod stream;
 pub mod synth;
 pub mod wire;

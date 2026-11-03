@@ -64,6 +64,7 @@ pub static PAGES: &[Page] = &[
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
     Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
+    Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -630,6 +631,10 @@ pub static SETTINGS: &[Setting] = &[
         .needs("voice_enabled")
         .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
         .at(U::Gameplay, "Voice Chat"),
+    tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
+        .needs("voice_enabled")
+        .hint("When this world is opened to LAN, also run the proximity voice relay for the players who join; off keeps a LAN world silent.")
+        .at(U::Gameplay, "Voice Chat"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])
@@ -1084,6 +1089,27 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Rust clients too old for this server can download the signed update in the updates folder before joining.")
         .at(U::Server, "Client Updates"),
+    // ---- Voice Chat (dedicated server.properties only; the client's rows are above) ----
+    tog("voice-enabled", VoiceServer, "Voice Chat", "true", Restart)
+        .dedicated()
+        .hint("Proximity voice chat for Rust-client players: UDP beside the game port, with the game connection as the fallback; off sends nothing.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-port", VoiceServer, "Voice Port", 0, 65535, 1, "", "0", Restart)
+        .dedicated()
+        .hint("The UDP port of voice; 0 is the game port's number. Forward this UDP port on the router as well as the TCP game port.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-range", VoiceServer, "Talk Range", 8, 64, 1, " blocks", "48", Restart)
+        .dedicated()
+        .hint("How far a normal voice carries; the volume falls to a fifth at this distance.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-shout-range", VoiceServer, "Shout Range", 96, 128, 1, " blocks", "112", Restart)
+        .dedicated()
+        .hint("Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-max-bitrate", VoiceServer, "Max Bitrate", 8, 128, 8, " kbit/s", "48", Restart)
+        .dedicated()
+        .hint("The most a client may encode its voice at; it is also the bandwidth ceiling per talking player.")
+        .at(U::Server, "Voice Chat"),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
