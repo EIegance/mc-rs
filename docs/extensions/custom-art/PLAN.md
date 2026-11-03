@@ -223,3 +223,15 @@ Order: A1 -> A2 -> A3 -> A4 (paintings playable end to end), then A5 -> A6, then
 9. **A player who walks up to a playing custom disc?** (a) Hears nothing until the next play, as vanilla (recommended);
    (b) joins in at the current position.
 10. **Default for "Custom Art" (`ca_enabled`)?** (a) On (recommended); (b) off.
+
+## User answers (2026-11-03)
+1. The placeholder blocks are the Easel and the Disc Writer: basic 16x16 blocks with placeholder textures until the user makes the textures.
+2. Painting sizes: all the vanilla painting sizes (1x1, 2x1, 1x2, 2x2, 4x2, 4x3, 4x4) plus 3x2.
+3. Files travel over the game connection.
+4. Everyone may upload, with a per-player quota.
+5. Stored in the world folder.
+6. Longest custom disc: 6 minutes.
+7. Survival cost: one vanilla Painting plus 1-2 dye of any kind per custom painting (discs: a blank/any music disc per custom disc as planned).
+8. Downsample: "closest to the way Minecraft paintings do it" - vanilla paintings are 16 px per block pixel art: downsample to 16 px per block with a box filter (area average), no dithering, alpha flattened; offer nearest and palette+dither as options.
+9. A player who walks up to a playing custom disc joins in at the current position (mid-song).
+10. Custom Art (`ca_enabled`) on by default.
