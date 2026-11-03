@@ -237,14 +237,17 @@ fn a_spectator_is_invisible_to_players_who_are_not_one() {
     // bob becomes a spectator: he sees alice now
     set_mode(&mut server, bob, SPECTATOR);
     assert!(spawned(&mut server, bob, a), "a spectator sees the other spectator");
-    // alice comes back: bob (still a spectator) keeps seeing her, and she is told about nobody she should not see
+    // alice comes back: bob (still a spectator) keeps seeing her, and she no longer sees him
+    let b = nid(&mut server, bob);
     server.net().players[bob].sent.clear();
+    server.net().players[alice].sent.clear();
     set_mode(&mut server, alice, 0);
     assert!(!removed(&mut server, bob).contains(&a));
+    assert!(removed(&mut server, alice).contains(&b), "alice is told to forget the spectator");
     // bob comes back too: both see each other
+    server.net().players[alice].sent.clear();
     set_mode(&mut server, bob, 0);
-    let b = nid(&mut server, bob);
-    assert!(!removed(&mut server, alice).contains(&b));
+    assert!(spawned(&mut server, alice, b), "bob is shown to alice again");
     server.net().players[bob].sent.clear();
     set_mode(&mut server, alice, SPECTATOR);
     set_mode(&mut server, alice, 0);
