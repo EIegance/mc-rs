@@ -152,6 +152,8 @@ pub(crate) struct RegionSet {
     arena: Vec<Placed>,
     cache: HashMap<(u16, i32, i32), Option<usize>>,
     stacks: HashMap<usize, Layer>,
+    /// ST-ONBOARD: the regions the Studio's Region-place tool forces (`LayerConfig::test_regions`): `(definition, x, z)`. Empty for every real world.
+    forced: Vec<(usize, i32, i32)>,
 }
 
 impl RegionSet {
@@ -165,7 +167,7 @@ impl RegionSet {
         probe_cfg.shore_variants.clear();
         probe_cfg.biome_rivers.clear();
         probe_cfg.test_bed = None;
-        Some(Self { defs: cfg.regions.clone(), probe_cfg, seed: 0, probe: None, arena: Vec::new(), cache: HashMap::new(), stacks: HashMap::new() })
+        Some(Self { defs: cfg.regions.clone(), probe_cfg, seed: 0, probe: None, arena: Vec::new(), cache: HashMap::new(), stacks: HashMap::new(), forced: cfg.test_regions.iter().copied().filter(|f| f.0 < cfg.regions.len()).collect() })
     }
 
     /// Sets the world seed (forgets every placement made before).
@@ -216,7 +218,9 @@ impl RegionSet {
         let def = self.defs[d].clone();
         let seed = self.seed;
         let h = |k: u64| hash4(seed, d as u64 + 1, ((cx as i64 as u64) << 3) ^ k, ((cz as i64 as u64) << 3) | 1);
-        if u01(h(1)) >= def.chance {
+        let sp0 = def.spacing as f64;
+        let forced = self.forced.iter().find(|f| f.0 == d && ((f.1 as f64 / sp0).floor() as i32, (f.2 as f64 / sp0).floor() as i32) == (cx, cz)).map(|f| (f.1 as f64, f.2 as f64));
+        if forced.is_none() && u01(h(1)) >= def.chance {
             return None;
         }
         let radius = def.radius[0] as f64 + (def.radius[1] - def.radius[0]) as f64 * u01(h(2));
@@ -231,8 +235,8 @@ impl RegionSet {
         let sp = def.spacing as f64;
         let lo = ext.min(sp * 0.5);
         let hi = (sp - ext).max(sp * 0.5);
-        let px = (cx as f64) * sp + lo + (hi - lo) * u01(h(5));
-        let pz = (cz as f64) * sp + lo + (hi - lo) * u01(h(6));
+        let px = forced.map_or_else(|| (cx as f64) * sp + lo + (hi - lo) * u01(h(5)), |f| f.0);
+        let pz = forced.map_or_else(|| (cz as f64) * sp + lo + (hi - lo) * u01(h(6)), |f| f.1);
         let key = h(7);
         // the Voronoi points
         let mut points = Vec::new();
@@ -256,7 +260,7 @@ impl RegionSet {
         // the tests
         let u = [u01(h(2)) as f32, u01(hash4(key, 0xc0de, 1, 2)) as f32];
         let p = Placed { def: d, cx: px, cz: pz, a, b, cos: angle.cos(), sin: angle.sin(), ext, key, points, u };
-        if def.allow.land_fraction_min > 0.0 || def.allow.climate != mc_worldgen_config::Climate::Any {
+        if forced.is_none() && (def.allow.land_fraction_min > 0.0 || def.allow.climate != mc_worldgen_config::Climate::Any) {
             let centre = self.probe_id(p.cx, p.cz);
             match def.allow.climate {
                 mc_worldgen_config::Climate::Cold if !is_cold(centre) => return None,
@@ -276,7 +280,7 @@ impl RegionSet {
                 }
             }
         }
-        if def.allow.not_within > 0 {
+        if forced.is_none() && def.allow.not_within > 0 {
             let reach = def.allow.not_within as f64 + ext;
             for e in 0..d {
                 let (spe, exte) = (self.defs[e].spacing as f64, self.defs[e].max_extent() as f64);
@@ -305,9 +309,20 @@ impl RegionSet {
         for d in 0..self.defs.len() {
             let sp = self.defs[d].spacing as f64;
             let (cx, cz) = ((x / sp).floor() as i32, (z / sp).floor() as i32);
-            let Some(pid) = self.placed(d, cx, cz) else { continue };
-            if let Some(h) = self.geometry(pid, x, z) {
-                return Some(h);
+            if let Some(pid) = self.placed(d, cx, cz) {
+                if let Some(h) = self.geometry(pid, x, z) {
+                    return Some(h);
+                }
+            }
+            // (a forced region may reach over the edge of its lattice cell: the cells round the point are looked at too)
+            if self.forced.iter().any(|f| f.0 == d) {
+                for (ox, oz) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    if let Some(pid) = self.placed(d, cx + ox, cz + oz) {
+                        if let Some(h) = self.geometry(pid, x, z) {
+                            return Some(h);
+                        }
+                    }
+                }
             }
         }
         None
@@ -590,6 +605,29 @@ pub fn survey_regions(cfg: &LayerConfig, seed: i64, x0: f64, z0: f64, size: f64)
         .collect()
 }
 
+/// ST-ONBOARD: where the regions of `cfg` lie in the square `[x0, x0 + size)^2` for a world seed, for the Studio's outlines on the map:
+/// `(definition index, centre x, centre z, extent)` where the extent is the largest reach of the footprint from the centre (blocks).
+pub fn region_footprints(cfg: &LayerConfig, seed: i64, x0: f64, z0: f64, size: f64) -> Vec<(usize, f64, f64, f64)> {
+    let Some(mut set) = RegionSet::new(cfg) else { return Vec::new() };
+    set.set_seed(seed);
+    let pad = cfg.regions.iter().map(|d| d.max_extent() as f64).fold(0.0, f64::max).min(16_384.0);
+    set.candidates_in(x0 - pad, z0 - pad, size + 2.0 * pad).into_iter().filter(|c| c.1 + c.3 >= x0 && c.1 - c.3 <= x0 + size && c.2 + c.3 >= z0 && c.2 - c.3 <= z0 + size).collect()
+}
+
+/// ST-ONBOARD: which region definition covers each point of a `w * h` grid whose point `(i, j)` lies at block `(x0 + i * step, z0 + j * step)` (row-major
+/// by `j`): the definition's index, or -1 outside every region. One pass with one region set, for the outlines the Studio draws on its map.
+pub fn region_grid(cfg: &LayerConfig, seed: i64, x0: f64, z0: f64, step: f64, w: usize, h: usize) -> Vec<i16> {
+    let Some(mut set) = RegionSet::new(cfg) else { return vec![-1; w * h] };
+    set.set_seed(seed);
+    let mut out = Vec::with_capacity(w * h);
+    for j in 0..h {
+        for i in 0..w {
+            out.push(set.def_at(x0 + i as f64 * step, z0 + j as f64 * step).map_or(-1, |d| d as i16));
+        }
+    }
+    out
+}
+
 /// The region at a block position for a world seed: `(definition index, wobbled radial 0..1)`; `None` outside every region. The Studio's probe and
 /// the tests read it; it is the generator's own placement.
 pub fn region_at(cfg: &LayerConfig, seed: i64, x: f64, z: f64) -> Option<(usize, f32)> {
@@ -737,6 +775,37 @@ mod tests {
         let mut c = set_of(defs, 100);
         let fc: Vec<_> = pts.iter().map(|&(x, z)| c.col(x, z)).collect();
         assert_ne!(fa, fc);
+    }
+
+    #[test]
+    fn a_forced_region_stands_where_it_is_put_and_no_forced_list_changes_nothing() {
+        // ST-ONBOARD: the Region-place tool. chance 0 = the config alone never places one
+        let defs = vec![rings(2048, 0.0)];
+        let mut cfg = cfg_of(defs);
+        let mut none = RegionSet::new(&cfg).unwrap();
+        none.set_seed(5);
+        assert!(none.hit(1500.0, 900.0).is_none());
+        assert!(region_footprints(&cfg, 5, -4000.0, -4000.0, 8000.0).is_empty());
+        cfg.test_regions = vec![(0, 1500, 900)];
+        let mut set = RegionSet::new(&cfg).unwrap();
+        set.set_seed(5);
+        assert_eq!(set.hit(1500.0, 900.0).map(|h| h.def), Some(0), "the centre is inside");
+        assert_eq!(region_at(&cfg, 5, 1500.0, 900.0).map(|r| r.0), Some(0));
+        assert!(set.hit(1500.0 + 20_000.0, 900.0).is_none());
+        let fp = region_footprints(&cfg, 5, -4000.0, -4000.0, 8000.0);
+        assert_eq!(fp.len(), 1);
+        assert_eq!((fp[0].0, fp[0].1, fp[0].2), (0, 1500.0, 900.0));
+        // the grid agrees with the point query
+        let grid = region_grid(&cfg, 5, 1000.0, 400.0, 100.0, 12, 10);
+        assert_eq!(grid.len(), 120);
+        for (n, g) in grid.iter().enumerate() {
+            let (i, j) = (n % 12, n / 12);
+            assert_eq!(*g >= 0, region_at(&cfg, 5, 1000.0 + i as f64 * 100.0, 400.0 + j as f64 * 100.0).is_some(), "{i},{j}");
+        }
+        assert!(grid.contains(&0), "the forced region is in the grid");
+        // a forced list that names a definition the config lacks is ignored
+        cfg.test_regions = vec![(7, 0, 0)];
+        assert!(RegionSet::new(&cfg).unwrap().hit(0.0, 0.0).is_none());
     }
 
     #[test]

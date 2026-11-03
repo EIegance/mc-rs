@@ -83,6 +83,12 @@ pub struct MapView {
     interior: crate::interior_ui::Overlay,
     /// Where the limited deep carvers appear (deep-carver rarity).
     carvers: crate::rarity_ui::Overlay,
+    /// ST-ONBOARD: the outlines of the regions, the markers of the tools, and a click that a tool (not the 3D pick) takes.
+    outlines: crate::map_overlay::RegionOutlines,
+    /// A tool other than Look is active: a click is the tool's (set by the app every frame).
+    pub tool_active: bool,
+    tool_click: Option<(i32, i32)>,
+    pub marks: Vec<crate::tools::Mark>,
 }
 
 impl MapView {
@@ -117,7 +123,16 @@ impl MapView {
             prog_peak: 0,
             interior: crate::interior_ui::Overlay::new(),
             carvers: crate::rarity_ui::Overlay::new(),
+            outlines: crate::map_overlay::RegionOutlines::default(),
+            tool_active: false,
+            tool_click: None,
+            marks: Vec::new(),
         }
+    }
+
+    /// The block a tool was clicked at since the last call.
+    pub fn take_tool_click(&mut self) -> Option<(i32, i32)> {
+        self.tool_click.take()
     }
 
     /// The map as it is on screen, as RGBA8 (width, height, pixels); `None` before the first picture. The preview of an exported pack (WG-F5).
@@ -202,6 +217,9 @@ impl MapView {
             self.world_seed_seen = None;
         }
         self.last_valid_note = !input.valid;
+        if input.valid {
+            self.outlines.set_inputs(input.gen, input.hash);
+        }
         if !input.valid && self.engine.has_spec() {
             return;
         }
@@ -278,6 +296,9 @@ impl MapView {
                 self.view.centre_z = 0.0;
             }
             ui.checkbox(&mut self.wide, "Wide").on_hover_text("Give the map more room");
+            if self.outlines.available() {
+                ui.checkbox(&mut self.outlines.on, "Regions").on_hover_text("Outline every region (the rare multi-biome places) on the map, with its name. The Place tool (P) drops one anywhere.");
+            }
             if self.carvers.available() {
                 ui.checkbox(&mut self.carvers.on, "Deep carvers").on_hover_text("Paint, in one colour per carver, where each deep carver that is limited to regions (rarity or group) appears.");
             }
@@ -345,8 +366,15 @@ impl MapView {
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let (bx, bz) = self.view.block_at((pos.x - rect.min.x) as f64, (pos.y - rect.min.y) as f64, w, h);
-                self.picked = Some((bx, bz));
+                if self.tool_active {
+                    self.tool_click = Some((bx, bz));
+                } else {
+                    self.picked = Some((bx, bz));
+                }
             }
+        }
+        if self.tool_active && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if resp.dragged() {
             let d = resp.drag_delta();
@@ -421,6 +449,8 @@ impl MapView {
         self.interior.tick(ctx, (vx, vz));
         self.interior.paint(ctx, &painter, &|bx, bz| egui::pos2(rect.min.x + ((bx - vx) / bpp + w as f64 / 2.0) as f32, rect.min.y + ((bz - vz) / bpp + h as f64 / 2.0) as f32));
         self.carvers.paint(ctx, &painter, rect, (vx, vz, bpp), (w, h));
+        self.outlines.paint(ctx, &painter, rect, (vx, vz, bpp), (w, h), self.seed);
+        crate::map_overlay::paint_marks(&painter, rect, &|bx, bz| egui::pos2(rect.min.x + ((bx - vx) / bpp + w as f64 / 2.0) as f32, rect.min.y + ((bz - vz) / bpp + h as f64 / 2.0) as f32), &self.marks);
         // (WG-T3) where a scatter list places its stamps ("Show on the map")
         if !crate::stamps_ui::markers().is_empty() {
             let (a, b) = (self.view.block_at(0.0, 0.0, w, h), self.view.block_at(w as f64, h as f64, w, h));

@@ -64,8 +64,12 @@ mod content_ui;
 
 mod dock;
 mod inspector;
+mod map_overlay;
+mod problems;
 mod start;
 mod theme;
+mod tools;
+mod tour;
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -234,6 +238,10 @@ struct App {
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
     shell: Shell,
+    /// ST-ONBOARD: the Probe / Region / Ruler tools, the guided tour, and the advice of the Problems panel (per document hash).
+    tools: tools::Tools,
+    tour: tour::Tour,
+    advice: (String, Vec<problems::Problem>),
 }
 
 /// The versions of an opened world folder (WG-QUICK).
@@ -356,6 +364,9 @@ impl App {
             stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
+            tools: tools::Tools::default(),
+            tour: tour::Tour::default(),
+            advice: (String::new(), Vec::new()),
         };
         app.map.start_from_env();
         // (MC_STUDIO_WIDE asked for a wide map: the preview starts big)
@@ -608,6 +619,37 @@ impl App {
         self.reg_ids = registry_ids(&source);
         self.source = source;
         self.layers_prompt = Some(layers_panel::pending(self.editor.doc())).filter(layers_panel::Pending::any);
+        self.tools.reset();
+    }
+
+    /// The advice of the Problems panel for the document of the moment (worked out once per edit).
+    fn refresh_advice(&mut self) {
+        if self.advice.0 != self.editor.hash() {
+            self.advice = (self.editor.hash().to_string(), problems::detect(self.editor.cfg(), self.editor.doc()));
+        }
+    }
+
+    /// The tour asked for something on screen.
+    fn tour_go(&mut self, target: tour::Target) {
+        match target {
+            tour::Target::StartScreen => self.shell.start_open = true,
+            tour::Target::Page(p) => {
+                self.shell.start_open = false;
+                self.goto(Dest::Page(p));
+            }
+            tour::Target::Map => {
+                self.shell.start_open = false;
+                self.tab = PreviewTab::Map;
+            }
+            tour::Target::Problems => {
+                self.shell.start_open = false;
+                self.shell.open_bottom(dock::BottomTab::Problems);
+            }
+            tour::Target::Pack => {
+                self.shell.start_open = false;
+                self.goto(Dest::Coming(shell::PACK_ENTRY));
+            }
+        }
     }
 
     fn new_from_preset(&mut self, id: &str) {
@@ -1006,6 +1048,16 @@ impl App {
         if next_view {
             self.next_tab();
         }
+        // ST-ONBOARD: Probe (I), Place (P), Ruler (L); a second press goes back to Look
+        if !typing && !self.shell.start_open {
+            for tool in tools::Tool::ALL {
+                if let Some(key) = tool.key() {
+                    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                        self.tools.active = if self.tools.active == tool { tools::Tool::Look } else { tool };
+                    }
+                }
+            }
+        }
         // the tools strip's keys
         if !typing && !self.shell.start_open {
             for (key, tab) in [(Key::M, PreviewTab::Map), (Key::V, PreviewTab::View3d), (Key::X, PreviewTab::Side), (Key::B, PreviewTab::Builder), (Key::T, PreviewTab::Structures)] {
@@ -1039,6 +1091,10 @@ impl App {
                 self.shell.start_open = false;
             } else if !self.shell.query.is_empty() {
                 self.shell.query.clear();
+            } else if self.tools.active != tools::Tool::Look {
+                self.tools.active = tools::Tool::Look;
+            } else if self.tour.running() {
+                self.tour.finish();
             }
         }
         if tab {
@@ -1152,6 +1208,12 @@ impl App {
         if let Some(text) = storage.get_string(RECENT_KEY) {
             self.shell.recent = start::RecentList::from_text(&text);
         }
+        // ST-ONBOARD: a first start (nothing saved) opens the guided tour, but only when the studio was started by hand
+        match storage.get_string(TOUR_KEY) {
+            Some(text) => self.tour = tour::Tour::from_text(&text),
+            None if self.shell.start_open => self.tour.begin(),
+            None => {}
+        }
     }
 
     /// Switches to a workspace (a built-in one also moves the viewport and the inspector to what it is about).
@@ -1172,12 +1234,14 @@ impl App {
 
 const DOCK_KEY: &str = "studio-dock";
 const RECENT_KEY: &str = "studio-recent";
+const TOUR_KEY: &str = "studio-tour";
 
 impl vkhost::StudioApp for App {
     fn save(&mut self, storage: &mut vkhost::Storage) {
         storage.set_string(UI_STATE_KEY, self.ui_state());
         storage.set_string(DOCK_KEY, self.shell.dock.to_text());
         storage.set_string(RECENT_KEY, self.shell.recent.to_text());
+        storage.set_string(TOUR_KEY, self.tour.to_text());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -1213,11 +1277,19 @@ const TOOLS: [(PreviewTab, &str, &str); 5] = [
 ];
 
 /// The strip on the left edge: one button per viewport, then the find and history shortcuts.
-fn tool_strip(ui: &mut egui::Ui, p: theme::Palette, tab: &mut PreviewTab, shell: &mut Shell) {
+fn tool_strip(ui: &mut egui::Ui, p: theme::Palette, tab: &mut PreviewTab, shell: &mut Shell, tools: &mut tools::Tools) {
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
     for (t, label, tip) in TOOLS {
         if theme::tool_button(ui, p, label, *tab == t).on_hover_text(tip).clicked() {
             *tab = t;
+        }
+    }
+    ui.add_space(6.0);
+    ui.separator();
+    // (ST-ONBOARD) what a click does in the map and the 3D view
+    for t in tools::Tool::ALL {
+        if theme::tool_button(ui, p, t.label(), tools.active == t).on_hover_text(t.tip()).clicked() {
+            tools.active = t;
         }
     }
     ui.add_space(6.0);
@@ -1256,6 +1328,7 @@ impl App {
         self.follow_page_change();
         self.publish_profiles(ctx);
         self.shell.publish_flags(ctx);
+        self.refresh_advice();
 
         // (the tree's and the inspector's page counts are worked out once per edit, not once per frame)
         ui_pages::set_stats_stamp(Some(format!("{}|{:?}|{}|{}", self.editor.hash(), self.vanilla.0, self.editor.issues().len(), self.reg_ids.len())));
@@ -1306,7 +1379,10 @@ impl App {
             self.request(ctx, a);
         }
         match start_action {
-            Some(start::StartAction::NewPreset(id)) => self.request(ctx, Action::NewPreset(id)),
+            Some(start::StartAction::NewPreset(id)) => {
+                self.tour.on_event(tour::Event::PresetPicked);
+                self.request(ctx, Action::NewPreset(id));
+            }
             Some(start::StartAction::OpenWorld) => self.request(ctx, Action::OpenWorld),
             Some(start::StartAction::OpenPack) => self.request(ctx, Action::OpenPack),
             Some(start::StartAction::Open(r)) => self.request(ctx, Action::OpenRecent(r)),
@@ -1321,6 +1397,10 @@ impl App {
         framelog::lap("dialogs");
         shell::help_window(ctx, &mut self.shell.show_help);
         self.workspace_dialog(ctx);
+        if let Some(target) = self.tour.take_go() {
+            self.tour_go(target);
+        }
+        self.tour.show(ctx, p);
         self.screenshot(ctx);
     }
 
@@ -1347,7 +1427,7 @@ impl App {
         if !hidden {
             if layout.tools {
                 egui::Panel::left(egui::Id::new(("tools", epoch))).exact_size(44.0).resizable(false).frame(theme::panel_frame(p).inner_margin(egui::Margin::symmetric(4, 6))).show(ui, |ui| {
-                    tool_strip(ui, p, &mut self.tab, &mut self.shell);
+                    tool_strip(ui, p, &mut self.tab, &mut self.shell, &mut self.tools);
                 });
             }
             if layout.left {
@@ -1460,7 +1540,7 @@ impl App {
                         bottom_tab = dock::BottomTab::Problems;
                     }
                     ui.horizontal(|ui| {
-                        let n = cx.issues.len();
+                        let n = cx.issues.len() + self.advice.1.len();
                         let problems = if n == 0 { "Problems".to_string() } else { format!("Problems ({n})") };
                         let mut tabs = vec![(dock::BottomTab::Problems, problems), (dock::BottomTab::History, "History".to_string())];
                         if live {
@@ -1481,8 +1561,10 @@ impl App {
                     match bottom_tab {
                         dock::BottomTab::Problems => {
                             egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show(ui, |ui| {
-                                if cx.issues.is_empty() {
+                                if cx.issues.is_empty() && self.advice.1.is_empty() {
                                     ui.colored_label(p.ok, "No problems: the config is valid.");
+                                } else if cx.issues.is_empty() {
+                                    ui.colored_label(p.ok, "The config is valid. Things worth a look:");
                                 }
                                 for issue in cx.issues.iter().take(100) {
                                     ui.horizontal(|ui| {
@@ -1496,6 +1578,21 @@ impl App {
                                 }
                                 if cx.issues.len() > 100 {
                                     ui.weak(format!("... and {} more", cx.issues.len() - 100));
+                                }
+                                for pr in &self.advice.1 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.colored_label(if pr.kind == problems::Kind::Warning { p.warn } else { p.weak }, &pr.message);
+                                        if let Some(target) = pr.page {
+                                            if ui.small_button(format!("Go to {}", target.title())).clicked() {
+                                                jump = Some(target);
+                                            }
+                                        }
+                                        if let Some(fix) = &pr.fix {
+                                            if ui.add_enabled(!read_only, egui::Button::new(RichText::new(&fix.label).strong())).on_hover_text("Fixes it with ordinary edits: Undo (Ctrl+Z) takes it back").clicked() {
+                                                ops.extend(fix.ops.iter().cloned());
+                                            }
+                                        }
+                                    });
                                 }
                             });
                         }
@@ -1514,7 +1611,7 @@ impl App {
         // (ST-REGEN: the passes View > Preview detail leaves on)
         self.view3d.set_detail(self.shell.dock.layout.detail);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, ui, &cx, ops);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tools, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, ui, &cx, ops);
         });
         framelog::lap("viewport");
 
@@ -1913,6 +2010,10 @@ impl App {
                     self.shell.show_help = true;
                     ui.close();
                 }
+                if ui.button("Tour").on_hover_text("A short guided tour: pick a preset, layers, regions, the preview, problems, export").clicked() {
+                    self.tour.restart();
+                    ui.close();
+                }
                 if ui.button("Start screen").clicked() {
                     self.shell.start_open = true;
                     ui.close();
@@ -2010,7 +2111,8 @@ impl App {
 
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    #[allow(clippy::too_many_arguments)]
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tools: &mut tools::Tools, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
         // the tab strip stays put; the tab's content scrolls under it
         let p = theme::palette(ui.visuals().dark_mode);
         ui.horizontal(|ui| {
@@ -2043,8 +2145,23 @@ impl App {
                 _ => None,
             };
             map.area_chunks = if *tab == PreviewTab::Map && map.picked().is_some() { v3.region_chunks() } else { 0 };
+            // (ST-ONBOARD) regions the Region tool dropped are in the preview only: the views get the document's config with them forced in
+            let forced = tools.preview_gen(&editor.cfg().gen);
+            let forced_hash = format!("{}{}", editor.hash(), tools.preview_tag());
+            let (view_gen, view_hash): (&GenConfig, &str) = match &forced {
+                Some(g) => (g, forced_hash.as_str()),
+                None => (&editor.cfg().gen, editor.hash()),
+            };
+            let pal = theme::palette(ui.visuals().dark_mode);
+            tools.bar(ui, pal, view_gen);
+            let tool_on = tools.active != tools::Tool::Look;
+            let marks = tools.marks();
+            map.tool_active = tool_on && *tab == PreviewTab::Map;
+            map.marks = marks.clone();
+            v3.set_tool_pick(tool_on && *tab == PreviewTab::View3d);
+            v3.set_tool_marks(marks);
             // both tabs keep following the document, so switching is instant
-            let input = map_ui::MapInput { gen: &editor.cfg().gen, hash: editor.hash(), valid: editor.issues().is_empty(), world_seed };
+            let input = map_ui::MapInput { gen: view_gen, hash: view_hash, valid: editor.issues().is_empty(), world_seed };
             match *tab {
                 PreviewTab::Map => map.show(ui, &input),
                 PreviewTab::Side => {
@@ -2096,6 +2213,25 @@ impl App {
                         structs.pick_mut(),
                     );
                     ops.extend(v3.take_ops());
+                }
+            }
+            // a click of the active tool
+            if tool_on {
+                let seed = map.seed();
+                match *tab {
+                    PreviewTab::Map => {
+                        if let Some((x, z)) = map.take_tool_click() {
+                            tools.click(view_gen, seed, x, z, None);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    PreviewTab::View3d => {
+                        if let Some((x, y, z)) = v3.take_tool_hit() {
+                            tools.click(view_gen, seed, x, z, Some(y));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    _ => {}
                 }
             }
             ui.add_space(8.0);
@@ -2393,6 +2529,9 @@ mod tests {
             stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
+            tools: tools::Tools::default(),
+            tour: tour::Tour::default(),
+            advice: (String::new(), Vec::new()),
         };
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
         assert!(app.editor.dirty());
@@ -2457,6 +2596,9 @@ mod tests {
             stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
+            tools: tools::Tools::default(),
+            tour: tour::Tour::default(),
+            advice: (String::new(), Vec::new()),
         };
         let before = app.editor.hash().to_string();
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
@@ -2623,6 +2765,9 @@ mod tests {
             stamps: stamps_ui::StampsPage::default(),
             export_to: None,
             shell: Shell::default(),
+            tools: tools::Tools::default(),
+            tour: tour::Tour::default(),
+            advice: (String::new(), Vec::new()),
         };
         assert!(app.read_only());
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);

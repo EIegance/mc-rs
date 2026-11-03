@@ -170,6 +170,10 @@ pub struct View3d {
     gz_ops: Vec<crate::ui_pages::Op>,
     gz_focus: gizmo::Focus,
     gz_count: usize,
+    /// ST-ONBOARD: a tool (probe, ruler, region) is active: a click on a surface is the tool's, and the world block it hit waits in `tool_hit`.
+    tool_pick: bool,
+    tool_hit: Option<(i32, i32, i32)>,
+    tool_marks: Vec<crate::tools::Mark>,
     /// A handle is being dragged: the preview regenerates at most every [`DRAG_EVERY`] while it moves, and on release.
     drag_active: bool,
     last_fire: f64,
@@ -249,6 +253,9 @@ impl View3d {
             gz_ops: Vec::new(),
             gz_focus: gizmo::Focus::None,
             gz_count: 0,
+            tool_pick: false,
+            tool_hit: None,
+            tool_marks: Vec::new(),
             drag_active: false,
             last_fire: f64::MIN,
             seed: 0,
@@ -420,6 +427,24 @@ impl View3d {
     }
 
     /// Rows under world y 0 in the chunks of the view: 128 with the deep layer shown, else 0.
+    /// ST-ONBOARD: a tool takes the clicks (the cursor is a crosshair, the camera still turns on drags).
+    pub fn set_tool_pick(&mut self, on: bool) {
+        self.tool_pick = on;
+        if !on {
+            self.tool_hit = None;
+        }
+    }
+
+    /// The world block `(x, y, z)` a tool was clicked at since the last call.
+    pub fn take_tool_hit(&mut self) -> Option<(i32, i32, i32)> {
+        self.tool_hit.take()
+    }
+
+    /// The markers of the tools (drawn over the picture where their block is on screen).
+    pub fn set_tool_marks(&mut self, marks: Vec<crate::tools::Mark>) {
+        self.tool_marks = marks;
+    }
+
     fn bias(&self) -> i32 {
         if self.deep {
             crate::voxel::DEEP_ROWS as i32
@@ -1049,6 +1074,25 @@ impl View3d {
             grabbed = out.grabbed;
             hover = out.hover;
         }
+        // ST-ONBOARD: a click of the probe / ruler / region tool on a surface
+        if self.tool_pick && !grabbed {
+            let region = &self.region;
+            let solid = |x: i32, y: i32, z: i32| region.id_rel(x, y, z) != 0;
+            let (w, h) = (region.width() as f32, region.height() as f32);
+            let mvp = self.cam.mvp(rect.width() / rect.height().max(1.0));
+            let pointer = resp.hover_pos().filter(|p| rect.contains(*p));
+            if let (Some(p), Some(inv)) = (pointer, region_pick::invert(&mvp)) {
+                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                if resp.clicked_by(egui::PointerButton::Primary) {
+                    let ndc = ((p.x - rect.min.x) / rect.width() * 2.0 - 1.0, 1.0 - (p.y - rect.min.y) / rect.height() * 2.0);
+                    let (o, d) = region_pick::screen_ray(&inv, ndc);
+                    if let Some(hit) = region_pick::raycast(o, d, [0.0; 3], [w, h, w], &solid) {
+                        let (ax, az) = (region.cx0 * 16, region.cz0 * 16);
+                        self.tool_hit = Some((hit.block.0 + ax, hit.block.1 - self.bias(), hit.block.2 + az));
+                    }
+                }
+            }
+        }
         // WG-T1: the handles of the document (the biome in the test bed, the picked carver); a handle that is taken keeps the camera still
         let mut handles = Vec::new();
         if let (Some(g), true) = (gz, self.handles_on) {
@@ -1127,6 +1171,20 @@ impl View3d {
         }
         painter.add(self.renderer.callback(rect, params));
         gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
+        for m in &self.tool_marks {
+            let Some(y) = m.y else { continue };
+            let at = [(m.x - anchor.0) as f32 + 0.5, (y + self.bias()) as f32 + 1.5, (m.z - anchor.1) as f32 + 0.5];
+            if let Some(s) = region_pick::screen_of(&mvp, rect, at) {
+                let c = m.kind.colour();
+                painter.circle_stroke(s, 7.0, egui::Stroke::new(4.0, Color32::from_black_alpha(170)));
+                painter.circle_stroke(s, 7.0, egui::Stroke::new(2.0, c));
+                painter.line_segment([s - egui::vec2(11.0, 0.0), s + egui::vec2(11.0, 0.0)], egui::Stroke::new(2.0, c));
+                painter.line_segment([s - egui::vec2(0.0, 11.0), s + egui::vec2(0.0, 11.0)], egui::Stroke::new(2.0, c));
+                if !m.label.is_empty() {
+                    painter.text(s + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, &m.label, egui::FontId::proportional(12.0), c);
+                }
+            }
+        }
         if let Some(p) = pick.as_deref().filter(|p| p.open) {
             let region = &self.region;
             let solid = |x: i32, y: i32, z: i32| region.id_rel(x, y, z) != 0;

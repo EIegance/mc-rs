@@ -38,41 +38,50 @@ pub struct Spec {
     /// The validator checks this value together with another (a range's min and max, a distance and its gap): its message
     /// can sit on the parent path, and a value inside the range can still be refused.
     pub cross: bool,
+    /// ST-ONBOARD: jargon or fine tuning; the page keeps the row behind its "Advanced" fold and the tooltip names the setting.
+    pub adv: bool,
+}
+
+impl Spec {
+    /// Marks the row as Advanced.
+    pub const fn adv(self) -> Spec {
+        Spec { adv: true, ..self }
+    }
 }
 
 const NONE: i32 = i32::MIN;
 const MAX: i32 = i32::MAX;
 
 const fn int(pat: &'static str, label: &'static str, lo: i32, hi: i32, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: false }
+    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: false, adv: false }
 }
 const fn int_x(pat: &'static str, label: &'static str, lo: i32, hi: i32, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: true }
+    Spec { pat, label, kind: Kind::Int { lo, hi }, tip, cross: true, adv: false }
 }
 /// A number between `lo` and `hi` (both included).
 const fn flt(pat: &'static str, label: &'static str, lo: f64, hi: f64, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Float { lo, hi, open_lo: false }, tip, cross: false }
+    Spec { pat, label, kind: Kind::Float { lo, hi, open_lo: false }, tip, cross: false, adv: false }
 }
 /// A number above 0.
 const fn pos(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Float { lo: 0.0, hi: f64::INFINITY, open_lo: true }, tip, cross: false }
+    Spec { pat, label, kind: Kind::Float { lo: 0.0, hi: f64::INFINITY, open_lo: true }, tip, cross: false, adv: false }
 }
 /// Any finite number.
 const fn fin(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Float { lo: f64::NEG_INFINITY, hi: f64::INFINITY, open_lo: false }, tip, cross: false }
+    Spec { pat, label, kind: Kind::Float { lo: f64::NEG_INFINITY, hi: f64::INFINITY, open_lo: false }, tip, cross: false, adv: false }
 }
 /// A decimal number (a count, a chance or a weight) between `lo` and `hi`; `step` is the drag speed.
 const fn dec(pat: &'static str, label: &'static str, lo: f64, hi: f64, step: f64, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Dec { lo, hi, step }, tip, cross: false }
+    Spec { pat, label, kind: Kind::Dec { lo, hi, step }, tip, cross: false, adv: false }
 }
 const fn boolean(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Bool, tip, cross: false }
+    Spec { pat, label, kind: Kind::Bool, tip, cross: false, adv: false }
 }
 const fn biome(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Biome, tip, cross: false }
+    Spec { pat, label, kind: Kind::Biome, tip, cross: false, adv: false }
 }
 const fn block(pat: &'static str, label: &'static str, tip: &'static str) -> Spec {
-    Spec { pat, label, kind: Kind::Block, tip, cross: false }
+    Spec { pat, label, kind: Kind::Block, tip, cross: false, adv: false }
 }
 
 const ORE_DIST: &[(&str, &str)] = &[("linear", "Linear"), ("triangular", "Triangular")];
@@ -114,10 +123,11 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Dec { lo: 0.0, hi: 100_000.0, step: 0.05 },
         tip: "How often this biome is picked compared with the others: a pick draws a number below the sum of all weights. 1 for every entry is vanilla; 0 never picks it; decimals are allowed (0.5 = half as likely as a biome with 1). A nonzero weight is at least 0.0001. The sum must stay at or below 100000 and above 0.",
         cross: true,
+        adv: false,
     },
-    int("layers.biome_zooms", "Zooms after the biome pick", 0, 8, "How often the picked biome map is enlarged before the hills step. Vanilla 2."),
+    int("layers.biome_zooms", "Zooms after the biome pick", 0, 8, "How often the picked biome map is enlarged before the hills step. Vanilla 2.").adv(),
     int("layers.zoom_count", "Biome size (zooms)", 0, 10, "How often the biome map is enlarged: every step doubles the width of a biome region. Vanilla 4, large biomes 6. Each biome can also be made larger or smaller than this in the table above (Size)."),
-    int("layers.river_zoom_extra", "River zooms (extra)", 0, 8, "The river layer is enlarged this many times more than the biomes: higher = wider apart and smoother rivers. Vanilla 2."),
+    int("layers.river_zoom_extra", "River zooms (extra)", 0, 8, "The river layer is enlarged this many times more than the biomes: higher = wider apart and smoother rivers. Vanilla 2.").adv(),
     dec("layers.island_chance", "Land island chance (1 in)", 1.0, CHANCE as f64, 0.1, "The first layer makes land where a roll of 1 in this many hits: lower = more land. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("layers.snowy_chance", "Snowy region chance (1 in)", 1.0, CHANCE as f64, 0.1, "A cold region starts where a roll of 1 in this many hits: lower = more snow. Vanilla 5. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("layers.mushroom_chance", "Mushroom island chance (1 in)", 1.0, CHANCE as f64, 0.1, "A mushroom island starts in open ocean where a roll of 1 in this many hits. Vanilla 100. Decimals are allowed: 2.5 means a chance of 2 in 5."),
@@ -136,6 +146,7 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Choice(ORE_DIST),
         tip: "Linear: every layer in the range is equally likely. Triangular: most veins at the centre, fewer towards the edges (lapis lazuli).",
         cross: false,
+        adv: false,
     },
     // -- carvers
     int("carvers.range", "Reach (chunks)", 2, 16, "How many chunks around a chunk a cave or ravine start can lie (2 or more: a tunnel is reach * 16 - 16 blocks long). Vanilla 8."),
@@ -147,39 +158,40 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Choice(FILLS),
         tip: "What the carved cells below the lava level become: lava (vanilla), water (flooded caves) or nothing. Extra carvers have their own fill.",
         cross: false,
+        adv: false,
     },
-    boolean("carvers.caves.enabled", "Caves", "Off = no caves."),
+    boolean("carvers.caves.enabled", "Caves", "Turn the ordinary caves off to make a world without them. Ravines are separate."),
     int("carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this. Vanilla 40."),
     dec("carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Vanilla 15. Decimals are allowed: 2.5 means a chance of 2 in 5."),
-    int("carvers.caves.y_span", "Start height span", 1, YT, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120."),
-    int("carvers.caves.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
+    int("carvers.caves.y_span", "Start height span", 1, YT, "A cave starts at a random height below a random number below this plus the offset. Vanilla 120.").adv(),
+    int("carvers.caves.y_off", "Start height offset", 1, YT, "Added to the random start height of a cave (see the start height span). Vanilla 8.").adv(),
     dec("carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels. Vanilla 4."),
     flt("carvers.caves.size", "Width factor", 0.25, 3.0, "How wide the tunnels and rooms are compared with vanilla: 2 = twice as wide. Vanilla 1."),
-    boolean("carvers.ravines.enabled", "Ravines", "Off = no ravines."),
+    boolean("carvers.ravines.enabled", "Ravines", "Turn ravines (the deep canyons in the ground) off to make a world without them."),
     dec("carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Vanilla 50. Decimals are allowed: 2.5 means a chance of 2 in 5."),
-    int("carvers.ravines.y_span", "Start height span", 1, YT, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40."),
-    int("carvers.ravines.y_off", "Start height offset", 1, YT, "See the start height span. Vanilla 8."),
-    int("carvers.ravines.y_min", "Lowest start y", 0, YT - 1, "Added to the start height. Vanilla 20."),
+    int("carvers.ravines.y_span", "Start height span", 1, YT, "A ravine starts at a random height below a random number below this plus the offset, plus the minimum. Vanilla 40.").adv(),
+    int("carvers.ravines.y_off", "Start height offset", 1, YT, "Added to the random start height of a ravine (see the start height span). Vanilla 8.").adv(),
+    int("carvers.ravines.y_min", "Lowest start y", 0, YT - 1, "The lowest y a ravine can start at: this is added to the random start height. Vanilla 20.").adv(),
     pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
     flt("carvers.ravines.size", "Width factor", 0.25, 3.0, "How wide the ravines are compared with vanilla: 2 = twice as wide. Vanilla 1."),
     // -- features
     dec("features.water_lake_chance", "Water lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.water_lake_y", "Water lake height", 1, Y, "A water lake lies below a random layer under this. Vanilla 128."),
     dec("features.lava_lake_chance", "Lava lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk in this many. Vanilla 8. Decimals are allowed: 2.5 means a chance of 2 in 5."),
-    int("features.lava_lake_span", "Lava lake height span", 1, Y, "A lava lake lies at a random height below a random number below this plus the offset. Vanilla 120."),
-    int("features.lava_lake_off", "Lava lake height offset", 1, Y, "See the lava lake height span. Vanilla 8."),
+    int("features.lava_lake_span", "Lava lake height span", 1, Y, "A lava lake lies at a random height below a random number below this plus the offset. Vanilla 120.").adv(),
+    int("features.lava_lake_off", "Lava lake height offset", 1, Y, "See the lava lake height span. Vanilla 8.").adv(),
     int("features.lava_lake_surface", "Lava lake surface level", 0, Y - 1, "A lava lake above this layer only gets through with the chance below. Vanilla 63."),
     dec("features.lava_lake_surface_chance", "Surface lava lake (1 in)", 1.0, CHANCE as f64, 0.1, "The chance of a lava lake above the surface level. Vanilla 10. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("features.dungeon_attempts", "Dungeon attempts per chunk", 0.0, 1000.0, 0.05, "How many dungeons are tried in every chunk (each one needs a fitting room in the rock). Vanilla 8. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     int("features.dungeon_y", "Dungeon height", 1, Y, "A dungeon is tried below a random layer under this. Vanilla 128."),
     dec("features.water_spring.count", "Water springs per chunk", 0.0, ATTEMPTS as f64, 0.05, "Attempts per chunk. Vanilla 50. Decimals are allowed: 2.5 means 2, and one more half of the time."),
-    int("features.water_spring.span", "Water spring height span", 1, Y, "Height: a random number below a random number below this plus the offset. Vanilla 120."),
-    int("features.water_spring.off", "Water spring height offset", 1, Y, "See the water spring height span. Vanilla 8."),
+    int("features.water_spring.span", "Water spring height span", 1, Y, "Height: a random number below a random number below this plus the offset. Vanilla 120.").adv(),
+    int("features.water_spring.off", "Water spring height offset", 1, Y, "See the water spring height span. Vanilla 8.").adv(),
     dec("features.lava_spring.count", "Lava springs per chunk", 0.0, ATTEMPTS as f64, 0.05, "Attempts per chunk. Vanilla 20. Decimals are allowed: 2.5 means 2, and one more half of the time."),
-    int("features.lava_spring.span", "Lava spring height span", 1, Y, "Height: three nested random numbers, the first below this. Vanilla 112."),
-    int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8."),
-    int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8."),
+    int("features.lava_spring.span", "Lava spring height span", 1, Y, "Height: three nested random numbers, the first below this. Vanilla 112.").adv(),
+    int("features.lava_spring.off", "Lava spring height offset", 1, Y, "See the lava spring height span. Vanilla 8.").adv(),
+    int("features.lava_spring.off2", "Lava spring height offset 2", 1, Y, "See the lava spring height span. Vanilla 8.").adv(),
     // -- decoration: shared rules
     int_x("decoration.sand_size", "Sand patch size", 3, 128, "Blocks per sand patch. Vanilla 7. While a biome places sand patches (attempts above 0) the size is 9 at most: a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
     int_x("decoration.clay_size", "Clay patch size", 3, 128, "Blocks per clay patch. Vanilla 4. While a biome places clay patches (attempts above 0) the size is 9 at most: a bigger patch can reach a chunk that is not loaded yet, and the generator then stops with 'Already decorating' (a quirk of the original)."),
@@ -192,30 +204,31 @@ pub static SPECS: &[Spec] = &[
     dec("decoration.brown_mushroom_chance", "Brown mushroom (1 in)", 1.0, CHANCE as f64, 0.1, "Per attempt and once per chunk. Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("decoration.red_mushroom_chance", "Red mushroom (1 in)", 1.0, CHANCE as f64, 0.1, "Per attempt and once per chunk. Vanilla 8. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     // -- decoration: height ranges
-    int_x("decoration.flower_y.min", "Flowers: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.flower_y.max", "Flowers: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.grass_y.min", "Grass: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.grass_y.max", "Grass: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.dead_bush_y.min", "Dead bushes: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.dead_bush_y.max", "Dead bushes: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.lily_pad_y.min", "Lily pads: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.lily_pad_y.max", "Lily pads: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.mushroom_y.min", "Mushrooms: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.mushroom_y.max", "Mushrooms: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.sugarcane_y.min", "Sugar cane: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.sugarcane_y.max", "Sugar cane: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.cactus_y.min", "Cactus: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.cactus_y.max", "Cactus: highest y", 0, Y, "The first layer above the range."),
-    int_x("decoration.pumpkin_y.min", "Pumpkins: lowest y", 0, Y, "Heights are drawn from min up to (not including) max."),
-    int_x("decoration.pumpkin_y.max", "Pumpkins: highest y", 0, Y, "The first layer above the range."),
+    int_x("decoration.flower_y.min", "Flowers: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.flower_y.max", "Flowers: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.grass_y.min", "Grass: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.grass_y.max", "Grass: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.dead_bush_y.min", "Dead bushes: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.dead_bush_y.max", "Dead bushes: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.lily_pad_y.min", "Lily pads: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.lily_pad_y.max", "Lily pads: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.mushroom_y.min", "Mushrooms: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.mushroom_y.max", "Mushrooms: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.sugarcane_y.min", "Sugar cane: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.sugarcane_y.max", "Sugar cane: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.cactus_y.min", "Cactus: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.cactus_y.max", "Cactus: highest y", 0, Y, "The first layer above the range.").adv(),
+    int_x("decoration.pumpkin_y.min", "Pumpkins: lowest y", 0, Y, "Heights are drawn from min up to (not including) max.").adv(),
+    int_x("decoration.pumpkin_y.max", "Pumpkins: highest y", 0, Y, "The first layer above the range.").adv(),
     // -- decoration: per biome
-    Spec { pat: "decorators[].biome", label: "Biome", kind: Kind::ReadOnly, tip: "The biome this row belongs to.", cross: false },
+    Spec { pat: "decorators[].biome", label: "Biome", kind: Kind::ReadOnly, tip: "The biome this row belongs to.", cross: false, adv: false },
     Spec {
         pat: "decorators[].kind",
         label: "Biome class",
         kind: Kind::Choice(BIOME_KINDS),
         tip: "The class of the biome decides which trees and plants it grows and what else it decorates.",
         cross: false,
+        adv: false,
     },
     dec("decorators[].lily_pad_attempts", "Lily pads", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     dec("decorators[].tree_attempts", "Trees", f64::NEG_INFINITY, ATTEMPTS as f64, 0.05, "Attempts per chunk; a negative number means none (vanilla -999 in biomes without trees). Decimals are allowed: 2.5 means 2, and one more half of the time."),
@@ -233,19 +246,19 @@ pub static SPECS: &[Spec] = &[
     // -- biome extras
     dec("biome_extras.desert_well_chance", "Desert well (1 chunk in)", 1.0, CHANCE as f64, 0.1, "Vanilla 1000. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     dec("biome_extras.emerald_base", "Emeralds in hills: base", 0.0, ATTEMPTS as f64, 0.05, "Extreme hills: emerald attempts per chunk = base + a random number below the extra. Vanilla 3. Decimals are allowed: 2.5 means 2, and one more half of the time."),
-    int("biome_extras.emerald_extra", "Emeralds in hills: extra", 1, ATTEMPTS, "See the base. Vanilla 6."),
-    int("biome_extras.emerald_y_span", "Emerald height span", 1, Y, "Emeralds lie at a random layer below this plus the minimum. Vanilla 28."),
-    int("biome_extras.emerald_y_min", "Emerald lowest y", 0, Y - 1, "Vanilla 4."),
+    int("biome_extras.emerald_extra", "Emeralds in hills: extra", 1, ATTEMPTS, "The random part of the emerald attempts in extreme hills: base + a number below this. Vanilla 6."),
+    int("biome_extras.emerald_y_span", "Emerald height span", 1, Y, "Emeralds lie at a random layer below this plus the minimum. Vanilla 28.").adv(),
+    int("biome_extras.emerald_y_min", "Emerald lowest y", 0, Y - 1, "The lowest layer emeralds can lie at (the height span is added to it). Vanilla 4.").adv(),
     dec("biome_extras.silverfish_count", "Silverfish veins in hills", 0.0, ATTEMPTS as f64, 0.05, "Extreme hills: veins of monster eggs per chunk. Vanilla 7. Decimals are allowed: 2.5 means 2, and one more half of the time."),
-    int("biome_extras.silverfish_size", "Silverfish vein size", 1, 128, "Vanilla 8."),
-    int("biome_extras.silverfish_max_y", "Silverfish highest y", 1, Y, "Vanilla 64."),
+    int("biome_extras.silverfish_size", "Silverfish vein size", 1, 128, "How many blocks one silverfish (monster egg) vein holds at most. Vanilla 8."),
+    int("biome_extras.silverfish_max_y", "Silverfish highest y", 1, Y, "Silverfish veins lie below this layer. Vanilla 64.").adv(),
     dec("biome_extras.jungle_vines", "Jungle vine attempts", 0.0, ATTEMPTS as f64, 0.05, "Vanilla 50. Decimals are allowed: 2.5 means 2, and one more half of the time."),
     // -- structures
-    boolean("structures.mineshaft", "Mineshafts", "Off = no new mineshafts."),
+    boolean("structures.mineshaft", "Mineshafts", "Turn mineshafts (the abandoned mines under the ground) off in new chunks."),
     flt("structures.mineshaft_chance", "Mineshaft chance per chunk", 0.0, 1.0, "A number between 0 and 1. Vanilla 0.01."),
-    boolean("structures.village", "Villages", "Off = no new villages."),
+    boolean("structures.village", "Villages", "Turn villages off in new chunks. Chunks already made keep theirs."),
     int_x("structures.village_distance", "Village region size (chunks)", 1, 10_000, "Villages are placed one per region of this many chunks; must be larger than the gap. Vanilla 32."),
-    int_x("structures.village_gap", "Village gap to the region edge (chunks)", 0, 1000, "Vanilla 8."),
+    int_x("structures.village_gap", "Village gap to the region edge (chunks)", 0, 1000, "The least distance in chunks from a village to the edge of its region, so two villages never touch. Vanilla 8.").adv(),
     int("structures.village_size", "Village size", 0, MAX, "The village size option. Vanilla 0."),
     boolean("structures.stronghold", "Strongholds", "Off = no strongholds (and no way to the End)."),
     Spec {
@@ -254,36 +267,37 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Int { lo: 1, hi: 128 },
         tip: "How many strongholds exist in a world. Vanilla 3.",
         cross: false,
+        adv: false,
     },
-    flt("structures.stronghold_distance", "Stronghold ring distance", 1.0, 1_000_000.0, "Vanilla 32."),
-    int("structures.stronghold_spread", "Stronghold spread", 1, 1000, "Vanilla 3."),
-    boolean("structures.temple", "Temples", "Off = no new temples."),
+    flt("structures.stronghold_distance", "Stronghold ring distance", 1.0, 1_000_000.0, "How far apart the stronghold rings are, in chunks: the first ring lies about this far from the middle. Vanilla 32.").adv(),
+    int("structures.stronghold_spread", "Stronghold spread", 1, 1000, "How many strongholds sit in the first ring; later rings hold more. Vanilla 3.").adv(),
+    boolean("structures.temple", "Temples", "Turn desert and jungle temples off in new chunks."),
     int_x("structures.temple_distance", "Temple region size (chunks)", 1, 10_000, "Temples are placed one per region of this many chunks; must be larger than the gap. Vanilla 32."),
-    int_x("structures.temple_gap", "Temple gap to the region edge (chunks)", 0, 1000, "Vanilla 8."),
+    int_x("structures.temple_gap", "Temple gap to the region edge (chunks)", 0, 1000, "The least distance in chunks from a temple to the edge of its region, so two temples never touch. Vanilla 8.").adv(),
     // -- terrain
     int("terrain.sea_level", "Sea level", 0, Y - 1, "Water fills air below this layer; the surface rules use it too. Vanilla 63."),
-    int("terrain.octaves[]", "Noise octaves", 1, 32, "Detail of one of the seven noise sets: fewer octaves = smoother and faster. Vanilla 16, 16, 8, 4, 10, 16, 8."),
-    pos("terrain.horizontal_scale", "Horizontal scale", "Stretches the terrain noise sideways: higher = more, smaller features. Vanilla 684.412."),
-    pos("terrain.vertical_scale", "Vertical scale", "Stretches the terrain noise vertically. Vanilla 684.412."),
-    pos("terrain.main_xz_div", "Main noise divisor (sideways)", "The main noise is sampled at the horizontal scale divided by this. Vanilla 80."),
-    pos("terrain.main_y_div", "Main noise divisor (vertical)", "The main noise is sampled at the vertical scale divided by this. Vanilla 160."),
-    pos("terrain.depth_scale", "Depth noise scale", "Horizontal scale of the depth noise. Vanilla 200."),
-    pos("terrain.depth_div", "Depth noise divisor", "Vanilla 8000."),
-    pos("terrain.limit_div", "Limit noise divisor", "The two limit noises are divided by this. Vanilla 512."),
-    pos("terrain.main_div", "Main noise blend divisor", "The main noise, divided by this, blends the two limits. Vanilla 10."),
-    pos("terrain.kernel_base", "Biome kernel weight", "Weight of a neighbouring biome in the 5x5 height blend: this divided by the distance. Vanilla 10."),
-    pos("terrain.kernel_eps", "Biome kernel softening", "Added under the square root of the distance so the centre cell has a weight. Vanilla 0.2."),
-    fin("terrain.height_weight_offset", "Height weight offset", "A biome's weight is divided by its base height plus this. Vanilla 2."),
-    fin("terrain.variation_mul", "Variation multiplier", "Vanilla 0.9."),
-    fin("terrain.variation_add", "Variation addition", "Vanilla 0.1."),
-    fin("terrain.height_mul", "Height multiplier", "height = (height x this - sub) / div. Vanilla 4."),
-    fin("terrain.height_sub", "Height subtraction", "Vanilla 1."),
-    pos("terrain.height_div", "Height divisor", "Vanilla 8."),
-    fin("terrain.depth_influence", "Depth influence", "How much the depth noise moves the height. Vanilla 0.2."),
-    flt("terrain.falloff", "Falloff", 0.0, 1000.0, "Stronger falloff squeezes the terrain towards the base height. Vanilla 12."),
-    flt("terrain.falloff_below_mult", "Falloff below the base", 0.0, 1000.0, "The falloff below the centre is multiplied by this. Vanilla 4."),
-    int("terrain.top_blend", "Top fade cells", 0, 32, "The top cells of the density grid fade to the top value. Vanilla 4."),
-    fin("terrain.top_value", "Top fade value", "Vanilla -10."),
+    int("terrain.octaves[]", "Noise octaves", 1, 32, "Detail of one of the seven noise sets: fewer octaves = smoother and faster. Vanilla 16, 16, 8, 4, 10, 16, 8.").adv(),
+    pos("terrain.horizontal_scale", "Horizontal scale", "Stretches the terrain noise sideways: higher = more, smaller features. Vanilla 684.412.").adv(),
+    pos("terrain.vertical_scale", "Vertical scale", "Stretches the terrain noise vertically. Vanilla 684.412.").adv(),
+    pos("terrain.main_xz_div", "Main noise divisor (sideways)", "The main noise is sampled at the horizontal scale divided by this. Vanilla 80.").adv(),
+    pos("terrain.main_y_div", "Main noise divisor (vertical)", "The main noise is sampled at the vertical scale divided by this. Vanilla 160.").adv(),
+    pos("terrain.depth_scale", "Depth noise scale", "Horizontal scale of the depth noise. Vanilla 200.").adv(),
+    pos("terrain.depth_div", "Depth noise divisor", "How strongly the depth noise moves the ground: higher = a weaker effect. Vanilla 8000.").adv(),
+    pos("terrain.limit_div", "Limit noise divisor", "The two limit noises are divided by this. Vanilla 512.").adv(),
+    pos("terrain.main_div", "Main noise blend divisor", "The main noise, divided by this, blends the two limits. Vanilla 10.").adv(),
+    pos("terrain.kernel_base", "Neighbour biome weight", "Weight of a neighbouring biome in the 5x5 height blend: this divided by the distance. Vanilla 10.").adv(),
+    pos("terrain.kernel_eps", "Neighbour blend softening", "Added under the square root of the distance so the centre cell has a weight. Vanilla 0.2.").adv(),
+    fin("terrain.height_weight_offset", "Height weight offset", "A biome's weight is divided by its base height plus this. Vanilla 2.").adv(),
+    fin("terrain.variation_mul", "Variation multiplier", "How much a biome's roughness counts: roughness = the biome's variation x this + the addition below. Vanilla 0.9.").adv(),
+    fin("terrain.variation_add", "Variation addition", "Added to every biome's roughness after the multiplier, so even flat biomes get a little. Vanilla 0.1.").adv(),
+    fin("terrain.height_mul", "Height multiplier", "height = (height x this - sub) / div. Vanilla 4.").adv(),
+    fin("terrain.height_sub", "Height subtraction", "Taken off a biome's height before it is divided: height = (height x multiplier - this) / divisor. Vanilla 1.").adv(),
+    pos("terrain.height_div", "Height divisor", "What the biome height is divided by: higher = lower ground overall. Vanilla 8.").adv(),
+    fin("terrain.depth_influence", "Depth influence", "How much the depth noise moves the height. Vanilla 0.2.").adv(),
+    flt("terrain.falloff", "Falloff", 0.0, 1000.0, "Stronger falloff squeezes the terrain towards the base height. Vanilla 12.").adv(),
+    flt("terrain.falloff_below_mult", "Falloff below the base", 0.0, 1000.0, "The falloff below the centre is multiplied by this. Vanilla 4.").adv(),
+    int("terrain.top_blend", "Top fade cells", 0, 32, "The top cells of the density grid fade to the top value. Vanilla 4.").adv(),
+    fin("terrain.top_value", "Top fade value", "The density the top cells fade to; very negative = clear air above the ground. Vanilla -10.").adv(),
     int_x(
         "terrain.max_height",
         "Terrain height limit",
@@ -313,20 +327,21 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Choice(FILLS),
         tip: "What the carved cells below the lava row become: lava, water (a flooded deep layer) or nothing. Extra carvers have their own fill.",
         cross: false,
+        adv: false,
     },
-    boolean("deep.carvers.caves.enabled", "Caves", "Off = no deep caves."),
+    boolean("deep.carvers.caves.enabled", "Caves", "Turn the caves of the deep layer off to make it solid rock."),
     int("deep.carvers.caves.count_max", "Caves per start (max)", 1, 1000, "Caves per start: a random number below a random number below a random number below this."),
     dec("deep.carvers.caves.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "Only one start in this many has caves: lower = more caves. Decimals are allowed: 2.5 means a chance of 2 in 5."),
-    int("deep.carvers.caves.y_span", "Start height span", 1, 128, "A cave starts at a random row below a random number below this plus the offset."),
-    int("deep.carvers.caves.y_off", "Start height offset", 1, 128, "See the start height span."),
+    int("deep.carvers.caves.y_span", "Start height span", 1, 128, "A cave starts at a random row below a random number below this plus the offset.").adv(),
+    int("deep.carvers.caves.y_off", "Start height offset", 1, 128, "Added to the random start height of a deep cave (see the start height span).").adv(),
     dec("deep.carvers.caves.room_chance", "Round room (1 cave in)", 1.0, 100_000.0, 0.1, "One cave in this many starts with a round room. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.carvers.caves.extra_tunnels", "Tunnels out of a room (max)", 1, 100, "A room adds up to this many tunnels."),
     flt("deep.carvers.caves.size", "Width factor", 0.25, 3.0, "How wide the deep tunnels and rooms are compared with the default: 2 = twice as wide."),
-    boolean("deep.carvers.ravines.enabled", "Ravines", "Off = no deep ravines."),
+    boolean("deep.carvers.ravines.enabled", "Ravines", "Turn the ravines of the deep layer off."),
     dec("deep.carvers.ravines.rarity", "Rarity (1 start in)", 1.0, 100_000.0, 0.1, "One start in this many has a ravine: lower = more ravines. Decimals are allowed: 2.5 means a chance of 2 in 5."),
-    int("deep.carvers.ravines.y_span", "Start height span", 1, 128, "A ravine starts at a random row below a random number below this plus the offset, plus the minimum."),
-    int("deep.carvers.ravines.y_off", "Start height offset", 1, 128, "See the start height span."),
-    int("deep.carvers.ravines.y_min", "Lowest start row", 0, 127, "Added to the start height."),
+    int("deep.carvers.ravines.y_span", "Start height span", 1, 128, "A ravine starts at a random row below a random number below this plus the offset, plus the minimum.").adv(),
+    int("deep.carvers.ravines.y_off", "Start height offset", 1, 128, "Added to the random start height of a deep ravine (see the start height span).").adv(),
+    int("deep.carvers.ravines.y_min", "Lowest start row", 0, 127, "The lowest row a deep ravine can start at: this is added to the random start height.").adv(),
     pos("deep.carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width."),
     flt("deep.carvers.ravines.size", "Width factor", 0.25, 3.0, "How wide the deep ravines are compared with the default: 2 = twice as wide."),
     block("deep.ores[].block", "Block", "The ore block id. Veins replace stone."),
@@ -340,15 +355,16 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Choice(ORE_DIST),
         tip: "Linear: every layer in the range is equally likely. Triangular: most veins at the centre, fewer towards the edges.",
         cross: false,
+        adv: false,
     },
     dec("deep.lava_lake_chance", "Lava lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A lava pool in one chunk in this many, near the bottom. 0 = none. Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("deep.lava_lake_max_y", "Lava lake: highest surface y", -120, -1, "The surface of a lava lake lies at or below this y."),
     int("deep.lava_lake_radius", "Lava lake: largest radius", 2, 12, "The widest a lava lake gets, in blocks."),
     // -- surface
-    pos("surface.noise_scale", "Surface noise scale", "Vanilla 0.03125."),
-    pos("surface.depth_div", "Surface depth divisor", "depth = noise / this + base + random x spread. Vanilla 3."),
-    fin("surface.depth_base", "Surface depth base", "Vanilla 3."),
-    flt("surface.depth_rand", "Surface depth spread", 0.0, 100.0, "Vanilla 0.25."),
+    pos("surface.noise_scale", "Surface noise scale", "How fast the noise that varies the depth of the top blocks changes: higher = smaller patches. Vanilla 0.03125.").adv(),
+    pos("surface.depth_div", "Surface depth divisor", "depth = noise / this + base + random x spread. Vanilla 3.").adv(),
+    fin("surface.depth_base", "Surface depth base", "The usual depth of the top blocks (grass and dirt) before the noise and the spread are added. Vanilla 3.").adv(),
+    flt("surface.depth_rand", "Surface depth spread", 0.0, 100.0, "How much the depth of the top blocks varies at random from column to column. Vanilla 0.25.").adv(),
     int("surface.bedrock_thickness", "Bedrock thickness", 1, 64, "Bedrock fills the layers up to a random number below this. Vanilla 5."),
     fin("surface.ice_temperature", "Freezing temperature", "Water at sea level freezes in biomes colder than this. Vanilla 0.15."),
     int("surface.shore_below", "Beach: layers below sea level", 0, 64, "The biome's own top blocks are used from this far below sea level. Vanilla 4."),
@@ -787,6 +803,10 @@ pub fn row_tip(spec: &Spec, vanilla: Option<&Value>) -> String {
         t.push_str("\nPreview: ");
         t.push_str(effect);
     }
+    if spec.adv {
+        t.push_str("\nSetting: ");
+        t.push_str(spec.pat);
+    }
     t
 }
 
@@ -1073,5 +1093,31 @@ mod tests {
         assert_eq!(show_value(sea, &json!(63)), "63");
         assert_eq!(show_value(spec_for("ores[].dist"), &json!("triangular")), "Triangular");
         assert_eq!(show_value(spec_for("carvers.caves.enabled"), &json!(true)), "on");
+    }
+
+    /// ST-ONBOARD, the label audit: every row has a short plain label (no setting names, no underscores) and a tooltip that says what the row does,
+    /// not just the vanilla value; the jargon sits behind the Advanced fold and its tooltip names the setting.
+    #[test]
+    fn labels_are_plain_tips_say_something_and_jargon_is_advanced() {
+        for s in SPECS {
+            let l = s.label;
+            assert!(l.len() <= 42, "{}: label too long: {l}", s.pat);
+            assert!(l.chars().next().is_some_and(char::is_uppercase), "{}: label starts in lower case: {l}", s.pat);
+            assert!(!l.contains(['_', '.', '[', ']', '=']), "{}: label looks like a setting name: {l}", s.pat);
+            let words = s.tip.split_whitespace().count();
+            assert!(words >= 4, "{}: tip says too little: {}", s.pat, s.tip);
+            assert!(!(s.tip.starts_with("Vanilla ") && words <= 3), "{}: tip is only the vanilla value", s.pat);
+            let tip = row_tip(s, None);
+            assert_eq!(tip.contains("Setting: "), s.adv, "{}: only an Advanced row names its setting", s.pat);
+            assert!(!s.adv || tip.contains(s.pat), "{}", s.pat);
+        }
+        let adv = SPECS.iter().filter(|s| s.adv).count();
+        assert!(adv >= 40 && adv * 2 < SPECS.len(), "{adv} advanced rows of {}", SPECS.len());
+        // the knobs a newcomer reaches for first stay in the open
+        for pat in ["terrain.sea_level", "terrain.max_height", "terrain.height_scale", "surface.snow_line", "layers.zoom_count", "carvers.caves.enabled", "ores[].size", "ores[].count"] {
+            assert!(!spec_for(pat).unwrap().adv, "{pat} must not be Advanced");
+        }
+        // the plain words of the page are what the unit code reads
+        assert!(SPECS.iter().filter(|s| s.adv).all(|s| !unit_of(s).is_empty()));
     }
 }

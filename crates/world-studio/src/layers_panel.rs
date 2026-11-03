@@ -586,7 +586,10 @@ fn select(ui: &Ui, st: &Stack, j: usize) {
 fn row(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: &str, kind: Kind, default: Value) {
     let cur = get(cx.cur, path).cloned().filter(|v| !v.is_null()).unwrap_or(default);
     let bad: Vec<&mc_worldgen_config::Issue> = cx.issues.iter().filter(|i| i.path == path).collect();
-    ui.label(label).on_hover_text(tip);
+    ui.horizontal(|ui| {
+        ui.label(label).on_hover_text(tip);
+        knob_help(ui, cx, path, label, kind, &cur);
+    });
     ui.vertical(|ui| {
         ui.add_enabled_ui(!cx.read_only, |ui| {
             if let Some(v) = control_ex(ui, path, kind, &cur, !bad.is_empty(), true) {
@@ -600,6 +603,51 @@ fn row(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, path: &str, label: &str, tip: &s
         }
     });
     ui.end_row();
+}
+
+/// ST-ONBOARD, "what does this do": a small `?` after the label of a number in a terrain layer; hovering it shows what the layer adds to the ground at
+/// a lower, the current and a higher value (the real generator, 24 x 24 windows on a shared grey range, cached; not remade while a slider drags).
+fn knob_help(ui: &mut Ui, cx: &Cx, path: &str, label: &str, kind: Kind, cur: &Value) {
+    let (lo, hi, whole) = match kind {
+        Kind::Float { lo, hi, .. } => (lo, hi, false),
+        Kind::Int { lo, hi } => (f64::from(lo), f64::from(hi), true),
+        _ => return,
+    };
+    let (Some((i, j, leaf)), Some(c)) = (kp::parse_knob_path(path), cur.as_f64()) else { return };
+    let help = ui.add(egui::Label::new(RichText::new("?").small().weak()).sense(Sense::hover())).on_hover_cursor(egui::CursorIcon::Help);
+    help.on_hover_ui(|ui| {
+        let Some(st) = Stack::biome(cx.cur, i) else { return };
+        let Some(layer_json) = get(cx.cur, &st.layer_path(j)) else { return };
+        let vals = kp::knob_values(c, lo, hi, whole);
+        ui.label(RichText::new(format!("What \"{label}\" does")).strong());
+        let key = kp::key_of(&[path, &layer_json.to_string(), &format!("{vals:?}"), &base_key(cx.cur, &st), &get(cx.cur, &format!("{}.layers", st.path)).map(|v| v.to_string()).unwrap_or_default()]);
+        let cache = kp::Cache::of(ui.ctx());
+        let dragging = ui.input(|i| i.pointer.any_down());
+        let tex = cache.get_many(ui.ctx(), "knob-strip", key, !dragging, || {
+            let Some(gen) = serde_json::from_value::<GenConfig>(cx.cur.clone()).ok() else { return vec![None; 3] };
+            let layers: Vec<TerrainLayer> = serde_json::from_value(get(cx.cur, &format!("{}.layers", st.path)).cloned().unwrap_or_default()).unwrap_or_default();
+            match kp::knob_images(&gen, st.biome, &layers, j, leaf, vals, whole) {
+                Some(imgs) => imgs.into_iter().collect(),
+                None => vec![None; 3],
+            }
+        });
+        let p = palette(ui);
+        ui.horizontal(|ui| {
+            for (k, name) in ["lower", "now", "higher"].into_iter().enumerate() {
+                ui.vertical(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(84.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, Color32::from_gray(40));
+                    if let Some(Some(t)) = tex.get(k) {
+                        ui.painter().image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    ui.painter().rect_stroke(r, 2.0, Stroke::new(if k == 1 { 2.0 } else { 1.0 }, if k == 1 { p.accent } else { p.border }), egui::StrokeKind::Inside);
+                    let v = vals[k];
+                    ui.label(RichText::new(format!("{name}: {}", if whole { format!("{v:.0}") } else { format!("{v:.2}") })).small());
+                });
+            }
+        });
+        ui.label(RichText::new("Light = the layer raises the ground, dark = lowers it. About 380 x 380 blocks, the biome's own height; the layers above it are left out.").small().color(p.weak));
+    });
 }
 
 fn fk(lo: f64, hi: f64) -> Kind {

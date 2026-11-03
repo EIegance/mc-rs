@@ -513,11 +513,35 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                     continue;
                 }
                 collapsing_open(ui, title, &format!("sec-{}-{n}", page.title()), |ui| {
-                    grid(ui, ("grid", page.title(), n), |ui| {
-                        for i in rows {
-                            row(ui, cx, i, ops, false);
+                    // (ST-ONBOARD) the jargon and the fine tuning sit behind an "Advanced" fold; it opens by itself when a row inside differs from
+                    // vanilla, has a problem or is the hit of a search
+                    let (adv, basic): (Vec<&Inst>, Vec<&Inst>) = rows.into_iter().partition(|i| i.spec.is_some_and(|s| s.adv));
+                    if !basic.is_empty() {
+                        grid(ui, ("grid", page.title(), n), |ui| {
+                            for i in basic {
+                                row(ui, cx, i, ops, false);
+                            }
+                        });
+                    }
+                    if !adv.is_empty() {
+                        let now = ui.input(|i| i.time);
+                        let flashing = adv.iter().any(|i| fl.flash.as_ref().is_some_and(|(pat, until)| *pat == i.pattern && now < *until));
+                        let busy = adv.iter().any(|i| cx.changed(&i.path) || i.spec.is_some_and(|s| !cx.problems(&i.path, s).is_empty()));
+                        let mut head = egui::CollapsingHeader::new(RichText::new(format!("Advanced ({})", adv.len())).color(ui.visuals().weak_text_color()))
+                            .id_salt(format!("adv-{}-{n}", page.title()))
+                            .default_open(busy);
+                        if flashing {
+                            head = head.open(Some(true));
                         }
-                    });
+                        head.show(ui, |ui| {
+                            ui.weak("Fine tuning: the vanilla values are a good start. Hover a row for the setting's technical name.");
+                            grid(ui, ("grid-adv", page.title(), n), |ui| {
+                                for i in adv {
+                                    row(ui, cx, i, ops, false);
+                                }
+                            });
+                        });
+                    }
                 });
             }
             Section::BiomeTable => biome_table(ui, cx, ops),
