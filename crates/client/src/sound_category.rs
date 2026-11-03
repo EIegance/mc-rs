@@ -19,7 +19,7 @@
 /// A volume slider of the "Music & Sounds" screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
-    /// Everything: scales the other eight too.
+    /// Everything: scales the other nine too.
     Master,
     /// The background music (`music/`), besides vanilla's Music slider.
     Music,
@@ -37,11 +37,13 @@ pub enum Category {
     Players,
     /// Ambient / environment: cave noises, fireworks, the portal's sound.
     Ambient,
+    /// Proximity voice chat (VOICE; not a 1.6.4 sound: no sound name maps here, [`category_of`] never returns it).
+    Voice,
 }
 
 /// Every category in the order of the screen and of [`Levels`].
 #[cfg(test)]
-pub const ALL: [Category; 9] = [
+pub const ALL: [Category; 10] = [
     Category::Master,
     Category::Music,
     Category::Jukebox,
@@ -51,6 +53,7 @@ pub const ALL: [Category; 9] = [
     Category::Friendly,
     Category::Players,
     Category::Ambient,
+    Category::Voice,
 ];
 
 impl Category {
@@ -72,6 +75,7 @@ impl Category {
             Category::Friendly => "friendly",
             Category::Players => "players",
             Category::Ambient => "ambient",
+            Category::Voice => "voice",
         }
     }
 
@@ -88,13 +92,24 @@ impl Category {
             Category::Friendly => "Friendly Creatures",
             Category::Players => "Players",
             Category::Ambient => "Ambient/Environment",
+            Category::Voice => "Voice Chat",
         }
     }
 }
 
 /// The options file's keys, in the order of [`ALL`].
-pub const KEYS: [&str; 9] =
-    ["sound_master", "sound_music", "sound_jukebox", "sound_weather", "sound_blocks", "sound_hostile", "sound_friendly", "sound_players", "sound_ambient"];
+pub const KEYS: [&str; 10] = [
+    "sound_master",
+    "sound_music",
+    "sound_jukebox",
+    "sound_weather",
+    "sound_blocks",
+    "sound_hostile",
+    "sound_friendly",
+    "sound_players",
+    "sound_ambient",
+    "sound_voice",
+];
 
 /// Whether `key` is one of [`KEYS`].
 #[cfg(test)]
@@ -103,10 +118,10 @@ pub fn is_key(key: &str) -> bool {
 }
 
 /// The levels in per cent, in the order of [`ALL`].
-pub type Levels = [u8; 9];
+pub type Levels = [u8; 10];
 
 /// Every level at 100 %: vanilla.
-pub const VANILLA: Levels = [100; 9];
+pub const VANILLA: Levels = [100; 10];
 
 /// The factor a category's level multiplies a gain by: `percent / 100` as an `f32`, exactly `1.0` at 100.
 pub fn factor(percent: u8) -> f32 {
@@ -116,18 +131,18 @@ pub fn factor(percent: u8) -> f32 {
 /// The volume levels the sound engine applies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mix {
-    levels: [f32; 9],
+    levels: [f32; 10],
 }
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix { levels: [1.0; 9] }
+        Mix { levels: [1.0; 10] }
     }
 }
 
 impl Mix {
     pub fn from_levels(l: &Levels) -> Mix {
-        let mut levels = [1.0; 9];
+        let mut levels = [1.0; 10];
         for (f, p) in levels.iter_mut().zip(l) {
             *f = factor(*p);
         }

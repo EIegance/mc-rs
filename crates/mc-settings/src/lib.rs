@@ -56,6 +56,8 @@ pub enum PageId {
     LowEnd,
     Particles,
     Sounds,
+    /// Music & Sounds > Voice Chat (VOICE): the microphone, the talk mode and the voice quality.
+    VoiceChat,
     QualityOfLife,
     /// Quality of Life > Camera (shown as "Camera", was Zoom): the zoom key and what the zoom does (EXT-ZOOM, EXT-ZOOM2) and the orbit camera (ORBIT-CAM).
     Zoom,
@@ -145,7 +147,7 @@ impl UiPage {
         match self {
             UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
-            UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer"],
+            UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],

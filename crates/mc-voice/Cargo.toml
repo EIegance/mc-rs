@@ -1,0 +1,16 @@
+[package]
+name = "mc-voice"
+description = "VOICE (proximity voice chat, docs/extensions/voice/PLAN.md): the audio pipeline without devices or network - Opus codec, jitter buffer, resampler, denoise, AGC, gate / push-to-talk, the distance model and its filters, a seeded network simulator. Pure Rust, shared by the client and (later) the server."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "voice_loopback"
+path = "src/bin/voice_loopback.rs"
+
+[dependencies]
+# libopus 1.3.1 transpiled to Rust: no C toolchain or CMake, builds the same on Windows (MSVC) and Linux; about 20 % slower than the C build.
+unsafe-libopus = "0.2.0"
+# RNNoise in pure Rust (the CLI and dasp parts are off).
+nnnoiseless = { version = "0.5.2", default-features = false }

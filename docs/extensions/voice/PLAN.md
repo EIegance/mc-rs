@@ -181,7 +181,7 @@ Extension lane (no oracle): unit tests + harnesses, `preland --quick` per slice;
 ## 11. Slices
 | Slice | Content | Size |
 |---|---|---|
-| V1 | Audio pipeline without network: cpal capture, resample, nnnoiseless, VAD/AGC, Opus enc/dec (crate + Windows build verified), jitter buffer, mixer stream voices + `Voice` category, `voice_loopback` + net simulator; dev mic-test command | L |
+| V1 (**done 2026-11-03**, see `docs/decisions/pending/voice-v1.md`) | Audio pipeline without network: cpal capture, resample, nnnoiseless, VAD/AGC, Opus enc/dec (crate + Windows build verified), jitter buffer, mixer stream voices + `Voice` category, `voice_loopback` + net simulator; dev mic-test command | L |
 | V2 | Transport + relay: `MCRS|Voice` hello, keys, UDP socket on server (voice thread, tick snapshot), AEAD datagrams, ping/pong, TCP fallback (packet 248), proximity routing, positional playback, PTT key; `mc_bot --voice` tests. **First playable** | L |
 | V3 | Settings + UI: registry rows, Voice Chat page, Voice screen (meter, threshold, devices, mic test, transport), per-player volume/mute file, head icons, HUD icon, Tab icons, voice activation mode | M |
 | V4 | Groups (create / join with optional password / leave, normal + isolated types, group HUD) and whisper | M |
@@ -211,3 +211,9 @@ Extension lane (no oracle): unit tests + harnesses, `preland --quick` per slice;
 8. On for new dedicated profiles, off for LAN worlds.
 9. Recording: never, no code path.
 10. Server Manager: hint text + live transport per player + optional UPnP button.
+
+## Status
+- **V1 done (2026-11-03)**: crate `mc-voice` (codec, resampler, RNNoise, AGC, gate / PTT, capture chain, jitter buffer, speaker stream, distance model, one-pole low-pass,
+  shared reverb, SPSC ring, network simulator, `voice_loopback` harness), streaming sources and the Voice category (`sound_voice`) in the client mixer, the PTT key `key.voice` (V),
+  nine `voice_*` registry rows, mic select and mic test (loopback through the mixer). Deviations from section 3: `unsafe-libopus` instead of `opus`/`audiopus_sys`, own resampler
+  instead of `rubato`, own ring instead of `ringbuf`. No packet: no COMPAT bump. Next: V2 (must settle the V clash with the orbit camera key).

@@ -63,6 +63,14 @@ struct State {
     pending: [bool; 3],
     /// `SoundEngine.pause()`: the looping sources hold still.
     loops_paused: bool,
+    /// VOICE: the streaming sources (other players' voices, the mic test) and the one small reverb they share.
+    streams: Vec<StreamVoice>,
+    reverb: Option<mc_voice::reverb::Reverb>,
+    /// Frames the reverb still has to run after the last send (its tail).
+    reverb_left: u32,
+    /// Scratch buffers of the stream mix (kept so the audio callback does not allocate).
+    stream_wet: Vec<f32>,
+    stream_scratch: Vec<f32>,
 }
 
 /// The shared mixer: the audio callback and the game thread both reach it.
@@ -94,6 +102,41 @@ pub fn pan_gains(rel: [f32; 3], at: [f32; 3], up: [f32; 3]) -> (f32, f32) {
     (a.cos(), a.sin())
 }
 
+/// VOICE: a streaming source. The voice thread pushes decoded 48 kHz mono speech into `ring`; the output callback pulls it (silence on an
+/// underrun, and it waits for [`STREAM_PRIME`] samples before it speaks again). The distance model gives the gain, a one-pole low-pass and a send to
+/// the shared reverb (`mc_voice::distance`); a stream with no position plays centred at its gain (the mic test, a group voice).
+struct StreamVoice {
+    key: i64,
+    ring: Arc<mc_voice::ring::Ring>,
+    /// The category and per-player gain (not the distance).
+    gain: f32,
+    pos: Option<[f32; 3]>,
+    range: mc_voice::distance::RangeParams,
+    cur: (f32, f32),
+    fresh: bool,
+    /// The fraction of a source sample consumed (linear interpolation to the device rate).
+    frac: f64,
+    primed: bool,
+    lp: mc_voice::filter::OnePole,
+    lp_a: f32,
+    stopping: bool,
+    /// Underruns since the start (for the stats).
+    underruns: u32,
+}
+
+/// Samples in the ring before a stream starts or resumes (20 ms).
+pub const STREAM_PRIME: usize = 960;
+
+/// What the game thread sets on a stream each frame.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamParams {
+    /// `Voice category x Master x per-player volume`.
+    pub gain: f32,
+    /// The speaker's head, or `None` for a centred stream at full distance gain.
+    pub pos: Option<[f32; 3]>,
+    pub range: mc_voice::distance::RangeParams,
+}
+
 fn kind_index(k: Kind) -> usize {
     match k {
         Kind::Sfx => 0,
@@ -104,7 +147,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], loops_paused: false }), rate })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::new(), stream_scratch: Vec::new() }), rate })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -120,6 +163,163 @@ impl Mixer {
             v.stopping = true;
         }
         s.voices.push(Voice::new(Some(key), Kind::Sfx, data, pitch, gain, spatial));
+    }
+
+    /// VOICE: starts a stream of `key` that pulls from `ring` (a stream of the same key is replaced).
+    pub fn open_stream(&self, key: i64, ring: Arc<mc_voice::ring::Ring>, p: StreamParams) {
+        let mut s = self.state.lock().unwrap();
+        s.streams.retain(|v| v.key != key);
+        s.streams.push(StreamVoice {
+            key,
+            ring,
+            gain: p.gain,
+            pos: p.pos,
+            range: p.range,
+            cur: (0.0, 0.0),
+            fresh: true,
+            frac: 0.0,
+            primed: false,
+            lp: mc_voice::filter::OnePole::new(),
+            lp_a: 1.0,
+            stopping: false,
+            underruns: 0,
+        });
+    }
+
+    /// VOICE: the gain, place and ranges of a stream (every frame for a moving speaker).
+    pub fn update_stream(&self, key: i64, p: StreamParams) {
+        if let Some(v) = self.state.lock().unwrap().streams.iter_mut().find(|v| v.key == key && !v.stopping) {
+            v.gain = p.gain;
+            v.pos = p.pos;
+            v.range = p.range;
+        }
+    }
+
+    /// VOICE: fades a stream out and removes it.
+    pub fn close_stream(&self, key: i64) {
+        for v in self.state.lock().unwrap().streams.iter_mut().filter(|v| v.key == key) {
+            v.stopping = true;
+        }
+    }
+
+    /// VOICE: the streams playing (not counting the ones fading out).
+    pub fn stream_count(&self) -> usize {
+        self.state.lock().unwrap().streams.iter().filter(|v| !v.stopping).count()
+    }
+
+    /// VOICE: the underruns of the stream `key` so far.
+    pub fn stream_underruns(&self, key: i64) -> u32 {
+        self.state.lock().unwrap().streams.iter().find(|v| v.key == key).map_or(0, |v| v.underruns)
+    }
+
+    /// The sample rate of the output device.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// VOICE: mixes the streams into `out` (interleaved L R) and runs the shared reverb on their sends.
+    fn mix_streams(&self, st: &mut State, out: &mut [f32], max_move: f32) {
+        if st.streams.is_empty() && st.reverb_left == 0 {
+            return;
+        }
+        let l = st.listener;
+        let rate = self.rate as f32;
+        let step = mc_voice::SAMPLE_RATE as f64 / self.rate as f64;
+        let frames = out.len() / 2;
+        let mut wet = std::mem::take(&mut st.stream_wet);
+        let mut scratch = std::mem::take(&mut st.stream_scratch);
+        wet.clear();
+        wet.resize(frames, 0.0);
+        let mut any_send = false;
+        st.streams.retain_mut(|v| {
+            let (dist, rel) = match v.pos {
+                Some(p) => {
+                    let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
+                    ((rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt(), Some(rel))
+                }
+                None => (0.0, None),
+            };
+            let sp = v.range.spatial(dist);
+            let a = sp.gain * v.gain;
+            let (mut gl, mut gr) = match rel {
+                Some(rel) => {
+                    let (pl, pr) = pan_gains(rel, l.at, l.up);
+                    (a * pl, a * pr)
+                }
+                None => (a, a),
+            };
+            if v.stopping {
+                gl = 0.0;
+                gr = 0.0;
+            }
+            if v.fresh {
+                v.cur = (gl, gr);
+                v.fresh = false;
+            }
+            v.lp_a = match sp.cutoff_hz {
+                Some(c) => mc_voice::filter::coefficient(c, rate),
+                None => 1.0,
+            };
+            let send = if v.stopping { 0.0 } else { sp.reverb_send };
+            any_send |= send > 0.0;
+            let avail = v.ring.len();
+            if !v.primed && avail >= STREAM_PRIME {
+                v.primed = true;
+            }
+            scratch.clear();
+            if v.primed {
+                let need = ((frames as f64 * step + v.frac).ceil() as usize + 2).min(avail);
+                scratch.extend((0..need).map(|i| v.ring.peek(i).unwrap_or(0.0)));
+            }
+            let (mut idx, mut frac) = (0usize, v.frac);
+            for (n, f) in out.chunks_exact_mut(2).enumerate() {
+                v.cur.0 += (gl - v.cur.0).clamp(-max_move, max_move);
+                v.cur.1 += (gr - v.cur.1).clamp(-max_move, max_move);
+                if v.stopping && v.cur == (0.0, 0.0) {
+                    v.ring.skip(idx);
+                    return false;
+                }
+                if !v.primed {
+                    continue;
+                }
+                if idx + 1 >= scratch.len() {
+                    // ran dry mid block: silence until the ring holds a frame again
+                    v.primed = false;
+                    v.underruns += 1;
+                    continue;
+                }
+                let (s0, s1) = (scratch[idx], scratch[idx + 1]);
+                let x = v.lp.process(s0 + (s1 - s0) * frac as f32, v.lp_a);
+                f[0] += x * v.cur.0;
+                f[1] += x * v.cur.1;
+                wet[n] += x * (v.cur.0 + v.cur.1) * 0.5 * send;
+                frac += step;
+                while frac >= 1.0 {
+                    frac -= 1.0;
+                    idx += 1;
+                }
+            }
+            v.ring.skip(idx);
+            v.frac = frac;
+            true
+        });
+        if any_send {
+            st.reverb_left = self.rate * 3;
+        }
+        if st.reverb_left > 0 {
+            let rv = st.reverb.get_or_insert_with(|| mc_voice::reverb::Reverb::new(self.rate, 0.72));
+            for (f, x) in out.chunks_exact_mut(2).zip(wet.iter()) {
+                let y = rv.process(*x);
+                f[0] += y;
+                f[1] += y;
+            }
+            st.reverb_left = st.reverb_left.saturating_sub(frames as u32);
+            if st.reverb_left == 0 {
+                rv.clear();
+            }
+        }
+        st.stream_wet = wet;
+        st.stream_scratch = scratch;
     }
 
     /// Mixes `frames` stereo frames into `out` (interleaved L R).
@@ -188,6 +388,7 @@ impl Mixer {
             }
             true
         });
+        self.mix_streams(st, out, max_move);
         for o in out.iter_mut() {
             *o = o.clamp(-1.0, 1.0);
         }
@@ -299,6 +500,9 @@ fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, cha
 }
 
 impl Output for MixerOutput {
+    fn voice_mixer(&self) -> Option<Arc<Mixer>> {
+        Some(self.mixer.clone())
+    }
     fn cache_bytes(&self) -> usize {
         self.cache.values().map(|d| d.data.len() * 2).sum()
     }
@@ -672,5 +876,164 @@ mod pack_tests {
         std::fs::write(root.join("sound/random/only.ogg"), b"root-only").unwrap();
         assert_eq!(read_sound(&root, &packs, "sound/random/only.ogg").unwrap(), b"root-only");
         assert!(read_sound(&root, &packs, "sound/random/none.ogg").is_err());
+    }
+}
+
+/// VOICE (V1): the streaming sources of the mixer.
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use mc_voice::distance::RangeParams;
+    use mc_voice::ring::Ring;
+
+    fn params(pos: Option<[f32; 3]>) -> StreamParams {
+        StreamParams { gain: 1.0, pos, range: RangeParams::default() }
+    }
+
+    fn mixer_at_origin(rate: u32) -> Arc<Mixer> {
+        let m = Mixer::new(rate);
+        m.state.lock().unwrap().listener = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        m
+    }
+
+    fn fill(m: &Mixer, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        m.fill(&mut out);
+        out
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn a_centred_stream_plays_the_pushed_samples_and_goes_quiet_on_an_underrun() {
+        let m = mixer_at_origin(48_000);
+        let ring = Ring::new(8192);
+        m.open_stream(7, ring.clone(), params(None));
+        // not primed yet: nothing pushed, nothing heard
+        assert!(fill(&m, 100).iter().all(|v| *v == 0.0));
+        ring.push(&[0.5; 960]);
+        let out = fill(&m, 480);
+        assert!(out.iter().all(|v| (*v - 0.5).abs() < 1.0e-5), "the samples come through at gain 1: {:?}", &out[..4]);
+        assert_eq!(ring.len(), 960 - 480);
+        // the rest plays, then the ring runs dry: silence, one underrun
+        let out = fill(&m, 600);
+        assert!(out[..2 * 478].iter().all(|v| (*v - 0.5).abs() < 1.0e-5));
+        assert!(out[2 * 500..].iter().all(|v| *v == 0.0));
+        assert_eq!(m.stream_underruns(7), 1);
+        // a few samples are not enough to start again; a whole frame is
+        ring.push(&[0.25; 100]);
+        assert!(fill(&m, 100).iter().all(|v| *v == 0.0));
+        ring.push(&[0.25; 900]);
+        assert!(fill(&m, 200).iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn a_stream_plays_at_the_device_rate_by_interpolation() {
+        // a 24 kHz device pulls two source samples per output frame
+        let m = mixer_at_origin(24_000);
+        let ring = Ring::new(8192);
+        m.open_stream(1, ring.clone(), params(None));
+        let ramp: Vec<f32> = (0..1920).map(|i| i as f32 / 4000.0).collect();
+        ring.push(&ramp);
+        let out = fill(&m, 480);
+        for (n, f) in out.chunks_exact(2).enumerate() {
+            assert!((f[0] - ramp[n * 2]).abs() < 1.0e-4, "frame {n}");
+        }
+        assert_eq!(ring.len(), 1920 - 960);
+        // at 44.1 kHz the consumption is 48000/44100 per frame, with the fraction carried between blocks
+        let m = mixer_at_origin(44_100);
+        let ring = Ring::new(65536);
+        m.open_stream(1, ring.clone(), params(None));
+        ring.push(&vec![0.1; 48_000]);
+        for _ in 0..100 {
+            fill(&m, 441);
+        }
+        // 44100 output frames consume 48000 source samples (within the one the interpolation holds back)
+        assert!(ring.len() <= 2, "{}", ring.len());
+    }
+
+    #[test]
+    fn distance_sets_the_gain_and_the_side_and_nothing_is_heard_past_the_tail() {
+        let heard = |pos: [f32; 3]| {
+            let m = mixer_at_origin(48_000);
+            let ring = Ring::new(8192);
+            m.open_stream(1, ring.clone(), params(Some(pos)));
+            ring.push(&[0.5; 4800]);
+            let out = fill(&m, 2000);
+            let (l, r): (Vec<f32>, Vec<f32>) = out.chunks_exact(2).skip(200).map(|f| (f[0], f[1])).unzip();
+            (rms(&l), rms(&r))
+        };
+        let (l, r) = heard([0.0, 0.0, -2.0]);
+        assert!((l - r).abs() < 1.0e-3 && l > 0.3, "straight ahead and close: {l} {r}");
+        let (l, r) = heard([20.0, 0.0, 0.0]);
+        assert!(r > l * 5.0, "to the right: {l} {r}");
+        let (_, r24) = heard([24.0, 0.0, 0.0]);
+        let (_, r2) = heard([2.0, 0.0, 0.0]);
+        assert!(r24 < r2 && r24 > 0.2, "{r24} {r2}");
+        // inside the shout tail it is still audible, past the end it is not
+        let (_, r80) = heard([80.0, 0.0, 0.0]);
+        assert!(r80 > 0.001 && r80 < r24, "{r80}");
+        let (l, r) = heard([115.0, 0.0, 0.0]);
+        assert!(l == 0.0 && r == 0.0, "{l} {r}");
+    }
+
+    #[test]
+    fn a_far_voice_is_low_passed_and_gets_a_reverb_tail_but_a_near_one_does_not() {
+        // alternating samples are the highest frequency the stream can hold
+        let nyquist: Vec<f32> = (0..4800).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let run = |dist: f32| {
+            let m = mixer_at_origin(48_000);
+            let ring = Ring::new(8192);
+            m.open_stream(1, ring.clone(), params(Some([0.0, 0.0, -dist])));
+            ring.push(&nyquist);
+            let during = fill(&m, 2400);
+            // the ring is empty now: a near voice is silent, a far one rings on in the reverb
+            let after = fill(&m, 4800);
+            (rms(&during[2000..]), rms(&after))
+        };
+        let (near_hf, near_tail) = run(10.0);
+        let (far_hf, far_tail) = run(100.0);
+        assert!(near_hf > 0.2, "{near_hf}");
+        assert_eq!(near_tail, 0.0, "no reverb inside the conversational range");
+        // gain(100) is 0.2 x (1 - 52/64)^2 = 0.0066 and the filter takes the top octave on top of it
+        assert!(far_hf < near_hf * 0.01, "{far_hf} vs {near_hf}");
+        assert!(far_tail > 0.0, "the far voice leaves a reverb tail: {far_tail}");
+    }
+
+    #[test]
+    fn a_closed_stream_fades_out_and_is_removed_and_a_new_key_replaces_the_old() {
+        let m = mixer_at_origin(48_000);
+        let ring = Ring::new(8192);
+        m.open_stream(3, ring.clone(), params(None));
+        ring.push(&[0.5; 4000]);
+        fill(&m, 100);
+        assert_eq!(m.stream_count(), 1);
+        m.close_stream(3);
+        assert_eq!(m.stream_count(), 0);
+        let out = fill(&m, 1500);
+        // a fade of RAMP_SECONDS (20 ms = 960 frames) with no jump, then gone
+        let left: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+        let max_step = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.02, "no click: {max_step}");
+        assert!(m.state.lock().unwrap().streams.is_empty());
+        m.open_stream(4, Ring::new(64), params(None));
+        m.open_stream(4, Ring::new(64), params(None));
+        assert_eq!(m.state.lock().unwrap().streams.len(), 1);
+    }
+
+    #[test]
+    fn many_streams_and_an_empty_mixer_do_not_crash_and_the_output_stays_in_range() {
+        let m = mixer_at_origin(44_100);
+        assert!(fill(&m, 256).iter().all(|v| *v == 0.0));
+        let rings: Vec<_> = (0..12).map(|_| Ring::new(8192)).collect();
+        for (i, r) in rings.iter().enumerate() {
+            m.open_stream(i as i64, r.clone(), params(Some([i as f32 * 9.0, 0.0, -3.0])));
+            r.push(&[0.9; 3000]);
+        }
+        for _ in 0..8 {
+            assert!(fill(&m, 300).iter().all(|v| (-1.0..=1.0).contains(v)));
+        }
     }
 }

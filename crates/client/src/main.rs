@@ -176,6 +176,7 @@ mod sleep_screen;
 mod sound;
 mod sound_category;
 mod sound_mixer;
+mod voice;
 mod sky;
 mod sky_render;
 mod special_sprites;
@@ -2725,6 +2726,8 @@ impl App {
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
+        // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
+        voice::frame(ctx);
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         gpu_timer::begin();

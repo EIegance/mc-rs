@@ -79,6 +79,11 @@ pub trait Output: Send {
 
     /// The folder of the backports' sound files (`vendor-private/backports`), for the names that start with [`BACKPORT_DIR`].
     fn set_backport_root(&mut self, _root: PathBuf) {}
+
+    /// VOICE: the mixer the streaming voices play on (the real output only; the silent outputs have none).
+    fn voice_mixer(&self) -> Option<std::sync::Arc<crate::sound_mixer::Mixer>> {
+        None
+    }
 }
 
 /// An output that plays nothing (no device, or a test): music counts as playing until stopped.
@@ -259,6 +264,15 @@ fn clamp_pitch(p: f32) -> f32 {
 }
 
 impl SoundEngine {
+    /// VOICE: the mixer for streaming voices, and the gain of the Voice category (its slider times Master).
+    pub fn voice_mixer(&self) -> Option<std::sync::Arc<crate::sound_mixer::Mixer>> {
+        self.out.voice_mixer()
+    }
+
+    pub fn voice_gain(&self) -> f32 {
+        self.mix.gain(Category::Voice)
+    }
+
     /// Slice M1 (`MC_MEMSTAT`): the sizes of the engine's lists.
     pub fn mem_counts(&self) -> [usize; 6] {
         [self.delayed.len(), self.log.len(), self.moving.len(), self.loop_started.len(), self.carts.len(), self.out.cache_bytes() >> 20]

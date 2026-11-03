@@ -274,7 +274,7 @@ fn the_sort_key_is_the_last_binding_and_r_by_default() {
     let dir = std::env::temp_dir().join(format!("mcr-sort-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let o = crate::options::GameOptions::new(&dir);
-    assert_eq!(super::KEY_INDEX, crate::orbit_cam::KEY_INDEX + 1);
+    assert_eq!(super::KEY_INDEX, crate::voice::KEY_INDEX + 1);
     assert!(o.keys.len() > super::KEY_INDEX);
     assert_eq!((o.keys[super::KEY_INDEX].name, o.keys[super::KEY_INDEX].code), ("key.sort", 19));
 }
