@@ -60,6 +60,9 @@ fn stage(on: bool) -> (Server, usize, usize) {
     }
     put(&mut server, alice, 8.5, 8.5);
     put(&mut server, bob, 11.5, 8.5);
+    // (the clients' position packets move the chunk maps' centres to where the players stand now)
+    send(&mut server, alice, move_packet(8.5, 70.0, 8.5));
+    send(&mut server, bob, move_packet(11.5, 70.0, 8.5));
     // (the teleports make the trackers forget the old places and take the players on again where they stand)
     for _ in 0..40 {
         server.tick();
