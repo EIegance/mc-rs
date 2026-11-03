@@ -65,14 +65,14 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/anvil.rs:221` | ClassCastException: a SkullOwner that is not a string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/block_logic.rs:97` | canSurvive of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
 | `crates/mc-core/src/block_logic.rs:150` | canBePlaced of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
-| `crates/mc-core/src/enchant.rs:102` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:142` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:158` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
-| `crates/mc-core/src/enchant.rs:256` | WeightedPicker returned null: not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:301` | ClassCastException: an ench tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:317` | ClassCastException: a StoredEnchantments tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:321` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/enchant.rs:325` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:104` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:145` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:162` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
+| `crates/mc-core/src/enchant.rs:260` | WeightedPicker returned null: not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:305` | ClassCastException: an ench tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:321` | ClassCastException: a StoredEnchantments tag that is not a list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:325` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/enchant.rs:329` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/entity_nbt.rs:98` | minecart variant {v} is not ported | carts are made with variants 0, 1, 2, 3, 5; type 4 is opaque NBT | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/entity_nbt.rs:1215` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/item_attrs.rs:221` | a horse's jumpStrength modifier is not ported | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites |

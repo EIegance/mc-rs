@@ -20,6 +20,14 @@
 //!   the first-person hand and the particles' cell light.
 //! - `fast` takes the sources' tick positions (they move at 20 Hz) and the nearest 8; `fancy` the interpolated positions and the nearest 32.
 //! - Only the native Vulkan terrain draws it: under GL, or `terrain_path=emulated`, nothing is gathered and every hook is the identity.
+//!
+//! **Helmet cones** (LIGHT-HELMET, **not vanilla**; setting `illumination_enchant`, default on): a player whose helmet has Illumination (I to III) is a
+//! [`Cone`] source: at the eye, along the look vector (the own player: the camera's, the others: their head yaw and pitch), `15 * (1 - (d / reach)^2)`
+//! times a smooth angular falloff (full inside 11 degrees off the axis, none from 32, 0 behind), reach 12 / 20 / 28 blocks for I / II / III
+//! (`mc_core::illum::reach`), plus a small point glow of level `4 + enchantment level` round the wearer so the surroundings are not pitch black. A cone is
+//! one entry of the frame's budget. The cones are gathered when the option is on and the native Vulkan terrain draws, **whatever `dynamic_lights` says**
+//! (with it off, only cones are gathered, at most [`CONE_ONLY_MAX`]); the dynamic lights' strength slider does not scale them. Like the points a cone is
+//! not occluded: it lights the far side of a thin wall (a per-vertex ray test is not cheap).
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -191,11 +199,110 @@ pub fn effective_mode() -> Mode {
     }
 }
 
-/// A light source: a world position and the level it shines at its centre.
+/// The brightest level of a cone (on its axis, at the wearer).
+pub const CONE_PEAK: f32 = 15.0;
+/// The cosines where a cone's angular falloff ends (32 degrees off the axis) and where it is full (11 degrees); the shader's constants.
+pub const CONE_COS_OUTER: f32 = 0.848_048_1;
+pub const CONE_COS_INNER: f32 = 0.981_627_2;
+/// The most sources a frame has with `dynamic_lights` off (only helmet cones are gathered then).
+pub const CONE_ONLY_MAX: usize = 8;
+
+/// A light that shines along one direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cone {
+    /// The axis, a unit vector.
+    pub dir: [f32; 3],
+    /// How far the cone reaches along the axis, in blocks.
+    pub reach: f32,
+}
+
+/// A light source: a world position and the level it shines at its centre, and for a helmet a cone out of the same point (then `level` is the glow round
+/// the wearer).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Source {
     pub pos: [f64; 3],
     pub level: f32,
+    pub cone: Option<Cone>,
+}
+
+impl Source {
+    /// A point source.
+    pub fn point(pos: [f64; 3], level: f32) -> Source {
+        Source { pos, level, cone: None }
+    }
+
+    /// The radius of the sphere that holds everything the source lights.
+    pub fn radius(&self) -> f32 {
+        self.cone.map_or(self.level, |c| c.reach.max(self.level))
+    }
+}
+
+/// `smoothstep` as the shader has it (`e0 > e1` runs the curve down).
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The level of a cone at `v`, the vector from the wearer: 0 past the reach or behind, else `15 * (1 - (d / reach)^2) * smoothstep(32 deg, 11 deg, angle)`.
+pub fn cone_level(v: [f32; 3], c: Cone) -> f32 {
+    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if c.reach <= 0.0 || d >= c.reach {
+        return 0.0;
+    }
+    let cos = if d > 1.0e-4 { (v[0] * c.dir[0] + v[1] * c.dir[1] + v[2] * c.dir[2]) / d } else { 1.0 };
+    let t = d / c.reach;
+    CONE_PEAK * (1.0 - t * t) * smoothstep(CONE_COS_OUTER, CONE_COS_INNER, cos)
+}
+
+/// The glow round a wearer of Illumination `level` (1..=3): 5, 6 or 7 blocks of `level - distance`.
+pub fn glow_level(level: i32) -> f32 {
+    (4 + level) as f32
+}
+
+/// The cone source of an Illumination helmet of `level` (0: none) at the eye `pos`, looking along (`yaw`, `pitch`) in degrees.
+pub fn cone_source(level: i32, pos: [f64; 3], yaw: f32, pitch: f32) -> Option<Source> {
+    let reach = mc_core::illum::reach(level);
+    if reach <= 0.0 {
+        return None;
+    }
+    let (x, y, z) = mc_core::world::World::look_vector_of(yaw, pitch);
+    let len = (x * x + y * y + z * z).sqrt();
+    if len.is_nan() || len < 1.0e-6 || !pos.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some(Source { pos, level: glow_level(level), cone: Some(Cone { dir: [(x / len) as f32, (y / len) as f32, (z / len) as f32], reach }) })
+}
+
+/// The helmet cone of a player entity (None: not a player, no Illumination helmet): at the eye, along the head (the yaw and pitch interpolated with
+/// `partial`, the tick values for None).
+pub fn entity_cone(e: &Entity, partial: Option<f32>) -> Option<Source> {
+    let Entity::Player(p) = e else { return None };
+    let level = mc_core::illum::level_of(p.inventory.armor[3].as_ref());
+    if level == 0 {
+        return None;
+    }
+    let b = e.base();
+    let (x, y, z) = match partial {
+        Some(t) => crate::entity_render::position(e, t),
+        None => (b.x, b.y, b.z),
+    };
+    let eye = [x, y + (b.shape.min_y + 1.62 - b.y), z];
+    let (yaw, pitch) = match partial {
+        Some(t) => (lerp_degrees(p.living.last_head_yaw, p.living.head_yaw, t), p.living.last_pitch + (p.living.pitch - p.living.last_pitch) * t),
+        None => (p.living.head_yaw, p.living.pitch),
+    };
+    cone_source(level, eye, yaw, pitch)
+}
+
+/// `a` towards `b` by `t` along the shorter way round (degrees).
+fn lerp_degrees(a: f32, b: f32, t: f32) -> f32 {
+    let mut d = (b - a) % 360.0;
+    if d >= 180.0 {
+        d -= 360.0;
+    } else if d < -180.0 {
+        d += 360.0;
+    }
+    a + d * t
 }
 
 /// The light of an item: a block item gives `Block.LIGHT[id]`, a lava bucket 15, anything else 0.
@@ -259,7 +366,7 @@ pub fn select(mut sources: Vec<Source>, cam: (f64, f64, f64), far: f64, max: usi
     let reach = far + RANGE_MARGIN;
     let d2 = |s: &Source| (s.pos[0] - cam.0).powi(2) + (s.pos[1] - cam.1).powi(2) + (s.pos[2] - cam.2).powi(2);
     sources.retain(|s| {
-        let r = f64::from(s.level);
+        let r = f64::from(s.radius());
         s.level > 0.0 && d2(s) <= reach * reach && visible([s.pos[0] - r, s.pos[1] - r, s.pos[2] - r], [s.pos[0] + r, s.pos[1] + r, s.pos[2] + r])
     });
     sources.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
@@ -270,11 +377,11 @@ pub fn select(mut sources: Vec<Source>, cam: (f64, f64, f64), far: f64, max: usi
 /// The test lights of a probe, for a camera at `cam`.
 pub fn probe_sources(p: Probe, cam: (f64, f64, f64)) -> Vec<Source> {
     match p {
-        Probe::Far => vec![Source { pos: [cam.0 + 1.0e6, 64.0, cam.2], level: 15.0 }],
+        Probe::Far => vec![Source::point([cam.0 + 1.0e6, 64.0, cam.2], 15.0)],
         Probe::Near(n) => (0..n)
             .map(|i| {
                 let a = f64::from(i) / f64::from(n.max(1)) * std::f64::consts::TAU;
-                Source { pos: [cam.0 + 4.0 * a.cos(), cam.1, cam.2 + 4.0 * a.sin()], level: 14.0 }
+                Source::point([cam.0 + 4.0 * a.cos(), cam.1, cam.2 + 4.0 * a.sin()], 14.0)
             })
             .collect(),
     }
@@ -286,6 +393,9 @@ pub fn level_at(sources: &[Source], p: [f64; 3]) -> f32 {
     for s in sources {
         let (dx, dy, dz) = (p[0] - s.pos[0], p[1] - s.pos[1], p[2] - s.pos[2]);
         d = d.max(s.level - (dx * dx + dy * dy + dz * dz).sqrt() as f32);
+        if let Some(c) = s.cone {
+            d = d.max(cone_level([dx as f32, dy as f32, dz as f32], c));
+        }
     }
     d
 }
@@ -341,7 +451,113 @@ mod tests {
     use mc_core::item::ItemStack;
 
     fn src(x: f64, y: f64, z: f64, level: f32) -> Source {
-        Source { pos: [x, y, z], level }
+        Source::point([x, y, z], level)
+    }
+
+    fn cone(x: f64, y: f64, z: f64, glow: f32, dir: [f32; 3], reach: f32) -> Source {
+        Source { pos: [x, y, z], level: glow, cone: Some(Cone { dir, reach }) }
+    }
+
+    fn helmet(level: i32) -> mc_core::item::ItemStack {
+        let mut s = mc_core::item::ItemStack::new(306, 1, 0);
+        if level > 0 {
+            mc_core::enchant::add_enchantment(&mut s, mc_core::illum::ID, level);
+        }
+        s
+    }
+
+    #[test]
+    fn a_cone_lights_on_the_axis_not_behind_and_its_glow_lights_all_round() {
+        let c = [cone(0.0, 64.0, 0.0, 6.0, [0.0, 0.0, 1.0], 20.0)];
+        // on the axis: the cone's 15 * (1 - (d / 20)^2); behind: the glow only (6 - d); far to the side: nothing
+        assert!((level_at(&c, [0.0, 64.0, 10.0]) - 11.25).abs() < 1e-4);
+        assert_eq!(level_at(&c, [0.0, 64.0, -2.0]), 4.0);
+        assert_eq!(level_at(&c, [0.0, 64.0, -7.0]), 0.0);
+        assert_eq!(level_at(&c, [10.0, 64.0, 0.0]), 0.0);
+        assert_eq!(level_at(&c, [0.0, 64.0, 20.0]), 0.0, "the reach");
+        // the soft edge between 11 and 32 degrees
+        let at = |deg: f64| level_at(&c, [10.0 * deg.to_radians().sin(), 64.0, 10.0 * deg.to_radians().cos()]);
+        assert!((at(5.0) - 11.25).abs() < 1e-3 && at(40.0) == 0.0 && at(20.0) > 0.0 && at(20.0) < 11.25);
+        // the raise of a lightmap coordinate follows: on the axis 10 blocks out it is 11.25 * 16 = 180
+        assert_eq!(raise_with(&c, 0, [0.0, 64.0, 10.0]), 180);
+    }
+
+    #[test]
+    fn the_cone_formula_is_the_same_for_every_level_of_the_helmet() {
+        for (lvl, reach) in [(1, 12.0f32), (2, 20.0), (3, 28.0)] {
+            let s = cone_source(lvl, [0.0, 64.0, 0.0], 0.0, 0.0).unwrap();
+            let c = s.cone.unwrap();
+            assert_eq!((c.reach, s.level), (reach, glow_level(lvl)));
+            // yaw 0, pitch 0 looks along +z; on the axis it is bright at half the reach and dark at the reach
+            assert!(c.dir[0].abs() < 1e-6 && c.dir[1] == 0.0 && (c.dir[2] - 1.0).abs() < 1e-6, "{:?}", c.dir);
+            assert!(cone_level([0.0, 0.0, reach * 0.5], c) > 10.0 && cone_level([0.0, 0.0, reach], c) == 0.0);
+        }
+        assert!(cone_source(0, [0.0; 3], 0.0, 0.0).is_none());
+        // the look vector follows the angles: yaw 90 looks along -x, pitch -90 straight up
+        let west = cone_source(1, [0.0; 3], 90.0, 0.0).unwrap().cone.unwrap().dir;
+        assert!((west[0] + 1.0).abs() < 1e-5 && west[2].abs() < 1e-5, "{west:?}");
+        let up = cone_source(1, [0.0; 3], 0.0, -90.0).unwrap().cone.unwrap().dir;
+        assert!((up[1] - 1.0).abs() < 1e-5, "{up:?}");
+        assert!(cone_source(1, [f64::NAN, 0.0, 0.0], 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn another_players_cone_comes_from_the_helmet_in_its_armour_and_its_head() {
+        let mut e0 = crate::scene_entities::build(&["player 8 4 8".to_string()]).remove(0);
+        e0.base_mut().set_position(10.0, 64.0, -5.0);
+        let Entity::Player(mut p) = e0 else { panic!("a player") };
+        let bare = Entity::Player(p.clone());
+        assert!(entity_cone(&bare, None).is_none() && entity_cone(&bare, Some(0.5)).is_none(), "no helmet");
+        p.inventory.armor[3] = Some(helmet(2));
+        p.living.head_yaw = 90.0;
+        p.living.last_head_yaw = 90.0;
+        p.living.pitch = 0.0;
+        let e = Entity::Player(p.clone());
+        let s = entity_cone(&e, None).unwrap();
+        assert_eq!(s.cone.unwrap().reach, 20.0);
+        assert!((s.cone.unwrap().dir[0] + 1.0).abs() < 1e-5, "yaw 90 looks west");
+        assert!((s.pos[1] - 65.62).abs() < 1e-3 && s.pos[0] == 10.0, "{:?}", s.pos);
+        // a plain helmet is none
+        p.inventory.armor[3] = Some(helmet(0));
+        assert!(entity_cone(&Entity::Player(p.clone()), None).is_none());
+        // the head yaw is interpolated along the shorter way round
+        assert!((lerp_degrees(350.0, 10.0, 0.5) - 360.0).abs() < 1e-4 && (lerp_degrees(10.0, 350.0, 0.5) - 0.0).abs() < 1e-4);
+        // other entities have none
+        let item = Entity::Item(ItemEntity::new(0.5, 70.0, 0.5, ItemStack::new(50, 1, 0)));
+        assert!(entity_cone(&item, None).is_none());
+    }
+
+    #[test]
+    fn a_cone_is_selected_by_its_reach_and_counts_as_one_source() {
+        let cam = (0.0, 64.0, 0.0);
+        let all_visible = |_: [f64; 3], _: [f64; 3]| true;
+        // a cone 70 blocks away with a reach of 28 is within render distance 64 + 15 margin; one at 100 is not
+        let v = vec![cone(70.0, 64.0, 0.0, 7.0, [1.0, 0.0, 0.0], 28.0), cone(100.0, 64.0, 0.0, 7.0, [1.0, 0.0, 0.0], 28.0), cone(0.0, 64.0, 0.0, 7.0, [1.0, 0.0, 0.0], 12.0)];
+        let got = select(v.clone(), cam, 64.0, 8, &all_visible);
+        assert_eq!(got.iter().map(|s| s.pos[0]).collect::<Vec<_>>(), vec![0.0, 70.0]);
+        assert_eq!(select(v, cam, 64.0, 1, &all_visible).len(), 1, "the budget counts a cone once");
+        // visibility is asked with the box grown by the reach (28), not by the glow (7)
+        let seen = std::cell::RefCell::new(Vec::new());
+        select(vec![cone(0.0, 64.0, 0.0, 7.0, [1.0, 0.0, 0.0], 28.0)], cam, 64.0, 8, &|lo, hi| {
+            seen.borrow_mut().push((lo[0], hi[0]));
+            true
+        });
+        assert_eq!(seen.into_inner(), vec![(-28.0, 28.0)]);
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn the_cpu_cone_is_the_shaders() {
+        use render_vk::terrain::dynlight::{shader_level_cones, Cone as GpuCone, DynLight, DynLights};
+        let s = [cone(100.5, 64.0, -20.25, 6.0, [0.6, 0.0, 0.8], 28.0)];
+        let lights = DynLights::new(&s.map(|s| DynLight { pos: s.pos, level: s.level, cone: s.cone.map(|c| GpuCone { dir: c.dir, reach: c.reach }) }));
+        let cam = (100.0, 64.0, -21.0);
+        let (packed, cones) = (lights.pack(cam), lights.pack_cones());
+        for p in [[100.5, 64.0, -20.25], [110.0, 64.0, -10.0], [120.0, 65.0, 0.0], [104.0, 64.5, -18.0], [90.0, 64.0, -30.0], [100.5, 80.0, -20.0]] {
+            let cpu = level_at(&s, p);
+            let gpu = shader_level_cones([(p[0] - cam.0) as f32, (p[1] - cam.1) as f32, (p[2] - cam.2) as f32], &packed, &cones, 0b1);
+            assert!((cpu - gpu).abs() < 1e-3, "{p:?}: {cpu} vs {gpu}");
+        }
     }
 
     #[test]
@@ -424,7 +640,7 @@ mod tests {
     fn the_cpu_formula_is_the_shaders() {
         use render_vk::terrain::dynlight::{shader_level, DynLight, DynLights};
         let s = [src(100.5, 64.0, -20.25, 14.0), src(103.0, 66.0, -20.0, 15.0)];
-        let lights = DynLights::new(&s.map(|s| DynLight { pos: s.pos, level: s.level }));
+        let lights = DynLights::new(&s.map(|s| DynLight::point(s.pos, s.level)));
         let cam = (100.0, 64.0, -21.0);
         let packed = lights.pack(cam);
         for p in [[100.5, 64.0, -20.25], [101.0, 60.0, -18.0], [110.0, 70.0, -25.0], [90.0, 64.0, -20.0]] {

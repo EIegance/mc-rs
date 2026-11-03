@@ -93,6 +93,8 @@ pub fn category(id: i32) -> Category {
         2 => Category::ArmorFeet,
         0..=4 => Category::Armor,
         5 | 6 => Category::ArmorHead,
+        // (LIGHT-HELMET: Illumination)
+        crate::illum::ID => Category::ArmorHead,
         7 => Category::ArmorTorso,
         16..=21 => Category::Weapon,
         32..=35 => Category::Digger,
@@ -104,7 +106,7 @@ pub fn category(id: i32) -> Category {
 }
 
 fn props(id: i32) -> &'static crate::item_table::EnchantmentProps {
-    crate::item::enchantments_all().iter().find(|e| e.id == id).or_else(|| crate::bp_ext::fishing::props_of(id)).expect("an enchantment")
+    crate::item::enchantments_all().iter().find(|e| e.id == id).or_else(|| crate::bp_ext::fishing::props_of(id)).or((id == crate::illum::ID).then_some(&crate::illum::ROW)).expect("an enchantment")
 }
 
 /// `getType()`: the weight.
@@ -139,6 +141,7 @@ pub fn min_xp(id: i32, level: i32) -> i32 {
         49 => 12 + (level - 1) * 20,
         50 | 51 => 20,
         61 | 62 => crate::bp_ext::fishing::min_xp(level),
+        crate::illum::ID => crate::illum::min_xp(level),
         _ => panic!("enchantment {id} is not ported"),
     }
 }
@@ -155,6 +158,7 @@ pub fn max_xp(id: i32, level: i32) -> i32 {
         48 => min_xp(id, level) + 15,
         49 => min_xp(id, level) + 25,
         50 | 51 => 50,
+        crate::illum::ID => crate::illum::max_xp(level),
         _ => panic!("enchantment {id} is not ported"),
     }
 }
