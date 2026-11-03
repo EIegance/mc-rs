@@ -120,6 +120,18 @@ impl Net {
         }
     }
 
+    /// A packet 248 as the integrated server's memory pipe read it (`raw`: the id, then the body): the owner's fallback frame, same as a socket's.
+    pub fn voice_tcp_raw(&self, conn: u32, raw: &[u8]) {
+        use mc_net::Packet;
+        if self.voice.is_none() || raw.first() != Some(&mc_net::voice_packet::ID) {
+            return;
+        }
+        let mut f = VoiceFrame::default();
+        if f.read(&mut mc_net::In::new(&raw[1..])).is_ok() {
+            self.voice_tcp_frame(conn, &f);
+        }
+    }
+
     /// Between ticks (the socket layer polls about every millisecond): the frames the relay has for listeners on the fallback become packet 248 in their outbox.
     pub fn voice_pump(&mut self) {
         let Some(v) = self.voice.as_ref() else { return };

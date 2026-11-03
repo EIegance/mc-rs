@@ -1090,9 +1090,9 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Rust clients too old for this server can download the signed update in the updates folder before joining.")
         .at(U::Server, "Client Updates"),
     // ---- Voice Chat (dedicated server.properties only; the client's rows are above) ----
-    tog("voice-enabled", VoiceServer, "Voice Chat", "true", Restart)
+    tog("voice-enabled", VoiceServer, "Voice Chat", "false", Restart)
         .dedicated()
-        .hint("Proximity voice chat for Rust clients, on UDP beside the game port with the game connection as the fallback.")
+        .hint("Proximity voice chat for Rust clients (UDP beside the game port, TCP as the fallback); a new profile starts with it on.")
         .at(U::Server, "Voice Chat"),
     slider("voice-port", VoiceServer, "Voice Port", 0, 65535, 1, "", "0", Restart)
         .dedicated()

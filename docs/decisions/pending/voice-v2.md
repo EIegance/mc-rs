@@ -14,11 +14,11 @@ Spec: `docs/extensions/voice/PLAN.md` + the user's answers. Where V2 chose, clos
    Off the tick thread by design (the tick only builds a snapshot of the players once a tick).
 3. **Transport.** UDP on the game port's number (`voice-port` 0) in a thread of its own; fallback = packet 248 `VoiceFrame` on the game connection, chosen by
    the client (no pong in 3 s, > 50 % of the pings of 10 s lost, or no pong for 5 s), told to the server with the `Transport` message; UDP is retried every
-   60 s. Frames of fallback listeners wait in a queue the socket layer writes between ticks (not tied to the 50 ms tick). A client on the integrated
-   server's memory pipe talks UDP to 127.0.0.1 and has no fallback (nothing to fall back to on one machine).
+   60 s. Frames of fallback listeners wait in a queue the socket layer writes between ticks (not tied to the 50 ms tick). The owner of an integrated
+   LAN world talks UDP to 127.0.0.1 and falls back the same way over the memory pipe (the integrated server hands its packet 248 to the relay).
 4. **COMPAT 10 -> 11**: packet 248 and the `MCRS|Voice` channel.
-5. **Server settings.** Dedicated rows on a new Server Manager page "Voice Chat": `voice-enabled` (true; a file that lacks the key is on, like the other
-   dedicated defaults, and is never given the key), `voice-port` (0), `voice-range` (48, 8..64), `voice-shout-range` (112, 96..128), `voice-max-bitrate`
+5. **Server settings.** Dedicated rows on a new Server Manager page "Voice Chat": `voice-enabled` (a file that lacks the key is OFF, so an existing server opens no
+   UDP socket after an update, and is never given the key; the Server Manager writes `voice-enabled=true` into a NEW profile: create empty and import world), `voice-port` (0), `voice-range` (48, 8..64), `voice-shout-range` (112, 96..128), `voice-max-bitrate`
    (48 kbit/s; the client clamps its Opus bitrate to it, the relay drops frames over twice the matching size). Everyone may use voice (no allow list, user
    answer 7). LAN worlds: the client row `voice_lan` (off, NextWorld) starts the relay when the world is opened to LAN.
 6. **Rate limits.** 150 frames per second per speaker (a talker sends 50); more is dropped and counted. Datagrams that fail the tag are dropped without a reply;

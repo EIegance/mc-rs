@@ -321,7 +321,7 @@ Every key of the settings registry: 234 rows on 8 pages, in registry order, one 
 | **Client Updates** | | | | | | | |
 | `serve-client-updates` | Serve Client Updates | `true` | on / off | - | Restart | - | Rust clients too old for this server can download the signed update in the updates folder before joining. |
 | **Voice Chat** | | | | | | | |
-| `voice-enabled` | Voice Chat | `true` | on / off | - | Restart | - | Proximity voice chat for Rust clients, on UDP beside the game port with the game connection as the fallback. |
+| `voice-enabled` | Voice Chat | `false` | on / off | - | Restart | - | Proximity voice chat for Rust clients (UDP beside the game port, TCP as the fallback); a new profile starts with it on. |
 | `voice-port` | Voice Port | `0` | 0..65535 step 1 | - | Restart | - | The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port. |
 | `voice-range` | Talk Range | `48` | 8..64 blocks step 1 | - | Restart | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
 | `voice-shout-range` | Shout Range | `112` | 96..128 blocks step 1 | - | Restart | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
