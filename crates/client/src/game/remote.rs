@@ -740,6 +740,21 @@ impl Game {
         self.remote.is_some()
     }
 
+    /// VOICE: the other players of the server's world by entity id, with their names and heads (the voice engine places a voice at its speaker's head);
+    /// `None` outside a game on a server.
+    pub fn voice_places(&self) -> Option<std::collections::HashMap<i32, (String, [f32; 3])>> {
+        let r = self.remote.as_ref()?;
+        let mut m = std::collections::HashMap::new();
+        for (id, e) in r.net.entities.map.iter() {
+            if let mc_core::entity::Entity::Player(p) = &e.entity {
+                if !p.base.removed {
+                    m.insert(*id, (p.name.clone(), [p.base.x as f32, p.base.y as f32 + 1.62, p.base.z as f32]));
+                }
+            }
+        }
+        Some(m)
+    }
+
     /// `--walk N`: the player walks forward, jumping, for N ticks (a scripted run has no keyboard).
     pub fn script_walk(&mut self, ticks: i32) {
         if let Some(r) = self.remote.as_mut() {
@@ -1363,6 +1378,8 @@ impl Game {
             return;
         };
         let events = r.net.pump_chunks(&mut world);
+        // (VOICE: the engine's messages and fallback frames go out every frame)
+        r.net.voice_pump();
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);

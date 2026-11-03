@@ -615,13 +615,13 @@ pub static SETTINGS: &[Setting] = &[
         .needs("voice_enabled")
         .hint("Amplifies or lowers the microphone before anything else.")
         .at(U::Gameplay, "Voice Chat"),
-    tog("voice_denoise", VoiceChat, "Noise Suppression", "on", Live)
+    tog("voice_denoise", VoiceChat, "Noise Suppression", "off", Live)
         .needs("voice_enabled")
-        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
+        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
         .needs("voice_enabled")
-        .hint("Evens out how loud you are, quiet voices up and shouts down.")
+        .hint("Evens out how loud you are, quiet voices up and shouts down; off by default.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
         .needs("voice_enabled")
@@ -633,7 +633,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
         .needs("voice_enabled")
-        .hint("When this world is opened to LAN, also run the proximity voice relay for the players who join; off keeps a LAN world silent.")
+        .hint("Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent.")
         .at(U::Gameplay, "Voice Chat"),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
@@ -1092,11 +1092,11 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Voice Chat (dedicated server.properties only; the client's rows are above) ----
     tog("voice-enabled", VoiceServer, "Voice Chat", "true", Restart)
         .dedicated()
-        .hint("Proximity voice chat for Rust-client players: UDP beside the game port, with the game connection as the fallback; off sends nothing.")
+        .hint("Proximity voice chat for Rust clients, on UDP beside the game port with the game connection as the fallback.")
         .at(U::Server, "Voice Chat"),
     slider("voice-port", VoiceServer, "Voice Port", 0, 65535, 1, "", "0", Restart)
         .dedicated()
-        .hint("The UDP port of voice; 0 is the game port's number. Forward this UDP port on the router as well as the TCP game port.")
+        .hint("The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port.")
         .at(U::Server, "Voice Chat"),
     slider("voice-range", VoiceServer, "Talk Range", 8, 64, 1, " blocks", "48", Restart)
         .dedicated()

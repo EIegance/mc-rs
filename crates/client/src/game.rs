@@ -4997,6 +4997,9 @@ impl Game {
         self.render_sidebar(ctx, width, height);
         self.render_chat(ctx, height);
         self.render_player_list(ctx, width);
+        if !self.debug {
+            crate::voice::draw_indicator(ctx);
+        }
         if self.debug {
             self.render_f3(ctx, width);
         } else if crate::gfx_options::fps_overlay() {

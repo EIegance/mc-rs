@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 228 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 234 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -184,10 +184,11 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `voice_mic_device` | Microphone | `default` | `default` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | - | Live | - | Which input device to use; Default follows the system. |
 | `voice_activation_db` | Activation Level | `-50` | -80..0 dB step 1 | - | Live | - | The level your voice must reach to open the microphone in Activation mode. |
 | `voice_mic_gain` | Mic Volume | `100` | 0..400% step 5 | - | Live | - | Amplifies or lowers the microphone before anything else. |
-| `voice_denoise` | Noise Suppression | `on` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk. |
-| `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down. |
+| `voice_denoise` | Noise Suppression | `off` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default. |
+| `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down; off by default. |
 | `voice_bitrate` | Voice Quality | `24` | `16` / `24` / `32` / `48` | - | Live | - | Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it. |
 | `voice_mic_test` | Mic Test | `off` | on / off | - | Live | - | Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start. |
+| `voice_lan` | Voice on LAN | `off` | on / off | - | Next world | - | Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent. |
 
 ## Interface
 
@@ -216,7 +217,7 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `zoom_easing_speed` | Easing Speed | `5` | 1..10 step 1 | `MC_GFX_ZOOM_EASING_SPEED` | Live | - | How fast the glide is; higher is quicker. |
 | `zoom_scroll` | Scroll to Zoom | `off` | on / off | `MC_GFX_ZOOM_SCROLL` | Live | - | While the zoom key is held the mouse wheel sets the zoom amount instead of the hotbar slot. |
 | `zoom_hide` | Zoom Hides | `nothing` | `nothing` / `crosshair` / `hud` / `both` | `MC_GFX_ZOOM_HIDE` | Live | - | What the HUD leaves out while zoomed: the crosshair, everything else, or both. |
-| `orbit_cam` | Orbit Camera | `on` | on / off | - | Live | - | The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it. |
+| `orbit_cam` | Orbit Camera | `on` | on / off | - | Live | - | The orbit key (F4, set in Controls) swings the view out to look at yourself from every side; off disables it. |
 | `orbit_min_distance` | Orbit Min Dist | `4` | 2..8 step 1 | - | Live | - | The closest the orbit camera comes to you, in blocks, when the wheel zooms in. |
 | `orbit_max_distance` | Orbit Max Dist | `24` | 8..32 step 1 | - | Live | - | The farthest the orbit camera goes from you, in blocks, when the wheel zooms out. |
 | `orbit_fov` | Orbit FOV | `100` | 50..100% step 1 | - | Live | - | How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view. |
@@ -319,3 +320,9 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |
 | **Client Updates** | | | | | | | |
 | `serve-client-updates` | Serve Client Updates | `true` | on / off | - | Restart | - | Rust clients too old for this server can download the signed update in the updates folder before joining. |
+| **Voice Chat** | | | | | | | |
+| `voice-enabled` | Voice Chat | `true` | on / off | - | Restart | - | Proximity voice chat for Rust clients, on UDP beside the game port with the game connection as the fallback. |
+| `voice-port` | Voice Port | `0` | 0..65535 step 1 | - | Restart | - | The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port. |
+| `voice-range` | Talk Range | `48` | 8..64 blocks step 1 | - | Restart | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
+| `voice-shout-range` | Shout Range | `112` | 96..128 blocks step 1 | - | Restart | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
+| `voice-max-bitrate` | Max Bitrate | `48` | 8..128 kbit/s step 8 | - | Restart | - | The most a client may encode its voice at; it is also the bandwidth ceiling per talking player. |
