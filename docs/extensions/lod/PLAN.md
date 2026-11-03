@@ -279,3 +279,15 @@ LODs never on server disk by default; LOD is Vulkan-only; one property `max-lod-
 8. **Max distance later:** (a) keep 80 for now, raise after the perf pass (b) allow up to 256 from the start (c) 80 is final.
 9. **Smooth Skies default:** (a) off, as you said (b) on with LOD only.
 10. **First milestone:** (a) singleplayer LOD of explored land (L1-L4) first, then server + seed (b) server + seed generation first, rendering after.
+
+## 13. User answers (2026-11-03)
+1. Server `max-lod-render-distance`: 0 by default, the owner enables it.
+2. Client `lod`: on, distance 80 (capped by the server).
+3. Far ring: "whichever has the best performance to visual ratio" - coordinator: start with (a) far ring as the exact band up to render distance, LOD beyond; L-slice benchmarks (GPU ms + screenshots at 32/48/80) decide whether LOD should replace it; record the result.
+4. Seed LODs: clients may generate them ("I have no issues with clients having world seed") - take the load off the server and cache LODs locally on the client. So: the server sends the seed (and the worldgen preset/config) to clients with LOD on; clients generate seed LODs locally (singleplayer, LAN and dedicated) and cache them on disk per server+world+generator version; the server only serves LODs of explored (real) chunks. Bump COMPAT for the new packet.
+5. Unexplored land: approximated trees + temples/villages.
+6. Look: Voxy style with real block textures ("voxy often even has better performance than DH with real textures"); a flat-colour DH-style option only later if it proves better.
+7. Distant players: on, no name tags past the normal tracking range.
+8. Max distance: build for up to 256 chunks, default 80.
+9. Smooth Skies: ON together with LOD by default, can be toggled off.
+10. First milestone: coordinator's call - singleplayer LOD of explored land first (L1-L4, visible results fast), then client seed generation + cache, then the server LOD protocol.
