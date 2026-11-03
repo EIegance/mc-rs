@@ -1613,8 +1613,10 @@ impl Game {
     fn terrain_pass(&mut self, ctx: &Ctx, cam: (f64, f64, f64), pass: usize) -> i32 {
         let key = self.pass_key(ctx);
         let mesh = &self.mesh;
-        self.renderer.prepare_visibility(mesh.visible_epoch(), &|k| mesh.is_visible(k), &|x, z, y0, n| mesh.visible_mask(x, z, y0, n));
-        self.renderer.render_pass(cam, self.pos, key, pass, &|k| mesh.is_visible(k))
+        let (since, changed) = mesh.visible_log();
+        self.renderer.prepare_visibility(mesh.visible_epoch(), since, changed, &|k| mesh.is_visible(k), &|x, z, y0, n| mesh.visible_mask(x, z, y0, n));
+        self.mesh.clear_visible_log();
+        self.renderer.render_pass(cam, self.pos, key, pass, &|k| self.mesh.is_visible(k))
     }
 
     /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is

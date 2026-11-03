@@ -184,11 +184,19 @@ struct VisTable {
     /// PERF-GEN-3: moves whenever a mirrored column's `hidden` mask, or which column an entry holds, changes (a store of the same flags leaves it):
     /// the renderer's slot bitmap of the visible sections is current while it is the same.
     epoch: u64,
+    /// The columns whose entry changed since the log was cleared (`epoch` at that moment: `log_epoch`), at most `LOG_MAX`; `overflow`: more changed than that
+    /// (or the table was made again), so the log does not say which.
+    log: Vec<(i32, i32)>,
+    log_epoch: u64,
+    overflow: bool,
 }
+
+/// The most columns the change log of the visible mirror keeps.
+const LOG_MAX: usize = 1024;
 
 impl VisTable {
     fn new(count: i32) -> Self {
-        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0 };
+        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0, log: Vec::new(), log_epoch: 0, overflow: true };
         t.resize(count);
         t
     }
@@ -201,6 +209,17 @@ impl VisTable {
         self.cols.clear();
         self.cols.resize((size as usize) * (size as usize), VIS_FREE);
         self.epoch += 1;
+        self.overflow = true;
+    }
+
+    /// Notes that column `(x, z)`'s mirrored `hidden` mask changed (or the entry now holds another column / none).
+    fn changed(&mut self, x: i32, z: i32) {
+        self.epoch += 1;
+        if self.log.len() < LOG_MAX {
+            self.log.push((x, z));
+        } else {
+            self.overflow = true;
+        }
     }
 
     #[inline]
@@ -217,8 +236,13 @@ impl VisTable {
     /// Mirrors the flags of column `(x, z)` (its `rows` sections); a slot another column holds stays with it.
     fn store(&mut self, x: i32, z: i32, states: &ColStates, rows: usize) {
         let i = self.index(x, z);
-        let Some(e) = self.cols.get_mut(i) else { return };
+        let Some(e) = self.cols.get_mut(i) else {
+            self.changed(x, z);
+            return;
+        };
         if e.z != VIS_NONE && (e.x, e.z) != (x, z) {
+            // (a column the mirror cannot hold: the map answers for it, and whatever it was written to must reach the bitmap too)
+            self.changed(x, z);
             return;
         }
         let (mut hidden, mut ne) = (0u64, 0u64);
@@ -226,10 +250,11 @@ impl VisTable {
             hidden |= u64::from(!st.visible) << sy;
             ne |= u64::from(!st.is_empty()) << sy;
         }
-        if (e.x, e.z, e.hidden) != (x, z, hidden) {
-            self.epoch += 1;
-        }
+        let moved = (e.x, e.z, e.hidden) != (x, z, hidden);
         *e = VisCol { x, z, hidden, ne };
+        if moved {
+            self.changed(x, z);
+        }
     }
 
     /// The column's flags are gone.
@@ -237,8 +262,8 @@ impl VisTable {
         let i = self.index(x, z);
         if let Some(e) = self.cols.get_mut(i).filter(|e| e.x == x && e.z == z) {
             *e = VIS_FREE;
-            self.epoch += 1;
         }
+        self.changed(x, z);
     }
 }
 
@@ -641,6 +666,19 @@ impl MeshQueue {
     /// PERF-GEN-3: moves when any section's `visible` flag may have changed (see `VisTable::epoch`).
     pub fn visible_epoch(&self) -> u64 {
         self.vis.epoch
+    }
+
+    /// PERF-GEN-3: the columns whose flags changed since the log was last cleared: `(epoch of that moment, the columns)`, the columns None when more
+    /// changed than the log keeps. The renderer's bitmap made at `epoch` is brought up to date from these.
+    pub fn visible_log(&self) -> (u64, Option<&[(i32, i32)]>) {
+        (self.vis.log_epoch, (!self.vis.overflow).then_some(self.vis.log.as_slice()))
+    }
+
+    /// PERF-GEN-3: the renderer has taken the log: a new one starts at the current epoch.
+    pub fn clear_visible_log(&mut self) {
+        self.vis.log.clear();
+        self.vis.overflow = false;
+        self.vis.log_epoch = self.vis.epoch;
     }
 
     /// PERF-GEN-3: [`MeshQueue::is_visible`] of the sections `sy0..sy0 + n` (n at most 64) of column `(x, z)` as a mask (bit `i`: section `sy0 + i`),
@@ -1796,6 +1834,8 @@ mod tests {
         b.set_pending_cull(true);
         c.set_pending_cull(true);
         let cols: Vec<(i32, i32)> = (0..12).flat_map(|x| (-3..9).map(move |z| (x, z))).collect();
+        let mut known: std::collections::HashMap<(i32, i32), Option<u64>> = std::collections::HashMap::new();
+        let mut known_epoch = u64::MAX;
         for frame in 0..300 {
             // the "frustum": a moving half plane over x, with a straddling band, as a class per group
             let edge = (frame % 40) as i32 - 10;
@@ -1854,6 +1894,27 @@ mod tests {
             }
             assert_eq!(epoch, b.visible_epoch());
             assert!(b.visible_mask(0, 0, 0, 65).is_none());
+            // the change log names every column whose mask changed since it was cleared (the renderer's bitmap follows it)
+            let (since, log) = b.visible_log();
+            let log: Option<Vec<(i32, i32)>> = log.map(|l| l.to_vec());
+            match log {
+                Some(changed) if since == known_epoch => {
+                    for (x, z) in changed {
+                        known.insert((x, z), b.visible_mask(x, z, 0, 16));
+                    }
+                }
+                _ => {
+                    known.clear();
+                    for &(x, z) in &cols {
+                        known.insert((x, z), b.visible_mask(x, z, 0, 16));
+                    }
+                }
+            }
+            b.clear_visible_log();
+            known_epoch = b.visible_epoch();
+            for &(x, z) in &cols {
+                assert_eq!(known[&(x, z)], b.visible_mask(x, z, 0, 16), "log, frame {frame} column {:?}", (x, z));
+            }
             for &(x, z) in &cols {
                 for y in 0..16 {
                     assert_eq!(a.is_visible((x, y, z)), b.is_visible((x, y, z)), "frame {frame} section {:?}", (x, y, z));
