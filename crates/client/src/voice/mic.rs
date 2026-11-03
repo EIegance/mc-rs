@@ -3,7 +3,7 @@
 //! (never with `voice_enabled` off), and its samples are never stored: the voice thread reads them out of the ring into the capture chain.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::FromSample;
+use cpal::Sample;
 use mc_voice::ring::Ring;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

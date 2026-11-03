@@ -13,7 +13,6 @@ use crate::settings_store;
 use crate::Ctx;
 use mc_voice::capture::CaptureConfig;
 use mc_voice::gate::{GateConfig, Mode};
-use std::sync::Mutex;
 
 /// The push-to-talk key in `GameOptions::keys` (the eighteenth binding, after the orbit camera key), its name in options.txt and the LWJGL code
 /// of V. The orbit camera key and Inventory Sorting's Deposit key are V as well (see `orbit_cam::share_a_key`); the voice key will hold to talk in
@@ -140,7 +139,7 @@ pub fn frame(ctx: &Ctx) {
 mod tests {
     use super::*;
 
-    fn words(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + '_ {
+    fn words<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
     }
 
