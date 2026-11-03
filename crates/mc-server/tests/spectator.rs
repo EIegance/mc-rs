@@ -191,7 +191,7 @@ fn the_commands_take_spectator_sp_and_3_with_the_switch_and_refuse_them_without(
 fn a_spectator_flies_always_and_the_client_is_told() {
     let (mut server, alice, _) = stage(true);
     set_mode(&mut server, alice, SPECTATOR);
-    let a = with_body(&mut server, alice, |p| p.abilities);
+    let a = with_body(&mut server, alice, |p| p.abilities.clone());
     assert!(a.allow_flying && a.flying && a.invulnerable && !a.may_build && !a.creative_mode);
     assert!(sent(&mut server, alice, 70).iter().any(|b| b[0] == 3 && b[1] == 3), "game event 3 carries the mode");
     let abilities = sent(&mut server, alice, 202);
