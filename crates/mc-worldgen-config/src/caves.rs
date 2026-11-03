@@ -478,7 +478,7 @@ pub fn presets_for(deep: bool) -> impl Iterator<Item = &'static CavePreset> {
     CAVE_PRESETS.iter().filter(move |p| deep || !p.deep_only)
 }
 
-pub const CAVE_PRESETS: [CavePreset; 11] = [
+pub const CAVE_PRESETS: [CavePreset; 14] = [
     CavePreset { id: "vanilla", title: "Vanilla", description: "The 1.6.4 caves and ravines, nothing added.", deep_only: false },
     CavePreset { id: "sparse", title: "Sparse", description: "A third of the caves and half the ravines: mostly solid ground.", deep_only: false },
     CavePreset { id: "swiss-cheese", title: "Swiss cheese", description: "Many round holes of 3 to 8 blocks everywhere, vanilla caves a bit rarer.", deep_only: false },
@@ -487,6 +487,9 @@ pub const CAVE_PRESETS: [CavePreset; 11] = [
     CavePreset { id: "flooded", title: "Flooded", description: "Caves and ravines are full of water below a level instead of lava, with flooded halls.", deep_only: false },
     CavePreset { id: "shafts", title: "Vertical shafts", description: "Vanilla caves plus deep vertical shafts that join the levels.", deep_only: false },
     CavePreset { id: "solid", title: "Solid", description: "No caves and no ravines.", deep_only: false },
+    CavePreset { id: "lush-grottos", title: "Lush grottos", description: "Rare mossy caverns with grass floors, clay-bottomed pools and mushrooms; the vanilla caves stay.", deep_only: false },
+    CavePreset { id: "lava-tubes", title: "Lava tubes", description: "Long round tunnels of 3 to 5 blocks with gravel floors and lava pooling in the low parts of some regions; the vanilla caves stay.", deep_only: false },
+    CavePreset { id: "echoing-chasms", title: "Echoing chasms", description: "Few but deep and narrow rifts open to the sky, with hidden water in their walls and side passages; no ravines.", deep_only: false },
     CavePreset { id: "deep-cheese-noodles", title: "Deep: cheese + noodles", description: "Big hollow cheese caverns with pillars, thin winding noodle tunnels, gravel floors; vanilla caves a bit rarer.", deep_only: true },
     CavePreset { id: "deep-crystal-halls", title: "Deep: crystal halls", description: "Large halls with glowstone in the ceilings and obsidian crystal rooms lined with glowstone.", deep_only: true },
     CavePreset { id: "deep-lava-lakes", title: "Deep: lava lakes", description: "Wide low sheets and big caverns flooded with lava, netherrack patches on the floors, lava zones in the old caves.", deep_only: true },
@@ -553,6 +556,65 @@ pub fn apply_cave_preset(base: &CarverConfig, id: &str, deep: bool) -> Option<Ca
         "solid" => {
             k.caves.enabled = false;
             k.ravines.enabled = false;
+        }
+        "lush-grottos" => {
+            // (WG-PRESETS-B) rare cheese caverns with a mossy, grassy floor; water pools with a clay bottom in the low parts of some regions
+            let (lo, hi) = if deep { (30, 90) } else { (30, 55) };
+            let mut cheese = ExtraCarver::new(ExtraKind::Cheese, deep);
+            cheese.frequency = 0.07;
+            cheese.size = r_deep(11.0, 13.0);
+            cheese.pillars = 0.3;
+            cheese.min_y = lo;
+            cheese.max_y = hi;
+            cheese.rules.push(CaveRule::new(82, CaveFace::Floor, 0.7, lo, lo + 8));
+            cheese.rules.push(CaveRule::new(2, CaveFace::Floor, 0.85, lo, hi));
+            cheese.rules.push(CaveRule::new(48, CaveFace::Wall, 0.3, lo, hi));
+            let mut shrooms = CaveRule::new(39, CaveFace::Floor, 0.03, lo, hi);
+            shrooms.inside = true;
+            cheese.rules.push(shrooms);
+            let mut pools = ExtraCarver::new(ExtraKind::FluidZone, deep);
+            pools.fill = Fill::Water;
+            pools.frequency = 0.35;
+            pools.scale = 64.0;
+            pools.min_y = lo - 2;
+            pools.max_y = hi;
+            pools.fill_level = lo + 6;
+            k.extra.extend([cheese, pools]);
+        }
+        "lava-tubes" => {
+            // (WG-PRESETS-B) a sparse network of round tubes, gravel floors, lava in the low parts of some regions
+            let (lo, hi) = if deep { (20, 80) } else { (12, 40) };
+            let mut tubes = ExtraCarver::new(ExtraKind::Tubes, deep);
+            tubes.frequency = 1.4;
+            tubes.size = 2.4;
+            tubes.min_y = lo;
+            tubes.max_y = hi;
+            tubes.fill = Fill::Air;
+            tubes.rules.push(CaveRule::new(13, CaveFace::Floor, 0.55, lo, hi));
+            let mut lava = ExtraCarver::new(ExtraKind::FluidZone, deep);
+            lava.fill = Fill::Lava;
+            lava.frequency = 0.25;
+            lava.scale = 96.0;
+            lava.min_y = r_deep(4.0, 6.0) as i32;
+            lava.max_y = hi;
+            lava.fill_level = r_deep(15.0, 30.0) as i32;
+            k.extra.extend([tubes, lava]);
+        }
+        "echoing-chasms" => {
+            // (WG-PRESETS-B) deep, narrow rifts from the depths to the open air, a few with side passages; water hides in the walls
+            k.ravines.enabled = false;
+            let mut chasm = ExtraCarver::new(ExtraKind::Rifts, deep);
+            chasm.variant = crate::cave_kinds::RiftShape::Narrow;
+            chasm.frequency = 0.025;
+            chasm.size = 3.5;
+            chasm.min_y = r_deep(10.0, 6.0) as i32;
+            chasm.max_y = r_deep(130.0, 112.0) as i32;
+            let top = chasm.max_y;
+            chasm.rules.push(CaveRule::new(9, CaveFace::Wall, 0.0008, 12, top));
+            let mut side = chasm.clone();
+            side.variant = crate::cave_kinds::RiftShape::Branching;
+            side.frequency = 0.01;
+            k.extra.extend([chasm, side]);
         }
         "deep-cheese-noodles" => {
             k.caves = CaveConfig { rarity: cave(&k).rarity * 1.5, ..cave(&k) };
@@ -634,8 +696,8 @@ mod tests {
             assert_eq!(apply_cave_preset(&d, p.id, false).is_some(), !p.deep_only, "{}", p.id);
             assert!(apply_cave_preset(&dd, p.id, true).is_some(), "{}", p.id);
         }
-        assert_eq!(presets_for(false).count(), 8);
-        assert_eq!(presets_for(true).count(), 11);
+        assert_eq!(presets_for(false).count(), 11);
+        assert_eq!(presets_for(true).count(), 14);
         assert!(apply_cave_preset(&d, "nope", false).is_none());
     }
 

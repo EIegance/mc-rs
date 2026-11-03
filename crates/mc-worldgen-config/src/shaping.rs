@@ -15,7 +15,7 @@ pub const MAX_SURFACE_RULES: usize = 16;
 /// The widest influence radius of a biome (blocks).
 pub const MAX_BLEND_RADIUS: i32 = 64;
 /// The most biomes of one config that may carry shaping (a fixed slot table in the generator).
-pub const MAX_SHAPED_BIOMES: usize = 16;
+pub const MAX_SHAPED_BIOMES: usize = 24;
 
 /// A fractal noise over the ground plane: `scale` is the wavelength of the largest octave, each further octave halves it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]

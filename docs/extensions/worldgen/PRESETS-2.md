@@ -329,6 +329,10 @@ with a custom tree, a `max_surface_y` / `min_surface_y` on every feature rule (t
 3. **Echoing Chasms**: few but deep rifts (deep and narrow, 1 in 40 chunks, 60-90 tall), ledges by noise, water springs on the walls
    x4, vanilla mineshafts like to cross them; ravines off.
 
+**Built (WG-PRESETS-B, 2026-11-02):** presets `more-biomes` (the eight land / coast biomes of the table, without the Fjordland region), `fjordland` (the region),
+`lush-grottos`, `lava-tubes`, `echoing-chasms` (also rows of `CAVE_PRESETS`, surface and deep pages) and `wonders-plus` / `wonders-plus-tall` (Wonders with all of it; Wonders
+itself stays frozen). Code `mc-worldgen-config/src/presets/{extra,fjord}.rs`; what differs from the table and why: `docs/decisions/pending/wg-presets-b.md`.
+
 ## 6. The World Studio (deliverable d)
 
 ### 6.1 Production-app UI (replaces the Minecraft-styled shell)

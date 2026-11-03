@@ -208,8 +208,8 @@ fn a_pack_carries_the_new_fields_and_remaps_the_band_biome() {
 #[test]
 fn the_deep_presets_apply_validate_and_belong_to_the_deep_page() {
     let deep_ids = ["deep-cheese-noodles", "deep-crystal-halls", "deep-lava-lakes"];
-    assert_eq!(presets_for(false).count(), 8);
-    assert_eq!(presets_for(true).count(), 11);
+    assert_eq!(presets_for(false).count(), 11);
+    assert_eq!(presets_for(true).count(), 14);
     let base = DeepConfig::default().carvers;
     let mut seen = Vec::new();
     for id in deep_ids {

@@ -130,6 +130,13 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("beta-lands", "Beta Lands"),
     ("wonders", "Wonders"),
     ("wonders-tall", "Wonders (tall)"),
+    ("more-biomes", "More Biomes"),
+    ("fjordland", "Fjordland"),
+    ("lush-grottos", "Lush Grottos"),
+    ("lava-tubes", "Lava Tubes"),
+    ("echoing-chasms", "Echoing Chasms"),
+    ("wonders-plus", "Wonders+"),
+    ("wonders-plus-tall", "Wonders+ (tall)"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];

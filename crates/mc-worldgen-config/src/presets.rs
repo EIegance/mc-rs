@@ -1,10 +1,13 @@
 //! Built-in presets: `vanilla` (the exact default config) and a few small examples. Each one is a plain
 //! [`WorldgenConfig`] that validates and round-trips like any file.
 
+use crate::caves::apply_cave_preset;
 use crate::document::WorldgenConfig;
 use crate::types::{biome, BandBiome, BandRule, BaseKind, GenConfig};
 
 mod chalk;
+mod extra;
+mod fjord;
 mod frontier;
 mod kit;
 mod range;
@@ -20,7 +23,7 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 16] = [
+pub const PRESETS: [PresetInfo; 23] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
@@ -81,11 +84,65 @@ pub const PRESETS: [PresetInfo; 16] = [
         title: "Wonders (tall)",
         description: "Wonders at full scale: a 440-block Grand Range and 320-block volcanoes. Needs a tall world.",
     },
+    // WG-PRESETS-B (PRESETS-2 section 5): our own biomes, a cold fjord region, three cave worlds and the bigger Wonders
+    PresetInfo {
+        id: "more-biomes",
+        title: "More Biomes",
+        description: "Eight new biomes in the vanilla spirit: Wildflower Meadow, Birch Highlands, Bayou, Karst Spires, Old-Growth Taiga, Tidal Shoals, Glacier Coast and Salt Flats.",
+    },
+    PresetInfo {
+        id: "fjordland",
+        title: "Fjordland",
+        description: "A rare region of snowy taiga mountains on a cold coast, cut by long inlets that the sea fills.",
+    },
+    PresetInfo {
+        id: "lush-grottos",
+        title: "Lush Grottos",
+        description: "Rare mossy caverns with grass floors, pools with clay bottoms and mushrooms; the vanilla caves stay.",
+    },
+    PresetInfo {
+        id: "lava-tubes",
+        title: "Lava Tubes",
+        description: "Long round tunnels with gravel floors and lava pooling in the low parts of some regions; the vanilla caves stay.",
+    },
+    PresetInfo {
+        id: "echoing-chasms",
+        title: "Echoing Chasms",
+        description: "Few but deep and narrow rifts that open to the sky, with water hidden in their walls and side passages; no ravines.",
+    },
+    PresetInfo {
+        id: "wonders-plus",
+        title: "Wonders+",
+        description: "Wonders with the eight new biomes, Fjordland and Lava Tubes added.",
+    },
+    PresetInfo {
+        id: "wonders-plus-tall",
+        title: "Wonders+ (tall)",
+        description: "Wonders+ at full scale: a 440-block Grand Range and 320-block volcanoes. Needs a tall world.",
+    },
 ];
 
 /// The presets of the places (WG-PRESETS-A): they use layers, regions, formations, extra carvers and band biomes, which the older presets and their
 /// "the document is what it was" tests do not. Those tests walk [`older_preset_ids`].
-pub const PLACE_PRESET_IDS: [&str; 9] = ["chalk-coasts", "grand-range", "grand-range-tall", "volcanoes", "volcanoes-tall", "frontier", "beta-lands", "wonders", "wonders-tall"];
+pub const PLACE_PRESET_IDS: [&str; 16] = [
+    "chalk-coasts",
+    "grand-range",
+    "grand-range-tall",
+    "volcanoes",
+    "volcanoes-tall",
+    "frontier",
+    "beta-lands",
+    "wonders",
+    "wonders-tall",
+    // WG-PRESETS-B
+    "more-biomes",
+    "fjordland",
+    "lush-grottos",
+    "lava-tubes",
+    "echoing-chasms",
+    "wonders-plus",
+    "wonders-plus-tall",
+];
 
 /// The ids of the presets that existed before the places, `vanilla` first.
 pub fn older_preset_ids() -> impl Iterator<Item = &'static str> {
@@ -157,15 +214,31 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             g.band_biomes = BandBiome::beta_set();
             g.layers.regions.push(crate::regions::RegionDef::beta_lands());
         }),
-        "wonders" => make(default, &|g| wonders(g, false)),
-        "wonders-tall" => make(default, &|g| wonders(g, true)),
+        "wonders" => make(default, &|g| {
+            wonders(g, false);
+        }),
+        "wonders-tall" => make(default, &|g| {
+            wonders(g, true);
+        }),
+        // WG-PRESETS-B: our own biomes, the fjords, the cave worlds, and Wonders with the lot (Wonders itself is frozen, so the bigger one is a new preset)
+        "more-biomes" => make(default, &|g| {
+            extra::add_all(g, &mut Ids(40));
+        }),
+        "fjordland" => make(default, &|g| {
+            fjord::add(g, &mut Ids(40), 0);
+        }),
+        "lush-grottos" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "lush-grottos", false).expect("preset")),
+        "lava-tubes" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "lava-tubes", false).expect("preset")),
+        "echoing-chasms" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "echoing-chasms", false).expect("preset")),
+        "wonders-plus" => make(default, &|g| wonders_plus(g, false)),
+        "wonders-plus-tall" => make(default, &|g| wonders_plus(g, true)),
         _ => return None,
     })
 }
 
 /// Every rare place in one world. The Beta set keeps ids 40..=50; the rest follow. The regions are placed in this order and keep 512 blocks clear of
 /// the earlier ones, so no two overlap.
-fn wonders(g: &mut GenConfig, tall: bool) {
+fn wonders(g: &mut GenConfig, tall: bool) -> i32 {
     g.band_biomes = BandBiome::beta_set();
     let mut ids = Ids(51);
     chalk::add(g, &mut ids);
@@ -175,6 +248,19 @@ fn wonders(g: &mut GenConfig, tall: bool) {
     g.layers.regions.push(crate::regions::RegionDef::beta_lands());
     if let Some(r) = g.layers.regions.last_mut() {
         r.allow.not_within = 256;
+    }
+    ids.0
+}
+
+/// Wonders plus the eight new biomes, Fjordland (the last region: where it overlaps an earlier one, the earlier wins) and the Lava Tubes (added to the extra carvers,
+/// which already hold the volcano hollows). That makes 32 band biomes, the most a config may have.
+fn wonders_plus(g: &mut GenConfig, tall: bool) {
+    let next = wonders(g, tall);
+    let mut ids = Ids(next);
+    extra::add_all(g, &mut ids);
+    fjord::add(g, &mut ids, 0);
+    if let Some(tubes) = apply_cave_preset(&g.carvers, "lava-tubes", false) {
+        g.carvers.extra.extend(tubes.extra);
     }
 }
 

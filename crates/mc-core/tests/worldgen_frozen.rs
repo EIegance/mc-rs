@@ -93,7 +93,7 @@ fn frozen_hash(preset: &'static str, seed: i64) -> String {
 /// The place rows (WG-PRESETS-A): the chunk area at the origin holds none of a region preset's places for most seeds (a region is rare), so each place
 /// preset has a row `<preset>+region` (`+coast` for Chalk Coasts) that hashes the 6 x 6 chunks, fully populated, round the first region of the preset
 /// nearest the origin for one pinned seed (round the first chalk coast cell for the coast). Tall presets are made in a tall world.
-const PLACE_ROWS: [(&str, &str, i64); 9] = [
+const PLACE_ROWS: [(&str, &str, i64); 20] = [
     ("chalk-coasts+coast", "chalk-coasts", 11),
     ("grand-range+region", "grand-range", 0),
     ("grand-range-tall+region", "grand-range-tall", 0),
@@ -103,30 +103,51 @@ const PLACE_ROWS: [(&str, &str, i64); 9] = [
     ("beta-lands+region", "beta-lands", 0),
     ("wonders+region", "wonders", 0),
     ("wonders-tall+region", "wonders-tall", 0),
+    // WG-PRESETS-B: round the first cell of each new biome (seed 101 has all eight within 2 km of the origin), the first Fjordland region, and the
+    // Fjordland region of Wonders+ (the fifth definition) and the tall Grand Range of Wonders+ (tall; the fjord alone makes the same chunks in a tall config)
+    ("more-biomes+wildflower_meadow", "more-biomes", 101),
+    ("more-biomes+birch_highlands", "more-biomes", 101),
+    ("more-biomes+bayou", "more-biomes", 101),
+    ("more-biomes+karst_spires", "more-biomes", 101),
+    ("more-biomes+old_growth_taiga", "more-biomes", 101),
+    ("more-biomes+tidal_shoals", "more-biomes", 101),
+    ("more-biomes+glacier_coast", "more-biomes", 101),
+    ("more-biomes+salt_flats", "more-biomes", 101),
+    ("fjordland+region", "fjordland", 0),
+    ("wonders-plus+fjord", "wonders-plus", 0),
+    ("wonders-plus-tall+range", "wonders-plus-tall", 0),
 ];
 
 /// The block position of the place a row looks at.
-fn place_centre(preset: &str, seed: i64, cfg: &mc_worldgen_config::GenConfig) -> (i64, i64) {
-    if preset == "chalk-coasts" {
-        // the first chalk coast cell (id 40) of the biome stack, scanning every second cell of 1000 x 1000 round the origin
+fn place_centre(row: &str, preset: &str, seed: i64, cfg: &mc_worldgen_config::GenConfig) -> (i64, i64) {
+    // the first cell of a biome (the chalk coast, or a `more-biomes+<name>` row's biome) of the biome stack, scanning every second cell of 1000 x 1000
+    // round the origin
+    let target = if preset == "chalk-coasts" {
+        Some(40)
+    } else {
+        row.strip_prefix("more-biomes+").map(|name| cfg.band_biome_named(name).unwrap_or_else(|| panic!("biome {name}")).id)
+    };
+    if let Some(id) = target {
         let (mut mixer, _) = mc_core::biome_layer::Layer::init_config(seed, &cfg.layers);
         let ids = mixer.get_area(-500, -500, 1000, 1000);
         for z in (8..992).step_by(2) {
             for x in (8..992).step_by(2) {
-                if ids[x + z * 1000] == 40 {
+                if ids[x + z * 1000] == id {
                     return ((x as i64 - 500) * 4, (z as i64 - 500) * 4);
                 }
             }
         }
-        panic!("no chalk coast for seed {seed}");
+        panic!("no cell of biome {id} for seed {seed} ({row})");
     }
+    // a region row: the first definition's region nearest the origin (the Grand Range of the Wonders; a `+fjord` row: the fifth definition of Wonders+, the Fjordland)
+    let def = if row.ends_with("+fjord") { 4 } else { 0 };
     let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -8192.0, -8192.0, 16384.0);
-    sv[0].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
+    sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
 }
 
-fn place_hash(preset: &str, seed: i64) -> String {
+fn place_hash(row: &str, preset: &str, seed: i64) -> String {
     let cfg = initial_config(preset, WorldGeneratorType::Default).expect("preset");
-    let (x, z) = place_centre(preset, seed, &cfg.gen);
+    let (x, z) = place_centre(row, preset, seed, &cfg.gen);
     let tall = cfg.gen.terrain.max_height > 256;
     let mut world = World::new(true);
     world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(cfg.gen))));
@@ -144,7 +165,7 @@ fn place_hash(preset: &str, seed: i64) -> String {
 }
 
 fn place_rows() -> Vec<(&'static str, i64, String)> {
-    PLACE_ROWS.iter().map(|&(row, preset, seed)| (row, seed, place_hash(preset, seed))).collect()
+    PLACE_ROWS.iter().map(|&(row, preset, seed)| (row, seed, place_hash(row, preset, seed))).collect()
 }
 
 /// The hash of the deep band (WG-D8) of the chunk area for a deep config and the world's bottom: FNV over the blocks of every deep section. Unlike
@@ -189,7 +210,7 @@ fn deep_rows() -> Vec<(&'static str, i64, String)> {
 fn cave_builder_rows() -> Vec<(&'static str, i64, String)> {
     use mc_worldgen_config::{apply_cave_preset, CarverConfig, DeepConfig, ExtraCarver, ExtraKind, Fill, GenConfig, StoneMix};
     let mut out = Vec::new();
-    for (row, id) in [("cavebuilder-swiss-cheese", "swiss-cheese"), ("cavebuilder-big-caverns", "big-caverns"), ("cavebuilder-long-tunnels", "long-tunnels"), ("cavebuilder-flooded", "flooded"), ("cavebuilder-shafts", "shafts")] {
+    for (row, id) in [("cavebuilder-swiss-cheese", "swiss-cheese"), ("cavebuilder-big-caverns", "big-caverns"), ("cavebuilder-long-tunnels", "long-tunnels"), ("cavebuilder-flooded", "flooded"), ("cavebuilder-shafts", "shafts"), ("cavebuilder-lush-grottos", "lush-grottos"), ("cavebuilder-lava-tubes", "lava-tubes"), ("cavebuilder-echoing-chasms", "echoing-chasms")] {
         let cfg = GenConfig { carvers: apply_cave_preset(&CarverConfig::default(), id, false).unwrap(), ..GenConfig::default() };
         for seed in SEEDS {
             let mut g = mc_core::overworld::OverworldGenerator::with_config(seed, Arc::new(cfg.clone()));
@@ -248,7 +269,7 @@ fn place_rows_are_deterministic_and_distinct() {
         // a place of the preset is not what vanilla makes there
         for &(row, preset, seed) in &PLACE_ROWS {
             let cfg = initial_config(preset, WorldGeneratorType::Default).unwrap();
-            let (x, z) = place_centre(preset, seed, &cfg.gen);
+            let (x, z) = place_centre(row, preset, seed, &cfg.gen);
             let mut world = World::new(true);
             world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(mc_worldgen_config::GenConfig::default()))));
             world.seed_unpinned(seed);
