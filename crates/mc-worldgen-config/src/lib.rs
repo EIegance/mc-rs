@@ -32,6 +32,7 @@ pub mod layers;
 pub mod mobs;
 pub mod ores;
 pub mod pack;
+pub mod plateau;
 pub mod presets;
 pub mod regions;
 pub mod shaping;
@@ -47,8 +48,9 @@ pub use bounds::WorldBounds;
 pub use frontier::Frontier;
 pub use store::{ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
-pub use presets::{preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PRESETS};
+pub use presets::{older_preset_ids, preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PLACE_PRESET_IDS, PRESETS};
 pub use custom_trees::*;
+pub use plateau::{PlateauSpec, PlateauStep, MAX_PLATEAU_STEPS};
 pub use cone::{Cavity, CavityLava, ConeGeom, ConeSpec, Ledges, RegionDraws, LEDGE_LAVA_GAP};
 pub use formations::{
     Formation, FormationFilter, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT, MAX_FORMATION_RADIUS,

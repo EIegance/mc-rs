@@ -500,6 +500,9 @@ pub struct World {
     chunk_list: Vec<(i32, i32)>,
     /// `!dimension.noSky`.
     pub has_sky_light: bool,
+    /// (WG-PRESETS-A) A cave-floor feature rule is placing plants: they need no light (a cave has none while it is populated). Set by the rule's
+    /// attempt for its duration only; false in every other path.
+    pub plants_ignore_light: bool,
     /// `lightPropagation`: the shared 32768-entry queue (entries past the current count are stale, never read).
     queue: Vec<i32>,
     /// `WorldData.time`.
@@ -1071,6 +1074,7 @@ impl World {
             chunks: Default::default(),
             chunk_list: Vec::new(),
             has_sky_light,
+            plants_ignore_light: false,
             queue: vec![0; 32768],
             time: 0,
             ticks: Default::default(),

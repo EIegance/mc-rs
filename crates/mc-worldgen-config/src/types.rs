@@ -1298,7 +1298,7 @@ impl BandBiome {
             .collect()
     }
 
-    fn no_decoration(id: i32, kind: BiomeKind) -> BiomeDecorator {
+    pub(crate) fn no_decoration(id: i32, kind: BiomeKind) -> BiomeDecorator {
         BiomeDecorator {
             biome: id,
             kind,

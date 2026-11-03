@@ -484,11 +484,15 @@ pub struct ShoreVariant {
     /// Only along deep ocean (24), not shallow sea.
     #[serde(default, skip_serializing_if = "is_false")]
     pub deep_only: bool,
+    /// (WG-PRESETS-A) A `replaces` cell (the beach) becomes the variant only when one of the cells within five cells (20 blocks) is one of the `parents`: a chalk
+    /// cliff needs the temperate land behind it, so no desert, jungle, swamp or snowy beach turns into one. Needs `parents`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only_behind: bool,
 }
 
 impl ShoreVariant {
     pub fn new(biome: i32, width: [f32; 2]) -> Self {
-        Self { biome, replaces: Vec::new(), parents: Vec::new(), segment: ShoreSegment::default(), width, deep_only: false }
+        Self { biome, replaces: Vec::new(), parents: Vec::new(), segment: ShoreSegment::default(), width, deep_only: false, only_behind: false }
     }
 
     /// The ids the variant takes the place of.
@@ -731,6 +735,9 @@ pub fn problems(l: &crate::types::LayerConfig, known: &dyn Fn(i32) -> bool) -> V
                     put(format!("{p}.{key}[{j}]"), "the variant cannot replace itself".into());
                 }
             }
+        }
+        if v.only_behind && v.parents.is_empty() {
+            put(format!("{p}.only_behind"), "needs at least one parent biome (the land the beach must lie in front of)".into());
         }
         if !(v.width[0].is_finite() && v.width[1].is_finite() && v.width[0] >= 4.0 && v.width[1] >= v.width[0] && v.width[1] <= MAX_SHORE_WIDTH) {
             put(format!("{p}.width"), format!("must be [min, max] blocks with 4 <= min <= max <= {MAX_SHORE_WIDTH} (got {:?})", v.width));

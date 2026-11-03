@@ -95,6 +95,9 @@ struct ShoreRule {
     biome: i32,
     /// The ids the variant may take the place of.
     eligible: Box<[bool; 256]>,
+    /// `only_behind`: the ids of the beach cells that need a neighbour in `parents` (empty = every eligible cell qualifies).
+    behind_needed: Box<[bool; 256]>,
+    parents: Box<[bool; 256]>,
     /// The ocean set the distance is measured to.
     members: Box<[bool; 256]>,
     scale: f64,
@@ -336,6 +339,20 @@ impl Layer {
                         eligible[id as usize] = true;
                     }
                 }
+                let mut behind_needed = Box::new([false; 256]);
+                let mut parents = Box::new([false; 256]);
+                if v.only_behind {
+                    for id in v.replaced() {
+                        if (0..256).contains(&id) && !v.parents.contains(&id) {
+                            behind_needed[id as usize] = true;
+                        }
+                    }
+                    for &id in &v.parents {
+                        if (0..256).contains(&id) {
+                            parents[id as usize] = true;
+                        }
+                    }
+                }
                 let mut members = Box::new([false; 256]);
                 members[24] = true;
                 if !v.deep_only {
@@ -344,6 +361,8 @@ impl Layer {
                 ShoreRule {
                     biome: v.biome,
                     eligible,
+                    behind_needed,
+                    parents,
                     members,
                     scale: v.segment.scale.max(64.0) as f64,
                     threshold: v.segment.threshold as f64,
@@ -893,6 +912,18 @@ impl Layer {
                             let d = dist[pk] as f64;
                             if d <= 0.0 {
                                 continue;
+                            }
+                            if r.behind_needed[id as usize] {
+                                let mut behind = false;
+                                for dj in -5..=5i32 {
+                                    for di in -5..=5i32 {
+                                        let q = parent[((i + m + di) + (j + m + dj) * w) as usize];
+                                        behind |= (0..256).contains(&q) && r.parents[q as usize];
+                                    }
+                                }
+                                if !behind {
+                                    continue;
+                                }
                             }
                             let (bx, bz) = (x.wrapping_add(i) as f64 * 4.0, z.wrapping_add(j) as f64 * 4.0);
                             let n = 0.5 + 0.5 * value_noise(world ^ r.salt, bx / r.scale, bz / r.scale);

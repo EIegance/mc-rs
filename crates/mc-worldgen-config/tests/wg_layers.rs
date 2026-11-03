@@ -34,7 +34,7 @@ fn stack() -> Vec<TerrainLayer> {
 #[test]
 fn without_layers_the_document_and_the_hash_are_unchanged() {
     assert_eq!(WorldgenConfig::vanilla().content_hash(), "15e51225ee32624c");
-    for id in preset_ids().chain(LEGACY_PRESET_IDS) {
+    for id in older_preset_ids().chain(LEGACY_PRESET_IDS) {
         let c = preset(id).unwrap();
         assert!(!c.canonical_json().contains("layers\":["), "{id}");
         assert!(!c.canonical_json().contains("cave_layers"), "{id}");

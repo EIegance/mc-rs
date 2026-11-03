@@ -39,6 +39,7 @@ pub fn kind_help(k: &LayerKind) -> &'static str {
         LayerKind::Overhang { .. } => "Lets the ground bulge out over empty space: arches, ledges, floating shelves. 0 is vanilla, 2 is a lot.",
         LayerKind::Stamps { .. } => "Places hand-sculpted shapes from the stamp library (hills, craters, ...) scattered over the ground on a grid.",
         LayerKind::Cone(_) => "A volcano around the centre of a region: the ground rises gradually into a cone (radius and rim height are drawn per region from the ranges), with a crater bowl at the top and grooves down the flanks. Pair it with a Volcano hollow carver (Caves page) to open the inside.",
+        LayerKind::Plateau(_) => "A mesa: the ground climbs from the edge of the biome in a few terraces and one tall wall to a flat top, with canyons cut into it. Level is the height of the top over the base ground; the steps are the lower terraces, outside in.",
         LayerKind::LegacyGraph { .. } => "An old node graph, kept exactly as it was. It still makes the same terrain, but it can no longer be edited here. Use Convert to turn it into ordinary layers where possible.",
     }
 }

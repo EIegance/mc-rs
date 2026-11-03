@@ -4,6 +4,14 @@
 use crate::document::WorldgenConfig;
 use crate::types::{biome, BandBiome, BandRule, BaseKind, GenConfig};
 
+mod chalk;
+mod frontier;
+mod kit;
+mod range;
+mod volcano;
+
+use kit::Ids;
+
 /// A preset's id and what it does (for the Create World list and the app).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresetInfo {
@@ -12,7 +20,7 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 7] = [
+pub const PRESETS: [PresetInfo; 16] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
@@ -28,7 +36,61 @@ pub const PRESETS: [PresetInfo; 7] = [
         title: "Beta 1.7.3",
         description: "The whole world is made by the Beta 1.7.3 generator: its terrain, caves, ores, dungeons, trees and 11 climate biomes, 128 blocks tall.",
     },
+    PresetInfo {
+        id: "chalk-coasts",
+        title: "Chalk Coasts",
+        description: "Along some temperate coasts the beach is a white chalk cliff (the Cliffs of Dover) with sea stacks, needles and an arch in the water.",
+    },
+    PresetInfo {
+        id: "grand-range",
+        title: "Grand Range",
+        description: "A rare long mountain range like the Grand Tetons: steep over a calm grassy valley, snow high up and ice on the tallest summits. Peaks to about y 230.",
+    },
+    PresetInfo {
+        id: "grand-range-tall",
+        title: "Grand Range (tall)",
+        description: "The Grand Range at full scale: summits to about y 440 with snow from y 250 and ice from y 330. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "volcanoes",
+        title: "Volcanoes",
+        description: "A rare volcano in fertile, lush land: a stone cone with a hollow inside, ledges of life and lava deep down, open at the crater.",
+    },
+    PresetInfo {
+        id: "volcanoes-tall",
+        title: "Volcanoes (tall)",
+        description: "Volcanoes at full scale: cones 200 to 320 blocks high, a wide hollow with ledges and a lava pool deep down. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "frontier",
+        title: "Frontier",
+        description: "A rare region of mesa highlands in banded clay with buttes and hoodoos, dry valleys with villages, small pine hills and canyon rivers.",
+    },
+    PresetInfo {
+        id: "beta-lands",
+        title: "Beta Lands",
+        description: "A rare region of Beta 1.7.3 terrain (its seas, overhangs, trees and 11 climate biomes) inside the normal world.",
+    },
+    PresetInfo {
+        id: "wonders",
+        title: "Wonders",
+        description: "All the rare places in one world: chalk coasts, the Grand Range, volcanoes, the frontier and Beta Lands.",
+    },
+    PresetInfo {
+        id: "wonders-tall",
+        title: "Wonders (tall)",
+        description: "Wonders at full scale: a 440-block Grand Range and 320-block volcanoes. Needs a tall world.",
+    },
 ];
+
+/// The presets of the places (WG-PRESETS-A): they use layers, regions, formations, extra carvers and band biomes, which the older presets and their
+/// "the document is what it was" tests do not. Those tests walk [`older_preset_ids`].
+pub const PLACE_PRESET_IDS: [&str; 9] = ["chalk-coasts", "grand-range", "grand-range-tall", "volcanoes", "volcanoes-tall", "frontier", "beta-lands", "wonders", "wonders-tall"];
+
+/// The ids of the presets that existed before the places, `vanilla` first.
+pub fn older_preset_ids() -> impl Iterator<Item = &'static str> {
+    preset_ids().filter(|i| !PLACE_PRESET_IDS.contains(i))
+}
 
 /// Presets that are no longer offered but stay resolvable by id, because their frozen output is pinned (`worldgen_frozen.txt`): the
 /// definition a preset had before it changed.
@@ -82,8 +144,38 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
             g.beta = Some(crate::types::BetaTerrain::default());
             g.band_biomes = BandBiome::beta_set();
         }),
+        // WG-PRESETS-A (PRESETS-2 section 4): the requested places, each alone and all together
+        "chalk-coasts" => make(default, &|g| {
+            chalk::add(g, &mut Ids(40));
+        }),
+        "grand-range" => make(default, &|g| range::add(g, &mut Ids(40), false, 0)),
+        "grand-range-tall" => make(default, &|g| range::add(g, &mut Ids(40), true, 0)),
+        "volcanoes" => make(default, &|g| volcano::add(g, &mut Ids(40), false, 0)),
+        "volcanoes-tall" => make(default, &|g| volcano::add(g, &mut Ids(40), true, 0)),
+        "frontier" => make(default, &|g| frontier::add(g, &mut Ids(40), 0)),
+        "beta-lands" => make(default, &|g| {
+            g.band_biomes = BandBiome::beta_set();
+            g.layers.regions.push(crate::regions::RegionDef::beta_lands());
+        }),
+        "wonders" => make(default, &|g| wonders(g, false)),
+        "wonders-tall" => make(default, &|g| wonders(g, true)),
         _ => return None,
     })
+}
+
+/// Every rare place in one world. The Beta set keeps ids 40..=50; the rest follow. The regions are placed in this order and keep 512 blocks clear of
+/// the earlier ones, so no two overlap.
+fn wonders(g: &mut GenConfig, tall: bool) {
+    g.band_biomes = BandBiome::beta_set();
+    let mut ids = Ids(51);
+    chalk::add(g, &mut ids);
+    range::add(g, &mut ids, tall, 0);
+    volcano::add(g, &mut ids, tall, 256);
+    frontier::add(g, &mut ids, 256);
+    g.layers.regions.push(crate::regions::RegionDef::beta_lands());
+    if let Some(r) = g.layers.regions.last_mut() {
+        r.allow.not_within = 256;
+    }
 }
 
 /// The terrain of the Tall Mountains presets: extreme hills four times as likely, peaks to 300-480, caves reaching up into them.

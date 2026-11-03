@@ -90,6 +90,63 @@ fn frozen_hash(preset: &'static str, seed: i64) -> String {
     format!("{:016x}", bench::chunk_hash(&world).0)
 }
 
+/// The place rows (WG-PRESETS-A): the chunk area at the origin holds none of a region preset's places for most seeds (a region is rare), so each place
+/// preset has a row `<preset>+region` (`+coast` for Chalk Coasts) that hashes the 6 x 6 chunks, fully populated, round the first region of the preset
+/// nearest the origin for one pinned seed (round the first chalk coast cell for the coast). Tall presets are made in a tall world.
+const PLACE_ROWS: [(&str, &str, i64); 9] = [
+    ("chalk-coasts+coast", "chalk-coasts", 11),
+    ("grand-range+region", "grand-range", 0),
+    ("grand-range-tall+region", "grand-range-tall", 0),
+    ("volcanoes+region", "volcanoes", 1),
+    ("volcanoes-tall+region", "volcanoes-tall", 1),
+    ("frontier+region", "frontier", 0),
+    ("beta-lands+region", "beta-lands", 0),
+    ("wonders+region", "wonders", 0),
+    ("wonders-tall+region", "wonders-tall", 0),
+];
+
+/// The block position of the place a row looks at.
+fn place_centre(preset: &str, seed: i64, cfg: &mc_worldgen_config::GenConfig) -> (i64, i64) {
+    if preset == "chalk-coasts" {
+        // the first chalk coast cell (id 40) of the biome stack, scanning every second cell of 1000 x 1000 round the origin
+        let (mut mixer, _) = mc_core::biome_layer::Layer::init_config(seed, &cfg.layers);
+        let ids = mixer.get_area(-500, -500, 1000, 1000);
+        for z in (8..992).step_by(2) {
+            for x in (8..992).step_by(2) {
+                if ids[x + z * 1000] == 40 {
+                    return ((x as i64 - 500) * 4, (z as i64 - 500) * 4);
+                }
+            }
+        }
+        panic!("no chalk coast for seed {seed}");
+    }
+    let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -8192.0, -8192.0, 16384.0);
+    sv[0].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
+}
+
+fn place_hash(preset: &str, seed: i64) -> String {
+    let cfg = initial_config(preset, WorldGeneratorType::Default).expect("preset");
+    let (x, z) = place_centre(preset, seed, &cfg.gen);
+    let tall = cfg.gen.terrain.max_height > 256;
+    let mut world = World::new(true);
+    world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(cfg.gen))));
+    if tall {
+        world.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+    }
+    world.seed_unpinned(seed);
+    let (ccx, ccz) = ((x as i32).div_euclid(16), (z as i32).div_euclid(16));
+    for cx in ccx - 3..=ccx + 2 {
+        for cz in ccz - 3..=ccz + 2 {
+            world.load_chunk(cx, cz);
+        }
+    }
+    format!("{:016x}", bench::chunk_hash(&world).0)
+}
+
+fn place_rows() -> Vec<(&'static str, i64, String)> {
+    PLACE_ROWS.iter().map(|&(row, preset, seed)| (row, seed, place_hash(preset, seed))).collect()
+}
+
 /// The hash of the deep band (WG-D8) of the chunk area for a deep config and the world's bottom: FNV over the blocks of every deep section. Unlike
 /// the rows above it needs no world: the deep generator is a pure function of (seed, chunk, `deep` config, bottom).
 fn deep_hash(seed: i64, cfg: &mc_worldgen_config::DeepConfig, bottom: i32) -> String {
@@ -173,8 +230,39 @@ fn current_hashes() -> Vec<(&'static str, i64, String)> {
         }
         out.extend(deep_rows());
         out.extend(cave_builder_rows());
+        out.extend(place_rows());
         out
     })
+}
+
+/// The place rows are deterministic, differ from each other, and differ from the vanilla chunks of the same place.
+#[test]
+fn place_rows_are_deterministic_and_distinct() {
+    big(|| {
+        let a = place_rows();
+        assert_eq!(a, place_rows());
+        let mut hashes: Vec<&String> = a.iter().map(|r| &r.2).collect();
+        hashes.sort();
+        hashes.dedup();
+        assert_eq!(hashes.len(), a.len());
+        // a place of the preset is not what vanilla makes there
+        for &(row, preset, seed) in &PLACE_ROWS {
+            let cfg = initial_config(preset, WorldGeneratorType::Default).unwrap();
+            let (x, z) = place_centre(preset, seed, &cfg.gen);
+            let mut world = World::new(true);
+            world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(mc_worldgen_config::GenConfig::default()))));
+            world.seed_unpinned(seed);
+            let (ccx, ccz) = ((x as i32).div_euclid(16), (z as i32).div_euclid(16));
+            for cx in ccx - 3..=ccx + 2 {
+                for cz in ccz - 3..=ccz + 2 {
+                    world.load_chunk(cx, cz);
+                }
+            }
+            let vanilla = format!("{:016x}", bench::chunk_hash(&world).0);
+            let mine = a.iter().find(|r| r.0 == row).unwrap();
+            assert_ne!(mine.2, vanilla, "{row}: the place is what vanilla makes");
+        }
+    });
 }
 
 /// The cave builder rows are deterministic and distinct.
