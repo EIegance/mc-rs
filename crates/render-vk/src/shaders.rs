@@ -182,7 +182,7 @@ mod tests {
         assert!(modern.contains(&5301), "the non-uniform texture index must be decorated: {modern:?}");
         let bytes: Vec<u8> = modern_words.iter().flat_map(|x| x.to_le_bytes()).collect();
         let text = String::from_utf8_lossy(&bytes);
-        for entry in ["vs_main", "fs_main", "vs_inst", "vs_inst_b", "fs_inst_b"] {
+        for entry in ["vs_main", "fs_main", "fs_main_ms", "vs_inst", "vs_inst_b", "fs_inst_b", "fs_inst_b_ms"] {
             assert!(text.contains(entry), "{entry}");
         }
         // (the baseline module has no bindless entry points)

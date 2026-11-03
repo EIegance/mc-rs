@@ -162,7 +162,13 @@ impl FrameState {
     }
 
     /// Sets the push constants when they differ from what is set.
-    pub(crate) fn bind_push(&mut self, gpu: &Gpu, pb: [u8; PUSH_SIZE]) {
+    pub(crate) fn bind_push(&mut self, gpu: &Gpu, mut pb: [u8; PUSH_SIZE]) {
+        // (F2b: a draw into a multisampled target tells the fragment stage its sample count, bits 27..30 of the flag word)
+        let samples = self.samples();
+        if samples > 1 {
+            let flags = u32::from_le_bytes([pb[48], pb[49], pb[50], pb[51]]) | (samples as u32) << super::state::FLAG_SAMPLES_SHIFT;
+            pb[48..52].copy_from_slice(&flags.to_le_bytes());
+        }
         if self.bound.push != Some(pb) {
             // SAFETY: `ctx.cmd` is recording and the layout has this range for both stages
             unsafe { gpu.device.raw().cmd_push_constants(self.ctx.cmd, gpu.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pb) };

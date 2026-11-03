@@ -456,6 +456,8 @@ pub const FLAG_TEXGEN_EYE_S: u32 = 1 << 20;
 pub const FLAG_SOLID: u32 = 1 << 24;
 /// The fragment stage tests the alpha of colour x texture 0 first (see [`early_alpha`]); set only with the alpha test GREATER / GEQUAL.
 pub const FLAG_EARLY_ALPHA: u32 = 1 << 26;
+/// Bits 27..30 of the flag word: the sample count of the target the draw goes into (0 = single-sample); set when the push constants are bound (F2b).
+pub const FLAG_SAMPLES_SHIFT: u32 = 27;
 /// With the linear fog mode: the fog amount is the custom curve's at distance / end (VK-FOG).
 pub const FLAG_FOG_CURVE: u32 = 1 << 25;
 /// What a draw whose vertices are already in clip space (the expanded lines) leaves out: fog, lighting, texture-coordinate generation.

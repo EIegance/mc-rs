@@ -388,3 +388,90 @@ fn finish(c: vec4<f32>, fog_dist: f32) -> vec4<f32> {
     let f = fog_factor(pc.flags & 3u, fog_dist);
     return vec4<f32>(mix(ub.fog_color.rgb, c.rgb, f), c.a);
 }
+
+// ---- MSAA (F2b; not vanilla, only a pipeline drawn into a multisampled target uses these entry points) ----
+// The alpha test of a cut-out texture (an item's sprite, a pane, a tool in the hand) is run once per SAMPLE, as `fs_ms` of terrain.wgsl does for the
+// terrain: the texture is read at the place of each sample, the samples that pass form the `sample_mask` (the rasteriser ANDs it with the triangle's
+// coverage), so a texel edge gets the partial pixels a polygon edge gets. The sample count comes in bits 27..30 of the flag word (0 = no per-sample
+// test: the draw is the single-sample draw with a full mask), set by `FrameState::bind_push`; the test applies to the alpha test GREATER / GEQUAL only.
+struct MsOut {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
+// The standard sample locations of Vulkan as offsets from the pixel centre (see terrain.wgsl).
+fn sample_offset(n: u32, i: u32) -> vec2<f32> {
+    var p = vec2<f32>(0.0);
+    if n == 2u {
+        var t = array<vec2<f32>, 2>(vec2<f32>(4.0, 4.0), vec2<f32>(12.0, 12.0));
+        p = t[i];
+    } else if n == 4u {
+        var t = array<vec2<f32>, 4>(vec2<f32>(6.0, 2.0), vec2<f32>(14.0, 6.0), vec2<f32>(2.0, 10.0), vec2<f32>(10.0, 14.0));
+        p = t[i];
+    } else {
+        var t = array<vec2<f32>, 8>(
+            vec2<f32>(9.0, 5.0), vec2<f32>(7.0, 11.0), vec2<f32>(13.0, 9.0), vec2<f32>(5.0, 3.0),
+            vec2<f32>(3.0, 13.0), vec2<f32>(1.0, 7.0), vec2<f32>(11.0, 15.0), vec2<f32>(15.0, 1.0),
+        );
+        p = t[i];
+    }
+    return (p - vec2<f32>(8.0)) * (1.0 / 16.0);
+}
+
+// The sample count of the per-sample alpha test of this draw, 0 when the draw has none.
+fn ms_count() -> u32 {
+    let af = (pc.flags >> 3u) & 7u;
+    let n = (pc.flags >> 27u) & 15u;
+    if n >= 2u && (af == 5u || af == 7u) {
+        return n;
+    }
+    return 0u;
+}
+
+// Whether the alpha test GREATER / GEQUAL of the draw keeps `a`.
+fn ms_keeps(a: f32) -> bool {
+    if ((pc.flags >> 3u) & 7u) == 7u {
+        return a >= pc.alpha_ref;
+    }
+    return a > pc.alpha_ref;
+}
+
+// A quad whose alpha is 1 all over needs no extra lookups (the gradients of `c.a` are taken where every fragment of the quad still runs).
+fn ms_flat(a: f32) -> bool {
+    return a > 0.999 && abs(dpdx(a)) + abs(dpdy(a)) < 0.001;
+}
+
+@fragment
+fn fs_main_ms(in: VsOut) -> MsOut {
+    if (pc.flags & FLAG_SOLID) != 0u {
+        return MsOut(vec4<f32>(1.0), 0xFFFFFFFFu);
+    }
+    let p = project(in.uv0);
+    let gx = dpdx(p);
+    let gy = dpdy(p);
+    let lm = textureSampleLevel(t1, s1, project(in.uv1), 0.0);
+    let c = in.color * textureSampleLevel(t0, s0, p, 0.0) * lm;
+    let flat_a = ms_flat(c.a);
+    var mask = 0xFFFFFFFFu;
+    var pick = c;
+    let n = ms_count();
+    if n != 0u && !flat_a {
+        mask = 0u;
+        var passed = ms_keeps(c.a);
+        for (var i = 0u; i < n; i = i + 1u) {
+            let o = sample_offset(n, i);
+            let ti = in.color * textureSampleLevel(t0, s0, p + gx * o.x + gy * o.y, 0.0) * lm;
+            if ms_keeps(ti.a) {
+                mask = mask | (1u << i);
+                if !passed {
+                    pick = ti;
+                    passed = true;
+                }
+            }
+        }
+        if mask == 0u {
+            discard;
+        }
+    }
+    return MsOut(finish(pick, in.fog_dist), mask);
+}

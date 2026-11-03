@@ -42,3 +42,39 @@ fn fs_inst_b(in: VsOutB) -> @location(0) vec4<f32> {
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
     return finish(c, in.fog_dist);
 }
+
+// The same with the per-sample alpha test of `fs_main_ms` (a pipeline drawn into a multisampled target).
+@fragment
+fn fs_inst_b_ms(in: VsOutB) -> MsOut {
+    if (pc.flags & FLAG_SOLID) != 0u {
+        return MsOut(vec4<f32>(1.0), 0xFFFFFFFFu);
+    }
+    let p = project(in.uv0);
+    let gx = dpdx(p);
+    let gy = dpdy(p);
+    let lm = textureSampleLevel(t1, s1, project(in.uv1), 0.0);
+    let c = in.color * textureSampleLevel(bl_tex[in.tx.x], bl_smp[in.tx.y], p, 0.0) * lm;
+    let flat_a = ms_flat(c.a);
+    var mask = 0xFFFFFFFFu;
+    var pick = c;
+    let n = ms_count();
+    if n != 0u && !flat_a {
+        mask = 0u;
+        var passed = ms_keeps(c.a);
+        for (var i = 0u; i < n; i = i + 1u) {
+            let o = sample_offset(n, i);
+            let ti = in.color * textureSampleLevel(bl_tex[in.tx.x], bl_smp[in.tx.y], p + gx * o.x + gy * o.y, 0.0) * lm;
+            if ms_keeps(ti.a) {
+                mask = mask | (1u << i);
+                if !passed {
+                    pick = ti;
+                    passed = true;
+                }
+            }
+        }
+        if mask == 0u {
+            discard;
+        }
+    }
+    return MsOut(finish(pick, in.fog_dist), mask);
+}
