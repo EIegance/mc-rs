@@ -39,4 +39,5 @@ in the 10 s); the join fill at RD 12-32 within 3 %. No slower.
   `listed` 0.5-1.6 ms after each sort, `ticks` 2-4 ms on chunk-arrival ticks (client tick + `remesh` light notices), rare 100 ms-forced inline meshes.
 - 60-144 fps machines: by the budget formula the same 6 ms at 60 fps, 3.2 ms at 125 fps (unit test `the_budget_follows_the_frame_between_its_bounds`);
   not measured on a weak machine (no frame cap / 2-core run in this slice).
-- Deferral adds 1-2 frames to a block edit's mesh when its worker job was not done (vanilla compiles it in the next frame too); say if edits must stay inline.
+- Edits stay inline (coordinator 2026-11-03): only fill picks (never compiled, not marked by a block change) wait for a worker; a section an edit dirtied
+  (block change, its light, a server's block change: any compiled section, or Cause::Block) is meshed in its frame as before (`MeshQueue::pick_is_fill`).

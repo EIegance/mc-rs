@@ -230,6 +230,9 @@ pub struct MeshQueue {
     moving_until: Option<std::time::Instant>,
     /// Counters since the last `take_stats`.
     stats: MarkStats,
+    /// PERF-STREAM: the sections picked since the last `clear_pick_kinds` that are fill (never compiled, not marked by a block change): only
+    /// these may wait for a worker (`mesh_defer.rs`); an edit's section (compiled before, or marked by a block change) is meshed in its frame.
+    pick_fill: mc_core::pos_hash::PosSet<Key>,
     /// Tests: the clock `add` stamps held sections with.
     #[cfg(test)]
     fake_now: Option<std::time::Instant>,
@@ -295,6 +298,7 @@ impl MeshQueue {
             moving_until: None,
             cam: (0.0, 0.0, 0.0),
             stats: MarkStats::default(),
+            pick_fill: Default::default(),
             #[cfg(test)]
             fake_now: None,
         }
@@ -850,8 +854,23 @@ impl MeshQueue {
             self.stats.redo[cause] += 1;
         } else {
             self.stats.first[cause] += 1;
+            if cause != Cause::Block as usize {
+                self.pick_fill.insert(key);
+            }
         }
         self.remove(key);
+    }
+
+    /// PERF-STREAM: whether a section picked since the last [`MeshQueue::clear_pick_kinds`] is fill (never compiled, not marked by a block
+    /// change), which may wait for a mesh worker; false for an edit's section (compiled before, or marked by a block change: meshed in its frame
+    /// as vanilla does) and for a key not picked.
+    pub fn pick_is_fill(&self, key: Key) -> bool {
+        self.pick_fill.contains(&key)
+    }
+
+    /// PERF-STREAM: forgets the kinds of the picks so far (the end of a frame's meshing).
+    pub fn clear_pick_kinds(&mut self) {
+        self.pick_fill.clear();
     }
 
     /// The counters since the last call.
@@ -2546,6 +2565,50 @@ mod tests {
         assert_eq!(go(&mut o, at(0), 8.0), 1);
         o.mark_section((3, 4, 0));
         assert_eq!(go(&mut o, at(500), 16.0), 1, "moving, but the hold is off");
+    }
+
+    /// PERF-STREAM: only fill (sections never compiled, marked by a chunk's arrival) may wait for a mesh worker; a section dirtied by an edit
+    /// (a block change, or the light of one, on a compiled section; a block change anywhere) is an edit's pick, meshed in its frame.
+    #[test]
+    fn only_fill_picks_may_wait_for_a_worker_edits_are_meshed_in_their_frame() {
+        let loaded = |x: i32, z: i32| (x.abs() <= 8 && z.abs() <= 8).then_some(0u64);
+        let cam = (8.0, 72.0, 8.0);
+        let drain = |m: &mut MeshQueue| {
+            let mut picks = Vec::new();
+            loop {
+                let (take, done) = m.take_next(cam, false);
+                picks.extend(take);
+                if done {
+                    break;
+                }
+            }
+            picks
+        };
+        let mut m = q();
+        m.notify_chunk_arrived(0, 0, &loaded);
+        let fill = drain(&mut m);
+        assert!(fill.contains(&(0, 4, 0)) && fill.len() > 100, "{}", fill.len());
+        assert!(fill.iter().all(|&k| m.pick_is_fill(k)), "a chunk's arrival: every pick is fill");
+        for &k in &fill {
+            m.compiled(k, false);
+        }
+        m.clear_pick_kinds();
+        assert!(!m.pick_is_fill((0, 4, 0)), "the frame's kinds are forgotten");
+        // a block placed or broken next to the player (or a server's block change): the compiled sections round it are edits
+        m.notify_position_as(8, 72, 8, Cause::Block, &loaded);
+        let edit = drain(&mut m);
+        assert!(edit.contains(&(0, 4, 0)), "{edit:?}");
+        assert!(edit.iter().all(|&k| !m.pick_is_fill(k)), "an edit's sections are meshed in their frame");
+        m.clear_pick_kinds();
+        // the light the edit changed: compiled sections, edits too
+        m.notify_position_as(8, 72, 8, Cause::Light, &loaded);
+        let light = drain(&mut m);
+        assert!(!light.is_empty() && light.iter().all(|&k| !m.pick_is_fill(k)));
+        m.clear_pick_kinds();
+        // a block change in a column never compiled is an edit as well
+        m.notify_position_as(5 * 16 + 8, 72, 5 * 16 + 8, Cause::Block, &loaded);
+        let far = drain(&mut m);
+        assert!(far.contains(&(5, 4, 5)) && far.iter().all(|&k| !m.pick_is_fill(k)), "{far:?}");
     }
 
     /// A section without a block (air above the terrain) is not queued: it is flagged compiled and empty, and only the sections with blocks wait.

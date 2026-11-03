@@ -8,6 +8,9 @@
 //! so what is drawn in the end is the mesh `compile_chunk` makes of the world at that moment, byte for byte; only the frame it
 //! appears in moves (by one or two at most, on a machine whose workers keep up).
 //!
+//! Only fill waits (`MeshQueue::pick_is_fill`: a section never compiled and not marked by a block change); an edit's section (compiled
+//! before, or marked by a block change, the player's or a server's, and the light changes round it) is meshed in its frame as vanilla does.
+//!
 //! A section is still meshed inline when the worker cannot help (no column, no block: the compile only scans it), when the pool is
 //! full, when its job was refused [`MAX_TRIES`] times (the world keeps changing under the copy), and when it has waited
 //! [`MAX_WAIT`] (workers that get no core on a busy machine: the frame thread does not wait for them longer than that).

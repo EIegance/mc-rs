@@ -2177,6 +2177,7 @@ impl Game {
             crate::frame_log::span("ahead_predict", || a.predict(&self.mesh, self.pos, w.chunk_map(), &env));
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
+        self.mesh.clear_pick_kinds();
         self.count_mark_stats();
     }
 
@@ -2475,14 +2476,16 @@ impl Game {
                 let now = std::time::Instant::now();
                 let mut n = 0u64;
                 for &k in take {
-                    let wait = match a.state(k) {
-                        crate::mesh_ahead::JobState::Done => false,
-                        crate::mesh_ahead::JobState::Busy => {
-                            a.note_waiting();
-                            true
-                        }
-                        crate::mesh_ahead::JobState::None => a.rush(k, w.chunk_map(), &env),
-                    };
+                    // (an edit's section is meshed in its frame, as vanilla does: only fill waits for a worker)
+                    let wait = self.mesh.pick_is_fill(k)
+                        && match a.state(k) {
+                            crate::mesh_ahead::JobState::Done => false,
+                            crate::mesh_ahead::JobState::Busy => {
+                                a.note_waiting();
+                                true
+                            }
+                            crate::mesh_ahead::JobState::None => a.rush(k, w.chunk_map(), &env),
+                        };
                     if wait {
                         self.deferred.push(k, now);
                         n += 1;
