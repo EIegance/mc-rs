@@ -181,11 +181,14 @@ struct VisTable {
     cols: Vec<VisCol>,
     mask: i32,
     shift: u32,
+    /// PERF-GEN-3: moves whenever a mirrored column's `hidden` mask, or which column an entry holds, changes (a store of the same flags leaves it):
+    /// the renderer's slot bitmap of the visible sections is current while it is the same.
+    epoch: u64,
 }
 
 impl VisTable {
     fn new(count: i32) -> Self {
-        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0 };
+        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0 };
         t.resize(count);
         t
     }
@@ -197,6 +200,7 @@ impl VisTable {
         self.mask = size as i32 - 1;
         self.cols.clear();
         self.cols.resize((size as usize) * (size as usize), VIS_FREE);
+        self.epoch += 1;
     }
 
     #[inline]
@@ -222,6 +226,9 @@ impl VisTable {
             hidden |= u64::from(!st.visible) << sy;
             ne |= u64::from(!st.is_empty()) << sy;
         }
+        if (e.x, e.z, e.hidden) != (x, z, hidden) {
+            self.epoch += 1;
+        }
         *e = VisCol { x, z, hidden, ne };
     }
 
@@ -230,6 +237,7 @@ impl VisTable {
         let i = self.index(x, z);
         if let Some(e) = self.cols.get_mut(i).filter(|e| e.x == x && e.z == z) {
             *e = VIS_FREE;
+            self.epoch += 1;
         }
     }
 }
@@ -628,6 +636,28 @@ impl MeshQueue {
         };
         debug_assert_eq!(seen, slow(), "the visible mirror differs at {key:?}");
         seen
+    }
+
+    /// PERF-GEN-3: moves when any section's `visible` flag may have changed (see `VisTable::epoch`).
+    pub fn visible_epoch(&self) -> u64 {
+        self.vis.epoch
+    }
+
+    /// PERF-GEN-3: [`MeshQueue::is_visible`] of the sections `sy0..sy0 + n` (n at most 64) of column `(x, z)` as a mask (bit `i`: section `sy0 + i`),
+    /// from the dense mirror; None when the mirror does not hold the column (ask `is_visible` per section then).
+    pub fn visible_mask(&self, x: i32, z: i32, sy0: i32, n: i32) -> Option<u64> {
+        if !(0..=64).contains(&n) {
+            return None;
+        }
+        let e = self.vis.get(x, z)?;
+        let mut m = 0u64;
+        for i in 0..n {
+            let y = sy0 + i;
+            if !self.in_span(y) || e.hidden >> self.iy(y) & 1 == 0 {
+                m |= 1 << i;
+            }
+        }
+        Some(m)
     }
 
     /// Mirrors the flags of column `(x, z)` into the dense table (after a write of `state`).
@@ -1811,6 +1841,19 @@ mod tests {
                     _ => {}
                 }
             }
+            // (PERF-GEN-3: the column masks agree with the per-section answers, and a read changes nothing)
+            let epoch = b.visible_epoch();
+            for &(x, z) in &cols {
+                for (y0, n) in [(0, 16), (3, 9), (-2, 20)] {
+                    if let Some(m) = b.visible_mask(x, z, y0, n) {
+                        for i in 0..n {
+                            assert_eq!(m >> i & 1 != 0, b.is_visible((x, y0 + i, z)), "mask, frame {frame} section {:?}", (x, y0 + i, z));
+                        }
+                    }
+                }
+            }
+            assert_eq!(epoch, b.visible_epoch());
+            assert!(b.visible_mask(0, 0, 0, 65).is_none());
             for &(x, z) in &cols {
                 for y in 0..16 {
                     assert_eq!(a.is_visible((x, y, z)), b.is_visible((x, y, z)), "frame {frame} section {:?}", (x, y, z));
@@ -1819,6 +1862,15 @@ mod tests {
                 }
             }
         }
+        // PERF-GEN-3: the epoch moves with a flag that changes, not with a store of the same flags
+        let mut e = MeshQueue::new(4);
+        e.set_pending_cull(true);
+        e.cull(std::iter::once((1, 3, 1)), |_| false);
+        let settled = e.visible_epoch();
+        e.cull(std::iter::once((1, 3, 1)), |_| false);
+        assert_eq!(e.visible_epoch(), settled);
+        e.cull(std::iter::once((1, 3, 1)), |_| true);
+        assert_ne!(e.visible_epoch(), settled);
         // a column outside the table's reach of the window and one that left: answered by the map
         let mut m = MeshQueue::new(2);
         m.set_pending_cull(true);

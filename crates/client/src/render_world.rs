@@ -414,6 +414,18 @@ impl Slot {
     }
 }
 
+/// PERF-GEN-3: one bit per slot (the window's order): the section the slot holds is visible by the mesh queue's flags (`MeshQueue::is_visible`),
+/// made from the queue's per-column masks (`prepare_visibility`) so that a pass loop over the sorted slots tests a bit (8 KB at RD 32, in the
+/// first-level cache) before it reads the slot, instead of a slot (a cache miss) and a table entry per section. Made again only when the flags, the
+/// slots' origins or the window changed since (`stamp`).
+#[derive(Default)]
+struct VisBits {
+    bits: Vec<u64>,
+    stamp: Option<(u64, u64, i32, i32, i32, i32)>,
+    /// `prepare_visibility` ran for the next `render_pass` call (which uses the bits and clears this).
+    ready: bool,
+}
+
 /// PERF-1: the slots that have a display list in a layer, in `sorted` order (what `render_pass` and `chunk_counts` walk instead of every slot of the
 /// window). `rank` is each slot's position in `sorted`; `by_layer[l]` holds the slots whose `lists[l]` is not 0, ascending by rank. Made from `sorted`
 /// when it is invalid (the window or the sort changed) and patched by `refresh_slot` when a slot's lists appear or go.
@@ -635,6 +647,8 @@ pub struct WorldRenderer {
     sort_tmp: Vec<(f64, usize)>,
     /// PERF-1: the slots with a list in each layer, in `sorted` order.
     listed: Listed,
+    /// PERF-GEN-3: the visible-section bitmap of the slots (see [`VisBits`]).
+    vis: VisBits,
     /// PERF-STREAM-2: the re-sort on a worker thread (off unless `set_async_sort`).
     async_sort: AsyncSort,
     prev_cam: (f64, f64, f64),
@@ -712,6 +726,7 @@ impl WorldRenderer {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            vis: VisBits::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -1367,7 +1382,16 @@ impl WorldRenderer {
         } else {
             &self.sorted
         };
+        // (PERF-GEN-3: with the bitmap of `prepare_visibility`, a slot whose section is not visible is skipped by its bit, before the slot is read; the
+        // check mode asks `visible` of every slot too and compares)
+        // (the sort above may have moved slots to other sections since the bitmap was made: its stamp holds the epoch of the origins it was made for)
+        let bits = std::mem::take(&mut self.vis.ready) && self.vis.stamp.is_some_and(|s| s.1 == self.walk.epoch);
+        let check = bits && list_check();
+        let fast = bits && !check;
         for &s in order {
+            if fast && self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
+                continue;
+            }
             let slot = &self.slots[s];
             let list = slot.lists[pass];
             if list == 0 {
@@ -1375,8 +1399,14 @@ impl WorldRenderer {
             }
             let o = slot.origin;
             // (`renderChunks`: `!layerEmpty[layer] && visible`; the flag is `cullChunks`')
-            if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
-                continue;
+            if !fast {
+                let seen = visible((o.0 >> 4, o.1 >> 4, o.2 >> 4));
+                if check {
+                    assert_eq!(seen, self.vis.bits[s >> 6] >> (s & 63) & 1 != 0, "PERF-GEN-3: the visible bit of slot {s} ({o:?}) differs from the flag");
+                }
+                if !seen {
+                    continue;
+                }
             }
             // SOD-6: a section no segment from the eye reaches cannot win a depth test
             // (it stays in the list as a ghost: the sinks draw their groups in the order of their first sections, see `SectionDraw::ghost`)
@@ -1410,6 +1440,52 @@ impl WorldRenderer {
         }
         self.pass_scratch = draws;
         count
+    }
+
+    /// PERF-GEN-3: makes the slot bitmap of the visible sections current for the next `render_pass` call (which then skips the slots whose bit is
+    /// clear without asking `visible` or reading them). `epoch` is the mesh queue's `visible_epoch` (nothing is made again while it, the window and the
+    /// slots' origins are as they were), `column` its `visible_mask` of a column's sections (None: not mirrored, `visible` is asked per section).
+    /// `visible` must be the closure the pass is given.
+    pub fn prepare_visibility(&mut self, epoch: u64, visible: &dyn Fn((i32, i32, i32)) -> bool, column: &dyn Fn(i32, i32, i32, i32) -> Option<u64>) {
+        self.vis.ready = false;
+        let (cx, cz, sy) = (self.count_x, self.count_z, self.sy_count);
+        if cx <= 0 || cz <= 0 || !(1..=64).contains(&sy) || self.slots.len() != (cx * cz * sy) as usize {
+            return;
+        }
+        let stamp = (epoch, self.walk.epoch, self.sy_min, sy, cx, cz);
+        if self.vis.stamp != Some(stamp) {
+            let mut bits = std::mem::take(&mut self.vis.bits);
+            bits.clear();
+            bits.resize(self.slots.len().div_ceil(64), 0);
+            for z in 0..cz {
+                for x in 0..cx {
+                    // (the slots of a column share their origin's x and z: `sort_chunks` sets them together)
+                    let base = (z * sy * cx + x) as usize;
+                    let o = self.slots[base].origin;
+                    let (kx, kz) = (o.0 >> 4, o.2 >> 4);
+                    match column(kx, kz, self.sy_min, sy) {
+                        Some(mut m) => {
+                            while m != 0 {
+                                let i = base + m.trailing_zeros() as usize * cx as usize;
+                                bits[i >> 6] |= 1 << (i & 63);
+                                m &= m - 1;
+                            }
+                        }
+                        None => {
+                            for y in 0..sy {
+                                if visible((kx, self.sy_min + y, kz)) {
+                                    let i = base + y as usize * cx as usize;
+                                    bits[i >> 6] |= 1 << (i & 63);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.vis.bits = bits;
+            self.vis.stamp = Some(stamp);
+        }
+        self.vis.ready = true;
     }
 
     /// SOD-6 switched on while the game runs: the sections meshed from now on have their faces (`wants_faces`).
@@ -2181,6 +2257,7 @@ mod tests {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            vis: VisBits::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -2338,6 +2415,73 @@ mod tests {
         // a pass with nothing to draw still reaches the sink (the atlas is bound)
         assert_eq!(r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| false), 0);
         assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
+    }
+
+    /// PERF-GEN-3: a pass that skips the slots by the bitmap of `prepare_visibility` draws what the pass that asks `visible` of every section draws
+    /// (columns the mirror does not hold fall back to the closure); the bitmap is made again when the flags' epoch moves or the window's slots do, and a pass
+    /// that was not prepared (or whose sort moved the slots) asks the closure.
+    #[test]
+    fn the_visible_bitmap_draws_what_the_closure_draws() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        let keys = [(0, 4, 0), (1, 4, 0), (2, 5, 0), (3, 4, 0), (0, 4, 1), (1, 6, 1), (3, 3, 3), (4, 0, 2), (0, 15, 0)];
+        for (n, k) in keys.iter().enumerate() {
+            r.sections.insert(*k, SectionHandle([7 + n as u32, 20 + n as u32]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let hidden = std::cell::RefCell::new(std::collections::HashSet::from([(1, 4, 0), (2, 5, 0), (1, 6, 1)]));
+        let visible = |k: (i32, i32, i32)| !hidden.borrow().contains(&k);
+        // (the column (3, 3) is not mirrored)
+        let column = |x: i32, z: i32, y0: i32, n: i32| -> Option<u64> {
+            (!(x == 3 && z == 3)).then(|| (0..n).filter(|&i| visible((x, y0 + i, z))).fold(0u64, |m, i| m | 1 << i))
+        };
+        let cam = (8.0, 70.0, 8.0);
+        let run = |r: &mut WorldRenderer, prepare: Option<u64>, layer: usize| {
+            rec.0.borrow_mut().clear();
+            if let Some(epoch) = prepare {
+                r.prepare_visibility(epoch, &visible, &column);
+            }
+            let n = r.render_pass(cam, cam, 0, layer, &visible);
+            (n, format!("{:?}", rec.0.borrow()))
+        };
+        for layer in 0..2 {
+            let plain = run(&mut r, None, layer);
+            assert_eq!(plain.0, 6, "nine sections, three hidden");
+            assert_eq!(run(&mut r, Some(1), layer), plain);
+            // the bitmap is spent by the pass it was made for: the next one asks the closure
+            assert!(!r.vis.ready);
+            assert_eq!(run(&mut r, None, layer), plain);
+            // the same epoch: the bitmap is kept (the flags did not change)
+            assert_eq!(run(&mut r, Some(1), layer), plain);
+        }
+        // a flag changes with the epoch: the bitmap follows
+        hidden.borrow_mut().insert((0, 4, 0));
+        hidden.borrow_mut().remove(&(2, 5, 0));
+        let plain = run(&mut r, None, 0);
+        assert_eq!(run(&mut r, Some(2), 0), plain);
+        // the window's slots move to other sections (a sort): the bitmap made for the old origins is not used
+        r.prepare_visibility(2, &visible, &column);
+        r.sort_chunks(40, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        r.prev_cam = (40.0, 70.0, 8.0);
+        rec.0.borrow_mut().clear();
+        let moved = r.render_pass((40.0, 70.0, 8.0), (40.0, 70.0, 8.0), 0, 0, &visible);
+        let with_stale = format!("{:?}", rec.0.borrow());
+        rec.0.borrow_mut().clear();
+        let again = r.render_pass((40.0, 70.0, 8.0), (40.0, 70.0, 8.0), 0, 0, &visible);
+        assert_eq!((moved, with_stale), (again, format!("{:?}", rec.0.borrow())));
+        // check mode compares every slot's bit with the closure
+        r.prepare_visibility(3, &visible, &column);
+        assert!(r.vis.ready);
+        for s in 0..r.slots.len() {
+            let o = r.slots[s].origin;
+            assert_eq!(r.vis.bits[s >> 6] >> (s & 63) & 1 != 0, visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)), "slot {s}");
+        }
     }
 
     /// A sink that wants the view: records what a pass carried.

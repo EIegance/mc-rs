@@ -9,36 +9,67 @@ mod sampler;
 
 use std::collections::BTreeMap;
 
+static WORKER: std::sync::Mutex<Option<sampler::Sampler>> = std::sync::Mutex::new(None);
+static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 thread_local! {
     static RUNNING: std::cell::RefCell<Option<(sampler::Sampler, std::path::PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Starts sampling the calling (main) thread every millisecond if `MC_PROFILE` is set.
+/// The sampling period (`MC_PROFILE_US`, default 1000).
+fn period_us() -> u64 {
+    std::env::var("MC_PROFILE_US").ok().and_then(|v| v.parse().ok()).unwrap_or(1000)
+}
+
+fn gated() -> bool {
+    std::env::var_os("MC_PROFILE_FROM").is_some() || std::env::var_os("MC_PROFILE_FROM_FRAME").is_some()
+}
+
+/// Starts sampling the calling (main) thread every millisecond if `MC_PROFILE` is set. With `MC_PROFILE_FROM=<bench tick>` or
+/// `MC_PROFILE_FROM_FRAME=<frame>` the samplers wait for that point (`poll`), so a profile covers the measured phase only.
 pub fn start() {
     let Some(dir) = std::env::var_os("MC_PROFILE") else { return };
-    if std::env::var_os("MC_PROFILE_FROM").is_some() {
-        return; // started by `poll` at that bench tick
+    if gated() {
+        sampler::GATE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
-    let s = sampler::Sampler::start(1000);
+    let s = sampler::Sampler::start(period_us());
     RUNNING.with(|r| *r.borrow_mut() = Some((s, dir.into())));
+    #[cfg(feature = "vulkan")]
+    if std::env::var_os("MC_PROFILE_RT").is_some() {
+        let _ = render_vk::emu::thread::WORKER_START.set(start_worker);
+    }
 }
 
-/// With `MC_PROFILE_FROM=<bench tick>`: starts the sampling at the first frame at or after that tick of the bench path (so a profile covers
-/// the measured phase only, not the warm-up). Called once per frame on the main thread.
+/// On the render thread (`MC_PROFILE_RT=1`): samples it like the main thread; written to `<dir>/rt/` at exit.
+#[cfg(feature = "vulkan")]
+fn start_worker() {
+    *WORKER.lock().unwrap() = Some(sampler::Sampler::start(period_us()));
+}
+
+/// Once per frame on the main thread: opens the samplers' gate at `MC_PROFILE_FROM` (bench tick) / `MC_PROFILE_FROM_FRAME`.
 pub fn poll() {
-    let Some(from) = std::env::var("MC_PROFILE_FROM").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
-    if crate::bench::tick_index() < from || RUNNING.with(|r| r.borrow().is_some()) {
+    use std::sync::atomic::Ordering;
+    if sampler::GATE.load(Ordering::Relaxed) {
         return;
     }
-    let Some(dir) = std::env::var_os("MC_PROFILE") else { return };
-    let s = sampler::Sampler::start(1000);
-    RUNNING.with(|r| *r.borrow_mut() = Some((s, dir.into())));
+    let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    if env("MC_PROFILE_FROM").is_some_and(|t| crate::bench::tick_index() >= t) || env("MC_PROFILE_FROM_FRAME").is_some_and(|f| frame >= f) {
+        sampler::GATE.store(true, Ordering::Relaxed);
+    }
 }
 
-/// Stops and writes the profile.
+/// Stops and writes the profiles.
 pub fn finish() {
     let Some((s, dir)) = RUNNING.with(|r| r.borrow_mut().take()) else { return };
     let samples = s.finish();
+    write(samples, &dir);
+    if let Some(w) = WORKER.lock().unwrap().take() {
+        write(w.finish(), &dir.join("rt"));
+    }
+}
+
+fn write(samples: sampler::Samples, dir: &std::path::Path) {
     let mut syms = sampler::Symbols::new();
     let mut offset = 0usize;
     let mut collapsed: BTreeMap<String, u64> = BTreeMap::new();
@@ -87,7 +118,7 @@ pub fn finish() {
     top(&total, 150, &mut out);
     out.push_str("-- hottest leaf lines\n");
     top(&lines, 40, &mut out);
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(dir.join("profile.txt"), out);
     let st: String = collapsed.iter().map(|(s, w)| format!("{s} {w}\n")).collect();
     let _ = std::fs::write(dir.join("stacks.txt"), st);

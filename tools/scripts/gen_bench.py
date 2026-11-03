@@ -9,7 +9,10 @@ still after the warm-up and turning (spin). Printed per place and view: the medi
 thread's biggest spans. `--gpupass` adds `MC_GPU_PASS=1` (GPU ms per lap, `#g_*`). Without `--json` the numbers are only printed.
 """
 import argparse
+import gzip
 import json
+import shutil
+import struct
 import statistics
 import subprocess
 import sys
@@ -28,7 +31,106 @@ PLACES = {
     "village": (60, "sg_village", 179.5, 71.62, 0.5),
     "mountain": (25, "sg_mountain", -248.5, 97.62, 275.5),
     "cave": (5, "sg_cave", -8.5, 22.62, -200.5),
+    # the Nether: the plains world with the player file of "Bench" in dimension -1 at x y z (Nether coordinates; the Nether is generated on demand)
+    "nether": (113, "plains", 20.5, 70.0, 37.5),
+    # rain on the plains world (level.dat raining=1) and snow in the taiga of leaves_spruce (PERF-RAIN's scene)
+    "rain": (213, "plains", 156.5, 71.0, 300.5),
+    "snow": (214, "leaves_spruce", 584.5, 95.0, 572.5),
+    # the Rust-only synthetic field of tools/screens/build_world.py (fire, torches, portals, redstone clocks / dust, lava)
+    "fx": (215, "@fxfield", 30.5, 8.0, 30.5),
 }
+NETHER_PLACES = {"nether"}
+WEATHER_PLACES = {"rain", "snow"}
+
+
+def _nbt_walk(b, i, t, edit):
+    """Walks the payload of tag type t at b[i:] and returns the index after it; `edit(name_path, t, i, b)` may rewrite bytes in place (same length)."""
+    if t == 1:
+        return i + 1
+    if t == 2:
+        return i + 2
+    if t in (3, 5):
+        return i + 4
+    if t in (4, 6):
+        return i + 8
+    if t == 7:
+        return i + 4 + struct.unpack_from(">i", b, i)[0]
+    if t == 8:
+        return i + 2 + struct.unpack_from(">H", b, i)[0]
+    if t == 9:
+        et, n = b[i], struct.unpack_from(">i", b, i + 1)[0]
+        i += 5
+        for _ in range(n):
+            i = _nbt_walk(b, i, et, edit)
+        return i
+    if t == 10:
+        while b[i] != 0:
+            ct = b[i]
+            nl = struct.unpack_from(">H", b, i + 1)[0]
+            name = b[i + 3:i + 3 + nl].decode()
+            i += 3 + nl
+            edit(name, ct, i, b)
+            i = _nbt_walk(b, i, ct, edit)
+        return i + 1
+    if t == 11:
+        return i + 4 + 4 * struct.unpack_from(">i", b, i)[0]
+    raise ValueError(t)
+
+
+def nether_player(src_dat, dst_dat, x, y, z):
+    """Copies a player file with `Dimension` -1 and `Pos` x y z (same-length edits of the gzip'd NBT)."""
+    b = bytearray(gzip.decompress(Path(src_dat).read_bytes()))
+
+    def edit(name, t, i, b):
+        if name == "Dimension" and t == 3:
+            struct.pack_into(">i", b, i, -1)
+        elif name == "Pos" and t == 9:
+            for k, v in enumerate((x, y, z)):
+                struct.pack_into(">d", b, i + 5 + 8 * k, v)
+
+    assert b[0] == 10
+    nl = struct.unpack_from(">H", b, 1)[0]
+    _nbt_walk(b, 3 + nl, 10, edit)
+    Path(dst_dat).parent.mkdir(parents=True, exist_ok=True)
+    Path(dst_dat).write_bytes(gzip.compress(bytes(b)))
+
+
+def set_raining(level_dat):
+    """level.dat with raining = 1 and a long rainTime (same-length edits)."""
+    b = bytearray(gzip.decompress(Path(level_dat).read_bytes()))
+
+    def edit(name, t, i, b):
+        if name == "raining" and t == 1:
+            b[i] = 1
+        elif name == "rainTime" and t == 3:
+            struct.pack_into(">i", b, i, 100000000)
+
+    nl = struct.unpack_from(">H", b, 1)[0]
+    _nbt_walk(b, 3 + nl, 10, edit)
+    Path(level_dat).write_bytes(gzip.compress(bytes(b)))
+
+
+def make_world(seed, scene, *_pos):
+    """The world of a place: a screens scene's capture, `@name` = a synthetic world of build_world.py; the weather places are rainy copies."""
+    d = pb.world_dir(seed)
+    if (d / "level.dat").exists():
+        return
+    if scene.startswith("@"):
+        d.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, "-I", str(HERE.parent / "screens" / "build_world.py"), scene[1:], str(d)], check=True)
+        return
+    ob.make_world(seed, scene)
+
+
+def make_nether_world(seed, scene, x, y, z):
+    d = pb.world_dir(seed)
+    if (d / "level.dat").exists():
+        return
+    ob.make_world(seed, scene)
+    nether_player(d / "level.dat", d / "level.dat", x, y, z)  # (a single-player world takes its player from level.dat's Player tag)
+    players = d / "players"
+    if players.exists():
+        shutil.rmtree(players)
 
 
 def medians(tag, warm, spin, fly=0):
@@ -65,11 +167,17 @@ def scene_runs(a):
     """The scenes' steady frames (walk_bench.parse_log: medians after the first third of the run) at 1280x720."""
     import tempfile
     import walk_bench as wb
+    import os
     exe = Path(a.exe)
     scenes = a.scenes.split(",")
+    os.environ.update(dict(kv.split("=", 1) for kv in a.env))
     out = {}
     with tempfile.TemporaryDirectory() as tmp:
         wb.sized_scenes(["1280x720"], scenes, tmp)
+        if a.wait:
+            for sc in scenes:
+                with open(Path(tmp) / "1280x720" / f"{sc}.txt", "a", encoding="utf-8") as f:
+                    f.write(f"wait={a.wait}" + chr(10))
         wb.screens.SCENES = Path(tmp) / "1280x720"
         print(f"{'scene':14} {'wall':>7} {'cpu main':>8} {'rt cpu':>7} {'rt busy':>7} {'gpu':>6}   top main-thread spans (ms)")
         for sc in scenes:
@@ -98,13 +206,19 @@ def main():
     ap.add_argument("--json", default="")
     ap.add_argument("--gpupass", action="store_true")
     ap.add_argument("--top", type=int, default=8)
+    ap.add_argument("--wait", type=int, default=0, help="scenes: override the scene's wait (ticks before the capture); a longer run gives more steady frames")
     ap.add_argument("--scenes", default="", help="screens scenes run through walk_bench.one (entity crowds, items, the Nether): --rounds runs each, median")
     a = ap.parse_args()
     if a.scenes:
         return scene_runs(a)
     results = {}
     for place in a.places.split(","):
-        ob.make_world(PLACES[place][0], PLACES[place][1])
+        if place in NETHER_PLACES:
+            make_nether_world(*PLACES[place][:2], *PLACES[place][2:])
+        else:
+            make_world(*PLACES[place][:2])
+            if place in WEATHER_PLACES:
+                set_raining(pb.world_dir(PLACES[place][0]) / "level.dat")
     for rnd in range(a.rounds):
         for place in a.places.split(","):
             seed, _, x, y, z = PLACES[place]
