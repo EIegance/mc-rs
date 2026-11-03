@@ -171,17 +171,18 @@ fn surface_rules_are_checked() {
 }
 
 #[test]
-fn at_most_sixteen_biomes_carry_shaping() {
+fn at_most_max_shaped_biomes_carry_shaping() {
+    // (WG-PRESETS-B raised the limit from 16 to 24: Wonders+ shapes 19 biomes)
     let mut c = with_shaped();
     let first = c.gen.band_biomes[0].clone();
-    for i in 1..18 {
+    for i in 1..=MAX_SHAPED_BIOMES as i32 {
         let mut b = first.clone();
         b.name = format!("shaped_{i}");
         b.id = 40 + i;
         b.decorator.biome = b.id;
         c.gen.band_biomes.push(b);
     }
-    assert!(c.validate().iter().any(|i| i.path.ends_with(".shaping") && i.message.contains("at most 16")), "{:?}", c.validate());
+    assert!(c.validate().iter().any(|i| i.path.ends_with(".shaping") && i.message.contains(&format!("at most {MAX_SHAPED_BIOMES}"))), "{:?}", c.validate());
 }
 
 // ---- WG-T1: the smooth (monotone cubic) height curve
