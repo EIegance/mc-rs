@@ -46,6 +46,7 @@ mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
 mod players;
+mod spectator;
 mod bp_stats;
 mod client_player;
 mod walk;

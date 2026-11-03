@@ -12,6 +12,10 @@ use crate::pickup_fx::PickupFx;
 impl Game {
     /// The drop key (`Q`; `whole` with Control): one item of the held stack, or all of it, is thrown.
     pub fn drop_item(&mut self, whole: bool) {
+        // SPECTATOR: nothing to drop
+        if self.is_spectator() {
+            return;
+        }
         if let Some(r) = self.remote.as_mut() {
             // `LocalClientPlayerEntity.dropItem`: the packet only (status 3 drops the stack, 4 one item); the server's slot
             // packet puts the inventory right and its item entity comes with the tracker

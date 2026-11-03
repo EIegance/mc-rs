@@ -127,6 +127,7 @@ impl Net {
     pub(crate) fn set_game_mode(&mut self, world: &mut World, idx: usize, tick: i32, mode: i32) {
         let dim = self.players[idx].dim;
         self.in_dim(world, dim, |net, world| {
+            let mode = net.clamp_game_mode(mode);
             let eid = net.players[idx].eid;
             if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
                 p.game_mode = mode;
@@ -135,6 +136,7 @@ impl Net {
                 net.send(idx, tick, &pkt);
             }
             net.send(idx, tick, &mc_net::packets_gen::GameEvent { event: 3, data: mode });
+            net.spectator_mode_changed(world, idx, mode);
         });
     }
 

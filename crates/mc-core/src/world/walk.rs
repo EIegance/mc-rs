@@ -69,7 +69,7 @@ impl World {
         if i.sneaking && p.base.eye_height_sneak_offset < 0.2f32 {
             p.base.eye_height_sneak_offset = 0.2f32;
         }
-        if i.push {
+        if i.push && !p.base.no_clip {
             // InputClientPlayerEntity.onLivingUpdate: the four corners at the height of the feet plus a half, in this order
             let w = p.base.width as f64 * 0.35;
             let (x, z, y) = (p.base.x, p.base.z, p.base.shape.min_y + 0.5);
@@ -241,7 +241,9 @@ impl WalkClient {
         if p.base.sprinting && (forward < 0.8f32 || p.base.colliding_horizontally || !can_sprint) {
             self.set_sprinting(p, false);
         }
-        if p.abilities.allow_flying && !was_jumping && jumping {
+        // (SPECTATOR, extension: always flying, the double jump does not toggle it and the ground does not end it)
+        let spectator = p.is_spectator();
+        if p.abilities.allow_flying && !was_jumping && jumping && !spectator {
             if p.pressed_jump_twice_timer == 0 {
                 p.pressed_jump_twice_timer = 7;
             } else {
@@ -254,7 +256,7 @@ impl WalkClient {
         self.forward = forward;
         let sprinting = p.base.sprinting;
         world.player_travel_input_as(p, forward, strafe, jumping, sneaking, sprinting, true);
-        if p.base.on_ground && p.abilities.flying {
+        if p.base.on_ground && p.abilities.flying && !spectator {
             p.abilities.flying = false;
             self.sync_abilities(p);
         }

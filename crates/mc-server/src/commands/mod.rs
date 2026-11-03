@@ -708,7 +708,7 @@ impl Net {
             }
             "gamemode" | "defaultgamemode" => {
                 if n == 1 {
-                    Some(m(&["survival", "creative", "adventure"]))
+                    Some(if self.spectator_mode { m(&["survival", "creative", "adventure", "spectator"]) } else { m(&["survival", "creative", "adventure"]) })
                 } else if n == 2 {
                     Some(matching(names(self)))
                 } else {

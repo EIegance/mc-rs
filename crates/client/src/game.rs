@@ -1084,6 +1084,11 @@ impl Game {
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
     pub fn wheel(&mut self, ctx: &Ctx, events: &[i32]) {
+        // SPECTATOR (extension): the wheel is the fly speed
+        if self.is_spectator() {
+            self.spectator_wheel(events);
+            return;
+        }
         // ORBIT-CAM (not vanilla): the wheel zooms the orbit view; the hotbar keeps its slot
         if let Some(o) = self.orbit.as_mut() {
             o.zoom(events, &crate::orbit_cam::params());
@@ -4710,7 +4715,8 @@ impl Game {
         // item's name are left out; nothing else changes, so with `nothing` every call below is the same as before)
         let zoom_hide = if self.zoom.is_held() { crate::gfx_options::zoom().hide } else { crate::zoom::Hide::Nothing };
         // (ORBIT-CAM: the crosshair would point where the player looks, not where the camera does)
-        let (no_crosshair, no_bars) = (zoom_hide.crosshair() || self.orbit.is_some(), zoom_hide.hud());
+        // (SPECTATOR: no hotbar, no status bars, no experience: the crosshair stays)
+        let (no_crosshair, no_bars) = (zoom_hide.crosshair() || self.orbit.is_some(), zoom_hide.hud() || self.is_spectator());
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self
