@@ -1050,3 +1050,55 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod cost_bench {
+    use super::*;
+
+    /// VK-L2: the main-thread cost of the overlay hook per arriving chunk (`MC_VKL2_BENCH=1`, `-k vk_l2_cost`): the same chunk
+    /// packets through `apply_chunk` with the option off and on (the difference is the light), then the hook alone on the filled world.
+    #[test]
+    fn vk_l2_cost() {
+        if std::env::var_os("MC_VKL2_BENCH").is_none() {
+            return;
+        }
+        use crate::net_client::chunks;
+        use mc_core::biome_layer::WorldGeneratorType;
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let server = started.world;
+        let (sx, sz) = (started.spawn.0 >> 4, started.spawn.2 >> 4);
+        let mut packets = Vec::new();
+        for dx in -6..=6 {
+            for dz in -6..=6 {
+                packets.push(mc_server::data::chunk_packet(&server, sx + dx, sz + dz, true, 65535));
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for round in 0..3 {
+            for on in [false, true] {
+                OPTION_HERE.with(|c| c.set(Some(on)));
+                reset(true);
+                let mut client = World::new(true);
+                client.track_dirty = true;
+                let t = std::time::Instant::now();
+                for p in &packets {
+                    chunks::apply_chunk(&mut client, p).expect("chunk");
+                }
+                let all = t.elapsed();
+                let n = packets.len() as f64;
+                if on {
+                    let t = std::time::Instant::now();
+                    for p in &packets {
+                        on_chunk_loaded(&mut client, p.chunkX, p.chunkZ);
+                    }
+                    let again = t.elapsed();
+                    out.push(format!("round {round} on : {:.3} ms a chunk through apply_chunk; hook alone on the filled world {:.3} ms a chunk", all.as_secs_f64() * 1e3 / n, again.as_secs_f64() * 1e3 / n));
+                } else {
+                    out.push(format!("round {round} off: {:.3} ms a chunk through apply_chunk", all.as_secs_f64() * 1e3 / n));
+                }
+            }
+        }
+        OPTION_HERE.with(|c| c.set(None));
+        panic!("BENCH {}", out.join(" | "));
+    }
+}
