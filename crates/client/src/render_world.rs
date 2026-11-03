@@ -1823,6 +1823,15 @@ mod tests {
         pass(&mut r, 1, &not_c);
         pass(&mut r, 0, &not_c);
         assert!(rec.0.borrow().is_empty(), "nothing more until the animation moves");
+        // PERF-GEN: the fire is still behind (nothing shows it), and the catch-up asks the visibility of the sections that sample it only: section c
+        // (2 flags for the layer-0 walk of a and c, 1 for the catch-up), not also a and b whose sprites are up to date
+        let asked = std::cell::Cell::new(0);
+        pass(&mut r, 0, &|k| {
+            asked.set(asked.get() + 1);
+            k != c
+        });
+        assert_eq!(asked.get(), 3);
+        assert!(rec.0.borrow().is_empty());
         // the section with the fire comes into view
         pass(&mut r, 0, &|_| true);
         assert_eq!(rec.0.borrow().as_slice(), &[(0, 32)]);
