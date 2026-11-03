@@ -27,7 +27,6 @@ fn key_of(conn: u32) -> [u8; 32] {
 
 struct Client {
     conn: u32,
-    eid: i32,
     link: Link,
     got: Vec<VoiceIn>,
     /// Added to the real clock: a test that must see 3 s pass skips them.
@@ -54,7 +53,7 @@ fn fixture(places: &[(u32, i32, f32)], udp: &[bool]) -> Fx {
             if !udp_ok {
                 hello.udp_port = dead_port();
             }
-            Client { conn, eid: 100 + conn as i32, link: Link::new(hello, "127.0.0.1".parse().unwrap(), 0), got: Vec::new(), skew_ms: 0 }
+            Client { conn, link: Link::new(hello, "127.0.0.1".parse().unwrap(), 0), got: Vec::new(), skew_ms: 0 }
         })
         .collect();
     Fx { host, clients, t0: Instant::now() }
@@ -331,7 +330,7 @@ fn speech_survives_a_lossy_network_end_to_end_through_the_relay() {
         // (the real loopback is fast: give the relay and the listener a moment)
         std::thread::sleep(Duration::from_millis(2));
         fx.step();
-        let arrived: Vec<VoiceIn> = fx.clients[1].got.drain(..).collect();
+        let arrived: Vec<VoiceIn> = std::mem::take(&mut fx.clients[1].got);
         seen += arrived.len();
         for v in arrived {
             stream.push(v.seq, v.flags, &v.data, now as u64);
