@@ -60,6 +60,9 @@ fn stage(on: bool) -> (Server, usize, usize) {
     for _ in 0..5 {
         server.tick();
     }
+    // (each is tracked by the other before the logs are cleared)
+    let (a, b) = (nid(&mut server, alice), nid(&mut server, bob));
+    assert!(spawned(&mut server, bob, a) && spawned(&mut server, alice, b), "the players see each other");
     for i in [alice, bob] {
         server.net().players[i].sent.clear();
     }
