@@ -82,6 +82,7 @@ pub struct PreCull {
 }
 
 impl PreCull {
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn make(layers: [Option<&TessBuffer>; 2], opaque: &std::sync::Arc<crate::occlusion::OpaqueMap>) -> Self {
         let masks = layers[0].and_then(|b| crate::occlusion::FaceMasks::scan(b, opaque));
         let graph = crate::section_graph::wanted().then(|| {
@@ -823,6 +824,7 @@ impl WorldRenderer {
     }
 
     /// PERF-STREAM: the opaque-texel map of the occlusion culling (None: off), for the meshing workers' [`PreCull`].
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn opaque_map(&self) -> Option<std::sync::Arc<crate::occlusion::OpaqueMap>> {
         self.opaque.clone()
     }
