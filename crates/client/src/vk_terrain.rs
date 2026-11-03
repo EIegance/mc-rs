@@ -180,7 +180,8 @@ impl TerrainSink for VkTerrainSink {
     }
 
     fn set_dyn_lights(&mut self, lights: &[crate::dyn_lights::Source]) {
-        let lights: Vec<terrain::DynLight> = lights.iter().map(|s| terrain::DynLight { pos: s.pos, level: s.level }).collect();
+        let lights: Vec<terrain::DynLight> =
+            lights.iter().map(|s| terrain::DynLight { pos: s.pos, level: s.level, cone: s.cone.map(|c| terrain::dynlight::Cone { dir: c.dir, reach: c.reach }) }).collect();
         let set = (!lights.is_empty()).then(|| Arc::new(terrain::DynLights::new(&lights)));
         self.in_stream(move |t| t.set_dyn_lights(set));
     }

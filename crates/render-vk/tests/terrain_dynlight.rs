@@ -112,7 +112,7 @@ fn a_light_raises_the_block_light_of_the_sections_it_touches_and_only_those() {
     let dark = frame(&mut r, &t, 0, CAM, &[a[0]]);
     assert_eq!(dark.pixel(W / 2, H / 2)[0], 0, "no light: the block light 0 column of the ramp");
     // a light in the middle of the quad's plane, level 15: the corners (4, 4, 8 .. ) are sqrt(32) away
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
     let corner = 15.0 - 32f32.sqrt();
     let want = expect_red(corner * 16.0);
@@ -126,6 +126,32 @@ fn a_light_raises_the_block_light_of_the_sections_it_touches_and_only_those() {
     finish(r, t, "lit");
 }
 
+/// LIGHT-HELMET: a cone 16 blocks from the quad, aimed at it, lights the quad by the cone formula (the corners all see the same angle and distance, so the
+/// interpolated centre is the corner value); the same cone aimed away leaves the quad dark, and the point light beside it is not changed by the cone block.
+#[test]
+fn a_cone_lights_what_it_points_at_and_not_what_is_behind_it() {
+    use render_vk::terrain::dynlight::{cone_level, Cone};
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let reach = 28.0;
+    let at = [8.0, 8.0, 24.0];
+    let toward = DynLight { pos: at, level: 1.0, cone: Some(Cone { dir: [0.0, 0.0, -1.0], reach }) };
+    t.set_dyn_lights(lights(&[toward]));
+    let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
+    let corner = cone_level([-4.0, -4.0, -16.0], [0.0, 0.0, -1.0], reach);
+    assert!(corner > 5.0, "the formula lights the corners: {corner}");
+    let want = expect_red(corner * 16.0);
+    let got = f32::from(lit.pixel(W / 2, H / 2)[0]);
+    assert!((got - want).abs() < 6.0, "the quad's centre is {got}, the cone formula says {want}");
+    // aimed the other way: only the glow (1 - 16 < 0) remains, the quad is dark
+    t.set_dyn_lights(lights(&[DynLight { cone: Some(Cone { dir: [0.0, 0.0, 1.0], reach }), ..toward }]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).pixel(W / 2, H / 2)[0], 0, "behind the cone");
+    // a cone too short to reach the quad lights nothing either
+    t.set_dyn_lights(lights(&[DynLight { cone: Some(Cone { dir: [0.0, 0.0, -1.0], reach: 12.0 }), ..toward }]));
+    assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).pixel(W / 2, H / 2)[0], 0, "past the reach");
+    finish(r, t, "cone");
+}
+
 #[test]
 fn no_light_an_empty_list_a_far_light_and_a_light_taken_away_all_give_the_same_frame() {
     let Some((mut r, t)) = setup() else { return };
@@ -134,17 +160,17 @@ fn no_light_an_empty_list_a_far_light_and_a_light_taken_away_all_give_the_same_f
     t.set_dyn_lights(lights(&[]));
     assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "an empty list");
     // lights whose spheres touch no section of the world (the mask stays zero, the shader loads it and goes on)
-    t.set_dyn_lights(lights(&[DynLight { pos: [900.0, 8.0, 8.0], level: 15.0 }, DynLight { pos: [8.0, 900.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([900.0, 8.0, 8.0], 15.0), DynLight::point([8.0, 900.0, 8.0], 15.0)]));
     assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "far lights");
     // lit, then taken away: the mask of the lit frame must not stay on
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     assert_ne!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "the light shows");
     t.set_dyn_lights(None);
     assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "taken away");
     // and a light that moves away: the next frame's mask is rebuilt whole
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
-    t.set_dyn_lights(lights(&[DynLight { pos: [900.0, 8.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([900.0, 8.0, 8.0], 15.0)]));
     assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba, "a light that moved out of the section");
     finish(r, t, "off");
 }
@@ -158,7 +184,7 @@ fn a_dynamic_light_never_darkens_the_block_light_the_vertices_have() {
     let a = t.upload_section((0, 0, 0), 0, [layer(words), None]);
     let base = frame(&mut r, &t, 0, CAM, &[a[0]]);
     assert!(base.pixel(W / 2, H / 2)[0] > 200);
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.5], level: 2.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.5], 2.0)]));
     assert_eq!(frame(&mut r, &t, 0, CAM, &[a[0]]).rgba, base.rgba);
     finish(r, t, "max");
 }
@@ -167,7 +193,7 @@ fn a_dynamic_light_never_darkens_the_block_light_the_vertices_have() {
 fn the_translucent_pass_and_the_palette_vertex_are_lit_too() {
     let Some((mut r, t)) = setup() else { return };
     let a = t.upload_section((0, 0, 0), 0, [None, layer(quad(4.0, 12.0, 8.0))]);
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     let lit = frame(&mut r, &t, 1, CAM, &[a[1]]);
     let want = expect_red((15.0 - 32f32.sqrt()) * 16.0);
     assert!((f32::from(lit.pixel(W / 2, H / 2)[0]) - want).abs() < 6.0, "translucent: {:?}", lit.pixel(W / 2, H / 2));
@@ -185,7 +211,7 @@ fn the_stats_count_the_lights_and_the_bytes_written() {
     let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
     let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
     assert_eq!((t.stats().dyn_lights, t.stats().dyn_bytes), (0, 0), "no lights, no bytes");
-    t.set_dyn_lights(lights(&[DynLight { pos: [8.0, 8.0, 8.0], level: 15.0 }, DynLight { pos: [9.0, 8.0, 8.0], level: 10.0 }]));
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0), DynLight::point([9.0, 8.0, 8.0], 10.0)]));
     let _ = frame(&mut r, &t, 0, CAM, &[a[0]]);
     let s = t.stats();
     assert_eq!(s.dyn_lights, 2);

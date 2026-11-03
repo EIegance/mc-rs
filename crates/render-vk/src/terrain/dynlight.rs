@@ -7,17 +7,70 @@
 //! - A per-table-slot mask word (`terrain.wgsl` binding 7, one bit per light) says which lights touch the section in that slot ([`DynLights::touched_sections`]
 //!   walks the at most 27 sections each light's sphere touches), so a section without a light pays one load and one branch.
 //! - [`shader_level`] is the shader's formula in Rust, for the tests.
+//! - **Cones** (LIGHT-HELMET, `illumination_enchant`): a light may carry a [`Cone`], a unit axis and a reach. Its level is then the glow of a point light
+//!   (`level - distance`) raised to [`cone_level`] inside the cone: `PEAK * (1 - (d / reach)^2)` times a smooth angular falloff
+//!   (`smoothstep(COS_OUTER, COS_INNER, cos angle)`, a soft edge from 11 to 32 degrees off the axis), 0 behind the light. A cone is one entry of the
+//!   at most [`MAX_LIGHTS`]; the shader pays one dot product and one smoothstep per vertex for it. No occlusion, as for the points.
 
 /// The most lights a frame has (one bit each in a section's mask word).
 pub const MAX_LIGHTS: usize = 32;
 /// The brightest level (the lightmap's 15).
 pub const MAX_LEVEL: f32 = 15.0;
 
-/// One light: a world position and the level it shines at its centre (it reaches `level` blocks).
+/// The brightest level of a cone (on its axis at the light).
+pub const CONE_PEAK: f32 = 15.0;
+/// The cosine of the angle off the axis where a cone's light ends (32 degrees).
+pub const COS_OUTER: f32 = 0.848_048_1;
+/// The cosine of the angle off the axis up to which a cone is at full strength (11 degrees).
+pub const COS_INNER: f32 = 0.981_627_2;
+/// The longest reach of a cone.
+pub const MAX_REACH: f32 = 64.0;
+
+/// A light that shines in one direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cone {
+    /// The axis (a unit vector).
+    pub dir: [f32; 3],
+    /// How far the cone reaches along the axis, in blocks.
+    pub reach: f32,
+}
+
+/// One light: a world position and the level it shines at its centre (it reaches `level` blocks), and optionally a cone out of the same point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DynLight {
     pub pos: [f64; 3],
     pub level: f32,
+    pub cone: Option<Cone>,
+}
+
+impl DynLight {
+    /// A point light.
+    pub fn point(pos: [f64; 3], level: f32) -> DynLight {
+        DynLight { pos, level, cone: None }
+    }
+
+    /// The radius of the sphere that holds everything the light reaches.
+    pub fn radius(&self) -> f32 {
+        self.cone.map_or(self.level, |c| c.reach.max(self.level))
+    }
+}
+
+/// `smoothstep(e0, e1, x)` as WGSL has it (`e0 > e1` works: the curve runs down).
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The level of a cone at `v`, the vector from the light to the point: 0 past the reach or behind the light, else
+/// `CONE_PEAK * (1 - (d / reach)^2) * smoothstep(COS_OUTER, COS_INNER, cos)`. This is the shader's cone branch.
+pub fn cone_level(v: [f32; 3], axis: [f32; 3], reach: f32) -> f32 {
+    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if reach <= 0.0 || d >= reach {
+        return 0.0;
+    }
+    let cos = if d > 1.0e-4 { (v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / d } else { 1.0 };
+    let t = d / reach;
+    CONE_PEAK * (1.0 - t * t) * smoothstep(COS_OUTER, COS_INNER, cos)
 }
 
 /// The lights of a frame.
@@ -33,13 +86,29 @@ impl DynLights {
             .iter()
             .filter(|l| l.level > 0.0 && l.level.is_finite() && l.pos.iter().all(|v| v.is_finite()))
             .take(MAX_LIGHTS)
-            .map(|l| DynLight { pos: l.pos, level: l.level.min(MAX_LEVEL) })
+            .map(|l| DynLight { pos: l.pos, level: l.level.min(MAX_LEVEL), cone: l.cone.and_then(clean_cone) })
             .collect();
         DynLights { lights }
     }
 
     pub fn is_empty(&self) -> bool {
         self.lights.is_empty()
+    }
+
+    /// The uniform block's cones: the axis in x, y, z and the reach in w; a point light's entry is 0 (the shader's "no cone").
+    pub fn pack_cones(&self) -> [[f32; 4]; MAX_LIGHTS] {
+        let mut out = [[0f32; 4]; MAX_LIGHTS];
+        for (o, l) in out.iter_mut().zip(&self.lights) {
+            if let Some(c) = l.cone {
+                *o = [c.dir[0], c.dir[1], c.dir[2], c.reach];
+            }
+        }
+        out
+    }
+
+    /// Whether any light is a cone.
+    pub fn has_cones(&self) -> bool {
+        self.lights.iter().any(|l| l.cone.is_some())
     }
 
     pub fn len(&self) -> usize {
@@ -62,7 +131,7 @@ impl DynLights {
     /// The sections (chunk coordinates) whose box the sphere of light `i` touches, at most 27.
     pub fn touched_sections(&self, i: usize) -> Vec<(i32, i32, i32)> {
         let l = &self.lights[i];
-        let r = f64::from(l.level);
+        let r = f64::from(l.radius());
         let range = |c: f64| (((c - r).floor() as i32) >> 4, ((c + r).floor() as i32) >> 4);
         let (x0, x1) = range(l.pos[0]);
         let (y0, y1) = range(l.pos[1]);
@@ -86,7 +155,7 @@ impl DynLights {
         let origin = [key.0.wrapping_mul(16), key.1.wrapping_mul(16), key.2.wrapping_mul(16)];
         let mut m = 0;
         for (i, l) in self.lights.iter().enumerate() {
-            if sphere_touches_box(l.pos, f64::from(l.level), origin) {
+            if sphere_touches_box(l.pos, f64::from(l.radius()), origin) {
                 m |= 1 << i;
             }
         }
@@ -116,14 +185,32 @@ pub fn sphere_touches_box(c: [f64; 3], r: f64, origin: [i32; 3]) -> bool {
 /// The shader's dynamic level at a camera-relative point for the lights in `packed` that the `mask` has: `max over i of (level_i - distance_i)`, clamped at 0
 /// (the vertex shader multiplies it by 16 and raises the block light to it). The distance is euclidean, with no occlusion.
 pub fn shader_level(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], mask: u32) -> f32 {
+    shader_level_cones(rel, packed, &[[0f32; 4]; MAX_LIGHTS], mask)
+}
+
+/// [`shader_level`] with the cones of [`DynLights::pack_cones`]: a light whose cone entry has a reach is also the brighter of its glow and its cone.
+pub fn shader_level_cones(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], cones: &[[f32; 4]; MAX_LIGHTS], mask: u32) -> f32 {
     let mut d = 0f32;
     for (i, l) in packed.iter().enumerate() {
         if mask >> i & 1 != 0 {
-            let (dx, dy, dz) = (rel[0] - l[0], rel[1] - l[1], rel[2] - l[2]);
-            d = d.max(l[3] - (dx * dx + dy * dy + dz * dz).sqrt());
+            let v = [rel[0] - l[0], rel[1] - l[1], rel[2] - l[2]];
+            d = d.max(l[3] - (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
+            let c = cones[i];
+            if c[3] > 0.0 {
+                d = d.max(cone_level(v, [c[0], c[1], c[2]], c[3]));
+            }
         }
     }
     d
+}
+
+/// A cone as the block keeps it: a finite unit axis (normalised here) and a reach in `(0, MAX_REACH]`; None for a cone that cannot shine.
+fn clean_cone(c: Cone) -> Option<Cone> {
+    let len = (c.dir[0] * c.dir[0] + c.dir[1] * c.dir[1] + c.dir[2] * c.dir[2]).sqrt();
+    if !c.reach.is_finite() || c.reach <= 0.0 || !len.is_finite() || len < 1.0e-6 {
+        return None;
+    }
+    Some(Cone { dir: [c.dir[0] / len, c.dir[1] / len, c.dir[2] / len], reach: c.reach.min(MAX_REACH) })
 }
 
 #[cfg(test)]
@@ -131,7 +218,103 @@ mod tests {
     use super::*;
 
     fn light(x: f64, y: f64, z: f64, level: f32) -> DynLight {
-        DynLight { pos: [x, y, z], level }
+        DynLight::point([x, y, z], level)
+    }
+
+    fn cone_light(x: f64, y: f64, z: f64, glow: f32, dir: [f32; 3], reach: f32) -> DynLight {
+        DynLight { pos: [x, y, z], level: glow, cone: Some(Cone { dir, reach }) }
+    }
+
+    #[test]
+    fn a_cone_is_bright_on_the_axis_soft_at_the_edge_and_dark_behind_and_past_its_reach() {
+        let axis = [0.0, 0.0, 1.0];
+        // at the light and on the axis: the peak; the falloff is 1 - (d / reach)^2
+        assert_eq!(cone_level([0.0, 0.0, 0.0], axis, 20.0), CONE_PEAK);
+        assert!((cone_level([0.0, 0.0, 10.0], axis, 20.0) - 15.0 * 0.75).abs() < 1e-4);
+        assert!((cone_level([0.0, 0.0, 19.0], axis, 20.0) - 15.0 * (1.0 - 0.9025)).abs() < 1e-4);
+        assert_eq!(cone_level([0.0, 0.0, 20.0], axis, 20.0), 0.0, "the reach is where it ends");
+        assert_eq!(cone_level([0.0, 0.0, 25.0], axis, 20.0), 0.0);
+        // behind the light and at right angles: nothing
+        assert_eq!(cone_level([0.0, 0.0, -3.0], axis, 20.0), 0.0);
+        assert_eq!(cone_level([5.0, 0.0, 0.0], axis, 20.0), 0.0);
+        // the soft edge: full strength inside 11 degrees, nothing from 32, in between monotonically falling
+        let at = |deg: f32| cone_level([deg.to_radians().sin() * 10.0, 0.0, deg.to_radians().cos() * 10.0], axis, 20.0);
+        let full = 15.0 * 0.75;
+        assert!((at(5.0) - full).abs() < 1e-3 && (at(11.0) - full).abs() < 1e-2, "{} {}", at(5.0), at(11.0));
+        assert!(at(32.5) < 1e-3, "{}", at(32.5));
+        let mut last = at(11.0);
+        for deg in 12..=32 {
+            let l = at(deg as f32);
+            assert!(l <= last + 1e-4, "{deg}: {l} > {last}");
+            last = l;
+        }
+        assert!(at(21.0) > 0.2 * full && at(21.0) < 0.8 * full, "about half at the middle of the edge: {}", at(21.0));
+        // a degenerate reach shines nowhere
+        assert_eq!(cone_level([0.0, 0.0, 1.0], axis, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_reach_of_the_three_helmet_levels_is_where_the_light_ends() {
+        for reach in [12.0f32, 20.0, 28.0] {
+            let on_axis = |d: f32| cone_level([0.0, 0.0, d], [0.0, 0.0, 1.0], reach);
+            assert!(on_axis(reach * 0.5) > 10.0, "{reach}: still bright at half");
+            assert!(on_axis(reach * 0.95) < 2.0 && on_axis(reach * 0.95) > 0.0);
+            assert_eq!(on_axis(reach), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_cone_light_keeps_its_glow_all_round_and_a_point_light_has_no_cone_entry() {
+        let l = DynLights::new(&[cone_light(0.0, 0.0, 0.0, 6.0, [0.0, 0.0, 2.0], 20.0), light(50.0, 0.0, 0.0, 14.0)]);
+        // (the axis is normalised)
+        assert_eq!(l.lights()[0].cone.unwrap().dir, [0.0, 0.0, 1.0]);
+        let p = l.pack((0.0, 0.0, 0.0));
+        let c = l.pack_cones();
+        assert_eq!(c[0], [0.0, 0.0, 1.0, 20.0]);
+        assert_eq!(c[1], [0.0; 4]);
+        assert!(l.has_cones() && !DynLights::new(&[light(0.0, 0.0, 0.0, 3.0)]).has_cones());
+        // behind it the glow remains: 6 - 2 = 4; in front the cone wins: 15 * (1 - 0.01) at 2 blocks
+        assert_eq!(shader_level_cones([0.0, 0.0, -2.0], &p, &c, 0b01), 4.0);
+        assert!((shader_level_cones([0.0, 0.0, 2.0], &p, &c, 0b01) - 15.0 * 0.99).abs() < 1e-4);
+        // a point light beside it still lights by distance, and the cone's bit decides whether the cone counts
+        assert_eq!(shader_level_cones([50.0, 0.0, 0.0], &p, &c, 0b11), 14.0);
+        assert_eq!(shader_level_cones([0.0, 0.0, 10.0], &p, &c, 0b10), 0.0);
+        assert!(shader_level_cones([0.0, 0.0, 10.0], &p, &c, 0b01) > 7.0);
+        // without the cone block the point formula is what it was
+        assert_eq!(shader_level([0.0, 0.0, 2.0], &p, 0b01), 4.0);
+    }
+
+    #[test]
+    fn a_broken_cone_is_dropped_and_a_long_one_is_capped_and_its_sphere_is_its_reach() {
+        let bad = [
+            cone_light(0.0, 0.0, 0.0, 5.0, [0.0, 0.0, 0.0], 10.0),
+            cone_light(0.0, 0.0, 0.0, 5.0, [f32::NAN, 0.0, 1.0], 10.0),
+            cone_light(0.0, 0.0, 0.0, 5.0, [0.0, 0.0, 1.0], 0.0),
+            cone_light(0.0, 0.0, 0.0, 5.0, [0.0, 0.0, 1.0], f32::INFINITY),
+        ];
+        let l = DynLights::new(&bad);
+        assert_eq!(l.len(), 4, "the glow still shines");
+        assert!(l.lights().iter().all(|l| l.cone.is_none() && l.radius() == 5.0));
+        let long = DynLights::new(&[cone_light(8.0, 8.0, 8.0, 5.0, [1.0, 0.0, 0.0], 500.0)]);
+        assert_eq!(long.lights()[0].cone.unwrap().reach, MAX_REACH);
+        // a level 28 cone touches more than the 27 sections of a point light, and the walk is still the brute force
+        let c = DynLights::new(&[cone_light(8.0, 70.0, 8.0, 7.0, [0.0, 0.0, 1.0], 28.0)]);
+        assert_eq!(c.lights()[0].radius(), 28.0);
+        let mut walked = c.touched_sections(0);
+        walked.sort_unstable();
+        let mut brute = Vec::new();
+        for cx in -6..=6 {
+            for cy in -2..=9 {
+                for cz in -6..=6 {
+                    if c.section_mask((cx, cy, cz)) != 0 {
+                        brute.push((cx, cy, cz));
+                    }
+                }
+            }
+        }
+        brute.sort_unstable();
+        assert_eq!(walked, brute);
+        assert!(walked.len() > 27);
     }
 
     #[test]

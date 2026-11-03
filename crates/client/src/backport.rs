@@ -140,6 +140,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
         _ if key.starts_with("tile.bp.") => crate::backport_blocks::lang_default(key),
         "enchantment.lootBonusFishing" => Some("Luck of the Sea"),
         "enchantment.fishingSpeed" => Some("Lure"),
+        mc_core::illum::KEY => Some(mc_core::illum::NAME),
         _ => None,
     }
 }
@@ -149,6 +150,7 @@ pub fn enchantment_key(id: i32) -> Option<&'static str> {
     match id {
         61 => Some("enchantment.lootBonusFishing"),
         62 => Some("enchantment.fishingSpeed"),
+        mc_core::illum::ID => Some(mc_core::illum::KEY),
         _ => None,
     }
 }
@@ -206,7 +208,14 @@ pub static FISHING_BOOKS: [ItemGui; 6] = [
     book!(62, 3, "enchantment.fishingSpeed", "enchantment.level.3"),
 ];
 
-/// The GUI data of a stack the 1.6.4 table does not have: the wet sponge and the fishing books.
+/// The enchanted books of Illumination (8), levels 1 to 3 (LIGHT-HELMET, `illumination_enchant`).
+pub static ILLUMINATION_BOOKS: [ItemGui; 3] = [
+    book!(8, 1, "enchantment.illumination", "enchantment.level.1"),
+    book!(8, 2, "enchantment.illumination", "enchantment.level.2"),
+    book!(8, 3, "enchantment.illumination", "enchantment.level.3"),
+];
+
+/// The GUI data of a stack the 1.6.4 table does not have: the wet sponge, the fishing books and the Illumination books.
 pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'static ItemGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::item_gui(id, meta);
@@ -218,6 +227,9 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
         let (e, l) = ench?;
         if (61..=62).contains(&e) && (1..=3).contains(&l) {
             return Some(&FISHING_BOOKS[((e - 61) * 3 + l - 1) as usize]);
+        }
+        if e == mc_core::illum::ID && (1..=3).contains(&l) {
+            return Some(&ILLUMINATION_BOOKS[(l - 1) as usize]);
         }
     }
     None
@@ -248,6 +260,13 @@ pub fn with_extras(tab: i32, base: &[crate::item_gui_table::Entry]) -> Vec<crate
             for l in levels {
                 out.push((403, 0, Some((e, *l))));
             }
+        }
+    }
+    // (LIGHT-HELMET: the books of Illumination, where the process has the enchantment)
+    if matches!(tab, 5 | 7) && mc_core::illum::active() {
+        let levels: &[i32] = if tab == 5 { &[1, 2, 3] } else { &[3] };
+        for l in levels {
+            out.push((403, 0, Some((mc_core::illum::ID, *l))));
         }
     }
     out

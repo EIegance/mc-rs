@@ -161,6 +161,8 @@ fn main() {
         }
         std::sync::Arc::new(loaded.config)
     });
+    // the extension `illumination-enchant` (LIGHT-HELMET): the helmet enchantment Illumination is registered for this process (table, books, /enchant)
+    mc_core::illum::set_active(s.illumination_enchant);
     // the extension `breakable-bedrock` (BEDROCK-TNT): its parameter file sits next to server.properties, read only when the switch is on
     let breakable_bedrock = s.breakable_bedrock.then(|| {
         let loaded = mc_server::bedrock_config_file::load_or_create(&files.join(mc_server::bedrock_config_file::FILE_NAME)).unwrap_or_else(|errs| {

@@ -156,6 +156,9 @@ pub struct DedicatedSettings {
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): a lot of TNT breaks bedrock, parameters in `bedrock-tnt.properties`
     /// next to `server.properties`. Default TRUE (the user's; the core keeps `World.bedrock_tnt = None`); read (and never written back) only when the file has it.
     pub breakable_bedrock: bool,
+    /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
+    /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
+    pub illumination_enchant: bool,
     /// The extension `worldgen` (WG-A4; not a vanilla property): a NEW world gets a `worldgen/` folder with its own generator config
     /// (the preset in `worldgen-preset`, default `vanilla`); a world that exists keeps generating as before unless it has the folder.
     /// Default false (vanilla); read (and written back) only when the file has it.
@@ -280,6 +283,7 @@ impl DedicatedSettings {
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
         let breakable_bedrock = if p.contains("breakable-bedrock") { p.get_bool("breakable-bedrock", true) } else { true };
+        let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
@@ -342,6 +346,7 @@ impl DedicatedSettings {
             enchanting_rework,
             mob_difficulty,
             breakable_bedrock,
+            illumination_enchant,
             worldgen,
             worldgen_preset,
             worldgen_height,
@@ -654,6 +659,14 @@ worldgen-preset=rare-diamonds
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn illumination_enchant_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.illumination_enchant && !file.contains("illumination-enchant"), "{file}");
+        assert!(!read_text(b"illumination-enchant=false\n").0.illumination_enchant);
+        assert!(read_text(b"illumination-enchant=true\n").0.illumination_enchant);
     }
 
     #[test]
