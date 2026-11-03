@@ -769,3 +769,102 @@ fn msaa_never_reads_past_the_sprite_at_a_partly_covered_edge() {
     assert!(row[edge + 1..].iter().all(|c| c[1] == 255), "and the pixels after it are whole: {row:?}");
     rig.finish();
 }
+
+/// A texture of `w` x 1 texels (nearest filtering) bound to unit 0, the texture state on.
+fn strip_texture(rig: &Rig, texels: &[[u8; 4]]) {
+    let e = &rig.emu;
+    let data: Vec<u8> = texels.iter().flatten().copied().collect();
+    let mut name = [0u32; 1];
+    unsafe {
+        e.Enable(gl::TEXTURE_2D);
+        e.GenTextures(1, name.as_mut_ptr());
+        e.BindTexture(gl::TEXTURE_2D, name[0]);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
+        e.PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, texels.len() as i32, 1, 0, gl::RGBA, gl::UNSIGNED_BYTE, data.as_ptr() as *const _);
+        e.Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}
+
+/// A quad of the full height of the picture from `x0` to `x1` showing the texture coordinates `u0` .. `u1`.
+fn strip_quad(rig: &Rig, x0: f32, x1: f32, u0: f32, u1: f32) {
+    let e = &rig.emu;
+    unsafe {
+        e.Begin(gl::QUADS);
+        e.TexCoord2f(u0, 0.0);
+        e.Vertex3f(x0, 0.0, 0.0);
+        e.TexCoord2f(u1, 0.0);
+        e.Vertex3f(x1, 0.0, 0.0);
+        e.TexCoord2f(u1, 1.0);
+        e.Vertex3f(x1, 96.0, 0.0);
+        e.TexCoord2f(u0, 1.0);
+        e.Vertex3f(x0, 96.0, 0.0);
+        e.End();
+    }
+}
+
+/// F2b: a cut-out texture drawn by the emulator (an item's sprite, a pane): the left texel red, the right one transparent, the texel edge at x = 30.25.
+fn emu_cutout_frame(rig: &Rig) -> Vec<u8> {
+    rig.begin();
+    rig.setup_2d();
+    rig.world_begin();
+    rig.setup_2d();
+    strip_texture(rig, &[[255, 0, 0, 255], [255, 0, 0, 0]]);
+    unsafe {
+        rig.emu.Enable(gl::ALPHA_TEST);
+        rig.emu.AlphaFunc(gl::GREATER, 0.1);
+    }
+    strip_quad(rig, 10.0, 50.5, 0.0, 1.0);
+    rig.world_done();
+    let p = rig.read();
+    rig.end();
+    p
+}
+
+#[test]
+fn msaa_gives_the_texel_edge_of_an_emulated_cutout_a_soft_pixel_and_without_it_the_edge_is_hard() {
+    let Some(off) = Rig::new(AaMode::Off) else { return };
+    let p = emu_cutout_frame(&off);
+    assert_eq!(px(&p, 29, 48)[..3], [255, 0, 0], "inside the opaque texel");
+    assert_eq!(px(&p, 30, 48)[..3], [0, 0, 0], "the pixel whose centre is in the transparent texel is cut");
+    assert_eq!(px(&p, 31, 48)[..3], [0, 0, 0]);
+    off.finish();
+    for want in [AaMode::Msaa(2), AaMode::Msaa(4), AaMode::Msaa(8)] {
+        let Some(rig) = Rig::new(want) else { return };
+        let p = emu_cutout_frame(&rig);
+        assert_eq!(px(&p, 29, 48)[..3], [255, 0, 0], "{want:?}: inside the opaque texel");
+        assert!(is_soft(px(&p, 30, 48)), "{want:?}: the edge pixel is partly covered: {:?}", px(&p, 30, 48));
+        assert_eq!(px(&p, 31, 48)[..3], [0, 0, 0], "{want:?}: the transparent texel shows nothing");
+        // the colour of the transparent texel never shows, and the quad's left edge (a polygon edge at x = 10) is as before
+        assert_eq!(px(&p, 20, 48)[..3], [255, 0, 0]);
+        assert_eq!(px(&p, 5, 48)[..3], [0, 0, 0]);
+        rig.finish();
+    }
+}
+
+#[test]
+fn msaa_never_shows_a_wrong_tile_at_the_seam_of_two_emulated_quads() {
+    // Tiles of an atlas: red | blue | green. Two quads meet at x = 40.3: the left shows the red tile, the right the green one. A pixel at the seam is
+    // mixed of red and green only; a texture coordinate extrapolated to the pixel centre (outside the quad) would read the blue tile between them.
+    for want in [AaMode::Off, AaMode::Msaa(2), AaMode::Msaa(4), AaMode::Msaa(8)] {
+        let Some(rig) = Rig::new(want) else { return };
+        rig.begin();
+        rig.setup_2d();
+        rig.world_begin();
+        rig.setup_2d();
+        strip_texture(&rig, &[[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]]);
+        strip_quad(&rig, 10.0, 40.3, 0.0, 1.0 / 3.0);
+        strip_quad(&rig, 40.3, 80.0, 2.0 / 3.0, 1.0);
+        rig.world_done();
+        let p = rig.read();
+        rig.end();
+        for y in [10, 48, 80] {
+            let wrong = (8..82).filter(|&x| px(&p, x, y)[2] != 0).count();
+            assert_eq!(wrong, 0, "{want:?}: pixels with blue in row {y}");
+        }
+        assert_eq!(px(&p, 20, 48)[..3], [255, 0, 0]);
+        assert_eq!(px(&p, 60, 48)[..3], [0, 255, 0]);
+        rig.finish();
+    }
+}

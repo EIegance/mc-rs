@@ -106,24 +106,28 @@ fn fix_sample_mask(words: &[u32]) -> Vec<u32> {
     const BUILT_IN: u32 = 11;
     const SAMPLE_MASK: u32 = 20;
     let inst = |at: usize| ((words[at] >> 16) as usize, words[at] & 0xffff);
-    // the variable decorated SampleMask
-    let mut var = None;
+    // the variables decorated SampleMask (one per entry point that outputs a mask)
+    let mut vars: Vec<u32> = Vec::new();
     let mut at = 5;
     while at < words.len() {
         let (count, op) = inst(at);
         assert!(count > 0, "a broken SPIR-V instruction");
         if op == OP_DECORATE && count == 4 && words[at + 2] == BUILT_IN && words[at + 3] == SAMPLE_MASK {
-            var = Some(words[at + 1]);
+            vars.push(words[at + 1]);
         }
         at += count;
     }
-    let Some(var) = var else { return words.to_vec() };
+    if vars.is_empty() {
+        return words.to_vec();
+    }
     // the id of its pointer type
     let mut ptr_ty = 0;
     let mut at = 5;
     while at < words.len() {
         let (count, op) = inst(at);
-        if op == OP_VARIABLE && words[at + 2] == var {
+        if op == OP_VARIABLE && vars.contains(&words[at + 2]) {
+            // (naga gives every mask output the same pointer type)
+            assert!(ptr_ty == 0 || ptr_ty == words[at + 1], "SampleMask variables of different types");
             ptr_ty = words[at + 1];
         }
         at += count;
@@ -146,14 +150,14 @@ fn fix_sample_mask(words: &[u32]) -> Vec<u32> {
             out.extend_from_slice(&[4 << 16 | OP_CONSTANT, uint, c1, 1]);
             out.extend_from_slice(&[4 << 16 | OP_TYPE_ARRAY, arr, uint, c1]);
             out.extend_from_slice(&[4 << 16 | OP_TYPE_POINTER, parr, ins[2], arr]);
-        } else if op == OP_VARIABLE && ins[2] == var {
+        } else if op == OP_VARIABLE && vars.contains(&ins[2]) {
             let mut v = ins.to_vec();
             v[1] = parr;
             out.extend_from_slice(&v);
-        } else if op == OP_STORE && ins[1] == var {
+        } else if op == OP_STORE && vars.contains(&ins[1]) {
             let chain = next;
             next += 1;
-            out.extend_from_slice(&[5 << 16 | OP_ACCESS_CHAIN, ptr_ty, chain, var, c0]);
+            out.extend_from_slice(&[5 << 16 | OP_ACCESS_CHAIN, ptr_ty, chain, ins[1], c0]);
             let mut store = ins.to_vec();
             store[1] = chain;
             out.extend_from_slice(&store);

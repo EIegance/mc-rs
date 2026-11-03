@@ -353,10 +353,12 @@ pub fn create_pipeline(
                 (false, _) if key.cloud => c"vs_cloud",
                 (false, _) => c"vs_main",
             }),
-        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(if key.bindless && key.instanced {
-            c"fs_inst_b"
-        } else {
-            c"fs_main"
+        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(match (key.bindless && key.instanced, key.samples > 1) {
+            (true, false) => c"fs_inst_b",
+            // (F2b: into a multisampled target the alpha test runs per sample, see `fs_main_ms` of emu.wgsl)
+            (true, true) => c"fs_inst_b_ms",
+            (false, false) => c"fs_main",
+            (false, true) => c"fs_main_ms",
         }),
     ];
     let mut bindings = vec![vk::VertexInputBindingDescription { binding: 0, stride: 32, input_rate: vk::VertexInputRate::VERTEX }];
