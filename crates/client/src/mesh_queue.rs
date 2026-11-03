@@ -260,6 +260,77 @@ struct Settle {
     ring: bool,
 }
 
+/// PERF-GEN: the visible flags of one column, as [`VisibleMemo`] keeps them.
+#[derive(Clone, Copy, Default)]
+struct MemoEntry {
+    epoch: u32,
+    x: i32,
+    z: i32,
+    /// The column has flags (else every section of it reads visible).
+    has: bool,
+    /// Bit `i`: the flag of the section `i` above the span's bottom.
+    mask: u64,
+}
+
+const MEMO_BITS: u32 = 13;
+
+thread_local! {
+    /// The memo's table, kept between passes (it is 8192 entries) with the number of the last memo made.
+    static MEMO: std::cell::RefCell<(Vec<std::cell::Cell<MemoEntry>>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// PERF-GEN: `MeshQueue::is_visible` for a terrain pass, which asks it for every section with a list (some 12 000 at 32 chunks), the sections of
+/// a column far apart in the nearest-first order: the flags of a column are read once, as a mask, into a small table that stays in the cache,
+/// and the column's other sections read the table. The answers are `is_visible`'s; the flags must not change while the memo lives (it borrows
+/// the queue).
+pub struct VisibleMemo<'a> {
+    q: &'a MeshQueue,
+    table: Vec<std::cell::Cell<MemoEntry>>,
+    epoch: u32,
+}
+
+impl Drop for VisibleMemo<'_> {
+    fn drop(&mut self) {
+        let table = std::mem::take(&mut self.table);
+        MEMO.with(|m| m.borrow_mut().0 = table);
+    }
+}
+
+impl VisibleMemo<'_> {
+    /// `MeshQueue::is_visible(key)`.
+    #[inline]
+    pub fn is_visible(&self, key: Key) -> bool {
+        let (x, z) = (key.0, key.2);
+        let h = ((x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77)).wrapping_mul(0xC2B2_AE3D) >> (32 - MEMO_BITS);
+        let cell = &self.table[h as usize];
+        let mut e = cell.get();
+        if e.epoch != self.epoch || e.x != x || e.z != z {
+            e = MemoEntry { epoch: self.epoch, x, z, has: false, mask: 0 };
+            if let Some(c) = self.q.state.get(&(x, z)) {
+                e.has = true;
+                e.mask = c.iter().take((self.q.sy_count as usize).min(MAX_SY)).enumerate().fold(0u64, |m, (i, st)| m | u64::from(st.visible) << i);
+            }
+            cell.set(e);
+        }
+        !e.has || !self.q.in_span(key.1) || (e.mask >> self.q.iy(key.1)) & 1 != 0
+    }
+}
+
+impl MeshQueue {
+    /// A [`VisibleMemo`] of the flags as they are now.
+    pub fn visible_memo(&self) -> VisibleMemo<'_> {
+        let (mut table, epoch) = MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            m.1 = m.1.wrapping_add(1);
+            (std::mem::take(&mut m.0), m.1)
+        });
+        if table.is_empty() {
+            table.resize_with(1 << MEMO_BITS, Default::default);
+        }
+        VisibleMemo { q: self, table, epoch }
+    }
+}
+
 /// The bounds `RenderChunk.setOrigin` computes: the section grown by 6 blocks (`float` 6.0).
 pub fn bounds(key: Key) -> ([f64; 3], [f64; 3]) {
     let (x, y, z) = (key.0 * 16, key.1 * 16, key.2 * 16);
@@ -1554,6 +1625,33 @@ impl Candidate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_visible_memo_answers_as_is_visible_does() {
+        let mut q = MeshQueue::new(16);
+        // 10 000 columns (more than the memo's 8192 entries, so some share an entry), every section of each
+        let keys: Vec<Key> = (-100..100).step_by(2).flat_map(|x| (-100..100).step_by(2).flat_map(move |z| (0..16).map(move |y| (x, y, z)))).collect();
+        let flag = |k: Key| (k.0 * 7 + k.1 * 13 + k.2 * 3).rem_euclid(5) < 2;
+        // a few rounds of the culling spread the flags (a section is tested every 16th round while it reads visible)
+        for _ in 0..40 {
+            q.cull(keys.iter().copied(), flag);
+        }
+        assert!(keys.iter().any(|&k| !q.is_visible(k)) && keys.iter().any(|&k| q.is_visible(k)));
+        let extra = [(101, 3, 101), (0, -5, 0), (0, 40, 0), (1, 2, 1)];
+        for _ in 0..2 {
+            let memo = q.visible_memo();
+            for &k in keys.iter().chain(extra.iter()).chain(keys.iter().rev()) {
+                assert_eq!(memo.is_visible(k), q.is_visible(k), "{k:?}");
+            }
+        }
+        // a flag changed between two memos is seen by the second
+        let k = keys[1000];
+        let before = q.is_visible(k);
+        assert_eq!(q.visible_memo().is_visible(k), before);
+        q.recycle_section(k, true);
+        assert!(!q.is_visible(k));
+        assert!(!q.visible_memo().is_visible(k));
+    }
+
     use super::*;
     use mc_core::pos_hash::PosSet as HashSet;
 

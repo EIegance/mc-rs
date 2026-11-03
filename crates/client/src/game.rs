@@ -2887,7 +2887,11 @@ impl Game {
         };
         self.renderer.set_fog_cull(fog_cull);
         self.update_dyn_lights(ctx, cam, partial, &frustum);
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
+        crate::frame_log::span("terrain", || {
+            // (PERF-GEN: the opaque pass asks the flag of every section with a list; the memo reads a column's flags once)
+            let memo = self.mesh.visible_memo();
+            self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| memo.is_visible(k))
+        });
         self.reset_recycled_sections();
         if late_sky {
             // the state the sky found before the terrain: the lightmap off, the sky's fog; afterwards the terrain's again
