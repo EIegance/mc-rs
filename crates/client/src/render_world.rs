@@ -1146,7 +1146,7 @@ impl WorldRenderer {
         if self.async_sort.worker.is_none() {
             self.async_sort.worker = spawn_sort_worker();
         }
-        let Some(w) = self.async_sort.worker.as_ref() else { return false };
+        let Some(tx) = self.async_sort.worker.as_ref().map(|w| w.tx.clone()) else { return false };
         let a = &mut self.async_sort;
         let mut origins = std::mem::take(&mut a.spare_origins);
         origins.clear();
@@ -1157,7 +1157,7 @@ impl WorldRenderer {
             mask.push(u8::from(s.lists[0] != 0) | u8::from(s.lists[1] != 0) << 1);
         }
         let job = SortJob { gen: a.gen, cam, origins, mask: mask.clone(), order: self.sorted.clone() };
-        if w.tx.send(job).is_err() {
+        if tx.send(job).is_err() {
             a.worker = None;
             return false;
         }
