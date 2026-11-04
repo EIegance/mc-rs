@@ -190,6 +190,11 @@ impl ArtState {
         self.partial.len()
     }
 
+    /// The bytes held of a player's partial upload (names compare without case).
+    pub fn partial_len(&self, name: &str) -> Option<usize> {
+        self.partial.get(&name.to_ascii_lowercase()).map(|p| p.buf.len())
+    }
+
     fn may_upload(&self, who: &Who) -> bool {
         match self.cfg.uploads {
             Uploads::Everyone => true,
