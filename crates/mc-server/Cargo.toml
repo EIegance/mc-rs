@@ -12,6 +12,8 @@ mc-core = { path = "../mc-core" }
 # the parameter files' comments (the schema the Server Manager shows); data only, no dependencies of its own
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 mc-net = { path = "../mc-net" }
+# VOICE V2: the relay, the datagram codec and the routing; no audio chain (the server never decodes audio)
+mc-voice = { path = "../mc-voice", default-features = false }
 mc-worldgen-config = { path = "../mc-worldgen-config" }
 mc-content = { path = "../mc-content" }
 # SRV-UPDATE: serves the signed client update in `updates/` on the game port

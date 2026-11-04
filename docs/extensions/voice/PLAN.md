@@ -121,8 +121,8 @@ Client page **Voice Chat** (child of Music & Sounds; also a button of the in-gam
 | `voice_mic_device` / `voice_output_device` | list | system default | Live (reopens device) |
 | `voice_activation_db` | slider -80..0 dBFS | -50 | Live |
 | `voice_mic_gain` | % 0-400 | 100 | Live |
-| `voice_denoise` | toggle | on | Live |
-| `voice_agc` | toggle | off | Live |
+| `voice_denoise` | toggle | **off** (user 2026-11-03: "it's not needed"; optional, no RNNoise state or CPU while off) | Live |
+| `voice_agc` | toggle | off (optional, same: nothing allocated while off) | Live |
 | `voice_bitrate` | 16 / 24 / 32 / 48 kbit/s | 24 | Live (server cap wins) |
 | `voice_stereo` (3D panning) | toggle | on | Live |
 | `voice_underwater` | toggle | on | Live |
@@ -217,3 +217,9 @@ Extension lane (no oracle): unit tests + harnesses, `preland --quick` per slice;
   shared reverb, SPSC ring, network simulator, `voice_loopback` harness), streaming sources and the Voice category (`sound_voice`) in the client mixer, the PTT key `key.voice` (V),
   nine `voice_*` registry rows, mic select and mic test (loopback through the mixer). Deviations from section 3: `unsafe-libopus` instead of `opus`/`audiopus_sys`, own resampler
   instead of `rubato`, own ring instead of `ringbuf`. No packet: no COMPAT bump. Next: V2 (must settle the V clash with the orbit camera key).
+- **V2 done (2026-11-03, first playable; decisions: `docs/decisions/pending/voice-v2.md`)**: `mc_voice::{wire, control, route, relay, link}` (ChaCha20-Poly1305 datagrams with a
+  replay window, the `MCRS|Voice` Hello / Ready / Transport messages, range / dimension routing, the relay thread, the client link with the automatic TCP fallback), packet 248
+  `VoiceFrame`, the server's `voice_net` (REGISTER -> Hello with a per-connection key, a tick snapshot of the players, the fallback queue), server rows `voice-enabled|port|range|
+  shout-range|max-bitrate` (Server Manager page "Voice Chat"; LAN worlds: client row `voice_lan`), the client's session bridge, per-speaker mixer streams at the speakers' places, a
+  minimal speaking indicator, `mc_update::COMPAT` 11. V is push-to-talk only: the orbit camera moved to F4, Deposit to G (stored V binds migrate). Noise suppression and Auto Gain are
+  optional and off by default. `voice_relay_bench` measures the transport cost. Next: V3 (Voice screen, head icons, per-player volume).

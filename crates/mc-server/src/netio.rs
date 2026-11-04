@@ -85,7 +85,7 @@ pub fn is_queued(id: u8) -> bool {
 }
 
 /// The ids a client may send (`Packet.register(id, s2c, c2s, ..)` with `c2s`): any other id is "Bad packet id", an exception of the reader.
-const C2S: [u8; 32] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 244, 245, 250, 252, 254, 255];
+const C2S: [u8; 33] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 244, 245, 248, 250, 252, 254, 255];
 
 /// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
 pub fn strip_formatting(s: &str) -> String {
@@ -163,6 +163,8 @@ impl Listener {
     /// [`Listener::poll`] with the tick the packets read are queued for: the next one between ticks; inside a tick's connection phase
     /// (the integrated server's `ListenThread.tick()`) the tick that is running, whose handlers come right after.
     pub fn poll_at(&mut self, server: &mut Server, next_tick: i32) {
+        // VOICE: the relay's frames for listeners on the TCP fallback go to their outboxes before the sockets are written (nothing with voice off)
+        server.net().voice_pump();
         while let Ok((stream, a)) = self.listener.accept() {
             let _ = stream.set_nonblocking(true);
             let _ = stream.set_nodelay(true);
@@ -435,6 +437,13 @@ impl Listener {
                 }
                 // (`handlePlayerRespawn` does nothing)
                 9 => {}
+                // VOICE: a frame of the TCP fallback goes straight to the relay thread (not through the tick); ignored with voice off
+                mc_net::voice_packet::ID => {
+                    if let Some(conn) = c.player {
+                        let frame: mc_net::voice_packet::VoiceFrame = parse(raw);
+                        server.net().voice_tcp_frame(conn, &frame);
+                    }
+                }
                 // the packets of the login (and a ping) have no handler in the game: `handleUnknownPacket` kicks
                 1 | 2 | 252 | 254 => {
                     if let Some(eid) = c.player {

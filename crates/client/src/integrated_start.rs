@@ -225,7 +225,14 @@ impl App {
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
         // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
         let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::RENDER_DISTANCE_RANGE.1 } else { 0 };
+        // (VOICE: a LAN world runs the voice relay when Open to LAN happens, only if both `voice_enabled` and `voice_lan` are on; the dedicated defaults apply)
+        let voice_lan = {
+            let s = crate::voice::Settings::current();
+            let lan = crate::settings_store::with(|st| st.effective("voice_lan", &|name| std::env::var(name).ok())).is_some_and(|w| w == "on");
+            s.enabled && lan
+        };
         cfg.setup = Some(Box::new(move |net, _| {
+            net.voice_cfg = mc_server::voice_net::VoiceConfig { enabled: voice_lan, ..Default::default() };
             net.far_max = far_max;
             net.far_threads = 1;
             net.chunk_send_rate = chunk_send_rate;
