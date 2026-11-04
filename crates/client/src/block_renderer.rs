@@ -51,6 +51,7 @@ mod connected;
 mod generated;
 mod special;
 mod special2;
+mod stained_pane;
 
 /// `WorldView` as the chunk renderer sees it (`WorldRegion`): blocks, metadata, light colours, biomes.
 pub trait BlockView {

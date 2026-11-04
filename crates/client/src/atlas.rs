@@ -875,6 +875,27 @@ mod tests {
         eprintln!("atlas: {}x{} off, {}x{} with the tiles", off.width, off.height, both.width, both.height);
     }
 
+    #[test]
+    fn every_stained_glass_colour_gets_its_connected_tiles() {
+        use crate::ctm::CtmLevel;
+        let tile = |name: &str| Sprite {
+            name: name.into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0,
+            frames: vec![vec![0x80ff0000u32; 256]], frame_order: Vec::new(), anim: None, flip_h: false,
+        };
+        let mut sprites: Vec<Sprite> = crate::backport_blocks::stained_glass_sprites().iter().map(|n| tile(n)).collect();
+        sprites.push(tile("glass"));
+        assert_eq!(sprites.len(), 17);
+        // (off: none; glass and glass+panes: 47 tiles for the clear glass and for each colour - the pane takes the tiles of its glass)
+        assert!(ctm_variants(&sprites, CtmLevel::Off).is_empty());
+        for level in [CtmLevel::Glass, CtmLevel::GlassPanes] {
+            let v = ctm_variants(&sprites, level);
+            assert_eq!(v.len(), 17 * 47, "{level:?}");
+            for n in crate::backport_blocks::stained_glass_sprites() {
+                assert_eq!(v.iter().filter(|s| s.name.starts_with(&format!("{n}_ctm_"))).count(), 47, "{n}");
+            }
+        }
+    }
+
     /// The items atlas's layout against the original client's `atlas_items.txt` of a scene capture (when the golden exists).
     #[test]
     fn items_layout_matches_captured_atlas() {
