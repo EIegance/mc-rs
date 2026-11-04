@@ -1170,9 +1170,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Voice Chat"),
     tog("voice-groups", VoiceServer, "Groups", "true", Restart)
         .dedicated()
-        .hint("Players can make and join voice groups, with an optional password: members hear each other at any distance, and an isolated group only each other.")
+        .hint("Players can make and join voice groups (optional password); members hear each other at any distance.")
         .at(U::Server, "Voice Chat"),
-    tog("voice-group-cross-dimension", VoiceServer, "Groups Across Dimensions", "false", Restart)
+    tog("voice-group-cross-dimension", VoiceServer, "Cross-Dim Groups", "false", Restart)
         .dedicated()
         .hint("Members of a group hear each other even when one is in the Nether or the End.")
         .at(U::Server, "Voice Chat"),
