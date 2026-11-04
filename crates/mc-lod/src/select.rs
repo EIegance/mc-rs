@@ -127,6 +127,25 @@ fn walk(n: Node, p: &SelectParams, out: &mut Vec<Node>) {
     }
 }
 
+/// The pyramid the GPU walk needs: the wanted nodes (the leaves of the selection) and their ancestors up to `top`, ancestors first (coarsest level first), then
+/// the leaves nearest first. Each node once.
+pub fn pyramid(leaves: &[Node], top: u8) -> Vec<Node> {
+    let mut seen: HashSet<Node> = leaves.iter().copied().collect();
+    let mut above: Vec<Node> = Vec::new();
+    for &n in leaves {
+        for up in 1..=top.min(crate::MAX_LEVEL).saturating_sub(n.level) {
+            let a = n.ancestor(up);
+            if seen.insert(a) {
+                above.push(a);
+            }
+        }
+    }
+    above.sort();
+    above.sort_by_key(|n| std::cmp::Reverse(n.level));
+    above.extend_from_slice(leaves);
+    above
+}
+
 /// The sections of a node's column that can hold anything: the world is -128..512 blocks high (20 level-0 sections).
 pub fn column_y_range(level: u8) -> std::ops::RangeInclusive<i32> {
     let s = 32i32 << level;
@@ -200,6 +219,28 @@ impl Layers {
                     if x >= x0 && x < x0 + side && z >= z0 && z < z0 + side {
                         out.extend(s.iter().copied());
                     }
+                }
+            }
+        }
+        out
+    }
+
+    /// The pyramid kind of keeping: resident sections that are neither a leaf of the selection nor an ancestor of one (the finer ones under a leaf, and what left
+    /// the range or went under the real chunks): the walk on the GPU has no use for them, and the ancestors that stay are what it falls back to.
+    pub fn unwanted_pyramid(&self, leaves: &[Node]) -> Vec<SectionKey> {
+        let set: HashSet<Node> = leaves.iter().copied().collect();
+        let mut above: HashSet<Node> = HashSet::new();
+        for &w in leaves {
+            for up in 1..=(crate::MAX_LEVEL - w.level) {
+                above.insert(w.ancestor(up));
+            }
+        }
+        let mut out = Vec::new();
+        for (l, m) in self.levels.iter().enumerate() {
+            for (&(x, z), keys) in m {
+                let n = Node { level: l as u8, x, z };
+                if !set.contains(&n) && !above.contains(&n) {
+                    out.extend(keys.iter().copied());
                 }
             }
         }
@@ -372,6 +413,40 @@ mod tests {
         assert!(l.unwanted(&wanted).is_empty());
         assert_eq!(l.len(), 3);
         assert!(l.contains(key(1, 0, 0, 0)) && !l.contains(key(1, 0, 1, 0)));
+    }
+
+    #[test]
+    fn the_pyramid_lists_the_ancestors_first_and_each_node_once() {
+        let leaves = [Node { level: 0, x: 5, z: 5 }, Node { level: 0, x: 4, z: 5 }, Node { level: 2, x: 3, z: 1 }];
+        let p = pyramid(&leaves, 5);
+        let mut sorted = p.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), p.len(), "each once");
+        // the leaves, their parents (1: (2,2), 2: (1,1), ...) and L2 (3,1)'s ancestors up to level 5
+        assert!(p.contains(&Node { level: 5, x: 0, z: 0 }) && p.contains(&Node { level: 1, x: 2, z: 2 }));
+        assert_eq!(p.iter().filter(|n| n.level == 2).count(), 2, "L2 (1,1) and the leaf (3,1)");
+        // coarse first, the leaves last
+        let first_leaf = p.iter().position(|n| leaves.contains(n)).unwrap();
+        assert!(p[..first_leaf].windows(2).all(|w| w[0].level >= w[1].level));
+        assert_eq!(&p[p.len() - 3..], &leaves);
+    }
+
+    #[test]
+    fn the_pyramid_keeps_leaves_and_ancestors_and_drops_what_is_below_a_leaf() {
+        let mut l = Layers::default();
+        l.add(key(0, 0, 0, 0)); // a leaf
+        l.add(key(1, 0, 0, 0)); // its parent
+        l.add(key(3, 0, 0, 0)); // an ancestor
+        l.add(key(2, 4, 0, 4)); // a leaf
+        l.add(key(1, 8, 0, 8)); // under that leaf: unneeded
+        l.add(key(0, 9, 0, 9)); // elsewhere: unneeded
+        let leaves = [Node { level: 0, x: 0, z: 0 }, Node { level: 2, x: 4, z: 4 }];
+        let mut un = l.unwanted_pyramid(&leaves);
+        un.sort();
+        let mut want = vec![key(1, 8, 0, 8), key(0, 9, 0, 9)];
+        want.sort();
+        assert_eq!(un, want);
     }
 
     #[test]

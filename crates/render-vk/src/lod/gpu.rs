@@ -157,14 +157,16 @@ impl Gpu {
             let info = |b: &Buf| [vk::DescriptorBufferInfo::default().buffer(b.buffer).offset(0).range(b.size)];
             let (i0, i1, i2, i3, i5) = (info(&self.table), info(&binof), info(&ctl), info(&cmds), info(&self.nodes));
             let ub = [vk::DescriptorBufferInfo::default().buffer(self.uniform.buffer).offset(0).range(CULL_UNIFORM_BYTES as u64)];
-            let write = |binding: u32, ty: vk::DescriptorType, i: &[vk::DescriptorBufferInfo]| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(ty).buffer_info(i);
+            fn write_of<'a>(set: vk::DescriptorSet, binding: u32, ty: vk::DescriptorType, i: &'a [vk::DescriptorBufferInfo]) -> vk::WriteDescriptorSet<'a> {
+                vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(ty).buffer_info(i)
+            }
             let writes = [
-                write(0, vk::DescriptorType::STORAGE_BUFFER, &i0),
-                write(1, vk::DescriptorType::STORAGE_BUFFER, &i1),
-                write(2, vk::DescriptorType::STORAGE_BUFFER, &i2),
-                write(3, vk::DescriptorType::STORAGE_BUFFER, &i3),
-                write(4, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC, &ub),
-                write(5, vk::DescriptorType::STORAGE_BUFFER, &i5),
+                write_of(set, 0, vk::DescriptorType::STORAGE_BUFFER, &i0),
+                write_of(set, 1, vk::DescriptorType::STORAGE_BUFFER, &i1),
+                write_of(set, 2, vk::DescriptorType::STORAGE_BUFFER, &i2),
+                write_of(set, 3, vk::DescriptorType::STORAGE_BUFFER, &i3),
+                write_of(set, 4, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC, &ub),
+                write_of(set, 5, vk::DescriptorType::STORAGE_BUFFER, &i5),
             ];
             unsafe { d.update_descriptor_sets(&writes, &[]) };
             let stats = HostBuffer::new(&self.device, 64, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "lod pass stats")?;

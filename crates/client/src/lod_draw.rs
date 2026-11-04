@@ -19,7 +19,8 @@ mod real {
     use mc_lod::SectionKey;
     use render_vk::lod::{self, LodRenderer};
 
-    use crate::lod_render::{LodTarget, LodView, ViewParams};
+    use crate::lod_render::{LodTarget, LodView, PlanInfo, ViewParams};
+    use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
@@ -49,6 +50,26 @@ mod real {
         fn remove(&mut self, key: SectionKey) {
             let l = self.0.clone();
             in_stream(move || l.remove(key.raw()));
+        }
+        fn plan(&mut self, p: &PlanInfo) {
+            let (l, sel) = (self.0.clone(), selection_of(p));
+            in_stream(move || l.set_selection(sel));
+        }
+        fn ready(&mut self, n: Node, ready: bool) {
+            let l = self.0.clone();
+            in_stream(move || l.set_node_ready(n.level, n.x, n.z, ready));
+        }
+    }
+
+    /// What the GPU walk reads of a plan.
+    pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
+        lod::cull::Selection {
+            enabled: true,
+            quality_px: p.quality_px as f32,
+            focal_px: p.focal_px as f32,
+            top_level: p.top_level as u32,
+            cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
+            max_distance: p.max_distance as f32,
         }
     }
 
@@ -196,7 +217,10 @@ mod real {
         fn drop(&mut self) {
             ACTIVE.store(0, Ordering::Relaxed);
             let l = self.renderer.clone();
-            in_stream(move || l.clear());
+            in_stream(move || {
+                l.clear();
+                l.set_selection(lod::cull::Selection::default());
+            });
         }
     }
 
@@ -218,7 +242,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{fog_extent, pass_hook, DrawArgs, LodDraw};
+pub use real::{fog_extent, pass_hook, selection_of, DrawArgs, LodDraw};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {

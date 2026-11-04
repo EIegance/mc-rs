@@ -138,6 +138,12 @@ impl LodTarget for Direct<'_> {
     fn remove(&mut self, key: SectionKey) {
         self.0.remove(key.raw());
     }
+    fn plan(&mut self, p: &crate::lod_render::PlanInfo) {
+        self.0.set_selection(crate::lod_draw::selection_of(p));
+    }
+    fn ready(&mut self, n: mc_lod::select::Node, ready: bool) {
+        self.0.set_node_ready(n.level, n.x, n.z, ready);
+    }
 }
 
 fn save(dir: &std::path::Path, name: &str, f: &render_vk::Frame) {
