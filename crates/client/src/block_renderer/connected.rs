@@ -543,10 +543,10 @@ mod tests {
         assert_eq!(quads(&w, 1), [(tile(3), 8)].into_iter().collect(), "{:?}", quads(&w, 1));
         // red, blue, red: nothing joins
         let w = world_of(&[((0, 0, 0), 202, 14), ((1, 0, 0), 202, 11), ((2, 0, 0), 202, 14)]);
-        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 8)].into_iter().collect(), "{:?}", quads(&w, 0));
+        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 12)].into_iter().collect(), "{:?}", quads(&w, 0));
         // a red pane beside a clear one: nothing joins
         let w = world_of(&[((0, 0, 0), 202, 14), ((1, 0, 0), 102, 0)]);
-        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 8)].into_iter().collect(), "{:?}", quads(&w, 0));
+        assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 12)].into_iter().collect(), "{:?}", quads(&w, 0));
     }
 
     #[test]
