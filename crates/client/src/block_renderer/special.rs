@@ -804,7 +804,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let var58 = self.should_render_face(id, x, y + 1, z, 1);
         let var59 = self.should_render_face(id, x, y - 1, z, 0);
         // `bp_pane_post`: a pane or bar with nothing beside it is a post (7/16 .. 9/16), its sides full height; the top and bottom from the pane's top strip
-        if !var54 && !var55 && !var56 && !var57 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost) {
+        if id != 202 && !var54 && !var55 && !var56 && !var57 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost) {
             let (su0, su1) = (var64.get_u(7.0) as f64, var64.get_u(9.0) as f64);
             let (sv0, sv1) = (var64.v_min() as f64, var64.v_max() as f64);
             let (tv0, tv1) = (var65.get_v(7.0) as f64, var65.get_v(9.0) as f64);
@@ -869,6 +869,15 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let t = uv(var64);
             (t, t, t, t)
         };
+        if id == 202 {
+            // BP-11: the stained pane is two pixels thick, with no two quads in one plane (`stained_pane.rs`); a pane with nothing beside it is the post
+            // (`bp_pane_post`) or, with the switch off, the cross of 1.6.4
+            let alone = !var54 && !var55 && !var56 && !var57;
+            let cross = alone && !mc_core::bp_ext::render::is(mc_backports::Feature::PanePost);
+            let arms = if cross { [true; 4] } else { [var54, var55, var56, var57] };
+            self.tesselate_stained_pane(x, y, z, arms, var58, var59, [xa, xb, za, zb], var65);
+            return true;
+        }
         if (!var56 || !var57) && (var56 || var57 || var54 || var55) {
             if var56 && !var57 {
                 self.tess.vertex_uv(var34, yd + 1.0, var42, xa.0, xa.3);

@@ -373,6 +373,79 @@ mod tests {
         assert_eq!(mesh_of(&world_of(&[((0, 0, 0), 102, 0)]), 102, none).0, (0.0, 1.0));
     }
 
+    /// The quads of block `id` at (0, 0, 0) of `w`, each as its four corner positions.
+    fn quads_of(w: &Coloured, id: i32, b: mc_backports::Backports) -> Vec<[[f64; 3]; 4]> {
+        let (a, c) = (atlas(CtmLevel::Off), colors());
+        let mut r = BlockRenderer::new(w, &a, &c, true, 0);
+        r.tess.begin();
+        mc_core::bp_ext::render::scoped(b, || assert!(r.tesselate_in_world(id, 0, 0, 0)));
+        let data = r.tess.take().data;
+        let p = |v: &[u32]| [f32::from_bits(v[0]) as f64, f32::from_bits(v[1]) as f64, f32::from_bits(v[2]) as f64];
+        data.chunks(32).map(|q| [p(&q[0..8]), p(&q[8..16]), p(&q[16..24]), p(&q[24..32])]).collect()
+    }
+
+    /// The axis a quad is flat on, its coordinate there, the sign of its normal and its extent on the other two axes.
+    fn flat(q: &[[f64; 3]; 4]) -> (usize, f64, f64, [(f64, f64); 2]) {
+        let axis = (0..3).find(|&a| q.iter().all(|v| (v[a] - q[0][a]).abs() < 1e-6)).expect("an axis-aligned flat quad");
+        let (e1, e2) = ([q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], [q[2][0] - q[1][0], q[2][1] - q[1][1], q[2][2] - q[1][2]]);
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]][axis];
+        let others: Vec<usize> = (0..3).filter(|&a| a != axis).collect();
+        let ext = |a: usize| (q.iter().map(|v| v[a]).fold(f64::MAX, f64::min), q.iter().map(|v| v[a]).fold(f64::MIN, f64::max));
+        (axis, q[0][axis], n, [ext(others[0]), ext(others[1])])
+    }
+
+    #[test]
+    fn a_stained_pane_has_no_two_quads_in_one_plane_over_the_same_area() {
+        let none = mc_backports::Backports::none();
+        let post = none.with(mc_backports::Feature::PanePost, true);
+        let pane = |at: &[(i32, i32, i32)]| {
+            let mut cells = vec![((0, 0, 0), 202, 5)];
+            cells.extend(at.iter().map(|&p| (p, 202, 5)));
+            world_of(&cells)
+        };
+        let shapes: [(&str, Coloured); 8] = [
+            ("single", pane(&[])),
+            ("row", pane(&[(1, 0, 0), (-1, 0, 0)])),
+            ("end", pane(&[(1, 0, 0)])),
+            ("corner", pane(&[(1, 0, 0), (0, 0, 1)])),
+            ("T", pane(&[(1, 0, 0), (-1, 0, 0), (0, 0, -1)])),
+            ("cross", pane(&[(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)])),
+            ("beside glass", world_of(&[((0, 0, 0), 202, 5), ((0, 0, 1), 201, 5)])),
+            ("pane above", world_of(&[((0, 0, 0), 202, 5), ((0, 1, 0), 202, 5), ((1, 0, 0), 202, 5)])),
+        ];
+        for (name, w) in &shapes {
+            for b in [none, post] {
+                let qs = quads_of(w, 202, b);
+                assert!(!qs.is_empty(), "{name}");
+                let fl: Vec<_> = qs.iter().map(flat).collect();
+                for (i, a) in fl.iter().enumerate() {
+                    for c in &fl[i + 1..] {
+                        if a.0 != c.0 || (a.1 - c.1).abs() > 1e-6 {
+                            continue;
+                        }
+                        let overlap = |k: usize| (a.3[k].1.min(c.3[k].1) - a.3[k].0.max(c.3[k].0)).max(0.0);
+                        assert!(overlap(0) * overlap(1) < 1e-9, "{name}: two quads share the plane {} = {} and overlap: {a:?} {c:?}", a.0, a.1);
+                    }
+                    // every quad faces away from the pane's middle (the walls) or up / down (the strips), never inwards
+                    let (axis, at, n, ext) = *a;
+                    if axis == 1 {
+                        assert!(if at > 0.5 { n > 0.0 } else { n < 0.0 }, "{name}: a strip at y = {at} faces the wrong way");
+                    } else {
+                        assert!(if at > 0.5 { n > 0.0 } else { n < 0.0 }, "{name}: a wall at {axis} = {at} (normal {n}, extent {ext:?}) faces inwards");
+                    }
+                }
+            }
+        }
+        // a row is two walls (a quad each) and a strip for each of its three cells, on the top and the bottom
+        assert_eq!(quads_of(&shapes[1].1, 202, none).len(), 2 + 6);
+        // a lone post: four sides, a top and a bottom
+        assert_eq!(quads_of(&shapes[0].1, 202, post).len(), 6);
+        // the clear pane keeps the 1.6.4 mesh: its two sides share the plane
+        let clear = quads_of(&world_of(&[((0, 0, 0), 102, 0), ((1, 0, 0), 102, 0)]), 102, none);
+        let fl: Vec<_> = clear.iter().map(flat).collect();
+        assert!(fl.iter().any(|a| fl.iter().filter(|c| c.0 == a.0 && (c.1 - a.1).abs() < 1e-6).count() > 1), "vanilla panes are planes");
+    }
+
     #[test]
     fn stained_glass_hides_its_face_against_the_same_colour_only() {
         let none = mc_backports::Backports::none();
