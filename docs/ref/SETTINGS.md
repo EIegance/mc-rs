@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 241 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 244 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -196,7 +196,10 @@ Every key of the settings registry: 241 rows on 8 pages, in registry order, one 
 | `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down; off by default. |
 | `voice_bitrate` | Voice Quality | `24` | `16` / `24` / `32` / `48` | - | Live | - | Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it. |
 | `voice_mic_test` | Mic Test | `off` | on / off | - | Live | - | Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start. |
+| `voice_icons` | Voice Icons | `on` | on / off | - | Live | - | A speaker icon beside the name of a player who talks (and a red one for a player you muted), above heads and in the player list. |
+| `voice_hud` | Voice Indicator | `on` | on / off | - | Live | - | The microphone icon at the bottom left and the list of who is talking at the top left while you are on a server with voice chat. |
 | `voice_lan` | Voice on LAN | `off` | on / off | - | Next world | - | Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent. |
+| `voice_editor` | Voice Chat Screen... | absent | opens the `voice` editor | - | Live | - | Microphone, mic test with a level meter, talk mode and the volume and mute of each player. |
 
 ## Interface
 

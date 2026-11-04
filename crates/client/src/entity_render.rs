@@ -2441,7 +2441,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         if let Some(info) = n.borrow().as_ref() {
             if info.show && v.display_gui && !base.invisible && base.rider.is_none() && crate::gfx_options::name_tags() {
                 let below = if info.player { below_name_text(&info.raw_name) } else { None };
-                render_name_tag(ctx, base, l.sleeping, &info.name, below.as_deref(), (d.0, dy, d.2), v);
+                // (VOICE: a speaker beside the name of a player who talks, a red one for a player the listener muted)
+                let icon = if info.player { crate::voice::head_icon(&info.raw_name) } else { None };
+                render_name_tag(ctx, base, l.sleeping, &info.name, below.as_deref(), icon, (d.0, dy, d.2), v);
             }
         }
     });
@@ -2536,21 +2538,21 @@ fn strip_formatting(s: &str) -> String {
 
 /// `LivingEntityRenderer.renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is a dim one (32 blocks, drawn without
 /// depth), anything else's is the white one seen through walls (64 blocks) over the dim one.
-fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, below: Option<&str>, d: (f64, f64, f64), v: &View) {
+fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, below: Option<&str>, icon: Option<crate::voice::icons::HeadIcon>, d: (f64, f64, f64), v: &View) {
     // `PlayerRenderer.renderNameTag` (a tag that is not a sneaking one): within 10 blocks a second tag, the score under the objective's name,
     // and the name's own tag rises by `fontHeight * 1.15F * scale`
     let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
     let mut d = d;
     if let Some(score_line) = below.filter(|_| !e.sneaking && dx * dx + dy * dy + dz * dz < 100.0) {
-        draw_name_tag(ctx, e, sleeping, score_line, d, v);
+        draw_name_tag(ctx, e, sleeping, score_line, None, d, v);
         let scale = 0.016666668f32 * 1.6f32;
         d.1 += (ctx.font.font_height as f32 * 1.15f32 * scale) as f64;
     }
-    draw_name_tag(ctx, e, sleeping, name, d, v);
+    draw_name_tag(ctx, e, sleeping, name, icon, d, v);
 }
 
 /// One tag: the sneaking one or the plain one (`LivingEntityRenderer.renderNameTag`).
-fn draw_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d: (f64, f64, f64), v: &View) {
+fn draw_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, icon: Option<crate::voice::icons::HeadIcon>, d: (f64, f64, f64), v: &View) {
     // `entity.squaredDistanceTo(dispatcher.camera)`: the entity's and the camera entity's own places
     let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
     let Some(plan) = name_tag_plan(e.sneaking, sleeping, e.height, d, dx * dx + dy * dy + dz * dz) else { return };
@@ -2597,6 +2599,10 @@ fn draw_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d: (
             gl::DepthMask(gl::TRUE);
         }
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, -(w / 2), shift, -1, false);
+        // (VOICE: the icon sits left of the name, drawn like the name's white text)
+        if let Some(icon) = icon {
+            crate::voice::icons::draw_head(&mut ctx.tess, icon, -(w / 2) - crate::voice::icons::SIZE - 3, shift);
+        }
     }
     unsafe {
         gl::Enable(gl::LIGHTING);

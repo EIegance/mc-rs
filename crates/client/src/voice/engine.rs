@@ -6,6 +6,7 @@
 
 use super::mic::MicInput;
 use super::net::BRIDGE;
+use super::players::Pref;
 use super::Settings;
 use crate::sound_mixer::{Mixer, StreamParams};
 use mc_voice::capture::Capture;
@@ -14,8 +15,8 @@ use mc_voice::link::{Link, Transport};
 use mc_voice::ring::Ring;
 use mc_voice::stream::{FrameKind, SpeakerStream};
 use mc_voice::FRAME_SAMPLES;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,14 @@ pub struct Shared {
     /// 0 no session, 1 connecting, 2 UDP, 3 TCP fallback.
     transport: AtomicU8,
     rtt_ms: AtomicU32,
+    /// The listener's choices for the players of this server (lower-case name -> volume and mute), with the generation of `voice::players` they are from.
+    prefs: Mutex<HashMap<String, Pref>>,
+    prefs_gen: AtomicU64,
+    /// Lower-case names of the players heard in the last tick (the head and list icons).
+    speaking: Mutex<HashSet<String>>,
+    /// 0 the microphone was not tried yet, 1 it is open, 2 it could not be opened.
+    mic_state: AtomicU8,
+    mic_name: Mutex<String>,
 }
 
 impl Shared {
@@ -56,6 +65,39 @@ impl Shared {
         *self.settings.lock().unwrap() = s;
         self.key_down.store(key_down, Ordering::Relaxed);
         self.out_gain.store(out_gain.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The listener's choices (from `voice::players`); `generation` tells the next call whether it is needed.
+    pub fn set_prefs(&self, generation: u64, prefs: HashMap<String, Pref>) {
+        *self.prefs.lock().unwrap() = prefs;
+        self.prefs_gen.store(generation, Ordering::Relaxed);
+    }
+
+    pub fn prefs_generation(&self) -> u64 {
+        self.prefs_gen.load(Ordering::Relaxed)
+    }
+
+    /// Whether this listener muted the player (by name).
+    pub fn is_muted(&self, name: &str) -> bool {
+        pref_of(&self.prefs.lock().unwrap(), name).muted
+    }
+
+    /// Whether the player (by name) was heard talking in the last tick.
+    pub fn is_speaking(&self, name: &str) -> bool {
+        self.speaking.lock().unwrap().contains(&name.to_ascii_lowercase())
+    }
+
+    /// `Some(true)` the microphone is open, `Some(false)` it could not be opened, `None` not tried yet.
+    pub fn mic_ok(&self) -> Option<bool> {
+        match self.mic_state.load(Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn mic_name(&self) -> String {
+        self.mic_name.lock().unwrap().clone()
     }
 
     pub fn set_places(&self, places: HashMap<i32, Place>) {
@@ -111,6 +153,11 @@ impl Engine {
             transmitting: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             rtt_ms: AtomicU32::new(0),
+            prefs: Mutex::new(HashMap::new()),
+            prefs_gen: AtomicU64::new(0),
+            speaking: Mutex::new(HashSet::new()),
+            mic_state: AtomicU8::new(0),
+            mic_name: Mutex::new(String::new()),
         });
         let s2 = shared.clone();
         let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(s2, mixer)).ok();
@@ -132,6 +179,23 @@ struct Speaker {
     stream: SpeakerStream,
     ring: Arc<Ring>,
     last_packet_ms: u64,
+}
+
+/// The listener's choice for a player (by name); the default for a player not in the table.
+pub fn pref_of(prefs: &HashMap<String, Pref>, name: &str) -> Pref {
+    if prefs.is_empty() {
+        return Pref::default();
+    }
+    prefs.get(&name.to_ascii_lowercase()).copied().unwrap_or_default()
+}
+
+/// The mixer parameters of a remote speaker's stream: at the speaker's head with `base_gain x the player's volume` (a mute is silence), or, for a
+/// speaker the game does not know, silent and unplaced.
+pub fn speaker_params(base_gain: f32, place: Option<&Place>, prefs: &HashMap<String, Pref>, range: RangeParams) -> StreamParams {
+    match place {
+        Some((name, head)) => StreamParams { gain: pref_of(prefs, name).gain(base_gain), pos: Some(*head), range },
+        None => StreamParams { gain: 0.0, pos: None, range },
+    }
 }
 
 fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
@@ -160,6 +224,8 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut pcm = [0.0f32; FRAME_SAMPLES];
     let mut sent_gain = f32::NAN;
     let mut last_sent_ms: Option<u64> = None;
+    let mut prefs: HashMap<String, Pref> = HashMap::new();
+    let mut prefs_gen = u64::MAX;
     while !shared.stop.load(Ordering::Relaxed) {
         let mut s = shared.settings.lock().unwrap().clone();
         let key = shared.key_down.load(Ordering::Relaxed);
@@ -194,10 +260,15 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             match MicInput::open(s.device) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
+                    *shared.mic_name.lock().unwrap() = m.name.clone();
+                    shared.mic_state.store(1, Ordering::Relaxed);
                     capture = Capture::new(s.capture_config(m.rate)).map_err(|e| eprintln!("[voice] cannot create the encoder: {e}")).ok();
                     mic = Some(m);
                 }
-                Err(e) => eprintln!("[voice] cannot open the microphone: {e}"),
+                Err(e) => {
+                    eprintln!("[voice] cannot open the microphone: {e}");
+                    shared.mic_state.store(2, Ordering::Relaxed);
+                }
             }
         }
         if let (Some(m), Some(c)) = (&mic, &mut capture) {
@@ -272,6 +343,10 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
 
         // the receive side: one frame per 20 ms of the clock, however late the thread woke up
         let places = shared.places.lock().unwrap().clone();
+        if prefs_gen != shared.prefs_generation() {
+            prefs_gen = shared.prefs_generation();
+            prefs = shared.prefs.lock().unwrap().clone();
+        }
         while ticks_done * 20 <= now_ms {
             let t = ticks_done * 20;
             let kind = stream.tick(t, &mut pcm);
@@ -283,7 +358,8 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             for (eid, sp) in speakers.iter_mut() {
                 let kind = sp.stream.tick(t, &mut pcm);
                 // (a voice of an entity the game does not know is dropped: it cannot be placed)
-                if kind != FrameKind::Silence && places.contains_key(eid) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
+                // (a muted player's voice is still decoded, so the stream stays in step, but nothing reaches the mixer)
+                if kind != FrameKind::Silence && places.get(eid).is_some_and(|p| !pref_of(&prefs, &p.0).muted) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
                     sp.ring.push(&pcm);
                 }
             }
@@ -296,18 +372,19 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 m.update_stream(MIC_TEST_KEY, StreamParams { gain: g, pos: None, range: mic_range });
             }
             for eid in speakers.keys() {
-                let (gain, pos) = match places.get(eid) {
-                    Some((_, p)) => (g, Some(*p)),
-                    None => (0.0, None),
-                };
-                m.update_stream(*eid as i64, StreamParams { gain, pos, range });
+                m.update_stream(*eid as i64, speaker_params(g, places.get(eid), &prefs, range));
             }
         }
         // who is talking, and who went quiet for good
         let mut heard = Vec::new();
+        let mut speaking = HashSet::new();
         speakers.retain(|eid, sp| {
             if sp.stream.is_talking() {
-                heard.push(*eid);
+                // (a muted player is not listed as talking: you do not hear them)
+                if let Some((name, _)) = places.get(eid).filter(|p| !pref_of(&prefs, &p.0).muted) {
+                    heard.push(*eid);
+                    speaking.insert(name.to_ascii_lowercase());
+                }
                 return true;
             }
             if now_ms.saturating_sub(sp.last_packet_ms) > SPEAKER_IDLE_MS {
@@ -319,6 +396,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             true
         });
         *shared.heard.lock().unwrap() = heard;
+        *shared.speaking.lock().unwrap() = speaking;
         std::thread::sleep(Duration::from_millis(5));
     }
     if let Some(m) = &mixer {
@@ -326,5 +404,65 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         for (eid, _) in speakers.drain() {
             m.close_stream(eid as i64);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(entries: &[(&str, u32, bool)]) -> HashMap<String, Pref> {
+        entries.iter().map(|(n, v, m)| (n.to_string(), Pref { volume: *v, muted: *m })).collect()
+    }
+
+    /// The loudness (RMS) one speaker is heard at through a real mixer: the stream gets the params the engine would give, plays a steady tone.
+    fn loudness(place: Option<Place>, prefs: &HashMap<String, Pref>) -> f32 {
+        let mixer = Mixer::new(48_000);
+        let ring = Ring::new(16_384);
+        let range = RangeParams::default();
+        mixer.open_stream(5, ring.clone(), speaker_params(1.0, place.as_ref(), prefs, range));
+        ring.push(&[0.25; 12_000]);
+        let mut out = vec![0.0f32; 2 * 6_000];
+        mixer.fill(&mut out);
+        let tail = &out[2 * 4_000..];
+        (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    fn at(name: &str) -> Option<Place> {
+        Some((name.to_string(), [0.0, 0.0, -3.0]))
+    }
+
+    #[test]
+    fn a_players_volume_scales_what_the_mixer_plays() {
+        let base = loudness(at("Steve"), &table(&[]));
+        assert!(base > 0.01, "{base}");
+        let half = loudness(at("Steve"), &table(&[("steve", 50, false)]));
+        let double = loudness(at("Steve"), &table(&[("steve", 200, false)]));
+        assert!((half / base - 0.5).abs() < 0.02, "{half} {base}");
+        assert!((double / base - 2.0).abs() < 0.05, "{double} {base}");
+        // another player's choice does not touch this one; the name is matched without regard to case
+        assert!((loudness(at("Steve"), &table(&[("alex", 0, false)])) / base - 1.0).abs() < 0.01);
+        assert!((loudness(at("STEVE"), &table(&[("steve", 50, false)])) / base - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_muted_player_is_silent_in_the_mixer_whatever_the_volume() {
+        assert_eq!(loudness(at("Steve"), &table(&[("steve", 100, true)])), 0.0);
+        assert_eq!(loudness(at("Steve"), &table(&[("steve", 200, true)])), 0.0);
+        assert_eq!(loudness(at("Steve"), &table(&[("steve", 0, false)])), 0.0);
+    }
+
+    #[test]
+    fn a_speaker_the_game_does_not_know_is_silent_and_unplaced() {
+        let p = speaker_params(1.0, None, &table(&[]), RangeParams::default());
+        assert_eq!((p.gain, p.pos), (0.0, None));
+        assert_eq!(loudness(None, &table(&[])), 0.0);
+    }
+
+    #[test]
+    fn the_choice_for_a_name_defaults_when_the_table_is_empty_or_lacks_it() {
+        assert_eq!(pref_of(&table(&[]), "Steve"), Pref::default());
+        assert_eq!(pref_of(&table(&[("alex", 10, true)]), "Steve"), Pref::default());
+        assert_eq!(pref_of(&table(&[("alex", 10, true)]), "ALEX"), Pref { volume: 10, muted: true });
     }
 }

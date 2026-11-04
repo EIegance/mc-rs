@@ -8,11 +8,17 @@
 //! costs one settings lookup per frame. Nothing here records or stores audio.
 
 mod engine;
+pub mod icons;
 mod mic;
 pub mod net;
+pub mod players;
+pub mod screen;
 
 use crate::settings_store;
 use crate::Ctx;
+use icons::{HeadIcon, HudMic};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use mc_voice::capture::CaptureConfig;
 use mc_voice::gate::{GateConfig, Mode};
 
@@ -23,8 +29,20 @@ pub const KEY_NAME: &str = "key.voice";
 pub const DEFAULT_KEY: i32 = 47;
 
 /// The registry keys of the voice settings that have no typed view: the store holds their words.
-pub const KEYS: [&str; 10] =
-    ["voice_enabled", "voice_mode", "voice_mic_device", "voice_activation_db", "voice_mic_gain", "voice_denoise", "voice_agc", "voice_bitrate", "voice_mic_test", "voice_lan"];
+pub const KEYS: [&str; 12] = [
+    "voice_enabled",
+    "voice_mode",
+    "voice_mic_device",
+    "voice_activation_db",
+    "voice_mic_gain",
+    "voice_denoise",
+    "voice_agc",
+    "voice_bitrate",
+    "voice_mic_test",
+    "voice_lan",
+    "voice_icons",
+    "voice_hud",
+];
 
 /// The voice settings now.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +58,10 @@ pub struct Settings {
     pub agc: bool,
     pub bitrate: i32,
     pub mic_test: bool,
+    /// `voice_icons`: the speaker beside names (heads and the player list).
+    pub icons: bool,
+    /// `voice_hud`: the microphone icon and the list of who talks.
+    pub hud: bool,
 }
 
 impl Settings {
@@ -61,6 +83,8 @@ impl Settings {
             agc: on("voice_agc"),
             bitrate: word("voice_bitrate").parse::<i32>().unwrap_or(24) * 1000,
             mic_test: on("voice_mic_test"),
+            icons: on("voice_icons"),
+            hud: on("voice_hud"),
         }
     }
 
@@ -111,15 +135,75 @@ pub fn mic_label(w: Option<&str>) -> String {
     }
 }
 
-/// The live state of the engine for the settings screens (V3 draws the meter from it): `(level in dBFS, the gate is open)`.
-#[allow(dead_code)]
+/// The live state of the engine for the Voice screen's meter: `(level in dBFS, the gate is open)`; `None` while no engine runs (no mic test, no session).
 pub fn status() -> Option<(f32, bool)> {
     engine::HOST.lock().unwrap().as_ref().map(|e| (e.shared.level_db(), e.shared.talking()))
 }
 
+/// The transport of the voice session: `(code, round trip ms)`, code 0 none, 1 connecting, 2 UDP, 3 TCP fallback.
+pub fn transport() -> (u8, u32) {
+    engine::HOST.lock().unwrap().as_ref().map_or((0, 0), |e| e.shared.transport())
+}
+
+/// The engine tried to open the microphone and could not.
+pub fn mic_failed() -> bool {
+    engine::HOST.lock().unwrap().as_ref().is_some_and(|e| e.shared.mic_ok() == Some(false))
+}
+
+/// What the game tells the voice module once a frame about the server it is connected to.
+#[derive(Clone, Debug, Default)]
+pub struct WorldView {
+    /// The tracked players by entity id (name and head), for the places of the voices.
+    pub places: std::collections::HashMap<i32, engine::Place>,
+    /// The names on the server's player list (this player's own left out).
+    pub roster: Vec<String>,
+    /// The server's address, the key of the volume and mute choices (`""`: none).
+    pub server: String,
+}
+
+struct Roster {
+    names: Vec<String>,
+    /// A game on a server is open (the list is real, even if empty).
+    known: bool,
+}
+
+static ROSTER: Mutex<Roster> = Mutex::new(Roster { names: Vec::new(), known: false });
+/// `voice_icons` / `voice_hud` of the last frame (the render calls read these instead of the store).
+static ICONS: AtomicBool = AtomicBool::new(false);
+static HUD: AtomicBool = AtomicBool::new(false);
+
+/// The players on the server now (without this player), for the Voice screen's Players tab.
+pub fn roster() -> Vec<String> {
+    ROSTER.lock().unwrap().names.clone()
+}
+
+/// Whether a game on a server is open (an empty [`roster`] then means nobody else is there).
+pub fn roster_known() -> bool {
+    ROSTER.lock().unwrap().known
+}
+
+/// The picture beside a player's name as it is now, whatever `voice_icons` says: red when this player muted them, green while they talk.
+pub fn state_of(name: &str) -> Option<HeadIcon> {
+    let host = engine::HOST.lock().unwrap();
+    let e = host.as_ref()?;
+    if e.shared.transport().0 == 0 {
+        return None;
+    }
+    HeadIcon::of(e.shared.is_speaking(name), e.shared.is_muted(name))
+}
+
+/// The icon to draw beside a name above a head or in the player list: [`state_of`] with `voice_icons` on, else nothing. With voice off this is one
+/// atomic read.
+pub fn head_icon(name: &str) -> Option<HeadIcon> {
+    if !ICONS.load(Ordering::Relaxed) {
+        return None;
+    }
+    state_of(name)
+}
+
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
-/// push-to-talk key and the settings. With the feature off this is one settings lookup.
-pub fn frame(ctx: &Ctx, world: Option<std::collections::HashMap<i32, engine::Place>>, no_screen: bool) {
+/// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
+pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         // the mic test never survives a restart: a microphone must not open by itself
@@ -128,8 +212,25 @@ pub fn frame(ctx: &Ctx, world: Option<std::collections::HashMap<i32, engine::Pla
                 s.set("voice_mic_test", None);
             }
         });
+        players::init(&ctx.game_dir);
     });
+    // (the server's address keys the player choices; the roster feeds the Players tab)
+    let (places, roster, server) = match view {
+        Some(v) => (v.places, Some(v.roster), v.server),
+        None => (Default::default(), None, String::new()),
+    };
+    players::set_server(&server);
+    {
+        let mut r = ROSTER.lock().unwrap();
+        r.known = roster.is_some();
+        let names = roster.unwrap_or_default();
+        if r.names != names {
+            r.names = names;
+        }
+    }
     let s = Settings::current();
+    ICONS.store(s.enabled && s.icons, Ordering::Relaxed);
+    HUD.store(s.enabled && s.hud, Ordering::Relaxed);
     // (the engine runs for the mic test, or while the server of the game connection has a voice session for this client)
     let want = s.enabled && (s.mic_test || net::has_session());
     let mut host = engine::HOST.lock().unwrap();
@@ -139,7 +240,7 @@ pub fn frame(ctx: &Ctx, world: Option<std::collections::HashMap<i32, engine::Pla
         }
         return;
     }
-    // (push-to-talk in the world needs no screen open, so typing a V in the chat does not talk; the mic test's screen is open on purpose)
+    // (push-to-talk in the world needs no screen open, so typing a V into the chat does not talk; the mic test's screen is open on purpose)
     let key_down = ctx.keys_down.contains(&ctx.options.keys[KEY_INDEX].code) && (no_screen || s.mic_test);
     if host.is_none() {
         let mixer = crate::sound::with(|e| e.voice_mixer()).flatten();
@@ -147,30 +248,42 @@ pub fn frame(ctx: &Ctx, world: Option<std::collections::HashMap<i32, engine::Pla
     }
     if let Some(e) = host.as_ref() {
         e.shared.set(s, key_down, crate::sound::with(|e| e.voice_gain()).unwrap_or(1.0));
-        e.shared.set_places(world.unwrap_or_default());
+        // (the voices are placed by the game's players, once the session exists)
+        e.shared.set_places(if net::has_session() { places } else { Default::default() });
+        let generation = players::generation();
+        if e.shared.prefs_generation() != generation {
+            e.shared.set_prefs(generation, players::current_table());
+        }
     }
 }
 
-/// The speaking indicator (minimal): top left, a green line per player heard now and one for yourself while you transmit, and a note while the voice
-/// runs over the game connection. Nothing is drawn when nobody talks and UDP works.
-pub fn draw_indicator(ctx: &mut Ctx) {
-    let lines: Vec<(String, i32)> = {
+/// The speaking indicator of the HUD (`voice_hud`), replacing V2's text lines: a microphone at the bottom left (grey while the gate is closed, green while
+/// you transmit, yellow while connecting, red without a microphone; a note beside it for the TCP fallback), and at the top left a strip with the speaker
+/// icon and the name of each player you hear. Nothing is drawn without a voice session. The caller hides it with F3.
+pub fn draw_indicator(ctx: &mut Ctx, _width: i32, height: i32) {
+    if !HUD.load(Ordering::Relaxed) {
+        return;
+    }
+    let (state, transport, names) = {
         let host = engine::HOST.lock().unwrap();
         let Some(e) = host.as_ref() else { return };
-        let mut v = Vec::new();
-        if e.shared.transmitting() {
-            v.push(("\u{a7}a)) \u{a7}fYou".to_string(), -1));
-        }
-        for eid in e.shared.heard() {
-            v.push((format!("\u{a7}a)) \u{a7}f{}", e.shared.name_of(eid).unwrap_or_else(|| "?".to_string())), -1));
-        }
-        if e.shared.transport().0 == 3 {
-            v.push(("Voice: TCP fallback".to_string(), 0xAAAAAA));
-        }
-        v
+        let transport = e.shared.transport().0;
+        let Some(state) = HudMic::of(transport, e.shared.mic_ok(), e.shared.transmitting()) else { return };
+        let names: Vec<String> = e.shared.heard().iter().map(|eid| e.shared.name_of(*eid).unwrap_or_else(|| "?".to_string())).collect();
+        (state, transport, names)
     };
-    for (i, (text, color)) in lines.iter().enumerate() {
-        crate::gui::draw_string(ctx, text, 4, 4 + 10 * i as i32, *color);
+    let y = height - icons::SIZE - 4;
+    icons::draw_mic(&mut ctx.tess, state, 4, y);
+    if let Some(note) = state.note().or(if transport == 3 { Some("Voice: TCP fallback") } else { None }) {
+        let color = if transport == 3 && state.note().is_none() { 0xFFAA00 } else { state.color() };
+        crate::gui::draw_string(ctx, note, 4 + icons::SIZE + 4, y + 1, color);
+    }
+    for (i, name) in names.iter().enumerate() {
+        let row = 4 + (icons::SIZE + 2) * i as i32;
+        let w = ctx.font.width(name);
+        icons::strip(&mut ctx.tess, 3, row - 1, icons::SIZE + w + 8);
+        icons::draw_head(&mut ctx.tess, HeadIcon::Speaking, 4, row);
+        crate::gui::draw_string(ctx, name, 4 + icons::SIZE + 3, row + 1, 0xFFFFFF);
     }
 }
 
@@ -196,7 +309,9 @@ mod tests {
                 denoise: false,
                 agc: false,
                 bitrate: 24_000,
-                mic_test: false
+                mic_test: false,
+                icons: true,
+                hud: true
             }
         );
     }
@@ -212,9 +327,10 @@ mod tests {
             ("voice_agc", "on"),
             ("voice_bitrate", "48"),
             ("voice_mic_test", "on"),
+            ("voice_icons", "off"),
         ]));
         assert_eq!((s.mode, s.device, s.activation_db, s.gain), (Mode::Activation, Some(3), -30.0, 2.5));
-        assert!(!s.denoise && s.agc && s.mic_test);
+        assert!(!s.denoise && s.agc && s.mic_test && !s.icons && s.hud);
         assert_eq!(s.bitrate, 48_000);
         let s = Settings::from_words(&words(&[("voice_mode", "shouting"), ("voice_mic_device", "99"), ("voice_activation_db", "loud"), ("voice_bitrate", "1000"), ("voice_mic_gain", "401")]));
         assert_eq!((s.mode, s.device, s.activation_db, s.bitrate, s.gain), (Mode::PushToTalk, None, -50.0, 24_000, 1.0));

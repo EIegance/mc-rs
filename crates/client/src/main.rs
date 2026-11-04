@@ -2728,7 +2728,7 @@ impl App {
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx, self.game.as_ref().filter(|_| voice::net::has_session()).and_then(|g| g.voice_places()), self.stack.is_empty());
+        voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         gpu_timer::begin();

@@ -755,6 +755,15 @@ impl Game {
         Some(m)
     }
 
+    /// VOICE: what the voice module wants of the server game once a frame: the players' places, the names on the player list (without `own_name`) and the
+    /// server's address; `None` outside a game on a server.
+    pub fn voice_view(&self, own_name: &str) -> Option<crate::voice::WorldView> {
+        let r = self.remote.as_ref()?;
+        let places = self.voice_places().filter(|_| crate::voice::net::has_session()).unwrap_or_default();
+        let roster: Vec<String> = r.net.online.iter().map(|o| o.name.clone()).filter(|n| !n.eq_ignore_ascii_case(own_name)).collect();
+        Some(crate::voice::WorldView { places, roster, server: format!("{}:{}", r.net.host, r.net.port).to_ascii_lowercase() })
+    }
+
     /// `--walk N`: the player walks forward, jumping, for N ticks (a scripted run has no keyboard).
     pub fn script_walk(&mut self, ticks: i32) {
         if let Some(r) = self.remote.as_mut() {
@@ -2901,14 +2910,20 @@ impl Game {
                     .unwrap_or_else(|| name.clone());
                 let display = if spectators.contains(name) { format!("{}7{display}", char::from(0xa7u8)) } else { display };
                 ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &display, x, y, 16777215);
+                // (VOICE: a speaker after the name of a player who talks, a red one for a player the listener muted; the scores and the ping make room)
+                let voice_icon = crate::voice::head_icon(name);
+                let name_end = x + ctx.font.width(&display) + if voice_icon.is_some() { crate::voice::icons::SIZE + 3 } else { 0 };
+                if let Some(icon) = voice_icon {
+                    crate::voice::icons::draw_head(&mut ctx.tess, icon, x + ctx.font.width(&display) + 2, y);
+                }
                 // TAB-PING: the ping in ms, right-aligned just left of the bars (2 px from them); dropped when the name leaves no room
                 let ping_draw = ping_on.then(|| crate::tab_ping::label(*ping)).flatten().and_then(|text| {
                     let left = x + cell - 14 - ctx.font.width(&text);
-                    (left - 4 > x + ctx.font.width(&display)).then_some((text, left))
+                    (left - 4 > name_end).then_some((text, left))
                 });
                 let score_right = ping_draw.as_ref().map_or(x + cell - 12 - 5, |(_, left)| left - 4);
                 if let Some(obj) = list_objective {
-                    let from = x + ctx.font.width(&display) + 5;
+                    let from = name_end + 5;
                     let to = score_right;
                     if to - from > 5 {
                         // (`getScore(name, objective)` makes a zero score for a player that has none)

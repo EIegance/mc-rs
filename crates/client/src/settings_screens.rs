@@ -119,6 +119,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
 pub fn editor(name: &str) -> Box<dyn Screen> {
     match name {
         "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
+        "voice" => Box::new(crate::voice::screen::VoiceScreen::new()),
         other => panic!("the editor {other:?} is not ported"),
     }
 }
@@ -277,7 +278,8 @@ impl SettingsScreen {
         if self.searching() {
             model::search(&self.query, self.env)
         } else {
-            model::ui_rows(self.page, self.env)
+            // (VOICE: the Voice Chat screen has the voice rows; the page keeps the button that opens it)
+            model::ui_rows(self.page, self.env).into_iter().filter(|s| !crate::voice::KEYS.contains(&s.key)).collect()
         }
     }
 

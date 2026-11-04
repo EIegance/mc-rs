@@ -633,9 +633,21 @@ pub static SETTINGS: &[Setting] = &[
         .needs("voice_enabled")
         .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
         .at(U::Gameplay, "Voice Chat"),
+    tog("voice_icons", VoiceChat, "Voice Icons", "on", Live)
+        .needs("voice_enabled")
+        .hint("A speaker icon beside the name of a player who talks (and a red one for a player you muted), above heads and in the player list.")
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_hud", VoiceChat, "Voice Indicator", "on", Live)
+        .needs("voice_enabled")
+        .hint("The microphone icon at the bottom left and the list of who is talking at the top left while you are on a server with voice chat.")
+        .at(U::Gameplay, "Voice Chat"),
     tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
         .needs("voice_enabled")
         .hint("Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent.")
+        .at(U::Gameplay, "Voice Chat"),
+    Setting::new("voice_editor", Gameplay, "Voice Chat Screen...", Control::Editor("voice"), Fixed(""), Live)
+        .absent()
+        .hint("Microphone, mic test with a level meter, talk mode and the volume and mute of each player.")
         .at(U::Gameplay, "Voice Chat"),
     // ---- Video > Distant Terrain (LOD, docs/extensions/lod/PLAN.md; Vulkan only: L1 has the data model and the cache, the drawing comes with L3/L4) ----
     tog("lod", DistantTerrain, "Distant Terrain", "on", Live)
