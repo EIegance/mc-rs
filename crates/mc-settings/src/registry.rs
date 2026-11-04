@@ -635,11 +635,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_icons", VoiceChat, "Voice Icons", "on", Live)
         .needs("voice_enabled")
-        .hint("A speaker icon beside the name of a player who talks (and a red one for a player you muted), above heads and in the player list.")
+        .hint("A speaker beside the name of a player who talks, a red one for a player you muted: above heads and in the Tab list.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_hud", VoiceChat, "Voice Indicator", "on", Live)
         .needs("voice_enabled")
-        .hint("The microphone icon at the bottom left and the list of who is talking at the top left while you are on a server with voice chat.")
+        .hint("A microphone at the bottom left and who is talking at the top left, while a server has voice chat.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
         .needs("voice_enabled")
