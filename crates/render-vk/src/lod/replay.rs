@@ -131,6 +131,16 @@ impl LodReplay {
                 .depth_attachment(&depth_att);
             for _ in 0..frames {
                 serial += 1;
+                // (the selection compute passes come first, outside the rendering scope, as the frame's upload command buffer runs them)
+                let t = std::time::Instant::now();
+                for layer in 0..2 {
+                    let mut q = p.clone();
+                    q.layer = layer;
+                    if let Err(e) = lod.prepare(cmd, 0, serial, &q) {
+                        failed = Some(e);
+                    }
+                }
+                let prep = t.elapsed();
                 dev.cmd_begin_rendering(cmd, &rendering);
                 let t = std::time::Instant::now();
                 for (layer, st) in stats.iter_mut().enumerate() {
@@ -141,7 +151,7 @@ impl LodReplay {
                         Err(e) => failed = Some(e),
                     }
                 }
-                cpu.push(t.elapsed().as_secs_f64() * 1000.0);
+                cpu.push((t.elapsed() + prep).as_secs_f64() * 1000.0);
                 dev.cmd_end_rendering(cmd);
             }
             d.cmd_pipeline_barrier(
@@ -170,6 +180,10 @@ impl LodReplay {
         self.serial = serial;
         if let Some(e) = failed {
             return Err(e);
+        }
+        for (layer, st) in stats.iter_mut().enumerate() {
+            // (the numbers the passes counted on the device, now that it is done)
+            self.lod.refresh_stats(0, layer, st);
         }
         let rgba = down.read(px * 4)?;
         Ok((Frame { width: w, height: h, rgba }, stats, (cpu, wall_ms)))

@@ -19,11 +19,33 @@ mod real {
     use mc_lod::SectionKey;
     use render_vk::lod::{self, LodRenderer};
 
-    use crate::lod_render::{LodTarget, LodView, ViewParams};
+    use crate::lod_render::{LodTarget, LodView, PlanInfo, ViewParams};
+    use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
     static ACTIVE: AtomicU32 = AtomicU32::new(0);
+    /// The distance (blocks) the fog moves out to (the last non-zero `ACTIVE`: it stays while the fog eases out) and how far it has moved (an `f32` 0..1).
+    static FOG_TARGET: AtomicU32 = AtomicU32::new(0);
+    static FOG_EASE: AtomicU32 = AtomicU32::new(0);
+    /// Seconds the fog takes to move out or back (not vanilla: the real chunks' fog used to jump when the distant terrain appeared).
+    pub const FOG_EASE_SECONDS: f32 = 1.5;
+
+    /// One step of the fog's ease: towards 1 while the distant terrain is drawn, towards 0 otherwise, `dt` seconds long; smooth at both ends.
+    pub fn ease_step(ease: f32, active: bool, dt: f32) -> f32 {
+        let step = dt.clamp(0.0, 0.25) / FOG_EASE_SECONDS;
+        if active {
+            (ease + step).min(1.0)
+        } else {
+            (ease - step).max(0.0)
+        }
+    }
+
+    /// The ease as the fog uses it (smoothstep of the linear progress).
+    pub fn eased(progress: f32) -> f32 {
+        let t = progress.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
     /// Sections resident before the fog moves out (a world with no cache yet keeps vanilla's fog).
     const MIN_RESIDENT: usize = 4;
     /// The cover mask is made again this often (ticks).
@@ -50,6 +72,26 @@ mod real {
             let l = self.0.clone();
             in_stream(move || l.remove(key.raw()));
         }
+        fn plan(&mut self, p: &PlanInfo) {
+            let (l, sel) = (self.0.clone(), selection_of(p));
+            in_stream(move || l.set_selection(sel));
+        }
+        fn ready(&mut self, n: Node, ready: bool) {
+            let l = self.0.clone();
+            in_stream(move || l.set_node_ready(n.level, n.x, n.z, ready));
+        }
+    }
+
+    /// What the GPU walk reads of a plan.
+    pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
+        lod::cull::Selection {
+            enabled: true,
+            quality_px: p.quality_px as f32,
+            focal_px: p.focal_px as f32,
+            top_level: p.top_level as u32,
+            cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
+            max_distance: p.max_distance as f32,
+        }
     }
 
     /// What the terrain passes need to draw the distant terrain: the renderer and how far to draw. None while nothing is shown.
@@ -63,10 +105,15 @@ mod real {
 
     /// The distance (blocks) the real chunks' fog moves out to while the distant terrain is drawn (the fog then ends where the LOD does).
     pub fn fog_extent() -> Option<f32> {
-        match ACTIVE.load(Ordering::Relaxed) {
-            0 => None,
-            b => Some(b as f32),
+        match (f32::from_bits(FOG_EASE.load(Ordering::Relaxed)), FOG_TARGET.load(Ordering::Relaxed)) {
+            (e, b) if e > 0.0 && b > 0 => Some(b as f32),
+            _ => None,
         }
+    }
+
+    /// How far the fog has moved out to [`fog_extent`], 0..1 (eased).
+    pub fn fog_ease() -> f32 {
+        eased(f32::from_bits(FOG_EASE.load(Ordering::Relaxed)))
     }
 
     pub struct LodDraw {
@@ -77,6 +124,7 @@ mod real {
         tables_rx: Option<Receiver<LodTables>>,
         age: u32,
         mask: Vec<u32>,
+        last_tick: Option<Instant>,
         pub meshed_columns: usize,
     }
 
@@ -119,6 +167,7 @@ mod real {
                 tables_rx: None,
                 age: 0,
                 mask: lod::new_mask(),
+                last_tick: None,
                 meshed_columns: 0,
             })
         }
@@ -142,7 +191,15 @@ mod real {
                 self.cover(a, player);
             }
             let shown = self.view.stats().resident >= MIN_RESIDENT;
-            ACTIVE.store(if shown { (p.max_distance as u32).max(16) } else { 0 }, Ordering::Relaxed);
+            let blocks = if shown { (p.max_distance as u32).max(16) } else { 0 };
+            ACTIVE.store(blocks, Ordering::Relaxed);
+            if blocks > 0 {
+                FOG_TARGET.store(blocks, Ordering::Relaxed);
+            }
+            let dt = self.last_tick.map_or(0.0, |t| a.now.saturating_duration_since(t).as_secs_f32());
+            self.last_tick = Some(a.now);
+            let ease = ease_step(f32::from_bits(FOG_EASE.load(Ordering::Relaxed)), blocks > 0, dt);
+            FOG_EASE.store(ease.to_bits(), Ordering::Relaxed);
         }
 
         /// The tables follow the atlas: built on a thread of their own when it is a new one, handed to the pass when ready.
@@ -195,14 +252,37 @@ mod real {
     impl Drop for LodDraw {
         fn drop(&mut self) {
             ACTIVE.store(0, Ordering::Relaxed);
+            FOG_EASE.store(0, Ordering::Relaxed);
             let l = self.renderer.clone();
-            in_stream(move || l.clear());
+            in_stream(move || {
+                l.clear();
+                l.set_selection(lod::cull::Selection::default());
+            });
         }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn the_fog_eases_in_and_out_instead_of_jumping() {
+            let mut e = 0.0;
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                e = ease_step(e, true, 0.05);
+                seen.push(eased(e));
+            }
+            assert!(seen.windows(2).all(|w| w[1] >= w[0]), "monotone");
+            assert!(seen[0] < 0.01, "the first tick barely moves it: {}", seen[0]);
+            assert!(seen.iter().any(|&v| v > 0.4 && v < 0.6), "it passes through the middle");
+            assert_eq!(*seen.last().unwrap(), 1.0, "2 s later it is all the way out");
+            for _ in 0..40 {
+                e = ease_step(e, false, 0.05);
+            }
+            assert_eq!(e, 0.0, "and back");
+            assert_eq!(ease_step(0.0, true, 5.0), 0.25 / FOG_EASE_SECONDS, "a long hitch moves it by one capped step only");
+        }
 
         #[test]
         fn the_cover_is_the_window_cut_to_what_the_server_sends() {
@@ -218,7 +298,9 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{fog_extent, pass_hook, DrawArgs, LodDraw};
+pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
+#[cfg(all(test, feature = "vulkan"))]
+pub use real::selection_of;
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -226,7 +308,10 @@ mod none {
     pub fn fog_extent() -> Option<f32> {
         None
     }
+    pub fn fog_ease() -> f32 {
+        0.0
+    }
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::fog_extent;
+pub use none::{fog_ease, fog_extent};

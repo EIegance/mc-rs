@@ -32,7 +32,12 @@ struct Env {
 }
 
 fn env() -> Option<Env> {
-    let instance = match VkInstance::new(true) {
+    env_with(true)
+}
+
+/// `validation` off for the timings (the layer slows every call down).
+fn env_with(validation: bool) -> Option<Env> {
+    let instance = match VkInstance::new(validation) {
         Ok(i) => Arc::new(i),
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
             assert!(!vulkan_required(), "Vulkan is required here but unusable: {e}");
@@ -360,6 +365,268 @@ fn a_field_of_sections_records_fast() {
     save("field.png", &f);
     assert!(stats[0].drawn > 100, "{:?}", stats[0]);
     assert!(med < 20.0, "recording 256 sections took {med} ms");
+    drop(r);
+    e.finish();
+}
+
+// ----- L4: the GPU-driven selection
+
+use render_vk::lod::cull::{self, CullPass, NodeSet, Selection};
+use render_vk::terrain::octree::Frustum;
+use render_vk::terrain::pass::split_camera;
+
+/// A one-quad mesh (a unit rectangle at the section's origin): enough for the selection tests, which count sections.
+fn tiny_upload(r: &LodReplay, key: SectionKey) -> bool {
+    r.lod.upload(key.raw(), key.origin(), key.level(), &[[0, 0x0000_0100]], &[])
+}
+
+#[test]
+fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leaves_a_hole() {
+    use mc_lod::select::{pyramid, select, Node, SelectParams};
+    for (cam, q) in [((100.5f64, -300.25f64), 2.0), ((0.0, 0.0), 4.0), ((-5000.3, 777.7), 2.0), ((12.0, 12.0), 1.0)] {
+        let (ccx, ccz) = ((cam.0.floor() as i64) >> 4, (cam.1.floor() as i64) >> 4);
+        let cover = ((ccx - 12) * 16, (ccz - 12) * 16, (ccx + 13) * 16, (ccz + 13) * 16);
+        let sp = SelectParams::new(cam.0, cam.1, Some(cover), 1280.0, q);
+        let leaves = select(&sp);
+        let all = pyramid(&leaves, sp.top_level);
+        let mut set = NodeSet::default();
+        for n in &all {
+            assert!(set.insert(n.level as u32, n.x, n.z));
+        }
+        let (cf, fr) = split_camera((cam.0, 64.0, cam.1));
+        let pass = CullPass {
+            planes: [[0.0, 0.0, 0.0, 1.0]; 6],
+            cam_floor: cf,
+            cam_frac: fr,
+            slots: 0,
+            layer: 0,
+            arenas: 1,
+            max_distance: 1e9,
+            select: Selection {
+                enabled: true,
+                quality_px: q as f32,
+                focal_px: sp.focal_px as f32,
+                top_level: sp.top_level as u32,
+                cover: Some([cover.0 as i32, cover.1 as i32, cover.2 as i32, cover.3 as i32]),
+                max_distance: 1280.0,
+            },
+            segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
+        };
+        let kept: Vec<Node> = all.iter().copied().filter(|n| pass.keeps_node(&set, n.level as u32, n.x, n.z)).collect();
+        let want: std::collections::HashSet<Node> = leaves.iter().copied().collect();
+        let got: std::collections::HashSet<Node> = kept.iter().copied().collect();
+        let diff = want.symmetric_difference(&got).count();
+        assert!(diff * 100 <= leaves.len(), "q {q} cam {cam:?}: the walk keeps {} nodes, the selection has {}, {diff} differ", got.len(), want.len());
+        // one kept node over every sampled chunk column of the leaves' ground
+        for l in leaves.iter().step_by(7) {
+            let (x0, z0, x1, z1) = l.rect();
+            for (x, z) in [(x0, z0), (x1 - 1, z1 - 1), ((x0 + x1) / 2, (z0 + z1) / 2)] {
+                let over = kept.iter().filter(|k| (k.rect().0..k.rect().2).contains(&x) && (k.rect().1..k.rect().3).contains(&z)).count();
+                assert!(over <= 1, "overlap at ({x}, {z})");
+            }
+        }
+        // the camera moved 13 blocks and a fifth of the leaves is not ready: still no overlap, and ground that had a ready chain still shows
+        let (cf2, fr2) = split_camera((cam.0 + 13.0, 64.0, cam.1 - 7.0));
+        let moved = CullPass { cam_floor: cf2, cam_frac: fr2, ..pass.clone() };
+        let mut partial = NodeSet::default();
+        for (i, n) in all.iter().enumerate() {
+            if !want.contains(n) || i % 5 != 0 {
+                partial.insert(n.level as u32, n.x, n.z);
+            }
+        }
+        let kept: Vec<Node> = all.iter().copied().filter(|n| moved.keeps_node(&partial, n.level as u32, n.x, n.z)).collect();
+        for l in leaves.iter().step_by(5) {
+            let (x0, z0, x1, z1) = l.rect();
+            for (x, z) in [(x0, z0), (x1 - 1, z1 - 1), ((x0 + x1) / 2, (z0 + z1) / 2)] {
+                let over = kept.iter().filter(|k| (k.rect().0..k.rect().2).contains(&x) && (k.rect().1..k.rect().3).contains(&z)).count();
+                assert_eq!(over, 1, "q {q}: ({x}, {z}) is covered {over} times after the camera moved with unready leaves");
+            }
+        }
+    }
+}
+
+/// The pass as the renderer ran it, rebuilt from its own table: what `cs_cull` is checked against.
+fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (CullPass, Vec<[u32; cull::ENTRY_WORDS]>, NodeSet) {
+    let (table, nodes, slots) = r.lod.debug_snapshot();
+    let frustum = Frustum::new(&p.proj, &p.model_view);
+    let (cf, fr) = split_camera(p.cam);
+    let live: Vec<u32> = (0..arenas).map(|a| table.iter().filter(|e| e[5] > 0 && ((e[3] >> 4) & 15) == a).count() as u32).collect();
+    let pass = CullPass {
+        planes: frustum.planes().map(|pl| pl.map(|v| v as f32)),
+        cam_floor: cf,
+        cam_frac: fr,
+        slots,
+        layer: p.layer as u32,
+        arenas,
+        max_distance: p.max_distance as f32,
+        select: sel,
+        segs: cull::segments(&live),
+    };
+    (pass, table, nodes)
+}
+
+#[test]
+fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the_cpu_path_draws_the_same_picture() {
+    use mc_lod::select::{pyramid, select, SelectParams};
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        eprintln!("SKIPPED: the device has no drawIndirectCount, the CPU path is the only one");
+        drop(r);
+        e.finish();
+        return;
+    }
+    r.lod.set_gpu_readback(true).unwrap();
+    let lm = [0xFFFF_FFFFu32; 256];
+    let cam = (8.0f64, 30.0f64, 8.0f64);
+    let q = 6.0;
+    let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
+    let leaves = select(&sp);
+    let all = pyramid(&leaves, sp.top_level);
+    assert!(all.len() > 100, "{} nodes", all.len());
+    for n in &all {
+        // a slab per node, a level's slab as high as its voxels allow (4 voxels)
+        let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
+        assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
+    }
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0 };
+    r.lod.set_selection(sel);
+    let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
+    p.max_distance = 700.0;
+    p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
+    let (f_gpu, stats) = r.render(SKY, &p).unwrap();
+    save("walk_gpu.png", &f_gpu);
+    let (pass, table, nodes) = pass_of(&r, &p, sel, 1);
+    let reference = cull::reference(&table, &pass, &nodes);
+    assert!(reference.visible > 20, "the scene shows something: {} of {} sections", reference.visible, reference.tested);
+    assert!((stats[0].drawn as i64 - reference.visible as i64).abs() <= 3, "gpu {} sections, reference {}", stats[0].drawn, reference.visible);
+    assert!(stats[0].drawn < stats[0].sections, "the walk and the view drop sections: {:?}", stats[0]);
+    let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
+    // the counts per key agree (a few sections on the border of a plane may differ between the shader's f32 and the reference's)
+    let total_gpu: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().sum();
+    assert_eq!(total_gpu, stats[0].drawn);
+    let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&reference.counts).map(|(a, b)| a.abs_diff(*b)).sum();
+    assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
+    // the commands of arena 0 run near to far: the bins of their sections never fall
+    let n0 = ctl[cull::CTL_TOTALS] as usize;
+    assert_eq!(n0 as u32, stats[0].drawn);
+    let mut last = 0u32;
+    for c in &cmds[..n0] {
+        assert_eq!(c[0], 6, "six vertices");
+        assert_eq!(c[2] % 8, 0);
+        let slot = (c[2] / 8) as usize;
+        assert!(slot < table.len() && table[slot][5] == c[1] && table[slot][4] == c[3], "a command is its section's: {c:?}");
+        if off == 0 {
+            let k = cull::reference_key(&table[slot], &pass, &nodes).expect("the reference keeps what the GPU drew") % cull::BINS;
+            assert!(k >= last, "the commands fall back to a nearer bin");
+            last = k;
+        }
+    }
+    // the CPU path draws the same sections and nearly the same picture
+    r.lod.set_gpu_driven(false);
+    let (f_cpu, cpu_stats) = r.render(SKY, &p).unwrap();
+    save("walk_cpu.png", &f_cpu);
+    assert!((cpu_stats[0].drawn as i64 - stats[0].drawn as i64).abs() <= 3, "cpu {} gpu {}", cpu_stats[0].drawn, stats[0].drawn);
+    let differing = f_gpu.rgba.chunks(4).zip(f_cpu.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
+    assert!(differing * 200 < (W * H) as usize, "{differing} of {} pixels differ between the GPU and the CPU path", W * H);
+    // without the nodes ready nothing is drawn (the walk wants a ready chain)
+    r.lod.set_gpu_driven(true);
+    for n in &all {
+        r.lod.set_node_ready(n.level, n.x, n.z, false);
+    }
+    let (_, none) = r.render(SKY, &p).unwrap();
+    assert_eq!(none[0].drawn, 0, "no node is ready: {:?}", none[0]);
+    drop(r);
+    e.finish();
+}
+
+/// Median of the CPU milliseconds the passes of a frame take to record with `n` sections resident (one quad each, all in a field in front of the camera).
+fn record_ms(e: &Env, n: usize, gpu: bool) -> (f64, f64, LodStats) {
+    let mut r = rig(e);
+    r.lod.set_gpu_driven(gpu);
+    for i in 0..n {
+        let (x, z) = ((i % 160) as i32 - 80, (i / 160) as i32);
+        let key = SectionKey::new(0, 0, x, 0, z + 2);
+        assert!(tiny_upload(&r, key), "section {i}");
+    }
+    let lm = [0xFFFF_FFFFu32; 256];
+    let p = params((0.0, 40.0, 0.0), [0.0, -0.3, 1.0], &lm);
+    let (_, stats) = r.render(SKY, &p).unwrap();
+    let (cpu, wall) = r.bench(SKY, &p, 12).unwrap();
+    let med = cpu[cpu.len() / 2];
+    drop(r);
+    (med, wall, stats[0])
+}
+
+use render_vk::lod::LodStats;
+
+#[test]
+fn recording_the_pass_costs_the_same_with_a_few_sections_and_with_twenty_thousand() {
+    let Some(e) = env_with(false) else { return };
+    let (small, w_small, s_small) = record_ms(&e, 500, true);
+    let (big, w_big, s_big) = record_ms(&e, 20000, true);
+    let (cpu_small, _, _) = record_ms(&e, 500, false);
+    let (cpu_big, _, c_big) = record_ms(&e, 20000, false);
+    let gpu_path = {
+        let r = rig(&e);
+        let on = r.lod.gpu_driven();
+        drop(r);
+        on
+    };
+    eprintln!(
+        "lod record CPU ms (median of 12 frames, two layers): {} path 500 sections {small:.3}, 20000 sections {big:.3} (drawn {} / {}); CPU path 500 sections {cpu_small:.3}, 20000 sections {cpu_big:.3} (drawn {} / {}); \
+         submission wall per frame (software rasteriser, indicative): {w_small:.2} / {w_big:.2} ms",
+        if gpu_path { "GPU" } else { "CPU (no drawIndirectCount here)" },
+        s_big.drawn,
+        s_big.sections,
+        c_big.drawn,
+        c_big.sections
+    );
+    if gpu_path {
+        assert!(big < small + 0.5, "the pass records in {big:.3} ms with 20000 sections and {small:.3} ms with 500");
+        assert!(big < 0.5, "recording 20000 sections takes {big:.3} ms of CPU");
+        assert!(s_big.sections >= 19000 && s_small.sections >= 499, "{s_small:?} {s_big:?}");
+    }
+    e.finish();
+}
+
+#[test]
+fn a_full_table_refuses_more_sections_and_a_removed_slot_is_reused() {
+    let Some(e) = env() else { return };
+    let r = rig(&e);
+    let n = cull::MAX_SECTIONS;
+    for i in 0..n {
+        let key = SectionKey::new(0, 0, (i % 256) as i32, 0, (i / 256) as i32);
+        assert!(tiny_upload(&r, key), "{i}");
+    }
+    assert!(!tiny_upload(&r, SectionKey::new(0, 0, 0, 1, 0)), "past the table: refused, no panic");
+    assert_eq!(r.lod.stats().dropped_uploads, 1);
+    r.lod.remove(SectionKey::new(0, 0, 3, 0, 0).raw());
+    assert!(tiny_upload(&r, SectionKey::new(0, 0, 0, 1, 0)), "the freed slot is used again");
+    // replacing a section keeps its slot
+    assert!(tiny_upload(&r, SectionKey::new(0, 0, 0, 1, 0)));
+    assert_eq!(r.lod.stats().resident as usize, n);
+    r.lod.clear();
+    assert_eq!(r.lod.stats().resident, 0);
+    drop(r);
+    e.finish();
+}
+
+#[test]
+fn an_empty_renderer_and_a_cleared_one_draw_nothing_and_do_not_fail() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let p = params((0.0, 40.0, 0.0), [0.0, -0.3, 1.0], &lm);
+    let (f, stats) = r.render(SKY, &p).unwrap();
+    assert_eq!((stats[0].drawn, stats[1].drawn), (0, 0));
+    assert!((0..H).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| is_sky(px(&f, x, y))));
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 2), 8, 8);
+    upload(&r, &s);
+    r.lod.clear();
+    let (_, stats) = r.render(SKY, &p).unwrap();
+    assert_eq!(stats[0].drawn, 0);
     drop(r);
     e.finish();
 }

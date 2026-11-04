@@ -10,10 +10,13 @@ struct Frame {
     fog_color: vec4<f32>,
     // mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: treated as linear), start, end, density
     fog: vec4<f32>,
-    // x: radial fog, y: alpha reference of the opaque pass, z: water alpha, w: unused
+    // x: radial fog, y: alpha reference of the opaque pass, z: water alpha, w: the layer (0 solid, 1 water)
     misc: vec4<f32>,
     // the camera's block position (floored, exact in f32 inside the world)
     cam: vec4<f32>,
+    // the same floored position as integers (the indirect path forms a section's offset in integers) and the camera's fraction
+    cami: vec4<i32>,
+    camf: vec4<f32>,
     // the cover window: the lowest chunk x and z, the edge in chunks
     win: vec4<i32>,
     // the lightmap, ARGB, index = sky * 16 + block
@@ -23,9 +26,9 @@ struct Frame {
 }
 
 struct Pc {
-    // xyz: the section's minimum corner relative to the camera (blocks), w: blocks per voxel
+    // xyz: the section's minimum corner relative to the camera (blocks), w: blocks per voxel (the direct path; the indirect one reads the table)
     origin: vec4<f32>,
-    // x: layer (0 solid, 1 water), y: level
+    // x: layer, y: level (unused by the shader)
     info: vec4<u32>,
 }
 
@@ -37,6 +40,8 @@ struct Pc {
 // per (biome * 8 + kind): 0x00RRGGBB
 @group(0) @binding(3) var<storage, read> tints: array<u32>;
 @group(0) @binding(4) var atlas: texture_2d<f32>;
+// the section table of the indirect path (lod/cull.rs): [x, y, z, meta, ...] eight words a slot
+@group(0) @binding(5) var<storage, read> sections: array<u32>;
 
 var<immediate> pc: Pc;
 
@@ -51,6 +56,21 @@ struct VsOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
+    return place(vi, q, pc.origin.xyz, pc.origin.w);
+}
+
+// The indirect path: `firstVertex` of the draw is the section's table slot * 8, so the vertex index is slot * 8 + the corner (0..5).
+@vertex
+fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
+    let slot = vi >> 3u;
+    let h = slot * 8u;
+    let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
+    let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
+    let scale = f32(1u << (sections[h + 3u] & 15u));
+    return place(vi & 7u, q, origin, scale);
+}
+
+fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let c = corner_of[vi];
     let face = (q.x >> 25u) & 7u;
@@ -87,8 +107,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     }
     p[au] = p[au] + cu * w;
     p[av] = p[av] + cv * h;
-    let scale = pc.origin.w;
-    let rel = pc.origin.xyz + vec3<f32>(p[0], p[1], p[2]) * scale;
+    let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;
     let eye = frame.mv * vec4<f32>(rel, 1.0);
     let cl = frame.proj * eye;
     var out: VsOut;
@@ -170,7 +189,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     var rgb = col.rgb * lm_color(light) * shade[in.face];
     var a = col.a;
-    if (pc.info.x == 0u) {
+    if (frame.misc.w < 0.5) {
         if (a <= frame.misc.y) {
             discard;
         }

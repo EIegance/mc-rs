@@ -7,9 +7,11 @@
 //! bookkeeping. Choosing the nodes (`mc_lod::select`), asking the store which sections exist, reading and decoding sections and meshing them
 //! (`mc_lod::mesh`) all run on the `lod-plan` and `lod-mesh` workers; a test asserts the thread names.
 //!
-//! **No hole, no flicker.** A node that was wanted before keeps its sections until the new node over the same ground is *ready* (every one of its
-//! sections is resident); only then are the other levels over that ground removed. A section out of range, or under the real chunks' square, goes
-//! with the next plan.
+//! **A pyramid, selected on the GPU (L4).** The plan is the selection's leaves *and their ancestors* up to the top level; all of them are loaded and stay
+//! resident. The view tells the target which column nodes are *ready* (every section resident, [`LodTarget::ready`]) and what the plan was
+//! ([`LodTarget::plan`]); which level is drawn over a piece of ground is then decided on the GPU, every frame, with the frame's camera (`render_vk::lod::cull`):
+//! a node splits when its voxels are too big and its children are ready, else the ancestor stays. No hole while the camera moves or while a finer level
+//! loads, no overlap. A section out of range, under the real chunks' square, or below a leaf goes with the next plan.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::mesh::{mesh_section, Neighbors, SectionMesh};
-use mc_lod::select::{column_y_range, select, Layers, Node, SelectParams};
+use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
 use mc_lod::{JobPool, SectionKey};
 
 /// Meshes taken from the workers and handed to the target in one [`LodView::update`].
@@ -34,6 +36,21 @@ pub trait LodTarget {
     /// Makes the section drawable (replaces an older mesh of the key).
     fn upload(&mut self, key: SectionKey, mesh: Arc<SectionMesh>);
     fn remove(&mut self, key: SectionKey);
+    /// A plan was applied (the numbers the GPU walk reads).
+    fn plan(&mut self, _plan: &PlanInfo) {}
+    /// All sections of the column node are resident (or no longer).
+    fn ready(&mut self, _node: Node, _ready: bool) {}
+}
+
+/// What the GPU walk needs to know about the plan that is now applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanInfo {
+    pub quality_px: f64,
+    pub focal_px: f64,
+    pub top_level: u8,
+    pub max_distance: f64,
+    /// The cover of the plan (blocks, end exclusive).
+    pub cover: Option<(i64, i64, i64, i64)>,
 }
 
 /// What the view is asked to show.
@@ -60,7 +77,10 @@ impl ViewParams {
 
 struct PlanResult {
     epoch: u64,
+    /// The pyramid: ancestors (coarsest first), then the leaves.
     nodes: Vec<(Node, Vec<SectionKey>)>,
+    leaves: Vec<Node>,
+    info: PlanInfo,
 }
 
 struct MeshResult {
@@ -96,6 +116,10 @@ pub struct LodView {
     versions: HashMap<SectionKey, u32>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
     wanted_set: HashSet<Node>,
+    /// The leaves of the plan (the nodes the selection draws when everything is there).
+    leaves: HashSet<Node>,
+    /// The nodes the target was told are ready.
+    ready_nodes: HashSet<Node>,
     /// Index of each wanted node in `wanted`.
     node_index: HashMap<Node, usize>,
     epoch: u64,
@@ -122,6 +146,8 @@ impl LodView {
             versions: HashMap::new(),
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
+            leaves: HashSet::new(),
+            ready_nodes: HashSet::new(),
             node_index: HashMap::new(),
             epoch: 0,
             plan_in_flight: false,
@@ -157,6 +183,10 @@ impl LodView {
         for k in all {
             target.remove(k);
         }
+        for n in std::mem::take(&mut self.ready_nodes) {
+            target.ready(n, false);
+        }
+        self.leaves.clear();
         self.layers = Layers::default();
         self.meshes.cancel_queued();
         self.plans.cancel_queued();
@@ -181,12 +211,19 @@ impl LodView {
     }
 
     fn request(&mut self, key: SectionKey, cam: (f64, f64)) {
+        // (the ancestors first, coarsest first: they are what the walk falls back to while the finer nodes load; then the leaves, nearest first)
+        let node = Node::of_key(key);
+        let prio = if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
+            16 + Self::priority(key, cam)
+        } else {
+            (mc_lod::DEFAULT_TOP_LEVEL - key.level().min(mc_lod::DEFAULT_TOP_LEVEL)) as u64
+        };
         if !self.queued.insert(key) {
             return;
         }
         self.stats.mesh_jobs += 1;
         let store = self.store.clone();
-        self.meshes.submit(Self::priority(key, cam), move || mesh_job(&store, key));
+        self.meshes.submit(prio, move || mesh_job(&store, key));
     }
 
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
@@ -217,7 +254,8 @@ impl LodView {
             self.stats.plans += 1;
             let (store, epoch, dim) = (self.store.clone(), self.epoch, p.dim);
             let sp = SelectParams::new(cam.0, cam.1, p.cover, p.max_distance, p.quality_px);
-            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp));
+            let quality = p.quality_px;
+            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality));
         }
         // 3. a finished plan
         while let Some(r) = self.plans.poll() {
@@ -264,9 +302,9 @@ impl LodView {
             }
             self.touched.insert(Node::of_key(r.key));
         }
-        // 5. nodes whose sections are all resident replace the other levels over their ground
+        // 5. nodes whose sections are all resident are ready for the GPU walk
         if self.check_all || !self.touched.is_empty() {
-            self.replace_ready(target);
+            self.update_ready(target);
         }
     }
 
@@ -290,17 +328,18 @@ impl LodView {
         self.queued.clear();
         self.wanted_set = r.nodes.iter().map(|(n, _)| *n).collect();
         self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
+        self.leaves = r.leaves.iter().copied().collect();
         self.wanted = r.nodes;
-        // out of range, or under the real chunks: gone (what a wanted node covers stays until that node is ready)
-        let nodes: Vec<Node> = self.wanted.iter().map(|(n, _)| *n).collect();
-        for k in self.layers.unwanted(&nodes) {
+        target.plan(&r.info);
+        // out of range, under the real chunks, or below a leaf: gone
+        for k in self.layers.unwanted_pyramid(&r.leaves) {
             target.remove(k);
             self.layers.remove(k);
             self.versions.remove(&k);
             self.stale.remove(&k);
             self.stats.removed += 1;
         }
-        // what is not resident yet (nearest first through the pool's priority), and what changed under the old meshes
+        // what is not resident yet (the pool's priority puts the ancestors first, then the nearest), and what changed under the old meshes
         let mut todo: Vec<SectionKey> = Vec::new();
         for (_, keys) in &self.wanted {
             for &k in keys {
@@ -312,27 +351,27 @@ impl LodView {
         for k in todo {
             self.request(k, cam);
         }
+        // nodes that left the plan are not ready any more
+        let gone: Vec<Node> = self.ready_nodes.iter().copied().filter(|n| !self.wanted_set.contains(n)).collect();
+        for n in gone {
+            self.ready_nodes.remove(&n);
+            target.ready(n, false);
+        }
         self.check_all = true;
     }
 
-    fn replace_ready(&mut self, target: &mut dyn LodTarget) {
+    /// Tells the target about the nodes that became ready or stopped being so.
+    fn update_ready(&mut self, target: &mut dyn LodTarget) {
         let touched = std::mem::take(&mut self.touched);
         let all = std::mem::take(&mut self.check_all);
         let candidates: Vec<usize> = if all { (0..self.wanted.len()).collect() } else { touched.iter().filter_map(|n| self.node_index.get(n).copied()).collect() };
-        let mut ready: Vec<Node> = Vec::new();
         for i in candidates {
             let (n, keys) = &self.wanted[i];
-            if !keys.is_empty() && keys.iter().all(|k| self.layers.contains(*k)) {
-                ready.push(*n);
-            }
-        }
-        for n in ready {
-            for k in self.layers.overlapping(n) {
-                target.remove(k);
-                self.layers.remove(k);
-                self.versions.remove(&k);
-                self.stale.remove(&k);
-                self.stats.removed += 1;
+            let ready = keys.iter().all(|k| self.layers.contains(*k));
+            if ready && self.ready_nodes.insert(*n) {
+                target.ready(*n, true);
+            } else if !ready && self.ready_nodes.remove(n) {
+                target.ready(*n, false);
             }
         }
     }
@@ -340,13 +379,15 @@ impl LodView {
 
 const NEIGHBORS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
-fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams) -> PlanResult {
+fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64) -> PlanResult {
+    let leaves = select(sp);
     let mut nodes = Vec::new();
-    for n in select(sp) {
+    for n in pyramid(&leaves, sp.top_level) {
         let keys: Vec<SectionKey> = column_y_range(n.level).map(|y| SectionKey::new(dim, n.level, n.x, y, n.z)).filter(|&k| store.contains(k)).collect();
         nodes.push((n, keys));
     }
-    PlanResult { epoch, nodes }
+    let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover };
+    PlanResult { epoch, nodes, leaves, info }
 }
 
 fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
@@ -384,6 +425,8 @@ mod tests {
         removes: Vec<SectionKey>,
         live: HashSet<SectionKey>,
         per_call: usize,
+        ready: HashSet<Node>,
+        plans: Vec<PlanInfo>,
     }
 
     impl LodTarget for Rec {
@@ -395,6 +438,16 @@ mod tests {
         fn remove(&mut self, key: SectionKey) {
             self.removes.push(key);
             self.live.remove(&key);
+        }
+        fn plan(&mut self, plan: &PlanInfo) {
+            self.plans.push(*plan);
+        }
+        fn ready(&mut self, node: Node, ready: bool) {
+            if ready {
+                self.ready.insert(node);
+            } else {
+                self.ready.remove(&node);
+            }
         }
     }
 
@@ -490,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finer_level_replaces_a_coarser_one_only_when_it_is_ready_and_there_is_never_a_hole() {
+    fn finer_levels_load_over_the_coarser_ones_which_stay_as_the_fallback_and_nodes_are_announced_ready() {
         let dir = tempfile::tempdir().unwrap();
         let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
         // the same ground at L0 (16 x 16 sections = 512 blocks) and its L1 mip (8 x 8)
@@ -506,7 +559,9 @@ mod tests {
         });
         let l1: Vec<_> = view.resident().filter(|k| k.level() == 1).collect();
         assert!(!l1.is_empty(), "the L1 mip is drawn from far away");
-        // now stand on it: L0 is wanted. Until the L0 nodes are ready the L1 sections must stay; check at every step
+        assert!(rec.ready.contains(&Node { level: 1, x: 4, z: 4 }), "the L1 node is announced ready");
+        assert_eq!(rec.plans.last().map(|p| (p.quality_px, p.top_level)), Some((4.0, 5)), "the plan's numbers reach the target");
+        // now stand on it: L0 is wanted. The L1 sections are the walk's fallback and stay; the L0 ones load and are announced
         let near = ViewParams { quality_px: 2.0, ..params(1500.0, None) };
         let mut holes = 0;
         drive(&mut view, &mut rec, (256.0, 256.0), &near, &[], |v, r| {
@@ -517,10 +572,11 @@ mod tests {
             s.waiting_nodes == 0 && s.queued == 0 && s.wanted_nodes > 0 && v.resident().any(|k| k.level() == 0)
         });
         assert_eq!(holes, 0, "something was always drawn");
-        // finally no level-1 section overlaps the L0 ones over the ground the camera stands on
-        let node = Node { level: 0, x: 8, z: 8 };
         assert!(view.is_resident(SectionKey::new(0, 0, 8, 0, 8)));
-        assert!(!view.is_resident(SectionKey::new(0, 1, 4, 0, 4)), "{node:?} is ready, the L1 over it is gone");
+        assert!(view.is_resident(SectionKey::new(0, 1, 4, 0, 4)), "the ancestor stays: the walk draws it until the children are ready, and again when they go");
+        assert!(rec.ready.contains(&Node { level: 0, x: 8, z: 8 }) && rec.ready.contains(&Node { level: 1, x: 4, z: 4 }));
+        // a node that left the plan is announced not ready: walk to the other end of the world
+        drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| !r.ready.contains(&Node { level: 0, x: 8, z: 8 }));
     }
 
     #[test]
