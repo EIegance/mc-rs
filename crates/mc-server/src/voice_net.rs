@@ -379,8 +379,8 @@ mod tests {
         let b = outbox(&mut n, 1);
         let hellos = |v: &[(u8, String, Vec<u8>)]| v.iter().filter(|m| matches!(control::decode(&m.2), Some(Message::Hello(_)))).count();
         assert_eq!((hellos(&a), hellos(&b)), (1, 1), "one Hello each, none for the second REGISTER");
-        let a = vec![a[0].clone()];
-        let b = vec![b[0].clone()];
+        let a = [a[0].clone()];
+        let b = [b[0].clone()];
         assert!(outbox(&mut n, 2).is_empty(), "a client that did not register the channel gets nothing");
         let (Some(Message::Hello(ha)), Some(Message::Hello(hb))) = (control::decode(&a[0].2), control::decode(&b[0].2)) else { panic!("hellos") };
         assert_eq!(a[0].1, control::CHANNEL);
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(n.voice.as_ref().unwrap().host.snapshot().players.len(), 2);
         n.voice_message(1, Some(&control::encode_state(true)));
         let expect = Message::PlayerStates(vec![PlayerState { eid: 101, flags: STATE_CONNECTED | STATE_DISABLED, name: "Bob".into() }]);
-        assert_eq!(messages(&mut n, 0), [expect.clone()]);
+        assert_eq!(messages(&mut n, 0), std::slice::from_ref(&expect));
         assert_eq!(messages(&mut n, 1), [expect], "the player gets its own change too");
         n.voice_publish();
         let snap = n.voice.as_ref().unwrap().host.snapshot();
