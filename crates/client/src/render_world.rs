@@ -1063,11 +1063,6 @@ impl WorldRenderer {
         }
     }
 
-    /// Whether the translucent sort is on ([`WorldRenderer::set_translucent_sorted`]).
-    pub fn translucent_sorted(&self) -> bool {
-        self.tsort.on
-    }
-
     /// The translucent sort, once per frame before the colour pass of the translucent layer: the sorts the worker finished go to the sink (a GL list
     /// is made again, the native terrain copies the vertices to their place), and the sections the eye moved enough for (see
     /// `translucent_sort::moved_enough`) go to the worker, the nearest first, at most [`SORT_JOBS_PER_FRAME`] a frame. No sort is made on this

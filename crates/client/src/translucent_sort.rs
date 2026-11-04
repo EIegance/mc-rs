@@ -82,7 +82,7 @@ fn plane(q: &[u32; QUAD_WORDS]) -> Option<([f32; 3], f32)> {
     let d2 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]];
     let mut n = [d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0]];
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if !(len > 1e-9) {
+    if len.is_nan() || len <= 1e-9 {
         return None;
     }
     let big = (0..3).max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs())).unwrap_or(0);
