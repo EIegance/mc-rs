@@ -78,11 +78,11 @@ fn the_key_map_of_the_container_and_the_player_part() {
 
 #[test]
 fn shift_r_does_not_collide_with_the_deposit_key_v() {
-    // the sort key R (19) and the deposit key V (47) are different, and each is wanted only on its own: Shift and Ctrl are the sort key's modifiers
+    // the sort key R (19) and the deposit key G (34) are different, and each is wanted only on its own: Shift and Ctrl are the sort key's modifiers
     // and the deposit's Ctrl; the pick, drop and hotbar keys are vanilla's
     assert_ne!(super::super::DEFAULT_KEY, super::super::DEPOSIT_DEFAULT_KEY);
-    assert!(trigger::key_wanted(19, 19, -98, 16, false, true) && !trigger::key_wanted(47, 19, -98, 16, false, true));
-    assert!(trigger::key_wanted(47, 47, -98, 16, false, true) && !trigger::key_wanted(19, 47, -98, 16, false, true));
+    assert!(trigger::key_wanted(19, 19, -98, 16, false, true) && !trigger::key_wanted(34, 19, -98, 16, false, true));
+    assert!(trigger::key_wanted(34, 34, -98, 16, false, true) && !trigger::key_wanted(19, 34, -98, 16, false, true));
     // V with Shift is the plain deposit (the deposit reads Ctrl only), R with Shift is Quick Stack / Restock
     assert_eq!(Modifier::of(true, false), Modifier::Shift);
 }

@@ -292,6 +292,12 @@ fn main() {
         std::process::exit(1);
     });
     let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)
+    match host.server.net().start_voice(&bind_ip, port, &s.voice) {
+        Ok(0) => {}
+        Ok(udp) => eprintln!("[voice] proximity voice chat on UDP {udp} (the game connection is the fallback)"),
+        Err(e) => eprintln!("[voice] proximity voice chat is off: cannot open UDP {}: {e}", if s.voice.port == 0 { port } else { s.voice.port }),
+    }
     // the extension `serve-client-updates` (SRV-UPDATE): the signed client update in `<files>/updates/` is announced in the server-list answer and
     // downloaded on the game port. Off, or with no bundle there, the wire is vanilla.
     if s.serve_client_updates {

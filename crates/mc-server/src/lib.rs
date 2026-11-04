@@ -51,6 +51,7 @@ pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
 pub mod chunk_pace_net;
+pub mod voice_net;
 pub mod far_ring;
 #[cfg(test)]
 mod far_ring_tests;
@@ -405,6 +406,10 @@ pub struct Net {
     /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
     /// a bare `Net` has; the hosts set [`chunk_send_rate_for`] of the setting.
     pub chunk_send_rate: usize,
+    /// VOICE (V2, extension): the proximity voice relay when the server runs it (`voice-enabled`); None is vanilla and every voice entry point returns at once.
+    pub voice: Option<voice_net::VoiceState>,
+    /// The voice settings an Open to LAN starts the relay with (the integrated server's; disabled unless the client's `voice_lan` is on).
+    pub voice_cfg: voice_net::VoiceConfig,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
@@ -588,6 +593,8 @@ impl Net {
             block_source: None,
             share_skins: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
+            voice: None,
+            voice_cfg: voice_net::VoiceConfig::default(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
@@ -1960,8 +1967,13 @@ impl Server {
                     let dim = net.players[i].dim;
                     net.enter_dim(world, dim);
                     net.handler_tick(world, i);
+                    // (VOICE: where the player's head is after its tick; nothing with voice off)
+                    if net.voice.is_some() {
+                        net.voice_sample(world, conn);
+                    }
                 }
             }
+            net.voice_publish();
             net.enter_dim(world, 0);
             net.player_manager_tick();
             #[cfg(feature = "perf-layer")]

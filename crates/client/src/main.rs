@@ -1912,7 +1912,7 @@ impl App {
                     }
                     // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
                     c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
-                    // the orbit camera key (V; ORBIT-CAM, not vanilla): this branch is the game with no screen open
+                    // the orbit camera key (F4; ORBIT-CAM, not vanilla): this branch is the game with no screen open
                     c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
                         if let Some(g) = self.game.as_mut() {
                             g.toggle_orbit();
@@ -2727,7 +2727,7 @@ impl App {
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx);
+        voice::frame(ctx, self.game.as_ref().filter(|_| voice::net::has_session()).and_then(|g| g.voice_places()), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         gpu_timer::begin();
