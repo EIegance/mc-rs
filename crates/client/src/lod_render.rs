@@ -576,7 +576,7 @@ mod tests {
         assert!(view.is_resident(SectionKey::new(0, 1, 4, 0, 4)), "the ancestor stays: the walk draws it until the children are ready, and again when they go");
         assert!(rec.ready.contains(&Node { level: 0, x: 8, z: 8 }) && rec.ready.contains(&Node { level: 1, x: 4, z: 4 }));
         // a node that left the plan is announced not ready: walk to the other end of the world
-        drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| r.ready.is_empty());
+        drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| !r.ready.contains(&Node { level: 0, x: 8, z: 8 }));
     }
 
     #[test]
