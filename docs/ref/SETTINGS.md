@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 228 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 235 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -42,6 +42,13 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `clouds_far_distance` | Far Cloud Dist. | `32` | 8..64 step 1 | `MC_GFX_CLOUDS_FAR_DISTANCE` | Live | Low cost | How many chunks away the far clouds end. |
 | `clouds_far_fade` | Far Cloud Fade | `70` | 0..100% step 5 | `MC_GFX_CLOUDS_FAR_FADE` | Live | No cost | Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge. |
 | `cloud_height` | Cloud Height | `128` | 128..512 step 8 | `MC_GFX_CLOUD_HEIGHT` | Live | No cost | The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world. |
+| **Distant Terrain** | | | | | | | |
+| `lod` | Distant Terrain | `on` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
+| `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
+| `lod_quality` | Detail | `balanced` | `fast` / `balanced` / `fine` | - | Live | Medium cost | How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most. |
+| `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |
+| `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
+| `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
 | **Details** | | | | | | | |
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
@@ -70,6 +77,7 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
 | `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
+| `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |

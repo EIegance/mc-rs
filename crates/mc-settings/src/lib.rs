@@ -46,6 +46,8 @@ pub enum PageId {
     Details,
     /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
     Fixes,
+    /// Video > Distant Terrain (LOD): the switch, the distance, the detail, the fade, the fog and the cache.
+    DistantTerrain,
     Performance,
     FrameRate,
     Vulkan,
@@ -145,7 +147,7 @@ impl UiPage {
     /// The category headers of the page, in the order they are listed.
     pub const fn categories(self) -> &'static [&'static str] {
         match self {
-            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Details", "Fixes"],
+            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Distant Terrain", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],

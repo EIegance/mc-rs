@@ -6,7 +6,7 @@ VoxySeedGen and VoxyServer to keep server storage use low and prevent large numb
 hard-loaded onto the server ... future world- and structure-generation changes [must not be] overridden in chunks loaded exclusively by Voxy. Highly
 performant, beautiful looking, and low server and storage use."
 
-Status: plan only. Extension behind settings (rule 3); our client + server only (no vanilla compatibility). Answers to section 12 decide the open points.
+Status: **L1 done** (branch worktree-agent-a5719c610e1d2835f, `crates/mc-lod` + the client rows, decisions in `docs/decisions/pending/lod-l1.md`); L2 next. Extension behind settings (rule 3); our client + server only (no vanilla compatibility). Section 13 holds the user's answers (they override section 12).
 
 ## 0. References and licences (ideas only - no code, shaders or data copied from any of them)
 
@@ -237,7 +237,7 @@ Targets at `lod_distance` 80, render distance 12, 1080p, Balanced:
 
 | id | what | size | needs |
 |---|---|---|---|
-| L1 | `crates/mc-lod`: voxel, section, keys, palette + zstd codec, mip rule, file store with index + LRU budget; unit tests | M | - |
+| L1 (done) | `crates/mc-lod`: voxel, section, keys, palette + zstd codec, mip rule, file store with index + LRU budget; unit tests | M | - |
 | L2 | Voxelizer (Chunk incl. bands -> L0, mips up) + client ingest into `lodcache/` (singleplayer works with no server part) | M | L1 |
 | L3 | render-vk `lod/`: mesher (8-byte quads, greedy), arenas, CPU node selection first, textured Voxy look, cover mask; draws L2's data | L | L2 |
 | L4 | GPU node selection + HZ occlusion + indirect count draws; fade; fog (`lod_fog`, fog_far = LOD distance); settings rows; first screenshots for the user | M | L3 |
