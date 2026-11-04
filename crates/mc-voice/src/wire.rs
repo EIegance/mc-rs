@@ -23,8 +23,11 @@ pub const MAX_DATAGRAM: usize = 1200;
 pub const MAX_OPUS: usize = 1000;
 pub const KEY_LEN: usize = 32;
 
-/// The frame flags beyond [`crate::jitter::FLAG_END`] (bit 0): bit 1 marks a whisper (V4).
+/// The frame flags beyond [`crate::jitter::FLAG_END`] (bit 0): bit 1 marks a whisper (V4, set by the speaker's client).
 pub const FLAG_WHISPER: u8 = 2;
+/// Bit 2, set by the **server** on a copy for a listener who hears the speaker only because they share a group (out of the proximity range or in another
+/// dimension): the listener plays it centred, as the speaker's place does not matter. A client's own bit 2 is ignored (the relay clears it).
+pub const FLAG_GROUP: u8 = 4;
 
 /// The type byte of a datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -315,6 +315,8 @@ impl GameOptions {
                 k(crate::light_overlay::KEY_NAME, crate::light_overlay::DEFAULT_KEY),
                 k(crate::orbit_cam::KEY_NAME, crate::orbit_cam::DEFAULT_KEY),
                 k(crate::voice::KEY_NAME, crate::voice::DEFAULT_KEY),
+                k(crate::voice::WHISPER_KEY_NAME, crate::voice::NO_KEY),
+                k(crate::voice::SCREEN_KEY_NAME, crate::voice::NO_KEY),
                 k(crate::inv_sort::KEY_NAME, crate::inv_sort::DEFAULT_KEY),
                 k(crate::inv_sort::DEPOSIT_KEY_NAME, crate::inv_sort::DEPOSIT_DEFAULT_KEY),
             ],

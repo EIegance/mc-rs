@@ -30,6 +30,7 @@ pub mod denoise;
 pub mod distance;
 pub mod filter;
 pub mod gate;
+pub mod group;
 pub mod jitter;
 pub mod link;
 pub mod netsim;

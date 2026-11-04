@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 249 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 252 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -53,6 +53,7 @@ Every key of the settings registry: 249 rows on 8 pages, in registry order, one 
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
 | `clear_glass_water` | Clear Glass in Water | `on` | on / off | `MC_GFX_CLEAR_GLASS_WATER` | Live | No cost | Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay. |
+| `translucent_sort` | Translucent Sorting | `on` | on / off | `MC_GFX_TRANSLUCENT_SORT` | Live | Low cost | Water, ice and stained glass are drawn back to front, so each shows through the other; off is vanilla. |
 | `animated_textures` | Animated Textures | `on` | on / off | `MC_GFX_ANIMATED_TEXTURES` | Live | Low cost | Off keeps water, lava, fire, the portal, the compass and the clock on their first frame. |
 | `name_tags` | Name Tags | `on` | on / off | `MC_GFX_NAME_TAGS` | Live | No cost | Off draws no name tags above players and named mobs. |
 | `beacon_beam` | Beacon Beams | `on` | on / off | `MC_GFX_BEACON_BEAM` | Live | No cost | Off leaves out the beam above a beacon. |
@@ -339,6 +340,8 @@ Every key of the settings registry: 249 rows on 8 pages, in registry order, one 
 | `voice-range` | Talk Range | `48` | 8..64 blocks step 1 | - | Restart | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
 | `voice-shout-range` | Shout Range | `112` | 96..128 blocks step 1 | - | Restart | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
 | `voice-max-bitrate` | Max Bitrate | `48` | 8..128 kbit/s step 8 | - | Restart | - | The most a client may encode its voice at; it is also the bandwidth ceiling per talking player. |
+| `voice-groups` | Groups | `true` | on / off | - | Restart | - | Players can make and join voice groups (optional password); members hear each other at any distance. |
+| `voice-group-cross-dimension` | Cross-Dim Groups | `false` | on / off | - | Restart | - | Members of a group hear each other even when one is in the Nether or the End. |
 | **Custom Art** | | | | | | | |
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
 | `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |

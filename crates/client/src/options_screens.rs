@@ -352,13 +352,16 @@ impl ControlsScreen {
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
             crate::inv_sort::DEPOSIT_KEY_NAME => "Deposit".to_string(),
             crate::orbit_cam::KEY_NAME => "Orbit Camera".to_string(),
-            crate::voice::KEY_NAME => "Voice Chat".to_string(),
+            crate::voice::KEY_NAME => "Push to Talk".to_string(),
+            crate::voice::WHISPER_KEY_NAME => "Whisper".to_string(),
+            crate::voice::SCREEN_KEY_NAME => "Voice Chat".to_string(),
             name => ctx.lang.translate(name),
         }
     }
 
     fn bound_name(ctx: &Ctx, i: usize) -> String {
-        GameOptions::key_name(ctx.options.keys[i].code, &ctx.lang)
+        let code = ctx.options.keys[i].code;
+        crate::voice::key_text(code, GameOptions::key_name(code, &ctx.lang))
     }
 
     fn bind(&mut self, ctx: &mut Ctx, code: i32) {
@@ -393,7 +396,8 @@ impl Screen for ControlsScreen {
         let n = Self::rows(ctx);
         for i in 0..n {
             let code = ctx.options.keys[i].code;
-            let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
+            // (a key with no binding, code 0, clashes with nothing)
+            let clash = code != crate::voice::NO_KEY && (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
             self.base.buttons[i].message = if self.selected == i as i32 {
                 "\u{a7}f> \u{a7}e??? \u{a7}f<".into()
             } else if clash {
@@ -428,7 +432,9 @@ impl Screen for ControlsScreen {
 
     fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
         if self.selected >= 0 {
-            self.bind(ctx, key);
+            // (Escape takes the binding off a voice key that has no default; on any other key it binds Escape, as in vanilla)
+            let unbind = key == crate::keys::ESCAPE && crate::voice::unbindable(ctx.options.keys[self.selected as usize].name);
+            self.bind(ctx, if unbind { crate::voice::NO_KEY } else { key });
             Action::None
         } else if key == crate::keys::ESCAPE {
             Action::Close
