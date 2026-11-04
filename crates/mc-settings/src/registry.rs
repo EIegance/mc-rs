@@ -212,7 +212,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Graphics, "Rendering").cost(C::NoCost),
     tog("connected_textures", Video, "Connected Textures", "on", Live)
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
-        .hint("OptiFine-style connected textures: glass, stained glass, panes and iron bars join into one sheet, and a resource pack's connected-texture rules apply. Off is vanilla.")
+        .hint("Glass, stained glass, panes and iron bars join into one sheet, and a resource pack's connected-texture rules apply.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()

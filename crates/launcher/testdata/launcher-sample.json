@@ -74,7 +74,7 @@
     "zoom_scroll": true,
     "zoom_hide": "both",
     "depth_fog": 30,
-    "connected_textures": "glass+panes",
+    "connected_textures": "off",
     "details": {
       "fog_scale_percent": 150,
       "sky": false,
