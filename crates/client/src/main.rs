@@ -136,6 +136,7 @@ mod options;
 mod orbit_cam;
 mod backport;
 mod backport_blocks;
+mod custom_art_blocks;
 mod modern_f3;
 mod options_screens;
 mod particles;

@@ -1147,7 +1147,8 @@ impl World {
             // JukeboxBlock: the record's id + 1 - Item.RECORD_13.id (2256)
             84 => match self.get_block_entity(x, y, z) {
                 Some(BlockEntity::RecordPlayer(None)) => 0,
-                Some(BlockEntity::RecordPlayer(Some(r))) => r.id + 1 - 2256,
+                // (a custom disc answers its stored signal, `custom_art::jukebox_signal`)
+                Some(BlockEntity::RecordPlayer(Some(r))) => crate::custom_art::jukebox_signal(r),
                 other => panic!("NullPointerException: no record player ({other:?})"),
             },
             _ => return None,

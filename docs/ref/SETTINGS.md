@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 228 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 229 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -248,6 +248,7 @@ Every key of the settings registry: 228 rows on 8 pages, in registry order, one 
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
+| `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Writer blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |

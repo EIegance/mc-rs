@@ -4,7 +4,8 @@ User roadmap, 2026-11-03: "Custom Music Discs and Paintings can be uploaded to s
 blocks. A easel where you can create painting, picking your size, uploading your image, then downsampling filter. Then some
 type of music disk rewriting block where you can upload a sound file to play (all files hosted on the server)."
 
-Status: plan only. The answers to the questions at the end set the defaults; the slices below assume the recommended ones.
+Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items, recipes, NBT, creative entries, comparator, strip, `ca_enabled`; decisions in
+`docs/decisions/pending/custom-art-a1.md`). A2..A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
 
 ## 1. What exists today
 

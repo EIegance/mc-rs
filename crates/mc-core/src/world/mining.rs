@@ -675,7 +675,7 @@ const PLACEABLE_ITEMS: [i32; 163] = [
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
 pub fn is_placeable_item(id: i32) -> bool {
-    PLACEABLE_ITEMS.contains(&id) || crate::bp_ext::blocks::is_block(id)
+    PLACEABLE_ITEMS.contains(&id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)
 }
 
 /// Whether `block_item_use_on` handles the item `id` at all: the block items above and the items whose own `useOn`
@@ -1471,6 +1471,10 @@ impl World {
             200 => {
                 self.set_block_metadata(x, y, z, crate::bp_ext::stonecutter::facing_for_yaw(yaw), 2);
             }
+            // CUSTOM-ART's Easel and Disc Writer: they face the player, like the stonecutter
+            crate::custom_art::EASEL | crate::custom_art::DISC_WRITER => {
+                self.set_block_metadata(x, y, z, crate::custom_art::facing_for_yaw(yaw), 2);
+            }
             // `bp_observer` (`ObserverBlock.getStateForPlacement`): facing away from the player (the side it watches is the way the player looks; its back,
             // the output, is towards the player)
             203 => {
@@ -1786,7 +1790,7 @@ impl World {
         let took = match stack.id {
             323 => self.sign_item_use_on(p, stack, x, y, z, face).0,
             355 => self.bed_item_use_on(p, stack, x, y, z, face),
-            2256..=2267 => self.music_disc_use_on(stack, x, y, z),
+            2256..=2267 | crate::custom_art::CUSTOM_DISC => self.music_disc_use_on(stack, x, y, z),
             321 | 389 => self.decoration_item_use_on_among(p, stack, x, y, z, face, hanging),
             _ => self.block_item_use_on_among(p, stack, x, y, z, face, cursor.0, cursor.1, cursor.2, others, all),
         };
@@ -2462,7 +2466,7 @@ pub fn use_not_ported(id: i32) -> bool {
             id,
         256..=259 | 262..=266 | 269..=271 | 273..=275 | 277..=281 | 284..=296 | 318 | 321 | 323..=324 | 328..=331 |
         334 | 336..=343 | 345 | 347..=348 | 351..=356 | 358 | 359 | 361..=362 | 369..=372 | 376..=381 | 382 | 385 | 386 | 387 |
-        388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267
+        388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267 | 2400..=2419
             | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335 | 332 | 344 | 368 | 346
         )
 }

@@ -170,6 +170,9 @@ pub struct DedicatedSettings {
     /// The extension `content-packs` (ST-3; not a vanilla property): the world's `content/` folder is read at the start and its packs are
     /// offered to joining Rust clients. Default TRUE (it does nothing without packs); read (and written back) only when the file has it.
     pub content_packs: bool,
+    /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Writer blocks (recipes, creative entries). Default TRUE (the
+    /// registry's); read (and never written back) only when the file has it.
+    pub ca_enabled: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -288,6 +291,7 @@ impl DedicatedSettings {
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
+        let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -351,6 +355,7 @@ impl DedicatedSettings {
             worldgen_preset,
             worldgen_height,
             content_packs,
+            ca_enabled,
             max_players,
             white_list,
             level_name,
@@ -659,6 +664,14 @@ worldgen-preset=rare-diamonds
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn ca_enabled_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.ca_enabled && !file.contains("ca-enabled"), "{file}");
+        assert!(!read_text(b"ca-enabled=false\n").0.ca_enabled);
+        assert!(read_text(b"ca-enabled=true\n").0.ca_enabled);
     }
 
     #[test]
