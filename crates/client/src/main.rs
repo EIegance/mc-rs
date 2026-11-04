@@ -5115,6 +5115,14 @@ fn main() {
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();
+    // (PERF-FLIGHT-1104, a test hook: `MC_FLIGHT_SAVE_AT_EXIT=1` writes the flight record when the program ends, for the headless runs)
+    if std::env::var_os("MC_FLIGHT_SAVE_AT_EXIT").is_some() {
+        let stem = flight::next_stem(&game_dir_for_scene, "-exit");
+        match flight::write(&stem, "saved at exit (MC_FLIGHT_SAVE_AT_EXIT)", "(exit)") {
+            Ok(p) => eprintln!("[flight] saved at exit: {}", p.display()),
+            Err(e) => eprintln!("[flight] could not save at exit: {e}"),
+        }
+    }
     frame_log::finish();
     #[cfg(feature = "perf-probe")]
     profile::finish();
