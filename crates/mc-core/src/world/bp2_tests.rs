@@ -244,7 +244,8 @@ fn the_ray_trace_of_a_lone_pane_or_bar_is_the_post_with_the_switch() {
 fn the_ray_shape_of_a_pane_with_arms_is_the_same_on_both_sides_of_the_switch() {
     for id in [101, 102, 202] {
         // (neighbours as (dx, dz), the shape of PaneBlock.updateShape)
-        let cases: [(&[(i32, i32)], [f64; 6]); 4] = [
+        type Case = (&'static [(i32, i32)], [f64; 6]);
+        let cases: [Case; 4] = [
             (&[(1, 0)], [0.4375, 0.0, 0.4375, 1.0, 1.0, 0.5625]),
             (&[(1, 0), (-1, 0)], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625]),
             (&[(0, 1)], [0.4375, 0.0, 0.4375, 0.5625, 1.0, 1.0]),
