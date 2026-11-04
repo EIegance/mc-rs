@@ -304,7 +304,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
             max_distance: radius_blocks,
         };
         // the same scene through the GPU-driven pass (the default where the device can) and through the CPU path of L3
-        let mut modes = Vec::new();
+        let mut modes: Vec<(&str, render_vk::Frame, [lod::LodStats; 2], f64, f64)> = Vec::new();
         for gpu in [true, false] {
             r.lod.set_gpu_driven(gpu);
             let mode = if r.lod.gpu_driven() { "gpu" } else { "cpu" };

@@ -126,7 +126,7 @@ L2 columns/s a thread (Studio's corner path), >= 400 L0 columns/s a thread.
    (5 bits each), face (3), texture/state (16), light (8), tint index (6+). Expected 1-3 k quads a surface section.
 2. **Arenas:** one LOD arena per level group, the same allocator as `terrain/alloc.rs`; the vertex shader pulls quads (vertex index -> corner), a
    shared index buffer.
-3. **Node tree + selection on the GPU:** a node per section of every level; a compute pass walks the tree from the top level and picks, per area, the
+3. **(Built in L4, see `docs/decisions/pending/lod-l4.md`: a ready-node hash instead of a node tree, a resident pyramid, one compute walk per section.)** **Node tree + selection on the GPU:** a node per section of every level; a compute pass walks the tree from the top level and picks, per area, the
    finest level whose voxel stays under `lod_quality` pixels on screen (default 2 px at 1080p) and that is resident; otherwise the coarser parent
    (never a hole). Frustum + hierarchical-Z test against the previous frame's depth (re-use `occlude.rs`'s seen flags), writes indirect commands +
    counts, `vkCmdDrawIndexedIndirectCount`. CPU work a frame: upload deltas only.
@@ -240,7 +240,7 @@ Targets at `lod_distance` 80, render distance 12, 1080p, Balanced:
 | L1 (done) | `crates/mc-lod`: voxel, section, keys, palette + zstd codec, mip rule, file store with index + LRU budget; unit tests | M | - |
 | L2 (done) | Voxelizer (Chunk incl. bands -> L0, mips up) + client ingest into `lodcache/` (singleplayer works with no server part) | M | L1 |
 | L3 (done) | render-vk `lod/`: mesher (8-byte quads, greedy), arenas, CPU node selection first, textured Voxy look, cover mask; draws L2's data | L | L2 |
-| L4 | GPU node selection + HZ occlusion + indirect count draws; fade; fog (`lod_fog`, fog_far = LOD distance); settings rows; first screenshots for the user | M | L3 |
+| L4 (done, partly) | GPU-driven pass: hierarchy walk (level selection over a resident pyramid, per frame) + frustum + range in compute, distance-binned compaction, `vkCmdDrawIndirectCount` per arena, section table + sub-allocated arenas (CPU record ~0.01 ms at any section count); eased fog switch; `lod` default OFF (user 2026-11-04). **Not done:** HZ occlusion (no depth pyramid in render-vk), fade-in, `lod_fog` / `lod_fade` reading; see `docs/decisions/pending/lod-l4.md` (also G1-G7: further GPU offload) | M | L3 |
 | L5 | `MCRS|Lod` v1 + server LOD service: Real data from `FarReader` (L0 on demand, L1+ stored), client cache with versions, rate limits, brake, COMPAT bump, integrated server | L | L2 |
 | L6 | Seed LOD sampler, overworld 1.6.4 + WG configs: heights / biomes / surface / water / ice-snow; stamp; Real overrides Seed; never-a-chunk test | L | L5 |
 | L7 | Seed vegetation approximations (trees by biome, canopy blobs), Beta 1.7.3 + PRESETS-2 samplers, blending frontier in Seed | M | L6 |
