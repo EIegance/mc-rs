@@ -35,7 +35,7 @@ pub static PAGES: &[Page] = &[
     page(FogSkyClouds, "Fog, Sky & Clouds", Some(Video), "Fog, Sky & Clouds..."),
     page(Details, "Details", Some(Video), "Details..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
-    page(DistantTerrain, "Distant Terrain", Some(Video), "Distant Terrain..."),
+    page(DistantTerrain, "Distant Terrain", None, "Distant Terrain..."),
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
     page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),

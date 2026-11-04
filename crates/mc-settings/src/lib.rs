@@ -46,7 +46,7 @@ pub enum PageId {
     Details,
     /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
     Fixes,
-    /// Video > Distant Terrain (LOD): the switch, the distance, the detail, the fade, the fog and the cache.
+    /// Distant Terrain (LOD; a hub page, Video > Fog, Sky & Clouds is full and so is Video): the switch, the distance, the detail, the fade, the fog and the cache.
     DistantTerrain,
     Performance,
     FrameRate,
