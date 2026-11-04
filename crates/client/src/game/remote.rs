@@ -1393,7 +1393,7 @@ impl Game {
         let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
             l.tick(w, center, std::time::Instant::now());
-            if self.lod_age % 600 == 0 && std::env::var_os("MC_LOD_LOG").is_some() {
+            if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting", l.stats(), l.submitted, l.waiting());
             }
         }
