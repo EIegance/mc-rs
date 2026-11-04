@@ -28,6 +28,7 @@ mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod lod_cfg;
+mod lod_client;
 mod mip_options;
 mod aa_options;
 mod rod_fix;
@@ -1342,6 +1343,8 @@ impl App {
         }
         ctx.chat.borrow_mut().clear();
         let mut g = game::Game::new(ctx, world);
+        // (LOD L2: a single-player world feeds the distant-terrain cache from its chunks and its save)
+        g.lod_site = self.integrated.as_ref().map(|i| lod_client::LodSite { game_dir: ctx.game_dir.clone(), save_dir: i.save_dir.clone() });
         g.enter_remote(remote, info);
         sound::world_changed();
         self.game = Some(g);

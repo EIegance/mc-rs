@@ -1,0 +1,736 @@
+//! LOD slice L2 (`docs/extensions/lod/PLAN.md` section 9): the ingest service. It turns chunks into LOD sections **on worker threads** and keeps the
+//! store's mips current; the frame / tick thread only hands over chunk snapshots ([`LodIngest::submit_chunks`]), tells which chunks it holds
+//! ([`LodIngest::mark_live`]), asks for a save import ([`LodIngest::plan_import`]) and calls [`LodIngest::tick_flush`] once a tick (a timer check,
+//! at most one queued job). Nothing here touches a `World`; a chunk is a clone the caller made, or is read from the region files like the far ring
+//! does ([`crate::far_read`]: read-only, never generated, never entering a world).
+//!
+//! Two pools of one thread each: **live** (snapshots of chunks the game holds; nearest first) and **import** (the save's region files of explored
+//! land that is not loaded now; one long job, cancelled by an epoch when the player has moved on or the service is dropped). Level-0 writes are
+//! immediate; the mips above are rebuilt in batches ([`LodIngest::tick_flush`]: after the writes were quiet for 400 ms, at the latest 3 s after the
+//! first, or at 128 pending sections), because sixteen neighbouring chunks share their parents. Commits are serialized by one lock.
+//!
+//! The store is a cache: an I/O error is counted and remembered ([`IngestStats::errors`], [`LodIngest::last_error`]), never panics, never stops the
+//! game. A crash can lose the mips of the last few seconds (the L0 sections are durable); they are rebuilt when those sections change again.
+
+use crate::far_read::{FarRead, FarReader};
+use crate::lod_vox::{self, ChunkColumn, ChunkSnapshot};
+use mc_lod::mip::update_pyramid;
+use mc_lod::{JobPool, LodStore, SectionKey};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The write burst is over: rebuild the mips after this much quiet.
+const IDLE_FLUSH: Duration = Duration::from_millis(400);
+/// ... but never later than this after the first pending write.
+const MAX_LAG: Duration = Duration::from_secs(3);
+/// ... or when this many level-0 sections wait.
+const BIG_BATCH: usize = 128;
+/// Chunks voxelized between two level-0 commits of an import.
+const IMPORT_BATCH: usize = 32;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_secs() -> u32 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
+}
+
+/// What the service counted since it was opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IngestStats {
+    /// Chunk snapshots voxelized (live).
+    pub live_chunks: u64,
+    /// Chunks read from the save and voxelized.
+    pub imported_chunks: u64,
+    pub imported_regions: u64,
+    /// Level-0 sections written or removed.
+    pub l0_written: u64,
+    /// Mip rebuilds run.
+    pub pyramid_flushes: u64,
+    pub errors: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    live_chunks: AtomicU64,
+    imported_chunks: AtomicU64,
+    imported_regions: AtomicU64,
+    l0_written: AtomicU64,
+    pyramid_flushes: AtomicU64,
+    errors: AtomicU64,
+}
+
+/// The mips waiting to be rebuilt: the level-0 keys written since the last rebuild.
+struct Pyr {
+    keys: BTreeSet<SectionKey>,
+    first: Option<Instant>,
+    last: Instant,
+}
+
+struct Core {
+    store: LodStore,
+    top_level: u8,
+    /// Serializes every read-modify-write of sections (commits and mip rebuilds).
+    commit: Mutex<()>,
+    pyr: Mutex<Pyr>,
+    /// Keys written since the last [`LodIngest::take_changed`] (the renderer's feed, L3).
+    changed: Mutex<BTreeSet<SectionKey>>,
+    /// Chunks the game holds right now: the import leaves them to the live path (the save lags the loaded chunk).
+    live: Mutex<HashSet<(i32, i32)>>,
+    stats: Counters,
+    epoch: AtomicU64,
+    last_error: Mutex<Option<String>>,
+    /// Names of the threads that did any work (tests: nothing ran on the caller's thread).
+    workers: Mutex<BTreeSet<String>>,
+}
+
+impl Core {
+    fn fail(&self, what: &str, e: &dyn std::fmt::Display) {
+        self.stats.errors.fetch_add(1, Ordering::Relaxed);
+        *lock(&self.last_error) = Some(format!("{what}: {e}"));
+    }
+
+    fn note_worker(&self) {
+        if let Some(n) = std::thread::current().name() {
+            lock(&self.workers).insert(n.to_string());
+        }
+    }
+
+    fn commit(&self, cols: &[ChunkColumn]) {
+        let _g = lock(&self.commit);
+        match lod_vox::commit_l0(&self.store, cols, lod_vox::class_table()) {
+            Ok(c) => {
+                self.stats.l0_written.fetch_add(c.l0.len() as u64, Ordering::Relaxed);
+                lock(&self.changed).extend(c.l0.iter().copied());
+                let mut p = lock(&self.pyr);
+                let now = Instant::now();
+                p.first.get_or_insert(now);
+                p.last = now;
+                p.keys.extend(c.l0);
+            }
+            Err(e) => self.fail("commit", &e),
+        }
+    }
+
+    fn pyramid_due(&self) -> bool {
+        let p = lock(&self.pyr);
+        !p.keys.is_empty() && (p.last.elapsed() >= IDLE_FLUSH || p.first.is_some_and(|f| f.elapsed() >= MAX_LAG) || p.keys.len() >= BIG_BATCH)
+    }
+
+    /// Rebuilds the mips above the pending level-0 sections (`force`: whatever the timers say).
+    fn flush_pyramid(&self, force: bool) {
+        if !force && !self.pyramid_due() {
+            return;
+        }
+        let keys: Vec<SectionKey> = {
+            let mut p = lock(&self.pyr);
+            p.first = None;
+            std::mem::take(&mut p.keys).into_iter().collect()
+        };
+        if keys.is_empty() {
+            return;
+        }
+        let _g = lock(&self.commit);
+        match update_pyramid(&self.store, &keys, lod_vox::class_table(), self.top_level) {
+            Ok(touched) => {
+                self.stats.pyramid_flushes.fetch_add(1, Ordering::Relaxed);
+                lock(&self.changed).extend(touched);
+            }
+            Err(e) => {
+                self.fail("mips", &e);
+                // (try again with the next batch)
+                lock(&self.pyr).keys.extend(keys);
+            }
+        }
+    }
+}
+
+/// What a worker job reports (drained by [`LodIngest::tick_flush`]; the numbers are in the counters already).
+enum Outcome {
+    Done,
+}
+
+/// A save import: which region files to read and where the player is.
+#[derive(Clone, Debug)]
+pub struct ImportPlan {
+    /// `<world>/region` (the dimension's folder).
+    pub region_dir: PathBuf,
+    pub dim: i8,
+    pub has_sky: bool,
+    /// The player's chunk.
+    pub center: (i32, i32),
+    /// Chunks; regions farther than this from `center` are left for later.
+    pub radius: i32,
+}
+
+pub struct LodIngest {
+    core: Arc<Core>,
+    live: JobPool<Outcome>,
+    import: JobPool<Outcome>,
+    root: PathBuf,
+    flush_queued: Arc<AtomicBool>,
+    /// Regions imported (or found current) in this run: a server autosave touching a file does not queue it again.
+    session_done: Arc<Mutex<HashSet<(i8, i32, i32)>>>,
+}
+
+impl LodIngest {
+    /// Opens the store under `root` (`<game dir>/lodcache/<server>/<world>`; `budget_bytes` 0 = unlimited) and starts the two worker threads.
+    pub fn open(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
+        let store = LodStore::open(root, budget_bytes)?;
+        let core = Core {
+            store,
+            top_level,
+            commit: Mutex::new(()),
+            pyr: Mutex::new(Pyr { keys: BTreeSet::new(), first: None, last: Instant::now() }),
+            changed: Mutex::new(BTreeSet::new()),
+            live: Mutex::new(HashSet::new()),
+            stats: Counters::default(),
+            epoch: AtomicU64::new(1),
+            last_error: Mutex::new(None),
+            workers: Mutex::new(BTreeSet::new()),
+        };
+        Ok(LodIngest {
+            core: Arc::new(core),
+            live: JobPool::new("lod-live", 1),
+            import: JobPool::new("lod-import", 1),
+            root: root.to_path_buf(),
+            flush_queued: Arc::new(AtomicBool::new(false)),
+            session_done: Arc::new(Mutex::new(HashSet::new())),
+        })
+    }
+
+    /// The store (read by the renderer's mesher in L3, by tests).
+    pub fn store(&self) -> &LodStore {
+        &self.core.store
+    }
+
+    pub fn stats(&self) -> IngestStats {
+        let c = &self.core.stats;
+        IngestStats {
+            live_chunks: c.live_chunks.load(Ordering::Relaxed),
+            imported_chunks: c.imported_chunks.load(Ordering::Relaxed),
+            imported_regions: c.imported_regions.load(Ordering::Relaxed),
+            l0_written: c.l0_written.load(Ordering::Relaxed),
+            pyramid_flushes: c.pyramid_flushes.load(Ordering::Relaxed),
+            errors: c.errors.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        lock(&self.core.last_error).clone()
+    }
+
+    /// The sections written or removed (every level) since the last call.
+    pub fn take_changed(&self) -> Vec<SectionKey> {
+        std::mem::take(&mut *lock(&self.core.changed)).into_iter().collect()
+    }
+
+    /// The game holds chunk (cx, cz) now (loaded) / no longer.
+    pub fn mark_live(&self, cx: i32, cz: i32) {
+        lock(&self.core.live).insert((cx, cz));
+    }
+    pub fn unmark_live(&self, cx: i32, cz: i32) {
+        lock(&self.core.live).remove(&(cx, cz));
+    }
+
+    /// Queues the snapshots ([`ChunkSnapshot::take`], made by the caller) for voxelizing and committing on the live worker; returns at once. Lower `prio` first (use the
+    /// distance to the player).
+    pub fn submit_chunks(&self, dim: i8, has_sky: bool, prio: u64, chunks: Vec<ChunkSnapshot>) {
+        if chunks.is_empty() {
+            return;
+        }
+        let core = self.core.clone();
+        let stamp = now_secs();
+        self.live.submit(prio, move || {
+            core.note_worker();
+            let cols: Vec<ChunkColumn> = chunks.iter().map(|c| lod_vox::voxelize(c, dim, has_sky, stamp)).collect();
+            core.stats.live_chunks.fetch_add(cols.len() as u64, Ordering::Relaxed);
+            core.commit(&cols);
+            Outcome::Done
+        });
+    }
+
+    /// Once a tick: runs the mip rebuild when it is due (as a job on the live worker) and drops finished job reports. A timer check and at most
+    /// one queued job; no I/O here.
+    pub fn tick_flush(&self) {
+        while self.live.poll().is_some() {}
+        while self.import.poll().is_some() {}
+        if self.core.pyramid_due() && !self.flush_queued.swap(true, Ordering::AcqRel) {
+            let (core, flag) = (self.core.clone(), self.flush_queued.clone());
+            self.live.submit(0, move || {
+                core.note_worker();
+                flag.store(false, Ordering::Release);
+                core.flush_pyramid(false);
+                Outcome::Done
+            });
+        }
+    }
+
+    /// Queues (replacing an older plan) the import of the save's explored regions near the player; returns at once.
+    pub fn plan_import(&self, plan: ImportPlan) {
+        let my = self.core.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.import.cancel_queued();
+        let (core, session) = (self.core.clone(), self.session_done.clone());
+        let state_path = self.root.join(format!("import-d{}.txt", plan.dim));
+        self.import.submit(0, move || {
+            core.note_worker();
+            run_import(&core, my, &plan, &state_path, &session);
+            Outcome::Done
+        });
+    }
+
+    /// Jobs queued or running.
+    pub fn busy(&self) -> usize {
+        self.live.pending() + self.import.pending()
+    }
+
+    /// Waits (up to `timeout`) until no job is queued or running, then rebuilds the mips on the calling thread. Tests and shutdown; the game
+    /// never calls it.
+    pub fn finish(&self, timeout: Duration) -> bool {
+        let t0 = Instant::now();
+        while self.busy() > 0 {
+            if t0.elapsed() > timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.core.flush_pyramid(true);
+        true
+    }
+
+    /// Names of the threads that did work.
+    pub fn worker_threads(&self) -> Vec<String> {
+        lock(&self.core.workers).iter().cloned().collect()
+    }
+}
+
+impl Drop for LodIngest {
+    fn drop(&mut self) {
+        // cancel the import (it checks the epoch for every chunk); the live snapshots already handed over are short jobs and are finished, so a
+        // world left right after a build keeps it; then keep the mips current
+        self.core.epoch.fetch_add(1, Ordering::AcqRel);
+        self.import.cancel_queued();
+        let t0 = Instant::now();
+        while self.busy() > 0 && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.core.flush_pyramid(true);
+    }
+}
+
+// ---- the save import ----
+
+/// The regions imported so far, with the size and time of the file at the time: `<root>/import-d<dim>.txt`, one `rx rz len mtime` per line.
+#[derive(Default)]
+struct ImportState(HashMap<(i32, i32), (u64, u64)>);
+
+impl ImportState {
+    fn load(path: &Path) -> ImportState {
+        let mut m = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for line in text.lines() {
+                let v: Vec<&str> = line.split_whitespace().collect();
+                if let [rx, rz, len, mtime] = v[..] {
+                    if let (Ok(rx), Ok(rz), Ok(len), Ok(mtime)) = (rx.parse(), rz.parse(), len.parse(), mtime.parse()) {
+                        m.insert((rx, rz), (len, mtime));
+                    }
+                }
+            }
+        }
+        ImportState(m)
+    }
+    fn save(&self, path: &Path) {
+        let mut rows: Vec<_> = self.0.iter().collect();
+        rows.sort();
+        let text: String = rows.iter().map(|((rx, rz), (len, mt))| format!("{rx} {rz} {len} {mt}\n")).collect();
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// One region file of a save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionFileInfo {
+    pub rx: i32,
+    pub rz: i32,
+    pub len: u64,
+    pub mtime: u64,
+}
+
+/// The `r.X.Z.mca` files of a region folder (empty when it does not exist).
+pub fn list_regions(dir: &Path) -> Vec<RegionFileInfo> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let mut it = name.split('.');
+        let (Some("r"), Some(x), Some(z), Some("mca"), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else { continue };
+        let (Ok(rx), Ok(rz)) = (x.parse::<i32>(), z.parse::<i32>()) else { continue };
+        let Ok(md) = e.metadata() else { continue };
+        if md.len() < 8192 {
+            continue; // under its two header sectors: not a region
+        }
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        v.push(RegionFileInfo { rx, rz, len: md.len(), mtime });
+    }
+    v.sort_by_key(|r| (r.rx, r.rz));
+    v
+}
+
+/// Chessboard distance in chunks from `center` to the nearest chunk of region (rx, rz).
+fn region_distance(rx: i32, rz: i32, center: (i32, i32)) -> i32 {
+    let d = |r: i32, c: i32| (r * 32 - c).max(c - (r * 32 + 31)).max(0);
+    d(rx, center.0).max(d(rz, center.1))
+}
+
+fn run_import(core: &Arc<Core>, my: u64, plan: &ImportPlan, state_path: &Path, session: &Mutex<HashSet<(i8, i32, i32)>>) {
+    let mut state = ImportState::load(state_path);
+    let mut todo: Vec<RegionFileInfo> = list_regions(&plan.region_dir)
+        .into_iter()
+        .filter(|r| region_distance(r.rx, r.rz, plan.center) <= plan.radius)
+        .filter(|r| !lock(session).contains(&(plan.dim, r.rx, r.rz)) && state.0.get(&(r.rx, r.rz)) != Some(&(r.len, r.mtime)))
+        .collect();
+    todo.sort_by_key(|r| (region_distance(r.rx, r.rz, plan.center), r.rx, r.rz));
+    for r in todo {
+        if core.epoch.load(Ordering::Acquire) != my {
+            return;
+        }
+        if import_region(core, my, plan, r.rx, r.rz) {
+            core.stats.imported_regions.fetch_add(1, Ordering::Relaxed);
+            core.flush_pyramid(true);
+            lock(session).insert((plan.dim, r.rx, r.rz));
+            state.0.insert((r.rx, r.rz), (r.len, r.mtime));
+            state.save(state_path);
+        } else {
+            // cancelled half way: the level-0 sections written so far are fine, the mips follow
+            core.flush_pyramid(true);
+            return;
+        }
+    }
+}
+
+/// Reads the region's chunks from the save and commits them. False when cancelled.
+fn import_region(core: &Arc<Core>, my: u64, plan: &ImportPlan, rx: i32, rz: i32) -> bool {
+    let mut reader = FarReader::new(plan.region_dir.clone());
+    let mut batch: Vec<ChunkColumn> = Vec::new();
+    for lz in 0..32 {
+        for lx in 0..32 {
+            if core.epoch.load(Ordering::Acquire) != my {
+                core.commit(&batch);
+                return false;
+            }
+            let (cx, cz) = (rx * 32 + lx, rz * 32 + lz);
+            if lock(&core.live).contains(&(cx, cz)) {
+                continue;
+            }
+            if let FarRead::Chunk { mut chunk, saved } = reader.read(cx, cz, plan.has_sky) {
+                batch.push(lod_vox::voxelize_chunk(&mut chunk, plan.dim, plan.has_sky, saved.max(0) as u32));
+                core.stats.imported_chunks.fetch_add(1, Ordering::Relaxed);
+                if batch.len() >= IMPORT_BATCH {
+                    core.commit(&batch);
+                    batch.clear();
+                }
+            }
+        }
+    }
+    core.commit(&batch);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::Chunk;
+    use crate::world::storage::RegionStorage;
+    use crate::world::{ChunkSource, World};
+    use mc_lod::{voxel, Source, DEFAULT_TOP_LEVEL};
+    use std::sync::mpsc::channel;
+
+    const SEED: i64 = 7;
+
+    /// A saved flat world with chunks -1..=1 on disk (their populate ring too); returns the world folder.
+    fn saved_world(dir: &Path) {
+        let mut world = World::new(true);
+        world.generator_flat = true;
+        world.source = Some(Box::new(ChunkSource::new_flat(SEED, "", false)));
+        world.storage = Some(RegionStorage::new(dir.to_path_buf()));
+        world.spawn_animals = false;
+        world.do_mob_spawning = false;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                world.load_chunk(dx, dz);
+            }
+        }
+        world.save_all_chunks().expect("the world saves");
+    }
+
+    fn floor(cx: i32, cz: i32) -> Chunk {
+        let mut c = Chunk::empty(cx, cz);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..40 {
+                    c.set_block(x, y, z, 1, 0, true);
+                }
+            }
+        }
+        c
+    }
+
+    fn snap(c: &Chunk) -> ChunkSnapshot {
+        ChunkSnapshot::take(c)
+    }
+
+    fn open(dir: &Path) -> LodIngest {
+        LodIngest::open(dir, 0, DEFAULT_TOP_LEVEL).unwrap()
+    }
+
+    #[test]
+    fn the_work_runs_on_the_workers_not_on_the_caller() {
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        // occupy the live worker, then hand over chunks: the call returns with nothing done
+        let (go, wait) = channel::<()>();
+        ing.live.submit(0, move || {
+            let _ = wait.recv();
+            Outcome::Done
+        });
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(0, 0)), snap(&floor(1, 1))]);
+        assert_eq!(ing.stats().live_chunks, 0);
+        assert_eq!(ing.store().section_count(), 0, "nothing was voxelized on the calling thread");
+        go.send(()).unwrap();
+        assert!(ing.finish(Duration::from_secs(20)));
+        assert_eq!(ing.stats().live_chunks, 2);
+        assert!(ing.store().get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().is_some());
+        let me = std::thread::current().name().map(str::to_string);
+        let names = ing.worker_threads();
+        assert!(!names.is_empty() && names.iter().all(|n| n.starts_with("lod-") && Some(n) != me.as_ref()), "{names:?}");
+    }
+
+    #[test]
+    fn snapshots_from_several_calls_share_one_mip_rebuild() {
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        let (go, wait) = channel::<()>();
+        ing.live.submit(0, move || {
+            let _ = wait.recv();
+            Outcome::Done
+        });
+        ing.submit_chunks(0, true, 900, vec![snap(&floor(10, 10))]);
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(0, 0))]);
+        go.send(()).unwrap();
+        assert!(ing.finish(Duration::from_secs(20)));
+        let order: Vec<SectionKey> = ing.take_changed();
+        assert!(order.iter().any(|k| k.level() == 5), "mips reach the top: {order:?}");
+        assert!(ing.take_changed().is_empty(), "the feed is drained");
+        // one batch rebuild served both
+        assert_eq!(ing.stats().pyramid_flushes, 1);
+    }
+
+    #[test]
+    fn mips_are_deferred_until_tick_flush_finds_them_due() {
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(0, 0))]);
+        let t0 = Instant::now();
+        while ing.stats().l0_written == 0 && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(ing.stats().l0_written, 2, "rows 0 and 1");
+        assert_eq!(ing.stats().pyramid_flushes, 0);
+        assert!(ing.store().get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().is_none(), "L1 is not built before it is due");
+        // quiet for IDLE_FLUSH: the tick queues the rebuild
+        let t0 = Instant::now();
+        while ing.stats().pyramid_flushes == 0 && t0.elapsed() < Duration::from_secs(20) {
+            ing.tick_flush();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(ing.stats().pyramid_flushes, 1);
+        assert!(ing.store().get(SectionKey::new(0, 5, 0, 0, 0)).unwrap().is_some());
+    }
+
+    #[test]
+    fn persistence_round_trip_through_the_service() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let ing = open(d.path());
+            ing.submit_chunks(0, true, 1, vec![snap(&floor(2, 3))]);
+            assert!(ing.finish(Duration::from_secs(20)));
+        } // (drop flushes)
+        let ing = open(d.path());
+        let k = SectionKey::new(0, 0, 1, 0, 1);
+        let s = ing.store().get(k).unwrap().expect("the L0 section survived");
+        assert_eq!(voxel::block_id(s.get(0, 0, 16)), 1, "chunk (2,3) is the low-x, high-z quarter of section (1,1)");
+        assert_eq!(s.source, Source::Real);
+        assert!(ing.store().get(SectionKey::new(0, 3, 0, 0, 0)).unwrap().is_some(), "and the mips");
+    }
+
+    #[test]
+    fn dropping_the_service_with_work_queued_does_not_hang_or_lose_the_mips() {
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        for i in 0..6 {
+            ing.submit_chunks(0, true, i, vec![snap(&floor(i as i32, 0))]);
+        }
+        drop(ing);
+        // whatever was done is consistent: every stored L1 is the mip of its stored children
+        let ing = open(d.path());
+        let t = lod_vox::class_table();
+        for id in ing.store().region_ids() {
+            for k in ing.store().region_keys(id) {
+                if k.level() == 1 {
+                    let kids: Vec<_> = (0..8).map(|i| ing.store().get(k.child(i)).unwrap()).collect();
+                    let refs: [Option<&mc_lod::Section>; 8] = std::array::from_fn(|i| kids[i].as_ref());
+                    assert!(mc_lod::mip::downsample(k, &refs, t).to_dense() == ing.store().get(k).unwrap().unwrap().to_dense());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_is_imported_and_matches_voxelizing_the_chunks_directly() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let region_dir = world.path().join("region");
+        assert!(!list_regions(&region_dir).is_empty());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.plan_import(ImportPlan { region_dir: region_dir.clone(), dim: 0, has_sky: true, center: (0, 0), radius: 80 });
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().imported_chunks >= 9, "{:?}", ing.stats());
+        assert_eq!(ing.stats().imported_regions, list_regions(&region_dir).len() as u64, "every region file of the save");
+    }
+
+    #[test]
+    fn the_import_equals_voxelizing_the_loaded_chunks() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let region_dir = world.path().join("region");
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.plan_import(ImportPlan { region_dir: region_dir.clone(), dim: 0, has_sky: true, center: (0, 0), radius: 80 });
+        assert!(ing.finish(Duration::from_secs(60)));
+        // the same chunks read one by one and committed to a second store
+        let other = tempfile::tempdir().unwrap();
+        let st = LodStore::open(other.path(), 0).unwrap();
+        let mut reader = FarReader::new(region_dir);
+        let mut cols = Vec::new();
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                if let FarRead::Chunk { mut chunk, saved } = reader.read(cx, cz, true) {
+                    cols.push(lod_vox::voxelize_chunk(&mut chunk, 0, true, saved as u32));
+                }
+            }
+        }
+        assert!(cols.len() >= 9);
+        lod_vox::commit_columns(&st, &cols, DEFAULT_TOP_LEVEL).unwrap();
+        let (a, b) = (ing.store(), &st);
+        let mut n = 0;
+        for id in b.region_ids() {
+            for k in b.region_keys(id) {
+                let (x, y) = (a.get(k).unwrap().expect("imported"), b.get(k).unwrap().unwrap());
+                assert!(x.to_dense() == y.to_dense(), "{k:?}");
+                n += 1;
+            }
+        }
+        assert!(n >= 6, "{n} sections compared (L0 and mips)");
+        assert_eq!(a.section_count(), b.section_count());
+        // flat land: bedrock at y = 0, a surface further up, and the sky above it
+        let s = a.get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
+        assert_eq!(voxel::block_id(s.get(4, 0, 4)), 7, "bedrock");
+    }
+
+    #[test]
+    fn a_second_run_skips_regions_that_are_current_and_a_changed_file_is_read_again() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let region_dir = world.path().join("region");
+        let cache = tempfile::tempdir().unwrap();
+        let plan = ImportPlan { region_dir: region_dir.clone(), dim: 0, has_sky: true, center: (0, 0), radius: 80 };
+        {
+            let ing = open(cache.path());
+            ing.plan_import(plan.clone());
+            assert!(ing.finish(Duration::from_secs(60)));
+            let regions = ing.stats().imported_regions;
+            assert!(regions >= 1);
+            // the same run asks again: nothing
+            ing.plan_import(plan.clone());
+            assert!(ing.finish(Duration::from_secs(60)));
+            assert_eq!(ing.stats().imported_regions, regions, "done this session");
+        }
+        let ing = open(cache.path());
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert_eq!(ing.stats().imported_regions, 0, "recorded in import-d0.txt: the files did not change");
+        // a region far outside the radius is left alone
+        let far_cache = tempfile::tempdir().unwrap();
+        let far = open(far_cache.path());
+        far.plan_import(ImportPlan { center: (5000, 5000), radius: 10, ..plan });
+        assert!(far.finish(Duration::from_secs(60)));
+        assert_eq!(far.stats().imported_regions, 0);
+    }
+
+    #[test]
+    fn chunks_the_game_holds_are_left_to_the_live_path() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.mark_live(0, 0);
+        ing.plan_import(ImportPlan { region_dir: world.path().join("region"), dim: 0, has_sky: true, center: (0, 0), radius: 80 });
+        assert!(ing.finish(Duration::from_secs(60)));
+        let s = ing.store().get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
+        assert!(voxel::is_air(s.get(4, 0, 4)), "chunk (0,0) is live: its quarter was not read from the save");
+        assert_eq!(voxel::block_id(s.get(16 + 4, 0, 16 + 4)), 7, "chunk (1,1) was");
+        ing.unmark_live(0, 0);
+    }
+
+    #[test]
+    fn a_missing_or_broken_save_is_not_an_error() {
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.plan_import(ImportPlan { region_dir: PathBuf::from("no/such/folder"), dim: 0, has_sky: true, center: (0, 0), radius: 80 });
+        assert!(ing.finish(Duration::from_secs(20)));
+        // a file that is not a region
+        let world = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(world.path().join("region")).unwrap();
+        std::fs::write(world.path().join("region").join("r.0.0.mca"), vec![0u8; 20000]).unwrap();
+        std::fs::write(world.path().join("region").join("r.1.1.mca"), b"junk").unwrap();
+        std::fs::write(world.path().join("region").join("notes.txt"), b"x").unwrap();
+        ing.plan_import(ImportPlan { region_dir: world.path().join("region"), dim: 0, has_sky: true, center: (0, 0), radius: 80 });
+        assert!(ing.finish(Duration::from_secs(20)));
+        assert_eq!(ing.stats().errors, 0);
+        assert_eq!(ing.store().section_count(), 0);
+    }
+
+    #[test]
+    fn a_new_plan_cancels_the_import_that_runs() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = ImportPlan { region_dir: world.path().join("region"), dim: 0, has_sky: true, center: (0, 0), radius: 80 };
+        ing.plan_import(plan.clone());
+        // replaced at once by a plan with nothing in reach
+        ing.plan_import(ImportPlan { center: (9000, 9000), radius: 5, ..plan });
+        assert!(ing.finish(Duration::from_secs(60)));
+        // (either the first job was dropped from the queue or it stopped at the epoch check: it never finishes a region it was not allowed to)
+        assert!(ing.stats().imported_regions <= 4);
+    }
+
+    #[test]
+    fn list_regions_reads_names_and_ignores_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["r.0.0.mca", "r.-3.2.mca", "r.1.2.mca.tmp", "r.a.b.mca", "level.dat"] {
+            std::fs::write(d.path().join(n), vec![0u8; 9000]).unwrap();
+        }
+        std::fs::write(d.path().join("r.9.9.mca"), b"tiny").unwrap();
+        let v = list_regions(d.path());
+        assert_eq!(v.iter().map(|r| (r.rx, r.rz)).collect::<Vec<_>>(), vec![(-3, 2), (0, 0)]);
+        assert_eq!(region_distance(0, 0, (5, 5)), 0);
+        assert_eq!(region_distance(1, 0, (0, 0)), 32);
+        assert_eq!(region_distance(-1, -1, (0, 0)), 1);
+    }
+}

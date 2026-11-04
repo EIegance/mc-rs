@@ -507,6 +507,11 @@ impl Remote {
         std::mem::take(&mut self.world_switch)
     }
 
+    /// The dimension of the world the packets go into now (the login's, then every respawn packet's).
+    pub fn dimension(&self) -> i32 {
+        self.dimension
+    }
+
     /// Writes what is queued to the socket (done by every tick).
     pub fn flush(&mut self) {
         self.conn.flush();
