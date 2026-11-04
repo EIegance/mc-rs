@@ -133,11 +133,11 @@ impl LodReplay {
                 serial += 1;
                 dev.cmd_begin_rendering(cmd, &rendering);
                 let t = std::time::Instant::now();
-                for layer in 0..2 {
+                for (layer, st) in stats.iter_mut().enumerate() {
                     let mut q = p.clone();
                     q.layer = layer;
                     match lod.record(cmd, 0, serial, extent, REPLAY_FORMAT, vk::SampleCountFlags::TYPE_1, &q, atlas) {
-                        Ok(s) => stats[layer] = s,
+                        Ok(s) => *st = s,
                         Err(e) => failed = Some(e),
                     }
                 }

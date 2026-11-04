@@ -37,3 +37,13 @@ Slice L3 of `docs/extensions/lod/PLAN.md`: the first drawing. No wire change (CO
 11. **Tests:** mesher (11), selection + layers (8), view with a recording target (6, including thread names, the upload budget, replacement without
     a hole), tables (5), the pass on a device with validation on (5: texture, cover cut, water blend, culling / levels, fog), a world generator shot test
     (`lod_shots.rs`, only with `MC_LOD_SHOT_DIR`).
+12. **Measured (Azure, lavapipe = software, indicative only; seed 1234567, 161 x 161 chunks voxelized in 28 s on 14 threads, 33 MB cache):** 80 chunks at
+    Balanced = 2848 nodes, 6856 sections (L0 5426 / L1 1430), 4.6 M quads = 36.7 MB (budget 256 MB); 2033 of them in view (1.33 M quads); fill 6.1 s on
+    2 mesh + 1 plan worker; pass record 9.7 ms CPU (2033 draws, on the render worker), meshes of 32 chunks 2.4 s. About 590 quads a section: hidden cave
+    faces are meshed too (an unlit-face cull would be unsafe at cave mouths; occlusion is L4). Real-GPU ms and the far-ring-vs-LOD decision (user answer 3)
+    are NOT measured: need the PC GPU / a weak iGPU (L12). Pictures: `U:/mcwt/reports/lod-l3-shots/` (`lod32.png`, `lod80.png`, `lod80_seam.png` with the
+    real chunks' square cut out, `unit/*.png`); the atlas in them is synthetic (flat grained colours per sprite name), the look with the game's textures is
+    untested here.
+13. **Not done / L4:** GPU selection + indirect-count draws + HZ occlusion, fade-in, `lod_fog` / `lod_fade` rows, eased fog switch-on, plants at L0,
+    Smooth Skies, servers (L5), seed LOD (L6+), the End needs a look (class table and fog are shared with the overworld).
+

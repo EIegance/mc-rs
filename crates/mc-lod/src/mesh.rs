@@ -71,6 +71,7 @@ impl SectionMesh {
 
 /// Packs a quad. `x y z` 0..31, `w h` 1..32.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub fn pack_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8, state: u16, light: u8, biome: u8) -> Quad {
     debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 6);
     [x | y << 5 | z << 10 | (w - 1) << 15 | (h - 1) << 20 | (face as u32) << 25, state as u32 | (light as u32) << 16 | (biome as u32) << 24]
@@ -78,6 +79,7 @@ pub fn pack_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8, state: u16, l
 
 /// The fields of a packed quad: `(x, y, z, w, h, face, state, light, biome)`.
 #[inline]
+#[allow(clippy::type_complexity)]
 pub fn unpack_quad(q: Quad) -> (u32, u32, u32, u32, u32, u8, u16, u8, u8) {
     let a = q[0];
     (a & 31, (a >> 5) & 31, (a >> 10) & 31, ((a >> 15) & 31) + 1, ((a >> 20) & 31) + 1, ((a >> 25) & 7) as u8, q[1] as u16, (q[1] >> 16) as u8, (q[1] >> 24) as u8)

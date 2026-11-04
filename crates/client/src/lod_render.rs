@@ -48,9 +48,12 @@ pub struct ViewParams {
     pub cover: Option<(i64, i64, i64, i64)>,
 }
 
+/// What a plan depends on (see [`ViewParams::plan_key`]).
+type PlanKey = (i8, u64, u64, Option<(i64, i64)>);
+
 impl ViewParams {
     /// What a plan depends on: the cover's size, not its place (it follows the player a chunk at a time).
-    fn plan_key(&self) -> (i8, u64, u64, Option<(i64, i64)>) {
+    fn plan_key(&self) -> PlanKey {
         (self.dim, self.max_distance.to_bits(), self.quality_px.to_bits(), self.cover.map(|c| (c.2 - c.0, c.3 - c.1)))
     }
 }
@@ -97,7 +100,7 @@ pub struct LodView {
     node_index: HashMap<Node, usize>,
     epoch: u64,
     plan_in_flight: bool,
-    last_plan: Option<(Instant, f64, f64, (i8, u64, u64, Option<(i64, i64)>))>,
+    last_plan: Option<(Instant, f64, f64, PlanKey)>,
     dirty: bool,
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
     touched: HashSet<Node>,
@@ -136,16 +139,19 @@ impl LodView {
         ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, ..self.stats }
     }
 
-    /// The resident sections (tests, the debug line).
+    /// The resident sections (tests).
+    #[cfg(test)]
     pub fn resident(&self) -> impl Iterator<Item = SectionKey> + '_ {
         self.layers.sections()
     }
 
+    #[cfg(test)]
     pub fn is_resident(&self, k: SectionKey) -> bool {
         self.layers.contains(k)
     }
 
     /// Everything goes (the world changed): the target is told to drop every section.
+    #[cfg(test)]
     pub fn clear(&mut self, target: &mut dyn LodTarget) {
         let all: Vec<SectionKey> = self.layers.sections().collect();
         for k in all {

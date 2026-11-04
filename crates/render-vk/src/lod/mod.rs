@@ -138,7 +138,19 @@ struct Inner {
     serial: u64,
     resident_quads: u64,
     dropped: u64,
-    order: Vec<(f64, u64)>,
+    order: Vec<DrawItem>,
+}
+
+/// One section of a pass, ready to draw (kept in a vector the passes reuse).
+#[derive(Clone, Copy)]
+struct DrawItem {
+    d2: f64,
+    key: u64,
+    arena: u32,
+    first: u32,
+    count: u32,
+    /// The push constants: the section's corner relative to the camera, blocks per voxel, layer, level.
+    pc: [u32; 8],
 }
 
 /// The distant-terrain pass. Shared between the game thread (uploads, in the emulator's stream) and the render worker (`record`).
@@ -545,12 +557,15 @@ impl Inner {
                 stats.culled += 1;
                 continue;
             }
-            order.push((d2, key));
+            let rel = [(s.origin[0] as f64 - p.cam.0) as f32, (s.origin[1] as f64 - p.cam.1) as f32, (s.origin[2] as f64 - p.cam.2) as f32];
+            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), p.layer as u32, s.level as u32, 0, 0];
+            let (first, count) = if p.layer == 0 { (s.first, s.solid) } else { (s.first + s.solid, s.water) };
+            order.push(DrawItem { d2, key, arena: s.arena, first, count, pc });
         }
         if p.layer == 0 {
-            order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            order.sort_by(|a, b| a.d2.total_cmp(&b.d2).then(a.key.cmp(&b.key)));
         } else {
-            order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            order.sort_by(|a, b| b.d2.total_cmp(&a.d2).then(a.key.cmp(&b.key)));
         }
         let pipeline = self.pipeline(color_format, samples, p.layer)?;
         let offset = ((slot % SLOTS) * 2 + p.layer) as u64 * UNIFORM_STRIDE;
@@ -565,20 +580,19 @@ impl Inner {
             d.cmd_set_scissor(cmd, 0, &[full]);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[offset as u32]);
             let mut bound = u32::MAX;
-            for &(_, key) in &order {
-                let s = &self.sections[&key];
-                if bound != s.arena {
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.arenas[s.arena as usize].buf.buffer], &[0]);
-                    bound = s.arena;
+            for it in &order {
+                if bound != it.arena {
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.arenas[it.arena as usize].buf.buffer], &[0]);
+                    bound = it.arena;
                 }
-                let rel = [(s.origin[0] as f64 - p.cam.0) as f32, (s.origin[1] as f64 - p.cam.1) as f32, (s.origin[2] as f64 - p.cam.2) as f32];
-                let words: [u32; 8] = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), p.layer as u32, s.level as u32, 0, 0];
-                let pc: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let mut pc = [0u8; 32];
+                for (i, w) in it.pc.iter().enumerate() {
+                    pc[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pc);
-                let (first, count) = if p.layer == 0 { (s.first, s.solid) } else { (s.first + s.solid, s.water) };
-                d.cmd_draw(cmd, 6, count, 0, first);
+                d.cmd_draw(cmd, 6, it.count, 0, it.first);
                 stats.drawn += 1;
-                stats.quads += count as u64;
+                stats.quads += it.count as u64;
             }
         }
         self.order = order;

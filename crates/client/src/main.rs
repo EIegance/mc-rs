@@ -30,9 +30,11 @@ mod light_overlay;
 mod lod_cfg;
 mod lod_client;
 mod lod_draw;
+#[cfg(feature = "vulkan")]
 mod lod_render;
 #[cfg(all(test, feature = "vulkan"))]
 mod lod_shots;
+#[cfg(feature = "vulkan")]
 mod lod_tables;
 mod mip_options;
 mod aa_options;
