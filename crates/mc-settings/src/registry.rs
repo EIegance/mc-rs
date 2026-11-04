@@ -65,6 +65,7 @@ pub static PAGES: &[Page] = &[
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
     Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
+    Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -118,8 +119,6 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 /// (seconds a new terrain section takes to fade in)
 const CHUNK_FADE_TIMES: &[(&str, &str)] = &[("0.2", "0.2 s"), ("0.3", "0.3 s"), ("0.4", "0.4 s"), ("0.6", "0.6 s"), ("0.8", "0.8 s"), ("1.0", "1.0 s"), ("1.5", "1.5 s"), ("2.0", "2.0 s")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
-/// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
-const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
 /// The orders of a sorted chest (`mc_core::inv_sort::Order`).
 const SORT_CHESTS: &[(&str, &str)] = &[("rows", "Rows"), ("columns", "Columns"), ("groups", "Groups"), ("group_columns", "Group Columns")];
 /// The world gen presets of `mc_worldgen_config::PRESETS` (a test in mc-server keeps the two lists equal).
@@ -215,9 +214,9 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SKIN_TRANSPARENCY"])
         .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
-    choice("connected_textures", Video, "Connected Tex.", CONNECTED, "off", Live)
+    tog("connected_textures", Video, "Connected Textures", "on", Live)
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
-        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply.")
+        .hint("Glass, stained glass, panes and iron bars join into one sheet, and a resource pack's connected-texture rules apply.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
@@ -618,13 +617,13 @@ pub static SETTINGS: &[Setting] = &[
         .needs("voice_enabled")
         .hint("Amplifies or lowers the microphone before anything else.")
         .at(U::Gameplay, "Voice Chat"),
-    tog("voice_denoise", VoiceChat, "Noise Suppression", "on", Live)
+    tog("voice_denoise", VoiceChat, "Noise Suppression", "off", Live)
         .needs("voice_enabled")
-        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
+        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
         .needs("voice_enabled")
-        .hint("Evens out how loud you are, quiet voices up and shouts down.")
+        .hint("Evens out how loud you are, quiet voices up and shouts down; off by default.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
         .needs("voice_enabled")
@@ -633,6 +632,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("voice_mic_test", VoiceChat, "Mic Test", "off", Live)
         .needs("voice_enabled")
         .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
+        .needs("voice_enabled")
+        .hint("Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent.")
         .at(U::Gameplay, "Voice Chat"),
     // ---- Video > Distant Terrain (LOD, docs/extensions/lod/PLAN.md; Vulkan only: L1 has the data model and the cache, the drawing comes with L3/L4) ----
     tog("lod", DistantTerrain, "Distant Terrain", "on", Live)
@@ -731,7 +734,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Camera"),
     // ---- Quality of Life > Camera (the Zoom page, which takes the orbit camera too: Quality of Life holds twelve controls already) ----
     tog("orbit_cam", Zoom, "Orbit Camera", "on", Live)
-        .hint("The orbit key (V, set in Controls) swings the view out to look at yourself from every side; off disables it.")
+        .hint("The orbit key (F4, set in Controls) swings the view out to look at yourself from every side; off disables it.")
         .at(U::Interface, "Camera"),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
         .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in.")
@@ -1122,6 +1125,27 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Rust clients too old for this server can download the signed update in the updates folder before joining.")
         .at(U::Server, "Client Updates"),
+    // ---- Voice Chat (dedicated server.properties only; the client's rows are above) ----
+    tog("voice-enabled", VoiceServer, "Voice Chat", "false", Restart)
+        .dedicated()
+        .hint("Proximity voice chat for Rust clients (UDP beside the game port, TCP as the fallback); a new profile starts with it on.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-port", VoiceServer, "Voice Port", 0, 65535, 1, "", "0", Restart)
+        .dedicated()
+        .hint("The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-range", VoiceServer, "Talk Range", 8, 64, 1, " blocks", "48", Restart)
+        .dedicated()
+        .hint("How far a normal voice carries; the volume falls to a fifth at this distance.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-shout-range", VoiceServer, "Shout Range", 96, 128, 1, " blocks", "112", Restart)
+        .dedicated()
+        .hint("Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance.")
+        .at(U::Server, "Voice Chat"),
+    slider("voice-max-bitrate", VoiceServer, "Max Bitrate", 8, 128, 8, " kbit/s", "48", Restart)
+        .dedicated()
+        .hint("The most a client may encode its voice at; it is also the bandwidth ceiling per talking player.")
+        .at(U::Server, "Voice Chat"),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()

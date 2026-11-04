@@ -308,7 +308,7 @@ impl Modifier {
 /// | the container | sort it (its remembered layout, else the chest order) | Quick Stack, then sort it | remember / forget its layout |
 /// | the player's part | sort it (the layout's rules, else the inventory order) | Restock the ruled hotbar slots from the container | nothing |
 ///
-/// The Deposit key is V / Ctrl + V (`press_deposit`); Shift + the sort key never collides with it.
+/// The Deposit key is G / Ctrl + G (`press_deposit`); Shift + the sort key never collides with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Sort(Part),

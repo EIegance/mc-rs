@@ -93,6 +93,8 @@ pub enum PageId {
     MobRules,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
+    /// The dedicated server's proximity voice chat (Server Manager only): the switch, the port and the ranges.
+    VoiceServer,
 }
 
 /// A big scrolling page of the game's settings screen (SET-UI): the user's grouping of every extension setting. The old [`PageId`] tree stays
@@ -154,7 +156,7 @@ impl UiPage {
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
-            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates"],
+            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates", "Voice Chat"],
         }
     }
 

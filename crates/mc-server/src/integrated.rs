@@ -440,6 +440,10 @@ impl Link {
                 server.queue_incoming(idx, tick, raw);
             } else if id == 9 {
                 // `handlePlayerRespawn` does nothing
+            } else if id == mc_net::voice_packet::ID {
+                // VOICE: the owner's frame of the TCP fallback (its UDP to this machine did not get through); the relay's thread takes it, no tick
+                // is waited for. A server without voice ignores it.
+                server.net().voice_tcp_raw(conn, &raw);
             } else {
                 // every other packet has no handler in the game: `handleUnknownPacket` kicks (the ones after it are never read)
                 server.disconnect_conn(conn, "Protocol error, unexpected packet");
@@ -1253,6 +1257,43 @@ mod tests {
         let got = ids(pipe.recv_all());
         assert_eq!(got[0], 1, "the login packet first: no handshake, no key exchange (252 / 253 / 205)");
         assert!(!got.contains(&252) && !got.contains(&253));
+    }
+
+    #[test]
+    fn the_owners_voice_fallback_frame_reaches_the_relay_and_is_no_protocol_error() {
+        // VOICE: the owner talks to its own LAN host over the memory pipe; when its UDP does not get through its frames travel as packet 248
+        let tmp = Temp::new("voice-fallback");
+        let mut s = open(tmp.0.as_path());
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        {
+            let net = s.host.server.net();
+            net.start_voice("127.0.0.1", 0, &crate::voice_net::VoiceConfig { enabled: true, ..Default::default() }).unwrap();
+            net.voice_register(0, Some(&mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL])));
+        }
+        pipe.send(frame(&mc_net::voice_packet::VoiceFrame { speaker: 0, seq: 1, flags: 0, data: vec![7; 30] }));
+        s.step();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut seen = 0;
+        while std::time::Instant::now() < end && seen == 0 {
+            seen = s.host.server.net().voice.as_ref().unwrap().host.stats().frames_in;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(seen, 1, "the relay got the owner's frame");
+        assert_eq!(s.host.server.net().players.len(), 1, "no 'Protocol error, unexpected packet' kick");
+    }
+
+    #[test]
+    fn a_voice_frame_on_a_server_without_voice_is_ignored_not_a_kick() {
+        let tmp = Temp::new("voice-fallback-off");
+        let mut s = open(tmp.0.as_path());
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.send(frame(&mc_net::voice_packet::VoiceFrame { speaker: 0, seq: 1, flags: 0, data: vec![7; 30] }));
+        s.step();
+        assert_eq!(s.host.server.net().players.len(), 1);
     }
 
     /// A server whose Open to LAN has no sockets (the answer is a fixed port).

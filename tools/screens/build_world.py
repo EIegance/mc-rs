@@ -1741,6 +1741,41 @@ WORLDS["interact"] = (world_interact, (256, 4, 248))
 WORLDS["interact_creative"] = (lambda: world_interact(1), (256, 4, 248))
 
 
+def world_fxfield():
+    """PERF-GEN-3 (Rust-only bench world, tools/scripts/gen_bench.py `fx`): the block-driven particle and redstone load in a 64 x 64 field of the
+    flat world. x 0..39, z 8..39: fire on netherrack every second block (a torch between), three nether portals; x 40..63: burn-out torch clocks
+    (torch on a block's side, a dust line back into the block), powered dust lines ending in redstone torches, and lava pools."""
+    w = World()
+    w.set(60, 4, 60, 1)
+    for x in range(0, 40, 2):
+        for z in range(8, 40, 2):
+            w.set(x, 3, z, 87)
+            w.set(x, 4, z, 51, 0)
+            w.set(x + 1, 4, z + 1, 50, 5)
+    for px in (6, 18, 30):  # portals in the x plane (z 44)
+        for x in range(px, px + 4):
+            for y in range(4, 9):
+                edge = x in (px, px + 3) or y in (4, 8)
+                w.set(x, y, 44, 49 if edge else 90, 0 if edge else 1)
+    for cx in range(41, 63, 4):  # burn-out clocks: block B at (cx, 4, z), torch west of it, dust (cx-1, -1), (cx-1, -2), (cx, -2), (cx, -1)
+        for z in range(10, 40, 5):
+            w.set(cx, 4, z, 1)
+            w.set(cx - 1, 4, z, 76, 2)
+            for dx, dz in ((-1, -1), (-1, -2), (0, -2), (0, -1)):
+                w.set(cx + dx, 4, z + dz, 55, 0)
+    for z in range(41, 60, 3):  # powered dust lines and a redstone torch at their start
+        w.set(41, 4, z, 76, 5)
+        for n in range(1, 15):
+            w.set(41 + n, 4, z, 55, max(15 - n, 1))
+    for x in range(44, 60, 4):  # lava pools
+        for z in range(42, 60, 3):
+            w.set(x, 3, z, 11, 0)
+    return w
+
+
+WORLDS["fxfield"] = (world_fxfield, (32, 4, 4))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

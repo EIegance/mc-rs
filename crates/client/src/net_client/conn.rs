@@ -113,6 +113,14 @@ impl Connection {
         Self { transport, rbuf: Vec::new(), rpos: 0, wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
     }
 
+    /// The address of the server (VOICE: its voice socket has the game port's number on the same host). The integrated server's pipe is this machine.
+    pub fn peer_ip(&self) -> Option<std::net::IpAddr> {
+        match &self.transport {
+            Transport::Tcp(s) => s.peer_addr().ok().map(|a| a.ip()),
+            Transport::Memory(_) => Some(std::net::IpAddr::from([127, 0, 0, 1])),
+        }
+    }
+
     /// An integrated game's block bounds, shared with the server's worlds (the pipe's; a socket's game has none).
     pub fn shared_block_bounds(&self) -> Option<mc_core::world::BlockBounds> {
         match &self.transport {

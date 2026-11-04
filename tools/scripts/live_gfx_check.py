@@ -36,7 +36,7 @@ CASES = {
     "mip_levels": ({"mipmap_levels": ("2", "4")}, {}, ["mip_far", "mip_close"]),
     "anisotropic": ({"anisotropic": ("off", "16")}, {"mipmap_levels": "4"}, ["mip_far", "mip_close"]),
     "slab_shading_fix": ({"slab_shading_fix": ("off", "on")}, {}, ["slabfix_ceiling", "slabfix_ceiling_wall", "slabfix_floor_room", "slabfix_stairs"]),
-    "connected_textures": ({"connected_textures": ("off", "glass+panes")}, {}, ["ctm_glass_wall", "ctm_glass_floor", "ctm_pane_window", "ctm_bars_ring"]),
+    "connected_textures": ({"connected_textures": ("off", "on")}, {}, ["ctm_glass_wall", "ctm_glass_floor", "ctm_pane_window", "ctm_bars_ring"]),
     "client_relight": ({"client_relight": ("off", "on")}, {}, ["relight_cave_a", "relight_cave_b"]),
     "terrain_path": ({"terrain_path": ("native", "emulated")}, {}, ["plains", "forest", "water", "vkd_clouds", "ents_items"]),
     "particle_path": ({"particle_path": ("native", "emulated")}, {}, ["part_smoke", "part_break", "part_tile", "part_misc"]),

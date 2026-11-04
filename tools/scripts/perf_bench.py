@@ -58,7 +58,7 @@ def compile_bench():
 def spec_text(a, mode="bench"):
     lines = {
         "seed": a.seed, "save": "bench", "view": a.view, "x": a.x, "y": a.y, "z": a.z, "warm": a.warm, "spin": a.spin, "fly": a.fly,
-        "speed": 0.5, "flyyaw": -90, "width": a.width, "height": a.height, "mode": mode,
+        "speed": getattr(a, "speed", 0.5), "flyyaw": -90, "width": a.width, "height": a.height, "mode": mode,
     }
     return "".join(f"{k}={v}\n" for k, v in lines.items())
 
@@ -248,6 +248,7 @@ def main():
         p.add_argument("--warm", type=int, default=1200)
         p.add_argument("--spin", type=int, default=200)
         p.add_argument("--fly", type=int, default=400)
+        p.add_argument("--speed", type=float, default=0.5, help="blocks per tick of the flight phase (walking 0.215, sprinting 0.28)")
         if name == "run":
             p.add_argument("client", choices=["vanilla", "rust"])
             p.add_argument("--exe", default=str(s.ROOT / "target" / "release" / "mc-client.exe"))
