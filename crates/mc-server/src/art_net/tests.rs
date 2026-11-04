@@ -292,7 +292,7 @@ fn a_file_that_is_not_what_it_says_is_refused_after_the_check() {
     assert_eq!(upload(&mut a, &w, ogg, PAINTING), Code::Invalid);
     assert_eq!(upload(&mut a, &w, &p, Meta::Disc { seconds: 1, signal: 1 }), Code::Invalid, "a PNG declared as a disc");
     assert!(a.store().unwrap().is_empty());
-    for bytes in [&text[..], &p[..], &ogg[..]] {
+    for bytes in [&text[..], &p[..], ogg] {
         for kind in [Kind::Painting, Kind::Disc] {
             assert!(!art_store::blob_path(&t.0, &ch::hex(&ch::sha256(bytes)), kind).unwrap().exists(), "no blob of a refused file");
         }
