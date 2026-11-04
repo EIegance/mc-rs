@@ -422,7 +422,13 @@ impl Drop for Threaded {
 }
 
 /// The worker: takes the blocks in order and runs them under the emulator's lock.
+/// Called on the worker thread when it starts (the client's profiler samples it with `MC_PROFILE`; set once, before the first frame).
+pub static WORKER_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 fn worker(s: &Shared, inner: &Mutex<Inner>) {
+    if let Some(f) = WORKER_START.get() {
+        f();
+    }
     let mut taken = 0u64;
     loop {
         // a short spin first: within a frame the next block comes soon

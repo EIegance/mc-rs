@@ -3000,6 +3000,8 @@ impl App {
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
         self.update_paused();
         frame_log::count("#bt", bench::tick_index());
+        #[cfg(feature = "perf-probe")]
+        profile::poll();
         frame_log::count("#in_frame_us", frame_start.elapsed().as_micros() as u64);
         if bench::finished() {
             event_loop.exit();
