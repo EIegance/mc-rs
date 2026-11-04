@@ -102,7 +102,17 @@ pub fn enabled() -> bool {
 /// (`render_gl::emu_tag`, `MC_EMU_PROFILE`) with that subsystem while `f` runs; nothing else changes with or without the log.
 pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let tag = render_gl::emu_tag::enter_span(name);
-    let r = span_timed(name, f);
+    // (PERF-FLIGHT-1104: the flight recorder keeps the wall-clock time of the main stages of every frame, with or without the log)
+    let stage = if crate::flight::enabled() { crate::flight::stage_of(name) } else { None };
+    let r = match stage {
+        Some(stage) => {
+            let t0 = std::time::Instant::now();
+            let r = span_timed(name, f);
+            crate::flight::stage_add(stage, t0.elapsed().as_micros() as u64);
+            r
+        }
+        None => span_timed(name, f),
+    };
     render_gl::emu_tag::restore(tag);
     r
 }

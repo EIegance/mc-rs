@@ -645,7 +645,9 @@ impl Renderer {
         }
         let d = self.device.clone();
         let slot = self.cur;
+        let t_fence = std::time::Instant::now();
         unsafe { d.raw().wait_for_fences(&[self.slots[slot].fence], true, u64::MAX) }.ctx("vkWaitForFences")?;
+        crate::frame_times::add(crate::frame_times::Kind::Fence, t_fence);
         self.collect_timestamps(slot)?;
         if let Some(p) = &self.world_pass {
             p.begin_frame(self.stats.frames, self.slots.len());
@@ -666,7 +668,9 @@ impl Renderer {
                 return Ok((false, None));
             };
             let Some(sc_fn) = d.swapchain() else { return Err(VkError::Missing("the swapchain extension")) };
+            let t_acquire = std::time::Instant::now();
             let acquired = unsafe { sc_fn.acquire_next_image(sc.handle, ACQUIRE_TIMEOUT_NS, self.slots[slot].acquire, vk::Fence::null()) };
+            crate::frame_times::add(crate::frame_times::Kind::Acquire, t_acquire);
             match acquired {
                 Ok((image, suboptimal)) => {
                     if suboptimal {
@@ -705,6 +709,7 @@ impl Renderer {
 
     fn end_frame_with(&mut self, tell: bool) -> Result<(), VkError> {
         let State::Acquired { image, .. } = self.state else { return Ok(()) };
+        let t_submit = std::time::Instant::now();
         if let Some(client) = self.client.clone() {
             if tell {
                 client.end_frame();
@@ -713,6 +718,7 @@ impl Renderer {
         } else {
             self.submit(image, false)?;
         }
+        crate::frame_times::add(crate::frame_times::Kind::Submit, t_submit);
         if let Some(p) = &self.world_pass {
             p.end_frame();
         }
@@ -720,7 +726,10 @@ impl Renderer {
         self.cur = (self.cur + 1) % self.slots.len();
         self.stats.frames += 1;
         if self.windowed() {
-            self.present(image)?;
+            let t_present = std::time::Instant::now();
+            let r = self.present(image);
+            crate::frame_times::add(crate::frame_times::Kind::Present, t_present);
+            r?;
         }
         Ok(())
     }
