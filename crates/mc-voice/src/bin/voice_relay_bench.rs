@@ -43,10 +43,10 @@ fn aead(iterations: u32) {
 }
 
 fn relay(players: usize, seconds: u64) {
-    let cfg = RelayConfig { ranges: Ranges::new(48.0, 112.0), max_bitrate_kbps: 48 };
+    let cfg = RelayConfig { ranges: Ranges::new(48.0, 112.0), max_bitrate_kbps: 48, groups: true };
     let host = VoiceHost::start("127.0.0.1:0".parse().unwrap(), cfg).unwrap();
     let port = host.port();
-    let places: Vec<Place> = (0..players).map(|i| Place { conn: i as u32 + 1, eid: 100 + i as i32, dim: 0, pos: [i as f32, 64.0, 0.0], alive: true }).collect();
+    let places: Vec<Place> = (0..players).map(|i| Place { conn: i as u32 + 1, eid: 100 + i as i32, dim: 0, pos: [i as f32, 64.0, 0.0], alive: true, group: 0, isolated: false }).collect();
     host.publish(Snapshot { players: places });
     struct P {
         sock: UdpSocket,

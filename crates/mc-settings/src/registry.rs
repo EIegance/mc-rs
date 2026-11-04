@@ -224,6 +224,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CLEAR_GLASS_WATER"])
         .hint("Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay.")
         .at(U::Graphics, "Details").cost(C::NoCost),
+    tog("translucent_sort", Details, "Translucent Sorting", "on", Live)
+        .env(&["MC_GFX_TRANSLUCENT_SORT"])
+        .hint("Water, ice and stained glass are drawn back to front, so each shows through the other; off is vanilla.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
         .env(&["MC_GFX_MIPMAP_LEVELS"])
@@ -1167,6 +1171,14 @@ pub static SETTINGS: &[Setting] = &[
     slider("voice-max-bitrate", VoiceServer, "Max Bitrate", 8, 128, 8, " kbit/s", "48", Restart)
         .dedicated()
         .hint("The most a client may encode its voice at; it is also the bandwidth ceiling per talking player.")
+        .at(U::Server, "Voice Chat"),
+    tog("voice-groups", VoiceServer, "Groups", "true", Restart)
+        .dedicated()
+        .hint("Players can make and join voice groups (optional password); members hear each other at any distance.")
+        .at(U::Server, "Voice Chat"),
+    tog("voice-group-cross-dimension", VoiceServer, "Cross-Dim Groups", "false", Restart)
+        .dedicated()
+        .hint("Members of a group hear each other even when one is in the Nether or the End.")
         .at(U::Server, "Voice Chat"),
     // ---- Custom Art (dedicated server.properties only; `ca_enabled` above is the switch; a single-player world uses the defaults) ----
     choice("ca-uploads", CustomArtServer, "Who Can Upload", CA_UPLOADS, "everyone", Restart)

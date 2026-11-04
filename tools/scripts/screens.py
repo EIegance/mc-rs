@@ -107,7 +107,9 @@ VANILLA_LOOK_ENV = {"MC_OPT_ITEM_MODEL_FIX": "off", "MC_ITEM_MODEL_FIX": "0",
                     # connected_textures (one switch, default on since 2026-11-04): glass scenes compare 1.6.4's unconnected glass
                     "MC_GFX_CONNECTED_TEXTURES": "off",
                     # clear_glass_water (default on since 2026-11-04): water draws its faces against glass as in 1.6.4
-                    "MC_GFX_CLEAR_GLASS_WATER": "off"}
+                    "MC_GFX_CLEAR_GLASS_WATER": "off",
+                    # translucent_sort (default on since 2026-11-04): the translucent layer sorted back to front without the depth-only pass
+                    "MC_GFX_TRANSLUCENT_SORT": "off"}
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)

@@ -159,6 +159,7 @@ mod depth_fog;
 mod zoom;
 mod tab_ping;
 mod terrain_sink;
+mod translucent_sort;
 mod vk_backend;
 #[cfg(feature = "vulkan")]
 mod vk_entity_sink;
@@ -1929,6 +1930,15 @@ impl App {
                         if let Some(g) = self.game.as_mut() {
                             g.toggle_orbit();
                         }
+                    }
+                    // the Voice Chat key (no default; VOICE V4, not vanilla): the Voice screen
+                    c if c != voice::NO_KEY
+                        && c == self.ctx.as_ref().unwrap().options.keys[voice::SCREEN_KEY_INDEX].code
+                        && !options::vanilla_menus()
+                        && voice::Settings::current().enabled =>
+                    {
+                        self.set_grab(false);
+                        self.handle(Action::Open(Box::new(voice::screen::VoiceScreen::new())), event_loop);
                     }
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),

@@ -113,6 +113,9 @@ pub struct PassDraw<'a> {
     pub sections: &'a [SectionDraw],
     /// The colour pass of the translucent layer draws without depth writes (a frame with stained glass: `WorldRenderer::render_pass`).
     pub no_depth_write: bool,
+    /// The translucent sort (`translucent_sort`): the sections come far to near and are drawn in exactly that order; the colour pass (not
+    /// `depth_only`) tests depth without writing it and culls the back faces.
+    pub sorted: bool,
 }
 
 pub trait TerrainSink {
@@ -122,6 +125,12 @@ pub trait TerrainSink {
     fn remove_section(&mut self, key: SectionKey, handle: SectionHandle);
     /// Draws one pass with the GL state the caller set up (`WorldRenderer.render` / `renderChunks`). Binds the atlas first.
     fn draw_pass(&mut self, pass: &PassDraw);
+
+    /// The translucent sort: the translucent layer of the uploaded section `key` (`handle`) is now `buf` (the same quads in another order; `prepared`:
+    /// what the sink's converter made of it on the sort worker). Returns the section's handle from now on.
+    fn resort_translucent(&mut self, _key: SectionKey, handle: SectionHandle, _buf: &TessBuffer, _prepared: Option<&Prepared>) -> SectionHandle {
+        handle
+    }
 
     /// Whether the sink needs [`PassDraw::view`] and the atlas pixels (the game then reads them from its own state: nothing is read
     /// back from GL). False for the GL sink.
@@ -244,6 +253,26 @@ impl GroupBuf {
         }
         &self.groups[..self.used]
     }
+
+    /// The translucent sort's grouping: the runs of consecutive sections of one render origin, in the list's order (a render origin may come
+    /// again later as another run), so that the draws keep the far-to-near order. Ghosts add nothing and split no run.
+    pub fn fill_runs(&mut self, sections: &[SectionDraw]) -> &Groups {
+        self.used = 0;
+        for s in sections.iter().filter(|s| !s.ghost) {
+            let rx = render_origin(s.origin);
+            if self.used == 0 || self.groups[self.used - 1].0 != rx {
+                if self.used == self.groups.len() {
+                    self.groups.push((rx, Vec::new()));
+                }
+                let g = &mut self.groups[self.used];
+                g.0 = rx;
+                g.1.clear();
+                self.used += 1;
+            }
+            self.groups[self.used - 1].1.push(s.handle);
+        }
+        &self.groups[..self.used]
+    }
 }
 
 /// [`GroupBuf::fill`] into a fresh buffer.
@@ -271,11 +300,26 @@ impl TerrainSink for GlTerrainSink {
         }
     }
 
+    fn resort_translucent(&mut self, key: SectionKey, handle: SectionHandle, buf: &TessBuffer, _prepared: Option<&Prepared>) -> SectionHandle {
+        let old = handle.0[1];
+        if old == 0 {
+            return handle;
+        }
+        let new = make_list(key, buf);
+        unsafe { gl::DeleteLists(old, 1) };
+        SectionHandle([handle.0[0], new])
+    }
+
     fn draw_pass(&mut self, pass: &PassDraw) {
-        let groups = self.groups.fill(pass.sections);
+        let groups = if pass.sorted { self.groups.fill_runs(pass.sections) } else { self.groups.fill(pass.sections) };
         pass.atlas.bind();
-        if pass.no_depth_write {
+        // (the translucent sort's colour pass: blended over what is behind without hiding it, the back faces culled; the game's state is set back after)
+        let sorted_colour = pass.sorted && !pass.depth_only;
+        if pass.no_depth_write || sorted_colour {
             unsafe { gl::DepthMask(gl::FALSE) };
+        }
+        if sorted_colour {
+            unsafe { gl::Enable(gl::CULL_FACE) };
         }
         for &((rx, rz), ref lists) in groups {
             if lists.is_empty() {
@@ -288,7 +332,10 @@ impl TerrainSink for GlTerrainSink {
                 gl::PopMatrix();
             }
         }
-        if pass.no_depth_write {
+        if sorted_colour {
+            unsafe { gl::Disable(gl::CULL_FACE) };
+        }
+        if pass.no_depth_write || sorted_colour {
             unsafe { gl::DepthMask(gl::TRUE) };
         }
     }
@@ -308,6 +355,18 @@ mod tests {
         let ghost = |h: u32, o: (i32, i32, i32)| SectionDraw { ghost: true, ..sd(h, o) };
         let s = [ghost(1, (0, 0, 0)), sd(2, (1024, 0, 0)), sd(3, (16, 0, 0)), ghost(4, (-16, 0, 0))];
         assert_eq!(group_by_render_origin(&s), vec![((0, 0), vec![3]), ((1024, 0), vec![2]), ((-1024, 0), vec![])]);
+    }
+
+    /// The translucent sort: the groups are the runs of one render origin in the list's order, so a far-to-near list stays far to near.
+    #[test]
+    fn sorted_runs_keep_the_list_order_across_render_origins() {
+        let ghost = |h: u32, o: (i32, i32, i32)| SectionDraw { ghost: true, ..sd(h, o) };
+        let s = [sd(1, (1024, 0, 0)), sd(2, (1040, 0, 0)), sd(3, (0, 0, 0)), ghost(9, (2048, 0, 0)), sd(4, (16, 0, 0)), sd(5, (1024, 16, 0))];
+        let mut buf = GroupBuf::default();
+        assert_eq!(buf.fill_runs(&s).to_vec(), vec![((1024, 0), vec![1, 2]), ((0, 0), vec![3, 4]), ((1024, 0), vec![5])]);
+        assert!(buf.fill_runs(&[]).is_empty());
+        // the merged grouping of the vanilla pass is unchanged afterwards
+        assert_eq!(buf.fill(&s).to_vec(), group_by_render_origin(&s));
     }
 
     #[test]

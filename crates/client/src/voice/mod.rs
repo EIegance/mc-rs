@@ -28,6 +28,29 @@ pub const KEY_INDEX: usize = 17;
 pub const KEY_NAME: &str = "key.voice";
 pub const DEFAULT_KEY: i32 = 47;
 
+/// The whisper key (V4, hold it to talk to the players within eight blocks) and the key that opens the Voice Chat screen: the nineteenth and twentieth
+/// bindings, between push-to-talk and Inventory Sorting's keys. **Neither has a default** (user 2026-11-03 for the whisper key; the screen key has none either, as
+/// every free key is somebody's habit): code 0 is "None", shown so in Controls, and acts as nothing.
+pub const WHISPER_KEY_INDEX: usize = 18;
+pub const WHISPER_KEY_NAME: &str = "key.voicewhisper";
+pub const SCREEN_KEY_INDEX: usize = 19;
+pub const SCREEN_KEY_NAME: &str = "key.voicescreen";
+pub const NO_KEY: i32 = 0;
+
+/// Whether Escape unbinds this key in Controls (the voice keys without a default).
+pub fn unbindable(name: &str) -> bool {
+    name == WHISPER_KEY_NAME || name == SCREEN_KEY_NAME
+}
+
+/// The text of a voice key's button in Controls: "None" for an unbound key.
+pub fn key_text(code: i32, shown: String) -> String {
+    if code == NO_KEY {
+        "None".to_string()
+    } else {
+        shown
+    }
+}
+
 /// The registry keys of the voice settings that have no typed view: the store holds their words.
 pub const KEYS: [&str; 12] = [
     "voice_enabled",
@@ -189,7 +212,8 @@ pub fn state_of(name: &str) -> Option<HeadIcon> {
     if e.shared.transport().0 == 0 {
         return None;
     }
-    HeadIcon::of(e.shared.is_speaking(name), e.shared.is_muted(name))
+    // (V4: a player the server says has no voice, or has turned it off, gets the grey icon while it is not talking)
+    HeadIcon::with_off(e.shared.is_speaking(name), e.shared.is_muted(name), net::is_off(name))
 }
 
 /// The icon to draw beside a name above a head or in the player list: [`state_of`] with `voice_icons` on, else nothing. With voice off this is one
@@ -231,6 +255,10 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
     let s = Settings::current();
     ICONS.store(s.enabled && s.icons, Ordering::Relaxed);
     HUD.store(s.enabled && s.hud, Ordering::Relaxed);
+    // (V4: the server learns when this player turns voice off or on, so the others see the grey icon and it is not sent voice)
+    if net::has_session() {
+        net::sync_state(!s.enabled);
+    }
     // (the engine runs for the mic test, or while the server of the game connection has a voice session for this client)
     let want = s.enabled && (s.mic_test || net::has_session());
     let mut host = engine::HOST.lock().unwrap();
@@ -241,13 +269,20 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
         return;
     }
     // (push-to-talk in the world needs no screen open, so typing a V into the chat does not talk; the mic test's screen is open on purpose)
-    let key_down = ctx.keys_down.contains(&ctx.options.keys[KEY_INDEX].code) && (no_screen || s.mic_test);
+    let held = |index: usize| {
+        let code = ctx.options.keys[index].code;
+        code != NO_KEY && ctx.keys_down.contains(&code)
+    };
+    let usable = no_screen || s.mic_test;
+    let whisper_down = held(WHISPER_KEY_INDEX) && usable;
+    // (the whisper key opens the microphone as push-to-talk does; with both held the whisper wins)
+    let key_down = (held(KEY_INDEX) || whisper_down) && usable;
     if host.is_none() {
         let mixer = crate::sound::with(|e| e.voice_mixer()).flatten();
         *host = Some(engine::Engine::start(s.clone(), mixer));
     }
     if let Some(e) = host.as_ref() {
-        e.shared.set(s, key_down, crate::sound::with(|e| e.voice_gain()).unwrap_or(1.0));
+        e.shared.set(s, key_down, whisper_down, crate::sound::with(|e| e.voice_gain()).unwrap_or(1.0));
         // (the voices are placed by the game's players, once the session exists)
         e.shared.set_places(if net::has_session() { places } else { Default::default() });
         let generation = players::generation();
@@ -260,23 +295,40 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
 /// The speaking indicator of the HUD (`voice_hud`), replacing V2's text lines: a microphone at the bottom left (grey while the gate is closed, green while
 /// you transmit, yellow while connecting, red without a microphone; a note beside it for the TCP fallback), and at the top left a strip with the speaker
 /// icon and the name of each player you hear. Nothing is drawn without a voice session. The caller hides it with F3.
-pub fn draw_indicator(ctx: &mut Ctx, _width: i32, height: i32) {
+pub fn draw_indicator(ctx: &mut Ctx, width: i32, height: i32) {
     if !HUD.load(Ordering::Relaxed) {
         return;
     }
-    let (state, transport, names) = {
+    let own = ctx.local.name.clone();
+    let (state, transport, names, whispering, group) = {
         let host = engine::HOST.lock().unwrap();
         let Some(e) = host.as_ref() else { return };
         let transport = e.shared.transport().0;
         let Some(state) = HudMic::of(transport, e.shared.mic_ok(), e.shared.transmitting()) else { return };
         let names: Vec<String> = e.shared.heard().iter().map(|eid| e.shared.name_of(*eid).unwrap_or_else(|| "?".to_string())).collect();
-        (state, transport, names)
+        // (V4: the members of this player's group, and who of them is talking now)
+        let group = net::group().map(|g| {
+            let rows: Vec<(String, bool)> = g
+                .members
+                .iter()
+                .map(|eid| {
+                    let n = e.shared.name_of(*eid).unwrap_or_else(|| "?".to_string());
+                    let talking = e.shared.is_speaking(&n) || (n.eq_ignore_ascii_case(&own) && e.shared.transmitting());
+                    (n, talking)
+                })
+                .collect();
+            (g.name, g.kind, rows)
+        });
+        (state, transport, names, e.shared.whispering(), group)
     };
     let y = height - icons::SIZE - 4;
     icons::draw_mic(&mut ctx.tess, state, 4, y);
-    if let Some(note) = state.note().or(if transport == 3 { Some("Voice: TCP fallback") } else { None }) {
-        let color = if transport == 3 && state.note().is_none() { 0xFFAA00 } else { state.color() };
+    if let Some(note) = state.note().or(if whispering { Some("Whispering") } else if transport == 3 { Some("Voice: TCP fallback") } else { None }) {
+        let color = if transport == 3 && state.note().is_none() && !whispering { 0xFFAA00 } else { state.color() };
         crate::gui::draw_string(ctx, note, 4 + icons::SIZE + 4, y + 1, color);
+    }
+    if let Some((name, kind, rows)) = group {
+        draw_group(ctx, width, &name, kind, &rows);
     }
     for (i, name) in names.iter().enumerate() {
         let row = 4 + (icons::SIZE + 2) * i as i32;
@@ -284,6 +336,42 @@ pub fn draw_indicator(ctx: &mut Ctx, _width: i32, height: i32) {
         icons::strip(&mut ctx.tess, 3, row - 1, icons::SIZE + w + 8);
         icons::draw_head(&mut ctx.tess, HeadIcon::Speaking, 4, row);
         crate::gui::draw_string(ctx, name, 4 + icons::SIZE + 3, row + 1, 0xFFFFFF);
+    }
+}
+
+/// Members of the group shown in the HUD list at most.
+const GROUP_ROWS: usize = 8;
+
+/// The group list at the top right (V4): a header line with the group's name and kind, then each member, a green speaker beside the one who talks.
+fn draw_group(ctx: &mut Ctx, width: i32, name: &str, kind: mc_voice::control::GroupKind, rows: &[(String, bool)]) {
+    let header = group_header(name, kind);
+    let hw = ctx.font.width(&header);
+    let x = width - 4 - hw;
+    icons::strip(&mut ctx.tess, x - 2, 3, hw + 4);
+    crate::gui::draw_string(ctx, &header, x, 4, 0xFFFFFF);
+    for (i, (member, talking)) in rows.iter().take(GROUP_ROWS).enumerate() {
+        let y = 4 + (icons::SIZE + 2) * (i as i32 + 1);
+        let w = icons::SIZE + 3 + ctx.font.width(member);
+        let x0 = width - 4 - w;
+        icons::strip(&mut ctx.tess, x0 - 2, y - 1, w + 4);
+        if *talking {
+            icons::draw_head(&mut ctx.tess, HeadIcon::Speaking, x0, y);
+        }
+        crate::gui::draw_string(ctx, member, x0 + icons::SIZE + 3, y + 1, 0xFFFFFF);
+    }
+    if rows.len() > GROUP_ROWS {
+        let y = 4 + (icons::SIZE + 2) * (GROUP_ROWS as i32 + 1);
+        let more = format!("+{} more", rows.len() - GROUP_ROWS);
+        let w = ctx.font.width(&more);
+        crate::gui::draw_string(ctx, &more, width - 4 - w, y + 1, 0xAAAAAA);
+    }
+}
+
+/// The header of the group list: the name and, for an isolated group, a note.
+pub fn group_header(name: &str, kind: mc_voice::control::GroupKind) -> String {
+    match kind {
+        mc_voice::control::GroupKind::Normal => format!("Group: {name}"),
+        mc_voice::control::GroupKind::Isolated => format!("Group: {name} (isolated)"),
     }
 }
 
@@ -357,6 +445,41 @@ mod tests {
     fn the_microphone_label_is_default_for_an_unknown_word() {
         assert_eq!(mic_label(None), "Default");
         assert_eq!(mic_label(Some("default")), "Default");
+    }
+
+    #[test]
+    fn the_whisper_and_screen_keys_have_no_default_and_clash_with_nothing() {
+        let dir = std::env::temp_dir().join(format!("mcr-voice-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let o = crate::options::GameOptions::new(&dir);
+        assert_eq!((o.keys[WHISPER_KEY_INDEX].name, o.keys[WHISPER_KEY_INDEX].code), (WHISPER_KEY_NAME, NO_KEY));
+        assert_eq!((o.keys[SCREEN_KEY_INDEX].name, o.keys[SCREEN_KEY_INDEX].code), (SCREEN_KEY_NAME, NO_KEY));
+        assert_eq!((WHISPER_KEY_INDEX, SCREEN_KEY_INDEX), (KEY_INDEX + 1, KEY_INDEX + 2));
+        assert_eq!(crate::inv_sort::KEY_INDEX, SCREEN_KEY_INDEX + 1);
+        // every default that is bound is unique (the two unbound keys share the code 0, which is no key)
+        let bound: Vec<(&str, i32)> = o.keys.iter().filter(|k| k.code != NO_KEY).map(|k| (k.name, k.code)).collect();
+        for (i, a) in bound.iter().enumerate() {
+            for b in &bound[i + 1..] {
+                assert_ne!(a.1, b.1, "{} and {} are both key {}", a.0, b.0, a.1);
+            }
+        }
+        assert_eq!(bound.len(), o.keys.len() - 2);
+        assert!(unbindable(WHISPER_KEY_NAME) && unbindable(SCREEN_KEY_NAME) && !unbindable(KEY_NAME) && !unbindable("key.jump"));
+        assert_eq!(key_text(NO_KEY, "null".into()), "None");
+        assert_eq!(key_text(47, "V".into()), "V");
+        // a stored binding is read back, an unbound one stays unbound
+        std::fs::write(dir.join("options.txt"), "key_key.voicewhisper:48\n").unwrap();
+        let o = crate::options::GameOptions::new(&dir);
+        assert_eq!(o.keys[WHISPER_KEY_INDEX].code, 48);
+        assert_eq!(o.keys[SCREEN_KEY_INDEX].code, NO_KEY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_group_header_names_the_kind() {
+        use mc_voice::control::GroupKind;
+        assert_eq!(group_header("Miners", GroupKind::Normal), "Group: Miners");
+        assert_eq!(group_header("Miners", GroupKind::Isolated), "Group: Miners (isolated)");
     }
 
     #[test]

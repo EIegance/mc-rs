@@ -14,7 +14,7 @@ fn loopback() -> SocketAddr {
 }
 
 fn cfg() -> RelayConfig {
-    RelayConfig { ranges: Ranges::new(48.0, 112.0), max_bitrate_kbps: 48 }
+    RelayConfig { ranges: Ranges::new(48.0, 112.0), max_bitrate_kbps: 48, groups: true }
 }
 
 fn dead_port() -> u16 {
@@ -42,7 +42,7 @@ struct Fx {
 /// Players `(conn, dimension, x)`, all in a row at y 64; `udp[i]` false gives that client a hello whose port nobody listens on (UDP blocked).
 fn fixture(places: &[(u32, i32, f32)], udp: &[bool]) -> Fx {
     let host = VoiceHost::start(loopback(), cfg()).unwrap();
-    let snap = Snapshot { players: places.iter().map(|&(conn, dim, x)| Place { conn, eid: 100 + conn as i32, dim, pos: [x, 64.0, 0.0], alive: true }).collect() };
+    let snap = Snapshot { players: places.iter().map(|&(conn, dim, x)| Place { conn, eid: 100 + conn as i32, dim, pos: [x, 64.0, 0.0], alive: true, group: 0, isolated: false }).collect() };
     host.publish(snap);
     let clients = places
         .iter()
@@ -151,7 +151,7 @@ fn a_player_who_moves_into_range_is_heard_from_the_next_snapshot() {
     fx.client(1).link.send_mic(1, 0, &frame(1));
     fx.pump_ms(60);
     assert!(fx.clients[1].got.is_empty());
-    fx.host.publish(Snapshot { players: vec![Place { conn: 1, eid: 101, dim: 0, pos: [0.0, 64.0, 0.0], alive: true }, Place { conn: 2, eid: 102, dim: 0, pos: [10.0, 64.0, 0.0], alive: true }] });
+    fx.host.publish(Snapshot { players: vec![Place { conn: 1, eid: 101, dim: 0, pos: [0.0, 64.0, 0.0], alive: true, group: 0, isolated: false }, Place { conn: 2, eid: 102, dim: 0, pos: [10.0, 64.0, 0.0], alive: true, group: 0, isolated: false }] });
     fx.client(1).link.send_mic(2, 0, &frame(2));
     fx.pump_until("the frame", |fx| !fx.clients[1].got.is_empty());
     assert_eq!(fx.clients[1].got[0].seq, 2);
@@ -167,7 +167,7 @@ fn a_listener_that_is_not_ready_gets_nothing_and_a_dead_speaker_is_not_relayed()
     fx.pump_ms(80);
     assert!(fx.clients[1].got.is_empty());
     // a dead speaker
-    fx.host.publish(Snapshot { players: vec![Place { conn: 1, eid: 101, dim: 0, pos: [0.0; 3], alive: false }, Place { conn: 2, eid: 102, dim: 0, pos: [1.0; 3], alive: true }] });
+    fx.host.publish(Snapshot { players: vec![Place { conn: 1, eid: 101, dim: 0, pos: [0.0; 3], alive: false, group: 0, isolated: false }, Place { conn: 2, eid: 102, dim: 0, pos: [1.0; 3], alive: true, group: 0, isolated: false }] });
     fx.host.set_ready(2);
     fx.client(1).link.send_mic(2, 0, &frame(2));
     fx.pump_ms(80);
@@ -359,4 +359,85 @@ fn the_frame_size_cap_follows_the_bitrate_cap() {
     assert_eq!(cfg().max_frame_bytes(), 240);
     assert_eq!(RelayConfig { max_bitrate_kbps: 8, ..cfg() }.max_frame_bytes(), 60);
     assert_eq!(RelayConfig { max_bitrate_kbps: 9999, ..cfg() }.max_frame_bytes(), wire::MAX_OPUS);
+}
+
+// ---- V4: groups and whispers over the real relay ----
+
+use crate::wire::{FLAG_GROUP, FLAG_WHISPER};
+
+fn place(conn: u32, x: f32, group: u32, isolated: bool) -> Place {
+    Place { conn, eid: 100 + conn as i32, dim: 0, pos: [x, 64.0, 0.0], alive: true, group, isolated }
+}
+
+/// Sends one frame of `speaker` with `flags` and waits long enough for every copy to land.
+fn speak(fx: &mut Fx, speaker: u32, flags: u8) {
+    fx.client(speaker).link.send_mic(1, flags, &frame(1));
+    fx.pump_ms(120);
+}
+
+#[test]
+fn a_group_member_far_away_hears_the_frame_flagged_as_group_and_the_neighbour_does_not() {
+    let mut fx = fixture(&[(1, 0, 0.0), (2, 0, 500.0), (3, 0, 4.0), (4, 0, 600.0)], &[true; 4]);
+    fx.all_udp();
+    fx.host.publish(Snapshot { players: vec![place(1, 0.0, 7, false), place(2, 500.0, 7, false), place(3, 4.0, 0, false), place(4, 600.0, 0, false)] });
+    // (a forged group bit of the speaker is cleared)
+    speak(&mut fx, 1, FLAG_GROUP | 1);
+    assert_eq!(fx.clients[1].got.len(), 1, "the far member hears");
+    assert_eq!(fx.clients[1].got[0].flags, FLAG_GROUP | 1, "group copy, the speaker's end-of-speech bit kept");
+    assert_eq!(fx.clients[1].got[0].speaker, 101);
+    assert_eq!(fx.clients[2].got.len(), 1, "the neighbour hears by proximity");
+    assert_eq!(fx.clients[2].got[0].flags, 1, "a proximity copy has no group bit, whatever the speaker sent");
+    assert!(fx.clients[0].got.is_empty() && fx.clients[3].got.is_empty());
+}
+
+#[test]
+fn an_isolated_group_is_not_heard_by_the_players_next_to_it() {
+    let mut fx = fixture(&[(1, 0, 0.0), (2, 0, 500.0), (3, 0, 2.0)], &[true; 3]);
+    fx.all_udp();
+    fx.host.publish(Snapshot { players: vec![place(1, 0.0, 7, true), place(2, 500.0, 7, true), place(3, 2.0, 0, false)] });
+    speak(&mut fx, 1, 0);
+    assert_eq!(fx.clients[1].got.len(), 1);
+    assert_eq!(fx.clients[1].got[0].flags & FLAG_GROUP, FLAG_GROUP);
+    assert!(fx.clients[2].got.is_empty(), "the outsider next to the speaker hears nothing");
+    // and the other way: the outsider is not heard by the member next to him
+    fx.clients[1].got.clear();
+    speak(&mut fx, 3, 0);
+    assert!(fx.clients[0].got.is_empty() && fx.clients[1].got.is_empty());
+}
+
+#[test]
+fn a_whisper_reaches_eight_blocks_and_keeps_its_flag() {
+    let mut fx = fixture(&[(1, 0, 0.0), (2, 0, 5.0), (3, 0, 20.0), (4, 0, 500.0)], &[true; 4]);
+    fx.all_udp();
+    fx.host.publish(Snapshot { players: vec![place(1, 0.0, 7, false), place(2, 5.0, 0, false), place(3, 20.0, 0, false), place(4, 500.0, 7, false)] });
+    speak(&mut fx, 1, FLAG_WHISPER);
+    assert_eq!(fx.clients[1].got.len(), 1);
+    assert_eq!(fx.clients[1].got[0].flags, FLAG_WHISPER);
+    assert!(fx.clients[2].got.is_empty(), "20 blocks: too far for a whisper");
+    assert!(fx.clients[3].got.is_empty(), "a whisper does not go to the group");
+    // the same position, normal speech: the group member and the 20-block neighbour hear it
+    speak(&mut fx, 1, 0);
+    assert_eq!(fx.clients[2].got.len(), 1);
+    assert_eq!(fx.clients[3].got.len(), 1);
+}
+
+#[test]
+fn the_group_copy_reaches_a_listener_on_the_tcp_fallback_too() {
+    let mut fx = fixture(&[(1, 0, 0.0), (2, 0, 500.0)], &[true, false]);
+    fx.pump_until("player 1 on UDP", |fx| fx.clients[0].link.transport() == Transport::Udp);
+    fx.client(2).skew_ms = 3_500;
+    fx.pump_until("player 2 on the fallback", |fx| fx.clients[1].link.transport() == Transport::Tcp);
+    fx.host.publish(Snapshot { players: vec![place(1, 0.0, 7, false), place(2, 500.0, 7, false)] });
+    speak(&mut fx, 1, 0);
+    assert_eq!(fx.clients[1].got.len(), 1);
+    assert_eq!(fx.clients[1].got[0].flags, FLAG_GROUP);
+}
+
+#[test]
+fn the_hello_tells_whether_groups_are_allowed() {
+    let host = VoiceHost::start(loopback(), RelayConfig { groups: false, ..cfg() }).unwrap();
+    assert!(!host.hello(1, [0; 32]).groups_allowed());
+    drop(host);
+    let host = VoiceHost::start(loopback(), cfg()).unwrap();
+    assert!(host.hello(1, [0; 32]).groups_allowed());
 }

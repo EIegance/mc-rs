@@ -11,7 +11,7 @@
 
 use crate::control::Hello;
 use crate::route::{listeners, Ranges, Snapshot};
-use crate::wire::{self, Dir, Kind, Session, FLAG_WHISPER, KEY_LEN};
+use crate::wire::{self, Dir, Kind, Session, FLAG_GROUP, FLAG_WHISPER, KEY_LEN};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -25,6 +25,8 @@ pub struct RelayConfig {
     pub ranges: Ranges,
     /// The most a client may encode at, kbit/s; frames far over it are dropped.
     pub max_bitrate_kbps: u32,
+    /// Groups are allowed (told to the clients in the Hello; the server's group table refuses the requests when they are not).
+    pub groups: bool,
 }
 
 impl RelayConfig {
@@ -138,6 +140,7 @@ impl VoiceHost {
             shout_range: r.talk.shout_range.round() as u16,
             whisper_range: r.whisper.range.round() as u16,
             max_bitrate_kbps: self.shared.cfg.max_bitrate_kbps.min(u16::MAX as u32) as u16,
+            flags: if self.shared.cfg.groups { crate::control::HELLO_GROUPS } else { 0 },
         }
     }
 
@@ -197,6 +200,11 @@ impl VoiceHost {
         Some((e.tcp, e.addr.is_some()))
     }
 
+    /// The snapshot routing reads now (the last one published).
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.shared.snapshot.lock().unwrap().clone()
+    }
+
     /// The players' places at the end of a tick.
     pub fn publish(&self, snap: Snapshot) {
         *self.shared.snapshot.lock().unwrap() = Arc::new(snap);
@@ -251,9 +259,11 @@ struct Scratch {
 
 #[derive(Default)]
 struct Tx {
+    /// The `Voice` payload for a proximity listener and the one for a listener who hears the speaker as a group member.
     body: Vec<u8>,
+    body_group: Vec<u8>,
     dgram: Vec<u8>,
-    to: Vec<u32>,
+    to: Vec<(u32, bool)>,
 }
 
 fn run(sh: Arc<Shared>, socket: UdpSocket) {
@@ -355,21 +365,25 @@ fn forward(sh: &Shared, s: &mut Sessions, socket: &UdpSocket, speaker: u32, seq:
     if tx.to.is_empty() {
         return;
     }
+    // (a speaker sets END and WHISPER; the group bit is the server's to set)
+    let flags = flags & (crate::jitter::FLAG_END | FLAG_WHISPER);
     wire::voice_payload(place.eid, seq, flags, opus, &mut tx.body);
-    for &conn in &tx.to {
+    wire::voice_payload(place.eid, seq, flags | FLAG_GROUP, opus, &mut tx.body_group);
+    for &(conn, by_group) in &tx.to {
         let Some(e) = s.by_conn.get(&conn).and_then(|id| s.by_session.get_mut(id)) else { continue };
         if !e.ready {
             continue;
         }
+        let body = if by_group { &tx.body_group } else { &tx.body };
         if e.tcp {
             let mut q = sh.tcp_out.lock().unwrap();
             if q.len() < MAX_TCP_QUEUE {
-                q.push_back((conn, tx.body.clone()));
+                q.push_back((conn, body.clone()));
                 sh.counters.frames_out_tcp.fetch_add(1, Ordering::Relaxed);
             }
         } else if let Some(addr) = e.addr {
             tx.dgram.clear();
-            e.session.seal(Kind::Voice, &tx.body, &mut tx.dgram);
+            e.session.seal(Kind::Voice, body, &mut tx.dgram);
             if socket.send_to(&tx.dgram, addr).is_ok() {
                 sh.counters.frames_out_udp.fetch_add(1, Ordering::Relaxed);
                 sh.counters.bytes_out.fetch_add(tx.dgram.len() as u64, Ordering::Relaxed);

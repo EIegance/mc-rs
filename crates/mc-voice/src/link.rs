@@ -287,7 +287,7 @@ mod tests {
     use super::*;
 
     fn hello(port: u16) -> Hello {
-        Hello { udp_port: port, session: 77, key: [3; 32], range: 48, shout_range: 112, whisper_range: 8, max_bitrate_kbps: 48 }
+        Hello { udp_port: port, session: 77, key: [3; 32], range: 48, shout_range: 112, whisper_range: 8, max_bitrate_kbps: 48, flags: 0 }
     }
 
     /// A UDP port nothing listens on (a bound socket that is dropped).

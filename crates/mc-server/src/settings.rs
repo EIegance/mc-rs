@@ -136,7 +136,7 @@ pub struct DedicatedSettings {
     /// Rust clients that are too old for it (announced in the server-list answer, downloaded on the game port before login). Default true; with no
     /// bundle in the folder nothing changes on the wire. Read (and written back) only when the file has it.
     pub serve_client_updates: bool,
-    /// The extension `voice-enabled`, `voice-port`, `voice-range`, `voice-shout-range`, `voice-max-bitrate` (VOICE, not vanilla properties): proximity voice chat.
+    /// The extension `voice-enabled`, `voice-port`, `voice-range`, `voice-shout-range`, `voice-max-bitrate`, `voice-groups`, `voice-group-cross-dimension` (VOICE, not vanilla properties): proximity voice chat.
     /// Off for a file that lacks `voice-enabled` (an existing server opens no UDP socket after an update; never added to the file); the Server Manager writes
     /// `voice-enabled=true` into a NEW profile. `voice-port` 0 is the game port's number.
     pub voice: crate::voice_net::VoiceConfig,
@@ -292,6 +292,8 @@ impl DedicatedSettings {
                 range: int(p, "voice-range", 48, 8, 64),
                 shout_range: int(p, "voice-shout-range", 112, 96, 128),
                 max_bitrate_kbps: int(p, "voice-max-bitrate", 48, 8, 128),
+                groups: if p.contains("voice-groups") { p.get_bool("voice-groups", true) } else { true },
+                group_cross_dimension: p.contains("voice-group-cross-dimension") && p.get_bool("voice-group-cross-dimension", false),
             }
         };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
@@ -907,7 +909,7 @@ ca-rate-kbps=99999
         let v = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice;
         assert_eq!((v.port, v.range), (65535, 8));
         // the defaults are the registry's
-        for (key, want) in [("voice-enabled", "false"), ("voice-port", "0"), ("voice-range", "48"), ("voice-shout-range", "112"), ("voice-max-bitrate", "48")] {
+        for (key, want) in [("voice-enabled", "false"), ("voice-port", "0"), ("voice-range", "48"), ("voice-shout-range", "112"), ("voice-max-bitrate", "48"), ("voice-groups", "true"), ("voice-group-cross-dimension", "false")] {
             assert_eq!(mc_settings::setting(key).and_then(|r| r.default_value(true, true)), Some(want), "{key}");
         }
     }

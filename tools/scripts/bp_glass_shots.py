@@ -28,6 +28,9 @@ VIEWS = {
     "side": (24.0, 6.0, 15.0, -90, 10),  # from the west: the water block with the glass wall at its side (glass seen along its plane)
     "under": (54.5, 6.7, 9.5, 0, 0),    # inside the deep water block, looking at the glass in it
     "outside": (54.0, 6.0, 3.5, 0, 12),  # outside the deep water block, looking through its side at the glass in it
+    "single": (21.5, 6.8, 7.2, 0, 25),   # the single light blue block in the open, from above in front
+    "above": (55.0, 11.5, 8.5, 0, 45),   # above the deep water block, looking down at the glass in it
+    "panes": (69.0, 7.0, 8.0, 0, 35),    # the stained panes standing in the shallow pool
 }
 
 
@@ -59,12 +62,13 @@ def main():
     ap.add_argument("--ctm", default="off,on")
     ap.add_argument("--jar", default=str(ROOT / "vendor-private" / "1.6.4" / "client.jar"))
     ap.add_argument("--fast", action="store_true", help="fast graphics (no depth-only water pass)")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game (e.g. MC_GFX_TRANSLUCENT_SORT=off)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     for view in a.views.split(","):
         for ctm in a.ctm.split(","):
-            game = out / f"game_{view}_{ctm}"
+            game = out / f"game_{a.tag}{view}_{ctm}"
             if game.exists():
                 shutil.rmtree(game)
             (game / "saves").mkdir(parents=True)
@@ -80,7 +84,7 @@ def main():
             scene.write_text(f"seed=1\nx={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\ntime=6000\nweather=clear\nwait=60\n", encoding="utf-8")
             png_out = out / f"{a.tag}{view}_{ctm}_{a.renderer}.png"
             env = {**os.environ, "MC_NO_FOCUS": "1", "MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_GFX_CONNECTED_TEXTURES": ctm,
-                   "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1"}
+                   "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1", **dict(e.split("=", 1) for e in a.env)}
             cmd = ["xvfb-run", "-a", a.exe, "--jar", a.jar, "--gameDir", str(game), "--scene", str(scene), "--screenshot", str(png_out), "--width", "854", "--height", "480"]
             r = subprocess.run(cmd, cwd=game, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=600)
             (out / f"{a.tag}{view}_{ctm}_{a.renderer}.log").write_text(r.stdout, encoding="utf-8")

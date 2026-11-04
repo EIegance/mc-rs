@@ -19,6 +19,8 @@ pub enum HeadIcon {
     Speaking,
     /// Red and crossed out: you muted the player.
     Muted,
+    /// Grey and crossed out: the player has no voice chat (not connected to it, or turned it off).
+    Off,
 }
 
 impl HeadIcon {
@@ -33,11 +35,18 @@ impl HeadIcon {
         }
     }
 
+    /// [`HeadIcon::of`] with the server's word that the player has no voice (V4): a muted or talking player keeps its icon, one at rest and without
+    /// voice shows the grey one.
+    pub fn with_off(speaking: bool, muted: bool, off: bool) -> Option<HeadIcon> {
+        HeadIcon::of(speaking, muted).or(if off { Some(HeadIcon::Off) } else { None })
+    }
+
     /// `0xRRGGBB`.
     pub fn color(self) -> i32 {
         match self {
             HeadIcon::Speaking => 0x55FF55,
             HeadIcon::Muted => 0xFF5555,
+            HeadIcon::Off => 0x8C8C8C,
         }
     }
 }
@@ -156,6 +165,12 @@ pub fn draw_head(tess: &mut Tesselator, icon: HeadIcon, x: i32, y: i32) {
             outlined(tess, &body, x, y, 0xAA3333);
             outlined(tess, &slash_pixels(), x, y, icon.color());
         }
+        HeadIcon::Off => {
+            // (the same drawing in grey: it is a state, not a warning)
+            let body: Vec<(i32, i32)> = speaker.into_iter().filter(|(px, _)| *px < 6).collect();
+            outlined(tess, &body, x, y, 0x6A6A6A);
+            outlined(tess, &slash_pixels(), x, y, icon.color());
+        }
     }
 }
 
@@ -194,6 +209,19 @@ mod tests {
         assert_eq!(HeadIcon::of(false, true), Some(HeadIcon::Muted));
         assert_eq!(HeadIcon::of(true, true), Some(HeadIcon::Muted));
         assert_ne!(HeadIcon::Speaking.color(), HeadIcon::Muted.color());
+    }
+
+    #[test]
+    fn a_player_without_voice_shows_the_grey_icon_unless_muted_or_talking() {
+        assert_eq!(HeadIcon::with_off(false, false, true), Some(HeadIcon::Off));
+        assert_eq!(HeadIcon::with_off(false, false, false), None);
+        assert_eq!(HeadIcon::with_off(false, true, true), Some(HeadIcon::Muted));
+        assert_eq!(HeadIcon::with_off(true, false, true), Some(HeadIcon::Speaking));
+        let colors = [HeadIcon::Speaking.color(), HeadIcon::Muted.color(), HeadIcon::Off.color()];
+        assert!(colors[0] != colors[2] && colors[1] != colors[2]);
+        // grey: all three channels equal
+        let c = HeadIcon::Off.color();
+        assert!(c >> 16 & 0xFF == c >> 8 & 0xFF && c >> 8 & 0xFF == c & 0xFF);
     }
 
     #[test]

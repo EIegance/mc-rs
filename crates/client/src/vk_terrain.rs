@@ -112,6 +112,20 @@ impl TerrainSink for VkTerrainSink {
         self.terrain.free_id(id);
     }
 
+    fn resort_translucent(&mut self, key: crate::terrain_sink::SectionKey, handle: SectionHandle, buf: &TessBuffer, prepared: Option<&Prepared>) -> SectionHandle {
+        // (the same id: the quads go to the place the layer has, in their new order)
+        let id = handle.0[1];
+        if id == 0 {
+            return handle;
+        }
+        let layer = match prepared.map(|p| p.clone().downcast::<CompactLayer>()) {
+            Some(Ok(c)) => c,
+            _ => Arc::new(compact_batch(1, buf)),
+        };
+        self.in_stream(move |t| t.resort_section_id(id, key, layer));
+        handle
+    }
+
     fn draw_pass(&mut self, pass: &PassDraw) {
         let Some(view) = pass.view else {
             if !self.warned {
@@ -136,7 +150,7 @@ impl TerrainSink for VkTerrainSink {
         };
         let Some(emu) = render_vk::emu::active() else { return };
         let terrain = Arc::clone(&self.terrain);
-        let no_depth = pass.no_depth_write;
+        let (no_depth, sorted) = (pass.no_depth_write, pass.sorted);
         // LOD L3: the distant terrain is drawn in the colour passes (the opaque one after the real terrain, the water one before the real water)
         let lod = if pass.depth_only { None } else { crate::lod_draw::pass_hook(&self.terrain) };
         // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
@@ -144,7 +158,8 @@ impl TerrainSink for VkTerrainSink {
             // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
             (params.proj, params.model_view) = i.camera;
             let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
-            terrain.set_translucent_no_depth(no_depth);
+            terrain.set_translucent_no_depth(no_depth || sorted);
+            terrain.set_translucent_cull(sorted);
             i.native_pass(|nf| {
                 let draw_lod = |nf: &render_vk::emu::NativeFrame<'_>| {
                     if let Some((l, max_distance)) = &lod {

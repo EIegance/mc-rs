@@ -1,19 +1,24 @@
 //! The Voice Chat screen (VOICE V3; **not vanilla**, an extension): Options > Music & Sounds > "Voice Chat...", and the "Voice Chat Screen..." row of
-//! the Gameplay page. Two tabs in vanilla's style (150 px buttons, the vanilla font, a tooltip for the description under the pointer):
+//! the Gameplay page (or the Voice Chat key, V4). Three tabs in vanilla's style (150 px buttons, the vanilla font, a tooltip for the description under the pointer):
 //!
 //! - **Microphone**: the switch, talk mode, the microphone to use, its volume, the activation level, the HUD indicator and the head icons on the left; on
 //!   the right Mic Test, a **level meter** (with the activation level as a line you can drag in Activation mode), a hint, the transport line (UDP and its
 //!   round trip, TCP fallback, not available) and the processing switches, the quality and Voice on LAN. Every change applies at once (Live) and is written
 //!   as the other settings screens write it. Mic Test is switched off again when the screen closes (a microphone must not stay open on its own).
 //! - **Players**: everybody on the server with a volume slider (0 to 200 %) and a Mute button, kept in `voice-players.json` ([`super::players`]).
+//! - **Groups** (V4): not in a group, a name, an optional password, a type (normal or isolated) and Create / Join; in one, its name, kind and members and
+//!   Leave. The server's refusals (wrong password, name taken ...) show under the buttons.
 //!
 //! The pure parts (the meter's scale, the device cycle, the rows' places) are plain functions with tests; the screen only draws and routes the mouse.
 
 use mc_settings::{setting, Setting};
 
 use super::icons;
+use super::net;
 use super::players::{self, Pref, MAX_VOLUME, VOLUME_STEP};
 use crate::gui::{self, Button};
+use crate::widgets::TextField;
+use mc_voice::control::GroupKind;
 use crate::screen::{render_background, Action, Base, Screen};
 use crate::settings_model::{self as model, Edit, Env, Values};
 use crate::settings_screens::{self, draw_tooltip};
@@ -22,6 +27,12 @@ use crate::{gfx_options, keys, settings_store, Ctx};
 const DONE: i32 = 200;
 const TAB_MIC: i32 = 1300;
 const TAB_PLAYERS: i32 = 1301;
+const TAB_GROUPS: i32 = 1302;
+/// The Groups tab's buttons.
+const G_CREATE: i32 = 1400;
+const G_JOIN: i32 = 1401;
+const G_KIND: i32 = 1402;
+const G_LEAVE: i32 = 1403;
 /// The setting buttons are `ITEM + index in [`ITEMS`]`, the volume sliders of the player rows `VOL + slot`, their Mute buttons `MUTE + slot`.
 const ITEM: i32 = 1000;
 const VOL: i32 = 1100;
@@ -73,6 +84,27 @@ const MUTE_W: i32 = 72;
 
 // (a player row: name, slider and Mute button fit the two columns' 310 px)
 const _: () = assert!(NAME_W + 6 + SLIDER_W + 4 + MUTE_W <= 2 * COLUMN + GAP);
+
+/// The Groups tab (a column 200 px wide): the labels and fields, the type button, Create / Join, the refusal line and the hint, or, in a group, the
+/// title lines, the members and Leave. Everything ends above the Done button of the smallest window (240 px).
+const G_W: i32 = 200;
+const G_NAME_LABEL: i32 = 44;
+const G_NAME_Y: i32 = 54;
+const G_PW_LABEL: i32 = 78;
+const G_PW_Y: i32 = 88;
+const G_KIND_Y: i32 = 114;
+const G_ROW_Y: i32 = 138;
+const G_NOTICE_Y: i32 = 162;
+const G_HINT_Y: i32 = 174;
+const G_TITLE_Y: i32 = 46;
+const G_MEMBERS_Y: i32 = 74;
+const G_MEMBER_ROWS: usize = 6;
+const G_MEMBER_PITCH: i32 = 11;
+const G_LEAVE_Y: i32 = 152;
+
+// (the form's first rows and the group view's title lines do not overlap)
+const _: () = assert!(G_NAME_LABEL + 9 <= G_NAME_Y && G_NAME_Y + 20 <= G_PW_LABEL && G_PW_LABEL + 9 <= G_PW_Y && G_PW_Y + 20 <= G_KIND_Y);
+const _: () = assert!(G_TITLE_Y + 12 + 9 <= G_MEMBERS_Y);
 
 // ---- the pure parts ---------------------------------------------------------------------------------------------------------------------
 
@@ -164,6 +196,29 @@ pub fn fit_name(name: &str, max: i32, width: &dyn Fn(&str) -> i32) -> String {
 enum Tab {
     Microphone,
     Players,
+    Groups,
+}
+
+/// The text of the type button and the line under the buttons that says what the type means.
+pub fn kind_text(kind: GroupKind) -> &'static str {
+    match kind {
+        GroupKind::Normal => "Type: Normal",
+        GroupKind::Isolated => "Type: Isolated",
+    }
+}
+
+pub fn kind_hint(kind: GroupKind) -> &'static str {
+    match kind {
+        GroupKind::Normal => "Members hear each other everywhere and still hear the players near them.",
+        GroupKind::Isolated => "Members hear only each other, and nobody else hears them.",
+    }
+}
+
+pub fn other_kind(kind: GroupKind) -> GroupKind {
+    match kind {
+        GroupKind::Normal => GroupKind::Isolated,
+        GroupKind::Isolated => GroupKind::Normal,
+    }
 }
 
 pub struct VoiceScreen {
@@ -182,6 +237,10 @@ pub struct VoiceScreen {
     shown: Vec<String>,
     /// The generation of `players` the rows were made from.
     prefs_seen: u64,
+    /// The Groups tab: the two fields and the type a new group gets.
+    name_field: TextField,
+    pw_field: TextField,
+    kind: GroupKind,
 }
 
 impl VoiceScreen {
@@ -199,6 +258,9 @@ impl VoiceScreen {
             slots: 1,
             shown: Vec::new(),
             prefs_seen: 0,
+            name_field: TextField::new(0, 0, 0, 0),
+            pw_field: TextField::new(0, 0, 0, 0),
+            kind: GroupKind::Normal,
         }
     }
 
@@ -231,12 +293,97 @@ impl VoiceScreen {
         self.tab = tab;
         self.base.button(TAB_MIC).active = tab != Tab::Microphone;
         self.base.button(TAB_PLAYERS).active = tab != Tab::Players;
+        self.base.button(TAB_GROUPS).active = tab != Tab::Groups;
         self.layout_rows();
+        self.layout_groups();
+    }
+
+    /// Whether the Groups tab shows the create / join form (a session that allows groups, this player in none).
+    fn form_shown(&self) -> bool {
+        self.tab == Tab::Groups && net::has_session() && net::groups_allowed() && net::group().is_none()
+    }
+
+    /// Which of the Groups tab's buttons and fields show, and whether Create and Join can be pressed (a name is needed).
+    fn layout_groups(&mut self) {
+        let usable = self.tab == Tab::Groups && net::has_session() && net::groups_allowed();
+        let in_group = net::group().is_some();
+        let form = usable && !in_group;
+        let has_name = !self.name_field.text().trim().is_empty();
+        for id in [G_CREATE, G_JOIN] {
+            let b = self.base.button(id);
+            b.visible = form;
+            b.active = has_name;
+        }
+        let kind = self.kind;
+        let b = self.base.button(G_KIND);
+        b.visible = form;
+        b.message = kind_text(kind).to_string();
+        self.base.button(G_LEAVE).visible = usable && in_group;
+        self.name_field.visible = form;
+        self.pw_field.visible = form;
+    }
+
+    fn create_or_join(&mut self, create: bool) {
+        let name = self.name_field.text();
+        if name.trim().is_empty() {
+            return;
+        }
+        let pw = self.pw_field.text();
+        if create {
+            net::create_group(self.kind, name.trim(), pw.trim());
+        } else {
+            net::join_group(name.trim(), pw.trim());
+        }
+    }
+
+    fn draw_groups(&mut self, ctx: &mut Ctx) {
+        let width = self.base.width;
+        let mid = width / 2;
+        if !net::has_session() {
+            gui::draw_centered_string(ctx, "This server has no voice chat.", mid, 70, 0xAAAAAA);
+            return;
+        }
+        if !net::groups_allowed() {
+            gui::draw_centered_string(ctx, "Groups are turned off on this server.", mid, 70, 0xAAAAAA);
+            return;
+        }
+        if let Some(g) = net::group() {
+            let title = super::group_header(&g.name, g.kind);
+            gui::draw_centered_string(ctx, &title, mid, G_TITLE_Y, 0xFFFFFF);
+            gui::draw_centered_string(ctx, kind_hint(g.kind), mid, G_TITLE_Y + 12, 0x909090);
+            let x = mid - G_W / 2;
+            for (i, eid) in g.members.iter().take(G_MEMBER_ROWS).enumerate() {
+                let name = net::name_of_eid(*eid).unwrap_or_else(|| "?".to_string());
+                let y = G_MEMBERS_Y + i as i32 * G_MEMBER_PITCH;
+                if let Some(icon) = super::state_of(&name).filter(|i| *i == icons::HeadIcon::Speaking) {
+                    icons::draw_head(&mut ctx.tess, icon, x, y - 1);
+                }
+                gui::draw_string(ctx, &name, x + 12, y, 0xFFFFFF);
+            }
+            if g.members.len() > G_MEMBER_ROWS {
+                let line = format!("and {} more", g.members.len() - G_MEMBER_ROWS);
+                gui::draw_string(ctx, &line, x + 12, G_MEMBERS_Y + G_MEMBER_ROWS as i32 * G_MEMBER_PITCH, 0x909090);
+            }
+            return;
+        }
+        let x = mid - G_W / 2;
+        gui::draw_string(ctx, "Group name", x, G_NAME_LABEL, 0xA0A0A0);
+        gui::draw_string(ctx, "Password (optional)", x, G_PW_LABEL, 0xA0A0A0);
+        self.name_field.render(ctx);
+        self.pw_field.render(ctx);
+        if let Some(n) = net::notice() {
+            gui::draw_centered_string(ctx, n.text(), mid, G_NOTICE_Y, 0xFF5555);
+        }
+        let lines = crate::options_screens::wrap(&ctx.font, kind_hint(self.kind), 300);
+        for (n, l) in lines.iter().take(2).enumerate() {
+            gui::draw_centered_string(ctx, l, mid, G_HINT_Y + 9 * n as i32, 0x909090);
+        }
     }
 
     /// Which buttons show: the setting buttons on the Microphone tab, the player rows on the Players tab (each row's slider and Mute button).
     fn layout_rows(&mut self) {
         let mic = self.tab == Tab::Microphone;
+        let rows = self.tab == Tab::Players;
         for i in 0..ITEMS.len() {
             self.base.button(ITEM + i as i32).visible = mic;
         }
@@ -248,7 +395,7 @@ impl VoiceScreen {
             let pref = name.as_deref().map(players::get).unwrap_or_default();
             let y = LIST_TOP + slot as i32 * ROW_H;
             let vol = self.base.button(VOL + slot as i32);
-            vol.visible = !mic && name.is_some();
+            vol.visible = rows && name.is_some();
             vol.x = x + NAME_W + 6;
             vol.y = y;
             vol.width = SLIDER_W;
@@ -257,7 +404,7 @@ impl VoiceScreen {
             }
             vol.message = format!("Volume: {}", pref.volume_text());
             let mute = self.base.button(MUTE + slot as i32);
-            mute.visible = !mic && name.is_some();
+            mute.visible = rows && name.is_some();
             mute.x = x + NAME_W + 6 + SLIDER_W + 4;
             mute.y = y;
             mute.width = MUTE_W;
@@ -441,8 +588,24 @@ impl Screen for VoiceScreen {
             self.base.buttons.push(Button::sized(MUTE + slot as i32, lx, LIST_TOP, MUTE_W, 20, "Mute"));
         }
         let tab_w = 100;
-        self.base.buttons.push(Button::sized(TAB_MIC, width / 2 - tab_w - 2, TAB_Y, tab_w, 20, "Microphone"));
-        self.base.buttons.push(Button::sized(TAB_PLAYERS, width / 2 + 2, TAB_Y, tab_w, 20, "Players"));
+        let (t0, tx) = (width / 2 - tab_w - tab_w / 2 - 2, tab_w + 2);
+        self.base.buttons.push(Button::sized(TAB_MIC, t0, TAB_Y, tab_w, 20, "Microphone"));
+        self.base.buttons.push(Button::sized(TAB_PLAYERS, t0 + tx, TAB_Y, tab_w, 20, "Players"));
+        self.base.buttons.push(Button::sized(TAB_GROUPS, t0 + 2 * tx, TAB_Y, tab_w, 20, "Groups"));
+        let gx = width / 2 - G_W / 2;
+        self.base.buttons.push(Button::sized(G_KIND, gx, G_KIND_Y, G_W, 20, kind_text(self.kind)));
+        self.base.buttons.push(Button::sized(G_CREATE, gx, G_ROW_Y, G_W / 2 - 2, 20, "Create"));
+        self.base.buttons.push(Button::sized(G_JOIN, gx + G_W / 2 + 2, G_ROW_Y, G_W / 2 - 2, 20, "Join"));
+        self.base.buttons.push(Button::sized(G_LEAVE, gx, G_LEAVE_Y, G_W, 20, "Leave Group"));
+        // (the fields keep what was typed when the window is resized)
+        let (old_name, old_pw) = (self.name_field.text(), self.pw_field.text());
+        self.name_field = TextField::new(gx, G_NAME_Y, G_W, 20);
+        self.pw_field = TextField::new(gx, G_PW_Y, G_W, 20);
+        for (f, old) in [(&mut self.name_field, old_name), (&mut self.pw_field, old_pw)] {
+            f.set_max_length(mc_voice::control::MAX_GROUP_TEXT);
+            f.set_text(&ctx.font, &old);
+        }
+        self.name_field.set_focused(true);
         self.base.buttons.push(Button::sized(DONE, width / 2 - 100, height - 28, 200, 20, &ctx.lang.translate("gui.done")));
         self.last_edit = None;
         self.meter_drag = false;
@@ -452,10 +615,21 @@ impl Screen for VoiceScreen {
         self.set_tab(tab);
     }
 
+    fn repeat_events(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        self.name_field.tick();
+        self.pw_field.tick();
+    }
+
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
         if self.seen != (gfx_options::epoch(), crate::ext_options::epoch()) {
             self.refresh();
         }
+        // (the group follows the server: a join is answered a moment after the click)
+        self.layout_groups();
         // the roster follows the server (players join and leave), the rows follow the choices
         let now = super::roster();
         if now != self.roster {
@@ -497,6 +671,7 @@ impl Screen for VoiceScreen {
                 gui::draw_centered_string(ctx, &line, self.base.width / 2, 46, color);
                 self.draw_players(ctx);
             }
+            Tab::Groups => self.draw_groups(ctx),
         }
     }
 
@@ -509,6 +684,14 @@ impl Screen for VoiceScreen {
                 }
                 TAB_MIC => self.set_tab(Tab::Microphone),
                 TAB_PLAYERS => self.set_tab(Tab::Players),
+                TAB_GROUPS => self.set_tab(Tab::Groups),
+                G_KIND => {
+                    self.kind = other_kind(self.kind);
+                    self.layout_groups();
+                }
+                G_CREATE => self.create_or_join(true),
+                G_JOIN => self.create_or_join(false),
+                G_LEAVE => net::leave_group(),
                 id if (ITEM..ITEM + ITEMS.len() as i32).contains(&id) => self.click_item(ctx, (id - ITEM) as usize),
                 id if (VOL..VOL + 100).contains(&id) => self.volume_moved((id - VOL) as usize),
                 id if (MUTE..MUTE + 100).contains(&id) => {
@@ -519,6 +702,10 @@ impl Screen for VoiceScreen {
                 }
                 _ => {}
             }
+        }
+        if self.form_shown() {
+            self.name_field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+            self.pw_field.mouse_clicked(ctx, mouse_x, mouse_y, button);
         }
         if button == 0 && self.tab == Tab::Microphone {
             let (x, y, w, h) = self.meter();
@@ -539,9 +726,28 @@ impl Screen for VoiceScreen {
         }
     }
 
-    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, key: i32) -> Action {
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        if key == keys::ESCAPE {
+            return Action::Back;
+        }
+        if self.form_shown() {
+            match key {
+                keys::TAB => {
+                    let name_focused = self.name_field.is_focused();
+                    self.name_field.set_focused(!name_focused);
+                    self.pw_field.set_focused(name_focused);
+                }
+                // (Enter joins: the group is usually made once and joined by everybody else)
+                keys::RETURN | keys::NUMPADENTER => self.create_or_join(false),
+                _ => {
+                    self.name_field.key_pressed(ctx, chr, key);
+                    self.pw_field.key_pressed(ctx, chr, key);
+                }
+            }
+            self.layout_groups();
+            return Action::None;
+        }
         match key {
-            keys::ESCAPE => Action::Back,
             keys::UP if self.tab == Tab::Players => {
                 self.first = scrolled(self.first, -1, self.roster.len(), self.slots);
                 self.layout_rows();
@@ -678,5 +884,29 @@ mod tests {
     fn the_microphone_button_text_names_the_device_or_default() {
         assert_eq!(mic_button_text(None), "Mic: Default");
         assert_eq!(mic_button_text(Some("default")), "Mic: Default");
+    }
+
+    #[test]
+    fn the_groups_tab_fits_the_least_window_and_its_rows_do_not_overlap() {
+        let limit = 240 - 28 - 4;
+        // the form: label, field, label, field, type, Create / Join, refusal, two hint lines
+        let form = [G_NAME_LABEL, G_NAME_Y, G_PW_LABEL, G_PW_Y, G_KIND_Y, G_ROW_Y, G_NOTICE_Y, G_HINT_Y];
+        assert!(form.windows(2).all(|w| w[1] > w[0]));
+        assert!(G_KIND_Y + 20 <= G_ROW_Y && G_ROW_Y + 20 <= G_NOTICE_Y && G_NOTICE_Y + 9 <= G_HINT_Y && G_HINT_Y + 18 <= limit);
+        // the group view: title lines, the members, Leave
+        assert!(G_MEMBERS_Y + (G_MEMBER_ROWS as i32 + 1) * G_MEMBER_PITCH <= G_LEAVE_Y && G_LEAVE_Y + 20 <= limit);
+        // three tabs of 100 px and a 2 px gap in a 320 px window
+        let t0 = 320 / 2 - 100 - 50 - 2;
+        assert!(t0 >= 0 && t0 + 3 * 100 + 2 * 2 <= 320);
+        // the column is inside the window and the tabs sit above the content
+        assert!(320 / 2 - G_W / 2 >= 0 && TAB_Y + 20 <= G_NAME_LABEL.min(G_TITLE_Y));
+    }
+
+    #[test]
+    fn the_group_type_button_cycles_and_each_type_says_what_it_does() {
+        assert_eq!(other_kind(GroupKind::Normal), GroupKind::Isolated);
+        assert_eq!(other_kind(other_kind(GroupKind::Isolated)), GroupKind::Isolated);
+        assert_ne!(kind_text(GroupKind::Normal), kind_text(GroupKind::Isolated));
+        assert!(kind_hint(GroupKind::Normal).contains("near") && kind_hint(GroupKind::Isolated).contains("only each other"));
     }
 }

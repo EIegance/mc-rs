@@ -461,9 +461,9 @@ mod tests {
         assert_eq!((o.keys[KEY_INDEX].name, o.keys[KEY_INDEX].code), (KEY_NAME, 62), "F4");
         assert_eq!((o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].name, o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].code), (crate::inv_sort::DEPOSIT_KEY_NAME, 34), "G");
         assert_eq!((o.keys[crate::voice::KEY_INDEX].name, o.keys[crate::voice::KEY_INDEX].code), (crate::voice::KEY_NAME, 47), "V");
-        // no two bindings share a key, so the Controls screen marks no clash with the defaults
-        for (i, a) in o.keys.iter().enumerate() {
-            for b in &o.keys[i + 1..] {
+        // no two bindings share a key, so the Controls screen marks no clash with the defaults (the voice keys without a default are code 0: unbound)
+        for (i, a) in o.keys.iter().enumerate().filter(|(_, k)| k.code != 0) {
+            for b in o.keys[i + 1..].iter().filter(|k| k.code != 0) {
                 assert_ne!(a.code, b.code, "{} and {} are both key {}", a.name, b.name, a.code);
             }
         }

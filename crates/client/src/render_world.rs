@@ -71,6 +71,34 @@ pub struct CompiledChunk {
     /// The translucent layer holds stained glass or a stained pane (`bp_stained_glass`): see [`WorldRenderer::render_pass`], whose depth-only pass leaves
     /// such a frame out so that water behind the glass and glass behind water both draw.
     pub tint_glass: bool,
+    /// The translucent sort (`translucent_sort`): the translucent layer's source for the sorts to come and the eye it is sorted for now; None when the
+    /// option is off or the layer's order does not matter.
+    pub sort: Option<crate::translucent_sort::SortMade>,
+}
+
+/// The re-sorts handed to the translucent sort's worker in one frame at most (the nearest sections first; the others follow in the next frames).
+const SORT_JOBS_PER_FRAME: usize = 96;
+
+/// A section whose translucent layer is sorted (`WorldRenderer::tsort`).
+struct SortEntry {
+    src: std::sync::Arc<crate::translucent_sort::SortSource>,
+    /// The eye the layer the sink has is sorted for (NaN: none yet).
+    eye: [f64; 3],
+    /// The upload this source belongs to (a sort of an older one is dropped).
+    gen: u64,
+    /// A sort of it is on the worker.
+    busy: bool,
+}
+
+/// The translucent sort's state (see `translucent_sort`).
+#[derive(Default)]
+struct TranslucentSort {
+    on: bool,
+    entries: HashMap<(i32, i32, i32), SortEntry>,
+    worker: Option<crate::translucent_sort::Worker>,
+    next_gen: u64,
+    in_flight: usize,
+    scratch: Vec<(f64, (i32, i32, i32))>,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -242,6 +270,8 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
     let mut tint_glass = false;
+    // the translucent sort: its back faces are culled, so water is meshed facing both ways (`translucent_sort`)
+    let sort_on = crate::gfx_options::translucent_sort();
     for layer in 0..2 {
         let (mut other, mut drew, mut begun) = (false, false, false);
         // (translucent layer: the blocks of stained glass come after the others, so that water and ice behind them are in the buffer before them: the
@@ -272,6 +302,10 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                                     other = true;
                                 } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
                                     glass_sweep |= sweep == 0;
+                                } else if sort_on && layer == 1 && (id == 8 || id == 9) {
+                                    let first = r.tess.vertex_count();
+                                    drew |= r.tesselate_in_world(id, x, y, z);
+                                    r.tess.mirror_quads_from(first);
                                 } else {
                                     drew |= r.tesselate_in_world(id, x, y, z);
                                     tint_glass |= layer == 1 && sweep == 1;
@@ -311,7 +345,8 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
         let grid = atlas.anim_grid();
         layers.each_ref().map(|l| l.as_ref().map_or(0, |b| grid.scan(b)))
     });
-    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None, tint_glass })
+    let sort = if sort_on { layers[1].as_mut().and_then(|l| crate::translucent_sort::at_mesh(l, key)) } else { None };
+    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None, tint_glass, sort })
 }
 
 /// Stained glass and its pane (`bp_stained_glass`): the blocks of the translucent layer that are meshed last.
@@ -647,6 +682,8 @@ pub struct WorldRenderer {
     section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
     /// The sections whose translucent layer holds stained glass (`CompiledChunk::tint_glass`).
     tint_glass: std::collections::HashSet<(i32, i32, i32)>,
+    /// The translucent sort (`translucent_sort`): the sections whose translucent layer is sorted, and the worker that sorts them again.
+    tsort: TranslucentSort,
     /// SOD-8: the animated sprites the frame's block particles sample (`set_extra_sprites`).
     extra_sprites: u64,
     /// PERF-GEN: the slots with a list and animated sprites (see [`AnimSlots`]).
@@ -739,6 +776,7 @@ impl WorldRenderer {
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             section_anim: HashMap::default(),
             tint_glass: Default::default(),
+            tsort: TranslucentSort::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -941,6 +979,7 @@ impl WorldRenderer {
         }
         self.section_anim.clear();
         self.tint_glass.clear();
+        self.tsort.entries.clear();
         self.reload(self.view_distance);
     }
 
@@ -949,6 +988,8 @@ impl WorldRenderer {
     pub fn replace_sink(&mut self, sink: Box<dyn TerrainSink>, atlas: &Atlas) {
         self.clear_world();
         self.sink = sink;
+        // (the sort worker converts with the sink's converter: the next one is made with the new sink's)
+        self.tsort.worker = None;
         self.reset_atlas_first_frames(atlas);
     }
 
@@ -1007,6 +1048,75 @@ impl WorldRenderer {
     /// The colour mask is off for the passes that follow (fancy water's depth-only pass).
     pub fn set_depth_only(&mut self, depth_only: bool) {
         self.depth_only = depth_only;
+    }
+
+    /// The translucent sort (`translucent_sort`, read by the game each frame): the translucent passes draw far to near (see [`PassDraw::sorted`]) and
+    /// the colour pass brings the sorted layers up to date. Off: the sections' sort sources are dropped (the meshes made with it on are made again by
+    /// the caller) and the worker stops.
+    pub fn set_translucent_sorted(&mut self, on: bool) {
+        if self.tsort.on != on {
+            self.tsort.on = on;
+            if !on {
+                self.tsort.entries.clear();
+                self.tsort.worker = None;
+            }
+        }
+    }
+
+    /// The translucent sort, once per frame before the colour pass of the translucent layer: the sorts the worker finished go to the sink (a GL list
+    /// is made again, the native terrain copies the vertices to their place), and the sections the eye moved enough for (see
+    /// `translucent_sort::moved_enough`) go to the worker, the nearest first, at most [`SORT_JOBS_PER_FRAME`] a frame. No sort is made on this
+    /// thread.
+    fn update_translucent_sort(&mut self, cam: (f64, f64, f64)) {
+        if self.tsort.worker.is_none() {
+            self.tsort.worker = Some(crate::translucent_sort::Worker::new(self.sink.preparer()));
+        }
+        let eye = [cam.0, cam.1, cam.2];
+        while let Some(done) = self.tsort.worker.as_ref().and_then(|w| w.try_take()) {
+            self.tsort.in_flight = self.tsort.in_flight.saturating_sub(1);
+            let current = self.tsort.entries.get_mut(&done.key).filter(|e| e.gen == done.gen);
+            if let Some(e) = current {
+                e.busy = false;
+                e.eye = done.eye;
+                if let Some(&h) = self.sections.get(&done.key) {
+                    if h.0[1] != 0 {
+                        let nh = crate::frame_log::span("tsort_apply", || self.sink.resort_translucent(done.key, h, &done.buf, done.prepared.as_ref()));
+                        if nh != h {
+                            self.sections.insert(done.key, nh);
+                            if let Some(i) = self.slot_index(done.key) {
+                                if self.slots.get(i).is_some_and(|s| s.origin == (done.key.0 << 4, done.key.1 << 4, done.key.2 << 4)) {
+                                    self.refresh_slot(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            crate::buf_pool::give(done.buf.data);
+        }
+        // (the sections to sort again, nearest first)
+        let mut want = std::mem::take(&mut self.tsort.scratch);
+        want.clear();
+        for (&key, e) in &self.tsort.entries {
+            if !e.busy && crate::translucent_sort::moved_enough(eye, e.eye, key) {
+                let c = [f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.1) * 16.0 + 8.0 - eye[1], f64::from(key.2) * 16.0 + 8.0 - eye[2]];
+                want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
+            }
+        }
+        if want.len() > SORT_JOBS_PER_FRAME {
+            want.select_nth_unstable_by(SORT_JOBS_PER_FRAME, |a, b| a.0.total_cmp(&b.0));
+            want.truncate(SORT_JOBS_PER_FRAME);
+        }
+        crate::frame_log::count("#tsort_jobs", want.len() as u64);
+        for &(_, key) in &want {
+            let Some(e) = self.tsort.entries.get_mut(&key) else { continue };
+            let job = crate::translucent_sort::Job { key, gen: e.gen, src: e.src.clone(), eye };
+            if self.tsort.worker.as_ref().is_some_and(|w| w.send(job)) {
+                e.busy = true;
+                self.tsort.in_flight += 1;
+            }
+        }
+        self.tsort.scratch = want;
     }
 
     /// The sink's converter for the meshing workers.
@@ -1137,6 +1247,16 @@ impl WorldRenderer {
             self.tint_glass.insert(key);
         } else {
             self.tint_glass.remove(&key);
+        }
+        match mesh.and_then(|m| m.sort.as_ref()) {
+            Some(made) => {
+                self.tsort.next_gen += 1;
+                let e = SortEntry { src: made.src.clone(), eye: made.eye, gen: self.tsort.next_gen, busy: false };
+                self.tsort.entries.insert(key, e);
+            }
+            None => {
+                self.tsort.entries.remove(&key);
+            }
         }
         if let Some(m) = mesh {
             self.section_anim.insert(key, m.anim.unwrap_or([crate::anim_lazy::ALL; 2]));
@@ -1398,6 +1518,11 @@ impl WorldRenderer {
             };
             crate::frame_log::count("#graph_used", u64::from(self.walk.used));
         }
+        // the translucent sort: the sorts made go to the sink before the pass reads the slots' lists (a GL list is made again under a new name)
+        let sorted = pass == 1 && self.tsort.on;
+        if sorted && !self.depth_only {
+            crate::frame_log::span("tsort", || self.update_translucent_sort(cam));
+        }
         let use_graph = self.walk.used && crate::section_graph::active();
         let mut graph_culled = 0u64;
         let mut fog_culled = 0u64;
@@ -1465,10 +1590,28 @@ impl WorldRenderer {
         // glass block in water), and the colour pass alone (as with fast graphics) draws them all, far to near with the glass last in its section.
         // The colour pass then blends without depth writes: the quads of one section come in block order, not far to near, and a nearer glass face drawn
         // first would otherwise hide the farther one behind it along the seams.
-        let glass = pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
+        // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
+        // the depth-only pass after it).
+        if sorted {
+            let dist = |o: (i32, i32, i32)| {
+                let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+            };
+            draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+        }
+        let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
         let leave_out = glass && self.depth_only;
         if !leave_out {
-            self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws, no_depth_write: glass && !self.depth_only });
+            self.sink.draw_pass(&PassDraw {
+                layer: pass,
+                depth_only: self.depth_only,
+                view: self.view.as_ref(),
+                cam,
+                atlas: self.atlas,
+                sections: &draws,
+                no_depth_write: glass && !self.depth_only,
+                sorted,
+            });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
         let count = draws.len() as i32;
@@ -2326,6 +2469,7 @@ mod tests {
             sections: HashMap::default(),
             section_anim: HashMap::default(),
             tint_glass: Default::default(),
+            tsort: TranslucentSort::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -2631,6 +2775,100 @@ mod tests {
         assert_eq!(ev[1], "layer 0 depth_only false view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[2], "layer 1 depth_only true view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+    }
+
+    #[test]
+    fn translucent_sort_draws_far_to_near_and_resorts_on_the_worker() {
+        /// What a sorting sink saw: the passes (layer, depth only, sorted, origins) and the re-sorts (key, old handle, the quads' red values).
+        #[derive(Clone, Default)]
+        #[allow(clippy::type_complexity)]
+        struct SortRec(std::rc::Rc<std::cell::RefCell<(Vec<(usize, bool, bool, Vec<(i32, i32, i32)>)>, Vec<((i32, i32, i32), SectionHandle, Vec<u32>)>)>>);
+        impl TerrainSink for SortRec {
+            fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+                unreachable!()
+            }
+            fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+            fn draw_pass(&mut self, pass: &PassDraw) {
+                self.0.borrow_mut().0.push((pass.layer, pass.depth_only, pass.sorted, pass.sections.iter().map(|s| s.origin).collect()));
+            }
+            fn resort_translucent(&mut self, key: (i32, i32, i32), handle: SectionHandle, buf: &TessBuffer, _: Option<&Prepared>) -> SectionHandle {
+                let reds = buf.data.chunks(32).map(|q| q[5] & 0xFF).collect();
+                self.0.borrow_mut().1.push((key, handle, reds));
+                SectionHandle([handle.0[0], handle.0[1] + 100])
+            }
+        }
+        let rec = SortRec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        for key in [(0, 4, 0), (1, 4, 0), (-1, 4, 0)] {
+            r.sections.insert(key, SectionHandle([0, 9]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let all = |_: (i32, i32, i32)| true;
+        // off: the game's order, nothing sorted (the vanilla pass)
+        let cam = (20.0, 70.0, 8.0);
+        r.render_pass(cam, cam, 0, 1, &all);
+        assert!(!rec.0.borrow().0[0].2);
+        // on: the sections far to near from the eye (x = 20: the section at x -16 is farthest), the flag for the sink
+        r.set_translucent_sorted(true);
+        // a section with a source: two faces facing +x at x = 2 (red 0) and x = 9 (red 1), never sorted yet
+        let mut t = render_gl::Tesselator::new();
+        t.begin();
+        for (red, x) in [(0, 2.0), (1, 9.0)] {
+            t.color_i(red, 0, 0, 255);
+            for (y, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                t.vertex_uv(x, y, z, 0.0, 0.0);
+            }
+        }
+        let src = std::sync::Arc::new(crate::translucent_sort::SortSource::new(t.take()));
+        r.tsort.entries.insert((1, 4, 0), SortEntry { src, eye: [f64::NAN; 3], gen: 1, busy: false });
+        let sorted_here = crate::translucent_sort::sorts_here();
+        rec.0.borrow_mut().0.clear();
+        r.render_pass(cam, cam, 0, 1, &all);
+        {
+            let seen = rec.0.borrow();
+            assert_eq!(seen.0[0], (1, false, true, vec![(-16, 64, 0), (0, 64, 0), (16, 64, 0)]));
+        }
+        // the depth-only pass after it: the same order, flagged
+        r.set_depth_only(true);
+        r.render_pass(cam, cam, 0, 1, &all);
+        r.set_depth_only(false);
+        assert_eq!(rec.0.borrow().0[1], (1, true, true, vec![(-16, 64, 0), (0, 64, 0), (16, 64, 0)]));
+        // the job went to the worker; a later frame takes its result to the sink: from x = 20 the face at x = 9 (section x 16 + 9 = 25) is nearer
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rec.0.borrow().1.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.render_pass(cam, cam, 0, 1, &all);
+        }
+        assert_eq!(rec.0.borrow().1, vec![((1, 4, 0), SectionHandle([0, 9]), vec![1, 0])]);
+        assert_eq!(crate::translucent_sort::sorts_here(), sorted_here, "the frame thread sorted nothing");
+        // the new handle is the section's and its slot's
+        assert_eq!(r.sections[&(1, 4, 0)], SectionHandle([0, 109]));
+        let i = r.slot_of((1, 4, 0)).expect("the slot");
+        assert_eq!(r.slots[i].lists[1], 109);
+        let e = &r.tsort.entries[&(1, 4, 0)];
+        assert!(!e.busy && e.eye == [20.0, 70.0, 8.0]);
+        // the eye has not moved: no new job; a stale result (another generation) is dropped
+        let jobs = rec.0.borrow().1.len();
+        r.render_pass(cam, cam, 0, 1, &all);
+        assert_eq!(rec.0.borrow().1.len(), jobs);
+        assert!(!r.tsort.entries[&(1, 4, 0)].busy);
+        // a moved eye sorts again, the other way round (from x = 40 the face at x = 18 is the farther)
+        let back = (40.0, 70.0, 8.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rec.0.borrow().1.len() == jobs && std::time::Instant::now() < deadline {
+            r.render_pass(back, back, 0, 1, &all);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rec.0.borrow().1.last().map(|j| (j.1, j.2.clone())), Some((SectionHandle([0, 109]), vec![0, 1])));
+        assert_eq!(crate::translucent_sort::sorts_here(), sorted_here, "the frame thread sorted nothing");
+        // a replaced section forgets its source; off drops them all
+        r.replace((1, 4, 0), None);
+        assert!(!r.tsort.entries.contains_key(&(1, 4, 0)));
+        r.set_translucent_sorted(false);
+        assert!(r.tsort.entries.is_empty() && r.tsort.worker.is_none());
     }
 
     #[test]
