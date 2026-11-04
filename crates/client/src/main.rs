@@ -4866,6 +4866,7 @@ fn main() {
     let game_dir = arg("--gameDir").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let game_dir_for_scene = game_dir.clone();
     net_client::set_content_cache_dir(&game_dir);
+    net_client::set_art_cache_dir(&game_dir);
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();

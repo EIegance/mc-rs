@@ -66,6 +66,7 @@ pub static PAGES: &[Page] = &[
     Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
     Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
+    Page { id: CustomArtServer, title: "Custom Art", parent: None, nav: "Custom Art...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -106,6 +107,7 @@ const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s
 /// LOD: how small a far voxel may get on screen before a finer level is drawn (`docs/extensions/lod/PLAN.md` section 5).
 const LOD_QUALITIES: &[(&str, &str)] = &[("fast", "Fast"), ("balanced", "Balanced"), ("fine", "Fine")];
 const LOD_FOGS: &[(&str, &str)] = &[("far", "Far"), ("scaled", "Scaled"), ("off", "Off")];
+const CA_UPLOADS: &[(&str, &str)] = &[("everyone", "Everyone"), ("ops", "Ops"), ("nobody", "Nobody")];
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
@@ -1166,6 +1168,19 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("The most a client may encode its voice at; it is also the bandwidth ceiling per talking player.")
         .at(U::Server, "Voice Chat"),
+    // ---- Custom Art (dedicated server.properties only; `ca_enabled` above is the switch; a single-player world uses the defaults) ----
+    choice("ca-uploads", CustomArtServer, "Who Can Upload", CA_UPLOADS, "everyone", Restart)
+        .dedicated()
+        .hint("Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-quota-mb", CustomArtServer, "Space per Player", 8, 1024, 8, " MB", "64", Restart)
+        .dedicated()
+        .hint("How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most).")
+        .at(U::Server, "Custom Art"),
+    slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
+        .dedicated()
+        .hint("The most art data sent to one player each second, so terrain and entities are never starved.")
+        .at(U::Server, "Custom Art"),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()

@@ -585,6 +585,13 @@ impl Host {
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
+        // (CUSTOM-ART A2, the extension `ca-enabled`: the world's art store; off, `Net.art` stays disabled and the channel answers with a Hello that says so)
+        if mc_core::custom_art::active() {
+            match crate::art_net::ArtState::open(dir.join("custom_art"), crate::art_net::config()) {
+                Ok(art) => server.net().art = art,
+                Err(e) => eprintln!("(custom art) not available in this world: {e}"),
+            }
+        }
         server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;

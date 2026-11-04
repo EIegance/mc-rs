@@ -83,6 +83,17 @@ pub fn set_content_cache_dir(game_dir: &std::path::Path) {
     let _ = CONTENT_CACHE.set(mc_content::wire::cache_dir(game_dir));
 }
 
+static ART_CACHE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where downloaded custom art is cached by hash (`<game dir>/cache/custom_art`, shared by all servers); set once at start-up. Unset (tests), a folder in the temp dir.
+pub fn set_art_cache_dir(game_dir: &std::path::Path) {
+    let _ = ART_CACHE.set(mc_net::art_client::ArtCache::dir_in(game_dir));
+}
+
+fn art_cache_dir() -> std::path::PathBuf {
+    ART_CACHE.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("mc-rs-art-cache"))
+}
+
 fn content_cache_dir() -> std::path::PathBuf {
     CONTENT_CACHE.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("mc-rs-content-cache"))
 }
@@ -348,6 +359,10 @@ pub struct Remote {
     pub ench_ack: bool,
     /// `MCRS|Content` (ST-3): this join's download of the server's content packs (None until the server offered any).
     content: Option<mc_content::wire::ClientSession>,
+    /// `MCRS|Art` (CUSTOM-ART A2): this connection's custom art downloads and uploads (the disk cache outlives it). Nothing is sent until the server's `Hello`.
+    art: mc_net::art_client::ArtClient,
+    /// A server we joined over the network (not the integrated one): its `Hello` decides whether Custom Art content is offered in this game.
+    art_remote: bool,
     /// The content packs of the server this client holds (name, pack), in the server's order; empty until the whole offer is in.
     pub content_packs: Vec<(String, mc_content::ContentPack)>,
     /// `MCRS|Ext` (extension `modern-trapdoors`): the server announced the switch, so this client's world predicts the modern placement.
@@ -440,9 +455,13 @@ impl Remote {
         // (a server we join over the network is vanilla until its `MCRS|Ext` says otherwise; the integrated server's setting must not linger)
         mc_core::bp_ext::set_process_flags(mc_backports::Backports::none());
         mc_core::bp_ext::render::set(mc_backports::Backports::none());
+        // (CUSTOM-ART: a server over the network offers Custom Art only when its `MCRS|Art` Hello says so; a vanilla or older one never does)
+        mc_core::custom_art::set_active(false);
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
-        Self::start(conn, Phase::WaitKey, host, port, username, settings)
+        let mut remote = Self::start(conn, Phase::WaitKey, host, port, username, settings);
+        remote.art_remote = true;
+        remote
     }
 
     fn start(conn: Connection, phase: Phase, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
@@ -477,6 +496,8 @@ impl Remote {
             vanilla: false,
             ench_ack: true,
             content: None,
+            art: mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES)),
+            art_remote: false,
             content_packs: Vec::new(),
             modern_trapdoors: false,
             backports: mc_backports::Backports::none(),
@@ -626,6 +647,35 @@ impl Remote {
         Ok(None)
     }
 
+    /// `MCRS|Art`: the wants and upload chunks that are due go out (nothing before the server's `Hello`).
+    fn art_pump(&mut self) {
+        for data in self.art.poll() {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::art_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
+    /// `MCRS|Art` of the server. Its `Hello` also says whether Custom Art is on there, which the creative list and the crafting follow for a server over the
+    /// network; a payload that does not decode is refused and ignored.
+    fn art_message(&mut self, data: Option<&[u8]>) {
+        let Some(d) = data else { return };
+        if let (true, Ok(mc_net::art_channel::ToClient::Hello(h))) = (self.art_remote, mc_net::art_channel::ToClient::decode(d)) {
+            mc_core::custom_art::set_active(h.enabled);
+        }
+        match self.art.on_message(d) {
+            Ok(replies) => {
+                for data in replies {
+                    self.conn.send(&CustomPayload { channel: JString::from(mc_net::art_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+                }
+            }
+            Err(e) => self.note(format!("{}: refused ({e})", mc_net::art_channel::CHANNEL)),
+        }
+    }
+
+    /// The custom art of this connection: downloads wanted, uploads, the cache and the events (`take_events`).
+    pub fn art(&mut self) -> &mut mc_net::art_client::ArtClient {
+        &mut self.art
+    }
+
     /// `MCRS|Chunks` (HZ-2): answers the batch of the tick before with the sections waiting to be meshed and the meshing rate (the game
     /// publishes them each frame, `chunk_pace_client`), and holds this tick's batch for the next answer.
     fn pace_answer(&mut self) {
@@ -697,6 +747,7 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            channels.push(mc_net::art_channel::CHANNEL);
             // (VOICE: a client with Voice Chat off does not list the channel, so the server sends it no Hello and its microphone is never opened for a session)
             if crate::voice::Settings::current().enabled {
                 channels.push(mc_voice::control::CHANNEL);
@@ -903,6 +954,7 @@ impl Remote {
         }
         self.use_age = self.use_age.saturating_add(1);
         self.pace_answer();
+        self.art_pump();
         let mut budget = 4000;
         self.fetch(world);
         while budget > 0 {
@@ -1590,6 +1642,9 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
                     self.ench_message(p.data.as_deref(), ev);
+                }
+                if p.channel.to_string() == mc_net::art_channel::CHANNEL {
+                    self.art_message(p.data.as_deref());
                 }
                 if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
                     self.ext_message(p.data.as_deref(), world);

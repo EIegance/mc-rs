@@ -177,6 +177,9 @@ pub struct DedicatedSettings {
     /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Writer blocks (recipes, creative entries). Default TRUE (the
     /// registry's); read (and never written back) only when the file has it.
     pub ca_enabled: bool,
+    /// The extensions `ca-uploads` (everyone / ops / nobody), `ca-quota-mb` (8..=1024) and `ca-rate-kbps` (64..=4096) (CUSTOM-ART A2; not vanilla properties):
+    /// who may upload art, the space per player and the download speed per client. Read (and never written back) only when the file has them.
+    pub art: crate::art_net::ArtConfig,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -306,6 +309,19 @@ impl DedicatedSettings {
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
+        let art = {
+            let mut c = crate::art_net::ArtConfig::default();
+            if p.contains("ca-uploads") {
+                c.uploads = crate::art_net::Uploads::parse(&p.get_string("ca-uploads", "everyone")).unwrap_or(c.uploads);
+            }
+            if p.contains("ca-quota-mb") {
+                c.quota_bytes = (p.get_int("ca-quota-mb", 64).clamp(8, 1024) as u64) << 20;
+            }
+            if p.contains("ca-rate-kbps") {
+                c.rate_kbps = p.get_int("ca-rate-kbps", 512).clamp(64, 4096) as u32;
+            }
+            c
+        };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -371,6 +387,7 @@ impl DedicatedSettings {
             worldgen_height,
             content_packs,
             ca_enabled,
+            art,
             max_players,
             white_list,
             level_name,
@@ -679,6 +696,26 @@ worldgen-preset=rare-diamonds
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn the_art_settings_default_clamp_and_are_never_added_to_the_file() {
+        use crate::art_net::{ArtConfig, Uploads};
+        let (s, file) = read_text(b"");
+        assert_eq!(s.art, ArtConfig::default());
+        assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate"), "{file}");
+        let a = read_text(b"ca-uploads=OPS
+ca-quota-mb=100000
+ca-rate-kbps=1
+").0.art;
+        assert_eq!((a.uploads, a.quota_bytes, a.rate_kbps), (Uploads::Ops, 1024 << 20, 64));
+        let b = read_text(b"ca-uploads=nobody
+ca-quota-mb=2
+ca-rate-kbps=99999
+").0.art;
+        assert_eq!((b.uploads, b.quota_bytes, b.rate_kbps), (Uploads::Nobody, 8 << 20, 4096));
+        assert_eq!(read_text(b"ca-uploads=everybody
+").0.art.uploads, Uploads::Everyone, "an unknown word keeps the default");
     }
 
     #[test]

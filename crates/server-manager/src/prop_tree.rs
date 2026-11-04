@@ -54,6 +54,7 @@ pub fn tree() -> Vec<Node> {
         backports,
         node("client-updates", PageId::ClientUpdates),
         node("voice-chat", PageId::VoiceServer),
+        node("custom-art", PageId::CustomArtServer),
         node("advanced", PageId::Advanced),
     ]
 }
@@ -135,6 +136,7 @@ pub fn category_of(key: &str) -> &'static str {
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
         Some(PageId::VoiceServer) => "voice-chat",
+        Some(PageId::CustomArtServer) => "custom-art",
         Some(PageId::Backports) => "backports",
         Some(PageId::BackportFixes) => "backport-fixes",
         Some(PageId::BackportBuilding) => "backport-building",
