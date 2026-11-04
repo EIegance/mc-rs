@@ -29,6 +29,8 @@ pub struct Integrated {
     pub joined: bool,
     /// "Open to LAN" was asked for and the server has not answered yet.
     publish_pending: bool,
+    /// The world's folder (LOD L2 reads the save's region files from it).
+    pub save_dir: PathBuf,
 }
 
 impl Integrated {
@@ -211,6 +213,7 @@ impl App {
             None
         };
         let owner = ctx.local.name.clone();
+        let save_dir = dir.clone();
         {
             // `startGame`: the world's own record (the extension), and `stats.increment(Stats.GAMES_STARTED, 1)`
             let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -247,7 +250,7 @@ impl App {
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
         let pipe = handle.pipe.clone();
-        self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false });
+        self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false, save_dir });
         self.clear_stack();
         self.stack.push(Box::new(LoadingScreen::new(title)));
         self.init_top();

@@ -613,6 +613,11 @@ pub struct Game {
     /// VK-RD: the radius, in chunks, a server (not the integrated one) is seen to send round the player (`update_served_radius`; the highest seen on this
     /// connection); the fog of a custom render distance on that server ends there (P8-5).
     served_radius: i32,
+    /// LOD (L2, `lod_client`): where a single-player world lives (None on a server), the ingest into the distant-terrain cache while the setting is on, and
+    /// the tick count that paces its settings check.
+    pub lod_site: Option<crate::lod_client::LodSite>,
+    lod: Option<crate::lod_client::LodClient>,
+    lod_age: u32,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// TAAU (AA-2): the hand of the frame, drawn after the world at the window's size instead of into the jittered world target: the hand FOV, the
@@ -914,6 +919,9 @@ impl Game {
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
             served_radius: 0,
+            lod_site: None,
+            lod: None,
+            lod_age: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             deferred_hand: None,
@@ -2081,7 +2089,11 @@ impl Game {
         let chunks = w.chunk_map();
         let (smin, scount) = self.mesh.span();
         let loaded = |x: i32, z: i32| render_world::column_air_mask(chunks, x, z, smin, scount);
+        let lod_now = std::time::Instant::now();
         for (x, y, z) in dirty {
+            if let Some(l) = self.lod.as_mut() {
+                l.block_changed(x, z, lod_now);
+            }
             crate::mesh_order_log::changed(1, x, y, z);
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
         }

@@ -1357,7 +1357,46 @@ impl Game {
         for e in events {
             self.remote_event(ctx, &mut r, e);
         }
+        self.lod_tick(r.net.dimension());
         self.remote = Some(r);
+    }
+
+    /// LOD (L2, `lod_client`), once a tick in a single-player world: starts or ends the ingest into the distant-terrain cache with the setting (checked once
+    /// a second; it needs the Vulkan renderer), drops it when the dimension changed, and hands the chunks that are due to its workers. Everything it
+    /// costs this thread is a few snapshot copies; with `lod` off nothing runs.
+    fn lod_tick(&mut self, dimension: i32) {
+        let Some(site) = self.lod_site.as_ref() else { return };
+        if self.lod.as_ref().is_some_and(|l| l.dimension() != dimension) {
+            self.lod = None; // (its chunks left with the old world; it starts again below, from the new one's)
+        }
+        self.lod_age = self.lod_age.wrapping_add(1);
+        if self.lod_age % 20 == 1 {
+            let p = crate::lod_cfg::params();
+            if p.enabled && crate::gfx_options::vulkan_running() {
+                match self.lod.as_mut() {
+                    Some(l) => l.apply_settings(p.distance_chunks, p.cache_mb),
+                    None => {
+                        let has_sky = self.world.as_ref().is_none_or(|w| w.has_sky_light);
+                        // (a dimension LOD does not cover, or a cache that cannot be opened: no ingest, asked again next second only for the first)
+                        if let Some(mut l) = crate::lod_client::LodClient::start(site, dimension, has_sky, p.distance_chunks, p.cache_mb) {
+                            if let Some(w) = self.world.as_deref() {
+                                l.adopt_world(w, std::time::Instant::now());
+                            }
+                            self.lod = Some(l);
+                        }
+                    }
+                }
+            } else {
+                self.lod = None;
+            }
+        }
+        let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
+            l.tick(w, center, std::time::Instant::now());
+            if self.lod_age % 600 == 0 && std::env::var_os("MC_LOD_LOG").is_some() {
+                eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting", l.stats(), l.submitted, l.waiting());
+            }
+        }
     }
 
     /// The start of a frame: the main thread's time for putting chunks in the world starts again (1 ms; the screen of the first download takes more:
@@ -2169,6 +2208,9 @@ impl Game {
             Event::Credits => r.credits = true,
             Event::OpenSignEditor { action, x, y, z } => self.open_sign_editor(action, x, y, z),
             Event::ChunkLoaded(x, z) => {
+                if let Some(l) = self.lod.as_mut() {
+                    l.chunk_loaded(x, z, std::time::Instant::now());
+                }
                 // the chunk packet's notifyRegionChanged over the whole column
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let (smin, scount) = self.mesh.span();
@@ -2176,6 +2218,9 @@ impl Game {
                 crate::frame_log::span("chunk_notify", || self.mesh.notify_chunk_arrived(x, z, &loaded));
             }
             Event::ChunkUpdated(x, z, mask) => {
+                if let Some(l) = self.lod.as_mut() {
+                    l.chunk_changed(x, z, std::time::Instant::now());
+                }
                 // a partial update: the sections it rewrote and the ones round them (lean marking; else the whole column as for a new chunk)
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let (smin, scount) = self.mesh.span();
@@ -2183,6 +2228,9 @@ impl Game {
                 self.mesh.notify_chunk_updated(x, z, mask, &loaded);
             }
             Event::ChunkUnloaded(x, z) => {
+                if let Some(l) = self.lod.as_mut() {
+                    l.chunk_unloaded(x, z);
+                }
                 let chunks = self.world.as_ref().map(|w| w.chunk_map());
                 let (smin, scount) = self.mesh.span();
                 let loaded = |x: i32, z: i32| chunks.map_or(Some(0), |c| crate::render_world::column_air_mask(c, x, z, smin, scount));
@@ -2203,6 +2251,9 @@ impl Game {
                 self.mesh.notify_position(x, y, z);
             }
             Event::BandsLoaded(x, z) => {
+                if let Some(l) = self.lod.as_mut() {
+                    l.chunk_changed(x, z, std::time::Instant::now());
+                }
                 // (WG-D6) the band sections of the column, and the core sections next to them
                 self.mesh.notify_bands(x, z);
             }

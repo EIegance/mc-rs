@@ -1,0 +1,508 @@
+//! LOD slice L2 (`docs/extensions/lod/PLAN.md` sections 3 and 9; **not vanilla**): the voxelizer. A [`Chunk`] (any bounds, bands included) becomes a
+//! [`ChunkColumn`] of level-0 voxel "slabs" (16 x 32 x 16, one per 32-block LOD section row), and [`commit_l0`] / [`commit_columns`] write the slabs
+//! into the store's level-0 sections (a section is 32 x 32 x 32 blocks, so a chunk is one quarter of it) and rebuild the mips above.
+//!
+//! Pure functions over plain data: no `World`, no threads, no clock. `lod_ingest` runs them on workers. The block classes the mip rule needs come from
+//! [`class_table`], built once from the block registry.
+//!
+//! What a voxel keeps of a block: id + metadata, the column's biome (the 3D band cells are not read), sky and block light. Air voxels inside a
+//! non-empty section keep their light; a section row with no block at all is not stored (absent = air; the mesher reads an absent section as open sky).
+
+use crate::block::{self, Material};
+use crate::chunk::{Chunk, Section as ChunkSection};
+use mc_worldgen_config::WorldBounds;
+use mc_lod::mip::update_pyramid;
+use mc_lod::voxel::{self, Class, ClassTable, Voxel};
+use mc_lod::{LodStore, Section, SectionKey, Source, SECTION_VOLUME};
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::OnceLock;
+
+/// Blocks a slab is high (one LOD section row).
+pub const SLAB_HEIGHT: i32 = 32;
+/// Voxels in a slab: 16 x 32 x 16, index `(y << 8) | (z << 4) | x` with y local to the slab.
+pub const SLAB_VOLUME: usize = 16 * 32 * 16;
+
+/// What a block looks like from far away, for the mip rule and the edge masks.
+fn classify(id: u16) -> (Class, bool) {
+    if id == 0 {
+        return (Class::Air, false);
+    }
+    let Some(b) = block::by_id(id as i32) else { return (Class::Air, false) };
+    match b.material {
+        Material::Water => return (Class::Translucent, true),
+        Material::Lava => return (Class::Opaque, false),
+        // (leaves: `solid_render` follows the graphics setting; at a distance they are always see-through)
+        Material::Leaves => return (Class::Translucent, false),
+        _ => {}
+    }
+    // snow layers and cacti are partial blocks, but they are what the ground shows from far away
+    if id == 78 || id == 81 || b.solid_render {
+        return (Class::Opaque, false);
+    }
+    match b.render_type {
+        // cross plants, torches, fire, redstone, crops, ladders, rails, levers, repeaters, stems, vines, lily pads, cocoa, tripwire, flower pots
+        1 | 2 | 3 | 5 | 6 | 8 | 9 | 12 | 15 | 19 | 20 | 23 | 28 | 29 | 30 | 33 => (Class::Plant, false),
+        _ => (Class::Translucent, false),
+    }
+}
+
+/// The block classes of the registry, built on first use.
+pub fn class_table() -> &'static ClassTable {
+    static TABLE: OnceLock<ClassTable> = OnceLock::new();
+    TABLE.get_or_init(|| ClassTable::from_fn(classify))
+}
+
+/// One chunk, voxelized: the slabs of every section row of its bounds (`None`: no block in that row).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChunkColumn {
+    pub dim: i8,
+    pub cx: i32,
+    pub cz: i32,
+    /// Real data: the save time (seconds) or the time the client saw it.
+    pub stamp: u32,
+    /// The section row of `slabs[0]`.
+    pub min_sy: i32,
+    pub slabs: Vec<Option<Box<[Voxel]>>>,
+}
+
+impl ChunkColumn {
+    /// The L0 section key of row `sy` for this chunk.
+    pub fn key(&self, sy: i32) -> SectionKey {
+        SectionKey::new(self.dim, 0, self.cx >> 1, sy, self.cz >> 1)
+    }
+    /// Rows holding at least one block.
+    pub fn solid_rows(&self) -> usize {
+        self.slabs.iter().flatten().count()
+    }
+}
+
+#[inline]
+fn nib(d: &[u8], i: usize) -> u8 {
+    d.get(i >> 1).map_or(0, |b| if i & 1 == 0 { b & 15 } else { b >> 4 })
+}
+
+/// The plain data a voxelization needs from a chunk: its non-empty sections (cloned), the biome column and the bounds. `Send`, no block
+/// entities, no entity or tick lists; made on the game thread in microseconds ([`ChunkSnapshot::take`]) and voxelized on a worker.
+#[derive(Clone, Debug)]
+pub struct ChunkSnapshot {
+    pub x: i32,
+    pub z: i32,
+    bounds: WorldBounds,
+    biomes: [u8; 256],
+    /// Non-empty sections by their index (`y >> 4`).
+    sections: BTreeMap<i32, ChunkSection>,
+}
+
+impl ChunkSnapshot {
+    /// Copies what the voxelizer reads. A band that is still a pending blob is not parsed here (it reads as air): the client's chunks have their
+    /// bands parsed; [`voxelize_chunk`] parses them first.
+    pub fn take(chunk: &Chunk) -> ChunkSnapshot {
+        let b = chunk.bounds();
+        let mut sections = BTreeMap::new();
+        for sy16 in b.min_y.div_euclid(16)..b.max_y.div_euclid(16) {
+            let Some(sec) = chunk.section_at(sy16 * 16) else { continue };
+            // (a section with no block is air: its light does not matter, see the module comment)
+            if sec.blocks.iter().all(|&x| x == 0) && sec.add.as_ref().is_none_or(|a| a.iter().all(|&x| x == 0)) {
+                continue;
+            }
+            sections.insert(sy16, sec.clone());
+        }
+        let mut biomes = [1u8; 256];
+        for (i, slot) in biomes.iter_mut().enumerate() {
+            // (255: not computed yet; plains)
+            *slot = chunk.biomes.get(i).copied().filter(|&b| b != 255).unwrap_or(1);
+        }
+        ChunkSnapshot { x: chunk.x, z: chunk.z, bounds: b, biomes, sections }
+    }
+
+    /// Sections kept (those with a block).
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+}
+
+/// One row of 32 blocks (two 16-block chunk sections) as a slab; `None` when it holds no block.
+fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Voxel]>> {
+    let mut out: Option<Vec<Voxel>> = None;
+    for half in 0..2usize {
+        let Some(sec) = snap.sections.get(&(sy * 2 + half as i32)) else { continue };
+        let slab = out.get_or_insert_with(|| vec![0; SLAB_VOLUME]);
+        let base = half * 4096;
+        for i in 0..4096usize {
+            let id = sec.blocks.get(i).copied().unwrap_or(0) as u16 | (sec.add.as_deref().map_or(0, |a| nib(a, i)) as u16) << 8;
+            let state = if id == 0 { 0 } else { id << 4 | nib(&sec.data, i) as u16 };
+            let sky = match sec.sky_light.as_deref() {
+                Some(s) => nib(s, i),
+                None if has_sky => 15,
+                None => 0,
+            };
+            let light = sky << 4 | nib(&sec.block_light, i);
+            slab[base + i] = voxel::pack(state, snap.biomes[i & 255], light);
+        }
+    }
+    out.map(Vec::into_boxed_slice)
+}
+
+/// The snapshot as level-0 slabs, one per section row of its bounds. `stamp` is the time the data is from.
+pub fn voxelize(snap: &ChunkSnapshot, dim: i8, has_sky: bool, stamp: u32) -> ChunkColumn {
+    let (min_sy, max_sy) = (snap.bounds.min_y.div_euclid(SLAB_HEIGHT), (snap.bounds.max_y - 1).div_euclid(SLAB_HEIGHT));
+    let slabs = (min_sy..=max_sy).map(|sy| voxelize_slab(snap, sy, has_sky)).collect();
+    ChunkColumn { dim, cx: snap.x, cz: snap.z, stamp, min_sy, slabs }
+}
+
+/// [`voxelize`] of a chunk read from the save: `chunk` is `&mut` only to parse pending band blobs (the data is not changed).
+pub fn voxelize_chunk(chunk: &mut Chunk, dim: i8, has_sky: bool, stamp: u32) -> ChunkColumn {
+    let _ = chunk.ensure_all_bands(has_sky);
+    voxelize(&ChunkSnapshot::take(chunk), dim, has_sky, stamp)
+}
+
+/// What a commit did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    /// Level-0 sections written or removed (their content changed).
+    pub l0: Vec<SectionKey>,
+}
+
+/// Writes the columns into the store's level-0 sections: each chunk replaces its own 16 x 16 quarter of every row of its bounds (blocks that
+/// are gone are cleared), the rest of the section stays. A section whose content did not change is not rewritten (its stamp stays). The mips
+/// above are NOT touched (see [`commit_columns`]); the caller feeds the returned keys to `update_pyramid` later. Not thread-safe against another
+/// commit on the same sections: callers serialize commits.
+pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> io::Result<Commit> {
+    let mut parts: BTreeMap<SectionKey, Vec<(usize, usize)>> = BTreeMap::new();
+    for (ci, c) in cols.iter().enumerate() {
+        for si in 0..c.slabs.len() {
+            parts.entry(c.key(c.min_sy + si as i32)).or_default().push((ci, si));
+        }
+    }
+    let mut commit = Commit::default();
+    for (key, list) in parts {
+        let old = store.get(key)?;
+        let mut dense = old.as_ref().map(Section::to_dense).unwrap_or_else(|| vec![0; SECTION_VOLUME]);
+        let mut stamp = 0;
+        for &(ci, si) in &list {
+            let c = &cols[ci];
+            stamp = stamp.max(c.stamp);
+            let (ox, oz) = (((c.cx & 1) * 16) as usize, ((c.cz & 1) * 16) as usize);
+            for y in 0..32usize {
+                for z in 0..16usize {
+                    let dst = voxel::index(ox, y, oz + z);
+                    match &c.slabs[si] {
+                        Some(v) => dense[dst..dst + 16].copy_from_slice(&v[(y << 8) | (z << 4)..][..16]),
+                        None => dense[dst..dst + 16].fill(0),
+                    }
+                }
+            }
+        }
+        let fresh = Section::from_voxels(key, Source::Real, stamp, dense, table);
+        match &old {
+            Some(o) if o.version() == fresh.version() && o.source == Source::Real => continue,
+            None if fresh.is_all_air() => continue,
+            _ => {}
+        }
+        store.put(&fresh)?;
+        commit.l0.push(key);
+    }
+    Ok(commit)
+}
+
+/// [`commit_l0`] and the mip pyramid above the changed sections up to `top_level`; returns every key written or removed, all levels.
+pub fn commit_columns(store: &LodStore, cols: &[ChunkColumn], top_level: u8) -> io::Result<Vec<SectionKey>> {
+    let table = class_table();
+    let mut keys = commit_l0(store, cols, table)?.l0;
+    let above = update_pyramid(store, &keys.clone(), table, top_level)?;
+    keys.extend(above);
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_lod::mip::downsample;
+    use mc_lod::DEFAULT_TOP_LEVEL;
+    use mc_worldgen_config::WorldBounds;
+
+    const STONE: i32 = 1;
+    const GRASS: i32 = 2;
+    const DIRT: i32 = 3;
+    const WATER: i32 = 9;
+    const GLASS: i32 = 20;
+    const TALLGRASS: i32 = 31;
+    const TORCH: i32 = 50;
+
+    fn store() -> (tempfile::TempDir, LodStore) {
+        let d = tempfile::tempdir().unwrap();
+        let s = LodStore::open(d.path(), 0).unwrap();
+        (d, s)
+    }
+
+    /// A chunk with a stone floor up to y = 39 (so the section row 1 holds blocks too), grass on top, full sky light above the floor.
+    fn floor_chunk(cx: i32, cz: i32, top: i32) -> Chunk {
+        let mut c = Chunk::empty(cx, cz);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..top {
+                    c.set_block(x, y, z, STONE, 0, true);
+                }
+                c.set_block(x, top, z, GRASS, 0, true);
+                for y in (top + 1)..((top + 16) & !15) {
+                    if let Some(s) = c.section_at_mut(y) {
+                        s.set_sky_light(x, y & 15, z, 15);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    fn at(s: &Section, x: usize, y: usize, z: usize) -> Voxel {
+        s.get(x, y, z)
+    }
+
+    #[test]
+    fn classes_follow_the_registry() {
+        let t = class_table();
+        let c = |id: i32| t.class(voxel::pack((id << 4) as u16, 0, 0));
+        assert_eq!(c(0), Class::Air);
+        assert_eq!(c(STONE), Class::Opaque);
+        assert_eq!(c(GRASS), Class::Opaque);
+        assert_eq!(c(7), Class::Opaque, "bedrock");
+        assert_eq!(c(WATER), Class::Translucent);
+        assert_eq!(c(8), Class::Translucent);
+        assert!(t.is_water(voxel::pack((WATER << 4) as u16, 0, 0)) && t.is_water(voxel::pack((8 << 4) as u16, 0, 0)));
+        assert!(!t.is_water(voxel::pack((10 << 4) as u16, 0, 0)), "lava is not water");
+        assert_eq!(c(10), Class::Opaque, "lava");
+        assert_eq!(c(18), Class::Translucent, "leaves");
+        assert_eq!(c(GLASS), Class::Translucent);
+        assert_eq!(c(79), Class::Translucent, "ice");
+        assert_eq!(c(TALLGRASS), Class::Plant);
+        assert_eq!(c(TORCH), Class::Plant);
+        assert_eq!(c(78), Class::Opaque, "snow layer");
+    }
+
+    #[test]
+    fn a_chunk_becomes_its_blocks_light_and_biome() {
+        let mut c = floor_chunk(0, 0, 39);
+        c.biomes = vec![4; 256];
+        c.set_block(3, 40, 5, TALLGRASS, 2, true);
+        if let Some(s) = c.section_at_mut(40) {
+            s.set_block_light(3, 40 & 15, 5, 7);
+        }
+        let col = voxelize_chunk(&mut c, 0, true, 123);
+        assert_eq!((col.min_sy, col.slabs.len()), (0, 8), "vanilla bounds: eight rows");
+        assert_eq!(col.solid_rows(), 2, "rows 0 and 1 hold blocks; the air above is not stored");
+        let row1 = col.slabs[1].as_ref().unwrap();
+        // y 39 is local 7 of row 1 (32..63)
+        let top = row1[(7 << 8) | (5 << 4) | 3];
+        assert_eq!((voxel::block_id(top), voxel::meta(top), voxel::biome(top)), (GRASS as u16, 0, 4));
+        let plant = row1[(8 << 8) | (5 << 4) | 3];
+        assert_eq!((voxel::block_id(plant), voxel::meta(plant), voxel::block_light(plant)), (TALLGRASS as u16, 2, 7));
+        let air = row1[(9 << 8) | (5 << 4) | 3];
+        assert!(voxel::is_air(air) && voxel::sky_light(air) == 15, "air above the floor keeps its sky light: {air:#x}");
+        let deep = col.slabs[0].as_ref().unwrap()[(2 << 8) | (1 << 4) | 1];
+        assert_eq!(voxel::block_id(deep), STONE as u16);
+    }
+
+    #[test]
+    fn a_snapshot_is_a_copy_and_voxelizes_like_the_chunk() {
+        let mut c = floor_chunk(0, 0, 39);
+        let snap = ChunkSnapshot::take(&c);
+        assert_eq!(snap.section_count(), 3, "y 0..47 hold blocks; the empty sections above are not copied");
+        let before = voxelize(&snap, 0, true, 1);
+        assert_eq!(before, voxelize_chunk(&mut c.clone(), 0, true, 1));
+        // the game goes on editing: the snapshot does not change
+        c.set_block(0, 0, 0, DIRT, 0, true);
+        assert_eq!(voxelize(&snap, 0, true, 1), before);
+        assert_ne!(voxelize_chunk(&mut c, 0, true, 1), before);
+    }
+
+    #[test]
+    fn a_l0_section_is_four_chunks_and_a_chunk_replaces_only_its_quarter() {
+        let (_d, st) = store();
+        let a = voxelize_chunk(&mut floor_chunk(0, 0, 39), 0, true, 10);
+        let b = voxelize_chunk(&mut floor_chunk(1, 0, 20), 0, true, 11);
+        commit_columns(&st, &[a, b], DEFAULT_TOP_LEVEL).unwrap();
+        let k = SectionKey::new(0, 0, 0, 1, 0);
+        let s = st.get(k).unwrap().expect("row 1 of section column (0,0)");
+        assert_eq!(voxel::block_id(at(&s, 5, 7, 5)), GRASS as u16, "chunk (0,0)'s quarter");
+        assert!(voxel::is_air(at(&s, 16 + 5, 7, 5)), "chunk (1,0) tops out at 20: row 1 is air there");
+        assert_eq!(s.source, Source::Real);
+        // chunk (0,0) is dug out completely: only its quarter of row 1 is cleared
+        let mut dug = Chunk::empty(0, 0);
+        dug.set_block(0, 0, 0, STONE, 0, true);
+        commit_columns(&st, &[voxelize_chunk(&mut dug, 0, true, 12)], DEFAULT_TOP_LEVEL).unwrap();
+        assert!(st.get(k).unwrap().is_none(), "row 1 held only chunk (0,0)'s blocks: the section is gone");
+        let row0 = st.get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
+        assert_eq!(voxel::block_id(at(&row0, 0, 0, 0)), STONE as u16);
+        assert!(voxel::is_air(at(&row0, 5, 5, 5)), "the old floor of chunk (0,0) is gone");
+        assert_eq!(voxel::block_id(at(&row0, 16 + 5, 5, 5)), STONE as u16, "chunk (1,0)'s quarter is untouched");
+    }
+
+    #[test]
+    fn an_unchanged_chunk_is_not_rewritten_and_keeps_its_stamp() {
+        let (_d, st) = store();
+        let a = voxelize_chunk(&mut floor_chunk(0, 0, 39), 0, true, 10);
+        let first = commit_l0(&st, std::slice::from_ref(&a), class_table()).unwrap();
+        assert!(!first.l0.is_empty());
+        let mut again = a.clone();
+        again.stamp = 999;
+        let second = commit_l0(&st, &[again], class_table()).unwrap();
+        assert!(second.l0.is_empty(), "same blocks: nothing to write");
+        assert_eq!(st.get(first.l0[0]).unwrap().unwrap().stamp, 10);
+    }
+
+    /// The mip of `parent` computed straight from the store's children with the L1 rule.
+    fn expect_mip(st: &LodStore, parent: SectionKey) -> Section {
+        let kids: Vec<Option<Section>> = (0..8).map(|i| st.get(parent.child(i)).unwrap()).collect();
+        let refs: [Option<&Section>; 8] = std::array::from_fn(|i| kids[i].as_ref());
+        downsample(parent, &refs, class_table())
+    }
+
+    #[test]
+    fn the_pyramid_above_an_ingested_region_matches_the_mip_rule() {
+        let (_d, st) = store();
+        // a 4 x 4 chunk region (two L0 sections a side) with water, glass, a plant and a torch on a hilly floor
+        let mut cols = Vec::new();
+        for cx in 0..4 {
+            for cz in 0..4 {
+                let mut c = floor_chunk(cx, cz, 30 + (cx * 3 + cz) % 7);
+                c.set_block(2, 45, 2, WATER, 0, true);
+                c.set_block(3, 33, 3, GLASS, 0, true);
+                c.set_block(4, 41, 4, TALLGRASS, 0, true);
+                c.set_block(5, 41, 5, TORCH, 0, true);
+                cols.push(voxelize_chunk(&mut c, 0, true, 50));
+            }
+        }
+        let touched = commit_columns(&st, &cols, DEFAULT_TOP_LEVEL).unwrap();
+        let levels: std::collections::BTreeSet<u8> = touched.iter().map(|k| k.level()).collect();
+        assert_eq!(levels.into_iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5], "every level up to the top was built");
+        // every stored section above L0 equals the rule applied to its stored children
+        let mut checked = 0;
+        for id in st.region_ids() {
+            for k in st.region_keys(id) {
+                if k.level() >= 1 {
+                    let have = st.get(k).unwrap().unwrap();
+                    assert!(have.to_dense() == expect_mip(&st, k).to_dense(), "{k:?} is the mip of its children");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 5, "{checked} mips checked");
+        // hand check on L1: the 2x2x2 group over the glass block at (3,33,3) holds stone below it? y 32..33 is floor (top 30..36), so the plants are
+        // dropped and the group keeps the opaque block; the torch and the plant never appear above L0
+        let l1 = st.get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().unwrap();
+        let t = class_table();
+        for v in l1.to_dense() {
+            assert_ne!(t.class(v), Class::Plant, "plants are dropped from level 1 up");
+        }
+    }
+
+    #[test]
+    fn a_block_change_updates_every_level() {
+        let (_d, st) = store();
+        // a 32 x 32 x 32 cube of stone = one L0 section, so one voxel of every higher level
+        let cube = |id: i32| {
+            let mut cols = Vec::new();
+            for (cx, cz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let mut c = Chunk::empty(cx, cz);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..32 {
+                            c.set_block(x, y, z, id, 0, true);
+                        }
+                    }
+                }
+                cols.push(voxelize_chunk(&mut c, 0, true, 5));
+            }
+            cols
+        };
+        commit_columns(&st, &cube(STONE), DEFAULT_TOP_LEVEL).unwrap();
+        let versions: Vec<u32> = (0..=5).map(|l| st.get(SectionKey::new(0, l, 0, 0, 0)).unwrap().unwrap().version()).collect();
+        for l in 1..=5u8 {
+            let s = st.get(SectionKey::new(0, l, 0, 0, 0)).unwrap().unwrap();
+            assert_eq!(voxel::block_id(at(&s, 0, 0, 0)), STONE as u16, "level {l}");
+            assert!(voxel::is_air(at(&s, 1, 0, 0)));
+        }
+        // every block of the cube changes
+        let touched = commit_columns(&st, &cube(DIRT), DEFAULT_TOP_LEVEL).unwrap();
+        for l in 0..=5u8 {
+            let s = st.get(SectionKey::new(0, l, 0, 0, 0)).unwrap().unwrap();
+            assert_eq!(voxel::block_id(at(&s, 0, 0, 0)), DIRT as u16, "level {l} follows");
+            assert_ne!(s.version(), versions[l as usize], "level {l} got a new version");
+            assert!(touched.contains(&SectionKey::new(0, l, 0, 0, 0)), "level {l} is reported");
+        }
+        // the same data again changes nothing
+        assert!(commit_columns(&st, &cube(DIRT), DEFAULT_TOP_LEVEL).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_block_stops_where_the_coarse_view_does_not_change() {
+        let (_d, st) = store();
+        let mut c = floor_chunk(0, 0, 39);
+        commit_columns(&st, &[voxelize_chunk(&mut c, 0, true, 1)], DEFAULT_TOP_LEVEL).unwrap();
+        let l3 = st.get(SectionKey::new(0, 3, 0, 0, 0)).unwrap().unwrap().version();
+        // a torch on the grass: a plant, invisible from L1 up, so the pyramid stops at L0
+        c.set_block(8, 40, 8, TORCH, 0, true);
+        let touched = commit_columns(&st, &[voxelize_chunk(&mut c, 0, true, 2)], DEFAULT_TOP_LEVEL).unwrap();
+        assert!(touched.iter().all(|k| k.level() <= 1), "{touched:?}");
+        assert_eq!(st.get(SectionKey::new(0, 3, 0, 0, 0)).unwrap().unwrap().version(), l3);
+    }
+
+    #[test]
+    fn tall_bounds_reach_the_deep_and_high_rows() {
+        let (_d, st) = store();
+        let mut c = Chunk::empty(0, 0);
+        c.adopt_bounds(WorldBounds::TALL);
+        assert!(c.set_block(1, -100, 1, STONE, 0, true));
+        assert!(c.set_block(2, 300, 2, STONE, 0, true));
+        assert!(c.set_block(3, 511, 3, STONE, 0, true));
+        let col = voxelize_chunk(&mut c, 0, true, 9);
+        assert_eq!((col.min_sy, col.slabs.len()), (-4, 20), "-128..512 is twenty rows");
+        assert_eq!(col.solid_rows(), 3);
+        commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap();
+        // y -100 = row -4 (-128..-97) local 28; y 300 = row 9 local 12; y 511 = row 15 local 31
+        for (row, ly, x) in [(-4, 28, 1), (9, 12, 2), (15, 31, 3)] {
+            let s = st.get(SectionKey::new(0, 0, 0, row, 0)).unwrap().unwrap_or_else(|| panic!("row {row}"));
+            assert_eq!(voxel::block_id(at(&s, x, ly, x)), STONE as u16, "row {row}");
+        }
+        // the pyramid reaches the top level on the same rows
+        assert!(st.get(SectionKey::new(0, 5, 0, -1, 0)).unwrap().is_some() || st.get(SectionKey::new(0, 5, 0, 0, 0)).unwrap().is_some());
+    }
+
+    #[test]
+    fn empty_and_unloaded_columns_do_not_crash() {
+        let (_d, st) = store();
+        let mut empty = Chunk::empty(-3, 7);
+        let col = voxelize_chunk(&mut empty, 0, true, 1);
+        assert_eq!(col.solid_rows(), 0);
+        assert!(commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap().is_empty());
+        assert_eq!(st.section_count(), 0);
+        assert!(commit_columns(&st, &[], DEFAULT_TOP_LEVEL).unwrap().is_empty());
+        // a chunk without sky light (the Nether) and one with short arrays
+        let mut dark = Chunk::empty(0, 0);
+        dark.set_block(0, 5, 0, STONE, 0, false);
+        dark.biomes.clear();
+        let col = voxelize_chunk(&mut dark, -1, false, 1);
+        let v = col.slabs[0].as_ref().unwrap()[(5 << 8)];
+        assert_eq!((voxel::block_id(v), voxel::biome(v), voxel::sky_light(v)), (STONE as u16, 1, 0));
+    }
+
+    #[test]
+    fn negative_chunks_land_in_the_right_sections_and_the_store_survives_a_reopen() {
+        let d = tempfile::tempdir().unwrap();
+        let k;
+        {
+            let st = LodStore::open(d.path(), 0).unwrap();
+            let col = voxelize_chunk(&mut floor_chunk(-1, -1, 10), 0, true, 77);
+            k = col.key(0);
+            assert_eq!(k, SectionKey::new(0, 0, -1, 0, -1), "chunk (-1,-1) is the high quarter of section (-1,-1)");
+            commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap();
+        }
+        let st = LodStore::open(d.path(), 0).unwrap();
+        let s = st.get(k).unwrap().expect("persisted");
+        assert_eq!(voxel::block_id(at(&s, 16 + 3, 10, 16 + 3)), GRASS as u16);
+        assert!(voxel::is_air(at(&s, 3, 10, 3)), "chunk (-2,-2)'s quarter was never ingested");
+        assert_eq!((s.source, s.stamp), (Source::Real, 77));
+        assert!(st.get(k.parent().unwrap()).unwrap().is_some(), "and its mips");
+    }
+}

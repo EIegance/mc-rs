@@ -32,6 +32,8 @@ render-vk = { version = "0.1.0", path = "../render-vk", optional = true }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-backports = { path = "../mc-backports" }
 mc-core = { version = "0.1.0", path = "../mc-core" }
+# LOD (L2): the cache folder and the section types
+mc-lod = { path = "../mc-lod" }
 mc-net = { version = "0.1.0", path = "../mc-net" }
 mc-content = { version = "0.1.0", path = "../mc-content" }
 mc-model = { version = "0.1.0", path = "../mc-model" }

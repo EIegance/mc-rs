@@ -124,7 +124,12 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
             let refs: [Option<&Section>; 8] = std::array::from_fn(|i| kids[i].as_ref());
             let m = downsample(p, &refs, table);
             let old = store.meta(p);
-            let write_needed = if m.is_all_air() { old.is_some() } else { old != Some(m.meta()) };
+            // (L2: a changed stamp alone is not a change: re-ingesting identical blocks must stop here, not rewrite every level above)
+            let write_needed = if m.is_all_air() {
+                old.is_some()
+            } else {
+                old.is_none_or(|o| o.version != m.version() || o.source != m.source || o.edges != m.edges())
+            };
             if write_needed {
                 store.put(&m)?;
                 touched.push(p);
@@ -400,6 +405,20 @@ mod tests {
         let third = update_pyramid(&st, &[k], &t, 3).unwrap();
         assert_eq!(third.len(), 3);
         assert_eq!(st.section_count(), 0);
+    }
+
+    #[test]
+    fn a_new_stamp_with_the_same_content_stops_the_pyramid() {
+        let t = table();
+        let dir = tempfile::tempdir().unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let k = SectionKey::new(0, 0, 3, 0, 3);
+        let f = |stamp| filled(k, Source::Real, stamp, |_, y, _| if y < 10 { v(STONE) } else { 0 }, &t);
+        st.put(&f(1)).unwrap();
+        assert_eq!(update_pyramid(&st, &[k], &t, 3).unwrap().len(), 3);
+        st.put(&f(2)).unwrap();
+        assert!(update_pyramid(&st, &[k], &t, 3).unwrap().is_empty(), "same voxels, newer stamp: the mips above stay as they are");
+        assert_eq!(st.meta(k.parent().unwrap()).unwrap().stamp, 1);
     }
 
     #[test]
