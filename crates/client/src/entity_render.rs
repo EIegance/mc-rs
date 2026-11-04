@@ -2443,7 +2443,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 let below = if info.player { below_name_text(&info.raw_name) } else { None };
                 // (VOICE: a speaker beside the name of a player who talks, a red one for a player the listener muted)
                 let icon = if info.player { crate::voice::head_icon(&info.raw_name) } else { None };
-                render_name_tag(ctx, base, l.sleeping, &info.name, below.as_deref(), icon, (d.0, dy, d.2), v);
+                render_name_tag(ctx, base, l.sleeping, &info.name, (below.as_deref(), icon), (d.0, dy, d.2), v);
             }
         }
     });
@@ -2538,7 +2538,9 @@ fn strip_formatting(s: &str) -> String {
 
 /// `LivingEntityRenderer.renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is a dim one (32 blocks, drawn without
 /// depth), anything else's is the white one seen through walls (64 blocks) over the dim one.
-fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, below: Option<&str>, icon: Option<crate::voice::icons::HeadIcon>, d: (f64, f64, f64), v: &View) {
+fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, extras: (Option<&str>, Option<crate::voice::icons::HeadIcon>), d: (f64, f64, f64), v: &View) {
+    // (the score line under the name of a player, and VOICE's icon beside the name)
+    let (below, icon) = extras;
     // `PlayerRenderer.renderNameTag` (a tag that is not a sneaking one): within 10 blocks a second tag, the score under the objective's name,
     // and the name's own tag rises by `fontHeight * 1.15F * scale`
     let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);

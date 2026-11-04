@@ -57,7 +57,6 @@ pub struct Shared {
     speaking: Mutex<HashSet<String>>,
     /// 0 the microphone was not tried yet, 1 it is open, 2 it could not be opened.
     mic_state: AtomicU8,
-    mic_name: Mutex<String>,
 }
 
 impl Shared {
@@ -94,10 +93,6 @@ impl Shared {
             2 => Some(false),
             _ => None,
         }
-    }
-
-    pub fn mic_name(&self) -> String {
-        self.mic_name.lock().unwrap().clone()
     }
 
     pub fn set_places(&self, places: HashMap<i32, Place>) {
@@ -157,7 +152,6 @@ impl Engine {
             prefs_gen: AtomicU64::new(0),
             speaking: Mutex::new(HashSet::new()),
             mic_state: AtomicU8::new(0),
-            mic_name: Mutex::new(String::new()),
         });
         let s2 = shared.clone();
         let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(s2, mixer)).ok();
@@ -260,7 +254,6 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             match MicInput::open(s.device) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
-                    *shared.mic_name.lock().unwrap() = m.name.clone();
                     shared.mic_state.store(1, Ordering::Relaxed);
                     capture = Capture::new(s.capture_config(m.rate)).map_err(|e| eprintln!("[voice] cannot create the encoder: {e}")).ok();
                     mic = Some(m);

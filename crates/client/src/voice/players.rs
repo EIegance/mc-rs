@@ -187,11 +187,6 @@ pub fn current_table() -> HashMap<String, Pref> {
     g.prefs.for_server(&g.server)
 }
 
-/// Whether the player is muted by this listener on the current server.
-pub fn is_muted(name: &str) -> bool {
-    get(name).muted
-}
-
 #[cfg(test)]
 pub fn reset_for_test(path: Option<PathBuf>) {
     let mut g = GLOBAL.lock().unwrap();
@@ -264,11 +259,11 @@ mod tests {
         reset_for_test(Some(file.clone()));
         set_server("10.0.0.5");
         let g0 = generation();
-        assert!(!is_muted("Steve"));
+        assert!(!get("Steve").muted);
         update("Steve", |p| Pref { muted: true, ..p });
         update("Alex", |p| Pref { volume: 50, ..p });
         assert!(generation() > g0);
-        assert!(is_muted("steve") && get("Alex").volume == 50);
+        assert!(get("steve").muted && get("Alex").volume == 50);
         // another server knows nothing of it
         set_server("10.0.0.6");
         assert_eq!(get("Steve"), Pref::default());
@@ -279,7 +274,7 @@ mod tests {
         assert!(file.exists() && !dir.join("voice-players.json.tmp").exists());
         reset_for_test(Some(file.clone()));
         *GLOBAL.lock().unwrap() = Global { prefs: Prefs::load(&file), path: Some(file.clone()), server: "10.0.0.5".into(), loaded: true };
-        assert!(is_muted("Steve"));
+        assert!(get("Steve").muted);
         assert_eq!(get("Alex"), Pref { volume: 50, muted: false });
         // un-muting removes the entry from the file
         update("Steve", |p| Pref { muted: false, ..p });

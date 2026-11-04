@@ -29,7 +29,6 @@ const MUTE: i32 = 1200;
 
 const COLUMN: i32 = 150;
 const GAP: i32 = 10;
-const TOP: i32 = 46;
 const TITLE_Y: i32 = 8;
 const TAB_Y: i32 = 20;
 
@@ -71,6 +70,9 @@ const ROW_H: i32 = 22;
 const NAME_W: i32 = 98;
 const SLIDER_W: i32 = 130;
 const MUTE_W: i32 = 72;
+
+// (a player row: name, slider and Mute button fit the two columns' 310 px)
+const _: () = assert!(NAME_W + 6 + SLIDER_W + 4 + MUTE_W <= 2 * COLUMN + GAP);
 
 // ---- the pure parts ---------------------------------------------------------------------------------------------------------------------
 
@@ -597,8 +599,6 @@ mod tests {
         assert!(last <= 240 - 28 - 4, "{last}");
         // two columns of 150 and a gap in 320 px
         assert!(left_x(320) >= 0 && right_x(320) + COLUMN <= 320 && left_x(320) + COLUMN <= right_x(320));
-        // a player row: name, slider, Mute in 310 px
-        assert!(NAME_W + 6 + SLIDER_W + 4 + MUTE_W <= 2 * COLUMN + GAP);
         assert!(slots_for(240) >= 6 && LIST_TOP + slots_for(240) as i32 * ROW_H <= 240 - 28 - 4);
     }
 
