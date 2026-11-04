@@ -1,0 +1,659 @@
+//! The on-disk store (server `lod/` and client `lodcache/`): `d<dim>/r.<x>.<z>.lod`, one append-only log a region.
+//!
+//! A file is `MAGIC`, then records `key u64 | len u32 | payload` (payload = [`codec::encode`]); `len == u32::MAX` is a tombstone. The last
+//! record of a key wins. Opening a region scans the 12-byte record headers and the 11-byte section headers into an in-memory index
+//! (no voxel is decoded); a torn tail is cut off. Garbage (replaced / removed records) is compacted away when a file is more than half
+//! dead. The total size of all files is capped by a byte budget: over it, the least recently used *files* are deleted (the data is a cache
+//! and can be rebuilt; the plan's "LRU budget").
+//!
+//! All methods take `&self` (one mutex); encode and decode run outside the lock, so workers can share one store.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::codec;
+use crate::key::{RegionId, SectionKey};
+use crate::section::{Section, SectionMeta, Source};
+
+const MAGIC: &[u8; 8] = b"MCLOD\x01\0\0";
+const REC_HEADER: u64 = 12;
+const TOMBSTONE: u32 = u32::MAX;
+/// Dead bytes a file may carry before compaction is considered.
+const COMPACT_SLACK: u64 = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// Offset of the payload.
+    off: u64,
+    len: u32,
+    meta: SectionMeta,
+}
+
+struct Region {
+    file: File,
+    index: HashMap<u64, Entry>,
+    /// Valid length of the file.
+    len: u64,
+    /// Bytes of live records (header included).
+    live: u64,
+}
+
+struct FileInfo {
+    len: u64,
+    used: u64,
+}
+
+struct Inner {
+    root: PathBuf,
+    regions: HashMap<RegionId, Region>,
+    files: HashMap<RegionId, FileInfo>,
+    total: u64,
+    budget: u64,
+    clock: u64,
+    evicted_files: u64,
+}
+
+pub struct LodStore {
+    inner: Mutex<Inner>,
+}
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+impl Inner {
+    fn path(&self, id: RegionId) -> PathBuf {
+        self.root.join(id.rel_path())
+    }
+    fn touch(&mut self, id: RegionId) {
+        self.clock += 1;
+        if let Some(f) = self.files.get_mut(&id) {
+            f.used = self.clock;
+        }
+    }
+
+    /// Loads the index of an existing region file; false when there is no such file.
+    fn ensure_loaded(&mut self, id: RegionId) -> io::Result<bool> {
+        if self.regions.contains_key(&id) {
+            return Ok(true);
+        }
+        if !self.files.contains_key(&id) {
+            return Ok(false);
+        }
+        let path = self.path(id);
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let file_len = file.metadata()?.len();
+        let mut index: HashMap<u64, Entry> = HashMap::new();
+        let mut pos = MAGIC.len() as u64;
+        let mut magic_ok = false;
+        {
+            let mut rd = BufReader::new(file.try_clone()?);
+            rd.seek(SeekFrom::Start(0))?;
+            let mut m = [0u8; 8];
+            if file_len >= 8 && rd.read_exact(&mut m).is_ok() && &m == MAGIC {
+                magic_ok = true;
+                loop {
+                    let mut h = [0u8; 12];
+                    if rd.read_exact(&mut h).is_err() {
+                        break;
+                    }
+                    let key = u64::from_le_bytes(h[0..8].try_into().unwrap());
+                    let len = u32::from_le_bytes(h[8..12].try_into().unwrap());
+                    if len == TOMBSTONE {
+                        index.remove(&key);
+                        pos += REC_HEADER;
+                        continue;
+                    }
+                    if pos + REC_HEADER + len as u64 > file_len || (len as usize) < codec::HEADER_LEN {
+                        break;
+                    }
+                    let mut hd = [0u8; codec::HEADER_LEN];
+                    if rd.read_exact(&mut hd).is_err() {
+                        break;
+                    }
+                    let Ok(meta) = codec::decode_meta(&hd) else { break };
+                    if rd.seek_relative(len as i64 - codec::HEADER_LEN as i64).is_err() {
+                        break;
+                    }
+                    index.insert(key, Entry { off: pos + REC_HEADER, len, meta });
+                    pos += REC_HEADER + len as u64;
+                }
+            }
+        }
+        if !magic_ok {
+            // not ours / empty file: a cache, start over
+            drop(file);
+            let _ = fs::remove_file(&path);
+            if let Some(f) = self.files.remove(&id) {
+                self.total -= f.len;
+            }
+            return Ok(false);
+        }
+        if pos < file_len {
+            file.set_len(pos)?;
+            if let Some(f) = self.files.get_mut(&id) {
+                self.total = self.total - f.len + pos;
+                f.len = pos;
+            }
+        }
+        let live = index.values().map(|e| e.len as u64 + REC_HEADER).sum();
+        self.regions.insert(id, Region { file, index, len: pos, live });
+        Ok(true)
+    }
+
+    /// Loads or creates the region.
+    fn ensure_region(&mut self, id: RegionId) -> io::Result<()> {
+        if self.ensure_loaded(id)? {
+            return Ok(());
+        }
+        let path = self.path(id);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+        file.write_all(MAGIC)?;
+        self.clock += 1;
+        self.files.insert(id, FileInfo { len: MAGIC.len() as u64, used: self.clock });
+        self.total += MAGIC.len() as u64;
+        self.regions.insert(id, Region { file, index: HashMap::new(), len: MAGIC.len() as u64, live: 0 });
+        Ok(())
+    }
+
+    fn append(&mut self, id: RegionId, rec: &[u8]) -> io::Result<u64> {
+        let r = self.regions.get_mut(&id).expect("region loaded");
+        r.file.seek(SeekFrom::Start(r.len))?;
+        r.file.write_all(rec)?;
+        let at = r.len;
+        r.len += rec.len() as u64;
+        if let Some(f) = self.files.get_mut(&id) {
+            self.total += rec.len() as u64;
+            f.len = r.len;
+        }
+        Ok(at)
+    }
+
+    fn remove_key(&mut self, key: SectionKey) -> io::Result<bool> {
+        let id = key.region();
+        if !self.ensure_loaded(id)? {
+            return Ok(false);
+        }
+        if !self.regions[&id].index.contains_key(&key.raw()) {
+            return Ok(false);
+        }
+        let mut rec = Vec::with_capacity(12);
+        rec.extend_from_slice(&key.raw().to_le_bytes());
+        rec.extend_from_slice(&TOMBSTONE.to_le_bytes());
+        self.append(id, &rec)?;
+        let r = self.regions.get_mut(&id).unwrap();
+        if let Some(e) = r.index.remove(&key.raw()) {
+            r.live -= e.len as u64 + REC_HEADER;
+        }
+        self.touch(id);
+        self.maybe_compact(id)?;
+        Ok(true)
+    }
+
+    fn maybe_compact(&mut self, id: RegionId) -> io::Result<()> {
+        let r = &self.regions[&id];
+        if r.len > r.live * 2 + COMPACT_SLACK {
+            self.compact(id)?;
+        }
+        Ok(())
+    }
+
+    fn compact(&mut self, id: RegionId) -> io::Result<()> {
+        let Some(old) = self.regions.remove(&id) else { return Ok(()) };
+        let path = self.path(id);
+        let tmp = path.with_extension("lod.tmp");
+        let Region { mut file, index, .. } = old;
+        let mut entries: Vec<(u64, Entry)> = index.into_iter().collect();
+        entries.sort_by_key(|(_, e)| e.off);
+        let mut new_index = HashMap::with_capacity(entries.len());
+        let mut pos = MAGIC.len() as u64;
+        {
+            let mut w = BufWriter::new(File::create(&tmp)?);
+            w.write_all(MAGIC)?;
+            let mut buf = Vec::new();
+            for (k, e) in entries {
+                buf.resize(e.len as usize, 0);
+                file.seek(SeekFrom::Start(e.off))?;
+                file.read_exact(&mut buf)?;
+                w.write_all(&k.to_le_bytes())?;
+                w.write_all(&e.len.to_le_bytes())?;
+                w.write_all(&buf)?;
+                new_index.insert(k, Entry { off: pos + REC_HEADER, len: e.len, meta: e.meta });
+                pos += REC_HEADER + e.len as u64;
+            }
+            w.flush()?;
+        }
+        drop(file);
+        fs::rename(&tmp, &path)?;
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let live = new_index.values().map(|e| e.len as u64 + REC_HEADER).sum();
+        if let Some(f) = self.files.get_mut(&id) {
+            self.total = self.total - f.len + pos;
+            f.len = pos;
+        }
+        self.regions.insert(id, Region { file, index: new_index, len: pos, live });
+        Ok(())
+    }
+
+    /// Deletes the least recently used files (never `keep`) until the total is within the budget.
+    fn enforce_budget(&mut self, keep: Option<RegionId>) {
+        while self.budget > 0 && self.total > self.budget {
+            let victim = self.files.iter().filter(|(id, _)| Some(**id) != keep).min_by_key(|(_, f)| f.used).map(|(id, _)| *id);
+            let Some(id) = victim else { break };
+            self.regions.remove(&id);
+            let _ = fs::remove_file(self.path(id));
+            if let Some(f) = self.files.remove(&id) {
+                self.total -= f.len;
+            }
+            self.evicted_files += 1;
+        }
+    }
+}
+
+impl LodStore {
+    /// Opens (creating) the store under `root`. `budget_bytes == 0` means no limit.
+    pub fn open(root: &Path, budget_bytes: u64) -> io::Result<LodStore> {
+        fs::create_dir_all(root)?;
+        let mut found: Vec<(RegionId, u64, std::time::SystemTime)> = Vec::new();
+        for d in fs::read_dir(root)? {
+            let d = d?;
+            if !d.file_type()?.is_dir() {
+                continue;
+            }
+            let dname = d.file_name().to_string_lossy().into_owned();
+            if !dname.starts_with('d') {
+                continue;
+            }
+            for f in fs::read_dir(d.path())? {
+                let f = f?;
+                let fname = f.file_name().to_string_lossy().into_owned();
+                if let Some(id) = RegionId::parse(&dname, &fname) {
+                    let md = f.metadata()?;
+                    found.push((id, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
+                } else if fname.ends_with(".tmp") {
+                    let _ = fs::remove_file(f.path()); // a compaction cut short
+                }
+            }
+        }
+        found.sort_by_key(|(_, _, t)| *t);
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0 };
+        for (id, len, _) in found {
+            inner.clock += 1;
+            inner.total += len;
+            inner.files.insert(id, FileInfo { len, used: inner.clock });
+        }
+        inner.enforce_budget(None);
+        Ok(LodStore { inner: Mutex::new(inner) })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_budget(&self, bytes: u64) {
+        let mut g = self.lock();
+        g.budget = bytes;
+        g.enforce_budget(None);
+    }
+
+    /// Bytes on disk over all region files.
+    pub fn total_bytes(&self) -> u64 {
+        self.lock().total
+    }
+    pub fn file_count(&self) -> usize {
+        self.lock().files.len()
+    }
+    /// Files deleted by the budget since the store was opened.
+    pub fn evicted_files(&self) -> u64 {
+        self.lock().evicted_files
+    }
+
+    /// Header data of a stored section without reading its voxels (the client's "have version" list).
+    pub fn meta(&self, key: SectionKey) -> Option<SectionMeta> {
+        let mut g = self.lock();
+        let id = key.region();
+        match g.ensure_loaded(id) {
+            Ok(true) => g.regions[&id].index.get(&key.raw()).map(|e| e.meta),
+            _ => None,
+        }
+    }
+
+    pub fn contains(&self, key: SectionKey) -> bool {
+        self.meta(key).is_some()
+    }
+
+    /// The stored section, or `None` when absent. A record that no longer decodes is dropped (the store heals itself) and reads as absent.
+    pub fn get(&self, key: SectionKey) -> io::Result<Option<Section>> {
+        let bytes = {
+            let mut g = self.lock();
+            let id = key.region();
+            if !g.ensure_loaded(id)? {
+                return Ok(None);
+            }
+            let Some(e) = g.regions[&id].index.get(&key.raw()).copied() else { return Ok(None) };
+            let mut buf = vec![0u8; e.len as usize];
+            let r = g.regions.get_mut(&id).unwrap();
+            r.file.seek(SeekFrom::Start(e.off))?;
+            r.file.read_exact(&mut buf)?;
+            g.touch(id);
+            buf
+        };
+        match codec::decode(key, &bytes) {
+            Ok(s) => Ok(Some(s)),
+            Err(_) => {
+                let _ = self.lock().remove_key(key);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Stores a section (replacing any older one). An all-air section is removed instead (empty sections do not exist). Returns false when
+    /// nothing was written because the stored copy has the same version, source and stamp.
+    pub fn put(&self, s: &Section) -> io::Result<bool> {
+        let key = s.key;
+        if s.is_all_air() {
+            return self.remove(key);
+        }
+        if self.meta(key) == Some(s.meta()) {
+            return Ok(false);
+        }
+        let payload = codec::encode(s);
+        let mut rec = Vec::with_capacity(12 + payload.len());
+        rec.extend_from_slice(&key.raw().to_le_bytes());
+        rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&payload);
+        let id = key.region();
+        let mut g = self.lock();
+        g.ensure_region(id)?;
+        let at = g.append(id, &rec)?;
+        let r = g.regions.get_mut(&id).unwrap();
+        if let Some(old) = r.index.insert(key.raw(), Entry { off: at + REC_HEADER, len: payload.len() as u32, meta: s.meta() }) {
+            r.live -= old.len as u64 + REC_HEADER;
+        }
+        r.live += rec.len() as u64;
+        g.touch(id);
+        g.maybe_compact(id)?;
+        g.enforce_budget(Some(id));
+        Ok(true)
+    }
+
+    pub fn remove(&self, key: SectionKey) -> io::Result<bool> {
+        self.lock().remove_key(key)
+    }
+
+    /// All stored keys of one region file.
+    pub fn region_keys(&self, id: RegionId) -> Vec<SectionKey> {
+        let mut g = self.lock();
+        match g.ensure_loaded(id) {
+            Ok(true) => {
+                let mut v: Vec<SectionKey> = g.regions[&id].index.keys().map(|&k| SectionKey::from_raw(k)).collect();
+                v.sort();
+                v
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every region file that exists.
+    pub fn region_ids(&self) -> Vec<RegionId> {
+        let mut v: Vec<RegionId> = self.lock().files.keys().copied().collect();
+        v.sort();
+        v
+    }
+
+    /// Number of stored sections (loads every index).
+    pub fn section_count(&self) -> usize {
+        self.region_ids().into_iter().map(|id| self.region_keys(id).len()).sum()
+    }
+
+    /// Worldgen config change (PLAN section 6): removes every `Seed` section whose stamp differs from `current` and returns their keys, so
+    /// the caller can regenerate them and rebuild the mips above (`Mixed` sections are left; the pyramid update replaces them).
+    pub fn purge_stale_seed(&self, current: u32) -> io::Result<Vec<SectionKey>> {
+        let mut gone = Vec::new();
+        for id in self.region_ids() {
+            for k in self.region_keys(id) {
+                if let Some(m) = self.meta(k) {
+                    if m.source == Source::Seed && m.stamp != current && self.remove(k)? {
+                        gone.push(k);
+                    }
+                }
+            }
+        }
+        Ok(gone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{table, v, STONE};
+    use crate::voxel::ClassTable;
+
+    fn sect(key: SectionKey, fill: u16, x: usize, t: &ClassTable) -> Section {
+        let mut s = Section::empty(key, Source::Real, 100);
+        for i in 0..8 {
+            s.set((x + i) % 32, i, 3, v(fill));
+        }
+        s.set(0, 31, 0, v(STONE));
+        s.refresh(t);
+        s
+    }
+
+    #[test]
+    fn put_get_round_trip_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let a = sect(SectionKey::new(0, 0, 1, 2, 3), 2, 0, &t);
+        let b = sect(SectionKey::new(0, 1, -20, 0, 40), 1, 5, &t);
+        let c = sect(SectionKey::new(-1, 0, 0, 0, 0), 1, 9, &t);
+        {
+            let st = LodStore::open(dir.path(), 0).unwrap();
+            assert!(st.get(a.key).unwrap().is_none());
+            assert!(st.put(&a).unwrap() && st.put(&b).unwrap() && st.put(&c).unwrap());
+            assert!(st.get(a.key).unwrap().unwrap().same_content(&a));
+            assert_eq!(st.meta(b.key), Some(b.meta()));
+            assert_eq!(st.section_count(), 3);
+        }
+        // a new process: the same data
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert_eq!(st.file_count(), 3);
+        for s in [&a, &b, &c] {
+            let g = st.get(s.key).unwrap().expect("persisted");
+            assert!(g.same_content(s));
+            assert_eq!((g.version(), g.edges()), (s.version(), s.edges()));
+        }
+    }
+
+    #[test]
+    fn block_change_replaces_the_section_and_changes_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let mut s = sect(SectionKey::new(0, 0, 4, 0, 4), 1, 0, &t);
+        st.put(&s).unwrap();
+        let v0 = st.meta(s.key).unwrap().version;
+        assert!(!st.put(&s).unwrap(), "same content: no write");
+        let bytes = st.total_bytes();
+        s.set(10, 10, 10, v(2));
+        s.refresh(&t);
+        assert!(st.put(&s).unwrap());
+        let v1 = st.meta(s.key).unwrap().version;
+        assert_ne!(v0, v1);
+        assert_eq!(st.get(s.key).unwrap().unwrap().get(10, 10, 10), v(2));
+        assert!(st.total_bytes() > bytes);
+        // survives a reopen with the new content
+        drop(st);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert_eq!(st.meta(s.key).unwrap().version, v1);
+        assert_eq!(st.section_count(), 1);
+    }
+
+    #[test]
+    fn all_air_put_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let s = sect(SectionKey::new(0, 0, 0, 0, 0), 1, 0, &t);
+        st.put(&s).unwrap();
+        assert!(st.contains(s.key));
+        let e = Section::empty(s.key, Source::Real, 1);
+        assert!(st.put(&e).unwrap());
+        assert!(!st.contains(s.key));
+        assert!(st.get(s.key).unwrap().is_none());
+        drop(st);
+        assert!(!LodStore::open(dir.path(), 0).unwrap().contains(s.key), "the tombstone persists");
+    }
+
+    #[test]
+    fn torn_tail_is_cut_and_garbage_is_compacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let mut s = sect(k, 1, 0, &t);
+        let other = sect(SectionKey::new(0, 0, 1, 0, 0), 2, 0, &t);
+        st.put(&other).unwrap();
+        // rewrite one key many times: the file must not grow without bound
+        let mut max = 0;
+        for i in 0..600u32 {
+            s.set((i % 32) as usize, (i / 32 % 32) as usize, 7, v(1 + (i % 2) as u16));
+            s.refresh(&t);
+            st.put(&s).unwrap();
+            max = max.max(st.total_bytes());
+        }
+        let live = codec::encode(&s).len() as u64 + codec::encode(&other).len() as u64 + 40;
+        assert!(st.total_bytes() < live * 2 + COMPACT_SLACK + 4096, "compaction keeps the file near its live size ({} vs {live})", st.total_bytes());
+        assert!(max < 20 * live + COMPACT_SLACK, "growth stayed bounded ({max})");
+        assert!(st.get(k).unwrap().unwrap().same_content(&s));
+        assert!(st.get(other.key).unwrap().unwrap().same_content(&other));
+        drop(st);
+        // cut the file in the middle of the last record
+        let path = dir.path().join(k.region().rel_path());
+        let len = fs::metadata(&path).unwrap().len();
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(len - 5).unwrap();
+        drop(f);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        // the torn record is gone (an older copy of the key may win), nothing panics, the file was cut at a record boundary, and it is writable
+        let n = st.section_count();
+        assert!((1..=2).contains(&n), "got {n} sections");
+        assert!(fs::metadata(&path).unwrap().len() < len - 5);
+        st.put(&s).unwrap();
+        assert!(st.get(k).unwrap().unwrap().same_content(&s));
+    }
+
+    #[test]
+    fn corrupt_record_heals() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let s = sect(SectionKey::new(0, 0, 0, 0, 0), 1, 0, &t);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        st.put(&s).unwrap();
+        drop(st);
+        // flip bytes in the payload (after the 11-byte header) of the only record
+        let path = dir.path().join(s.key.region().rel_path());
+        let mut data = fs::read(&path).unwrap();
+        let n = data.len();
+        for b in &mut data[8 + 12 + codec::HEADER_LEN..n] {
+            *b ^= 0xFF;
+        }
+        fs::write(&path, &data).unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert!(st.contains(s.key), "the header is intact, the index lists it");
+        assert!(st.get(s.key).unwrap().is_none(), "but it does not decode");
+        assert!(!st.contains(s.key), "and the bad record is dropped");
+    }
+
+    #[test]
+    fn foreign_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let path = dir.path().join(k.region().rel_path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"not a lod file at all").unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert!(st.get(k).unwrap().is_none());
+        let s = sect(k, 1, 0, &t);
+        st.put(&s).unwrap();
+        assert!(st.get(k).unwrap().unwrap().same_content(&s));
+    }
+
+    #[test]
+    fn lru_budget_deletes_the_oldest_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        // four sections in four regions (L4 sections are one a region)
+        let keys: Vec<SectionKey> = (0..4).map(|i| SectionKey::new(0, 4, i, 0, 0)).collect();
+        let secs: Vec<Section> = keys.iter().map(|&k| sect(k, 1, k.x() as usize, &t)).collect();
+        let one = (codec::encode(&secs[0]).len() + 12 + 8) as u64;
+        let st = LodStore::open(dir.path(), one * 3 + one / 2).unwrap();
+        for s in &secs[..3] {
+            st.put(s).unwrap();
+        }
+        assert_eq!(st.file_count(), 3);
+        // touch region 0 so region 1 is the oldest
+        assert!(st.get(keys[0]).unwrap().is_some());
+        st.put(&secs[3]).unwrap();
+        assert_eq!(st.file_count(), 3);
+        assert_eq!(st.evicted_files(), 1);
+        assert!(st.contains(keys[0]) && st.contains(keys[2]) && st.contains(keys[3]));
+        assert!(!st.contains(keys[1]), "the least recently used file went");
+        assert!(st.total_bytes() <= one * 3 + one / 2);
+        // shrinking the budget evicts more, but the data on disk is consistent after a reopen
+        st.set_budget(one + one / 2);
+        assert_eq!(st.file_count(), 1);
+        drop(st);
+        assert_eq!(LodStore::open(dir.path(), 0).unwrap().file_count(), 1);
+    }
+
+    #[test]
+    fn purge_stale_seed_returns_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let mut seed_old = sect(SectionKey::new(0, 0, 0, 0, 0), 1, 0, &t);
+        seed_old.source = Source::Seed;
+        seed_old.stamp = 5;
+        let mut seed_new = sect(SectionKey::new(0, 0, 1, 0, 0), 1, 1, &t);
+        seed_new.source = Source::Seed;
+        seed_new.stamp = 6;
+        let mut real = sect(SectionKey::new(0, 0, 2, 0, 0), 1, 2, &t);
+        real.stamp = 1;
+        for s in [&seed_old, &seed_new, &real] {
+            st.put(s).unwrap();
+        }
+        let gone = st.purge_stale_seed(6).unwrap();
+        assert_eq!(gone, vec![seed_old.key]);
+        assert!(!st.contains(seed_old.key) && st.contains(seed_new.key) && st.contains(real.key));
+    }
+
+    #[test]
+    fn concurrent_use_from_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = std::sync::Arc::new(table());
+        let st = std::sync::Arc::new(LodStore::open(dir.path(), 0).unwrap());
+        let hs: Vec<_> = (0..4)
+            .map(|w| {
+                let (st, t) = (st.clone(), t.clone());
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        let s = sect(SectionKey::new(0, 0, w * 3 + i % 3, 0, i / 3), 1, i as usize, &t);
+                        st.put(&s).unwrap();
+                        assert!(st.get(s.key).unwrap().unwrap().same_content(&s));
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert!(st.section_count() > 0);
+    }
+}
