@@ -56,17 +56,19 @@ fn node_has(level: u32, x: i32, z: i32) -> bool {
     let k0 = bitcast<u32>(x);
     let k1 = (bitcast<u32>(z) & 0xFFFFFFu) | (level << 24u) | 0x80000000u;
     var i = node_hash(level, x, z);
+    var found = false;
     for (var n = 0u; n < MAX_PROBES; n++) {
         let c1 = nodes[i * 2u + 1u];
         if (c1 == k1 && nodes[i * 2u] == k0) {
-            return true;
+            found = true;
+            break;
         }
         if (c1 == 0u) {
-            return false;
+            break;
         }
         i = (i + 1u) & NODE_MASK;
     }
-    return false;
+    return found;
 }
 
 // the horizontal distance from the camera to the column node's square
@@ -96,64 +98,37 @@ fn exempt(level: u32, nx: i32, nz: i32) -> bool {
     return node_dist(level, nx, nz) > u.sel.y;
 }
 
+// the node splits into its children: a voxel is too big for the quality at its nearest point, and every child is ready or not needed
 fn refines(level: u32, nx: i32, nz: i32) -> bool {
-    if (level == 0u || accepted(level, node_dist(level, nx, nz))) {
-        return false;
-    }
+    var ok = level != 0u && !accepted(level, node_dist(level, nx, nz));
     for (var c = 0u; c < 4u; c++) {
-        let cx = nx * 2 + i32(c & 1u);
-        let cz = nz * 2 + i32(c >> 1u);
-        if (!(node_has(level - 1u, cx, cz) || exempt(level - 1u, cx, cz))) {
-            return false;
+        if (ok) {
+            let cx = nx * 2 + i32(c & 1u);
+            let cz = nz * 2 + i32(c >> 1u);
+            ok = node_has(level - 1u, cx, cz) || exempt(level - 1u, cx, cz);
         }
     }
-    return true;
+    return ok;
 }
 
 // the node is the one drawn over its ground: ready, not refined, and every ancestor refined
 fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
-    if (u.selu.w == 1u) {
-        return node_has(level, nx, nz);
-    }
-    if (u.selu.w == 3u) {
-        return node_dist(level, nx, nz) > 0.0;
-    }
-    if (u.selu.w == 4u) {
-        return accepted(level, node_dist(level, nx, nz));
-    }
-    if (u.selu.w == 5u) {
-        return exempt(level, nx, nz);
-    }
-    if (u.selu.w == 6u) {
-        var all = true;
-        for (var c = 0u; c < 4u; c++) {
-            if (!node_has(level, nx * 2 + i32(c & 1u), nz * 2 + i32(c >> 1u))) {
-                all = false;
-            }
-        }
-        return all;
-    }
-    if (u.selu.w == 7u) {
-        return refines(level, nx, nz);
-    }
-    if (u.selu.w == 2u) {
-        return node_has(level, nx, nz) && !refines(level, nx, nz);
-    }
-    if (!node_has(level, nx, nz) || refines(level, nx, nz)) {
-        return false;
+    var ok = node_has(level, nx, nz);
+    if (ok) {
+        ok = !refines(level, nx, nz);
     }
     var l = level;
     var x = nx;
     var z = nz;
-    while (l < u.selu.y) {
-        l += 1u;
-        x = x >> 1u;
-        z = z >> 1u;
-        if (!refines(l, x, z)) {
-            return false;
+    for (var k = 0u; k < 8u; k++) {
+        if (ok && l < u.selu.y) {
+            l += 1u;
+            x = x >> 1u;
+            z = z >> 1u;
+            ok = refines(l, x, z);
         }
     }
-    return true;
+    return ok;
 }
 
 @compute @workgroup_size(64)

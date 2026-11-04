@@ -144,7 +144,7 @@ impl CullPass {
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, 0.0, 0.0] {
             put(v.to_bits());
         }
-        for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), std::env::var("MC_LOD_DBG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)] {
+        for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), 0] {
             put(v);
         }
         for v in sel.cover.unwrap_or([0; 4]) {
