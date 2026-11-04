@@ -299,7 +299,7 @@ mod real {
 
 #[cfg(feature = "vulkan")]
 pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
-#[cfg(test)]
+#[cfg(all(test, feature = "vulkan"))]
 pub use real::selection_of;
 
 #[cfg(not(feature = "vulkan"))]
