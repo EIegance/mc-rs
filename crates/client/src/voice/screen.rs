@@ -102,6 +102,10 @@ const G_MEMBER_ROWS: usize = 6;
 const G_MEMBER_PITCH: i32 = 11;
 const G_LEAVE_Y: i32 = 152;
 
+// (the form's first rows and the group view's title lines do not overlap)
+const _: () = assert!(G_NAME_LABEL + 9 <= G_NAME_Y && G_NAME_Y + 20 <= G_PW_LABEL && G_PW_LABEL + 9 <= G_PW_Y && G_PW_Y + 20 <= G_KIND_Y);
+const _: () = assert!(G_TITLE_Y + 12 + 9 <= G_MEMBERS_Y);
+
 // ---- the pure parts ---------------------------------------------------------------------------------------------------------------------
 
 /// The left edge of the left column for a window `width` wide.
@@ -888,10 +892,8 @@ mod tests {
         // the form: label, field, label, field, type, Create / Join, refusal, two hint lines
         let form = [G_NAME_LABEL, G_NAME_Y, G_PW_LABEL, G_PW_Y, G_KIND_Y, G_ROW_Y, G_NOTICE_Y, G_HINT_Y];
         assert!(form.windows(2).all(|w| w[1] > w[0]));
-        assert!(G_NAME_LABEL + 9 <= G_NAME_Y && G_NAME_Y + 20 <= G_PW_LABEL && G_PW_LABEL + 9 <= G_PW_Y && G_PW_Y + 20 <= G_KIND_Y);
         assert!(G_KIND_Y + 20 <= G_ROW_Y && G_ROW_Y + 20 <= G_NOTICE_Y && G_NOTICE_Y + 9 <= G_HINT_Y && G_HINT_Y + 18 <= limit);
         // the group view: title lines, the members, Leave
-        assert!(G_TITLE_Y + 12 + 9 <= G_MEMBERS_Y);
         assert!(G_MEMBERS_Y + (G_MEMBER_ROWS as i32 + 1) * G_MEMBER_PITCH <= G_LEAVE_Y && G_LEAVE_Y + 20 <= limit);
         // three tabs of 100 px and a 2 px gap in a 320 px window
         let t0 = 320 / 2 - 100 - 50 - 2;
