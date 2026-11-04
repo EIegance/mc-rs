@@ -294,6 +294,9 @@ struct Pending {
     data: Arc<CompactLayer>,
     /// The palette form to upload instead of `data.bytes`, with the word offset of its palette (SOD-5; None: the 28-byte vertices).
     form: Option<(Arc<PaletteForm>, u32)>,
+    /// The translucent sort's new order of a layer already in its place (`Terrain::resort_section_id`): the old order stays drawable until the copy
+    /// (the transfers wait for the earlier frames' reads), so the section is not left out of the frames before it like a new upload.
+    resort: bool,
 }
 
 impl Pending {
@@ -320,6 +323,8 @@ struct QueuedPass {
     draws: Vec<u32>,
     /// A translucent colour pass without depth writes (pipeline variant [`VARIANT_NO_DEPTH`]).
     no_depth: bool,
+    /// With `no_depth`: the back faces are culled too (the translucent sort, pipeline variant [`VARIANT_SORTED`]).
+    cull: bool,
     /// The GPU culling recorded for this pass (VK11): its draws replace the CPU draw list.
     plan: Option<PassPlan>,
 }
@@ -394,6 +399,8 @@ struct Inner {
     dyn_lights: Option<Arc<DynLights>>,
     /// The translucent colour passes queued from now on draw without depth writes (`Terrain::set_translucent_no_depth`: the stained glass frames).
     translucent_no_depth: bool,
+    /// The translucent colour passes queued from now on cull the back faces (`Terrain::set_translucent_cull`: the translucent sort).
+    translucent_cull: bool,
     /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
     pal: Buf,
     pal_capacity: u32,
@@ -516,6 +523,9 @@ const VARIANT_SOLID: u8 = 3;
 
 /// The pipeline variant of the translucent colour pass without depth writes (stained glass in view): blend on, depth test on, no depth write.
 const VARIANT_NO_DEPTH: u8 = 4;
+
+/// The pipeline variant of the translucent sort's colour pass (`translucent_sort`): blend on, depth test on, no depth write, back faces culled.
+const VARIANT_SORTED: u8 = 5;
 
 /// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only, [`VARIANT_SOLID`] the opaque layer's solid quads.
 fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
@@ -743,6 +753,21 @@ impl Terrain {
     /// drawn far to near without the depth-only pass (see the game's `WorldRenderer::render_pass`), and a nearer quad must not hide the one behind it.
     pub fn set_translucent_no_depth(&self, on: bool) {
         self.lock().translucent_no_depth = on;
+    }
+
+    /// The translucent colour passes queued from now on (until the next call) cull the back faces as well (with [`Terrain::set_translucent_no_depth`]:
+    /// the translucent sort's colour pass, whose quads come back to front).
+    pub fn set_translucent_cull(&self, on: bool) {
+        self.lock().translucent_cull = on;
+    }
+
+    /// The translucent sort: layer 1 of the section uploaded under client id `id` as `key` is now `layer`, the same quads in another order. The
+    /// vertices go to the place the layer has (the palette too: the same values); nothing happens when the section was replaced or removed since,
+    /// or when the layer is not of the same size.
+    pub fn resort_section_id(&self, id: u32, key: SectionKey, layer: Arc<CompactLayer>) {
+        let mut g = self.lock();
+        let Some(slot) = g.ids.get(id as usize).and_then(|h| h[1].checked_sub(1)) else { return };
+        g.resort_layer(slot, key, 1, layer);
     }
 
     /// Queues one pass for the frame: the section handles of `layer`, in the order they are to be drawn (the game's sort order).
@@ -1071,6 +1096,7 @@ impl Inner {
             table_entries: INITIAL_TABLE_ENTRIES,
             dyn_lights: None,
             translucent_no_depth: false,
+            translucent_cull: false,
             pal: Buf::new(
                 &dev,
                 "terrain palettes",
@@ -1353,10 +1379,39 @@ impl Inner {
             let Some(data) = data else { continue };
             let place = self.book.section(ins.slot).and_then(|r| r.places[l]).expect("an inserted layer has a place");
             self.max_quads = self.max_quads.max(data.quads);
-            self.pending.push(Pending { slot: ins.slot, layer: l, first: place.first, data, form: forms[l].take() });
+            self.pending.push(Pending { slot: ins.slot, layer: l, first: place.first, data, form: forms[l].take(), resort: false });
             handles[l] = ins.slot + 1;
         }
         handles
+    }
+
+    /// [`Terrain::resort_section_id`] of the section in `slot`: false when it is not `key`'s, or the layer does not fit its place.
+    fn resort_layer(&mut self, slot: u32, key: SectionKey, l: usize, data: Arc<CompactLayer>) -> bool {
+        if self.book.slot_of(key) != Some(slot) {
+            return false;
+        }
+        let Some(rec) = self.book.section(slot) else { return false };
+        let Some(place) = rec.places[l] else { return false };
+        if data.vertex_count() != place.count {
+            return false;
+        }
+        let form = if self.palette {
+            let f = data.palette.clone().unwrap_or_else(|| Arc::new(vertex::encode_palette(&data.bytes)));
+            match rec.pal[l] {
+                Some(p) if p.count == f.values.len() as u32 => Some((f, p.first)),
+                _ => return false,
+            }
+        } else {
+            None
+        };
+        if let Some(ck) = self.check.as_mut() {
+            ck.data.insert((slot, l), (data.clone(), form.as_ref().map(|f| f.0.clone())));
+        }
+        // (a first upload of the layer that has not been copied yet: this one replaces it and is not drawn before it is copied either)
+        let fresh = self.pending.iter().any(|p| p.slot == slot && p.layer == l && !p.resort);
+        self.pending.retain(|p| !(p.slot == slot && p.layer == l));
+        self.pending.push(Pending { slot, layer: l, first: place.first, data, form, resort: !fresh });
+        true
     }
 
     /// Switches the vertex form (see [`Terrain::set_vertex_palette`]): every section is removed (its ranges come back once the frames in flight are
@@ -1496,17 +1551,18 @@ impl Inner {
             if self.book.solid_quads() > 0 {
                 // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
                 // The list is copied for the second pass: a pass owns its draws)
-                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), no_depth: false, plan: None });
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
                 if self.passes.len() < MAX_PASSES {
-                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, plan: None });
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
                 }
                 return;
             }
-            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, plan: None });
+            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
             return;
         }
         let no_depth = self.translucent_no_depth && params.layer == 1 && !params.depth_only;
-        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth, plan: None });
+        let cull = no_depth && self.translucent_cull;
+        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth, cull, plan: None });
     }
 
     /// Whether the fragment shader without `discard` gives the picture of the alpha-tested one for the solid quads in a pass over `params`. The meshing
@@ -2299,14 +2355,14 @@ impl Inner {
         // GL: counter-clockwise faces are the front; the pass culls the back faces (layer 0) or nothing (layer 1)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if variant == 0 || variant == VARIANT_SOLID { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(if variant == 0 || variant == VARIANT_SOLID || variant == VARIANT_SORTED { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(variant != VARIANT_NO_DEPTH).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(variant != VARIANT_NO_DEPTH && variant != VARIANT_SORTED).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(variant == 1 || variant == VARIANT_NO_DEPTH)
+            .blend_enable(variant == 1 || variant == VARIANT_NO_DEPTH || variant == VARIANT_SORTED)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
@@ -2441,7 +2497,7 @@ impl Inner {
         }
         let layer = self.passes[i].params.layer;
         // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
         let list = &mut self.scratch.list;
         list.clear();
         let bit = 1u8 << layer;
@@ -2578,7 +2634,7 @@ impl Inner {
         let params = &self.passes[i].params;
         let frustum = Frustum::new(&params.proj, &params.model_view);
         let cam = params.cam;
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
         let regions = self.book.region_slot_count();
         let (state, arenas) = (&mut self.scratch.region_state, &mut self.scratch.region_arena);
         state.clear();
@@ -2736,7 +2792,7 @@ impl Inner {
             return Ok(());
         }
         // sections whose vertices are not in the arena yet (uploaded after this frame's transfers): they are drawn next frame
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
         let slot = target.slot;
         let tag = self.submitted;
         self.slots[slot].ring.begin(&dev, tag);
@@ -2748,7 +2804,12 @@ impl Inner {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let solid = self.passes[i].solid;
             let v = variant(layer, depth_only, solid);
-            let pipeline = self.pipeline(if v == 1 && self.passes[i].no_depth { VARIANT_NO_DEPTH } else { v }, target)?;
+            let v = match (v, self.passes[i].no_depth, self.passes[i].cull) {
+                (1, true, true) => VARIANT_SORTED,
+                (1, true, false) => VARIANT_NO_DEPTH,
+                _ => v,
+            };
+            let pipeline = self.pipeline(v, target)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);

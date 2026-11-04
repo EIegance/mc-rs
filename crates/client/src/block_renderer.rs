@@ -1308,12 +1308,13 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             139 => {
                 if face == 0 { base(self) } else { true }
             }
-            101 | 102 | 202 => {
+            101 | 102 => {
                 if self.world.get_block(x, y, z) == id { false } else { base(self) }
             }
             // stained glass (`bp_stained_glass`): hides its face against glass of the same colour, shows it against another colour
-            // (`BlockStainedGlass.shouldSideBeRendered`: the neighbour's metadata differs -> draw)
-            201 => {
+            // (`BlockStainedGlass.shouldSideBeRendered`: the neighbour's metadata differs -> draw); the stained pane likewise (modern: each colour
+            // is its own block, and a pane hides its face only against a pane of the same block)
+            201 | 202 => {
                 let (sx, sy, sz) = match face {
                     0 => (x, y + 1, z),
                     1 => (x, y - 1, z),
