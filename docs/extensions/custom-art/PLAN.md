@@ -5,7 +5,7 @@ blocks. A easel where you can create painting, picking your size, uploading your
 type of music disk rewriting block where you can upload a sound file to play (all files hosted on the server)."
 
 Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items, recipes, NBT, creative entries, comparator, strip, `ca_enabled`; decisions in
-`docs/decisions/pending/custom-art-a1.md`). A2..A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
+`docs/decisions/pending/custom-art-a1.md`). **A2 done** (branch worktree-agent-a317176f80afa430a: `MCRS|Art` channel + Hello with `ca-enabled`, server store by sha256 in the world folder, quotas, validation thread, client cache + resumable up/downloader, COMPAT 13; `docs/decisions/pending/custom-art-a2.md`). A3..A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
 
 ## 1. What exists today
 
