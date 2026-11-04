@@ -496,14 +496,14 @@ mod tests {
         p.arenas = 3;
         p.segs[1] = [5, 7];
         let b = p.to_bytes();
-        assert_eq!(b.len(), 416);
+        assert_eq!(b.len(), 464);
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(f32::from_bits(w(0)), p.planes[0][0]);
         assert_eq!(w(32), 9, "misc.x = slots");
         assert_eq!(w(34), BINS);
         assert_eq!(w(35), 3);
         assert_eq!(f32::from_bits(w(36)), 1_000_000.0, "range squared");
-        assert_eq!((w(40 + 4), w(40 + 5)), (5, 7), "the segment of arena 1");
+        assert_eq!((w(52 + 4), w(52 + 5)), (5, 7), "the segment of arena 1");
     }
 
     #[test]
@@ -557,6 +557,225 @@ mod tests {
         let r = reference(&table, &p, &NodeSet::default());
         assert!(r.keys[0].is_some());
         assert!(r.keys[1].is_none(), "its nearest point is beyond the range");
+    }
+
+
+    #[test]
+    fn the_node_set_finds_what_it_holds_and_a_removal_does_not_break_a_probe_chain() {
+        // four nodes whose probes start in the same cell
+        let home = node_hash(0, 0, 0);
+        let mut same = vec![(0, 0)];
+        let mut x = 1;
+        while same.len() < 4 {
+            if node_hash(0, x, 0) == home {
+                same.push((x, 0));
+            }
+            x += 1;
+        }
+        let mut set = NodeSet::default();
+        for &(x, z) in &same {
+            assert!(set.insert(0, x, z));
+        }
+        assert_eq!(set.len(), 4);
+        set.remove(0, same[1].0, same[1].1);
+        assert!(!set.contains(0, same[1].0, same[1].1));
+        for &i in &[0usize, 2, 3] {
+            assert!(set.contains(0, same[i].0, same[i].1), "{:?} is behind the removed one in the chain", same[i]);
+        }
+        // the removed cell is reused by the next node of the chain
+        assert!(set.insert(0, same[1].0, same[1].1));
+        assert_eq!(set.len(), 4);
+        // the level is part of the key, and so are negative coordinates
+        assert!(!set.contains(1, same[0].0, same[0].1));
+        assert!(set.insert(2, -5, -7));
+        assert!(set.contains(2, -5, -7) && !set.contains(2, -5, 7) && !set.contains(2, 5, -7));
+        set.clear();
+        assert!(set.is_empty() && !set.contains(2, -5, -7));
+    }
+
+    #[test]
+    fn many_inserts_and_removals_rebuild_the_cells_and_lose_nothing() {
+        let mut set = NodeSet::default();
+        for i in 0..12000 {
+            assert!(set.insert((i % 6) as u32, i / 6 - 1000, i % 97));
+        }
+        for i in 0..11000 {
+            set.remove((i % 6) as u32, i / 6 - 1000, i % 97);
+        }
+        // (the tombs pass an eighth of the cells: the next insert rebuilds)
+        for i in 20000..24000 {
+            assert!(set.insert((i % 6) as u32, i / 6 - 1000, i % 97));
+        }
+        for i in 11000..12000 {
+            assert!(set.contains((i % 6) as u32, i / 6 - 1000, i % 97), "{i}");
+        }
+        for i in 0..11000 {
+            assert!(!set.contains((i % 6) as u32, i / 6 - 1000, i % 97));
+        }
+        assert_eq!(set.len(), 5000);
+        // never past half full
+        let mut full = NodeSet::default();
+        let mut n = 0;
+        while full.insert(0, n, 0) {
+            n += 1;
+        }
+        assert_eq!(n as usize, NODE_CAP / 2);
+    }
+
+    #[test]
+    fn changed_cells_are_reported_once_and_sorted() {
+        let mut set = NodeSet::default();
+        set.insert(0, 1, 1);
+        set.insert(0, 2, 1);
+        set.insert(0, 3, 1);
+        let d = set.take_dirty();
+        assert_eq!(d.len(), 3);
+        assert!(d.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(set.take_dirty().is_empty());
+        set.remove(0, 2, 1);
+        let d = set.take_dirty();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].1, [0, TOMB], "a removed cell keeps the probe going");
+    }
+
+    /// A pass with an open frustum and range, looking at nothing in particular: only the hierarchy walk decides.
+    fn walk_pass(cam: [f32; 2], quality: f32, max: f32, cover: Option<[i32; 4]>) -> CullPass {
+        let (cf, fr) = ([cam[0].floor() as i32, 0, cam[1].floor() as i32], [cam[0].fract(), 0.0, cam[1].fract()]);
+        CullPass {
+            planes: [[0.0, 0.0, 0.0, 1.0]; 6],
+            cam_floor: cf,
+            cam_frac: fr,
+            slots: 0,
+            layer: 0,
+            arenas: 1,
+            max_distance: 1e9,
+            select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max },
+            segs: [[0; 2]; MAX_LAYER_ARENAS],
+        }
+    }
+
+    /// The tree below one top-level node, to a fixed depth, as ready nodes.
+    fn all_nodes(top_x: i32, top_z: i32, depth: u32) -> Vec<(u32, i32, i32)> {
+        let mut out = vec![(5u32, top_x, top_z)];
+        let mut layer = out.clone();
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for (l, x, z) in layer {
+                for c in 0..4 {
+                    next.push((l - 1, x * 2 + (c & 1), z * 2 + (c >> 1)));
+                }
+            }
+            out.extend(next.iter().copied());
+            layer = next;
+        }
+        out
+    }
+
+    fn kept(p: &CullPass, set: &NodeSet, nodes: &[(u32, i32, i32)]) -> Vec<(u32, i32, i32)> {
+        nodes.iter().copied().filter(|&(l, x, z)| p.keeps_node(set, l, x, z)).collect()
+    }
+
+    #[test]
+    fn the_walk_splits_nodes_near_the_camera_and_keeps_coarse_ones_far_away() {
+        let nodes = all_nodes(0, 0, 5);
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        // the camera in the corner of the top node: quality 2 px, a voxel of level L is fine from 385 * 2^L blocks
+        let p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        let k = kept(&p, &set, &nodes);
+        // the tree reaches level 0, so the nearest ground is level 0 and the farthest corner of the top node is coarser
+        assert!(k.iter().any(|n| n.0 == 0 && n.1 == 0 && n.2 == 0), "the node under the camera is level 0");
+        let far = k.iter().filter(|n| n.0 >= 1).count();
+        assert!(far > 0);
+        // exactly one kept node over every sampled point of the top node (1024 x 1024 blocks)
+        for z in (0..1024).step_by(37) {
+            for x in (0..1024).step_by(41) {
+                let over = k.iter().filter(|&&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz).count();
+                assert_eq!(over, 1, "({x}, {z}): {over} kept nodes");
+            }
+        }
+        // a node is only kept where its level fits: never finer or coarser than the rule says
+        for &(l, nx, nz) in &k {
+            let d = node_dist(l, nx, nz, p.cam_floor, p.cam_frac);
+            assert!(l == 0 || p.accepted(l, d), "{l} {nx} {nz} at {d}");
+        }
+        // camera at the middle of the world far away: only the top level is kept
+        let far_cam = walk_pass([1_000_000.0, 1_000_000.0], 2.0, 4000.0, None);
+        let k = kept(&far_cam, &set, &nodes);
+        assert_eq!(k, vec![(5, 0, 0)], "far away the top node alone");
+    }
+
+    #[test]
+    fn an_unready_child_keeps_the_parent_and_there_is_never_a_hole_or_an_overlap() {
+        let nodes = all_nodes(0, 0, 5);
+        let p = walk_pass([300.5, 400.5], 2.0, 4000.0, None);
+        // every third level-0..2 node is not ready (the ancestors up the chain are): whatever is missing, the parent draws
+        for modulus in [2usize, 3, 7] {
+            let mut set = NodeSet::default();
+            for (i, &(l, x, z)) in nodes.iter().enumerate() {
+                if l >= 3 || i % modulus != 0 {
+                    set.insert(l, x, z);
+                }
+            }
+            let k = kept(&p, &set, &nodes);
+            for z in (0..1024).step_by(29) {
+                for x in (0..1024).step_by(31) {
+                    let over = k.iter().filter(|&&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz).count();
+                    // (a point whose own chain has an unready node all the way to a ready ancestor is covered by that ancestor; points where the
+                    // finest ready node's parent chain is complete are covered once)
+                    assert!(over <= 1, "overlap at ({x}, {z}) with 1 in {modulus} unready");
+                }
+            }
+            // with every ancestor ready down to level 3 there is always something at level 3 or finer: no point is bare
+            for z in (0..1024).step_by(29) {
+                for x in (0..1024).step_by(31) {
+                    assert!(k.iter().any(|&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz), "hole at ({x}, {z}) with 1 in {modulus} unready");
+                }
+            }
+        }
+        // nothing ready: nothing drawn
+        assert!(kept(&p, &NodeSet::default(), &nodes).is_empty());
+    }
+
+    #[test]
+    fn nodes_under_the_real_chunks_or_out_of_range_need_no_children_to_split_their_parent() {
+        // the top node splits when its voxels are too big: near the camera that needs all four children; the one wholly under the cover is never loaded
+        let mut nodes = all_nodes(0, 0, 1);
+        // the cover takes the (0, 0) child of level 4 (blocks 0..512)
+        let cover = Some([0, 0, 512, 512]);
+        nodes.retain(|&(l, x, z)| !(l == 4 && x == 0 && z == 0));
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        // far away and fast (8 px): level 5 voxels (32 blocks) are fine from 32 * 771 / 8 = 3084 blocks; the camera is 1000 blocks away so it splits
+        let p = walk_pass([1500.5, 700.5], 8.0, 4000.0, cover);
+        assert!(p.refines(&set, 5, 0, 0), "three children ready, the fourth under the cover");
+        let mut without_cover = p.clone();
+        without_cover.select.cover = None;
+        assert!(!without_cover.refines(&set, 5, 0, 0), "without the cover the missing child holds the parent back");
+        // out of range counts too
+        let mut short = p.clone();
+        short.select.cover = None;
+        short.select.max_distance = 100.0;
+        assert!(short.refines(&set, 5, 0, 0), "the missing child (blocks 0..512) is beyond a range of 100 from the camera");
+    }
+
+    #[test]
+    fn selection_disabled_keeps_every_candidate_and_enabled_needs_the_chain_ready() {
+        let table = vec![entry(-256, 0, 0, 3, P(0, 0, 5), P(0, 0, 0))];
+        let mut p = walk_pass([100.5, 100.5], 2.0, 4000.0, None);
+        p.slots = 1;
+        p.select.enabled = false;
+        assert!(reference(&table, &p, &NodeSet::default()).keys[0].is_some());
+        p.select.enabled = true;
+        assert!(reference(&table, &p, &NodeSet::default()).keys[0].is_none(), "enabled and the node is not ready: not drawn");
+        let mut set = NodeSet::default();
+        set.insert(3, -1, 0);
+        // (ready alone is not enough: its ancestors must split, and they are not there)
+        assert!(reference(&table, &p, &set).keys[0].is_none());
     }
 
     #[test]

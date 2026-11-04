@@ -3661,8 +3661,13 @@ impl Game {
         } else {
             // LOD L3 (not vanilla): while the distant terrain is drawn the fog of the real chunks moves out to where it ends, so the real chunks' edge is not
             // fogged (the sky's own fog, mode -1, stays on the render distance)
+            // (it moves out over a second and a half when the distant terrain comes in or goes: `lod_draw::fog_ease`)
             let lod_fog = if mode >= 0 { crate::lod_draw::fog_extent() } else { None };
-            let normal_far = lod_fog.map_or(self.fog_far_blocks(ctx) as f32, |e| (self.fog_far_blocks(ctx) as f32).max(e));
+            let lod_ease = crate::lod_draw::fog_ease();
+            let normal_far = lod_fog.map_or(self.fog_far_blocks(ctx) as f32, |e| {
+                let vanilla = self.fog_far_blocks(ctx) as f32;
+                vanilla + (vanilla.max(e) - vanilla) * lod_ease
+            });
             let mut var10 = normal_far;
             let has_fog = !self.flat_world();
             if has_fog && !creative {
@@ -3708,7 +3713,7 @@ impl Game {
                     match plan {
                         crate::fog_options::FogPlan::Vanilla => {
                             // (the distant terrain: the fog starts at 75 % of its distance, PLAN section 5 `lod_fog` Far)
-                            let start = if lod_fog.is_some() { var10 * 0.75 } else { var10 * 0.25 };
+                            let start = if lod_fog.is_some() { var10 * (0.25 + 0.5 * lod_ease) } else { var10 * 0.25 };
                             gl::Fogf(gl::FOG_START, start);
                             gl::Fogf(gl::FOG_END, var10);
                             rec = (crate::terrain_sink::FogKind::Linear, start, var10, 0.0);

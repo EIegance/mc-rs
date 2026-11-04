@@ -419,6 +419,14 @@ impl LodRenderer {
         }
     }
 
+    /// Tests: the section table as the CPU keeps it (up to the highest slot in use), the ready nodes and the slot count.
+    pub fn debug_snapshot(&self) -> (Vec<[u32; ENTRY_WORDS]>, NodeSet, u32) {
+        let g = self.lock();
+        let mut table = g.shadow.clone();
+        table.resize(g.next_slot as usize, [0; ENTRY_WORDS]);
+        (table, g.nodes.clone(), g.next_slot)
+    }
+
     /// Tests: the control words and commands of the last finished pass of `(slot, layer)` (needs [`LodRenderer::set_gpu_readback`]).
     pub fn gpu_pass(&self, slot: usize, layer: usize) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
         self.lock().gpu.as_ref()?.read_full(slot, layer)
@@ -428,6 +436,10 @@ impl LodRenderer {
     /// the frame that used the slot before).
     pub fn refresh_stats(&self, slot: usize, layer: usize, stats: &mut LodStats) {
         let g = self.lock();
+        // (a pass that was not prepared in the newest frame, e.g. nothing was resident, left nothing to read)
+        if g.plans[slot % FRAME_SLOTS][layer.min(1)].serial != g.serial {
+            return;
+        }
         if let (true, Some(gpu)) = (g.gpu_on, g.gpu.as_ref()) {
             let (tested, visible, quads) = gpu.read_stats(slot, layer);
             stats.sections = tested;
