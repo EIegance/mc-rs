@@ -446,6 +446,8 @@ impl Remote {
     }
 
     fn start(conn: Connection, phase: Phase, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
+        // (VOICE: the voice session of an earlier connection is over)
+        crate::voice::net::reset();
         // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
         mc_core::menu::set_craft_shift_announced(false);
         Remote {
@@ -630,6 +632,27 @@ impl Remote {
         self.pace_ready = self.pace_pending.take();
     }
 
+    /// VOICE: what the voice engine wants to send over this connection (its control messages, the TCP fallback's frames), written now; called every frame
+    /// so the fallback does not wait for a tick. Nothing when voice has no session.
+    pub fn voice_pump(&mut self) {
+        if self.phase != Phase::Play {
+            return;
+        }
+        let (control, tcp) = crate::voice::net::take_outgoing();
+        if control.is_empty() && tcp.is_empty() {
+            return;
+        }
+        for data in control {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_voice::control::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+        for body in tcp {
+            if let Some(f) = mc_net::voice_packet::VoiceFrame::from_mic_payload(&body) {
+                self.conn.send(&f);
+            }
+        }
+        self.conn.flush();
+    }
+
     /// `MCRS|Far` (SRV-RD), once a tick after the packets: tells the server our render distance when it changed, and every 20th tick drops the far
     /// chunks that are beyond it (their events are returned). Nothing without the setting or on a server that runs no far ring.
     pub fn far_tick(&mut self, world: &mut World, center: (i32, i32), render_distance: i32) -> Vec<Event> {
@@ -669,6 +692,10 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            // (VOICE: a client with Voice Chat off does not list the channel, so the server sends it no Hello and its microphone is never opened for a session)
+            if crate::voice::Settings::current().enabled {
+                channels.push(mc_voice::control::CHANNEL);
+            }
             // (SRV-RD: a client with Far Chunks off does not list it, and the server sends it no far chunk)
             if crate::ext_options::current().far_chunks {
                 channels.push(mc_net::far_ring::CHANNEL);
@@ -1369,6 +1396,11 @@ impl Remote {
                     ev.push(Event::Sleep { id: p.id, x: p.x, y: p.y, z: p.z });
                 }
             }
+            // VOICE: a frame of the TCP fallback (only a server that has our session sends it); handed to the voice engine
+            248 => {
+                let p: mc_net::voice_packet::VoiceFrame = raw.parse();
+                crate::voice::net::on_tcp_voice(p.to_voice_payload());
+            }
             247 if self.proto2.is_some() => {
                 let p: mc_net::proto2::EffectV2 = raw.parse();
                 ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
@@ -1585,6 +1617,12 @@ impl Remote {
                     // which chunks are far (drawn-only): announced before their chunk packets, or demoted from the real view
                     if let Some(d) = p.data.as_deref() {
                         self.far.message(d);
+                    }
+                }
+                if p.channel.to_string() == mc_voice::control::CHANNEL {
+                    // the server's voice Hello (a message that does not decode is ignored)
+                    if let (Some(d), Some(ip)) = (p.data.as_deref(), self.conn.peer_ip()) {
+                        crate::voice::net::on_control(d, ip);
                     }
                 }
                 if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {

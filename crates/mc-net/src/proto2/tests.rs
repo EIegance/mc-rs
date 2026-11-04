@@ -189,7 +189,8 @@ fn the_v1_packets_keep_their_bytes_and_the_v2_ids_are_registered() {
     for id in 240..=247u8 {
         assert_eq!(crate::create(id).expect("registered").id(), id);
     }
-    assert!(crate::create(248).is_none() && crate::create(239).is_none());
+    // (248 is the voice chat's `VoiceFrame`, not a proto2 packet)
+    assert!(crate::create(249).is_none() && crate::create(239).is_none());
 }
 
 /// The packets whose y already has the range (doubles, fixed-point ints, relative bytes) need no v2 version: they carry y 300 and y -50 as they are.

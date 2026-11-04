@@ -27,6 +27,7 @@ mod fog_curve_screen;
 mod fog_cull;
 mod fog_options;
 mod light_overlay;
+mod lod_cfg;
 mod mip_options;
 mod aa_options;
 mod rod_fix;
@@ -1913,7 +1914,7 @@ impl App {
                     }
                     // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
                     c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
-                    // the orbit camera key (V; ORBIT-CAM, not vanilla): this branch is the game with no screen open
+                    // the orbit camera key (F4; ORBIT-CAM, not vanilla): this branch is the game with no screen open
                     c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
                         if let Some(g) = self.game.as_mut() {
                             g.toggle_orbit();
@@ -2728,7 +2729,7 @@ impl App {
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx);
+        voice::frame(ctx, self.game.as_ref().filter(|_| voice::net::has_session()).and_then(|g| g.voice_places()), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         gpu_timer::begin();
@@ -3001,6 +3002,8 @@ impl App {
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
         self.update_paused();
         frame_log::count("#bt", bench::tick_index());
+        #[cfg(feature = "perf-probe")]
+        profile::poll();
         frame_log::count("#in_frame_us", frame_start.elapsed().as_micros() as u64);
         if bench::finished() {
             event_loop.exit();
@@ -4543,6 +4546,10 @@ impl ApplicationHandler for App {
         res.set_assets_dir(sound::find_assets(&self.jar, &self.game_dir));
         // (BP-6: the backports' folder, for the sprites they add to the block atlas)
         backport::set_root(backport::find_root(&self.jar, &self.game_dir));
+        if self.scene.is_some() {
+            // (a scene has no server to announce the backports: the renderer reads the settings'. Every scene runs with `backports` off: vanilla)
+            mc_core::bp_ext::render::set(backport::current());
+        }
         let local =self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);

@@ -24,7 +24,7 @@ pub struct CaptureConfig {
 
 impl Default for CaptureConfig {
     fn default() -> Self {
-        CaptureConfig { device_rate: 48_000, gain: 1.0, denoise: true, agc: false, bitrate: 24_000, gate: GateConfig::default() }
+        CaptureConfig { device_rate: 48_000, gain: 1.0, denoise: false, agc: false, bitrate: 24_000, gate: GateConfig::default() }
     }
 }
 
@@ -52,11 +52,13 @@ pub struct Capture {
     resampler: Resampler,
     pending: Vec<f32>,
     scratch: Vec<f32>,
-    denoiser: Denoiser,
+    /// Made when noise suppression is on and dropped when it goes off: with it off (the default, user 2026-11-03) there is no RNNoise state and no CPU.
+    denoiser: Option<Denoiser>,
     denoised_last: bool,
     prev: Vec<f32>,
     raw: Vec<f32>,
-    agc: Agc,
+    /// Likewise only while Auto Gain is on.
+    agc: Option<Agc>,
     gate: Gate,
     enc: VoiceEncoder,
     seq: u32,
@@ -69,11 +71,11 @@ impl Capture {
             resampler: Resampler::new(cfg.device_rate, crate::SAMPLE_RATE),
             pending: Vec::new(),
             scratch: Vec::new(),
-            denoiser: Denoiser::new(),
+            denoiser: cfg.denoise.then(Denoiser::new),
             denoised_last: false,
             prev: vec![0.0; FRAME_SAMPLES],
             raw: vec![0.0; FRAME_SAMPLES],
-            agc: Agc::new(),
+            agc: cfg.agc.then(Agc::new),
             gate: Gate::new(cfg.gate),
             enc: VoiceEncoder::new(cfg.bitrate)?,
             seq: 0,
@@ -94,6 +96,20 @@ impl Capture {
             self.enc.set_bitrate(cfg.bitrate)?;
         }
         self.gate.set_config(cfg.gate);
+        // (the optional stages are built when switched on and dropped when switched off)
+        match (cfg.denoise, self.denoiser.is_some()) {
+            (true, false) => {
+                self.denoiser = Some(Denoiser::new());
+                self.denoised_last = false;
+            }
+            (false, true) => self.denoiser = None,
+            _ => {}
+        }
+        match (cfg.agc, self.agc.is_some()) {
+            (true, false) => self.agc = Some(Agc::new()),
+            (false, true) => self.agc = None,
+            _ => {}
+        }
         self.cfg = cfg;
         Ok(())
     }
@@ -136,21 +152,21 @@ impl Capture {
         // the denoiser runs when its answer matters: always in activation mode, in push-to-talk while the gate is open or the key just went down
         let wanted = self.cfg.denoise && !muted && (self.cfg.gate.mode == Mode::Activation || self.gate.is_open() || self.gate.key_wants_open(key_down));
         let mut prob = None;
-        if wanted {
+        if let (true, Some(denoiser)) = (wanted, self.denoiser.as_mut()) {
             if !self.denoised_last {
                 // (cold: let it see the frame before this one first)
                 let mut warm = self.prev.clone();
-                self.denoiser.process(&mut warm);
+                denoiser.process(&mut warm);
             }
-            prob = Some(self.denoiser.process(&mut frame));
+            prob = Some(denoiser.process(&mut frame));
         }
         self.denoised_last = wanted;
         std::mem::swap(&mut self.prev, &mut self.raw);
 
         let event = self.gate.update(GateInput { key_down, muted, level_db, speech_prob: prob });
         let packet = if event.sends() {
-            if self.cfg.agc {
-                self.agc.process(&mut frame);
+            if let Some(agc) = self.agc.as_mut() {
+                agc.process(&mut frame);
             }
             let mut buf = [0u8; MAX_PACKET];
             match self.enc.encode(&frame, &mut buf) {
@@ -266,6 +282,27 @@ mod tests {
         }
         assert_eq!(out.len(), 30 * FRAME_SAMPLES);
         assert!(rms_db(&out[5 * FRAME_SAMPLES..]) > -25.0);
+    }
+
+    #[test]
+    fn noise_suppression_and_auto_gain_are_off_by_default_and_cost_nothing_when_off() {
+        let d = CaptureConfig::default();
+        assert!(!d.denoise && !d.agc);
+        let mut c = Capture::new(d).unwrap();
+        assert!(c.denoiser.is_none() && c.agc.is_none(), "no RNNoise or AGC state is allocated");
+        feed(&mut c, 10, 1.0, 0);
+        for _ in 0..10 {
+            let r = c.next_frame(true, false).unwrap();
+            assert!(r.speech_prob.is_none());
+        }
+        assert!(c.denoiser.is_none() && c.agc.is_none());
+        // switched on live they are built, switched off they are dropped again
+        c.set_config(CaptureConfig { denoise: true, agc: true, ..d }).unwrap();
+        assert!(c.denoiser.is_some() && c.agc.is_some());
+        feed(&mut c, 4, 1.0, 10);
+        assert!(c.next_frame(true, false).unwrap().speech_prob.is_some());
+        c.set_config(d).unwrap();
+        assert!(c.denoiser.is_none() && c.agc.is_none());
     }
 
     #[test]

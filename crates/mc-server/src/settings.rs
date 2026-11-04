@@ -136,6 +136,10 @@ pub struct DedicatedSettings {
     /// Rust clients that are too old for it (announced in the server-list answer, downloaded on the game port before login). Default true; with no
     /// bundle in the folder nothing changes on the wire. Read (and written back) only when the file has it.
     pub serve_client_updates: bool,
+    /// The extension `voice-enabled`, `voice-port`, `voice-range`, `voice-shout-range`, `voice-max-bitrate` (VOICE, not vanilla properties): proximity voice chat.
+    /// Off for a file that lacks `voice-enabled` (an existing server opens no UDP socket after an update; never added to the file); the Server Manager writes
+    /// `voice-enabled=true` into a NEW profile. `voice-port` 0 is the game port's number.
+    pub voice: crate::voice_net::VoiceConfig,
     /// The extension `announce-achievements` (EXT-ACH; not a vanilla property): a player's first achievement is announced in chat to
     /// everyone. Default false (vanilla: no line); read (and written back) only when the file has it.
     pub announce_achievements: bool,
@@ -277,6 +281,16 @@ impl DedicatedSettings {
             DEFAULT_CHUNK_SEND_RATE
         };
         let serve_client_updates = if p.contains("serve-client-updates") { p.get_bool("serve-client-updates", true) } else { true };
+        let voice = {
+            let int = |p: &mut ServerProperties, key: &str, default: i32, lo: i32, hi: i32| if p.contains(key) { p.get_int(key, default).clamp(lo, hi) } else { default };
+            crate::voice_net::VoiceConfig {
+                enabled: p.contains("voice-enabled") && p.get_bool("voice-enabled", false),
+                port: int(p, "voice-port", 0, 0, 65535) as u16,
+                range: int(p, "voice-range", 48, 8, 64),
+                shout_range: int(p, "voice-shout-range", 112, 96, 128),
+                max_bitrate_kbps: int(p, "voice-max-bitrate", 48, 8, 128),
+            }
+        };
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
@@ -343,6 +357,7 @@ impl DedicatedSettings {
             share_skins,
             chunk_send_rate,
             serve_client_updates,
+            voice,
             announce_achievements,
             stats_survival_only,
             fix_traveller_position,
@@ -837,6 +852,26 @@ worldgen-preset=rare-diamonds
 ", true)] {
             let mut p = ServerProperties::from_text(text).unwrap();
             assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).serve_client_updates, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_voice_extension_is_off_without_the_key_clamped_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8\n").unwrap();
+        let v = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice;
+        assert_eq!(v, crate::voice_net::VoiceConfig::default(), "an existing server.properties without the key: voice is off");
+        assert!(!v.enabled && !p.store_text(0).contains("voice-"), "{}", p.store_text(0));
+        let mut p = ServerProperties::from_text(b"voice-enabled=true\n").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice.enabled);
+        let mut p = ServerProperties::from_text(b"voice-enabled=false\nvoice-port=30000\nvoice-range=500\nvoice-shout-range=3\nvoice-max-bitrate=999\n").unwrap();
+        let v = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice;
+        assert_eq!((v.enabled, v.port, v.range, v.shout_range, v.max_bitrate_kbps), (false, 30000, 64, 96, 128));
+        let mut p = ServerProperties::from_text(b"voice-port=70000\nvoice-range=1\n").unwrap();
+        let v = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice;
+        assert_eq!((v.port, v.range), (65535, 8));
+        // the defaults are the registry's
+        for (key, want) in [("voice-enabled", "false"), ("voice-port", "0"), ("voice-range", "48"), ("voice-shout-range", "112"), ("voice-max-bitrate", "48")] {
+            assert_eq!(mc_settings::setting(key).and_then(|r| r.default_value(true, true)), Some(want), "{key}");
         }
     }
 

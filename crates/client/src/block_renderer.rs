@@ -51,6 +51,7 @@ mod connected;
 mod generated;
 mod special;
 mod special2;
+mod stained_pane;
 
 /// `WorldView` as the chunk renderer sees it (`WorldRegion`): blocks, metadata, light colours, biomes.
 pub trait BlockView {
@@ -394,6 +395,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     fluid_cache: Option<FluidCache>,
     /// EXT-CTM: the connected textures the atlas holds (`Atlas::ctm`); `Off` for the original's atlas.
     ctm: crate::ctm::CtmLevel,
+    /// Option `clear_glass_water` (not vanilla, default on): the faces of water against glass and stained glass are left out.
+    clear_glass: bool,
     forced_sprite: Option<&'a Sprite>,
     /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
     piston_head_forced: Option<&'a Sprite>,
@@ -831,6 +834,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             band_memo: std::cell::Cell::new((i32::MIN, 0, 0, false)),
             fluid_cache: None,
             ctm: atlas.ctm,
+            clear_glass: crate::gfx_options::clear_glass_water(),
             forced_sprite: None,
             piston_head_forced: None,
             render_flipped: false,
@@ -1249,6 +1253,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             8 | 9 | 10 | 11 => {
                 let m = self.material_at(x, y, z);
                 if m == material(id) {
+                    false
+                } else if self.clear_glass && matches!(self.world.get_block(x, y, z), 20 | 201) {
+                    // (a glass cube: its own face is drawn, the water's is not, so the glass looks as clear under water as in the air)
                     false
                 } else if face == 1 {
                     true

@@ -46,6 +46,8 @@ pub enum PageId {
     Details,
     /// Video > Fixes: the look fixes that are not vanilla (Slab Shading, Fishing Line, Watertight Seams, Item Model Fix).
     Fixes,
+    /// Distant Terrain (LOD; a hub page, Video > Fog, Sky & Clouds is full and so is Video): the switch, the distance, the detail, the fade, the fog and the cache.
+    DistantTerrain,
     Performance,
     FrameRate,
     Vulkan,
@@ -91,6 +93,8 @@ pub enum PageId {
     MobRules,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
+    /// The dedicated server's proximity voice chat (Server Manager only): the switch, the port and the ranges.
+    VoiceServer,
 }
 
 /// A big scrolling page of the game's settings screen (SET-UI): the user's grouping of every extension setting. The old [`PageId`] tree stays
@@ -145,14 +149,14 @@ impl UiPage {
     /// The category headers of the page, in the order they are listed.
     pub const fn categories(self) -> &'static [&'static str] {
         match self {
-            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Details", "Fixes"],
+            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Distant Terrain", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
-            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates"],
+            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates", "Voice Chat"],
         }
     }
 

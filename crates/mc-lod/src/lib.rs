@@ -1,0 +1,60 @@
+//! LOD slice L1 (`docs/extensions/lod/PLAN.md` sections 3 and 9): the data model of distant terrain **without a renderer and without a
+//! network**. Plain data in, data out, so everything is unit-tested; the voxelizer (L2), the mesher (L3) and the protocol (L5) build on it.
+//!
+//! - [`voxel`]: the `u32` voxel (state 16 | biome 8 | light 8) and the [`ClassTable`] (what a block id looks like from far away).
+//! - [`key`]: [`SectionKey`] (dimension, level, x, y, z packed in a `u64`) and [`RegionId`] (the store's file granularity).
+//! - [`section`]: [`Section`], 32^3 voxels at one level, with its source, stamp, content version and opaque-edge mask.
+//! - [`codec`]: palette + bit-packed indices (+ deflate), the format of the store and (later) the wire.
+//! - [`mip`]: level L+1 from the eight children of level L (the "visible from outside" rule), and the incremental pyramid update.
+//! - [`store`]: one append-log file per 32x32-chunk region with an in-memory index, an LRU byte budget, compaction.
+//! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
+
+pub mod codec;
+pub mod key;
+pub mod mip;
+pub mod pool;
+pub mod section;
+pub mod store;
+pub mod voxel;
+
+pub use codec::CodecError;
+pub use key::{RegionId, SectionKey};
+pub use pool::JobPool;
+pub use section::{Section, SectionMeta, Source};
+pub use store::LodStore;
+pub use voxel::{Class, ClassTable, Voxel};
+
+/// Voxels along one section edge.
+pub const SECTION_DIM: usize = 32;
+/// Voxels in a section.
+pub const SECTION_VOLUME: usize = SECTION_DIM * SECTION_DIM * SECTION_DIM;
+/// The highest level a key can carry (3 bits); the plan builds levels 0..=5 for 80 chunks, 0..=6 covers 256.
+pub const MAX_LEVEL: u8 = 7;
+/// The level the mip pyramid is built up to by default (L5 = 1024 blocks a section).
+pub const DEFAULT_TOP_LEVEL: u8 = 5;
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use crate::voxel::{Class, ClassTable};
+    pub const STONE: u16 = 1;
+    pub const GRASS: u16 = 2;
+    pub const WATER: u16 = 9;
+    pub const LEAVES: u16 = 18;
+    pub const GLASS: u16 = 20;
+    pub const TALLGRASS: u16 = 31;
+    /// A small hand-made classification: stone / grass opaque, water / leaves / glass translucent, tall grass a plant.
+    pub fn table() -> ClassTable {
+        let mut t = ClassTable::new();
+        t.set(STONE, Class::Opaque, false);
+        t.set(GRASS, Class::Opaque, false);
+        t.set(8, Class::Translucent, true);
+        t.set(WATER, Class::Translucent, true);
+        t.set(LEAVES, Class::Translucent, false);
+        t.set(GLASS, Class::Translucent, false);
+        t.set(TALLGRASS, Class::Plant, false);
+        t
+    }
+    pub fn v(id: u16) -> u32 {
+        crate::voxel::pack(id << 4, 1, 0)
+    }
+}

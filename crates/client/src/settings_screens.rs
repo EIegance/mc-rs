@@ -61,6 +61,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     m.extend(crate::inv_sort::words());
     m.extend(crate::orbit_cam::words());
     m.extend(crate::voice::words());
+    m.extend(crate::lod_cfg::words());
     m.extend(crate::backport::words());
     // (the Backports switches, which the launcher also writes: no typed view, the store holds them; absent means on)
     for s in mc_settings::SETTINGS.iter().filter(|s| s.shown == Shown::Launcher) {
@@ -92,7 +93,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::backport::KEYS.contains(&s.key) || s.shown == Shown::Launcher {
+        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || crate::backport::KEYS.contains(&s.key) || s.shown == Shown::Launcher {
             settings_store::with(|st| st.set(s.key, word.as_deref()));
             settings_store::save_if_dirty();
         } else if ext_options::KEYS.contains(&s.key) {

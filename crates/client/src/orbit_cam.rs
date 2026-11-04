@@ -15,11 +15,11 @@
 use crate::settings_store;
 
 /// The index of the key in `GameOptions::keys` (the seventeenth binding, after the light overlay key), its name in options.txt and the LWJGL
-/// code of V. Inventory Sorting's Deposit key is V too: it acts only with a container open, this one only with no screen open, so they never
-/// meet (the Controls screen does not mark the pair as a clash).
+/// code of F4. V was the default until the voice chat took it for push-to-talk (user 2026-11-03); a stored binding that is still the old
+/// default is moved by [`crate::options::migrate_key`].
 pub const KEY_INDEX: usize = 16;
 pub const KEY_NAME: &str = "key.orbitcam";
-pub const DEFAULT_KEY: i32 = 47;
+pub const DEFAULT_KEY: i32 = 62;
 
 /// The registry keys of the extension: they have no typed view, the store holds their words.
 pub const KEYS: [&str; 4] = ["orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov"];
@@ -86,14 +86,6 @@ impl Params {
 /// setting, and not the parity mode that has no extension keys). With a screen open the press belongs to the screen.
 pub fn key_acts(code: i32, orbit_key: i32, no_screen: bool, on: bool) -> bool {
     on && no_screen && code == orbit_key
-}
-
-/// Whether two bindings may hold the same key without the Controls screen marking a clash: the orbit key and Inventory Sorting's Deposit key
-/// are both V by default, and never act together (one in the world with no screen open, the other with a container open).
-pub fn share_a_key(a: &str, b: &str) -> bool {
-    // (the voice chat key, V as well, holds to talk: V1 has no voice session in the world, so nothing meets yet; see docs/decisions/pending/voice-v1.md)
-    let family = [KEY_NAME, crate::inv_sort::DEPOSIT_KEY_NAME, crate::voice::KEY_NAME];
-    a != b && family.contains(&a) && family.contains(&b)
 }
 
 /// The settings now (the store's words, live).
@@ -462,28 +454,31 @@ mod tests {
     }
 
     #[test]
-    fn the_orbit_key_and_the_deposit_key_never_collide() {
+    fn the_default_bindings_never_share_a_key() {
         let dir = std::env::temp_dir().join(format!("mcr-orbit-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let o = crate::options::GameOptions::new(&dir);
-        let orbit = &o.keys[KEY_INDEX];
-        let deposit = &o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX];
-        assert_eq!((orbit.name, orbit.code), (KEY_NAME, 47));
-        assert_eq!(deposit.name, crate::inv_sort::DEPOSIT_KEY_NAME);
-        // both V: allowed only because the Controls screen knows the pair acts in different places
-        assert_eq!(orbit.code, deposit.code);
-        assert!(share_a_key(orbit.name, deposit.name) && share_a_key(deposit.name, orbit.name));
-        // ... and no other pair of default bindings shares a key with either, nor with each other
+        assert_eq!((o.keys[KEY_INDEX].name, o.keys[KEY_INDEX].code), (KEY_NAME, 62), "F4");
+        assert_eq!((o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].name, o.keys[crate::inv_sort::DEPOSIT_KEY_INDEX].code), (crate::inv_sort::DEPOSIT_KEY_NAME, 34), "G");
+        assert_eq!((o.keys[crate::voice::KEY_INDEX].name, o.keys[crate::voice::KEY_INDEX].code), (crate::voice::KEY_NAME, 47), "V");
+        // no two bindings share a key, so the Controls screen marks no clash with the defaults
         for (i, a) in o.keys.iter().enumerate() {
-            for (j, b) in o.keys.iter().enumerate() {
-                if i < j && a.code == b.code {
-                    assert!(share_a_key(a.name, b.name), "{} and {} are both key {}", a.name, b.name, a.code);
-                }
+            for b in &o.keys[i + 1..] {
+                assert_ne!(a.code, b.code, "{} and {} are both key {}", a.name, b.name, a.code);
             }
         }
-        // the orbit key sits right after the light overlay key and before the sorting keys
+        // the orbit key sits right after the light overlay key and before the voice key
         assert_eq!(KEY_INDEX, crate::light_overlay::KEY_INDEX + 1);
         assert_eq!(crate::voice::KEY_INDEX, KEY_INDEX + 1);
+    }
+
+    #[test]
+    fn the_keys_f4_and_g_are_no_other_hotkey_of_the_client() {
+        // F1 59, F2 60, F3 61, F5 63 (hotkeys.rs, the debug screen); F9 67 is the light overlay
+        for taken in [59, 60, 61, 63, 67] {
+            assert_ne!(DEFAULT_KEY, taken);
+            assert_ne!(crate::inv_sort::DEPOSIT_DEFAULT_KEY, taken);
+        }
     }
 
     #[test]

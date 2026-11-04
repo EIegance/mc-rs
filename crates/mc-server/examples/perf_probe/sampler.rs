@@ -92,6 +92,9 @@ extern "system" {
 /// The phase the profiled thread is in (set by the harness), recorded with each sample.
 pub static PHASE: AtomicU32 = AtomicU32::new(0);
 
+/// While false the samplers only follow the thread's cycle counter (no sample): the client opens it at a bench tick (`MC_PROFILE_FROM`).
+pub static GATE: AtomicBool = AtomicBool::new(true);
+
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<Samples>>,
@@ -126,6 +129,10 @@ impl Sampler {
             unsafe { QueryThreadCycleTime(h, &mut last) };
             while !s2.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_micros(period_us));
+                if !GATE.load(Ordering::Relaxed) {
+                    unsafe { QueryThreadCycleTime(h, &mut last) };
+                    continue;
+                }
                 if head.len() == head.capacity() || frames.capacity() - frames.len() < MAX_FRAMES {
                     continue;
                 }

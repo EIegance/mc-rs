@@ -104,7 +104,8 @@ impl World {
             return true;
         }
         let id = self.get_block(x, y, z);
-        id == FENCE || id == NETHER_BRICK_FENCE || id == GLASS || id == COBBLESTONE_WALL
+        // (`bp_stained_glass`: stained glass and its pane hold a torch like glass does, as in modern; the blocks exist only with the switch on)
+        id == FENCE || id == NETHER_BRICK_FENCE || id == GLASS || id == COBBLESTONE_WALL || id == crate::bp_ext::blocks::STAINED_GLASS || id == crate::bp_ext::blocks::STAINED_GLASS_PANE
     }
 
     /// `TorchBlock.canBePlaced`.

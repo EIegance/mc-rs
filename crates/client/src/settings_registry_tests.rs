@@ -15,7 +15,7 @@ const REGISTRY_ONLY: &[&str] = &["option_hints", "tab_ping_number", "bp_modern_f
 /// Whether the code has no typed view of the row: the keys above, and the launcher-only rows (the Backports switches, which the features read
 /// from the store when they are wired, BP-1 onwards).
 fn registry_only(s: &Setting) -> bool {
-    REGISTRY_ONLY.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || s.shown == Shown::Launcher
+    REGISTRY_ONLY.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || s.shown == Shown::Launcher
 }
 
 fn code_keys() -> Vec<String> {

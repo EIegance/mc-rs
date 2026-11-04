@@ -91,6 +91,8 @@ pub fn create(id: u8) -> Option<Box<dyn Packet>> {
         245 => Box::new(proto2::PlaceV2::default()),
         246 => Box::new(proto2::UseBedV2::default()),
         247 => Box::new(proto2::EffectV2::default()),
+        // the voice chat's TCP fallback (VOICE V2)
+        248 => Box::new(crate::voice_packet::VoiceFrame::default()),
         250 => Box::new(packets::CustomPayload::default()),
         252 => Box::new(packets::ClientReply::default()),
         253 => Box::new(packets::Key::default()),

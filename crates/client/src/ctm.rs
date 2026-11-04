@@ -25,25 +25,20 @@ pub enum CtmLevel {
 }
 
 impl CtmLevel {
-    /// `off`, `glass` or `glass+panes` (any case; `glass_panes` / `glass-panes` too).
+    /// The setting is a switch: `off` (also `false`, `no`, `0`) is [`CtmLevel::Off`]; `on` and every old word of the former choice (`pack`, `glass`,
+    /// `glass+panes`, ...) is [`CtmLevel::GlassPanes`], everything together (glass, stained glass, panes, bars and the resource pack's rules). Only
+    /// an empty value is no answer.
     pub fn parse(v: &str) -> Option<CtmLevel> {
         match v.trim().to_ascii_lowercase().as_str() {
+            "" => None,
             "off" | "false" | "no" | "0" => Some(CtmLevel::Off),
-            "pack" | "packs" | "resource pack" => Some(CtmLevel::Pack),
-            "glass" => Some(CtmLevel::Glass),
-            "glass+panes" | "glass_panes" | "glass-panes" | "glass panes" => Some(CtmLevel::GlassPanes),
-            _ => None,
+            _ => Some(CtmLevel::GlassPanes),
         }
     }
 
-    /// The value in the options file.
+    /// The value in the options file (`on` for every level above off).
     pub fn as_str(self) -> &'static str {
-        match self {
-            CtmLevel::Off => "off",
-            CtmLevel::Pack => "pack",
-            CtmLevel::Glass => "glass",
-            CtmLevel::GlassPanes => "glass+panes",
-        }
+        if self == CtmLevel::Off { "off" } else { "on" }
     }
 }
 
@@ -105,12 +100,33 @@ pub fn variant_name(base: &str, k: u8) -> String {
 /// carry on the line of the unconnected side (the neighbouring pixel of that line); where two connected sides meet the corner is transparent too,
 /// unless the diagonal neighbour is not connected: then the original corner pixel stays (the inner-corner dot).
 pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
+    make_variant_with(src, w, k, false)
+}
+
+/// Whether the sprite `base` is a filled tint (a stained glass colour: a translucent colour over the whole face, with a border ring) rather than
+/// a clear sheet with a frame: its tiles are made with [`make_variant_filled`].
+pub fn is_filled(base: &str) -> bool {
+    base.starts_with("bp_glass_") && !base.starts_with("bp_glass_pane_")
+}
+
+/// The tile `k` of a filled tint (stained glass): like [`make_variant`], but a joined border pixel takes the tint of the nearest pixel inside the
+/// border instead of going transparent (which would leave a clear line between two blocks of the same colour). The interior and the border of the
+/// unconnected sides are the sprite's own.
+pub fn make_variant_filled(src: &[u32], w: i32, k: u8) -> Vec<u32> {
+    make_variant_with(src, w, k, true)
+}
+
+fn make_variant_with(src: &[u32], w: i32, k: u8, fill: bool) -> Vec<u32> {
     assert_eq!(src.len(), (w * w) as usize, "a square tile");
     let b = (w / 16).max(1);
     // the pixel of the unconnected line that a corner pixel carries on: the band's own pixel next to the corner, mirrored about the band's inner edge
     let along_left = |p: i32| 2 * b - 1 - p;
     let along_right = |p: i32| 2 * (w - b) - 1 - p;
     let mut out = src.to_vec();
+    // (a removed border pixel: clear, or the tint of the nearest pixel inside the border)
+    let gone = |px: i32, py: i32| -> u32 {
+        if fill { src[(py.clamp(b, w - b - 1) * w + px.clamp(b, w - b - 1)) as usize] } else { 0 }
+    };
     for py in 0..w {
         for px in 0..w {
             let left = px < b;
@@ -125,7 +141,7 @@ pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
             if corner {
                 if hc && vc {
                     if !dot {
-                        out[o] = 0;
+                        out[o] = gone(px, py);
                     }
                 } else if hc {
                     // (the line of the top / bottom border goes on to the edge)
@@ -136,7 +152,7 @@ pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
                     out[o] = src[(sy * w + px) as usize];
                 }
             } else if ((left || right) && hc) || ((top || bottom) && vc) {
-                out[o] = 0;
+                out[o] = gone(px, py);
             }
         }
     }
@@ -227,6 +243,70 @@ mod tests {
         }
     }
 
+    /// A stained glass tile: a translucent tint inside (alpha 0x80), a more opaque border ring (alpha 0xc0).
+    fn stained(rgb: u32) -> Vec<u32> {
+        let mut t = vec![0x8000_0000 | rgb; 256];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                if x == 0 || y == 0 || x == 15 || y == 15 {
+                    t[y * 16 + x] = 0xc000_0000 | rgb;
+                }
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn a_filled_tint_keeps_its_fill_where_the_border_is_joined() {
+        let t = stained(0x3040a0);
+        let fill = 0x8000_0000 | 0x3040a0;
+        let ring = 0xc000_0000 | 0x3040a0;
+        for k in valid_keys() {
+            let v = make_variant_filled(&t, 16, k);
+            for y in 0..16usize {
+                for x in 0..16usize {
+                    let inside = (1..15).contains(&x) && (1..15).contains(&y);
+                    let p = v[y * 16 + x];
+                    if inside {
+                        assert_eq!(p, t[y * 16 + x], "interior ({x}, {y}) of tile {k:02x}");
+                    }
+                    // never clear: every pixel is the tint or its border
+                    assert!(p == fill || p == ring, "({x}, {y}) of tile {k:02x} is {p:08x}");
+                }
+            }
+            // a joined side has no border pixel left (except a dot's corner pixel)
+            let bits = [(LEFT, (0usize, 8usize)), (RIGHT, (15, 8)), (UP, (8, 0)), (DOWN, (8, 15))];
+            for (bit, (x, y)) in bits {
+                assert_eq!(v[y * 16 + x] == fill, k & bit != 0, "side {bit} of tile {k:02x}");
+            }
+        }
+        // no connection: the sprite itself
+        assert_eq!(make_variant_filled(&t, 16, 0), t);
+        // the dot keeps its corner pixel
+        assert_eq!(make_variant_filled(&t, 16, LEFT | UP | DOT_UL)[0], ring);
+        assert_eq!(make_variant_filled(&t, 16, LEFT | UP)[0], fill);
+        // wider borders (32 x 32: 2 pixels)
+        let mut big = vec![0x80112233u32; 32 * 32];
+        for y in 0..32usize {
+            for x in 0..32usize {
+                if x < 2 || y < 2 || x >= 30 || y >= 30 {
+                    big[y * 32 + x] = 0xc0112233;
+                }
+            }
+        }
+        let v = make_variant_filled(&big, 32, 15);
+        assert!(v.iter().all(|&p| p == 0x80112233), "all joined: the tint everywhere");
+    }
+
+    #[test]
+    fn only_the_stained_glass_colours_are_filled_tints() {
+        assert!(is_filled("bp_glass_blue") && is_filled("bp_glass_light_blue"));
+        assert!(!is_filled("glass") && !is_filled("iron_bars") && !is_filled("bp_glass_pane_top_blue"));
+        for n in crate::backport_blocks::stained_glass_sprites() {
+            assert!(is_filled(n), "{n}");
+        }
+    }
+
     #[test]
     fn larger_tiles_use_a_wider_border() {
         // 32 x 32: the border band is 2 pixels
@@ -249,12 +329,14 @@ mod tests {
     #[test]
     fn the_level_reads_its_words() {
         assert_eq!(CtmLevel::parse("off"), Some(CtmLevel::Off));
-        assert_eq!(CtmLevel::parse(" Glass "), Some(CtmLevel::Glass));
-        assert_eq!(CtmLevel::parse("glass+panes"), Some(CtmLevel::GlassPanes));
-        assert_eq!(CtmLevel::parse("glass_panes"), Some(CtmLevel::GlassPanes));
-        assert_eq!(CtmLevel::parse("sometimes"), None);
-        assert_eq!(CtmLevel::parse("pack"), Some(CtmLevel::Pack));
-        for l in [CtmLevel::Off, CtmLevel::Pack, CtmLevel::Glass, CtmLevel::GlassPanes] {
+        assert_eq!(CtmLevel::parse(" On "), Some(CtmLevel::GlassPanes));
+        // (the former choice: every old word but off is on)
+        for old in ["pack", " Glass ", "glass+panes", "glass_panes"] {
+            assert_eq!(CtmLevel::parse(old), Some(CtmLevel::GlassPanes), "{old}");
+        }
+        assert_eq!(CtmLevel::parse(""), None);
+        assert_eq!((CtmLevel::Off.as_str(), CtmLevel::GlassPanes.as_str()), ("off", "on"));
+        for l in [CtmLevel::Off, CtmLevel::GlassPanes] {
             assert_eq!(CtmLevel::parse(l.as_str()), Some(l));
         }
         assert!(CtmLevel::Off < CtmLevel::Pack && CtmLevel::Pack < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);

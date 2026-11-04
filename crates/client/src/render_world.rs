@@ -68,6 +68,9 @@ pub struct CompiledChunk {
     pub anim: Option<[u64; 2]>,
     /// PERF-STREAM: the culling facts the renderer makes of the layers (`replace`), made on the meshing worker too; None: made at the upload.
     pub pre: Option<Box<PreCull>>,
+    /// The translucent layer holds stained glass or a stained pane (`bp_stained_glass`): see [`WorldRenderer::render_pass`], whose depth-only pass leaves
+    /// such a frame out so that water behind the glass and glass behind water both draw.
+    pub tint_glass: bool,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -238,35 +241,50 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
     drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
+    let mut tint_glass = false;
     for layer in 0..2 {
         let (mut other, mut drew, mut begun) = (false, false, false);
-        for y in oy..oy + 16 {
-            for z in oz..oz + 16 {
-                // (SOD-23: the section's own row of 16 cells read from the slice at once, a row of air skipped; the ids are the ones `get_block` gives)
-                let row = view.slice.as_ref().and_then(|s| s.block_row(ox, y, z));
-                if row.is_some_and(|r| r.iter().all(|&i| i == 0)) {
-                    continue;
-                }
-                for x in ox..ox + 16 {
-                    let id = match &row {
-                        Some(r) => r[(x - ox) as usize] as i32,
-                        None => view.get_block(x, y, z),
-                    };
-                    if id > 0 {
-                        if !begun {
-                            begun = true;
-                            r.tess.begin();
-                            r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
-                        }
-                        if let Some(b) = crate::backport_blocks::render(id) {
-                            if b.render_layer != layer {
-                                other = true;
-                            } else {
-                                drew |= r.tesselate_in_world(id, x, y, z);
+        // (translucent layer: the blocks of stained glass come after the others, so that water and ice behind them are in the buffer before them: the
+        // layer is drawn with depth writes, and a glass quad drawn first would hide what is behind it. A second sweep, only where one was met.)
+        let mut glass_sweep = false;
+        let mut sweep = 0;
+        loop {
+            for y in oy..oy + 16 {
+                for z in oz..oz + 16 {
+                    // (SOD-23: the section's own row of 16 cells read from the slice at once, a row of air skipped; the ids are the ones `get_block` gives)
+                    let row = view.slice.as_ref().and_then(|s| s.block_row(ox, y, z));
+                    if row.is_some_and(|r| r.iter().all(|&i| i == 0)) {
+                        continue;
+                    }
+                    for x in ox..ox + 16 {
+                        let id = match &row {
+                            Some(r) => r[(x - ox) as usize] as i32,
+                            None => view.get_block(x, y, z),
+                        };
+                        if id > 0 {
+                            if !begun {
+                                begun = true;
+                                r.tess.begin();
+                                r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
+                            }
+                            if let Some(b) = crate::backport_blocks::render(id) {
+                                if b.render_layer != layer {
+                                    other = true;
+                                } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
+                                    glass_sweep |= sweep == 0;
+                                } else {
+                                    drew |= r.tesselate_in_world(id, x, y, z);
+                                    tint_glass |= layer == 1 && sweep == 1;
+                                }
                             }
                         }
                     }
                 }
+            }
+            if sweep == 0 && glass_sweep {
+                sweep = 1;
+            } else {
+                break;
             }
         }
         if begun {
@@ -293,7 +311,12 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
         let grid = atlas.anim_grid();
         layers.each_ref().map(|l| l.as_ref().map_or(0, |b| grid.scan(b)))
     });
-    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None })
+    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None, tint_glass })
+}
+
+/// Stained glass and its pane (`bp_stained_glass`): the blocks of the translucent layer that are meshed last.
+fn is_tint_glass(id: i32) -> bool {
+    id == mc_backports::ids::STAINED_GLASS as i32 || id == mc_backports::ids::STAINED_GLASS_PANE as i32
 }
 
 /// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
@@ -412,6 +435,21 @@ impl Slot {
     fn has_list_and_anim(&self) -> bool {
         (self.lists[0] | self.lists[1]) != 0 && (self.anim[0] | self.anim[1]) != 0
     }
+}
+
+/// PERF-GEN-3: one bit per slot (the window's order): the section the slot holds is visible by the mesh queue's flags (`MeshQueue::is_visible`),
+/// made from the queue's per-column masks (`prepare_visibility`) so that a pass loop over the sorted slots tests a bit (8 KB at RD 32, in the
+/// first-level cache) before it reads the slot, instead of a slot (a cache miss) and a table entry per section. Made again only when the flags, the
+/// slots' origins or the window changed since (`stamp`).
+#[derive(Default)]
+struct VisBits {
+    bits: Vec<u64>,
+    stamp: Option<(u64, u64, i32, i32, i32, i32)>,
+    /// `prepare_visibility` ran for the next `render_pass` call (which uses the bits and clears this).
+    ready: bool,
+    /// Tests: how often the whole bitmap was made (the others were brought up to date from the change log).
+    #[cfg(test)]
+    full: u32,
 }
 
 /// PERF-1: the slots that have a display list in a layer, in `sorted` order (what `render_pass` and `chunk_counts` walk instead of every slot of the
@@ -607,6 +645,8 @@ pub struct WorldRenderer {
     sections: HashMap<(i32, i32, i32), SectionHandle>,
     /// SOD-8: the animated sprites of the sections' layers (see `Slot::anim`).
     section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
+    /// The sections whose translucent layer holds stained glass (`CompiledChunk::tint_glass`).
+    tint_glass: std::collections::HashSet<(i32, i32, i32)>,
     /// SOD-8: the animated sprites the frame's block particles sample (`set_extra_sprites`).
     extra_sprites: u64,
     /// PERF-GEN: the slots with a list and animated sprites (see [`AnimSlots`]).
@@ -635,6 +675,8 @@ pub struct WorldRenderer {
     sort_tmp: Vec<(f64, usize)>,
     /// PERF-1: the slots with a list in each layer, in `sorted` order.
     listed: Listed,
+    /// PERF-GEN-3: the visible-section bitmap of the slots (see [`VisBits`]).
+    vis: VisBits,
     /// PERF-STREAM-2: the re-sort on a worker thread (off unless `set_async_sort`).
     async_sort: AsyncSort,
     prev_cam: (f64, f64, f64),
@@ -696,6 +738,7 @@ impl WorldRenderer {
             mip_levels: 0,
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             section_anim: HashMap::default(),
+            tint_glass: Default::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -712,6 +755,7 @@ impl WorldRenderer {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            vis: VisBits::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -896,6 +940,7 @@ impl WorldRenderer {
             self.sink.remove_section(key, handle);
         }
         self.section_anim.clear();
+        self.tint_glass.clear();
         self.reload(self.view_distance);
     }
 
@@ -1088,6 +1133,11 @@ impl WorldRenderer {
             crate::frame_log::span("rp_remove", || self.sink.remove_section(key, old));
         }
         self.section_anim.remove(&key);
+        if mesh.is_some_and(|m| m.tint_glass) {
+            self.tint_glass.insert(key);
+        } else {
+            self.tint_glass.remove(&key);
+        }
         if let Some(m) = mesh {
             self.section_anim.insert(key, m.anim.unwrap_or([crate::anim_lazy::ALL; 2]));
             let handle = crate::frame_log::span("rp_sink", || {
@@ -1367,7 +1417,16 @@ impl WorldRenderer {
         } else {
             &self.sorted
         };
+        // (PERF-GEN-3: with the bitmap of `prepare_visibility`, a slot whose section is not visible is skipped by its bit, before the slot is read; the
+        // check mode asks `visible` of every slot too and compares)
+        // (the sort above may have moved slots to other sections since the bitmap was made: its stamp holds the epoch of the origins it was made for)
+        let bits = std::mem::take(&mut self.vis.ready) && self.vis.stamp.is_some_and(|s| s.1 == self.walk.epoch);
+        let check = bits && list_check();
+        let fast = bits && !check;
         for &s in order {
+            if fast && self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
+                continue;
+            }
             let slot = &self.slots[s];
             let list = slot.lists[pass];
             if list == 0 {
@@ -1375,8 +1434,14 @@ impl WorldRenderer {
             }
             let o = slot.origin;
             // (`renderChunks`: `!layerEmpty[layer] && visible`; the flag is `cullChunks`')
-            if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
-                continue;
+            if !fast {
+                let seen = visible((o.0 >> 4, o.1 >> 4, o.2 >> 4));
+                if check {
+                    assert_eq!(seen, self.vis.bits[s >> 6] >> (s & 63) & 1 != 0, "PERF-GEN-3: the visible bit of slot {s} ({o:?}) differs from the flag");
+                }
+                if !seen {
+                    continue;
+                }
             }
             // SOD-6: a section no segment from the eye reaches cannot win a depth test
             // (it stays in the list as a ghost: the sinks draw their groups in the order of their first sections, see `SectionDraw::ghost`)
@@ -1395,7 +1460,16 @@ impl WorldRenderer {
                 crate::frame_log::count("#graph_culled", graph_culled);
             }
         }
-        self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
+        // Stained glass in the translucent pass (`bp_stained_glass`): fancy water's depth-only pass is left out of a frame that draws a section with
+        // glass. That pass keeps only the nearest translucent surface, which would hide the water behind the glass and the glass behind water (a
+        // glass block in water), and the colour pass alone (as with fast graphics) draws them all, far to near with the glass last in its section.
+        // The colour pass then blends without depth writes: the quads of one section come in block order, not far to near, and a nearer glass face drawn
+        // first would otherwise hide the farther one behind it along the seams.
+        let glass = pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
+        let leave_out = glass && self.depth_only;
+        if !leave_out {
+            self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws, no_depth_write: glass && !self.depth_only });
+        }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
         let count = draws.len() as i32;
         if pass == 0 {
@@ -1410,6 +1484,92 @@ impl WorldRenderer {
         }
         self.pass_scratch = draws;
         count
+    }
+
+    /// PERF-GEN-3: makes the slot bitmap of the visible sections current for the next `render_pass` call (which then skips the slots whose bit is
+    /// clear without asking `visible` or reading them). `epoch` is the mesh queue's `visible_epoch` (nothing is made again while it, the window and the
+    /// slots' origins are as they were), `column` its `visible_mask` of a column's sections (None: not mirrored, `visible` is asked per section).
+    /// `visible` must be the closure the pass is given.
+    ///
+    /// `since` / `changed` are the queue's change log (`MeshQueue::visible_log`): a bitmap made at epoch `since` for the same window is brought up to
+    /// date from the columns that changed (the caller clears the log afterwards); None, or a bitmap of another epoch, makes the whole bitmap again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_visibility(
+        &mut self,
+        epoch: u64,
+        since: u64,
+        changed: Option<&[(i32, i32)]>,
+        visible: &dyn Fn((i32, i32, i32)) -> bool,
+        column: &dyn Fn(i32, i32, i32, i32) -> Option<u64>,
+    ) {
+        self.vis.ready = false;
+        let (cx, cz, sy) = (self.count_x, self.count_z, self.sy_count);
+        if cx <= 0 || cz <= 0 || !(1..=64).contains(&sy) || self.slots.len() != (cx * cz * sy) as usize {
+            return;
+        }
+        let stamp = (epoch, self.walk.epoch, self.sy_min, sy, cx, cz);
+        if self.vis.stamp != Some(stamp) {
+            let words = self.slots.len().div_ceil(64);
+            let mut bits = std::mem::take(&mut self.vis.bits);
+            let update = match (self.vis.stamp, changed) {
+                (Some(old), Some(cols)) if old.0 == since && (old.1, old.2, old.3, old.4, old.5) == (stamp.1, stamp.2, stamp.3, stamp.4, stamp.5) && bits.len() == words => Some(cols),
+                _ => None,
+            };
+            let set_column = |bits: &mut [u64], kx: i32, kz: i32, base: usize| {
+                // (clear the column's bits, then set those of its visible sections)
+                for y in 0..sy as usize {
+                    let i = base + y * cx as usize;
+                    bits[i >> 6] &= !(1 << (i & 63));
+                }
+                match column(kx, kz, self.sy_min, sy) {
+                    Some(mut m) => {
+                        while m != 0 {
+                            let i = base + m.trailing_zeros() as usize * cx as usize;
+                            bits[i >> 6] |= 1 << (i & 63);
+                            m &= m - 1;
+                        }
+                    }
+                    None => {
+                        for y in 0..sy {
+                            if visible((kx, self.sy_min + y, kz)) {
+                                let i = base + y as usize * cx as usize;
+                                bits[i >> 6] |= 1 << (i & 63);
+                            }
+                        }
+                    }
+                }
+            };
+            match update {
+                Some(cols) => {
+                    for &(kx, kz) in cols {
+                        // (the slots of a column share their origin's x and z: `sort_chunks` sets them together; a column the window does not hold has no slot)
+                        let base = (kz.rem_euclid(cz) * sy * cx + kx.rem_euclid(cx)) as usize;
+                        let o = self.slots[base].origin;
+                        if (o.0 >> 4, o.2 >> 4) == (kx, kz) {
+                            set_column(&mut bits, kx, kz, base);
+                        }
+                    }
+                }
+                None => {
+                    bits.clear();
+                    bits.resize(words, 0);
+                    for z in 0..cz {
+                        for x in 0..cx {
+                            let base = (z * sy * cx + x) as usize;
+                            let o = self.slots[base].origin;
+                            set_column(&mut bits, o.0 >> 4, o.2 >> 4, base);
+                        }
+                    }
+                    #[cfg(test)]
+                    {
+                        self.vis.full += 1;
+                    }
+                }
+            }
+            self.vis.bits = bits;
+            self.vis.stamp = Some(stamp);
+        }
+        self.vis.ready = true;
     }
 
     /// SOD-6 switched on while the game runs: the sections meshed from now on have their faces (`wants_faces`).
@@ -2165,6 +2325,7 @@ mod tests {
             mip_levels: 0,
             sections: HashMap::default(),
             section_anim: HashMap::default(),
+            tint_glass: Default::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -2181,6 +2342,7 @@ mod tests {
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
             listed: Listed::default(),
+            vis: VisBits::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -2340,6 +2502,88 @@ mod tests {
         assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
     }
 
+    /// PERF-GEN-3: a pass that skips the slots by the bitmap of `prepare_visibility` draws what the pass that asks `visible` of every section draws
+    /// (columns the mirror does not hold fall back to the closure); the bitmap is brought up to date from the change log, or made again when the log
+    /// does not reach back to it or the window's slots moved, and a pass that was not prepared (or whose sort moved the slots) asks the closure.
+    #[test]
+    fn the_visible_bitmap_draws_what_the_closure_draws() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        let keys = [(0, 4, 0), (1, 4, 0), (2, 5, 0), (3, 4, 0), (0, 4, 1), (1, 6, 1), (3, 3, 3), (4, 0, 2), (0, 15, 0)];
+        for (n, k) in keys.iter().enumerate() {
+            r.sections.insert(*k, SectionHandle([7 + n as u32, 20 + n as u32]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let hidden = std::cell::RefCell::new(std::collections::HashSet::from([(1, 4, 0), (2, 5, 0), (1, 6, 1)]));
+        let visible = |k: (i32, i32, i32)| !hidden.borrow().contains(&k);
+        // (the column (3, 3) is not mirrored)
+        let column = |x: i32, z: i32, y0: i32, n: i32| -> Option<u64> {
+            (!(x == 3 && z == 3)).then(|| (0..n).filter(|&i| visible((x, y0 + i, z))).fold(0u64, |m, i| m | 1 << i))
+        };
+        let cam = (8.0, 70.0, 8.0);
+        let pass = |r: &mut WorldRenderer, layer: usize| {
+            rec.0.borrow_mut().clear();
+            let n = r.render_pass(cam, cam, 0, layer, &visible);
+            (n, format!("{:?}", rec.0.borrow()))
+        };
+        let prepare = |r: &mut WorldRenderer, epoch: u64, since: u64, log: Option<&[(i32, i32)]>| r.prepare_visibility(epoch, since, log, &visible, &column);
+        let every_bit = |r: &WorldRenderer| {
+            for s in 0..r.slots.len() {
+                let o = r.slots[s].origin;
+                assert_eq!(r.vis.bits[s >> 6] >> (s & 63) & 1 != 0, visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)), "slot {s}");
+            }
+        };
+        for layer in 0..2 {
+            let plain = pass(&mut r, layer);
+            assert_eq!(plain.0, 6, "nine sections, three hidden");
+            prepare(&mut r, 1, 0, None);
+            assert_eq!(pass(&mut r, layer), plain);
+            // the bitmap is spent by the pass it was made for: the next one asks the closure
+            assert!(!r.vis.ready);
+            assert_eq!(pass(&mut r, layer), plain);
+            // the same epoch: the bitmap is kept (the flags did not change)
+            prepare(&mut r, 1, 1, Some(&[]));
+            assert_eq!(pass(&mut r, layer), plain);
+        }
+        assert_eq!(r.vis.full, 1);
+        // flags change with the epoch: the bitmap follows from the log (columns outside the window, and the unmirrored column (3, 3), among them)
+        hidden.borrow_mut().insert((0, 4, 0));
+        hidden.borrow_mut().remove(&(2, 5, 0));
+        hidden.borrow_mut().insert((3, 3, 3));
+        let plain = pass(&mut r, 0);
+        prepare(&mut r, 5, 1, Some(&[(0, 0), (2, 0), (3, 3), (1000, -1000)]));
+        every_bit(&r);
+        assert_eq!(pass(&mut r, 0), plain);
+        assert_eq!(r.vis.full, 1, "from the log");
+        // a log that does not reach back to the bitmap's epoch, or that overflowed, makes it again
+        hidden.borrow_mut().remove(&(1, 4, 0));
+        prepare(&mut r, 6, 3, Some(&[(1, 0)]));
+        every_bit(&r);
+        prepare(&mut r, 7, 6, None);
+        every_bit(&r);
+        assert_eq!(r.vis.full, 3);
+        // the window's slots move to other sections (a sort): the bitmap made for the old origins is not used
+        prepare(&mut r, 7, 7, Some(&[]));
+        r.sort_chunks(40, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        r.prev_cam = (40.0, 70.0, 8.0);
+        rec.0.borrow_mut().clear();
+        let moved = r.render_pass((40.0, 70.0, 8.0), (40.0, 70.0, 8.0), 0, 0, &visible);
+        let with_stale = format!("{:?}", rec.0.borrow());
+        rec.0.borrow_mut().clear();
+        let again = r.render_pass((40.0, 70.0, 8.0), (40.0, 70.0, 8.0), 0, 0, &visible);
+        assert_eq!((moved, with_stale), (again, format!("{:?}", rec.0.borrow())));
+        // and made again for the new origins
+        prepare(&mut r, 7, 7, Some(&[]));
+        every_bit(&r);
+        assert_eq!(r.vis.full, 4);
+    }
+
     /// A sink that wants the view: records what a pass carried.
     #[derive(Clone, Default)]
     struct ViewRec(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
@@ -2387,6 +2631,88 @@ mod tests {
         assert_eq!(ev[1], "layer 0 depth_only false view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[2], "layer 1 depth_only true view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+    }
+
+    #[test]
+    fn a_frame_with_stained_glass_leaves_out_the_depth_only_pass_of_the_water() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        for key in [(0, 4, 0), (1, 4, 0)] {
+            r.sections.insert(key, SectionHandle([0, 9]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let all = |_: (i32, i32, i32)| true;
+        let depth_pass = |r: &mut WorldRenderer, depth_only: bool| {
+            rec.0.borrow_mut().clear();
+            r.set_depth_only(depth_only);
+            let n = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 1, &all);
+            r.set_depth_only(false);
+            (n, rec.0.borrow().len())
+        };
+        // no glass: the depth-only pass draws, as in 1.6.4
+        assert_eq!(depth_pass(&mut r, true), (2, 1));
+        // glass in one of the sections: the depth-only pass is not drawn (the count stays, the colour pass follows), the colour pass is
+        r.tint_glass.insert((1, 4, 0));
+        assert_eq!(depth_pass(&mut r, true), (2, 0));
+        assert_eq!(depth_pass(&mut r, false), (2, 1));
+        // glass in a section outside the pass, or the set cleared: back to the vanilla pass
+        r.tint_glass.clear();
+        r.tint_glass.insert((7, 4, 7));
+        assert_eq!(depth_pass(&mut r, true), (2, 1));
+        // the opaque layer is never affected
+        r.tint_glass.insert((0, 4, 0));
+        r.set_depth_only(true);
+        rec.0.borrow_mut().clear();
+        r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &all);
+        r.set_depth_only(false);
+        assert_eq!(rec.0.borrow().len(), 1);
+        // a replaced or removed section forgets its glass; a world change clears them
+        r.replace((0, 4, 0), None);
+        assert!(!r.tint_glass.contains(&(0, 4, 0)) && r.tint_glass.contains(&(7, 4, 7)));
+        r.clear_world();
+        assert!(r.tint_glass.is_empty());
+    }
+
+    /// The translucent layer of the section (0, 0, 0) of the flat world with water at (2, 6, 2) and, when `glass`, stained glass blocks at (12.., 4, 12):
+    /// the glass is meshed after the water although its blocks come first in the y, z, x order of the compile.
+    #[test]
+    fn stained_glass_is_meshed_after_the_water_of_its_section() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let flat = mc_core::server::start_flat(42, "", true);
+        let chunks = flat.world.chunk_map().clone();
+        let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
+        let compile = |glass: bool| {
+            let mut chunks = chunks.clone();
+            let c = chunks.get_mut(&spawn).expect("the spawn column");
+            if c.sections[0].is_none() {
+                c.sections[0] = Some(Box::new(mc_core::chunk::Section::new(0, true)));
+            }
+            let sec = c.sections[0].as_mut().unwrap();
+            sec.set_block(2, 6, 2, 9);
+            if glass {
+                for x in 12..14 {
+                    sec.set_block(x, 4, 12, 201);
+                    sec.set_metadata(x, 4, 12, 11);
+                }
+                sec.set_block(8, 4, 12, 202);
+            }
+            let stained = mc_backports::Backports::none().with(mc_backports::Feature::StainedGlass, true);
+            mc_core::bp_ext::render::scoped(stained, || compile_chunk(&chunks, &atlas, &colors, true, 2, true, (spawn.0, 0, spawn.1)))
+        };
+        let water = compile(false).expect("the water draws");
+        let both = compile(true).expect("the water and the glass draw");
+        assert!(!water.tint_glass && both.tint_glass);
+        let (w, b) = (water.layers[1].as_ref().expect("water layer"), both.layers[1].as_ref().expect("translucent layer"));
+        assert!(b.vertex_count > w.vertex_count, "glass adds quads");
+        assert_eq!(b.data[..w.data.len()], w.data[..], "the water's quads come first, the glass's after them");
+        // a section with glass and nothing else translucent has the glass only
+        assert!(both.layers[0].is_none() || both.layers[0].as_ref().is_some_and(|l| l.vertex_count > 0));
     }
 
     #[test]

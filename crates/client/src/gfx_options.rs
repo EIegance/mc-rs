@@ -111,8 +111,8 @@
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
 //!   `key.lightoverlay` (F9) flips `light_overlay`. Applies at once.
-//! - `connected_textures=off|pack|glass|glass+panes` (EXT-CTM, default off = vanilla): OptiFine-style connected textures (`ctm.rs`): glass next to glass
-//!   drops its border on that side; `glass+panes` does the same for glass panes and iron bars. The block atlas holds the variants made from the
+//! - `connected_textures=on|off` (EXT-CTM, default on; off = vanilla; the old words `pack`, `glass`, `glass+panes` read as on): OptiFine-style connected
+//!   textures (`ctm.rs`): glass and stained glass next to the same drop their border on that side, and so do panes and iron bars; a resource pack's rules apply too. The block atlas holds the variants made from the
 //!   vanilla textures only while it is on; applies at once when set in game (the atlas is stitched again and the sections meshed again).
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
@@ -262,6 +262,9 @@ pub struct GfxOptions {
     pub depth_fog: u8,
     /// `connected_textures` (EXT-CTM, not vanilla): connected textures for glass, panes and bars (off = vanilla).
     pub connected_textures: crate::ctm::CtmLevel,
+    /// `clear_glass_water` (not vanilla, default on): water draws no face against a glass or stained glass block, so glass under water is clear
+    /// (`BlockRenderer::should_render_face`); off is 1.6.4's overlay of the water's texture on the glass.
+    pub clear_glass_water: bool,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
@@ -339,7 +342,8 @@ impl Default for GfxOptions {
             zoom_scroll: false,
             zoom_hide: crate::zoom::Hide::Nothing,
             depth_fog: crate::depth_fog::DEFAULT,
-            connected_textures: crate::ctm::CtmLevel::Off,
+            connected_textures: crate::ctm::CtmLevel::GlassPanes,
+            clear_glass_water: true,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -538,10 +542,16 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("zoom_key '{v}' is not on or off, using on")),
         }
     }
+    if let Some(v) = value("clear_glass_water") {
+        match parse_bool(&v) {
+            Some(b) => o.clear_glass_water = b,
+            None => warnings.push(format!("clear_glass_water '{v}' is not on or off, using on")),
+        }
+    }
     if let Some(v) = value("connected_textures") {
         match crate::ctm::CtmLevel::parse(&v) {
             Some(l) => o.connected_textures = l,
-            None => warnings.push(format!("connected_textures '{v}' is not off, pack, glass or glass+panes, using off")),
+            None => warnings.push(format!("connected_textures '{v}' is not on or off, using on")),
         }
     }
     resolve_zoom(&value, &mut o, warnings);
@@ -1210,6 +1220,11 @@ pub fn fast_rain() -> bool {
     current().fast_rain
 }
 
+/// `clear_glass_water` now: whether water leaves out its faces against glass blocks (the mesher reads it when it is made).
+pub fn clear_glass_water() -> bool {
+    current().clear_glass_water
+}
+
 /// `entity_shadows` now (LOWEND-6): whether the shadows under the mobs and players are drawn.
 pub fn entity_shadows() -> bool {
     current().entity_shadows
@@ -1221,7 +1236,7 @@ pub fn fog_cull() -> crate::fog_cull::Mode {
 }
 
 /// The live `connected_textures` (a `CtmLevel` as a number): read when an atlas is stitched.
-static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static CTM_LIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(crate::ctm::CtmLevel::GlassPanes as u8);
 
 /// `connected_textures` now (EXT-CTM): the level the block atlas is stitched with. The game stitches it again when [`ctm_generation`] moves.
 pub fn connected_textures() -> crate::ctm::CtmLevel {
@@ -1420,6 +1435,7 @@ pub fn file_order() -> Vec<String> {
     v.push("depth_fog".to_string());
     v.extend(crate::hud_fade::KEYS.iter().map(|k| k.to_string()));
     v.push("connected_textures".to_string());
+    v.push("clear_glass_water".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1550,6 +1566,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("depth_fog".into(), o.depth_fog.to_string()));
     v.extend(crate::hud_fade::entries(&o.hud));
     v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
+    v.push(("clear_glass_water".into(), onoff(o.clear_glass_water)));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
     }
@@ -1589,7 +1606,8 @@ impl Global {
         if eff.slab_shading_fix != self.current.slab_shading_fix {
             SLAB_GEN.fetch_add(1, Ordering::Relaxed);
         }
-        if eff.connected_textures != self.current.connected_textures {
+        // (the meshes follow: the same generation as the connected textures, which also meshes again)
+        if eff.connected_textures != self.current.connected_textures || eff.clear_glass_water != self.current.clear_glass_water {
             CTM_GEN.fetch_add(1, Ordering::Relaxed);
         }
         if eff.fog.curve != self.current.fog.curve {
@@ -1788,19 +1806,21 @@ mod tests {
     }
 
     #[test]
-    fn connected_textures_is_off_unless_asked_for() {
+    fn connected_textures_is_one_switch_on_by_default() {
         use crate::ctm::CtmLevel;
         let (o, w) = options("", &[]);
-        assert_eq!((o.connected_textures, w.len()), (CtmLevel::Off, 0));
-        assert_eq!(options("connected_textures=glass", &[]).0.connected_textures, CtmLevel::Glass);
-        assert_eq!(options("connected_textures=Glass+Panes", &[]).0.connected_textures, CtmLevel::GlassPanes);
+        assert_eq!((o.connected_textures, w.len()), (CtmLevel::GlassPanes, 0), "on by default: glass, stained glass, panes, bars and the pack's rules");
+        assert_eq!(options("connected_textures=on", &[]).0.connected_textures, CtmLevel::GlassPanes);
+        assert_eq!(options("connected_textures=off", &[]).0.connected_textures, CtmLevel::Off);
+        // (the words of the former choice: off stays off, every other is on)
+        for old in ["pack", "glass", "glass+panes", "Glass+Panes"] {
+            assert_eq!(options(&format!("connected_textures={old}"), &[]).0.connected_textures, CtmLevel::GlassPanes, "{old}");
+        }
         assert_eq!(options("connected_textures=glass", &[("MC_GFX_CONNECTED_TEXTURES", "off")]).0.connected_textures, CtmLevel::Off);
-        let (o, w) = options("connected_textures=everything", &[]);
-        assert!(o.connected_textures == CtmLevel::Off && w.len() == 1 && w[0].contains("connected_textures"), "{w:?}");
-        // the file text holds it, the key list knows it, and the game edits it as a choice
-        let o = GfxOptions { connected_textures: CtmLevel::GlassPanes, ..GfxOptions::default() };
-        assert!(entries(&o).contains(&("connected_textures".to_string(), "glass+panes".to_string())));
-        assert_eq!(entry(&GfxOptions::default(), "connected_textures").as_deref(), Some("off"));
+        // the file text holds it, the key list knows it, and the game edits it as a switch
+        let o = GfxOptions { connected_textures: CtmLevel::Off, ..GfxOptions::default() };
+        assert!(entries(&o).contains(&("connected_textures".to_string(), "off".to_string())));
+        assert_eq!(entry(&GfxOptions::default(), "connected_textures").as_deref(), Some("on"));
         assert!(file_order().contains(&"connected_textures".to_string()));
         assert!(restart_keys(&GfxOptions::default(), &o).is_empty(), "applies at once");
     }

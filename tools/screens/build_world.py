@@ -1644,6 +1644,28 @@ def world_ctm():
 WORLDS["ctm"] = (world_ctm, (13, 4, 13))
 
 
+def world_bpglass():
+    """Backport stained glass (`tools/scripts/bp_glass_shots.py`): a blue 4 x 3 wall and a red 3 x 3 wall with a hole against a white wool backdrop
+    (x 8..16, z 10, backdrop z 14); a water block (x 28..38, y 4..6, z 12..20) with a blue wall of stained glass right in front of it (z 11,
+    x 30..35, y 4..7); a deep water block (x 50..60, y 4..9, z 8..20) with a 2 x 2 blue wall, a red cube and a single green block in it
+    (z 12..13) and a gap at the south side (z 8) for the camera to start in."""
+    w = World()
+    w.fill(6, 4, 14, 18, 9, 14, 35, 0)
+    w.fill(8, 4, 10, 11, 6, 10, 201, 11)
+    w.fill(13, 4, 10, 15, 6, 10, 201, 14)
+    w.set(14, 5, 10, 0)
+    w.fill(28, 4, 12, 38, 6, 20, 9)
+    w.fill(30, 4, 11, 35, 7, 11, 201, 11)
+    w.fill(50, 4, 8, 60, 9, 20, 9)
+    w.fill(54, 5, 12, 55, 6, 12, 201, 11)
+    w.fill(57, 5, 12, 58, 6, 13, 201, 14)
+    w.set(52, 5, 12, 201, 5)
+    return w
+
+
+WORLDS["bpglass"] = (world_bpglass, (12, 4, 4))
+
+
 def _mob():
     return dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
                 PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))
@@ -1739,6 +1761,41 @@ def world_interact(game_type=0):
 
 WORLDS["interact"] = (world_interact, (256, 4, 248))
 WORLDS["interact_creative"] = (lambda: world_interact(1), (256, 4, 248))
+
+
+def world_fxfield():
+    """PERF-GEN-3 (Rust-only bench world, tools/scripts/gen_bench.py `fx`): the block-driven particle and redstone load in a 64 x 64 field of the
+    flat world. x 0..39, z 8..39: fire on netherrack every second block (a torch between), three nether portals; x 40..63: burn-out torch clocks
+    (torch on a block's side, a dust line back into the block), powered dust lines ending in redstone torches, and lava pools."""
+    w = World()
+    w.set(60, 4, 60, 1)
+    for x in range(0, 40, 2):
+        for z in range(8, 40, 2):
+            w.set(x, 3, z, 87)
+            w.set(x, 4, z, 51, 0)
+            w.set(x + 1, 4, z + 1, 50, 5)
+    for px in (6, 18, 30):  # portals in the x plane (z 44)
+        for x in range(px, px + 4):
+            for y in range(4, 9):
+                edge = x in (px, px + 3) or y in (4, 8)
+                w.set(x, y, 44, 49 if edge else 90, 0 if edge else 1)
+    for cx in range(41, 63, 4):  # burn-out clocks: block B at (cx, 4, z), torch west of it, dust (cx-1, -1), (cx-1, -2), (cx, -2), (cx, -1)
+        for z in range(10, 40, 5):
+            w.set(cx, 4, z, 1)
+            w.set(cx - 1, 4, z, 76, 2)
+            for dx, dz in ((-1, -1), (-1, -2), (0, -2), (0, -1)):
+                w.set(cx + dx, 4, z + dz, 55, 0)
+    for z in range(41, 60, 3):  # powered dust lines and a redstone torch at their start
+        w.set(41, 4, z, 76, 5)
+        for n in range(1, 15):
+            w.set(41 + n, 4, z, 55, max(15 - n, 1))
+    for x in range(44, 60, 4):  # lava pools
+        for z in range(42, 60, 3):
+            w.set(x, 3, z, 11, 0)
+    return w
+
+
+WORLDS["fxfield"] = (world_fxfield, (32, 4, 4))
 
 
 def main():

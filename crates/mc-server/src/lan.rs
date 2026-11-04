@@ -312,6 +312,14 @@ impl LanHost {
         }
         net.pm_default_game_mode = Some(game_mode);
         net.allow_commands = allow_commands;
+        // VOICE: a LAN world with voice on (the client's `voice_lan`) runs the relay beside the LAN port (nothing otherwise, and none in a stub)
+        if self.stub_port.is_none() && net.voice_cfg.enabled && net.voice.is_none() {
+            let cfg = net.voice_cfg;
+            match net.start_voice(&self.net.bind_address().to_string(), port.parse().unwrap_or(0), &cfg) {
+                Ok(udp) => eprintln!("[voice] proximity voice chat on UDP {udp}"),
+                Err(e) => eprintln!("[voice] proximity voice chat is off: {e}"),
+            }
+        }
         Some(port)
     }
 

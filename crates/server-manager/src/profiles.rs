@@ -103,6 +103,8 @@ pub fn create_empty(servers_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let mut p = PropsFile::default();
     p.set("level-name", "world");
     p.set("online-mode", "false");
+    // (VOICE: on for a NEW profile; a server.properties without the key means off, so existing servers open no UDP socket)
+    p.set("voice-enabled", "true");
     p.save(&dir.join("server.properties")).map_err(|e| e.to_string())?;
     ProfileSettings::default().save(&dir)?;
     Ok(dir)
@@ -325,6 +327,7 @@ pub fn import_world(servers_dir: &Path, world: &Path, name: Option<&str>) -> Res
         let mut props = PropsFile::default();
         props.set("level-name", &folder);
         props.set("online-mode", "false");
+        props.set("voice-enabled", "true");
         props.save(&dest.join("server.properties")).map_err(|e| e.to_string())?;
         report.copied.push("server.properties: written new (level-name names the world)".to_string());
         ProfileSettings::default().save(&dest)?;
@@ -340,6 +343,22 @@ pub fn import_world(servers_dir: &Path, world: &Path, name: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_profile_writes_voice_on_and_an_imported_server_keeps_its_file_without_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("MyWorld");
+        write(&world.join("level.dat"), "x");
+        let servers = tmp.path().join("servers");
+        std::fs::create_dir_all(&servers).unwrap();
+        let r = import_world(&servers, &world, Some("FromWorld")).unwrap();
+        assert_eq!(PropsFile::load(&servers.join(&r.profile).join("server.properties")).unwrap().get("voice-enabled"), Some("true"));
+        let src = tmp.path().join("old");
+        write(&src.join("server.properties"), "level-name=world\n");
+        let r = import_server(&servers, &src, Some("Old")).unwrap();
+        let props = PropsFile::load(&servers.join(&r.profile).join("server.properties")).unwrap();
+        assert_eq!(props.get("voice-enabled"), None, "an existing server's file is not given the key");
+    }
 
     fn write(p: &Path, text: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -464,6 +483,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = create_empty(tmp.path(), "Test").unwrap();
         assert_eq!(PropsFile::load(&d.join("server.properties")).unwrap().get("online-mode"), Some("false"));
+        // (VOICE: a new profile starts with voice on; the server treats a file without the key as off)
+        assert_eq!(PropsFile::load(&d.join("server.properties")).unwrap().get("voice-enabled"), Some("true"));
         assert!(create_empty(tmp.path(), "Test").is_err());
         assert_eq!(ProfileSettings::load(&d), ProfileSettings::default());
         delete(tmp.path(), "Test").unwrap();
