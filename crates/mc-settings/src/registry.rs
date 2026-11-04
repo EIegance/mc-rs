@@ -35,6 +35,7 @@ pub static PAGES: &[Page] = &[
     page(FogSkyClouds, "Fog, Sky & Clouds", Some(Video), "Fog, Sky & Clouds..."),
     page(Details, "Details", Some(Video), "Details..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
+    page(DistantTerrain, "Distant Terrain", None, "Distant Terrain..."),
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
     page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),
@@ -102,6 +103,9 @@ const MIC_DEVICES: &[(&str, &str)] =
     &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8")];
 const TALK_MODES: &[(&str, &str)] = &[("ptt", "Push to Talk"), ("activation", "Activation")];
 const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s"), ("32", "32 kbit/s"), ("48", "48 kbit/s")];
+/// LOD: how small a far voxel may get on screen before a finer level is drawn (`docs/extensions/lod/PLAN.md` section 5).
+const LOD_QUALITIES: &[(&str, &str)] = &[("fast", "Fast"), ("balanced", "Balanced"), ("fine", "Fine")];
+const LOD_FOGS: &[(&str, &str)] = &[("far", "Far"), ("scaled", "Scaled"), ("off", "Off")];
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
@@ -633,6 +637,40 @@ pub static SETTINGS: &[Setting] = &[
         .needs("voice_enabled")
         .hint("Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent.")
         .at(U::Gameplay, "Voice Chat"),
+    // ---- Video > Distant Terrain (LOD, docs/extensions/lod/PLAN.md; Vulkan only: L1 has the data model and the cache, the drawing comes with L3/L4) ----
+    tog("lod", DistantTerrain, "Distant Terrain", "on", Live)
+        .vk()
+        .hint("Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
+    slider("lod_distance", DistantTerrain, "Terrain Distance", 16, 256, 8, "", "80", Live)
+        .vk()
+        .needs("lod")
+        .hint("How many chunks away the distant terrain reaches; a server may allow less.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
+    choice("lod_quality", DistantTerrain, "Detail", LOD_QUALITIES, "balanced", Live)
+        .vk()
+        .needs("lod")
+        .hint("How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
+    tog("lod_fade", DistantTerrain, "Terrain Fade-In", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("Distant terrain that appears or gets finer fades in instead of popping.")
+        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
+    choice("lod_fog", DistantTerrain, "Distant Fog", LOD_FOGS, "far", Live)
+        .vk()
+        .needs("lod")
+        .hint("Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("A soft fog fall-off at the far edge of distant terrain instead of a hard cut.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
+        .vk()
+        .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
+        .at(U::Performance, "Chunk Loading").cost(C::NoCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])

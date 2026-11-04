@@ -27,6 +27,7 @@ mod fog_curve_screen;
 mod fog_cull;
 mod fog_options;
 mod light_overlay;
+mod lod_cfg;
 mod mip_options;
 mod aa_options;
 mod rod_fix;

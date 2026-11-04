@@ -1759,6 +1759,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-lod"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libz-sys",
+ "tempfile",
+]
+
+[[package]]
 name = "mc-model"
 version = "0.1.0"
 
