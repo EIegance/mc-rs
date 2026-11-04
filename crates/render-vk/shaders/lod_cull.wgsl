@@ -98,34 +98,49 @@ fn exempt(level: u32, nx: i32, nz: i32) -> bool {
     return node_dist(level, nx, nz) > u.sel.y;
 }
 
-// the node splits into its children: a voxel is too big for the quality at its nearest point, and every child is ready or not needed
-fn refines(level: u32, nx: i32, nz: i32) -> bool {
-    var ok = level != 0u && !accepted(level, node_dist(level, nx, nz));
-    for (var c = 0u; c < 4u; c++) {
-        if (ok) {
-            let cx = nx * 2 + i32(c & 1u);
-            let cz = nz * 2 + i32(c >> 1u);
-            ok = node_has(level - 1u, cx, cz) || exempt(level - 1u, cx, cz);
-        }
-    }
-    return ok;
-}
-
-// the node is the one drawn over its ground: ready, not refined, and every ancestor refined
+// The node is the one drawn over its ground: ready, not refined, and every ancestor refined (cull.rs `keeps_node`). A node refines when a voxel is too big
+// for the quality at its nearest point and its four children are ready or not needed. Written as one loop with one probe of the hash per step (the
+// section itself, then the four children of the section, then of each ancestor) so the shader holds a single copy of the probe loop.
 fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
-    var ok = node_has(level, nx, nz);
-    if (ok) {
-        ok = !refines(level, nx, nz);
-    }
+    var ok = true;
     var l = level;
     var x = nx;
     var z = nz;
-    for (var k = 0u; k < 8u; k++) {
-        if (ok && l < u.selu.y) {
+    for (var m = 0u; m < 6u; m++) {
+        if (m > 0u) {
             l += 1u;
             x = x >> 1u;
             z = z >> 1u;
-            ok = refines(l, x, z);
+        }
+        // (a node above the top level is not there; m = 0 is the section's own node)
+        let here = ok && (m == 0u || l <= u.selu.y);
+        // the node splits on its own account: it has children and its voxels are too big
+        var splits = l != 0u && !accepted(l, node_dist(l, x, z));
+        var own = true;
+        for (var q = 0u; q < 5u; q++) {
+            if (here && ((q < 4u && splits) || (q == 4u && m == 0u))) {
+                var ql = l - 1u;
+                var qx = x * 2 + i32(q & 1u);
+                var qz = z * 2 + i32(q >> 1u);
+                if (q == 4u) {
+                    ql = l;
+                    qx = x;
+                    qz = z;
+                }
+                let have = node_has(ql, qx, qz);
+                if (q == 4u) {
+                    own = have;
+                } else if (splits) {
+                    splits = have || exempt(ql, qx, qz);
+                }
+            }
+        }
+        if (here) {
+            if (m == 0u) {
+                ok = own && !splits;
+            } else {
+                ok = splits;
+            }
         }
     }
     return ok;
