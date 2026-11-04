@@ -50,6 +50,46 @@ Slice L4 of `docs/extensions/lod/PLAN.md`. No wire change (COMPAT stays 13). Use
 
 Suggested order: G6 (small, safe win) -> G1 (largest win in mountains) -> G2 (CPU and bandwidth) -> G3/G5 only if the real-GPU numbers ask for them.
 
-## Evidence
+## Evidence (Azure, lavapipe = software rasteriser: the CPU record ms are real, the GPU / wall ms are indicative only)
 
-(see the report and the lavapipe numbers in `lod-l4` below; lavapipe is software: only the CPU record times are meaningful, GPU ms are indicative)
+Seed 1234567, 161 x 161 chunks voxelized, Balanced (2 px), 960x540, the same scene through the new GPU-driven pass and the L3 CPU path (`MC_LOD_CPU=1` / `set_gpu_driven(false)`),
+`crates/client/src/lod_shots.rs` (run with `MC_LOD_SHOT_DIR`). Pictures: `U:/mcwt/reports/lod-l4-shots/` (`lod32.png`, `lod80.png`, `lod80_seam.png`, and `_gpu` / `_cpu`
+of each). GPU path vs CPU path: 0 of 518400 pixels differ by more than 6; L4 vs the L3 pictures (`lod-l3-shots/`): 0 differ.
+
+| scene | path | sections drawn / resident | record CPU ms (both layers) | wall ms / frame (indicative) |
+|---|---|---|---|---|
+| 32 chunks | L3 CPU path | 715 / 2898 | 2.136 | 143 |
+| 32 chunks | L4 GPU-driven | 715 / 2898 | 0.038 | 144 |
+| 80 chunks | L3 CPU path | 2033 / 8202 | 6.546 | 457 |
+| 80 chunks | L4 GPU-driven | 2033 / 8202 | 0.041 | 464 |
+| 80 chunks + 12-chunk cover | L3 CPU path | 1897 / 7714 | 5.522 | 438 |
+| 80 chunks + 12-chunk cover | L4 GPU-driven | 1897 / 7714 | 0.047 | 469 |
+
+- Target < 0.5 ms at 80 chunks: 0.041 ms. Independent of the section count: 0.007 ms with 500 sections, 0.008 ms with 20 000 (test
+  `recording_the_pass_costs_the_same_with_a_few_sections_and_with_twenty_thousand`; the CPU path takes 1.05 ms for the same 20 000, 3022 drawn). Same sections drawn as L3 (2033 at 80 chunks).
+- Memory at 80 chunks: 46.2 MB of quads in 8233 sections (L3: 36.7 MB in 6856); the +26 % is the pyramid (ancestors: L2 356, L3 96, L4 32, L5 12 more sections, and 885 more L1
+  than the leaves need). Table 1 MB + staging 4 MB + node hash 256 KB + its staging 1 MB + per-pass buffers 5 MB, constant. GPU ms per frame is not measurable on lavapipe (the wall time
+  is the software rasteriser's: 460 ms either way); real-GPU ms and a weak-iGPU run are L12's.
+- The cull passes themselves (3 dispatches over the slots) are not timed here either; the work is one thread per section (8 K slots at 80 chunks) plus a 1024-iteration scan.
+
+**Level numbers** (select() only, no cover, 80 chunks, same world):
+
+| quality | nodes | sections | L0 / L1 / L2 | farthest L0 node |
+|---|---|---|---|---|
+| 1 px (Fine) | 5192 | 13753 | 13753 / 0 / 0 | 1280 blocks |
+| 2 px (Balanced, now) | 2848 | 6856 | 5426 / 1430 / 0 | 815 blocks |
+| 3 px | 1766 | 3917 | 2592 / 1203 / 122 | 557 blocks |
+| 4 px (Fast) | 1190 | 2467 | 1550 / 699 / 218 | 429 blocks |
+
+Balanced at 3 px would cut the sections by 43 % and keep L0 to about 560 blocks; at 4 px by 64 % (429 blocks). That is a look decision (silhouette steps of 3-4 px at the L0/L1 border,
+textures are already averaged there): left at 2 px for the user to choose from the screenshots (they are `lod80.png` for 2 px; a 3 px / 4 px set can be made with `ViewParams::quality_px`).
+
+## Tests
+render-vk: `lod/cull.rs` (unit: entry packing, uniform layout, reference culling, bins and order, segments, node hash incl. tombstones, rebuild, dirty cells, the hierarchy walk,
+unready children, cover / range exemptions), `tests/lod.rs` (walk = `mc_lod::select` leaves with all nodes ready, no hole / overlap with a fifth unready and a moved camera; GPU pass =
+reference on the device incl. order and the CPU path's picture; full table; empty / cleared renderer; CPU record cost at 500 vs 20 000 sections; the 5 L3 scenes on the GPU path),
+validation layer 0 errors. mc-lod: pyramid and unwanted_pyramid (75 pass). client (`--features vulkan`): view tests (pyramid, ready announcements, plan info), fog ease (29 pass).
+
+## Found on the way
+lavapipe (Mesa LLVM JIT) segfaulted on a first version of the hierarchy shader with the probe loop inlined at several call sites; the shader now has one probe site per
+section (`keeps_node` in `lod_cull.wgsl`). Worth knowing if a driver ever shows the same: the symptom is a crash at the first dispatch, not a wrong picture.
