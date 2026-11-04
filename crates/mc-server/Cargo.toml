@@ -20,6 +20,9 @@ mc-content = { path = "../mc-content" }
 mc-update = { path = "../mc-update" }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 aes = "0.8"
+# CUSTOM-ART A2: the validation of uploaded art (PNG size, Ogg Vorbis length / rate / channels), pure Rust, on a worker thread
+png = "0.18.1"
+lewton = "0.10.2"
 rsa = "0.9"
 rand = "0.8"
 socket2 = { version = "0.5", features = ["all"] }

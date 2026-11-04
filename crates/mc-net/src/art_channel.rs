@@ -1,0 +1,644 @@
+//! `MCRS|Art` (CUSTOM-ART A2, `docs/extensions/custom-art/PLAN.md` section 5): the Rust port's own plugin channel (packet 250, extension, not a vanilla
+//! one) that carries custom paintings and custom music discs between a client and the server, over the game connection. Same convention as the other `MCRS|`
+//! channels: the client lists the channel in its `REGISTER` message; a vanilla client or server never sees a byte of it.
+//!
+//! Every message is `[VERSION u8][kind u8][body]`; integers are big endian; a "hash" is the 32 bytes of the sha256 of a file's bytes (the file's only name);
+//! a payload is refused as a whole when it is malformed (wrong version, unknown kind, a length that does not fit, trailing bytes). Nothing is allocated from a
+//! length before it is checked against the payload.
+//!
+//! | direction | kind | body |
+//! |---|---|---|
+//! | server -> client | 1 `Hello` | `[flags u8: bit 0 = Custom Art on, bit 1 = this player may upload][max px per block u8][max disc seconds u16][max painting bytes u32][max disc bytes u32][quota bytes u64][used bytes u64][download kB/s u16]` |
+//! | server -> client | 2 `Result` | `[hash][code u8][offset u32]`: the answer to a `Begin` / the end of an upload (see [`Code`]; `Continue` carries the offset the server holds) |
+//! | server -> client | 3 `Chunk` | `[hash][total u32][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
+//! | server -> client | 4 `Missing` | `[hash]`: the server has no such file |
+//! | server -> client | 5 `Removed` | `[hash]`: an operator removed the file (show the placeholder) |
+//! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
+//! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
+//! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
+//!
+//! `window` in `Begin` is the Easel / Disc Writer window id (13 / 14) the upload belongs to; those windows come with the slices after A2, until then the server
+//! does not read it.
+
+use std::fmt;
+
+/// The channel's name (at most 20 characters, the limit of packet 250's channel string).
+pub const CHANNEL: &str = "MCRS|Art";
+pub const REGISTER: &str = "REGISTER";
+/// The payload format.
+pub const VERSION: u8 = 1;
+/// The most bytes of file data in one chunk (packet 250 holds 32 767 bytes).
+pub const CHUNK: usize = 30_000;
+/// Any payload over this is refused before it is looked at.
+pub const MAX_PAYLOAD: usize = 32_000;
+/// The most files in one `Want`.
+pub const MAX_WANT: usize = 16;
+/// The longest title in bytes (32 characters of up to 4 bytes).
+pub const MAX_TITLE_BYTES: usize = 128;
+
+/// The 32 bytes of a sha256.
+pub type Hash = [u8; 32];
+
+const K_HELLO: u8 = 1;
+const K_RESULT: u8 = 2;
+const K_CHUNK: u8 = 3;
+const K_MISSING: u8 = 4;
+const K_REMOVED: u8 = 5;
+const K_BEGIN: u8 = 16;
+const K_UPLOAD_CHUNK: u8 = 17;
+const K_WANT: u8 = 18;
+
+/// The 64 lowercase hex digits of a hash.
+pub fn hex(h: &Hash) -> String {
+    mc_update::sha::hex(h)
+}
+
+/// The hash a 64-digit hex name stands for (any case); None for anything else.
+pub fn unhex(s: &str) -> Option<Hash> {
+    mc_update::sha::unhex32(s)
+}
+
+/// The sha256 of `data`.
+pub fn sha256(data: &[u8]) -> Hash {
+    mc_update::sha::sha256(data)
+}
+
+/// Why a payload was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtError {
+    TooBig,
+    Version,
+    Kind,
+    Length,
+    Text,
+    Value,
+}
+
+impl fmt::Display for ArtError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// The `REGISTER` message that announces this channel alone.
+pub fn register_payload() -> Vec<u8> {
+    CHANNEL.as_bytes().to_vec()
+}
+
+/// Whether a `REGISTER` message lists this channel (NUL separated names).
+pub fn registers(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// The answer of the server to an upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Code {
+    /// The file is stored (or was already): nothing more to send.
+    Ok = 0,
+    /// Send the file from `offset` on.
+    Continue = 1,
+    /// The player's quota (bytes or count) would be exceeded.
+    Quota = 2,
+    /// Over the size limit of its kind.
+    TooBig = 3,
+    /// Not a valid file of its declared kind and size, or a bad request.
+    Invalid = 4,
+    /// Uploads are not allowed for this player, or the file was removed by an operator.
+    NotAllowed = 5,
+    /// Stored, waiting for an operator's approval (`ca_approval`, a later slice).
+    Pending = 6,
+    /// Another upload of this player is being checked, or the server holds too many partial uploads.
+    Busy = 7,
+    /// Custom Art is off on this server.
+    Disabled = 8,
+    /// The bytes received do not hash to the declared hash.
+    Mismatch = 9,
+}
+
+impl Code {
+    pub fn from_u8(b: u8) -> Option<Code> {
+        Some(match b {
+            0 => Code::Ok,
+            1 => Code::Continue,
+            2 => Code::Quota,
+            3 => Code::TooBig,
+            4 => Code::Invalid,
+            5 => Code::NotAllowed,
+            6 => Code::Pending,
+            7 => Code::Busy,
+            8 => Code::Disabled,
+            9 => Code::Mismatch,
+            _ => return None,
+        })
+    }
+
+    /// A short reason for a screen.
+    pub fn text(self) -> &'static str {
+        match self {
+            Code::Ok => "stored",
+            Code::Continue => "uploading",
+            Code::Quota => "over your space on this server",
+            Code::TooBig => "file too big",
+            Code::Invalid => "not a valid file",
+            Code::NotAllowed => "not allowed",
+            Code::Pending => "waiting for approval",
+            Code::Busy => "server busy, try again",
+            Code::Disabled => "Custom Art is off on this server",
+            Code::Mismatch => "the file arrived damaged",
+        }
+    }
+}
+
+/// What kind of file a hash names (the cache extension and the validator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Painting,
+    Disc,
+}
+
+impl Kind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Kind::Painting => "png",
+            Kind::Disc => "ogg",
+        }
+    }
+}
+
+/// The server's limits and this player's rights, sent at the `REGISTER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hello {
+    /// Custom Art is on at the server (`ca-enabled`): what the client's recipes and creative list follow.
+    pub enabled: bool,
+    pub may_upload: bool,
+    /// The largest pixels per block of a painting (16, 32 or 64).
+    pub max_px: u8,
+    pub max_disc_secs: u16,
+    pub max_painting_bytes: u32,
+    pub max_disc_bytes: u32,
+    /// This player's quota and the bytes it uses (an operator's quota is `u64::MAX`).
+    pub quota_bytes: u64,
+    pub used_bytes: u64,
+    pub rate_kbps: u16,
+}
+
+impl Hello {
+    /// The Hello of a server with Custom Art off.
+    pub fn disabled() -> Hello {
+        Hello { enabled: false, may_upload: false, max_px: 0, max_disc_secs: 0, max_painting_bytes: 0, max_disc_bytes: 0, quota_bytes: 0, used_bytes: 0, rate_kbps: 0 }
+    }
+}
+
+/// What an upload declares about its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meta {
+    /// A PNG painting of `w` x `h` blocks at `px` pixels per block (so the image is `w*px` x `h*px`).
+    Painting { w: u8, h: u8, px: u8 },
+    /// An Ogg Vorbis disc of about `seconds` seconds and the jukebox's comparator signal.
+    Disc { seconds: u16, signal: u8 },
+}
+
+impl Meta {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Meta::Painting { .. } => Kind::Painting,
+            Meta::Disc { .. } => Kind::Disc,
+        }
+    }
+}
+
+/// `Begin`: the first message of an upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Begin {
+    pub hash: Hash,
+    pub total: u32,
+    pub window: u8,
+    pub meta: Meta,
+    pub title: String,
+}
+
+/// A message the client sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToServer {
+    Begin(Begin),
+    Chunk { hash: Hash, offset: u32, data: Vec<u8> },
+    Want(Vec<(Hash, u32)>),
+}
+
+/// A message the server sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToClient {
+    Hello(Hello),
+    Result { hash: Hash, code: Code, offset: u32 },
+    Chunk { hash: Hash, total: u32, offset: u32, data: Vec<u8> },
+    Missing(Hash),
+    Removed(Hash),
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn new(kind: u8) -> Writer {
+        Writer(vec![VERSION, kind])
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn bytes(&mut self, v: &[u8]) {
+        self.0.extend_from_slice(v);
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], ArtError> {
+        if self.0.len() < n {
+            return Err(ArtError::Length);
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> Result<u8, ArtError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, ArtError> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> Result<u32, ArtError> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64, ArtError> {
+        Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn hash(&mut self) -> Result<Hash, ArtError> {
+        Ok(self.take(32)?.try_into().unwrap())
+    }
+    fn end(&self) -> Result<(), ArtError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(ArtError::Length)
+        }
+    }
+}
+
+fn open(data: &[u8]) -> Result<(u8, Reader<'_>), ArtError> {
+    if data.len() > MAX_PAYLOAD {
+        return Err(ArtError::TooBig);
+    }
+    let mut r = Reader(data);
+    if r.u8()? != VERSION {
+        return Err(ArtError::Version);
+    }
+    let kind = r.u8()?;
+    Ok((kind, r))
+}
+
+impl ToServer {
+    /// The payload of the message. Fails (a bug of the caller) for a chunk over [`CHUNK`], a title over [`MAX_TITLE_BYTES`] or a `Want` of 0 or more than
+    /// [`MAX_WANT`] files.
+    pub fn encode(&self) -> Result<Vec<u8>, ArtError> {
+        Ok(match self {
+            ToServer::Begin(b) => {
+                if b.title.len() > MAX_TITLE_BYTES {
+                    return Err(ArtError::Text);
+                }
+                let mut w = Writer::new(K_BEGIN);
+                w.bytes(&b.hash);
+                w.u32(b.total);
+                w.u8(b.window);
+                match b.meta {
+                    Meta::Painting { w: bw, h, px } => {
+                        w.u8(0);
+                        w.u8(bw);
+                        w.u8(h);
+                        w.u8(px);
+                    }
+                    Meta::Disc { seconds, signal } => {
+                        w.u8(1);
+                        w.u16(seconds);
+                        w.u8(signal);
+                    }
+                }
+                w.u8(b.title.len() as u8);
+                w.bytes(b.title.as_bytes());
+                w.0
+            }
+            ToServer::Chunk { hash, offset, data } => {
+                if data.len() > CHUNK {
+                    return Err(ArtError::TooBig);
+                }
+                let mut w = Writer::new(K_UPLOAD_CHUNK);
+                w.bytes(hash);
+                w.u32(*offset);
+                w.u16(data.len() as u16);
+                w.bytes(data);
+                w.0
+            }
+            ToServer::Want(list) => {
+                if list.is_empty() || list.len() > MAX_WANT {
+                    return Err(ArtError::Value);
+                }
+                let mut w = Writer::new(K_WANT);
+                w.u8(list.len() as u8);
+                for (h, off) in list {
+                    w.bytes(h);
+                    w.u32(*off);
+                }
+                w.0
+            }
+        })
+    }
+
+    /// The message of a client's payload; any malformed payload is an error (never a panic).
+    pub fn decode(data: &[u8]) -> Result<ToServer, ArtError> {
+        let (kind, mut r) = open(data)?;
+        let msg = match kind {
+            K_BEGIN => {
+                let hash = r.hash()?;
+                let total = r.u32()?;
+                let window = r.u8()?;
+                let meta = match r.u8()? {
+                    0 => Meta::Painting { w: r.u8()?, h: r.u8()?, px: r.u8()? },
+                    1 => Meta::Disc { seconds: r.u16()?, signal: r.u8()? },
+                    _ => return Err(ArtError::Value),
+                };
+                let n = r.u8()? as usize;
+                if n > MAX_TITLE_BYTES {
+                    return Err(ArtError::Text);
+                }
+                let title = std::str::from_utf8(r.take(n)?).map_err(|_| ArtError::Text)?.to_string();
+                ToServer::Begin(Begin { hash, total, window, meta, title })
+            }
+            K_UPLOAD_CHUNK => {
+                let hash = r.hash()?;
+                let offset = r.u32()?;
+                let n = r.u16()? as usize;
+                if n > CHUNK {
+                    return Err(ArtError::TooBig);
+                }
+                ToServer::Chunk { hash, offset, data: r.take(n)?.to_vec() }
+            }
+            K_WANT => {
+                let n = r.u8()? as usize;
+                if n == 0 || n > MAX_WANT {
+                    return Err(ArtError::Value);
+                }
+                let mut list = Vec::with_capacity(n);
+                for _ in 0..n {
+                    list.push((r.hash()?, r.u32()?));
+                }
+                ToServer::Want(list)
+            }
+            _ => return Err(ArtError::Kind),
+        };
+        r.end()?;
+        Ok(msg)
+    }
+}
+
+impl ToClient {
+    /// The payload of the message. Fails (a bug of the caller) for a chunk over [`CHUNK`].
+    pub fn encode(&self) -> Result<Vec<u8>, ArtError> {
+        Ok(match self {
+            ToClient::Hello(h) => {
+                let mut w = Writer::new(K_HELLO);
+                w.u8(h.enabled as u8 | (h.may_upload as u8) << 1);
+                w.u8(h.max_px);
+                w.u16(h.max_disc_secs);
+                w.u32(h.max_painting_bytes);
+                w.u32(h.max_disc_bytes);
+                w.u64(h.quota_bytes);
+                w.u64(h.used_bytes);
+                w.u16(h.rate_kbps);
+                w.0
+            }
+            ToClient::Result { hash, code, offset } => {
+                let mut w = Writer::new(K_RESULT);
+                w.bytes(hash);
+                w.u8(*code as u8);
+                w.u32(*offset);
+                w.0
+            }
+            ToClient::Chunk { hash, total, offset, data } => {
+                if data.len() > CHUNK {
+                    return Err(ArtError::TooBig);
+                }
+                let mut w = Writer::new(K_CHUNK);
+                w.bytes(hash);
+                w.u32(*total);
+                w.u32(*offset);
+                w.u16(data.len() as u16);
+                w.bytes(data);
+                w.0
+            }
+            ToClient::Missing(h) => {
+                let mut w = Writer::new(K_MISSING);
+                w.bytes(h);
+                w.0
+            }
+            ToClient::Removed(h) => {
+                let mut w = Writer::new(K_REMOVED);
+                w.bytes(h);
+                w.0
+            }
+        })
+    }
+
+    /// The message of a server's payload; any malformed payload is an error (never a panic).
+    pub fn decode(data: &[u8]) -> Result<ToClient, ArtError> {
+        let (kind, mut r) = open(data)?;
+        let msg = match kind {
+            K_HELLO => {
+                let flags = r.u8()?;
+                if flags & !3 != 0 {
+                    return Err(ArtError::Value);
+                }
+                ToClient::Hello(Hello {
+                    enabled: flags & 1 != 0,
+                    may_upload: flags & 2 != 0,
+                    max_px: r.u8()?,
+                    max_disc_secs: r.u16()?,
+                    max_painting_bytes: r.u32()?,
+                    max_disc_bytes: r.u32()?,
+                    quota_bytes: r.u64()?,
+                    used_bytes: r.u64()?,
+                    rate_kbps: r.u16()?,
+                })
+            }
+            K_RESULT => {
+                let hash = r.hash()?;
+                let code = Code::from_u8(r.u8()?).ok_or(ArtError::Value)?;
+                ToClient::Result { hash, code, offset: r.u32()? }
+            }
+            K_CHUNK => {
+                let hash = r.hash()?;
+                let total = r.u32()?;
+                let offset = r.u32()?;
+                let n = r.u16()? as usize;
+                if n > CHUNK {
+                    return Err(ArtError::TooBig);
+                }
+                let data = r.take(n)?.to_vec();
+                if offset as u64 + n as u64 > total as u64 {
+                    return Err(ArtError::Value);
+                }
+                ToClient::Chunk { hash, total, offset, data }
+            }
+            K_MISSING => ToClient::Missing(r.hash()?),
+            K_REMOVED => ToClient::Removed(r.hash()?),
+            _ => return Err(ArtError::Kind),
+        };
+        r.end()?;
+        Ok(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(n: u8) -> Hash {
+        [n; 32]
+    }
+
+    fn hello() -> Hello {
+        Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 1234, rate_kbps: 512 }
+    }
+
+    fn begin() -> Begin {
+        Begin { hash: h(3), total: 5000, window: 13, meta: Meta::Painting { w: 4, h: 3, px: 64 }, title: "Sunset \u{e9}".to_string() }
+    }
+
+    #[test]
+    fn the_channel_name_fits_packet_250() {
+        const { assert!(CHANNEL.len() <= 20 && REGISTER.len() <= 20) };
+        const { assert!(CHUNK + 64 < MAX_PAYLOAD && MAX_PAYLOAD < 32767) };
+    }
+
+    #[test]
+    fn every_client_message_round_trips() {
+        let all = [
+            ToServer::Begin(begin()),
+            ToServer::Begin(Begin { meta: Meta::Disc { seconds: 360, signal: 15 }, title: String::new(), ..begin() }),
+            ToServer::Chunk { hash: h(4), offset: 60_000, data: vec![7; CHUNK] },
+            ToServer::Chunk { hash: h(4), offset: 0, data: Vec::new() },
+            ToServer::Want(vec![(h(1), 0), (h(2), 29_999)]),
+            ToServer::Want((0..MAX_WANT as u8).map(|i| (h(i), i as u32)).collect()),
+        ];
+        for m in all {
+            let d = m.encode().unwrap();
+            assert!(d.len() <= MAX_PAYLOAD);
+            assert_eq!(ToServer::decode(&d).unwrap(), m);
+        }
+    }
+
+    #[test]
+    fn every_server_message_round_trips() {
+        let all = [
+            ToClient::Hello(hello()),
+            ToClient::Hello(Hello::disabled()),
+            ToClient::Hello(Hello { may_upload: false, quota_bytes: u64::MAX, ..hello() }),
+            ToClient::Result { hash: h(5), code: Code::Continue, offset: 90_000 },
+            ToClient::Result { hash: h(5), code: Code::Mismatch, offset: 0 },
+            ToClient::Chunk { hash: h(6), total: 70_000, offset: 30_000, data: vec![1; CHUNK] },
+            ToClient::Missing(h(7)),
+            ToClient::Removed(h(8)),
+        ];
+        for m in all {
+            let d = m.encode().unwrap();
+            assert_eq!(ToClient::decode(&d).unwrap(), m);
+        }
+        for code in 0..=9u8 {
+            assert_eq!(Code::from_u8(code).unwrap() as u8, code);
+        }
+        assert!(Code::from_u8(10).is_none());
+    }
+
+    #[test]
+    fn the_encoder_refuses_what_the_decoder_would() {
+        assert_eq!(ToServer::Chunk { hash: h(1), offset: 0, data: vec![0; CHUNK + 1] }.encode(), Err(ArtError::TooBig));
+        assert_eq!(ToServer::Want(Vec::new()).encode(), Err(ArtError::Value));
+        assert_eq!(ToServer::Want(vec![(h(1), 0); MAX_WANT + 1]).encode(), Err(ArtError::Value));
+        assert_eq!(ToServer::Begin(Begin { title: "x".repeat(MAX_TITLE_BYTES + 1), ..begin() }).encode(), Err(ArtError::Text));
+        assert_eq!(ToClient::Chunk { hash: h(1), total: 1 << 20, offset: 0, data: vec![0; CHUNK + 1] }.encode(), Err(ArtError::TooBig));
+    }
+
+    #[test]
+    fn malformed_payloads_are_errors_not_panics() {
+        assert_eq!(ToServer::decode(&[]), Err(ArtError::Length));
+        assert_eq!(ToServer::decode(&[VERSION]), Err(ArtError::Length));
+        assert_eq!(ToServer::decode(&[VERSION + 1, K_WANT]), Err(ArtError::Version));
+        assert_eq!(ToServer::decode(&[VERSION, 99]), Err(ArtError::Kind));
+        assert_eq!(ToClient::decode(&[VERSION, K_BEGIN]), Err(ArtError::Kind), "a client message is not a server message");
+        assert_eq!(ToServer::decode(&[VERSION, K_HELLO]), Err(ArtError::Kind));
+        assert_eq!(ToServer::decode(&vec![0; MAX_PAYLOAD + 1]), Err(ArtError::TooBig));
+        // every truncation of every message is refused
+        let msgs = [
+            ToServer::Begin(begin()).encode().unwrap(),
+            ToServer::Chunk { hash: h(4), offset: 8, data: vec![1; 40] }.encode().unwrap(),
+            ToServer::Want(vec![(h(1), 5), (h(2), 6)]).encode().unwrap(),
+        ];
+        for m in &msgs {
+            for cut in 0..m.len() {
+                assert!(ToServer::decode(&m[..cut]).is_err(), "cut at {cut} of {}", m[1]);
+            }
+            let mut long = m.clone();
+            long.push(0);
+            assert_eq!(ToServer::decode(&long), Err(ArtError::Length), "one byte too many");
+        }
+        let hello_bytes = ToClient::Hello(hello()).encode().unwrap();
+        for cut in 0..hello_bytes.len() {
+            assert!(ToClient::decode(&hello_bytes[..cut]).is_err());
+        }
+        // a length that lies
+        let mut c = ToServer::Chunk { hash: h(4), offset: 0, data: vec![1; 10] }.encode().unwrap();
+        let len_at = 2 + 32 + 4;
+        c[len_at..len_at + 2].copy_from_slice(&40_000u16.to_be_bytes());
+        assert_eq!(ToServer::decode(&c), Err(ArtError::TooBig));
+        c[len_at..len_at + 2].copy_from_slice(&11u16.to_be_bytes());
+        assert_eq!(ToServer::decode(&c), Err(ArtError::Length));
+        // a want of 0 or 17 files; an unknown meta, a bad code, a chunk that ends past its total, bad hello flags, a title that is not UTF-8
+        assert_eq!(ToServer::decode(&[VERSION, K_WANT, 0]), Err(ArtError::Value));
+        assert_eq!(ToServer::decode(&[VERSION, K_WANT, 17]), Err(ArtError::Value));
+        let mut b = ToServer::Begin(begin()).encode().unwrap();
+        b[2 + 32 + 4 + 1] = 9;
+        assert_eq!(ToServer::decode(&b), Err(ArtError::Value));
+        let mut r = ToClient::Result { hash: h(1), code: Code::Ok, offset: 0 }.encode().unwrap();
+        r[2 + 32] = 200;
+        assert_eq!(ToClient::decode(&r), Err(ArtError::Value));
+        assert_eq!(ToClient::decode(&ToClient::Chunk { hash: h(1), total: 10, offset: 5, data: vec![0; 6] }.encode().unwrap()), Err(ArtError::Value));
+        let mut hb = hello_bytes.clone();
+        hb[2] = 0x80;
+        assert_eq!(ToClient::decode(&hb), Err(ArtError::Value));
+        let mut t = ToServer::Begin(Begin { title: "ab".into(), ..begin() }).encode().unwrap();
+        let n = t.len();
+        t[n - 1] = 0xff;
+        t[n - 2] = 0xfe;
+        assert_eq!(ToServer::decode(&t), Err(ArtError::Text));
+    }
+
+    #[test]
+    fn register_lists_and_hex_names() {
+        assert!(registers(&register_payload()));
+        assert!(registers(b"MC|Other\0MCRS|Art\0MCRS|Skin"));
+        assert!(!registers(b"MCRS|Artistic"));
+        assert!(!registers(&vec![0u8; MAX_PAYLOAD + 1]));
+        let hash = sha256(b"abc");
+        assert_eq!(hex(&hash), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(unhex(&hex(&hash)), Some(hash));
+        assert_eq!(unhex("../etc/passwd"), None);
+    }
+}

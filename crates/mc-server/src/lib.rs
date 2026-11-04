@@ -52,6 +52,9 @@ pub mod vehicle_net;
 pub mod biome_net;
 pub mod chunk_pace_net;
 pub mod voice_net;
+pub mod art_net;
+pub mod art_store;
+pub mod art_validate;
 pub mod far_ring;
 #[cfg(test)]
 mod far_ring_tests;
@@ -410,6 +413,8 @@ pub struct Net {
     pub voice: Option<voice_net::VoiceState>,
     /// The voice settings an Open to LAN starts the relay with (the integrated server's; disabled unless the client's `voice_lan` is on).
     pub voice_cfg: voice_net::VoiceConfig,
+    /// CUSTOM-ART (A2, extension `ca-enabled`): the `MCRS|Art` store and transfers; disabled (every entry point returns at once) unless the host opened a store.
+    pub art: art_net::ArtState,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
@@ -595,6 +600,7 @@ impl Net {
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             voice: None,
             voice_cfg: voice_net::VoiceConfig::default(),
+            art: art_net::ArtState::disabled(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
@@ -1974,6 +1980,7 @@ impl Server {
                 }
             }
             net.voice_publish();
+            net.art_tick();
             net.enter_dim(world, 0);
             net.player_manager_tick();
             #[cfg(feature = "perf-layer")]

@@ -1779,6 +1779,7 @@ dependencies = [
  "mc-core",
  "mc-golden",
  "mc-jvm",
+ "mc-update",
 ]
 
 [[package]]
@@ -1786,6 +1787,7 @@ name = "mc-server"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "lewton",
  "mc-backports",
  "mc-content",
  "mc-core",

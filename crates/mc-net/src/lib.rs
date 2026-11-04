@@ -11,6 +11,8 @@ use mc_core::nbt::{self, NamedCompound, NbtError};
 use mc_jvm::io::{ByteArrayInputStream, DataInputStream, JavaIoError};
 pub use mc_jvm::jstring::JString;
 
+pub mod art_channel;
+pub mod art_client;
 pub mod biome_channel;
 pub mod cfb8;
 pub mod chunk_pace;

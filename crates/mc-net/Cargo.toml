@@ -9,6 +9,8 @@ publish.workspace = true
 mc-jvm = { path = "../mc-jvm" }
 mc-core = { path = "../mc-core" }
 aes = "0.8"
+# CUSTOM-ART: the sha256 of `MCRS|Art` (no game dependencies of its own)
+mc-update = { path = "../mc-update" }
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }
