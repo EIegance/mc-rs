@@ -100,6 +100,7 @@ fn has_pick_item_metadata(id: i32) -> bool {
 fn drop_item_metadata(id: i32, meta: i32) -> i32 {
     match id {
         5 | 24 | 35 | 98 | 139 | 144 | 159 | 171 => meta, // planks, sandstone, wool, stone bricks, walls, skulls, stained clay, carpet
+        201 | 202 => meta & 15,                           // `bp_stained_glass` and its pane: the colour is the item's damage
         6 | 17 | 18 | 170 => meta & 3,                    // saplings, logs, leaves, hay
         21 => 4,                                          // OreBlock: lapis ore gives lapis damage (the other ores 0)
         43 | 44 | 125 | 126 => meta & 7,                  // slabs
@@ -351,6 +352,26 @@ mod tests {
         assert_eq!(pick(155, 4), Some((155, 2, true)), "a rotated pillar is the pillar item");
         assert_eq!(pick(31, 2), Some((31, 2, true)), "tall grass: the cell's metadata");
         assert_eq!(pick(97, 1), Some((97, 1, true)), "a silverfish block");
+    }
+
+    #[test]
+    fn stained_glass_and_panes_pick_their_colour() {
+        for id in [201, 202] {
+            for colour in 0..16 {
+                assert_eq!(pick(id, colour), Some((id, colour, true)), "block {id} colour {colour}");
+            }
+        }
+        // the other backport blocks have no variant in their metadata: the plain item
+        for id in [200, 203, 204] {
+            assert_eq!(pick(id, 3), Some((id, 0, mc_core::item::by_id(id).unwrap().has_custom_data)), "{id}");
+        }
+        assert_eq!(pick(205, 0).map(|p| p.0), Some(151));
+        // survival: a main-inventory stack of the right colour is the one brought, not the white one
+        let mut inv = PlayerInventory::default();
+        inv.items[10] = Some(ItemStack::new(201, 5, 0));
+        inv.items[20] = Some(ItemStack::new(201, 5, 11));
+        let p = block_pick(201, 11, || None).unwrap();
+        assert_eq!(p.survival_bring(&inv, 0), Some((20, 0)));
     }
 
     #[test]

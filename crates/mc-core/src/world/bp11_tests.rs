@@ -155,3 +155,29 @@ fn with_the_switch_off_the_glass_and_panes_of_1_6_4_are_unchanged_and_a_placed_s
     w.break_block(13, 64, 12);
     assert_eq!(items(&w), []);
 }
+
+#[test]
+fn torches_stand_on_stained_glass_and_stained_panes_like_on_glass() {
+    for (below, name) in [(20, "glass"), (GLASS, "stained glass"), (PANE, "stained pane")] {
+        {
+            let torch = 50;
+            let (mut w, _) = plateau(on());
+            // (high over the plateau: no wall can hold the torch)
+            w.set_block_with_metadata(12, 70, 12, below, 5, 3);
+            assert!(w.torch_can_be_placed(12, 71, 12), "{name}: placing a torch on top");
+            // survival: placed with metadata 5 (the floor), it stays through a neighbour update
+            w.set_block_with_metadata(12, 71, 12, torch, 5, 3);
+            w.torch_neighbor_changed(12, 71, 12);
+            assert_eq!(w.get_block(12, 71, 12), torch, "{name}: the torch {torch} survives the neighbour update");
+            // and falls when the glass goes
+            w.set_block_with_metadata(12, 70, 12, 0, 0, 3);
+            w.torch_neighbor_changed(12, 71, 12);
+            assert_ne!(w.get_block(12, 71, 12), torch, "{name}: the torch falls with its support");
+        }
+    }
+    // the side of stained glass holds nothing (it is no solid cube), and a torch over air has nothing
+    let (mut w, _) = plateau(on());
+    w.set_block_with_metadata(20, 70, 20, GLASS, 0, 3);
+    assert!(!w.torch_can_be_placed(21, 70, 20));
+    assert!(!w.torch_can_be_placed(12, 71, 12));
+}

@@ -1644,6 +1644,28 @@ def world_ctm():
 WORLDS["ctm"] = (world_ctm, (13, 4, 13))
 
 
+def world_bpglass():
+    """Backport stained glass (`tools/scripts/bp_glass_shots.py`): a blue 4 x 3 wall and a red 3 x 3 wall with a hole against a white wool backdrop
+    (x 8..16, z 10, backdrop z 14); a water block (x 28..38, y 4..6, z 12..20) with a blue wall of stained glass right in front of it (z 11,
+    x 30..35, y 4..7); a deep water block (x 50..60, y 4..9, z 8..20) with a 2 x 2 blue wall, a red cube and a single green block in it
+    (z 12..13) and a gap at the south side (z 8) for the camera to start in."""
+    w = World()
+    w.fill(6, 4, 14, 18, 9, 14, 35, 0)
+    w.fill(8, 4, 10, 11, 6, 10, 201, 11)
+    w.fill(13, 4, 10, 15, 6, 10, 201, 14)
+    w.set(14, 5, 10, 0)
+    w.fill(28, 4, 12, 38, 6, 20, 9)
+    w.fill(30, 4, 11, 35, 7, 11, 201, 11)
+    w.fill(50, 4, 8, 60, 9, 20, 9)
+    w.fill(54, 5, 12, 55, 6, 12, 201, 11)
+    w.fill(57, 5, 12, 58, 6, 13, 201, 14)
+    w.set(52, 5, 12, 201, 5)
+    return w
+
+
+WORLDS["bpglass"] = (world_bpglass, (12, 4, 4))
+
+
 def _mob():
     return dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
                 PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))

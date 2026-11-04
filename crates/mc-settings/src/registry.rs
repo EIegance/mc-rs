@@ -214,6 +214,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
         .hint("Glass, stained glass, panes and iron bars join into one sheet, and a resource pack's connected-texture rules apply.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
+    tog("clear_glass_water", Details, "Clear Glass in Water", "on", Live)
+        .env(&["MC_GFX_CLEAR_GLASS_WATER"])
+        .hint("Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay.")
+        .at(U::Graphics, "Details").cost(C::NoCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
         .env(&["MC_GFX_MIPMAP_LEVELS"])

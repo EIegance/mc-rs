@@ -549,6 +549,36 @@ mod tests {
         assert_eq!(quads(&w, 0), [("bp_glass_red".to_string(), 12)].into_iter().collect(), "{:?}", quads(&w, 0));
     }
 
+    /// The vertices the water cell at the origin draws with `neighbour` east of it (`clear`: the option `clear_glass_water`).
+    fn water_vertices(neighbour: i32, clear: bool) -> i32 {
+        let (a, c) = (atlas(CtmLevel::Off), colors());
+        let w = Cells([((0, 0, 0), 9), ((1, 0, 0), neighbour)].into_iter().filter(|&(_, id)| id != 0).collect());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.clear_glass = clear;
+        r.tess.begin();
+        r.tesselate_in_world(9, 0, 0, 0);
+        r.tess.take().vertex_count
+    }
+
+    #[test]
+    fn water_draws_no_face_against_glass_with_clear_glass_water_and_all_of_them_without() {
+        let air = water_vertices(0, true);
+        // (a water cell beside air: its six faces less none the other water cell hides)
+        assert!(air > 0);
+        // the option on: the face towards a glass cube or a stained glass cube is left out (four vertices)
+        assert_eq!(water_vertices(20, true), air - 4, "glass");
+        assert_eq!(water_vertices(201, true), air - 4, "stained glass");
+        // off is 1.6.4's: the water draws against the glass as against air
+        assert_eq!(water_vertices(20, false), air);
+        assert_eq!(water_vertices(201, false), air);
+        // other neighbours are as before with the option on: stone hides the face, ice hides the side, a pane does not (it is no cube), water hides it
+        assert_eq!(water_vertices(1, true), air - 4, "stone");
+        assert_eq!(water_vertices(79, true), air - 4, "ice: 1.6.4 hides the water's side against it");
+        assert_eq!(water_vertices(102, true), air, "a pane");
+        assert_eq!(water_vertices(202, true), air, "a stained pane");
+        assert_eq!(water_vertices(9, true), air - 4, "water");
+    }
+
     #[test]
     fn the_connected_textures_switch_on_joins_stained_glass_and_panes_too() {
         // "on" (the default of `connected_textures`, and what every old value but off reads as) is the level of glass, stained glass, panes and bars
