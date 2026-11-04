@@ -167,6 +167,17 @@ pub struct ImportPlan {
     pub radius: i32,
 }
 
+/// A shared handle on the ingest's store, for the renderer's mesh workers (L3): reads only; it keeps the store open while a job holds it.
+#[derive(Clone)]
+pub struct StoreHandle(Arc<Core>);
+
+impl std::ops::Deref for StoreHandle {
+    type Target = LodStore;
+    fn deref(&self) -> &LodStore {
+        &self.0.store
+    }
+}
+
 pub struct LodIngest {
     core: Arc<Core>,
     live: JobPool<Outcome>,
@@ -206,6 +217,11 @@ impl LodIngest {
     /// The store (read by the renderer's mesher in L3, by tests).
     pub fn store(&self) -> &LodStore {
         &self.core.store
+    }
+
+    /// A handle the mesh workers read the store through.
+    pub fn store_handle(&self) -> StoreHandle {
+        StoreHandle(self.core.clone())
     }
 
     pub fn stats(&self) -> IngestStats {

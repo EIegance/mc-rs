@@ -1,0 +1,434 @@
+//! LOD slice L3: the mesher. One section (and its six same-level neighbours) in, packed **8-byte quads** out (PLAN section 5).
+//!
+//! A quad is a w x h rectangle of voxel faces that share state, light and tint biome, found by a greedy merge per face direction and slice.
+//! Pure data (no GPU, no block registry): the renderer decodes the quad in its vertex shader, looks the block's texture up per (state, face) and
+//! tiles it once per block over the merged rectangle.
+//!
+//! ```text
+//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..32 (0)
+//! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (0 for an untinted face)
+//! ```
+//! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
+//! along the face's first axis and `h` along its second ([`face_axes`]). Faces: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X (vanilla's order).
+//!
+//! Which faces exist: a solid block shows a face to every neighbour that is not opaque; a translucent one (water, leaves, glass) shows it to a
+//! neighbour that is not opaque and not the same block (water against water is hidden). Plants and air have no faces: plants are dropped from
+//! level 1 up by the mip rule and not drawn at level 0 in this slice. A neighbour section that is absent counts as open sky (the boundary is
+//! drawn, never a crack between levels). Water goes to its own list (the blended pass).
+
+use crate::section::Section;
+use crate::voxel::{self, Class, ClassTable, Voxel};
+use crate::SECTION_DIM;
+
+/// Face indices (vanilla's side order).
+pub const FACE_DOWN: u8 = 0;
+pub const FACE_UP: u8 = 1;
+pub const FACE_NORTH: u8 = 2;
+pub const FACE_SOUTH: u8 = 3;
+pub const FACE_WEST: u8 = 4;
+pub const FACE_EAST: u8 = 5;
+
+/// A packed quad (see the module docs).
+pub type Quad = [u32; 2];
+
+/// The axes of a face's rectangle: (axis along `w`, axis along `h`, normal axis); 0 = x, 1 = y, 2 = z.
+pub const fn face_axes(face: u8) -> (usize, usize, usize) {
+    match face {
+        0 | 1 => (0, 2, 1),
+        2 | 3 => (0, 1, 2),
+        _ => (2, 1, 0),
+    }
+}
+
+/// Whether the face points to the positive direction of its normal axis.
+pub const fn face_positive(face: u8) -> bool {
+    face & 1 == 1
+}
+
+/// The six neighbours of a section at its level, indexed by face (the section on that side). `None` is open sky.
+#[derive(Clone, Copy, Default)]
+pub struct Neighbors<'a> {
+    pub sides: [Option<&'a Section>; 6],
+}
+
+/// The mesh of one section.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SectionMesh {
+    /// Solid and cut-out faces (the opaque pass).
+    pub solid: Vec<Quad>,
+    /// Water faces (the blended pass).
+    pub water: Vec<Quad>,
+}
+
+impl SectionMesh {
+    pub fn is_empty(&self) -> bool {
+        self.solid.is_empty() && self.water.is_empty()
+    }
+    pub fn quads(&self) -> usize {
+        self.solid.len() + self.water.len()
+    }
+}
+
+/// Packs a quad. `x y z` 0..31, `w h` 1..32.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn pack_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8, state: u16, light: u8, biome: u8) -> Quad {
+    debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 6);
+    [x | y << 5 | z << 10 | (w - 1) << 15 | (h - 1) << 20 | (face as u32) << 25, state as u32 | (light as u32) << 16 | (biome as u32) << 24]
+}
+
+/// The fields of a packed quad: `(x, y, z, w, h, face, state, light, biome)`.
+#[inline]
+#[allow(clippy::type_complexity)]
+pub fn unpack_quad(q: Quad) -> (u32, u32, u32, u32, u32, u8, u16, u8, u8) {
+    let a = q[0];
+    (a & 31, (a >> 5) & 31, (a >> 10) & 31, ((a >> 15) & 31) + 1, ((a >> 20) & 31) + 1, ((a >> 25) & 7) as u8, q[1] as u16, (q[1] >> 16) as u8, (q[1] >> 24) as u8)
+}
+
+/// The light a face with nothing beside it (an absent neighbour section, or the world's edge) receives: full sky.
+const OPEN_LIGHT: u8 = 0xF0;
+
+#[inline]
+fn visible(a: Voxel, b: Voxel, table: &ClassTable) -> bool {
+    match table.class(a) {
+        Class::Opaque => table.class(b) != Class::Opaque,
+        Class::Translucent => {
+            if table.class(b) == Class::Opaque {
+                return false;
+            }
+            if table.is_water(a) && table.is_water(b) {
+                return false;
+            }
+            voxel::block_id(a) != voxel::block_id(b)
+        }
+        Class::Air | Class::Plant => false,
+    }
+}
+
+/// The voxel beside (x, y, z) in direction `face`, or `None` when it lies in an absent neighbour section.
+#[inline]
+fn beside(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8) -> Option<Voxel> {
+    let (.., axis) = face_axes(face);
+    let pos = face_positive(face);
+    let mut q = p;
+    if pos {
+        if p[axis] + 1 < SECTION_DIM {
+            q[axis] += 1;
+            return Some(s.get(q[0], q[1], q[2]));
+        }
+        q[axis] = 0;
+    } else {
+        if p[axis] > 0 {
+            q[axis] -= 1;
+            return Some(s.get(q[0], q[1], q[2]));
+        }
+        q[axis] = SECTION_DIM - 1;
+    }
+    n.sides[face as usize].map(|o| o.get(q[0], q[1], q[2]))
+}
+
+/// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
+/// in the merge and in the quad.
+pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    let mut out = SectionMesh::default();
+    if s.is_all_air() {
+        return out;
+    }
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, and bit 33 marks water)
+    let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
+    for face in 0..6u8 {
+        let (au, av, an) = face_axes(face);
+        for slice in 0..SECTION_DIM {
+            let mut any = false;
+            for v in 0..SECTION_DIM {
+                for u in 0..SECTION_DIM {
+                    let mut p = [0usize; 3];
+                    p[au] = u;
+                    p[av] = v;
+                    p[an] = slice;
+                    let a = s.get(p[0], p[1], p[2]);
+                    let cell = &mut cells[v * SECTION_DIM + u];
+                    *cell = 0;
+                    if voxel::is_air(a) {
+                        continue;
+                    }
+                    let (b, light) = match beside(s, n, p, face) {
+                        Some(b) => (b, voxel::light(b)),
+                        None => (0, OPEN_LIGHT),
+                    };
+                    if !visible(a, b, table) {
+                        continue;
+                    }
+                    let st = voxel::state(a);
+                    let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
+                    *cell = 1 << 32 | (table.is_water(a) as u64) << 33 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
+                    any = true;
+                }
+            }
+            if any {
+                merge_slice(&mut cells, face, slice, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: usize, out: &mut SectionMesh) {
+    let (au, av, an) = face_axes(face);
+    for v in 0..SECTION_DIM {
+        let mut u = 0;
+        while u < SECTION_DIM {
+            let c = cells[v * SECTION_DIM + u];
+            if c == 0 {
+                u += 1;
+                continue;
+            }
+            let mut w = 1;
+            while u + w < SECTION_DIM && cells[v * SECTION_DIM + u + w] == c {
+                w += 1;
+            }
+            let mut h = 1;
+            'grow: while v + h < SECTION_DIM {
+                for k in 0..w {
+                    if cells[(v + h) * SECTION_DIM + u + k] != c {
+                        break 'grow;
+                    }
+                }
+                h += 1;
+            }
+            for dv in 0..h {
+                for du in 0..w {
+                    cells[(v + dv) * SECTION_DIM + u + du] = 0;
+                }
+            }
+            let mut p = [0u32; 3];
+            p[au] = u as u32;
+            p[av] = v as u32;
+            p[an] = slice as u32;
+            let q = pack_quad(p[0], p[1], p[2], w as u32, h as u32, face, c as u16, (c >> 16) as u8, (c >> 24) as u8);
+            if c >> 33 & 1 == 1 {
+                out.water.push(q);
+            } else {
+                out.solid.push(q);
+            }
+            u += w;
+        }
+    }
+}
+
+/// The four corners of a quad in voxel units, counter-clockwise seen from outside in OpenGL's right-handed space (the order the vertex shader
+/// builds its two triangles from: 0 1 2, 0 2 3). `(x, y, z)` of the owning voxel, `w h` the rectangle.
+pub fn quad_corners(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8) -> [[f32; 3]; 4] {
+    let (au, av, an) = face_axes(face);
+    let mut base = [x as f32, y as f32, z as f32];
+    if face_positive(face) {
+        base[an] += 1.0;
+    }
+    let corner = |cu: f32, cv: f32| {
+        let mut p = base;
+        p[au] += cu * w as f32;
+        p[av] += cv * h as f32;
+        p
+    };
+    if face_flipped(face) {
+        [corner(0.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0), corner(1.0, 0.0)]
+    } else {
+        [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)]
+    }
+}
+
+/// Faces whose (u, v) axes make a left-handed pair with the outward normal: their corner order is mirrored to keep the winding.
+pub const fn face_flipped(face: u8) -> bool {
+    matches!(face, FACE_UP | FACE_NORTH | FACE_EAST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key::SectionKey;
+    use crate::section::Source;
+    use crate::testutil::{table, v, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+
+    fn key() -> SectionKey {
+        SectionKey::new(0, 0, 0, 0, 0)
+    }
+
+    fn section(f: impl Fn(usize, usize, usize) -> Voxel) -> Section {
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    vox[voxel::index(x, y, z)] = f(x, y, z);
+                }
+            }
+        }
+        Section::from_voxels(key(), Source::Real, 1, vox, &table())
+    }
+
+    fn mesh(s: &Section) -> SectionMesh {
+        mesh_section(s, &Neighbors::default(), &table(), &|_, _| false)
+    }
+
+    fn decoded(m: &[Quad]) -> Vec<(u32, u32, u32, u32, u32, u8)> {
+        let mut v: Vec<_> = m.iter().map(|&q| unpack_quad(q)).map(|(x, y, z, w, h, f, ..)| (x, y, z, w, h, f)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_quad_packs_and_unpacks() {
+        let q = pack_quad(31, 0, 17, 32, 1, 5, 0xABCD, 0xF3, 200);
+        assert_eq!(unpack_quad(q), (31, 0, 17, 32, 1, 5, 0xABCD, 0xF3, 200));
+        assert_eq!(q[0] >> 28, 0, "the spare bits stay clear");
+    }
+
+    #[test]
+    fn a_single_voxel_has_six_faces_at_the_right_places() {
+        let s = section(|x, y, z| if (x, y, z) == (3, 4, 5) { v(STONE) } else { 0 });
+        let m = mesh(&s);
+        assert!(m.water.is_empty());
+        assert_eq!(decoded(&m.solid), vec![(3, 4, 5, 1, 1, 0), (3, 4, 5, 1, 1, 1), (3, 4, 5, 1, 1, 2), (3, 4, 5, 1, 1, 3), (3, 4, 5, 1, 1, 4), (3, 4, 5, 1, 1, 5)]);
+    }
+
+    #[test]
+    fn a_flat_slab_merges_into_one_top_quad() {
+        let s = section(|x, y, z| if y == 0 && x < 2 && z < 3 { v(STONE) } else { 0 });
+        let m = mesh(&s);
+        let up: Vec<_> = decoded(&m.solid).into_iter().filter(|q| q.5 == FACE_UP).collect();
+        // the top is x (w = 2) by z (h = 3)
+        assert_eq!(up, vec![(0, 0, 0, 2, 3, FACE_UP)]);
+        // and the whole slab is six quads, one per direction
+        assert_eq!(m.solid.len(), 6);
+    }
+
+    #[test]
+    fn a_different_light_or_state_stops_the_merge() {
+        // the face takes the light of the voxel in front of it
+        let s = section(|x, y, z| match (x, y, z) {
+            (0..=3, 0, 0) => v(STONE),
+            (2, 1, 0) => voxel::pack(0, 1, 0x30),
+            (0..=3, 1, 0) => voxel::pack(0, 1, 0xF0),
+            _ => 0,
+        });
+        let up: Vec<_> = decoded(&mesh(&s).solid).into_iter().filter(|q| q.5 == FACE_UP).collect();
+        assert_eq!(up, vec![(0, 0, 0, 2, 1, FACE_UP), (2, 0, 0, 1, 1, FACE_UP), (3, 0, 0, 1, 1, FACE_UP)]);
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 4 { v(if x < 2 { STONE } else { GRASS }) } else { 0 });
+        let up: Vec<_> = decoded(&mesh(&s).solid).into_iter().filter(|q| q.5 == FACE_UP).collect();
+        assert_eq!(up.len(), 2, "two blocks, two quads");
+    }
+
+    #[test]
+    fn faces_between_solid_neighbours_are_hidden_inside_and_across_sections() {
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(STONE) } else { 0 });
+        let m = mesh(&s);
+        // two stones side by side: the +X face of the first and the -X face of the second are hidden
+        assert_eq!(m.solid.len(), 6);
+        // a section whose +X boundary column is stone, with a stone section beside it: no +X faces there
+        let a = section(|x, _, _| if x == 31 { v(STONE) } else { 0 });
+        let b = section(|_, _, _| v(STONE));
+        let open = mesh_section(&a, &Neighbors::default(), &table(), &|_, _| false);
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&b);
+        let closed = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
+        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).count();
+        assert_eq!((east(&open), east(&closed)), (1, 0), "an absent neighbour is open air, a stone one hides the face");
+    }
+
+    #[test]
+    fn translucent_blocks_hide_faces_to_their_own_kind_only() {
+        // leaves in a 2x1x1 row: the shared faces go, the others stay
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
+        assert_eq!(mesh(&s).solid.len(), 6);
+        // glass against stone: the glass face towards the stone is hidden, the stone face towards the glass is drawn
+        let s = section(|x, y, z| match (x, y, z) {
+            (0, 0, 0) => v(GLASS),
+            (1, 0, 0) => v(STONE),
+            _ => 0,
+        });
+        let m = decoded(&mesh(&s).solid);
+        assert!(!m.contains(&(0, 0, 0, 1, 1, FACE_EAST)), "glass towards stone");
+        assert!(m.contains(&(1, 0, 0, 1, 1, FACE_WEST)), "stone towards glass");
+    }
+
+    #[test]
+    fn water_goes_to_its_own_list_and_is_hidden_by_water_and_stone() {
+        let s = section(|x, y, z| match (x, y, z) {
+            (_, 0, _) => v(STONE),
+            (0..=3, 1, 0..=1) => v(WATER),
+            _ => 0,
+        });
+        let m = mesh(&s);
+        let water = decoded(&m.water);
+        // a 4 x 2 patch: one top quad, the four sides (the bottom is stone)
+        assert!(water.contains(&(0, 1, 0, 4, 2, FACE_UP)));
+        assert!(!water.iter().any(|q| q.5 == FACE_DOWN), "water on stone has no bottom");
+        assert_eq!(water.len(), 5);
+        // the stone floor keeps its whole top (water is see-through)
+        let up: Vec<_> = decoded(&m.solid).into_iter().filter(|q| q.5 == FACE_UP && q.1 == 0).collect();
+        assert_eq!(up, vec![(0, 0, 0, 32, 32, FACE_UP)], "the floor shows through the water");
+    }
+
+    #[test]
+    fn plants_and_air_have_no_faces_and_an_empty_section_is_empty() {
+        let s = section(|x, y, z| if (x, y, z) == (1, 1, 1) { v(TALLGRASS) } else { 0 });
+        assert!(mesh(&s).is_empty());
+        let s = Section::empty(key(), Source::Real, 0);
+        assert!(mesh(&s).is_empty());
+    }
+
+    #[test]
+    fn a_full_ground_layer_is_six_quads() {
+        let s = section(|_, y, _| if y < 9 { v(STONE) } else { 0 });
+        let m = mesh(&s);
+        assert_eq!(m.solid.len(), 6);
+        assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_UP), Some((0, 8, 0, 32, 32, FACE_UP)));
+        assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_EAST), Some((31, 0, 0, 32, 9, FACE_EAST)), "h runs along y for a side face");
+    }
+
+    #[test]
+    fn a_stone_section_enclosed_by_stone_has_no_faces() {
+        let c = section(|_, _, _| v(STONE));
+        let sides = [Some(&c); 6];
+        assert!(mesh_section(&c, &Neighbors { sides }, &table(), &|_, _| false).is_empty());
+        assert_eq!(mesh_section(&c, &Neighbors::default(), &table(), &|_, _| false).solid.len(), 6);
+    }
+
+    #[test]
+    fn the_biome_only_matters_for_tinted_faces() {
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { voxel::pack(GRASS << 4, if x == 0 { 4 } else { 9 }, 0) } else { 0 });
+        let plain = mesh(&s);
+        assert_eq!(decoded(&plain.solid).iter().filter(|q| q.5 == FACE_UP).count(), 1, "untinted: biome ignored, one quad");
+        let tinted = mesh_section(&s, &Neighbors::default(), &table(), &|st, f| (st >> 4) == GRASS && f == FACE_UP);
+        let tops: Vec<_> = tinted.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == FACE_UP).collect();
+        assert_eq!(tops.len(), 2, "two biomes, two quads");
+        assert!(tops.iter().any(|q| q.8 == 4) && tops.iter().any(|q| q.8 == 9));
+        assert!(tinted.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 != FACE_UP).all(|q| q.8 == 0), "the sides stay untinted");
+    }
+
+    #[test]
+    fn the_corners_wind_counter_clockwise_seen_from_outside() {
+        let normals = [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        for face in 0..6u8 {
+            let c = quad_corners(2, 3, 4, 5, 6, face);
+            let e1 = [c[1][0] - c[0][0], c[1][1] - c[0][1], c[1][2] - c[0][2]];
+            let e2 = [c[2][0] - c[0][0], c[2][1] - c[0][1], c[2][2] - c[0][2]];
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            let d = n[0] * normals[face as usize][0] + n[1] * normals[face as usize][1] + n[2] * normals[face as usize][2];
+            assert!(d > 0.0, "face {face}: {n:?}");
+            // the second triangle (0 2 3) winds the same way
+            let e3 = [c[3][0] - c[0][0], c[3][1] - c[0][1], c[3][2] - c[0][2]];
+            let n2 = [e2[1] * e3[2] - e2[2] * e3[1], e2[2] * e3[0] - e2[0] * e3[2], e2[0] * e3[1] - e2[1] * e3[0]];
+            assert!(n2[0] * normals[face as usize][0] + n2[1] * normals[face as usize][1] + n2[2] * normals[face as usize][2] > 0.0, "face {face} second triangle");
+        }
+    }
+
+    #[test]
+    fn the_positive_faces_lie_on_the_far_side() {
+        assert!(face_positive(FACE_UP) && face_positive(FACE_SOUTH) && face_positive(FACE_EAST));
+        assert!(!face_positive(FACE_DOWN) && !face_positive(FACE_NORTH) && !face_positive(FACE_WEST));
+        let c = quad_corners(1, 1, 1, 1, 1, FACE_UP);
+        assert!(c.iter().all(|p| p[1] == 2.0));
+        let c = quad_corners(1, 1, 1, 1, 1, FACE_DOWN);
+        assert!(c.iter().all(|p| p[1] == 1.0));
+    }
+}

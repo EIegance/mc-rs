@@ -1401,9 +1401,32 @@ impl Game {
         }
         let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
-            l.tick(w, center, std::time::Instant::now());
+            let now = std::time::Instant::now();
+            l.tick(w, center, now);
+            // (L3: the distant terrain is picked, meshed on workers and handed to the renderer's pass; this thread does hash-map bookkeeping)
+            #[cfg(feature = "vulkan")]
+            {
+                let p = crate::lod_cfg::params();
+                let renderer = &self.renderer;
+                l.draw_tick(crate::lod_draw::DrawArgs {
+                    now,
+                    dim: dimension as i8,
+                    pos: self.pos,
+                    distance_chunks: p.distance_for(None),
+                    quality_px: p.quality.pixels() as f64,
+                    served_radius: self.served_radius,
+                    window: renderer.window_chunks(),
+                    meshed: &|cx, cz| renderer.column_meshed(cx, cz),
+                    atlas: &self.atlas,
+                    colors: &self.colors,
+                });
+            }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting", l.stats(), l.submitted, l.waiting());
+                #[cfg(feature = "vulkan")]
+                if let Some(line) = l.draw_line() {
+                    eprintln!("[lod] {line}");
+                }
             }
         }
     }

@@ -3043,6 +3043,8 @@ impl Game {
             }
             // (CLOUDS-FAR, not vanilla: with the option on the far plane reaches the clouds' end; off, it is vanilla's)
             let far_plane = self.clouds_far_fade(ctx, env.dimension).map_or(far as f32 * 2.0, |f| (far as f32 * 2.0).max(f.far_plane()));
+            // (LOD L3, not vanilla: while the distant terrain is drawn the far plane reaches past its end; the fog has taken everything by then)
+            let far_plane = crate::lod_draw::fog_extent().map_or(far_plane, |e| far_plane.max(e * 1.2));
             let projection = glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far_plane);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
@@ -3657,7 +3659,10 @@ impl Game {
             }
             rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 2.0);
         } else {
-            let normal_far = self.fog_far_blocks(ctx) as f32;
+            // LOD L3 (not vanilla): while the distant terrain is drawn the fog of the real chunks moves out to where it ends, so the real chunks' edge is not
+            // fogged (the sky's own fog, mode -1, stays on the render distance)
+            let lod_fog = if mode >= 0 { crate::lod_draw::fog_extent() } else { None };
+            let normal_far = lod_fog.map_or(self.fog_far_blocks(ctx) as f32, |e| (self.fog_far_blocks(ctx) as f32).max(e));
             let mut var10 = normal_far;
             let has_fog = !self.flat_world();
             if has_fog && !creative {
@@ -3702,9 +3707,11 @@ impl Game {
                 } else {
                     match plan {
                         crate::fog_options::FogPlan::Vanilla => {
-                            gl::Fogf(gl::FOG_START, var10 * 0.25);
+                            // (the distant terrain: the fog starts at 75 % of its distance, PLAN section 5 `lod_fog` Far)
+                            let start = if lod_fog.is_some() { var10 * 0.75 } else { var10 * 0.25 };
+                            gl::Fogf(gl::FOG_START, start);
                             gl::Fogf(gl::FOG_END, var10);
-                            rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.25, var10, 0.0);
+                            rec = (crate::terrain_sink::FogKind::Linear, start, var10, 0.0);
                         }
                         crate::fog_options::FogPlan::Linear { start, end } => {
                             gl::Fogf(gl::FOG_START, start);

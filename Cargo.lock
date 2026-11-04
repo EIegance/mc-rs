@@ -2880,6 +2880,7 @@ dependencies = [
  "ash",
  "ash-window",
  "gpu-allocator",
+ "mc-lod",
  "naga",
  "png",
  "raw-window-handle",

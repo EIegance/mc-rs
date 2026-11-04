@@ -7,13 +7,17 @@
 //! - [`codec`]: palette + bit-packed indices (+ deflate), the format of the store and (later) the wire.
 //! - [`mip`]: level L+1 from the eight children of level L (the "visible from outside" rule), and the incremental pyramid update.
 //! - [`store`]: one append-log file per 32x32-chunk region with an in-memory index, an LRU byte budget, compaction.
+//! - [`mesh`] (L3): a section and its neighbours to packed 8-byte quads (greedy, per face direction).
+//! - [`select`] (L3): which column nodes are drawn at which level (distance and `lod_quality`), and the resident-set bookkeeping.
 //! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
 
 pub mod codec;
 pub mod key;
+pub mod mesh;
 pub mod mip;
 pub mod pool;
 pub mod section;
+pub mod select;
 pub mod store;
 pub mod voxel;
 

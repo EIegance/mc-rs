@@ -532,6 +532,8 @@ pub struct Terrain {
     inner: Mutex<Inner>,
     ids: Mutex<IdAlloc>,
     audit: Arc<Mutex<audit::Shared>>,
+    /// LOD slice L3: the distant-terrain pass of this device, made on first use (`Terrain::lod`).
+    lod: Mutex<Option<Option<Arc<crate::lod::LodRenderer>>>>,
 }
 
 /// The most taps of the terrain shader's anisotropic filtering (`atlas_color` in `terrain.wgsl`; the same 16 the options offer).
@@ -601,7 +603,24 @@ impl Terrain {
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
         let inner = Inner::new(dev, filter)?;
         let audit = Arc::clone(&inner.audit);
-        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit })
+        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit, lod: Mutex::new(None) })
+    }
+
+    /// The distant-terrain pass (LOD slice L3) of this terrain's device, made on the first call (None if it cannot be made). It draws with the
+    /// terrain's atlas ([`Terrain::atlas_view`]).
+    pub fn lod(&self) -> Option<Arc<crate::lod::LodRenderer>> {
+        let mut g = self.lod.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            let dev = self.lock().dev.clone();
+            *g = Some(match crate::lod::LodRenderer::new(&dev) {
+                Ok(l) => Some(Arc::new(l)),
+                Err(e) => {
+                    eprintln!("[render-vk] lod: the distant-terrain pass could not be made: {e}");
+                    None
+                }
+            });
+        }
+        g.clone().flatten()
     }
 
     /// LIVE-GFX: another atlas filter. The levels the client is asked to build ([`Terrain::wanted_mip_levels`]) change at once; the sampler (it is part of
