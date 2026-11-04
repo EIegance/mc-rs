@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 251 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 252 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -53,6 +53,7 @@ Every key of the settings registry: 251 rows on 8 pages, in registry order, one 
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
 | `clear_glass_water` | Clear Glass in Water | `on` | on / off | `MC_GFX_CLEAR_GLASS_WATER` | Live | No cost | Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay. |
+| `translucent_sort` | Translucent Sorting | `on` | on / off | `MC_GFX_TRANSLUCENT_SORT` | Live | Low cost | Water, ice and stained glass are drawn back to front, so each shows through the other; off is vanilla. |
 | `animated_textures` | Animated Textures | `on` | on / off | `MC_GFX_ANIMATED_TEXTURES` | Live | Low cost | Off keeps water, lava, fire, the portal, the compass and the clock on their first frame. |
 | `name_tags` | Name Tags | `on` | on / off | `MC_GFX_NAME_TAGS` | Live | No cost | Off draws no name tags above players and named mobs. |
 | `beacon_beam` | Beacon Beams | `on` | on / off | `MC_GFX_BEACON_BEAM` | Live | No cost | Off leaves out the beam above a beacon. |
