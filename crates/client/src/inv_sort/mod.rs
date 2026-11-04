@@ -31,16 +31,16 @@ pub use executor::{Obs, Sorter, Speed};
 
 use mc_core::inv_sort::Order;
 
-/// The index of the key in `GameOptions::keys` (the nineteenth binding, after the voice chat key), its name in options.txt (vanilla's
+/// The index of the key in `GameOptions::keys` (the twenty-first binding, after the voice chat keys), its name in options.txt (vanilla's
 /// loader ignores a key it does not know) and the LWJGL code of R.
-pub const KEY_INDEX: usize = 18;
+pub const KEY_INDEX: usize = 20;
 pub const KEY_NAME: &str = "key.sort";
 pub const DEFAULT_KEY: i32 = 19;
 
 /// The Deposit key (EXT-SORT-9): the twentieth binding, `key.sortdeposit`, G by default (a free key: no vanilla binding, not W A S D, not the
 /// Rust client's own R, C, F4, F9 and V). It was V until the voice chat took V for push-to-talk (user 2026-11-03). Listed in Controls and acting only while Inventory Sorting is on, with a container open. Ctrl + the key
 /// deposits everything that is not kept.
-pub const DEPOSIT_KEY_INDEX: usize = 19;
+pub const DEPOSIT_KEY_INDEX: usize = 21;
 pub const DEPOSIT_KEY_NAME: &str = "key.sortdeposit";
 pub const DEPOSIT_DEFAULT_KEY: i32 = 34;
 

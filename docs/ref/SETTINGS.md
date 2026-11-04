@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 249 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 251 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -339,6 +339,8 @@ Every key of the settings registry: 249 rows on 8 pages, in registry order, one 
 | `voice-range` | Talk Range | `48` | 8..64 blocks step 1 | - | Restart | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
 | `voice-shout-range` | Shout Range | `112` | 96..128 blocks step 1 | - | Restart | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
 | `voice-max-bitrate` | Max Bitrate | `48` | 8..128 kbit/s step 8 | - | Restart | - | The most a client may encode its voice at; it is also the bandwidth ceiling per talking player. |
+| `voice-groups` | Groups | `true` | on / off | - | Restart | - | Players can make and join voice groups, with an optional password: members hear each other at any distance, and an isolated group only each other. |
+| `voice-group-cross-dimension` | Groups Across Dimensions | `false` | on / off | - | Restart | - | Members of a group hear each other even when one is in the Nether or the End. |
 | **Custom Art** | | | | | | | |
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
 | `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |

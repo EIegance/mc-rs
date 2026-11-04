@@ -14,6 +14,7 @@ use mc_voice::distance::RangeParams;
 use mc_voice::link::{Link, Transport};
 use mc_voice::ring::Ring;
 use mc_voice::stream::{FrameKind, SpeakerStream};
+use mc_voice::wire::{FLAG_GROUP, FLAG_WHISPER};
 use mc_voice::FRAME_SAMPLES;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -35,6 +36,12 @@ pub type Place = (String, [f32; 3]);
 pub struct Shared {
     stop: AtomicBool,
     key_down: AtomicBool,
+    /// The whisper key is held (V4): the frames go out flagged as whispers.
+    whisper_down: AtomicBool,
+    /// Frames are going out as whispers now (the HUD says so).
+    whispering: AtomicBool,
+    /// The names of the players the server announced by entity id (a group voice can come from a player the game does not track).
+    names: Mutex<HashMap<i32, String>>,
     settings: Mutex<Settings>,
     /// `Voice category x Master`, as `f32` bits.
     out_gain: AtomicU32,
@@ -60,9 +67,10 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn set(&self, s: Settings, key_down: bool, out_gain: f32) {
+    pub fn set(&self, s: Settings, key_down: bool, whisper_down: bool, out_gain: f32) {
         *self.settings.lock().unwrap() = s;
         self.key_down.store(key_down, Ordering::Relaxed);
+        self.whisper_down.store(whisper_down, Ordering::Relaxed);
         self.out_gain.store(out_gain.to_bits(), Ordering::Relaxed);
     }
 
@@ -111,6 +119,11 @@ impl Shared {
         self.transmitting.load(Ordering::Relaxed)
     }
 
+    /// This client is sending whispers now.
+    pub fn whispering(&self) -> bool {
+        self.whispering.load(Ordering::Relaxed)
+    }
+
     /// The entity ids heard now.
     pub fn heard(&self) -> Vec<i32> {
         self.heard.lock().unwrap().clone()
@@ -122,7 +135,7 @@ impl Shared {
     }
 
     pub fn name_of(&self, eid: i32) -> Option<String> {
-        self.places.lock().unwrap().get(&eid).map(|p| p.0.clone())
+        self.places.lock().unwrap().get(&eid).map(|p| p.0.clone()).or_else(|| self.names.lock().unwrap().get(&eid).cloned())
     }
 }
 
@@ -139,6 +152,9 @@ impl Engine {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             key_down: AtomicBool::new(false),
+            whisper_down: AtomicBool::new(false),
+            whispering: AtomicBool::new(false),
+            names: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             out_gain: AtomicU32::new(1.0f32.to_bits()),
             level_x10: AtomicI32::new(-1200),
@@ -173,6 +189,10 @@ struct Speaker {
     stream: SpeakerStream,
     ring: Arc<Ring>,
     last_packet_ms: u64,
+    /// The last frame came as a group voice (the speaker is out of the proximity range): played centred at full gain, wherever the speaker is.
+    group: bool,
+    /// The last frame was a whisper: the volume falls over the whisper range.
+    whisper: bool,
 }
 
 /// The listener's choice for a player (by name); the default for a player not in the table.
@@ -183,6 +203,12 @@ pub fn pref_of(prefs: &HashMap<String, Pref>, name: &str) -> Pref {
     prefs.get(&name.to_ascii_lowercase()).copied().unwrap_or_default()
 }
 
+/// The mixer parameters of a group voice (V4): centred, `base_gain x the player's volume`, a mute is silence. The player is known by name only
+/// (`None`: no choices apply), as the speaker may be anywhere.
+pub fn group_params(base_gain: f32, name: Option<&str>, prefs: &HashMap<String, Pref>, range: RangeParams) -> StreamParams {
+    StreamParams { gain: name.map_or(Pref::default(), |n| pref_of(prefs, n)).gain(base_gain), pos: None, range }
+}
+
 /// The mixer parameters of a remote speaker's stream: at the speaker's head with `base_gain x the player's volume` (a mute is silence), or, for a
 /// speaker the game does not know, silent and unplaced.
 pub fn speaker_params(base_gain: f32, place: Option<&Place>, prefs: &HashMap<String, Pref>, range: RangeParams) -> StreamParams {
@@ -190,6 +216,11 @@ pub fn speaker_params(base_gain: f32, place: Option<&Place>, prefs: &HashMap<Str
         Some((name, head)) => StreamParams { gain: pref_of(prefs, name).gain(base_gain), pos: Some(*head), range },
         None => StreamParams { gain: 0.0, pos: None, range },
     }
+}
+
+/// The name of the speaker with this entity id: the game's own player of that id, else the one the server announced.
+fn name_for<'a>(eid: i32, places: &'a HashMap<i32, Place>, names: &'a HashMap<i32, String>) -> Option<&'a str> {
+    places.get(&eid).map(|p| p.0.as_str()).or_else(|| names.get(&eid).map(String::as_str))
 }
 
 fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
@@ -212,6 +243,9 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut link: Option<Link> = None;
     let mut link_gen = u64::MAX;
     let mut range = RangeParams::default();
+    let mut whisper_range = RangeParams::whisper(mc_voice::distance::WHISPER_RANGE);
+    let mut names: HashMap<i32, String> = HashMap::new();
+    let mut names_ver = u64::MAX;
     let mut speakers: HashMap<i32, Speaker> = HashMap::new();
     let mut ticks_done: u64 = 0;
     let mut scratch = vec![0.0f32; 4096];
@@ -223,6 +257,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     while !shared.stop.load(Ordering::Relaxed) {
         let mut s = shared.settings.lock().unwrap().clone();
         let key = shared.key_down.load(Ordering::Relaxed);
+        let whisper = shared.whisper_down.load(Ordering::Relaxed);
         let now_ms = t0.elapsed().as_millis() as u64;
 
         // the session of the game connection: a new Hello builds the link (the old one is dropped with its streams), no session drops it
@@ -232,6 +267,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 link_gen = b.generation;
                 link = b.hello.as_ref().map(|(h, ip)| {
                     range = RangeParams::new(h.range as f32, h.shout_range as f32);
+                    whisper_range = RangeParams::whisper(h.whisper_range as f32);
                     Link::new(h.clone(), *ip, now_ms)
                 });
                 for (eid, _) in speakers.drain() {
@@ -239,6 +275,12 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                         m.close_stream(eid as i64);
                     }
                 }
+            }
+            // (V4: who the server says has voice, by entity id)
+            if b.states_version != names_ver {
+                names_ver = b.states_version;
+                names = b.states.iter().map(|(e, (_, n))| (*e, n.clone())).collect();
+                *shared.names.lock().unwrap() = names.clone();
             }
         }
         if let Some(l) = &link {
@@ -284,17 +326,21 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 shared.level_x10.store((r.level_db.max(-120.0) * 10.0) as i32, Ordering::Relaxed);
                 if let Some(p) = r.packet {
                     last_sent_ms = Some(now_ms);
+                    // (V4: a whisper is a flag on the frame; the server relays it to the players within eight blocks)
+                    let flags = if whisper { p.flags | FLAG_WHISPER } else { p.flags };
                     if s.mic_test {
-                        stream.push(p.seq, p.flags, &p.data, now_ms);
+                        stream.push(p.seq, flags, &p.data, now_ms);
                     }
                     if let Some(l) = link.as_mut() {
-                        l.send_mic(p.seq, p.flags, &p.data);
+                        l.send_mic(p.seq, flags, &p.data);
                     }
                 }
             }
         }
         // (the speaking indicator of this client: a frame went out in the last 150 ms)
-        shared.transmitting.store(last_sent_ms.is_some_and(|t| now_ms.saturating_sub(t) < 150) && link.is_some(), Ordering::Relaxed);
+        let sending = last_sent_ms.is_some_and(|t| now_ms.saturating_sub(t) < 150) && link.is_some();
+        shared.transmitting.store(sending, Ordering::Relaxed);
+        shared.whispering.store(sending && whisper, Ordering::Relaxed);
 
         // the network: the link reads its socket, the bridge carries the fallback's frames and the control messages to and from the connection
         if let Some(l) = link.as_mut() {
@@ -318,9 +364,11 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                     if let Some(m) = &mixer {
                         m.open_stream(v.speaker as i64, ring.clone(), StreamParams { gain: 0.0, pos: None, range });
                     }
-                    Speaker { stream: SpeakerStream::new().expect("a decoder"), ring, last_packet_ms: now_ms }
+                    Speaker { stream: SpeakerStream::new().expect("a decoder"), ring, last_packet_ms: now_ms, group: false, whisper: false }
                 });
                 sp.last_packet_ms = now_ms;
+                sp.group = v.flags & FLAG_GROUP != 0;
+                sp.whisper = v.flags & FLAG_WHISPER != 0;
                 sp.stream.push(v.seq, v.flags, &v.data, now_ms);
             }
             let (code, rtt) = match l.transport() {
@@ -350,9 +398,11 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             }
             for (eid, sp) in speakers.iter_mut() {
                 let kind = sp.stream.tick(t, &mut pcm);
-                // (a voice of an entity the game does not know is dropped: it cannot be placed)
+                // (a voice of an entity the game does not know is dropped: it cannot be placed, unless it is a group voice, which is played centred)
                 // (a muted player's voice is still decoded, so the stream stays in step, but nothing reaches the mixer)
-                if kind != FrameKind::Silence && places.get(eid).is_some_and(|p| !pref_of(&prefs, &p.0).muted) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
+                let name = name_for(*eid, &places, &names);
+                let playable = places.contains_key(eid) || sp.group;
+                if kind != FrameKind::Silence && playable && name.is_none_or(|n| !pref_of(&prefs, n).muted) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
                     sp.ring.push(&pcm);
                 }
             }
@@ -364,8 +414,10 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 sent_gain = g;
                 m.update_stream(MIC_TEST_KEY, StreamParams { gain: g, pos: None, range: mic_range });
             }
-            for eid in speakers.keys() {
-                m.update_stream(*eid as i64, speaker_params(g, places.get(eid), &prefs, range));
+            for (eid, sp) in speakers.iter() {
+                let r = if sp.whisper { whisper_range } else { range };
+                let params = if sp.group { group_params(g, name_for(*eid, &places, &names), &prefs, r) } else { speaker_params(g, places.get(eid), &prefs, r) };
+                m.update_stream(*eid as i64, params);
             }
         }
         // who is talking, and who went quiet for good
@@ -374,7 +426,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         speakers.retain(|eid, sp| {
             if sp.stream.is_talking() {
                 // (a muted player is not listed as talking: you do not hear them)
-                if let Some((name, _)) = places.get(eid).filter(|p| !pref_of(&prefs, &p.0).muted) {
+                if let Some(name) = name_for(*eid, &places, &names).filter(|n| (places.contains_key(eid) || sp.group) && !pref_of(&prefs, n).muted) {
                     heard.push(*eid);
                     speaking.insert(name.to_ascii_lowercase());
                 }
@@ -443,6 +495,44 @@ mod tests {
         assert_eq!(loudness(at("Steve"), &table(&[("steve", 100, true)])), 0.0);
         assert_eq!(loudness(at("Steve"), &table(&[("steve", 200, true)])), 0.0);
         assert_eq!(loudness(at("Steve"), &table(&[("steve", 0, false)])), 0.0);
+    }
+
+    /// The loudness of a group voice through a real mixer.
+    fn group_loudness(name: Option<&str>, prefs: &HashMap<String, Pref>) -> f32 {
+        let mixer = Mixer::new(48_000);
+        let ring = Ring::new(16_384);
+        mixer.open_stream(5, ring.clone(), group_params(1.0, name, prefs, RangeParams::default()));
+        ring.push(&[0.25; 12_000]);
+        let mut out = vec![0.0f32; 2 * 6_000];
+        mixer.fill(&mut out);
+        let tail = &out[2 * 4_000..];
+        (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_group_voice_is_centred_at_full_gain_wherever_the_speaker_is_and_obeys_the_players_choices() {
+        let p = group_params(1.0, Some("Steve"), &table(&[]), RangeParams::default());
+        assert_eq!((p.gain, p.pos), (1.0, None));
+        let base = group_loudness(Some("Steve"), &table(&[]));
+        assert!(base > 0.01, "{base}");
+        // a voice in the world 3 blocks away is not louder than a group voice at any distance
+        assert!(loudness(at("Steve"), &table(&[])) <= base + 0.001);
+        assert!((group_loudness(Some("Steve"), &table(&[("steve", 50, false)])) / base - 0.5).abs() < 0.02);
+        assert_eq!(group_loudness(Some("Steve"), &table(&[("steve", 100, true)])), 0.0, "muted");
+        // a speaker of unknown name has the default choices
+        assert!((group_loudness(None, &table(&[("steve", 0, false)])) / base - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_speakers_name_comes_from_the_game_first_and_the_server_second() {
+        let mut places = HashMap::new();
+        places.insert(1, ("Alice".to_string(), [0.0; 3]));
+        let mut names = HashMap::new();
+        names.insert(1, "AliceServer".to_string());
+        names.insert(2, "Bob".to_string());
+        assert_eq!(name_for(1, &places, &names), Some("Alice"));
+        assert_eq!(name_for(2, &places, &names), Some("Bob"));
+        assert_eq!(name_for(3, &places, &names), None);
     }
 
     #[test]
