@@ -420,8 +420,11 @@ mod tests {
         let versions: Vec<u32> = (0..=5).map(|l| st.get(SectionKey::new(0, l, 0, 0, 0)).unwrap().unwrap().version()).collect();
         for l in 1..=5u8 {
             let s = st.get(SectionKey::new(0, l, 0, 0, 0)).unwrap().unwrap();
+            // (the 32-block cube is 32 >> l voxels wide at level l)
+            let edge = 32usize >> l;
             assert_eq!(voxel::block_id(at(&s, 0, 0, 0)), STONE as u16, "level {l}");
-            assert!(voxel::is_air(at(&s, 1, 0, 0)));
+            assert_eq!(voxel::block_id(at(&s, edge - 1, edge - 1, edge - 1)), STONE as u16, "level {l}: the far corner of the cube");
+            assert!(voxel::is_air(at(&s, edge, 0, 0)), "level {l}: beyond the cube");
         }
         // every block of the cube changes
         let touched = commit_columns(&st, &cube(DIRT), DEFAULT_TOP_LEVEL).unwrap();

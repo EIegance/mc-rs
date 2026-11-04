@@ -538,7 +538,7 @@ mod tests {
         while ing.stats().l0_written == 0 && t0.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(ing.stats().l0_written, 1);
+        assert_eq!(ing.stats().l0_written, 2, "rows 0 and 1");
         assert_eq!(ing.stats().pyramid_flushes, 0);
         assert!(ing.store().get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().is_none(), "L1 is not built before it is due");
         // quiet for IDLE_FLUSH: the tick queues the rebuild
