@@ -38,11 +38,14 @@ SPID=$!
 sleep 12
 # the player stands still: 20 ticks a second, the script ends the run after SECS seconds (the first minute of a fresh world is spent filling)
 STEPS=${PF_STEPS:-"wait:$((SECS * 20))|quit"}   # PF_STEPS: a --do script (the soak: teleports in a loop)
+# the client's and the server's memory every 20 s (a growth over a long soak shows here and in frames.txt)
+( while sleep 20; do echo "$(date +%s) client_kb=$(ps -o rss= -C mc-client | head -1) server_kb=$(ps -o rss= -p $SPID)" >> "$OUT/rss.txt"; done ) &
+RPID=$!
 env MC_GFX_RENDERER=vulkan MC_GFX_FPS_LIMIT=unlimited MC_GFX_RENDER_DISTANCE=$RD MC_NO_FOCUS=1 MC_GPU_TIMER=1 \
     MC_FRAME_LOG="$OUT/frames.txt" MC_FLIGHT_SAVE_AT_EXIT=1 MC_OPT_ITEM_MODEL_FIX=off "$@" \
     xvfb-run -a -s "-screen 0 1280x720x24" "$TGT/release/mc-client" --jar "$JAR" --gameDir "$OUT/game" --username Bench --no-tips \
     --width ${PF_W:-854} --height ${PF_H:-480} --connect 127.0.0.1:$PORT --do "$STEPS" > "$OUT/client.log" 2>&1
-kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
+kill $RPID 2>/dev/null; kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
 [ -d "$W/world" ] || cp -r "$OUT/files/world" "$W/world"
 rm -rf "$OUT/files"
 echo "done: $OUT"; ls "$OUT" "$OUT/game/flight-recorder" 2>/dev/null
