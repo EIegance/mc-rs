@@ -8,9 +8,19 @@
 //! tile and the tint kind, per tile its place in the atlas and its average colour, per (biome, kind) the colour) and discards fragments over
 //! columns the exact renderer draws (the cover mask, one bit per chunk column in a window of [`MASK_EDGE`] x [`MASK_EDGE`] chunks).
 //!
-//! **Not yet (L4):** the selection and culling run on the CPU and the draws are direct, not indirect-count from a compute pass; no hierarchical-Z
-//! occlusion; no fade-in. The pass draws into a rendering scope the caller opened (colour + reverse-Z depth, `LOAD` ops), like the particle pass.
+//! **L4 (GPU-driven, `cull.rs` / `gpu.rs` / `shaders/lod_cull.wgsl`):** on a device with `drawIndirectCount` the selection runs on the GPU. A section is a
+//! slot of a table the GPU holds; [`LodRenderer::prepare`] (in the frame's upload command buffer, outside the rendering scope) uploads the table's changes
+//! and runs a compute pass that culls every slot against the frustum and the range and writes one indirect command per survivor, ordered by distance inside
+//! each arena; [`LodRenderer::record`] binds the arena and issues one `vkCmdDrawIndirectCount` per arena. The CPU's work does not grow with the number of
+//! sections. Solid and water quads live in arenas of their own (the water pass is one or two draws, far to near). Without `drawIndirectCount` (or with
+//! `MC_LOD_CPU=1`) the L3 path stays: culling and sorting on the CPU, one instanced draw per section.
+//!
+//! **Not yet:** hierarchical-Z occlusion (render-vk has no depth pyramid; the terrain's occlusion is box-raster based on its own sections) and the fade-in
+//! (needs the view to keep a replaced node until the new one has faded in). The pass draws into a rendering scope the caller opened (colour + reverse-Z
+//! depth, `LOAD` ops), like the particle pass.
 
+pub mod cull;
+pub mod gpu;
 pub mod replay;
 
 use std::collections::HashMap;
@@ -24,7 +34,8 @@ use crate::error::{VkCtx, VkError};
 use crate::particles::tex::HostBuffer;
 use crate::terrain::alloc::RangeAlloc;
 use crate::terrain::octree::{Class, Frustum};
-use crate::terrain::pass::Fog;
+use crate::terrain::pass::{self, Fog};
+use cull::{CullPass, Part, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
 
 /// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `fs_main`).
 pub fn lod_spirv() -> Vec<u32> {
@@ -33,10 +44,10 @@ pub fn lod_spirv() -> Vec<u32> {
 
 /// Bytes of a quad.
 pub const QUAD_BYTES: usize = 8;
-/// Quads in one arena buffer (8 MiB).
+/// Quads in the first arena buffer of a layer (8 MiB); the next ones are twice and four times as big (the later ones stay at 32 MiB).
 pub const ARENA_QUADS: u32 = 1 << 20;
-/// Arenas at most: 256 MiB of quads (the plan's budget).
-pub const MAX_ARENAS: usize = 32;
+/// The most quads the arenas of a layer may hold: 256 MiB of solid quads (the plan's budget), 64 MiB of water.
+pub const LAYER_QUADS: [u64; 2] = [32 << 20, 8 << 20];
 /// The cover window is this many chunks on a side (127 chunks each way from the camera's chunk).
 pub const MASK_EDGE: usize = 256;
 const MASK_WORDS: usize = MASK_EDGE * MASK_EDGE / 32;
@@ -47,7 +58,7 @@ pub const MAX_TILES: usize = 4096;
 /// (biome, kind) entries of the tint table.
 pub const TINT_ENTRIES: usize = 256 * 8;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 5 + 1024 + MASK_WORDS * 4;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 7 + 1024 + MASK_WORDS * 4;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9472;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -55,6 +66,8 @@ const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.
 const SLOTS: usize = 4;
 /// Frees are held back this many frames.
 const FRAMES_IN_FLIGHT: u64 = 4;
+/// The frame slots the per-frame buffers rotate through.
+const FRAME_SLOTS: usize = gpu::SLOTS;
 
 /// The tables the fragment shader reads (the client makes them from the atlas and the block render table).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,19 +114,36 @@ struct Arena {
     alloc: RangeAlloc,
 }
 
+/// The arenas of one layer (0 solid, 1 water) and the sections that have quads in each.
+#[derive(Default)]
+struct Layer {
+    arenas: Vec<Arena>,
+    /// Sections with quads in the layer, per arena (the room the pass' segment of the command buffer needs).
+    live: Vec<u32>,
+    /// Quads the arenas can hold.
+    capacity: u64,
+}
+
 struct Sec {
     origin: [i64; 3],
     level: u8,
-    arena: u32,
-    first: u32,
-    solid: u32,
-    water: u32,
+    /// The slot in the section table.
+    slot: u32,
+    parts: [Part; 2],
 }
 
 impl Sec {
     fn size(&self) -> f64 {
         (32i64 << self.level) as f64
     }
+}
+
+/// What the pass of a frame slot and layer left for the draws of the same frame.
+#[derive(Clone, Default)]
+struct Plan {
+    serial: u64,
+    /// (arena, first command, commands) of the arenas that have sections.
+    parts: Vec<(u32, u32, u32)>,
 }
 
 struct Inner {
@@ -123,14 +153,14 @@ struct Inner {
     layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
-    pipelines: HashMap<(i32, u32, usize), vk::Pipeline>,
+    pipelines: HashMap<(i32, u32, usize, bool), vk::Pipeline>,
     uniform: HostBuffer,
     faces: HostBuffer,
     tiles: HostBuffer,
     tints: HostBuffer,
     tables_ready: bool,
     atlas_generation: u64,
-    arenas: Vec<Arena>,
+    layers: [Layer; 2],
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
     window: [i32; 2],
@@ -139,6 +169,21 @@ struct Inner {
     resident_quads: u64,
     dropped: u64,
     order: Vec<DrawItem>,
+    /// The GPU-driven pass' objects (None: the device cannot, or it failed to start).
+    gpu: Option<gpu::Gpu>,
+    /// Whether the GPU-driven pass is used (the CPU path otherwise).
+    gpu_on: bool,
+    /// The section table as the CPU keeps it, the slots changed since the last copy to the GPU, free and unused slots.
+    shadow: Vec<[u32; ENTRY_WORDS]>,
+    dirty: Vec<u32>,
+    is_dirty: Vec<bool>,
+    free_slots: Vec<u32>,
+    next_slot: u32,
+    /// `live` of the layers as of the last copy of the table (what the GPU's table holds).
+    gpu_live: [Vec<u32>; 2],
+    flushed_serial: u64,
+    plans: Vec<[Plan; 2]>,
+    start: std::time::Instant,
 }
 
 /// One section of a pass, ready to draw (kept in a vector the passes reuse).
@@ -172,11 +217,20 @@ pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<
     for v in [p.fog.color[0], p.fog.color[1], p.fog.color[2], 1.0, p.fog.mode.code(), p.fog.start, p.fog.end, p.fog.density] {
         f(v);
     }
-    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 0.75, 0.0] {
+    // (radial fog, the opaque pass' alpha reference, the water's alpha, the layer)
+    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 0.75, if p.layer == 0 { 0.0 } else { 1.0 }] {
         f(v);
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
+    let (floor, frac) = pass::split_camera(p.cam);
     for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
+        f(v);
+    }
+    for v in [floor[0], floor[1], floor[2], 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
+    for v in [frac[0], frac[1], frac[2], 0.0] {
         f(v);
     }
     for v in [window[0], window[1], MASK_EDGE as i32, 0] {
@@ -217,11 +271,28 @@ pub fn new_mask() -> Vec<u32> {
     vec![0; MASK_WORDS]
 }
 
+/// Quads in the `index`-th arena of a layer.
+fn arena_quads(index: usize) -> u32 {
+    ARENA_QUADS << index.min(2)
+}
+
 impl LodRenderer {
     pub fn new(device: &Arc<Device>) -> Result<LodRenderer, VkError> {
         let d = device.raw();
         let spirv = lod_spirv();
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spirv), None) }.ctx("vkCreateShaderModule")?;
+        let gpu_wanted = device.has_indirect_count() && std::env::var("MC_LOD_CPU").map_or(true, |v| v != "1");
+        let gpu = if gpu_wanted {
+            match gpu::Gpu::new(device) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    eprintln!("[render-vk] lod: the GPU-driven pass could not be made, the CPU path is used: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut me = Inner {
             device: device.clone(),
             shader,
@@ -236,7 +307,7 @@ impl LodRenderer {
             tints: HostBuffer::new(device, (TINT_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint table")?,
             tables_ready: false,
             atlas_generation: 0,
-            arenas: Vec::new(),
+            layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
             mask: new_mask(),
             window: [0, 0],
@@ -244,6 +315,17 @@ impl LodRenderer {
             resident_quads: 0,
             dropped: 0,
             order: Vec::new(),
+            gpu_on: gpu.is_some(),
+            gpu,
+            shadow: Vec::new(),
+            dirty: Vec::new(),
+            is_dirty: Vec::new(),
+            free_slots: Vec::new(),
+            next_slot: 0,
+            gpu_live: [Vec::new(), Vec::new()],
+            flushed_serial: 0,
+            plans: vec![[Plan::default(), Plan::default()]; FRAME_SLOTS],
+            start: std::time::Instant::now(),
         };
         // (on an error from here `Drop` destroys what exists)
         me.init()?;
@@ -269,7 +351,7 @@ impl LodRenderer {
     }
 
     /// Makes (or replaces) the mesh of a section. `key` is the section's `SectionKey::raw`, `origin` its minimum corner in blocks. An empty mesh
-    /// removes the section. False when the arenas are full (the section is not resident).
+    /// removes the section. False when the arenas (or the table) are full (the section is not resident).
     pub fn upload(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]]) -> bool {
         self.lock().upload(key, origin, level, solid, water)
     }
@@ -294,6 +376,51 @@ impl LodRenderer {
         self.lock().stats()
     }
 
+    /// Whether the GPU-driven pass is in use.
+    pub fn gpu_driven(&self) -> bool {
+        let g = self.lock();
+        g.gpu_on && g.gpu.is_some()
+    }
+
+    /// Switches between the GPU-driven pass and the CPU path (`false` always works; `true` only on a device that can).
+    pub fn set_gpu_driven(&self, on: bool) {
+        let mut g = self.lock();
+        g.gpu_on = on && g.gpu.is_some();
+    }
+
+    /// Tests: the control words and commands of the last finished pass of `(slot, layer)` are kept in host memory from now on.
+    pub fn set_gpu_readback(&self, on: bool) -> Result<(), VkError> {
+        match self.lock().gpu.as_mut() {
+            Some(g) => g.set_readback(on),
+            None => Ok(()),
+        }
+    }
+
+    /// Tests: the control words and commands of the last finished pass of `(slot, layer)` (needs [`LodRenderer::set_gpu_readback`]).
+    pub fn gpu_pass(&self, slot: usize, layer: usize) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
+        self.lock().gpu.as_ref()?.read_full(slot, layer)
+    }
+
+    /// Fills the GPU-counted fields of `stats` from the last finished pass of `(slot, layer)` (the numbers a frame's `record` returns are the ones of
+    /// the frame that used the slot before).
+    pub fn refresh_stats(&self, slot: usize, layer: usize, stats: &mut LodStats) {
+        let g = self.lock();
+        if let (true, Some(gpu)) = (g.gpu_on, g.gpu.as_ref()) {
+            let (tested, visible, quads) = gpu.read_stats(slot, layer);
+            stats.sections = tested;
+            stats.drawn = visible;
+            stats.culled = tested.saturating_sub(visible);
+            stats.quads = quads as u64;
+        }
+    }
+
+    /// The GPU-driven selection of one pass: records the table's changes and the compute passes into `cmd`, which must be **outside** a rendering scope
+    /// (the frame's upload command buffer). Does nothing on the CPU path. The draws of [`LodRenderer::record`] with the same `slot`, `serial` and layer
+    /// (in the same frame) use what this made; a pass that was not prepared draws nothing.
+    pub fn prepare(&self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>) -> Result<(), VkError> {
+        self.lock().prepare(cmd, slot, serial, p)
+    }
+
     /// Records one pass into `cmd`, which must be inside a rendering scope with colour of `color_format` / `samples` and the reverse-Z depth
     /// (`crate::frame::DEPTH_FORMAT`). `slot` is the frame slot, `serial` the frame's number, `atlas` the game's atlas view and a number that changes
     /// when the image is replaced (`Terrain::atlas_view`). Draws nothing until the tables and the atlas are there.
@@ -312,8 +439,12 @@ impl LodRenderer {
         self.lock().record(cmd, slot, serial, extent, color_format, samples, p, atlas)
     }
 
-    /// [`LodRenderer::record`] inside the emulator's frame.
+    /// [`LodRenderer::prepare`] in the frame's upload command buffer, then [`LodRenderer::record`] inside the emulator's frame.
     pub fn draw_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, p: &DrawParams<'_>, atlas: Option<(vk::ImageView, u64)>) -> LodStats {
+        if let Err(e) = self.prepare(nf.upload_cmd, nf.target.slot, nf.serial, p) {
+            eprintln!("[render-vk] lod: the selection could not be recorded: {e}");
+            return LodStats::default();
+        }
         match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas) {
             Ok(s) => s,
             Err(e) => {
@@ -337,6 +468,8 @@ impl Inner {
             storage(2),
             storage(3),
             vk::DescriptorSetLayoutBinding::default().binding(4).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            // (the section table, read by the vertex shader of the indirect path)
+            vk::DescriptorSetLayoutBinding::default().binding(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -344,7 +477,7 @@ impl Inner {
         self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&ranges), None) }.ctx("vkCreatePipelineLayout")?;
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(1),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(3),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(4),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1),
         ];
         self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
@@ -353,11 +486,18 @@ impl Inner {
         let fb = [vk::DescriptorBufferInfo::default().buffer(self.tiles.buffer).offset(0).range((MAX_TILES * 16) as u64)];
         let fc = [vk::DescriptorBufferInfo::default().buffer(self.faces.buffer).offset(0).range((FACE_ENTRIES * 4) as u64)];
         let ft = [vk::DescriptorBufferInfo::default().buffer(self.tints.buffer).offset(0).range((TINT_ENTRIES * 4) as u64)];
+        // (without the GPU path the table binding points at a small buffer the vertex shader of the direct path never reads)
+        let table_buffer = match &self.gpu {
+            Some(g) => g.table.buffer,
+            None => self.tints.buffer,
+        };
+        let ts = [vk::DescriptorBufferInfo::default().buffer(table_buffer).offset(0).range(if self.gpu.is_some() { (MAX_SECTIONS * cull::ENTRY_BYTES) as u64 } else { (TINT_ENTRIES * 4) as u64 })];
         let writes = [
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&ub),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(1).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&fb),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&fc),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ft),
+            vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ts),
         ];
         unsafe { d.update_descriptor_sets(&writes, &[]) };
         Ok(())
@@ -377,52 +517,120 @@ impl Inner {
         Ok(())
     }
 
+    /// Marks a table slot changed (the next [`Inner::prepare`] copies it to the GPU).
+    fn set_entry(&mut self, slot: u32, e: [u32; ENTRY_WORDS]) {
+        let i = slot as usize;
+        if self.shadow.len() <= i {
+            self.shadow.resize(i + 1, [0; ENTRY_WORDS]);
+            self.is_dirty.resize(i + 1, false);
+        }
+        self.shadow[i] = e;
+        if !self.is_dirty[i] {
+            self.is_dirty[i] = true;
+            self.dirty.push(slot);
+        }
+    }
+
     fn remove(&mut self, key: u64) {
         if let Some(s) = self.sections.remove(&key) {
-            let len = s.solid + s.water;
-            self.arenas[s.arena as usize].alloc.free_after(s.first, len, self.serial);
-            self.resident_quads -= len as u64;
+            for (l, part) in s.parts.iter().enumerate() {
+                if part.count > 0 {
+                    self.layers[l].arenas[part.arena as usize].alloc.free_after(part.first, part.count, self.serial);
+                    self.layers[l].live[part.arena as usize] -= 1;
+                    self.resident_quads -= part.count as u64;
+                }
+            }
+            self.set_entry(s.slot, [0; ENTRY_WORDS]);
+            self.free_slots.push(s.slot);
+        }
+    }
+
+    /// Room for `len` quads in a layer: the first arena that has it, else a new arena while the layer's budget allows.
+    fn alloc_part(&mut self, layer: usize, len: u32) -> Option<Part> {
+        if len == 0 {
+            return Some(Part::default());
+        }
+        let l = &mut self.layers[layer];
+        for (i, a) in l.arenas.iter_mut().enumerate() {
+            if let Some(first) = a.alloc.alloc(len) {
+                return Some(Part { arena: i as u32, first, count: len });
+            }
+        }
+        let quads = arena_quads(l.arenas.len()).max(len);
+        if l.arenas.len() >= MAX_LAYER_ARENAS || l.capacity + quads as u64 > LAYER_QUADS[layer].max(len as u64) {
+            return None;
+        }
+        match HostBuffer::new(&self.device, quads as u64 * QUAD_BYTES as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "lod quads") {
+            Ok(buf) => {
+                let mut alloc = RangeAlloc::new(quads);
+                let first = alloc.alloc(len).expect("a new arena fits the section");
+                l.capacity += quads as u64;
+                l.arenas.push(Arena { buf, alloc });
+                l.live.push(0);
+                Some(Part { arena: l.arenas.len() as u32 - 1, first, count: len })
+            }
+            Err(e) => {
+                eprintln!("[render-vk] lod: no memory for a quad arena: {e}");
+                None
+            }
         }
     }
 
     fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]]) -> bool {
         self.remove(key);
-        let len = (solid.len() + water.len()) as u32;
-        if len == 0 {
+        if solid.is_empty() && water.is_empty() {
             return true;
         }
-        let mut found = None;
-        for (i, a) in self.arenas.iter_mut().enumerate() {
-            if let Some(first) = a.alloc.alloc(len) {
-                found = Some((i, first));
-                break;
+        let slot = match self.free_slots.pop() {
+            Some(s) => s,
+            None if (self.next_slot as usize) < MAX_SECTIONS => {
+                self.next_slot += 1;
+                self.next_slot - 1
             }
-        }
-        if found.is_none() && self.arenas.len() < MAX_ARENAS {
-            let quads = ARENA_QUADS.max(len);
-            match HostBuffer::new(&self.device, quads as u64 * QUAD_BYTES as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "lod quads") {
-                Ok(buf) => {
-                    let mut alloc = RangeAlloc::new(quads);
-                    let first = alloc.alloc(len).expect("a new arena fits the section");
-                    self.arenas.push(Arena { buf, alloc });
-                    found = Some((self.arenas.len() - 1, first));
-                }
-                Err(e) => eprintln!("[render-vk] lod: no memory for a quad arena: {e}"),
+            None => {
+                self.dropped += 1;
+                return false;
             }
-        }
-        let Some((arena, first)) = found else {
+        };
+        let Some(sp) = self.alloc_part(0, solid.len() as u32) else {
+            self.free_slots.push(slot);
             self.dropped += 1;
             return false;
         };
-        let bytes: Vec<u8> = bytes_of(solid).chain(bytes_of(water)).collect();
-        if let Err(e) = self.arenas[arena].buf.write(first as u64 * QUAD_BYTES as u64, &bytes) {
-            eprintln!("[render-vk] lod: a section could not be written: {e}");
-            self.arenas[arena].alloc.free_now(first, len);
+        let Some(wp) = self.alloc_part(1, water.len() as u32) else {
+            if sp.count > 0 {
+                self.layers[0].arenas[sp.arena as usize].alloc.free_now(sp.first, sp.count);
+            }
+            self.free_slots.push(slot);
             self.dropped += 1;
             return false;
+        };
+        for (l, (part, quads)) in [(sp, solid), (wp, water)].into_iter().enumerate() {
+            if part.count == 0 {
+                continue;
+            }
+            let bytes: Vec<u8> = bytes_of(quads).collect();
+            if let Err(e) = self.layers[l].arenas[part.arena as usize].buf.write(part.first as u64 * QUAD_BYTES as u64, &bytes) {
+                eprintln!("[render-vk] lod: a section could not be written: {e}");
+                for (k, p) in [sp, wp].into_iter().enumerate() {
+                    if p.count > 0 {
+                        self.layers[k].arenas[p.arena as usize].alloc.free_now(p.first, p.count);
+                    }
+                }
+                self.free_slots.push(slot);
+                self.dropped += 1;
+                return false;
+            }
         }
-        self.resident_quads += len as u64;
-        self.sections.insert(key, Sec { origin, level, arena: arena as u32, first, solid: solid.len() as u32, water: water.len() as u32 });
+        for (l, part) in [sp, wp].into_iter().enumerate() {
+            if part.count > 0 {
+                self.layers[l].live[part.arena as usize] += 1;
+                self.resident_quads += part.count as u64;
+            }
+        }
+        let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
+        self.set_entry(slot, cull::pack_entry(origin, level, sp, wp, born));
+        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp] });
         true
     }
 
@@ -430,20 +638,20 @@ impl Inner {
         LodStats {
             resident: self.sections.len() as u32,
             resident_quads: self.resident_quads,
-            arenas: self.arenas.len() as u32,
+            arenas: (self.layers[0].arenas.len() + self.layers[1].arenas.len()) as u32,
             dropped_uploads: self.dropped,
             ..LodStats::default()
         }
     }
 
-    fn pipeline(&mut self, color_format: vk::Format, samples: vk::SampleCountFlags, layer: usize) -> Result<vk::Pipeline, VkError> {
-        let key = (color_format.as_raw(), samples.as_raw(), layer);
+    fn pipeline(&mut self, color_format: vk::Format, samples: vk::SampleCountFlags, layer: usize, indirect: bool) -> Result<vk::Pipeline, VkError> {
+        let key = (color_format.as_raw(), samples.as_raw(), layer, indirect);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let d = self.device.raw().clone();
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if indirect { c"vs_indirect" } else { c"vs_main" }),
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
         ];
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
@@ -511,6 +719,88 @@ impl Inner {
         self.atlas_generation = generation;
     }
 
+    /// Frees the ranges whose frames are done.
+    fn release(&mut self, serial: u64) {
+        // (monotonic: a deferred free's tag never falls)
+        self.serial = self.serial.max(serial);
+        let release = self.serial.saturating_sub(FRAMES_IN_FLIGHT);
+        for l in &mut self.layers {
+            for a in &mut l.arenas {
+                a.alloc.release_upto(release);
+            }
+        }
+    }
+
+    fn gpu_active(&self) -> bool {
+        self.gpu_on && self.gpu.is_some()
+    }
+
+    /// The table's changes since the last copy as staged copies (`BufferCopy` offsets relative to the frame slot's staging area), written into the staging.
+    fn flush_table(&mut self, frame_slot: usize) -> Result<Vec<vk::BufferCopy>, VkError> {
+        if self.dirty.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.dirty.sort_unstable();
+        let mut copies: Vec<vk::BufferCopy> = Vec::new();
+        let mut bytes: Vec<u8> = Vec::with_capacity(self.dirty.len() * cull::ENTRY_BYTES);
+        let mut prev: Option<u32> = None;
+        for &slot in &self.dirty {
+            self.is_dirty[slot as usize] = false;
+            match (prev, copies.last_mut()) {
+                (Some(p), Some(c)) if p + 1 == slot => c.size += cull::ENTRY_BYTES as u64,
+                _ => copies.push(vk::BufferCopy { src_offset: bytes.len() as u64, dst_offset: slot as u64 * cull::ENTRY_BYTES as u64, size: cull::ENTRY_BYTES as u64 }),
+            }
+            prev = Some(slot);
+            bytes.extend(self.shadow[slot as usize].iter().flat_map(|w| w.to_le_bytes()));
+        }
+        self.dirty.clear();
+        if let Some(g) = self.gpu.as_mut() {
+            g.stage(frame_slot, 0, &bytes)?;
+        }
+        Ok(copies)
+    }
+
+    fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>) -> Result<(), VkError> {
+        if !self.gpu_active() {
+            return Ok(());
+        }
+        self.release(serial);
+        if !self.tables_ready || self.sections.is_empty() {
+            return Ok(());
+        }
+        let frame_slot = slot % FRAME_SLOTS;
+        let layer = p.layer.min(1);
+        // (the table is copied once a frame, with the first pass: the second pass of the frame must see the table the first one culled)
+        let mut copies = Vec::new();
+        if self.flushed_serial != serial {
+            copies = self.flush_table(frame_slot)?;
+            self.gpu_live = [self.layers[0].live.clone(), self.layers[1].live.clone()];
+            self.flushed_serial = serial;
+        }
+        let frustum = Frustum::new(&p.proj, &p.model_view);
+        let (cam_floor, cam_frac) = pass::split_camera(p.cam);
+        let live = &self.gpu_live[layer];
+        let segs = cull::segments(live);
+        let cull_pass = CullPass {
+            planes: frustum.planes().map(|pl| pl.map(|v| v as f32)),
+            cam_floor,
+            cam_frac,
+            slots: self.next_slot,
+            layer: layer as u32,
+            arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
+            max_distance: p.max_distance as f32,
+            segs,
+        };
+        self.plans[frame_slot][layer] = Plan {
+            serial,
+            parts: live.iter().enumerate().take(MAX_LAYER_ARENAS).filter(|(_, &n)| n > 0).map(|(a, &n)| (a as u32, segs[a][0], n)).collect(),
+        };
+        if let Some(g) = self.gpu.as_mut() {
+            g.record(cmd, frame_slot, layer, &copies, &cull_pass)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
@@ -523,26 +813,58 @@ impl Inner {
         p: &DrawParams<'_>,
         atlas: Option<(vk::ImageView, u64)>,
     ) -> Result<LodStats, VkError> {
-        // (monotonic: a deferred free's tag never falls)
-        self.serial = self.serial.max(serial);
-        let release = self.serial.saturating_sub(FRAMES_IN_FLIGHT);
-        for a in &mut self.arenas {
-            a.alloc.release_upto(release);
-        }
+        self.release(serial);
         let mut stats = self.stats();
         let Some((view, generation)) = atlas else { return Ok(stats) };
         if !self.tables_ready || self.sections.is_empty() {
             return Ok(stats);
         }
         self.bind_atlas(view, generation);
-        // cull and order
+        let layer = p.layer.min(1);
+        let indirect = self.gpu_active();
+        let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
+        let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
+        let block = uniform_bytes(p, self.window, &self.mask);
+        self.uniform.write(offset, &block)?;
+        let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
+        let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            // (a negative height flips y: the matrices are OpenGL's)
+            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: extent.height as f32, width: extent.width as f32, height: -(extent.height as f32), min_depth: 0.0, max_depth: 1.0 }]);
+            d.cmd_set_scissor(cmd, 0, &[full]);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[offset as u32]);
+        };
+        if indirect {
+            let frame_slot = slot % FRAME_SLOTS;
+            let plan = self.plans[frame_slot][layer].clone();
+            let g = self.gpu.as_ref().expect("the GPU path");
+            let (tested, visible, quads) = g.read_stats(frame_slot, layer);
+            stats.sections = tested;
+            stats.drawn = visible;
+            stats.culled = tested.saturating_sub(visible);
+            stats.quads = quads as u64;
+            if plan.serial != serial || plan.parts.is_empty() {
+                return Ok(stats);
+            }
+            let (cmds, ctl) = g.draw_buffers(frame_slot, layer);
+            let d = self.device.raw();
+            bind_common(d, self.layout, self.set);
+            unsafe {
+                for &(arena, base, n) in &plan.parts {
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer], &[0]);
+                    d.cmd_draw_indirect_count(cmd, cmds, base as u64 * cull::CMD_BYTES, ctl, (cull::CTL_TOTALS + arena as usize) as u64 * 4, n, cull::CMD_BYTES as u32);
+                }
+            }
+            return Ok(stats);
+        }
+        // the CPU path: cull and order on the CPU, one instanced draw per section
         let frustum = Frustum::new(&p.proj, &p.model_view);
         let max2 = p.max_distance * p.max_distance;
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         for (&key, s) in &self.sections {
-            let count = if p.layer == 0 { s.solid } else { s.water };
-            if count == 0 {
+            let part = s.parts[layer];
+            if part.count == 0 {
                 continue;
             }
             stats.sections += 1;
@@ -558,31 +880,21 @@ impl Inner {
                 continue;
             }
             let rel = [(s.origin[0] as f64 - p.cam.0) as f32, (s.origin[1] as f64 - p.cam.1) as f32, (s.origin[2] as f64 - p.cam.2) as f32];
-            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), p.layer as u32, s.level as u32, 0, 0];
-            let (first, count) = if p.layer == 0 { (s.first, s.solid) } else { (s.first + s.solid, s.water) };
-            order.push(DrawItem { d2, key, arena: s.arena, first, count, pc });
+            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, 0, 0];
+            order.push(DrawItem { d2, key, arena: part.arena, first: part.first, count: part.count, pc });
         }
-        if p.layer == 0 {
+        if layer == 0 {
             order.sort_by(|a, b| a.d2.total_cmp(&b.d2).then(a.key.cmp(&b.key)));
         } else {
             order.sort_by(|a, b| b.d2.total_cmp(&a.d2).then(a.key.cmp(&b.key)));
         }
-        let pipeline = self.pipeline(color_format, samples, p.layer)?;
-        let offset = ((slot % SLOTS) * 2 + p.layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes(p, self.window, &self.mask);
-        self.uniform.write(offset, &block)?;
         let d = self.device.raw();
-        let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
+        bind_common(d, self.layout, self.set);
         unsafe {
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
-            // (a negative height flips y: the matrices are OpenGL's)
-            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: extent.height as f32, width: extent.width as f32, height: -(extent.height as f32), min_depth: 0.0, max_depth: 1.0 }]);
-            d.cmd_set_scissor(cmd, 0, &[full]);
-            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[offset as u32]);
             let mut bound = u32::MAX;
             for it in &order {
                 if bound != it.arena {
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.arenas[it.arena as usize].buf.buffer], &[0]);
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[it.arena as usize].buf.buffer], &[0]);
                     bound = it.arena;
                 }
                 let mut pc = [0u8; 32];
@@ -619,6 +931,9 @@ impl Drop for Inner {
             }
             d.destroy_shader_module(self.shader, None);
         }
+        if let Some(g) = self.gpu.as_mut() {
+            g.destroy();
+        }
         // (the buffers go with the fields, after the device is idle)
     }
 }
@@ -650,9 +965,9 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9424);
+        assert_eq!(UNIFORM_SIZE, 9456);
         // the window lanes: after proj, mv, fog colour, fog, misc, cam
-        let at = 128 + 16 * 4;
+        let at = 128 + 16 * 6;
         assert_eq!(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()), -5);
         assert_eq!(i32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()), 7);
         assert_eq!(i32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()), MASK_EDGE as i32);
