@@ -31,6 +31,9 @@ VIEWS = {
     "single": (21.5, 6.8, 7.2, 0, 25),   # the single light blue block in the open, from above in front
     "above": (55.0, 11.5, 8.5, 0, 45),   # above the deep water block, looking down at the glass in it
     "panes": (69.0, 7.0, 8.0, 0, 35),    # the stained panes standing in the shallow pool
+    "pane_front": (76.5, 5.5, 6.5, 0, 5),    # the lone pane (x 75) and the row with the T (x 77..79), straight on
+    "pane_angle": (72.5, 6.0, 7.0, -35, 12),  # the same from the west at an angle
+    "pane_behind": (76.5, 5.5, 12.9, 180, 5),  # the same from the other side (between the panes and the backdrop)
 }
 
 
@@ -73,7 +76,7 @@ def main():
                 shutil.rmtree(game)
             (game / "saves").mkdir(parents=True)
             subprocess.run([sys.executable, str(ROOT / "tools" / "screens" / "build_world.py"), "bpglass", str(game / "saves" / "scene")], check=True)
-            (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 5) for cz in range(0, 2)), encoding="utf-8")
+            (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 6) for cz in range(0, 2)), encoding="utf-8")
             opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "1",
                     "guiScale": "0", "particles": "2", "fancyGraphics": "false" if a.fast else "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
                     "enableVsync": "false", "difficulty": "0", "skin": "Default", "lang": "en_US"}
