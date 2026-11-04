@@ -241,10 +241,35 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
     let view_dir = [1.0, -0.06, 0.2];
     assert!(class_table().is_opaque(mc_lod::voxel::pack(1 << 4, 0, 0)));
 
+    // the level choice at 80 chunks: how many nodes and sections each quality gives (the plan's section 5 expected far fewer L0 sections)
+    {
+        let store = ing.store_handle();
+        for q in [1.0f64, 2.0, 3.0, 4.0] {
+            let sp = mc_lod::select::SelectParams::new(cam.0, cam.2, None, (80.min(radius) * 16) as f64, q);
+            let nodes = mc_lod::select::select(&sp);
+            let mut by = [0usize; 8];
+            let mut far0 = 0f64;
+            for n in &nodes {
+                by[n.level as usize] += mc_lod::select::column_y_range(n.level).filter(|&y| store.contains(SectionKey::new(0, n.level, n.x, y, n.z))).count();
+                if n.level == 0 {
+                    far0 = far0.max(n.distance(cam.0, cam.2));
+                }
+            }
+            log.push_str(&format!(
+                "quality {q} px at {} chunks (no cover): {} nodes, {} sections (L0..L5 {}), farthest L0 node {far0:.0} blocks\n",
+                80.min(radius),
+                nodes.len(),
+                by.iter().sum::<usize>(),
+                by[..6].iter().map(|n| n.to_string()).collect::<Vec<_>>().join("/")
+            ));
+        }
+    }
     for (name, chunks, cover_rd) in [("lod32.png", 32u32, None), ("lod80.png", 80, None), ("lod80_seam.png", 80, Some(12i32))] {
         let radius_blocks = (chunks.min(radius as u32) * 16) as f64;
         let rd_cover = cover_rd.map(|rd| ((rd as i64) * -16, (rd as i64) * -16, (rd as i64 + 1) * 16, (rd as i64 + 1) * 16));
         let p = ViewParams { dim: 0, max_distance: radius_blocks, quality_px: 2.0, cover: rd_cover };
+        // (the previous shot's sections and ready nodes go: the walk reads them)
+        r.lod.clear();
         let mut view = LodView::new(ing.store_handle());
         let t0 = Instant::now();
         let mut target = Direct(&r.lod);
@@ -278,25 +303,44 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
             lightmap: &lm,
             max_distance: radius_blocks,
         };
-        let (f, stats) = r.render(SKY, &dp).unwrap();
-        save(&dir, name, &f);
-        let (cpu, wall) = r.bench(SKY, &dp, 10).unwrap();
+        // the same scene through the GPU-driven pass (the default where the device can) and through the CPU path of L3
+        let mut modes = Vec::new();
+        for gpu in [true, false] {
+            r.lod.set_gpu_driven(gpu);
+            let mode = if r.lod.gpu_driven() { "gpu" } else { "cpu" };
+            if modes.iter().any(|(m, ..)| *m == mode) {
+                continue;
+            }
+            let (f, stats) = r.render(SKY, &dp).unwrap();
+            save(&dir, &name.replace(".png", &format!("_{mode}.png")), &f);
+            let (cpu, wall) = r.bench(SKY, &dp, 10).unwrap();
+            modes.push((mode, f, stats, cpu[cpu.len() / 2], wall));
+        }
+        r.lod.set_gpu_driven(true);
+        let (_, f, ..) = &modes[0];
+        save(&dir, name, f);
         let rs = r.lod.stats();
         let by_level = (0..6u8).map(|l| view.resident().filter(|k| k.level() == l).count().to_string()).collect::<Vec<_>>().join("/");
+        let mut per_mode = String::new();
+        for (mode, _, st, cpu, wall) in &modes {
+            per_mode.push_str(&format!(
+                "  {mode} path: drawn {} of {} sections, {} quads; record CPU median {cpu:.3} ms (two layers), submission wall {wall:.1} ms per frame at {W}x{H} on lavapipe (software: indicative only)\n",
+                st[0].drawn, st[0].sections, st[0].quads
+            ));
+        }
+        if modes.len() == 2 {
+            let differing = modes[0].1.rgba.chunks(4).zip(modes[1].1.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
+            per_mode.push_str(&format!("  gpu vs cpu picture: {differing} of {} pixels differ by more than 6\n", W * H));
+        }
         log.push_str(&format!(
-            "{name}: lod distance {chunks} chunks (world {radius}), cover {cover_rd:?}: nodes {} sections {} (L0..L5 {by_level}), {} quads ({:.1} MB of quads), fill {:.2} s on 2 mesh workers + 1 plan worker, {} mesh jobs; \
-             pass: drawn {} of {} sections, {} quads; record CPU median {:.3} ms, submission wall {:.1} ms per frame at {W}x{H} on lavapipe (software: indicative only)\n",
+            "{name}: lod distance {chunks} chunks (world {radius}), cover {cover_rd:?}: nodes {} (leaves + ancestors) sections {} (L0..L5 {by_level}), {} quads ({:.1} MB of quads), \
+             fill {:.2} s on 2 mesh workers + 1 plan worker, {} mesh jobs\n{per_mode}",
             s.wanted_nodes,
             s.resident,
             rs.resident_quads,
             rs.resident_quads as f64 * 8.0 / 1e6,
             fill.as_secs_f64(),
             s.mesh_jobs,
-            stats[0].drawn,
-            stats[0].sections,
-            stats[0].quads,
-            cpu[cpu.len() / 2],
-            wall
         ));
         // the picture shows terrain (not just sky)
         let non_sky = (0..f.rgba.len() / 4).filter(|&i| (f.rgba[i * 4] as i32 - (SKY[0] * 255.0) as i32).abs() > 6 || (f.rgba[i * 4 + 2] as i32 - (SKY[2] * 255.0) as i32).abs() > 6).count();
