@@ -468,11 +468,8 @@ fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (C
 #[test]
 fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the_cpu_path_draws_the_same_picture() {
     use mc_lod::select::{pyramid, select, SelectParams};
-    eprintln!("STEP 1");
     let Some(e) = env() else { return };
-    eprintln!("STEP 2");
     let mut r = rig(&e);
-    eprintln!("STEP 3");
     if !r.lod.gpu_driven() {
         eprintln!("SKIPPED: the device has no drawIndirectCount, the CPU path is the only one");
         drop(r);
@@ -480,73 +477,41 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
         return;
     }
     r.lod.set_gpu_readback(true).unwrap();
-    eprintln!("STEP 4");
     let lm = [0xFFFF_FFFFu32; 256];
-    eprintln!("STEP 5");
     let cam = (8.0f64, 30.0f64, 8.0f64);
-    eprintln!("STEP 6");
     let q = 6.0;
-    eprintln!("STEP 7");
     let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
-    eprintln!("STEP 8");
     let leaves = select(&sp);
-    eprintln!("STEP 9");
     let all = pyramid(&leaves, sp.top_level);
-    eprintln!("STEP 10");
     assert!(all.len() > 100, "{} nodes", all.len());
-    eprintln!("STEP 11");
     for n in &all {
         // a slab per node, a level's slab as high as its voxels allow (4 voxels)
         let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
-        if std::env::var_os("MC_T_NONODES").is_none() {
-            r.lod.set_node_ready(n.level, n.x, n.z, true);
-        }
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
     let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0 };
-    eprintln!("STEP 12");
-    if std::env::var_os("MC_T_NOSEL").is_none() {
-        r.lod.set_selection(sel);
-    }
-    eprintln!("STEP 13");
+    r.lod.set_selection(sel);
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
-    eprintln!("STEP 14");
     p.max_distance = 700.0;
-    eprintln!("STEP 15");
     p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
-    eprintln!("STEP 16");
     let (f_gpu, stats) = r.render(SKY, &p).unwrap();
-    eprintln!("STEP 17");
     save("walk_gpu.png", &f_gpu);
-    eprintln!("STEP 18");
     let (pass, table, nodes) = pass_of(&r, &p, sel, 1);
-    eprintln!("STEP 19");
     let reference = cull::reference(&table, &pass, &nodes);
-    eprintln!("STEP 20");
     assert!(reference.visible > 20, "the scene shows something: {} of {} sections", reference.visible, reference.tested);
-    eprintln!("STEP 21");
     assert!((stats[0].drawn as i64 - reference.visible as i64).abs() <= 3, "gpu {} sections, reference {}", stats[0].drawn, reference.visible);
-    eprintln!("STEP 22");
     assert!(stats[0].drawn < stats[0].sections, "the walk and the view drop sections: {:?}", stats[0]);
-    eprintln!("STEP 23");
     let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
-    eprintln!("STEP 24");
     // the counts per key agree (a few sections on the border of a plane may differ between the shader's f32 and the reference's)
     let total_gpu: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().sum();
-    eprintln!("STEP 25");
     assert_eq!(total_gpu, stats[0].drawn);
-    eprintln!("STEP 26");
     let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&reference.counts).map(|(a, b)| a.abs_diff(*b)).sum();
-    eprintln!("STEP 27");
     assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
-    eprintln!("STEP 28");
     // the commands of arena 0 run near to far: the bins of their sections never fall
     let n0 = ctl[cull::CTL_TOTALS] as usize;
-    eprintln!("STEP 29");
     assert_eq!(n0 as u32, stats[0].drawn);
-    eprintln!("STEP 30");
     let mut last = 0u32;
-    eprintln!("STEP 31");
     for c in &cmds[..n0] {
         assert_eq!(c[0], 6, "six vertices");
         assert_eq!(c[2] % 8, 0);
@@ -560,56 +525,37 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
     }
     // the CPU path draws the same sections and nearly the same picture
     r.lod.set_gpu_driven(false);
-    eprintln!("STEP 32");
     let (f_cpu, cpu_stats) = r.render(SKY, &p).unwrap();
-    eprintln!("STEP 33");
     save("walk_cpu.png", &f_cpu);
-    eprintln!("STEP 34");
     assert!((cpu_stats[0].drawn as i64 - stats[0].drawn as i64).abs() <= 3, "cpu {} gpu {}", cpu_stats[0].drawn, stats[0].drawn);
-    eprintln!("STEP 35");
     let differing = f_gpu.rgba.chunks(4).zip(f_cpu.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
-    eprintln!("STEP 36");
     assert!(differing * 200 < (W * H) as usize, "{differing} of {} pixels differ between the GPU and the CPU path", W * H);
-    eprintln!("STEP 37");
     // without the nodes ready nothing is drawn (the walk wants a ready chain)
     r.lod.set_gpu_driven(true);
-    eprintln!("STEP 38");
     for n in &all {
         r.lod.set_node_ready(n.level, n.x, n.z, false);
     }
     let (_, none) = r.render(SKY, &p).unwrap();
-    eprintln!("STEP 39");
     assert_eq!(none[0].drawn, 0, "no node is ready: {:?}", none[0]);
-    eprintln!("STEP 40");
     drop(r);
-    eprintln!("STEP 41");
     e.finish();
-    eprintln!("STEP 42");
 }
 
 /// Median of the CPU milliseconds the passes of a frame take to record with `n` sections resident (one quad each, all in a field in front of the camera).
 fn record_ms(e: &Env, n: usize, gpu: bool) -> (f64, f64, LodStats) {
     let mut r = rig(e);
-    eprintln!("STEP 43");
     r.lod.set_gpu_driven(gpu);
-    eprintln!("STEP 44");
     for i in 0..n {
         let (x, z) = ((i % 160) as i32 - 80, (i / 160) as i32);
         let key = SectionKey::new(0, 0, x, 0, z + 2);
         assert!(tiny_upload(&r, key), "section {i}");
     }
     let lm = [0xFFFF_FFFFu32; 256];
-    eprintln!("STEP 45");
     let p = params((0.0, 40.0, 0.0), [0.0, -0.3, 1.0], &lm);
-    eprintln!("STEP 46");
     let (_, stats) = r.render(SKY, &p).unwrap();
-    eprintln!("STEP 47");
     let (cpu, wall) = r.bench(SKY, &p, 12).unwrap();
-    eprintln!("STEP 48");
     let med = cpu[cpu.len() / 2];
-    eprintln!("STEP 49");
     drop(r);
-    eprintln!("STEP 50");
     (med, wall, stats[0])
 }
 
