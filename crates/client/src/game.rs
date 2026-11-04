@@ -1608,6 +1608,17 @@ impl Game {
         self.rebuild_chunks(ctx);
     }
 
+    /// One terrain pass (`WorldRenderer::render_pass`) over the sections the mesh queue flags visible. PERF-GEN-3: the renderer's bitmap of the visible
+    /// slots is made current first (nothing is made again while the flags and the window are as they were), so the pass loop tests a bit per section.
+    fn terrain_pass(&mut self, ctx: &Ctx, cam: (f64, f64, f64), pass: usize) -> i32 {
+        let key = self.pass_key(ctx);
+        let mesh = &self.mesh;
+        let (since, changed) = mesh.visible_log();
+        self.renderer.prepare_visibility(mesh.visible_epoch(), since, changed, &|k| mesh.is_visible(k), &|x, z, y0, n| mesh.visible_mask(x, z, y0, n));
+        self.mesh.clear_visible_log();
+        self.renderer.render_pass(cam, self.pos, key, pass, &|k| self.mesh.is_visible(k))
+    }
+
     /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is
     /// still moving (VK-RD, `tick`) the window the game last made.
     fn pass_key(&self, ctx: &Ctx) -> i32 {
@@ -3129,7 +3140,7 @@ impl Game {
         };
         self.renderer.set_fog_cull(fog_cull);
         self.update_dyn_lights(ctx, cam, partial, &frustum);
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
+        crate::frame_log::span("terrain", || self.terrain_pass(ctx, cam, 0));
         self.reset_recycled_sections();
         if late_sky {
             // the state the sky found before the terrain: the lightmap off, the sky's fog; afterwards the terrain's again
@@ -3244,20 +3255,20 @@ impl Game {
             self.lightmap.enable();
             self.set_terrain_view();
             self.renderer.set_depth_only(true);
-            let drawn = self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
+            let drawn = self.terrain_pass(ctx, cam, 1);
             self.renderer.set_depth_only(false);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
+                self.terrain_pass(ctx, cam, 1);
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
             self.set_terrain_view();
-            self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
+            self.terrain_pass(ctx, cam, 1);
             render_gl::LightMapTexture::disable();
         }
         unsafe {
