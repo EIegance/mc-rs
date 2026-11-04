@@ -21,13 +21,15 @@ pub enum FrameKind {
 pub struct SpeakerStream {
     jb: JitterBuffer,
     dec: VoiceDecoder,
+    /// The jitter buffer's spurt count at the last decode: a new spurt starts the decoder clean.
+    spurts_seen: u64,
     /// Packets that did not decode (counted, then treated as a concealed frame).
     pub decode_errors: u64,
 }
 
 impl SpeakerStream {
     pub fn new() -> Result<Self, CodecError> {
-        Ok(SpeakerStream { jb: JitterBuffer::new(), dec: VoiceDecoder::new()?, decode_errors: 0 })
+        Ok(SpeakerStream { jb: JitterBuffer::new(), dec: VoiceDecoder::new()?, spurts_seen: 0, decode_errors: 0 })
     }
 
     /// A packet from the network (`seq`, the flags byte and the Opus payload).
@@ -48,6 +50,11 @@ impl SpeakerStream {
             out.fill(0.0);
             return kind;
         };
+        if self.jb.stats.spurts != self.spurts_seen {
+            // (a new talk spurt: the decoder still holds the end of the last one, and decoding against it makes the click of a stream start)
+            self.spurts_seen = self.jb.stats.spurts;
+            let _ = self.dec.reset();
+        }
         let decode = match mode {
             0 => Decode::Packet(&data),
             1 => Decode::Fec(&data),

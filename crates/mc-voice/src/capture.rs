@@ -5,6 +5,7 @@
 use crate::agc::Agc;
 use crate::codec::{CodecError, VoiceEncoder, MAX_PACKET};
 use crate::denoise::Denoiser;
+use crate::filter::DcBlock;
 use crate::gate::{Gate, GateConfig, GateEvent, GateInput, Mode};
 use crate::jitter::FLAG_END;
 use crate::resample::Resampler;
@@ -47,8 +48,12 @@ pub struct FrameReport {
     pub packet: Option<OutPacket>,
 }
 
+/// The fade at the start and end of a talk spurt (5 ms): the gate cuts the microphone's waveform wherever it happens to be.
+pub const FADE_SAMPLES: usize = 240;
+
 pub struct Capture {
     cfg: CaptureConfig,
+    dc: DcBlock,
     resampler: Resampler,
     pending: Vec<f32>,
     scratch: Vec<f32>,
@@ -68,6 +73,7 @@ impl Capture {
     pub fn new(cfg: CaptureConfig) -> Result<Self, CodecError> {
         Ok(Capture {
             cfg,
+            dc: DcBlock::new(),
             resampler: Resampler::new(cfg.device_rate, crate::SAMPLE_RATE),
             pending: Vec::new(),
             scratch: Vec::new(),
@@ -91,6 +97,7 @@ impl Capture {
         if cfg.device_rate != self.cfg.device_rate {
             self.resampler = Resampler::new(cfg.device_rate, crate::SAMPLE_RATE);
             self.pending.clear();
+            self.dc.reset();
         }
         if cfg.bitrate != self.cfg.bitrate {
             self.enc.set_bitrate(cfg.bitrate)?;
@@ -141,6 +148,10 @@ impl Capture {
         self.scratch.clear();
         self.scratch.extend(self.pending.drain(..FRAME_SAMPLES));
         let mut frame = std::mem::take(&mut self.scratch);
+        // (every frame, gate open or not, so the blocker is settled when a talk spurt starts)
+        for s in frame.iter_mut() {
+            *s = self.dc.process(*s);
+        }
         if self.cfg.gain != 1.0 {
             for s in frame.iter_mut() {
                 *s = (*s * self.cfg.gain).clamp(-1.0, 1.0);
@@ -167,6 +178,20 @@ impl Capture {
         let packet = if event.sends() {
             if let Some(agc) = self.agc.as_mut() {
                 agc.process(&mut frame);
+            }
+            // a talk spurt starts and ends in silence: the encoder starts clean (its memory of the last spurt would overlap the new start)
+            // and the first / last 5 ms of the spurt are faded
+            if event == GateEvent::Start {
+                let _ = self.enc.reset();
+                for (i, s) in frame.iter_mut().take(FADE_SAMPLES).enumerate() {
+                    *s *= i as f32 / FADE_SAMPLES as f32;
+                }
+            }
+            if event == GateEvent::End {
+                let n = frame.len();
+                for (i, s) in frame[n - FADE_SAMPLES..].iter_mut().enumerate() {
+                    *s *= 1.0 - (i + 1) as f32 / FADE_SAMPLES as f32;
+                }
             }
             let mut buf = [0u8; MAX_PACKET];
             match self.enc.encode(&frame, &mut buf) {

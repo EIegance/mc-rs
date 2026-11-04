@@ -549,3 +549,91 @@ mod tests {
         assert_eq!(pref_of(&table(&[("alex", 10, true)]), "ALEX"), Pref { volume: 10, muted: true });
     }
 }
+
+/// The whole voice path of a talk spurt, from a microphone with a DC offset to the mixer's output: no click at the start or the end of a spurt.
+#[cfg(test)]
+mod pop_tests {
+    use super::*;
+    use mc_voice::capture::{Capture, CaptureConfig};
+    use mc_voice::gate::{GateConfig, Mode};
+
+    /// The left channel of the mixer for a push-to-talk mic that is held down on `keys` (frame ranges), on an open stream that stays open.
+    fn run(device_rate: u32, mixer_rate: u32, keys: &[std::ops::Range<usize>], total: usize) -> Vec<f32> {
+        let cfg = CaptureConfig { device_rate, gate: GateConfig { mode: Mode::PushToTalk, release_ms: 100, ..GateConfig::default() }, ..CaptureConfig::default() };
+        let mut cap = Capture::new(cfg).unwrap();
+        let mut stream = SpeakerStream::new().unwrap();
+        let mixer = Mixer::new(mixer_rate);
+        let ring = Ring::new(FRAME_SAMPLES * 16);
+        mixer.open_stream(1, ring.clone(), StreamParams { gain: 1.0, pos: None, range: RangeParams::default() });
+        let per_frame = (device_rate / 50) as usize;
+        let mut out = Vec::new();
+        let mut pcm = [0.0f32; FRAME_SAMPLES];
+        for k in 0..total {
+            // the mic: a voice on a 0.15 DC offset, always running; the key decides what is sent
+            let mic: Vec<f32> = mc_voice::synth::voice(k * per_frame, per_frame, 1.0).iter().map(|v| v + 0.15).collect();
+            cap.push_samples(&mic);
+            let key = keys.iter().any(|r| r.contains(&k));
+            let now = k as u64 * 20;
+            while let Some(r) = cap.next_frame(key, false) {
+                if let Some(p) = r.packet {
+                    stream.push(p.seq, p.flags, &p.data, now);
+                }
+            }
+            if stream.tick(now, &mut pcm) != FrameKind::Silence {
+                ring.push(&pcm);
+            }
+            let frames = mixer_rate as usize / 50;
+            let mut buf = vec![0.0f32; frames * 2];
+            mixer.fill(&mut buf);
+            out.extend(buf.chunks_exact(2).map(|f| f[0]));
+        }
+        out
+    }
+
+    fn max_jump(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// The starts and ends of the sound in `out`: a start is the first sample above the floor after at least 100 ms of silence.
+    fn edges(out: &[f32], rate: usize) -> (Vec<usize>, Vec<usize>) {
+        let (mut starts, mut ends) = (Vec::new(), Vec::new());
+        let mut quiet = rate;
+        let mut last = None;
+        for (i, v) in out.iter().enumerate() {
+            if v.abs() > 1.0e-6 {
+                if quiet >= rate / 10 {
+                    starts.push(i);
+                }
+                quiet = 0;
+                last = Some(i);
+            } else {
+                quiet += 1;
+                if quiet == rate / 10 {
+                    ends.extend(last);
+                }
+            }
+        }
+        (starts, ends)
+    }
+
+    #[test]
+    fn a_talk_spurt_starts_and_ends_without_a_click_through_the_whole_pipeline() {
+        for (dev, mix) in [(48_000u32, 48_000u32), (44_100, 48_000), (48_000, 44_100)] {
+            let out = run(dev, mix, &[25..65, 110..150], 220);
+            let rate = mix as usize;
+            let (starts, ends) = edges(&out, rate);
+            assert_eq!(starts.len(), 2, "{dev}/{mix}: two spurts {starts:?}");
+            assert_eq!(ends.len(), 2, "{dev}/{mix}: {ends:?}");
+            let w = rate / 50;
+            for &s in &starts {
+                assert!(out[s].abs() < 0.01, "{dev}/{mix}: starts from silence: {}", out[s]);
+                let j = max_jump(&out[s..s + w]);
+                assert!(j < 0.08, "{dev}/{mix}: click at the start: {j}");
+            }
+            for &e in &ends {
+                let j = max_jump(&out[e - w..=e]);
+                assert!(j < 0.08, "{dev}/{mix}: click at the end: {j}");
+            }
+        }
+    }
+}
