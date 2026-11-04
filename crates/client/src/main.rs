@@ -29,6 +29,11 @@ mod fog_options;
 mod light_overlay;
 mod lod_cfg;
 mod lod_client;
+mod lod_draw;
+mod lod_render;
+#[cfg(all(test, feature = "vulkan"))]
+mod lod_shots;
+mod lod_tables;
 mod mip_options;
 mod aa_options;
 mod rod_fix;

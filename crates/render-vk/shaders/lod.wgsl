@@ -1,0 +1,192 @@
+// LOD slice L3: distant terrain (docs/extensions/lod/PLAN.md section 5). One instance per 8-byte quad (mc-lod mesh.rs), six vertices per instance.
+// The vertex shader builds the rectangle from the packed quad; the fragment shader samples the block's own texture from the game atlas, tiled once
+// per block over the merged rectangle (world-space tiling), falls to the tile's average colour as the texels get smaller than a pixel, and applies
+// vanilla's face shading, the lightmap, the biome tint and the fog of the pass. Fragments over a column the exact renderer draws are discarded.
+// Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
+
+struct Frame {
+    proj: mat4x4<f32>,
+    mv: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    // mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: treated as linear), start, end, density
+    fog: vec4<f32>,
+    // x: radial fog, y: alpha reference of the opaque pass, z: water alpha, w: unused
+    misc: vec4<f32>,
+    // the camera's block position (floored, exact in f32 inside the world)
+    cam: vec4<f32>,
+    // the cover window: the lowest chunk x and z, the edge in chunks
+    win: vec4<i32>,
+    // the lightmap, ARGB, index = sky * 16 + block
+    lightmap: array<vec4<u32>, 64>,
+    // bit (cz * edge + cx) of the window set: the exact renderer draws that chunk column
+    mask: array<vec4<u32>, 512>,
+}
+
+struct Pc {
+    // xyz: the section's minimum corner relative to the camera (blocks), w: blocks per voxel
+    origin: vec4<f32>,
+    // x: layer (0 solid, 1 water), y: level
+    info: vec4<u32>,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+// per tile: x = atlas x | y << 16, y = edge in texels, z = average colour (RGBA8), w = flags
+@group(0) @binding(1) var<storage, read> tiles: array<vec4<u32>>;
+// per (state * 6 + face): tile index | tint kind << 16
+@group(0) @binding(2) var<storage, read> faces: array<u32>;
+// per (biome * 8 + kind): 0x00RRGGBB
+@group(0) @binding(3) var<storage, read> tints: array<u32>;
+@group(0) @binding(4) var atlas: texture_2d<f32>;
+
+var<immediate> pc: Pc;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uvb: vec2<f32>,
+    @location(1) @interpolate(flat) word1: u32,
+    @location(2) @interpolate(flat) face: u32,
+    @location(3) fog_coord: f32,
+    @location(4) cpos: vec2<f32>,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
+    var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let c = corner_of[vi];
+    let face = (q.x >> 25u) & 7u;
+    let x = f32(q.x & 31u);
+    let y = f32((q.x >> 5u) & 31u);
+    let z = f32((q.x >> 10u) & 31u);
+    let w = f32(((q.x >> 15u) & 31u) + 1u);
+    let h = f32(((q.x >> 20u) & 31u) + 1u);
+    var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
+    var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
+    var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
+    let au = au_of[face];
+    let av = av_of[face];
+    let an = an_of[face];
+    let positive = (face & 1u) == 1u;
+    // the corner order of mc-lod mesh.rs `quad_corners`: mirrored for +Y, -Z and +X so every face winds counter-clockwise from outside
+    var cu: f32;
+    var cv: f32;
+    let flipped = face == 1u || face == 2u || face == 5u;
+    if (flipped) {
+        var fu = array<f32, 4>(0.0, 0.0, 1.0, 1.0);
+        var fv = array<f32, 4>(0.0, 1.0, 1.0, 0.0);
+        cu = fu[c];
+        cv = fv[c];
+    } else {
+        var gu = array<f32, 4>(0.0, 1.0, 1.0, 0.0);
+        var gv = array<f32, 4>(0.0, 0.0, 1.0, 1.0);
+        cu = gu[c];
+        cv = gv[c];
+    }
+    var p = array<f32, 3>(x, y, z);
+    if (positive) {
+        p[an] = p[an] + 1.0;
+    }
+    p[au] = p[au] + cu * w;
+    p[av] = p[av] + cv * h;
+    let scale = pc.origin.w;
+    let rel = pc.origin.xyz + vec3<f32>(p[0], p[1], p[2]) * scale;
+    let eye = frame.mv * vec4<f32>(rel, 1.0);
+    let cl = frame.proj * eye;
+    var out: VsOut;
+    // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2
+    out.clip = vec4<f32>(cl.x, cl.y, (cl.w - cl.z) * 0.5, cl.w);
+    out.uvb = vec2<f32>(cu * w, cv * h) * scale;
+    out.word1 = q.y;
+    out.face = face;
+    if (frame.misc.x != 0.0) {
+        out.fog_coord = length(eye.xyz);
+    } else {
+        out.fog_coord = abs(eye.z);
+    }
+    // where the column test looks: the face nudged into its own voxel, so a face on a chunk boundary belongs to the chunk it is part of
+    var wp = vec2<f32>(frame.cam.x + rel.x, frame.cam.z + rel.z);
+    let nudge = 0.25 * scale;
+    if (an == 0u) {
+        wp.x = wp.x - select(-nudge, nudge, positive);
+    } else if (an == 2u) {
+        wp.y = wp.y - select(-nudge, nudge, positive);
+    }
+    out.cpos = wp;
+    return out;
+}
+
+fn lm_color(light: u32) -> vec3<f32> {
+    let px = frame.lightmap[light / 4u][light % 4u];
+    return vec3<f32>(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // (derivatives first: the discards below make the flow non-uniform)
+    let dx = dpdx(in.uvb);
+    let dy = dpdy(in.uvb);
+    let edge = frame.win.z;
+    let cx = i32(floor(in.cpos.x / 16.0)) - frame.win.x;
+    let cz = i32(floor(in.cpos.y / 16.0)) - frame.win.y;
+    if (cx >= 0 && cx < edge && cz >= 0 && cz < edge) {
+        let idx = u32(cz * edge + cx);
+        let word = frame.mask[idx >> 7u][(idx >> 5u) & 3u];
+        if (((word >> (idx & 31u)) & 1u) != 0u) {
+            discard;
+        }
+    }
+    let state = in.word1 & 65535u;
+    let light = (in.word1 >> 16u) & 255u;
+    let biome = in.word1 >> 24u;
+    let e = faces[state * 6u + in.face];
+    let tile = tiles[e & 65535u];
+    let kind = (e >> 16u) & 7u;
+    let edge_texels = f32(tile.y & 65535u);
+    let avg = unpack4x8unorm(tile.z);
+    var col = avg;
+    if (edge_texels > 0.5) {
+        var uv = in.uvb;
+        // (side faces: the texture's top is up)
+        if (in.face >= 2u) {
+            uv.y = -uv.y;
+        }
+        let f = fract(uv);
+        let ox = f32(tile.x & 65535u);
+        let oy = f32(tile.x >> 16u);
+        let tx = min(floor(f.x * edge_texels), edge_texels - 1.0);
+        let ty = min(floor(f.y * edge_texels), edge_texels - 1.0);
+        let texel = textureLoad(atlas, vec2<i32>(i32(ox + tx), i32(oy + ty)), 0);
+        // texels a pixel spans: 1 or less shows the texture, 3 or more its average
+        let rate = max(length(dx), length(dy)) * edge_texels;
+        col = mix(texel, avg, clamp((rate - 1.0) * 0.5, 0.0, 1.0));
+        if ((tile.w & 1u) != 0u) {
+            // cut-out tiles (leaves, glass): the holes close with the distance, the average has no holes
+            col.a = mix(texel.a, 1.0, clamp((rate - 1.0) * 0.5, 0.0, 1.0));
+        }
+    }
+    if (kind != 0u) {
+        let t = tints[biome * 8u + kind];
+        col = vec4<f32>(col.rgb * (vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0), col.a);
+    }
+    var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
+    var rgb = col.rgb * lm_color(light) * shade[in.face];
+    var a = col.a;
+    if (pc.info.x == 0u) {
+        if (a <= frame.misc.y) {
+            discard;
+        }
+        a = 1.0;
+    } else {
+        a = frame.misc.z * col.a;
+    }
+    let mode = u32(frame.fog.x + 0.5);
+    var f = 1.0;
+    if (mode == 1u || mode == 4u) {
+        f = clamp((frame.fog.z - in.fog_coord) / (frame.fog.z - frame.fog.y), 0.0, 1.0);
+    } else if (mode == 2u) {
+        f = clamp(exp(-frame.fog.w * in.fog_coord), 0.0, 1.0);
+    } else if (mode == 3u) {
+        let d = frame.fog.w * in.fog_coord;
+        f = clamp(exp(-d * d), 0.0, 1.0);
+    }
+    return vec4<f32>(mix(frame.fog_color.rgb, rgb, f), a);
+}

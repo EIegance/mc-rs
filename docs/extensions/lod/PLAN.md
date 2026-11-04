@@ -6,7 +6,7 @@ VoxySeedGen and VoxyServer to keep server storage use low and prevent large numb
 hard-loaded onto the server ... future world- and structure-generation changes [must not be] overridden in chunks loaded exclusively by Voxy. Highly
 performant, beautiful looking, and low server and storage use."
 
-Status: **L1 done** (branch worktree-agent-a5719c610e1d2835f, `crates/mc-lod` + the client rows, decisions in `docs/decisions/pending/lod-l1.md`); **L2 done** (branch worktree-agent-a10b86281c3cd776b: `mc-core/src/lod_vox.rs` voxelizer, `lod_ingest.rs` workers + save import, `client/src/lod_client.rs` single-player wiring; decisions in `docs/decisions/pending/lod-l2.md`); L3 next. Extension behind settings (rule 3); our client + server only (no vanilla compatibility). Section 13 holds the user's answers (they override section 12).
+Status: **L1 done** (branch worktree-agent-a5719c610e1d2835f, `crates/mc-lod` + the client rows, decisions in `docs/decisions/pending/lod-l1.md`); **L2 done** (branch worktree-agent-a10b86281c3cd776b: `mc-core/src/lod_vox.rs` voxelizer, `lod_ingest.rs` workers + save import, `client/src/lod_client.rs` single-player wiring; decisions in `docs/decisions/pending/lod-l2.md`); **L3 done** (branch worktree-agent-ace6d986092e8cc84: `mc-lod` mesh + select, `render-vk/src/lod/` pass + `shaders/lod.wgsl`, client `lod_render` / `lod_tables` / `lod_draw`; decisions in `docs/decisions/pending/lod-l3.md`; the GPU-driven selection / indirect draws stay L4); L4 next. Extension behind settings (rule 3); our client + server only (no vanilla compatibility). Section 13 holds the user's answers (they override section 12).
 
 ## 0. References and licences (ideas only - no code, shaders or data copied from any of them)
 
@@ -239,7 +239,7 @@ Targets at `lod_distance` 80, render distance 12, 1080p, Balanced:
 |---|---|---|---|
 | L1 (done) | `crates/mc-lod`: voxel, section, keys, palette + zstd codec, mip rule, file store with index + LRU budget; unit tests | M | - |
 | L2 (done) | Voxelizer (Chunk incl. bands -> L0, mips up) + client ingest into `lodcache/` (singleplayer works with no server part) | M | L1 |
-| L3 | render-vk `lod/`: mesher (8-byte quads, greedy), arenas, CPU node selection first, textured Voxy look, cover mask; draws L2's data | L | L2 |
+| L3 (done) | render-vk `lod/`: mesher (8-byte quads, greedy), arenas, CPU node selection first, textured Voxy look, cover mask; draws L2's data | L | L2 |
 | L4 | GPU node selection + HZ occlusion + indirect count draws; fade; fog (`lod_fog`, fog_far = LOD distance); settings rows; first screenshots for the user | M | L3 |
 | L5 | `MCRS|Lod` v1 + server LOD service: Real data from `FarReader` (L0 on demand, L1+ stored), client cache with versions, rate limits, brake, COMPAT bump, integrated server | L | L2 |
 | L6 | Seed LOD sampler, overworld 1.6.4 + WG configs: heights / biomes / surface / water / ice-snow; stamp; Real overrides Seed; never-a-chunk test | L | L5 |

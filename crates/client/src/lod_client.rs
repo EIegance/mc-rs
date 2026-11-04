@@ -1,6 +1,6 @@
 //! LOD slice L2, the client's side (`docs/extensions/lod/PLAN.md` sections 5 and 9; **not vanilla**, an extension; needs `lod` and the Vulkan
 //! renderer): in a single-player world the chunks the client holds and the chunks the save holds become distant-terrain sections in
-//! `<game dir>/lodcache/local/<world uid>/`. Nothing is drawn yet (L3); this keeps the data right.
+//! `<game dir>/lodcache/local/<world uid>/`. L3 draws that cache beyond the real chunks (`lod_draw`, `lod_render`, `render_vk::lod`).
 //!
 //! **The frame thread** only (1) notes which chunks arrived, changed or left, (2) once a tick copies at most [`SNAPSHOTS_PER_TICK`] chunks that have
 //! been quiet for a while into plain snapshots (`mc_core::lod_vox::ChunkSnapshot`: a few memcpys, no block entities) and (3) hands them, and a
@@ -114,6 +114,12 @@ pub struct LodClient {
     cache_mb: u32,
     /// Snapshots handed to the workers (the debug line).
     pub submitted: u64,
+    /// L3: the drawing side (the view that picks and meshes sections, and the renderer's pass); None without the Vulkan terrain.
+    #[cfg(feature = "vulkan")]
+    draw: Option<crate::lod_draw::LodDraw>,
+    /// The cache's change notes the drawing side has not seen.
+    #[cfg(feature = "vulkan")]
+    changed: Vec<mc_lod::SectionKey>,
 }
 
 impl LodClient {
@@ -123,6 +129,10 @@ impl LodClient {
         let root = cache_root(site);
         match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
             Ok(ingest) => Some(LodClient {
+                #[cfg(feature = "vulkan")]
+                draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
+                #[cfg(feature = "vulkan")]
+                changed: Vec::new(),
                 ingest: Some(ingest),
                 dim: dimension,
                 has_sky,
@@ -196,7 +206,16 @@ impl LodClient {
     pub fn tick(&mut self, world: &World, center: (i32, i32), now: Instant) {
         let Some(ingest) = self.ingest.as_ref() else { return };
         ingest.tick_flush();
-        let _ = ingest.take_changed(); // (L3's renderer reads this; until then it must not pile up)
+        // (the drawing side reads the notes; without it they must not pile up)
+        #[cfg(feature = "vulkan")]
+        {
+            let notes = ingest.take_changed();
+            if self.draw.is_some() {
+                self.changed.extend(notes);
+            }
+        }
+        #[cfg(not(feature = "vulkan"))]
+        let _ = ingest.take_changed();
         for chunk_key in self.pending.take_due(now, SNAPSHOTS_PER_TICK, center) {
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
@@ -215,6 +234,26 @@ impl LodClient {
                 radius: self.distance + IMPORT_MARGIN,
             });
         }
+    }
+
+    /// L3, once a tick after [`LodClient::tick`]: the drawing side picks, meshes and uploads sections.
+    #[cfg(feature = "vulkan")]
+    pub fn draw_tick(&mut self, args: crate::lod_draw::DrawArgs<'_>) {
+        let changed = std::mem::take(&mut self.changed);
+        if let Some(d) = self.draw.as_mut() {
+            d.tick(&args, &changed);
+        }
+    }
+
+    /// The debug line of the drawing side.
+    #[cfg(feature = "vulkan")]
+    pub fn draw_line(&self) -> Option<String> {
+        let d = self.draw.as_ref()?;
+        let (v, r) = (d.stats(), d.renderer_stats());
+        Some(format!(
+            "view {:?} | pass {} sections {} quads {} arenas, {} dropped | {} columns meshed",
+            v, r.resident, r.resident_quads, r.arenas, r.dropped_uploads, d.meshed_columns
+        ))
     }
 
     /// Chunks waiting for their quiet time.

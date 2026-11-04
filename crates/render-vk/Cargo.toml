@@ -26,6 +26,8 @@ serde_json = "1"
 winit = "0.30.13"
 # examples/part_replay.rs: the side-by-side pictures
 png = "0.18.1"
+# tests/lod.rs: the mesher that makes the quads the pass draws
+mc-lod = { path = "../mc-lod" }
 
 [build-dependencies]
 # WGSL -> SPIR-V in build.rs (pure Rust; the shader toolchain verdict is in docs/decisions/pending/vk3-render-vk-skeleton.md)

@@ -18,6 +18,7 @@ pub mod fog_curve;
 pub mod gl_stub;
 pub mod headless;
 pub mod instance;
+pub mod lod;
 pub mod particles;
 pub mod post;
 pub mod present;
