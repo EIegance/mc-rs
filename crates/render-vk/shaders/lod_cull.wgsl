@@ -112,6 +112,12 @@ fn refines(level: u32, nx: i32, nz: i32) -> bool {
 
 // the node is the one drawn over its ground: ready, not refined, and every ancestor refined
 fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
+    if (u.selu.w == 1u) {
+        return node_has(level, nx, nz);
+    }
+    if (u.selu.w == 2u) {
+        return node_has(level, nx, nz) && !refines(level, nx, nz);
+    }
     if (!node_has(level, nx, nz) || refines(level, nx, nz)) {
         return false;
     }
