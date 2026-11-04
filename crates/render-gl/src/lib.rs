@@ -239,6 +239,30 @@ impl Tesselator {
         self.vertex_count += 1;
     }
 
+    /// The vertices of the batch so far.
+    pub fn vertex_count(&self) -> i32 {
+        self.vertex_count
+    }
+
+    /// Adds, for each whole quad from vertex `first` on, the same quad facing the other way (its vertices in the reverse order: 0, 3, 2, 1), right
+    /// after the quads (the translucent sort's water surfaces, seen from both sides once the back faces are culled; modern draws them so too).
+    pub fn mirror_quads_from(&mut self, first: i32) {
+        let (from, to) = (first.max(0) as usize * 8, self.vertex_count.max(0) as usize * 8);
+        if from >= to {
+            return;
+        }
+        let quads = (to - from) / 32;
+        self.buf.reserve(quads * 32);
+        for q in 0..quads {
+            let base = from + q * 32;
+            for k in [0usize, 3, 2, 1] {
+                let at = base + k * 8;
+                self.buf.extend_from_within(at..at + 8);
+            }
+        }
+        self.vertex_count += (quads * 4) as i32;
+    }
+
     /// `end()` (vanilla `draw()`): draws the batch with vertex arrays and returns the bytes it held.
     pub fn end(&mut self) -> i32 {
         let mut b = self.take();

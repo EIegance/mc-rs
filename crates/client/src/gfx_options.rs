@@ -265,6 +265,9 @@ pub struct GfxOptions {
     /// `clear_glass_water` (not vanilla, default on): water draws no face against a glass or stained glass block, so glass under water is clear
     /// (`BlockRenderer::should_render_face`); off is 1.6.4's overlay of the water's texture on the glass.
     pub clear_glass_water: bool,
+    /// `translucent_sort` (not vanilla, default on): the translucent layer (water, ice, stained glass) is sorted back to front and drawn far to near
+    /// without depth writes, back faces culled (`translucent_sort`); off is 1.6.4's depth-only pass that keeps the nearest surface only.
+    pub translucent_sort: bool,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
@@ -344,6 +347,7 @@ impl Default for GfxOptions {
             depth_fog: crate::depth_fog::DEFAULT,
             connected_textures: crate::ctm::CtmLevel::GlassPanes,
             clear_glass_water: true,
+            translucent_sort: true,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -546,6 +550,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         match parse_bool(&v) {
             Some(b) => o.clear_glass_water = b,
             None => warnings.push(format!("clear_glass_water '{v}' is not on or off, using on")),
+        }
+    }
+    if let Some(v) = value("translucent_sort") {
+        match parse_bool(&v) {
+            Some(b) => o.translucent_sort = b,
+            None => warnings.push(format!("translucent_sort '{v}' is not on or off, using on")),
         }
     }
     if let Some(v) = value("connected_textures") {
@@ -1225,6 +1235,11 @@ pub fn clear_glass_water() -> bool {
     current().clear_glass_water
 }
 
+/// `translucent_sort` now: whether the translucent layer is sorted (the mesher reads it when it is made, the renderer every frame).
+pub fn translucent_sort() -> bool {
+    current().translucent_sort
+}
+
 /// `entity_shadows` now (LOWEND-6): whether the shadows under the mobs and players are drawn.
 pub fn entity_shadows() -> bool {
     current().entity_shadows
@@ -1436,6 +1451,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(crate::hud_fade::KEYS.iter().map(|k| k.to_string()));
     v.push("connected_textures".to_string());
     v.push("clear_glass_water".to_string());
+    v.push("translucent_sort".to_string());
     v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
     v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
@@ -1567,6 +1583,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.extend(crate::hud_fade::entries(&o.hud));
     v.push(("connected_textures".into(), o.connected_textures.as_str().into()));
     v.push(("clear_glass_water".into(), onoff(o.clear_glass_water)));
+    v.push(("translucent_sort".into(), onoff(o.translucent_sort)));
     for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
         v.push((key.to_string(), pct.to_string()));
     }
@@ -1607,7 +1624,10 @@ impl Global {
             SLAB_GEN.fetch_add(1, Ordering::Relaxed);
         }
         // (the meshes follow: the same generation as the connected textures, which also meshes again)
-        if eff.connected_textures != self.current.connected_textures || eff.clear_glass_water != self.current.clear_glass_water {
+        if eff.connected_textures != self.current.connected_textures
+            || eff.clear_glass_water != self.current.clear_glass_water
+            || eff.translucent_sort != self.current.translucent_sort
+        {
             CTM_GEN.fetch_add(1, Ordering::Relaxed);
         }
         if eff.fog.curve != self.current.fog.curve {
