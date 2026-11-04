@@ -13,6 +13,8 @@ use crate::{ext_options, gfx_options, Ctx};
 
 /// Done.
 const DONE: i32 = 200;
+/// "Voice Chat...", the Voice Chat screen (VOICE V3), under the sliders.
+const VOICE: i32 = 202;
 /// The sliders are `ROW_ID + index` (clear of the ids of Options and of the other screens).
 const ROW_ID: i32 = 1000;
 /// The title's height, and the top of the master slider; the rows below are 24 px apart (vanilla's spacing).
@@ -109,6 +111,9 @@ impl Screen for SoundScreen {
             b.width = w;
             self.base.buttons.push(b);
         }
+        // (the Voice slider stays here; the microphone, the meter and the players are on the screen this opens)
+        let below = place(width, self.rows.len().saturating_sub(1)).1 + STEP;
+        self.base.buttons.push(Button::sized(VOICE, width / 2 - 100, below.min(height - 28 - 24), 200, 20, "Voice Chat..."));
         self.base.buttons.push(Button::sized(DONE, width / 2 - 100, height - 28, 200, 20, &ctx.lang.translate("gui.done")));
         self.last_edit = None;
         self.refresh();
@@ -135,6 +140,10 @@ impl Screen for SoundScreen {
                 DONE => {
                     ctx.options.save();
                     return settings_screens::done_action();
+                }
+                VOICE => {
+                    ctx.options.save();
+                    return Action::Open(Box::new(crate::voice::screen::VoiceScreen::new()));
                 }
                 id if id >= ROW_ID => self.slider_moved(ctx, (id - ROW_ID) as usize),
                 _ => {}

@@ -146,7 +146,7 @@ fn kind_index(k: Kind) -> usize {
 }
 
 impl Mixer {
-    fn new(rate: u32) -> Arc<Self> {
+    pub(crate) fn new(rate: u32) -> Arc<Self> {
         Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::new(), stream_scratch: Vec::new() }), rate })
     }
 
@@ -327,7 +327,7 @@ impl Mixer {
     }
 
     /// Mixes `frames` stereo frames into `out` (interleaved L R).
-    fn fill(&self, out: &mut [f32]) {
+    pub(crate) fn fill(&self, out: &mut [f32]) {
         out.fill(0.0);
         let mut s = self.state.lock().unwrap();
         let st = &mut *s;
