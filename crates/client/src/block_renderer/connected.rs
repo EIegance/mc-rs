@@ -612,4 +612,52 @@ mod tests {
         let (_, _, off) = mesh_of(&world_of(&[((0, 0, 0), 140, 12)]), 140, none);
         assert_eq!(off, empty, "no rose with the switch off");
     }
+
+    /// The face culling of the translucent sort's fix: stained glass and stained panes hide the faces between two of one colour only.
+    #[test]
+    fn stained_glass_and_panes_hide_faces_against_their_own_colour_only() {
+        let stained = stained_on();
+        let count = |w: &Coloured, id: i32| quads_of(w, id, stained).len();
+        assert_eq!(count(&world_of(&[((0, 0, 0), 201, 14)]), 201), 6);
+        // red beside red: the face between them is not drawn; red beside blue: it is
+        assert_eq!(count(&world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 14)]), 201), 5);
+        assert_eq!(count(&world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 11)]), 201), 6);
+        assert_eq!(count(&world_of(&[((0, 0, 0), 201, 14), ((0, 1, 0), 201, 14), ((0, 0, 1), 201, 14)]), 201), 4);
+        // clear glass keeps 1.6.4's rule: any glass hides the face
+        let clear = |w: &Coloured| quads_of(w, 20, stained).len();
+        assert_eq!(clear(&world_of(&[((0, 0, 0), 20, 0), ((1, 0, 0), 20, 0)])), 5);
+        // panes stacked: the strips between two of one colour are left out, between two colours they are drawn
+        let pane = count(&world_of(&[((0, 0, 0), 202, 14)]), 202);
+        let same = count(&world_of(&[((0, 0, 0), 202, 14), ((0, 1, 0), 202, 14)]), 202);
+        let other = count(&world_of(&[((0, 0, 0), 202, 14), ((0, 1, 0), 202, 11)]), 202);
+        assert!(same < pane, "{same} {pane}");
+        assert_eq!(other, pane);
+    }
+
+    /// The translucent sort culls the back faces of the translucent layer: every quad of a lone stained glass block, stained pane, ice block and water
+    /// cell must face away from the block's middle (counter-clockwise seen from outside, as the opaque cubes' quads).
+    #[test]
+    fn translucent_blocks_wind_their_quads_to_face_outwards() {
+        let stained = stained_on();
+        let outwards = |qs: Vec<[[f64; 3]; 4]>, what: &str| {
+            assert!(!qs.is_empty(), "{what}");
+            for q in qs {
+                let (e1, e2) = ([q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]]);
+                let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                let c = [0, 1, 2].map(|a| q.iter().map(|v| v[a]).sum::<f64>() / 4.0 - 0.5);
+                assert!(n[0] * c[0] + n[1] * c[1] + n[2] * c[2] > 0.0, "{what}: the quad {q:?} faces inwards");
+            }
+        };
+        for id in [201, 202, 79] {
+            outwards(quads_of(&world_of(&[((0, 0, 0), id, 3)]), id, stained), &format!("block {id}"));
+        }
+        let (a, c) = (atlas(CtmLevel::Off), colors());
+        let w = Cells([((0, 0, 0), 9)].into_iter().collect());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        assert!(r.tesselate_in_world(9, 0, 0, 0));
+        let data = r.tess.take().data;
+        let p = |v: &[u32]| [f32::from_bits(v[0]) as f64, f32::from_bits(v[1]) as f64, f32::from_bits(v[2]) as f64];
+        outwards(data.chunks(32).map(|q| [p(&q[0..8]), p(&q[8..16]), p(&q[16..24]), p(&q[24..32])]).collect(), "water");
+    }
 }

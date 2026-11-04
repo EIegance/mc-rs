@@ -224,6 +224,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CLEAR_GLASS_WATER"])
         .hint("Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay.")
         .at(U::Graphics, "Details").cost(C::NoCost),
+    tog("translucent_sort", Details, "Translucent Sorting", "on", Live)
+        .env(&["MC_GFX_TRANSLUCENT_SORT"])
+        .hint("Water, ice and stained glass are drawn back to front, so each shows through the other; off is vanilla.")
+        .at(U::Graphics, "Details").cost(C::LowCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()
         .env(&["MC_GFX_MIPMAP_LEVELS"])

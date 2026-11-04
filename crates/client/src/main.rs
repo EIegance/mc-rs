@@ -159,6 +159,7 @@ mod depth_fog;
 mod zoom;
 mod tab_ping;
 mod terrain_sink;
+mod translucent_sort;
 mod vk_backend;
 #[cfg(feature = "vulkan")]
 mod vk_entity_sink;

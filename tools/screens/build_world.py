@@ -1660,6 +1660,14 @@ def world_bpglass():
     w.fill(54, 5, 12, 55, 6, 12, 201, 11)
     w.fill(57, 5, 12, 58, 6, 13, 201, 14)
     w.set(52, 5, 12, 201, 5)
+    # the translucent sort's checks (2026-11-04): a lime wall behind the blue one (seen through it), a single light blue block in the open, and a
+    # shallow pool with a row of blue stained panes standing in it and a stack of two colours
+    w.fill(8, 4, 12, 11, 6, 12, 201, 5)
+    w.set(21, 5, 10, 201, 3)
+    w.fill(64, 4, 8, 74, 4, 16, 9)
+    w.fill(66, 4, 12, 72, 5, 12, 202, 11)
+    w.set(73, 4, 12, 202, 14)
+    w.set(73, 5, 12, 202, 4)
     return w
 
 

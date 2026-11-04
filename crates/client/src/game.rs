@@ -3260,7 +3260,29 @@ impl Game {
             gl::Disable(gl::CULL_FACE);
             gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
         }
-        if ctx.options.fancy_graphics {
+        // the translucent sort (`translucent_sort`, not vanilla): read each frame; the meshing workers sort new layers for this eye
+        let sorted = crate::gfx_options::translucent_sort();
+        self.renderer.set_translucent_sorted(sorted);
+        crate::translucent_sort::set_eye(sorted.then_some([cam.0, cam.1, cam.2]));
+        if sorted {
+            // the translucent layer back to front: the colour pass (far to near, no depth writes, back faces culled: the sink's), then its depth so
+            // that the outline, the rain and the clouds drawn after are hidden behind it as with the depth-only pass of fancy graphics
+            if ctx.options.fancy_graphics && ctx.options.ambient_occlusion != 0 {
+                unsafe { gl::ShadeModel(gl::SMOOTH) };
+            }
+            self.lightmap.enable();
+            self.set_terrain_view();
+            let drawn = self.terrain_pass(ctx, cam, 1);
+            render_gl::LightMapTexture::disable();
+            if drawn > 0 {
+                unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
+                self.renderer.set_depth_only(true);
+                self.terrain_pass(ctx, cam, 1);
+                self.renderer.set_depth_only(false);
+                unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
+            }
+            unsafe { gl::ShadeModel(gl::FLAT) };
+        } else if ctx.options.fancy_graphics {
             // water: a depth-only pass, then the colour
             if ctx.options.ambient_occlusion != 0 {
                 unsafe { gl::ShadeModel(gl::SMOOTH) };
