@@ -59,6 +59,12 @@ pub fn parse_file(text: &str, warnings: &mut Vec<String>) -> HashMap<String, Str
             None => warnings.push(format!("the line '{line}' is not key=value")),
         }
     }
+    // `connected_textures` was a choice (off, pack, glass, glass+panes); it is a switch now: off stays off, any other old word is on
+    if let Some(v) = map.get_mut("connected_textures") {
+        if !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "no" | "0" | "on" | "true" | "yes" | "1") && !v.is_empty() {
+            *v = "on".to_string();
+        }
+    }
     if !map.contains_key(NON_NATIVE_KEY) && implies_non_native(&map) {
         map.insert(NON_NATIVE_KEY.to_string(), "on".to_string());
     }
@@ -173,6 +179,20 @@ mod tests {
 
     fn rule(s: &Setting, v: &str, vulkan: bool) -> bool {
         is_default(s, v, vulkan, true)
+    }
+
+    /// `connected_textures` was a choice (off, pack, glass, glass+panes) and is a switch now: off stays off, any other old word reads as on.
+    #[test]
+    fn the_old_connected_textures_words_become_a_switch() {
+        let read = |v: &str| parse_file(&format!("connected_textures={v}"), &mut Vec::new()).get("connected_textures").cloned();
+        assert_eq!(read("off").as_deref(), Some("off"));
+        for old in ["pack", "glass", "glass+panes", "Glass+Panes", "on"] {
+            assert_eq!(read(old).as_deref(), Some("on"), "{old}");
+        }
+        // (on is the default: an old file's `pack` is not listed when written back, an `off` is)
+        let s = crate::SETTINGS.iter().find(|s| s.key == "connected_textures").unwrap();
+        assert!(s.accepts("on") && s.accepts("off") && !s.accepts("pack"));
+        assert!(is_default(s, "on", true, true) && !is_default(s, "off", true, true));
     }
 
     /// PT9-NATIVE: a file from before the switch that has a render scale under 100 or TAAU gets the switch on when read; an explicit `off` stays in
