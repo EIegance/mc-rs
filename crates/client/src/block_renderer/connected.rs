@@ -550,6 +550,19 @@ mod tests {
     }
 
     #[test]
+    fn the_connected_textures_switch_on_joins_stained_glass_and_panes_too() {
+        // "on" (the default of `connected_textures`, and what every old value but off reads as) is the level of glass, stained glass, panes and bars
+        let on = crate::gfx_options::GfxOptions::default().connected_textures;
+        assert_eq!(on, CtmLevel::GlassPanes);
+        let a = stained_atlas(on);
+        let w = world_of(&[((0, 0, 0), 201, 14), ((1, 0, 0), 201, 14)]);
+        let tile = |k: u8| ctm::variant_name("bp_glass_red", k);
+        assert_eq!(face_name(&w, &a, stained_on(), 201, (0, 0, 0), 2), tile(ctm::LEFT));
+        // the pane's walls take the tiles at this level as well (see the_wall_quads_of_a_stained_pane_join_their_own_colour_only)
+        assert!(on >= CtmLevel::GlassPanes && on >= CtmLevel::Glass);
+    }
+
+    #[test]
     fn the_atlas_makes_tiles_for_each_stained_colour() {
         let bases = ctm::bases();
         assert_eq!(bases.len(), 18);

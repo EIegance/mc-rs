@@ -25,25 +25,20 @@ pub enum CtmLevel {
 }
 
 impl CtmLevel {
-    /// `off`, `glass` or `glass+panes` (any case; `glass_panes` / `glass-panes` too).
+    /// The setting is a switch: `off` (also `false`, `no`, `0`) is [`CtmLevel::Off`]; `on` and every old word of the former choice (`pack`, `glass`,
+    /// `glass+panes`, ...) is [`CtmLevel::GlassPanes`], everything together (glass, stained glass, panes, bars and the resource pack's rules). Only
+    /// an empty value is no answer.
     pub fn parse(v: &str) -> Option<CtmLevel> {
         match v.trim().to_ascii_lowercase().as_str() {
+            "" => None,
             "off" | "false" | "no" | "0" => Some(CtmLevel::Off),
-            "pack" | "packs" | "resource pack" => Some(CtmLevel::Pack),
-            "glass" => Some(CtmLevel::Glass),
-            "glass+panes" | "glass_panes" | "glass-panes" | "glass panes" => Some(CtmLevel::GlassPanes),
-            _ => None,
+            _ => Some(CtmLevel::GlassPanes),
         }
     }
 
-    /// The value in the options file.
+    /// The value in the options file (`on` for every level above off).
     pub fn as_str(self) -> &'static str {
-        match self {
-            CtmLevel::Off => "off",
-            CtmLevel::Pack => "pack",
-            CtmLevel::Glass => "glass",
-            CtmLevel::GlassPanes => "glass+panes",
-        }
+        if self == CtmLevel::Off { "off" } else { "on" }
     }
 }
 
@@ -249,12 +244,14 @@ mod tests {
     #[test]
     fn the_level_reads_its_words() {
         assert_eq!(CtmLevel::parse("off"), Some(CtmLevel::Off));
-        assert_eq!(CtmLevel::parse(" Glass "), Some(CtmLevel::Glass));
-        assert_eq!(CtmLevel::parse("glass+panes"), Some(CtmLevel::GlassPanes));
-        assert_eq!(CtmLevel::parse("glass_panes"), Some(CtmLevel::GlassPanes));
-        assert_eq!(CtmLevel::parse("sometimes"), None);
-        assert_eq!(CtmLevel::parse("pack"), Some(CtmLevel::Pack));
-        for l in [CtmLevel::Off, CtmLevel::Pack, CtmLevel::Glass, CtmLevel::GlassPanes] {
+        assert_eq!(CtmLevel::parse(" On "), Some(CtmLevel::GlassPanes));
+        // (the former choice: every old word but off is on)
+        for old in ["pack", " Glass ", "glass+panes", "glass_panes"] {
+            assert_eq!(CtmLevel::parse(old), Some(CtmLevel::GlassPanes), "{old}");
+        }
+        assert_eq!(CtmLevel::parse(""), None);
+        assert_eq!((CtmLevel::Off.as_str(), CtmLevel::GlassPanes.as_str()), ("off", "on"));
+        for l in [CtmLevel::Off, CtmLevel::GlassPanes] {
             assert_eq!(CtmLevel::parse(l.as_str()), Some(l));
         }
         assert!(CtmLevel::Off < CtmLevel::Pack && CtmLevel::Pack < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);

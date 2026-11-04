@@ -115,8 +115,6 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 /// (seconds a new terrain section takes to fade in)
 const CHUNK_FADE_TIMES: &[(&str, &str)] = &[("0.2", "0.2 s"), ("0.3", "0.3 s"), ("0.4", "0.4 s"), ("0.6", "0.6 s"), ("0.8", "0.8 s"), ("1.0", "1.0 s"), ("1.5", "1.5 s"), ("2.0", "2.0 s")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
-/// (value names short enough for "Connected Tex.: Glass+Panes" in 148 px)
-const CONNECTED: &[(&str, &str)] = &[("off", "Off"), ("pack", "Pack"), ("glass", "Glass"), ("glass+panes", "Glass+Panes")];
 /// The orders of a sorted chest (`mc_core::inv_sort::Order`).
 const SORT_CHESTS: &[(&str, &str)] = &[("rows", "Rows"), ("columns", "Columns"), ("groups", "Groups"), ("group_columns", "Group Columns")];
 /// The world gen presets of `mc_worldgen_config::PRESETS` (a test in mc-server keeps the two lists equal).
@@ -212,9 +210,9 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SKIN_TRANSPARENCY"])
         .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
-    choice("connected_textures", Video, "Connected Tex.", CONNECTED, "off", Live)
+    tog("connected_textures", Video, "Connected Textures", "on", Live)
         .env(&["MC_GFX_CONNECTED_TEXTURES"])
-        .hint("OptiFine-style connected textures: glass, panes and iron bars join into one sheet, or a resource pack's rules apply.")
+        .hint("Glass, stained glass, panes and iron bars join into one sheet, and a resource pack's connected-texture rules apply.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
     choice("mipmap_levels", Video, "Mipmaps", MIPMAPS, "0", Live)
         .vk()

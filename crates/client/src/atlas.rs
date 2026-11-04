@@ -807,7 +807,8 @@ mod tests {
             return;
         }
         let mut res = crate::resources::Resources::open(&jar).expect("resources");
-        let atlas = Atlas::stitch(&mut res, 16384);
+        // (the original's atlas: with connected textures off, which holds no tiles of its own)
+        let atlas = Atlas::stitch_with(&mut res, 16384, crate::ctm::CtmLevel::Off);
         let mut lines = text.lines();
         let size = lines.next().unwrap();
         assert_eq!(size, format!("size {} {}", atlas.width, atlas.height));
