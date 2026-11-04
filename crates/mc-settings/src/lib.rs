@@ -158,7 +158,7 @@ impl UiPage {
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
-            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates", "Voice Chat"],
+            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates", "Voice Chat", "Custom Art"],
         }
     }
 

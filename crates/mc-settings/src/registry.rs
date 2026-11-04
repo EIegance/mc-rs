@@ -1177,7 +1177,7 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most).")
         .at(U::Server, "Custom Art"),
-    slider("ca-rate-kbps", CustomArtServer, "Art Download Speed", 64, 4096, 64, " kB/s", "512", Restart)
+    slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
         .dedicated()
         .hint("The most art data sent to one player each second, so terrain and entities are never starved.")
         .at(U::Server, "Custom Art"),

@@ -342,4 +342,4 @@ Every key of the settings registry: 249 rows on 8 pages, in registry order, one 
 | **Custom Art** | | | | | | | |
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
 | `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |
-| `ca-rate-kbps` | Art Download Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
+| `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
