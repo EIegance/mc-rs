@@ -202,8 +202,8 @@ mod tests {
         // water below, air above: that is not the surface of the group -> the floor/opaque rule applies (stone is opaque, wins)
         let g = grp([v(WATER), v(WATER), v(STONE), v(STONE)], [AIR; 4]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)));
-        // an opaque block in the top layer (shore) keeps the shore
-        let g = grp([v(STONE); 4], [v(WATER), v(GRASS), AIR, AIR]);
+        // an opaque block in the top layer (shore) keeps the shore, even against more water below
+        let g = grp([v(WATER); 4], [v(WATER), v(GRASS), AIR, AIR]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(GRASS)));
         // water under glass-free air column of only water: water wins by class too
         let g = grp([v(WATER); 4], [v(WATER), v(WATER), AIR, AIR]);
