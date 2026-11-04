@@ -318,6 +318,8 @@ struct QueuedPass {
     /// The solid pass: no alpha test (pipeline variant [`VARIANT_SOLID`]).
     solid: bool,
     draws: Vec<u32>,
+    /// A translucent colour pass without depth writes (pipeline variant [`VARIANT_NO_DEPTH`]).
+    no_depth: bool,
     /// The GPU culling recorded for this pass (VK11): its draws replace the CPU draw list.
     plan: Option<PassPlan>,
 }
@@ -390,6 +392,8 @@ struct Inner {
     table_entries: usize,
     /// GFXFIX-3: the dynamic lights of the frame being drawn (`Terrain::set_dyn_lights`); None or empty = the shader's output is unchanged.
     dyn_lights: Option<Arc<DynLights>>,
+    /// The translucent colour passes queued from now on draw without depth writes (`Terrain::set_translucent_no_depth`: the stained glass frames).
+    translucent_no_depth: bool,
     /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
     pal: Buf,
     pal_capacity: u32,
@@ -509,6 +513,9 @@ fn retire_tag(submitted: u64, in_frame: bool) -> u64 {
 
 /// The pipeline variant of the solid quads: the opaque layer's, with the fragment shader without the alpha test.
 const VARIANT_SOLID: u8 = 3;
+
+/// The pipeline variant of the translucent colour pass without depth writes (stained glass in view): blend on, depth test on, no depth write.
+const VARIANT_NO_DEPTH: u8 = 4;
 
 /// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only, [`VARIANT_SOLID`] the opaque layer's solid quads.
 fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
@@ -711,6 +718,12 @@ impl Terrain {
     /// GFXFIX-3 (dynamic lights, not vanilla): the lights of the passes that follow (None or none = the terrain is lit as before). Sent once a frame, before its passes.
     pub fn set_dyn_lights(&self, lights: Option<Arc<DynLights>>) {
         self.lock().dyn_lights = lights.filter(|l| !l.is_empty());
+    }
+
+    /// The translucent colour passes queued from now on (until the next call) blend without writing depth: with stained glass in the frame the layer is
+    /// drawn far to near without the depth-only pass (see the game's `WorldRenderer::render_pass`), and a nearer quad must not hide the one behind it.
+    pub fn set_translucent_no_depth(&self, on: bool) {
+        self.lock().translucent_no_depth = on;
     }
 
     /// Queues one pass for the frame: the section handles of `layer`, in the order they are to be drawn (the game's sort order).
@@ -1038,6 +1051,7 @@ impl Inner {
             table: Buf::new(&dev, "terrain section table", (INITIAL_TABLE_ENTRIES * TABLE_ENTRY_SIZE) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             table_entries: INITIAL_TABLE_ENTRIES,
             dyn_lights: None,
+            translucent_no_depth: false,
             pal: Buf::new(
                 &dev,
                 "terrain palettes",
@@ -1463,16 +1477,17 @@ impl Inner {
             if self.book.solid_quads() > 0 {
                 // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
                 // The list is copied for the second pass: a pass owns its draws)
-                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), plan: None });
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), no_depth: false, plan: None });
                 if self.passes.len() < MAX_PASSES {
-                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, plan: None });
                 }
                 return;
             }
-            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, plan: None });
             return;
         }
-        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), plan: None });
+        let no_depth = self.translucent_no_depth && params.layer == 1 && !params.depth_only;
+        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth, plan: None });
     }
 
     /// Whether the fragment shader without `discard` gives the picture of the alpha-tested one for the solid quads in a pass over `params`. The meshing
@@ -2270,9 +2285,9 @@ impl Inner {
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(variant != VARIANT_NO_DEPTH).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(variant == 1)
+            .blend_enable(variant == 1 || variant == VARIANT_NO_DEPTH)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
@@ -2713,7 +2728,8 @@ impl Inner {
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let solid = self.passes[i].solid;
-            let pipeline = self.pipeline(variant(layer, depth_only, solid), target)?;
+            let v = variant(layer, depth_only, solid);
+            let pipeline = self.pipeline(if v == 1 && self.passes[i].no_depth { VARIANT_NO_DEPTH } else { v }, target)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);

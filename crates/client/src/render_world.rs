@@ -68,6 +68,9 @@ pub struct CompiledChunk {
     pub anim: Option<[u64; 2]>,
     /// PERF-STREAM: the culling facts the renderer makes of the layers (`replace`), made on the meshing worker too; None: made at the upload.
     pub pre: Option<Box<PreCull>>,
+    /// The translucent layer holds stained glass or a stained pane (`bp_stained_glass`): see [`WorldRenderer::render_pass`], whose depth-only pass leaves
+    /// such a frame out so that water behind the glass and glass behind water both draw.
+    pub tint_glass: bool,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -238,35 +241,50 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
     drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
+    let mut tint_glass = false;
     for layer in 0..2 {
         let (mut other, mut drew, mut begun) = (false, false, false);
-        for y in oy..oy + 16 {
-            for z in oz..oz + 16 {
-                // (SOD-23: the section's own row of 16 cells read from the slice at once, a row of air skipped; the ids are the ones `get_block` gives)
-                let row = view.slice.as_ref().and_then(|s| s.block_row(ox, y, z));
-                if row.is_some_and(|r| r.iter().all(|&i| i == 0)) {
-                    continue;
-                }
-                for x in ox..ox + 16 {
-                    let id = match &row {
-                        Some(r) => r[(x - ox) as usize] as i32,
-                        None => view.get_block(x, y, z),
-                    };
-                    if id > 0 {
-                        if !begun {
-                            begun = true;
-                            r.tess.begin();
-                            r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
-                        }
-                        if let Some(b) = crate::backport_blocks::render(id) {
-                            if b.render_layer != layer {
-                                other = true;
-                            } else {
-                                drew |= r.tesselate_in_world(id, x, y, z);
+        // (translucent layer: the blocks of stained glass come after the others, so that water and ice behind them are in the buffer before them: the
+        // layer is drawn with depth writes, and a glass quad drawn first would hide what is behind it. A second sweep, only where one was met.)
+        let mut glass_sweep = false;
+        let mut sweep = 0;
+        loop {
+            for y in oy..oy + 16 {
+                for z in oz..oz + 16 {
+                    // (SOD-23: the section's own row of 16 cells read from the slice at once, a row of air skipped; the ids are the ones `get_block` gives)
+                    let row = view.slice.as_ref().and_then(|s| s.block_row(ox, y, z));
+                    if row.is_some_and(|r| r.iter().all(|&i| i == 0)) {
+                        continue;
+                    }
+                    for x in ox..ox + 16 {
+                        let id = match &row {
+                            Some(r) => r[(x - ox) as usize] as i32,
+                            None => view.get_block(x, y, z),
+                        };
+                        if id > 0 {
+                            if !begun {
+                                begun = true;
+                                r.tess.begin();
+                                r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
+                            }
+                            if let Some(b) = crate::backport_blocks::render(id) {
+                                if b.render_layer != layer {
+                                    other = true;
+                                } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
+                                    glass_sweep |= sweep == 0;
+                                } else {
+                                    drew |= r.tesselate_in_world(id, x, y, z);
+                                    tint_glass |= layer == 1 && sweep == 1;
+                                }
                             }
                         }
                     }
                 }
+            }
+            if sweep == 0 && glass_sweep {
+                sweep = 1;
+            } else {
+                break;
             }
         }
         if begun {
@@ -293,7 +311,12 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
         let grid = atlas.anim_grid();
         layers.each_ref().map(|l| l.as_ref().map_or(0, |b| grid.scan(b)))
     });
-    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None })
+    Some(CompiledChunk { key, layers, prepared: [None, None], anim, pre: None, tint_glass })
+}
+
+/// Stained glass and its pane (`bp_stained_glass`): the blocks of the translucent layer that are meshed last.
+fn is_tint_glass(id: i32) -> bool {
+    id == mc_backports::ids::STAINED_GLASS as i32 || id == mc_backports::ids::STAINED_GLASS_PANE as i32
 }
 
 /// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
@@ -622,6 +645,8 @@ pub struct WorldRenderer {
     sections: HashMap<(i32, i32, i32), SectionHandle>,
     /// SOD-8: the animated sprites of the sections' layers (see `Slot::anim`).
     section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
+    /// The sections whose translucent layer holds stained glass (`CompiledChunk::tint_glass`).
+    tint_glass: std::collections::HashSet<(i32, i32, i32)>,
     /// SOD-8: the animated sprites the frame's block particles sample (`set_extra_sprites`).
     extra_sprites: u64,
     /// PERF-GEN: the slots with a list and animated sprites (see [`AnimSlots`]).
@@ -713,6 +738,7 @@ impl WorldRenderer {
             mip_levels: 0,
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             section_anim: HashMap::default(),
+            tint_glass: Default::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -914,6 +940,7 @@ impl WorldRenderer {
             self.sink.remove_section(key, handle);
         }
         self.section_anim.clear();
+        self.tint_glass.clear();
         self.reload(self.view_distance);
     }
 
@@ -1106,6 +1133,11 @@ impl WorldRenderer {
             crate::frame_log::span("rp_remove", || self.sink.remove_section(key, old));
         }
         self.section_anim.remove(&key);
+        if mesh.is_some_and(|m| m.tint_glass) {
+            self.tint_glass.insert(key);
+        } else {
+            self.tint_glass.remove(&key);
+        }
         if let Some(m) = mesh {
             self.section_anim.insert(key, m.anim.unwrap_or([crate::anim_lazy::ALL; 2]));
             let handle = crate::frame_log::span("rp_sink", || {
@@ -1428,7 +1460,16 @@ impl WorldRenderer {
                 crate::frame_log::count("#graph_culled", graph_culled);
             }
         }
-        self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
+        // Stained glass in the translucent pass (`bp_stained_glass`): fancy water's depth-only pass is left out of a frame that draws a section with
+        // glass. That pass keeps only the nearest translucent surface, which would hide the water behind the glass and the glass behind water (a
+        // glass block in water), and the colour pass alone (as with fast graphics) draws them all, far to near with the glass last in its section.
+        // The colour pass then blends without depth writes: the quads of one section come in block order, not far to near, and a nearer glass face drawn
+        // first would otherwise hide the farther one behind it along the seams.
+        let glass = pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
+        let leave_out = glass && self.depth_only;
+        if !leave_out {
+            self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws, no_depth_write: glass && !self.depth_only });
+        }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
         let count = draws.len() as i32;
         if pass == 0 {
@@ -2284,6 +2325,7 @@ mod tests {
             mip_levels: 0,
             sections: HashMap::default(),
             section_anim: HashMap::default(),
+            tint_glass: Default::default(),
             extra_sprites: 0,
             anim_slots: AnimSlots::default(),
             sink,
@@ -2589,6 +2631,88 @@ mod tests {
         assert_eq!(ev[1], "layer 0 depth_only false view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[2], "layer 1 depth_only true view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+    }
+
+    #[test]
+    fn a_frame_with_stained_glass_leaves_out_the_depth_only_pass_of_the_water() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        for key in [(0, 4, 0), (1, 4, 0)] {
+            r.sections.insert(key, SectionHandle([0, 9]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let all = |_: (i32, i32, i32)| true;
+        let depth_pass = |r: &mut WorldRenderer, depth_only: bool| {
+            rec.0.borrow_mut().clear();
+            r.set_depth_only(depth_only);
+            let n = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 1, &all);
+            r.set_depth_only(false);
+            (n, rec.0.borrow().len())
+        };
+        // no glass: the depth-only pass draws, as in 1.6.4
+        assert_eq!(depth_pass(&mut r, true), (2, 1));
+        // glass in one of the sections: the depth-only pass is not drawn (the count stays, the colour pass follows), the colour pass is
+        r.tint_glass.insert((1, 4, 0));
+        assert_eq!(depth_pass(&mut r, true), (2, 0));
+        assert_eq!(depth_pass(&mut r, false), (2, 1));
+        // glass in a section outside the pass, or the set cleared: back to the vanilla pass
+        r.tint_glass.clear();
+        r.tint_glass.insert((7, 4, 7));
+        assert_eq!(depth_pass(&mut r, true), (2, 1));
+        // the opaque layer is never affected
+        r.tint_glass.insert((0, 4, 0));
+        r.set_depth_only(true);
+        rec.0.borrow_mut().clear();
+        r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &all);
+        r.set_depth_only(false);
+        assert_eq!(rec.0.borrow().len(), 1);
+        // a replaced or removed section forgets its glass; a world change clears them
+        r.replace((0, 4, 0), None);
+        assert!(!r.tint_glass.contains(&(0, 4, 0)) && r.tint_glass.contains(&(7, 4, 7)));
+        r.clear_world();
+        assert!(r.tint_glass.is_empty());
+    }
+
+    /// The translucent layer of the section (0, 0, 0) of the flat world with water at (2, 6, 2) and, when `glass`, stained glass blocks at (12.., 4, 12):
+    /// the glass is meshed after the water although its blocks come first in the y, z, x order of the compile.
+    #[test]
+    fn stained_glass_is_meshed_after_the_water_of_its_section() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let flat = mc_core::server::start_flat(42, "", true);
+        let chunks = flat.world.chunk_map().clone();
+        let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
+        let compile = |glass: bool| {
+            let mut chunks = chunks.clone();
+            let c = chunks.get_mut(&spawn).expect("the spawn column");
+            if c.sections[0].is_none() {
+                c.sections[0] = Some(Box::new(mc_core::chunk::Section::new(0, true)));
+            }
+            let sec = c.sections[0].as_mut().unwrap();
+            sec.set_block(2, 6, 2, 9);
+            if glass {
+                for x in 12..14 {
+                    sec.set_block(x, 4, 12, 201);
+                    sec.set_metadata(x, 4, 12, 11);
+                }
+                sec.set_block(8, 4, 12, 202);
+            }
+            let stained = mc_backports::Backports::none().with(mc_backports::Feature::StainedGlass, true);
+            mc_core::bp_ext::render::scoped(stained, || compile_chunk(&chunks, &atlas, &colors, true, 2, true, (spawn.0, 0, spawn.1)))
+        };
+        let water = compile(false).expect("the water draws");
+        let both = compile(true).expect("the water and the glass draw");
+        assert!(!water.tint_glass && both.tint_glass);
+        let (w, b) = (water.layers[1].as_ref().expect("water layer"), both.layers[1].as_ref().expect("translucent layer"));
+        assert!(b.vertex_count > w.vertex_count, "glass adds quads");
+        assert_eq!(b.data[..w.data.len()], w.data[..], "the water's quads come first, the glass's after them");
+        // a section with glass and nothing else translucent has the glass only
+        assert!(both.layers[0].is_none() || both.layers[0].as_ref().is_some_and(|l| l.vertex_count > 0));
     }
 
     #[test]

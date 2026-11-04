@@ -73,6 +73,7 @@ hud_fade=on
 hud_fade_delay=30
 hud_fade_time=4
 connected_textures=off
+clear_glass_water=off
 sound_master=90
 sound_music=80
 sound_jukebox=70

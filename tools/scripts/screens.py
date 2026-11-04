@@ -105,7 +105,9 @@ VANILLA_LOOK_ENV = {"MC_OPT_ITEM_MODEL_FIX": "off", "MC_ITEM_MODEL_FIX": "0",
                     # in a few pixels; the Vulkan scenes run without it so they stay deterministic (occlusion_diff.py is its own picture gate)
                     "MC_OPT_VK_GPU_OCCLUSION": "off",
                     # connected_textures (one switch, default on since 2026-11-04): glass scenes compare 1.6.4's unconnected glass
-                    "MC_GFX_CONNECTED_TEXTURES": "off"}
+                    "MC_GFX_CONNECTED_TEXTURES": "off",
+                    # clear_glass_water (default on since 2026-11-04): water draws its faces against glass as in 1.6.4
+                    "MC_GFX_CLEAR_GLASS_WATER": "off"}
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)
