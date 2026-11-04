@@ -115,6 +115,27 @@ fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
     if (u.selu.w == 1u) {
         return node_has(level, nx, nz);
     }
+    if (u.selu.w == 3u) {
+        return node_dist(level, nx, nz) > 0.0;
+    }
+    if (u.selu.w == 4u) {
+        return accepted(level, node_dist(level, nx, nz));
+    }
+    if (u.selu.w == 5u) {
+        return exempt(level, nx, nz);
+    }
+    if (u.selu.w == 6u) {
+        var all = true;
+        for (var c = 0u; c < 4u; c++) {
+            if (!node_has(level, nx * 2 + i32(c & 1u), nz * 2 + i32(c >> 1u))) {
+                all = false;
+            }
+        }
+        return all;
+    }
+    if (u.selu.w == 7u) {
+        return refines(level, nx, nz);
+    }
     if (u.selu.w == 2u) {
         return node_has(level, nx, nz) && !refines(level, nx, nz);
     }
