@@ -1,0 +1,358 @@
+//! CUSTOM-ART A1: ids, tables, recipes, NBT, comparator signal, strip (the world-level cases are `world/ca_tests.rs`).
+
+use super::strip::{painting_drop, strip_block, strip_slots, strip_stack, Stripped};
+use super::tag::{clean_text, tooltip_lines, valid_hash, DiscTag, PaintingTag, TEXT_MAX};
+use super::*;
+use crate::nbt::{Nbt, NbtCompound};
+
+const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn painting() -> PaintingTag {
+    PaintingTag { hash: HASH.into(), w: 3, h: 2, title: "Sunset".into(), author: "Steve".into() }
+}
+
+fn disc() -> DiscTag {
+    DiscTag { hash: HASH.into(), title: "Song".into(), author: "Alex".into(), seconds: 215, signal: 7 }
+}
+
+fn grid(cells: &[Option<(i32, i32)>; 9]) -> Vec<Option<ItemStack>> {
+    cells.iter().map(|c| c.map(|(id, meta)| ItemStack::new(id, 1, if meta == ANY { 3 } else { meta }))).collect()
+}
+
+fn craft_grid(items: &[Option<ItemStack>]) -> Option<ItemStack> {
+    craft(&Grid { width: 3, height: 3, items })
+}
+
+#[test]
+fn the_ids_are_frozen_and_clear_of_the_other_ranges() {
+    // worlds store these numbers; changing one is a world format change
+    assert_eq!((EASEL, DISC_WRITER, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC), (232, 233, 2400, 2401, 2402));
+    assert_eq!((WINDOW_EASEL, WINDOW_DISC_WRITER), (13, 14));
+    assert_eq!((BLOCK_FIRST, BLOCK_LAST, ITEM_FIRST, ITEM_LAST), (232, 239, 2400, 2419));
+    // beside the backports' 200..=231 / 2300..=2399, 1.6.4's last block (173) and last record (2267), below 256 (no extra nibble), above the window 12
+    assert!(BLOCK_FIRST > *mc_backports::ids::BLOCK_RANGE.end() as i32 && BLOCK_LAST < 256);
+    assert!(ITEM_FIRST > *mc_backports::ids::ITEM_RANGE.end() as i32);
+    const { assert!(WINDOW_EASEL > mc_backports::ids::WINDOW_STONECUTTER) };
+    for id in [EASEL, DISC_WRITER] {
+        assert!(block_props(id).is_some() && is_reserved(id) && is_block(id), "{id}");
+    }
+    for id in [CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
+        assert!(item_props(id).is_some() && is_reserved(id) && !is_block(id), "{id}");
+    }
+    // the reserved-but-unused ids and everything else are nobody's
+    for id in [231, 234, 239, 240, 2399, 2403, 2419, 2420, 0, 1, 58, 84, 173, 2256, 2267] {
+        assert!(block_props(id).is_none() && item_props(id).is_none(), "{id}");
+    }
+    assert!(is_reserved(239) && is_reserved(2419) && !is_reserved(231) && !is_reserved(240) && !is_reserved(2399) && !is_reserved(2420));
+}
+
+#[test]
+fn the_registries_answer_for_the_new_ids_and_not_for_their_neighbours() {
+    for (id, key, class) in [(EASEL, "ca.easel", "EaselBlock"), (DISC_WRITER, "ca.discWriter", "DiscWriterBlock")] {
+        let b = crate::block::by_id(id).expect("registered");
+        assert_eq!((b.key, b.class, b.id), (Some(key), class, id));
+        assert!(b.solid_render && b.is_cube && b.opacity == 255 && !b.has_block_entity && b.light == 0);
+        assert_eq!(crate::block::opacity(id), 255, "the compact opacity table has the row");
+        let item = crate::item::by_id(id).expect("the block item");
+        assert_eq!((item.max_stack_size, item.max_damage, item.has_custom_data), (64, 0, false));
+    }
+    assert_eq!(crate::item::by_id(CUSTOM_PAINTING).unwrap().max_stack_size, 64);
+    assert_eq!(crate::item::by_id(BLANK_DISC).unwrap().max_stack_size, 64);
+    assert_eq!(crate::item::by_id(CUSTOM_DISC).unwrap().max_stack_size, 1, "a disc stacks to 1 like every record");
+    // neighbours stay unregistered (the loader erases them as before)
+    for id in [231, 234, 255] {
+        assert!(crate::block::by_id(id).is_none(), "block {id}");
+    }
+    for id in [2403, 2419, 2420] {
+        assert!(crate::item::by_id(id).is_none(), "item {id}");
+    }
+    // the vanilla tables are untouched
+    assert_eq!(crate::block::by_id(58).unwrap().class, "CraftingTableBlock");
+    assert!(crate::item::by_id(321).is_some() && crate::item::by_id(2256).is_some());
+}
+
+#[test]
+fn the_names_are_english_and_the_display_name_lookup_finds_them() {
+    for (id, name) in [(EASEL, "Easel"), (DISC_WRITER, "Disc Writer"), (CUSTOM_PAINTING, "Custom Painting"), (BLANK_DISC, "Blank Disc"), (CUSTOM_DISC, "Custom Disc")] {
+        assert_eq!(display_name(id), Some(name));
+        assert_eq!(crate::item_display_names::display_name(id, 0), name);
+    }
+    assert_eq!(display_name(2403), None);
+    assert_eq!(crate::item_display_names::display_name(2403, 0), "item.2403.name");
+}
+
+#[test]
+fn the_painting_sizes_are_all_of_vanillas_plus_three_by_two() {
+    let mut vanilla: Vec<(i32, i32)> = crate::entity::MOTIVES.iter().map(|m| (m.1 / 16, m.2 / 16)).collect();
+    vanilla.sort();
+    vanilla.dedup();
+    assert_eq!(vanilla, [(1, 1), (1, 2), (2, 1), (2, 2), (4, 2), (4, 3), (4, 4)], "1.6.4's sizes in blocks");
+    let mut want = vanilla.clone();
+    want.push((3, 2));
+    want.sort();
+    let mut got = SIZES.to_vec();
+    got.sort();
+    assert_eq!(got, want);
+    assert!(SIZES.windows(2).all(|w| w[0].0 * w[0].1 <= w[1].0 * w[1].1), "by area");
+    assert!(size_allowed(3, 2) && !size_allowed(2, 3) && !size_allowed(3, 3) && !size_allowed(5, 5) && !size_allowed(0, 0) && !size_allowed(-1, 1));
+    // 1 or 2 dye of any kind
+    assert!(SIZES.iter().all(|&(w, h)| (1..=2).contains(&dye_cost(w, h))));
+    assert_eq!((dye_cost(1, 1), dye_cost(2, 2), dye_cost(3, 2), dye_cost(4, 4)), (1, 1, 2, 2));
+}
+
+#[test]
+fn the_switch_is_per_thread_scoped_and_off_by_default() {
+    assert!(!active(), "a process that never sets it is vanilla");
+    scoped(true, || {
+        assert!(active());
+        scoped(false, || assert!(!active()));
+        assert!(active());
+    });
+    assert!(!active());
+}
+
+#[test]
+fn the_recipes_give_the_blocks_and_the_blank_disc_only_while_the_switch_is_on() {
+    let want = [(&EASEL_GRID, EASEL), (&WRITER_GRID, DISC_WRITER), (&BLANK_GRID, BLANK_DISC)];
+    for (cells, id) in want {
+        let items = grid(cells);
+        assert!(craft_grid(&items).is_none(), "off: no recipe for {id}");
+        assert!(!crafts(id));
+        scoped(true, || {
+            let r = craft_grid(&items).expect("recipe");
+            assert_eq!((r.id, r.size, r.metadata), (id, 1, 0));
+            assert!(crafts(id));
+            // the whole crafting manager finds it too (no world needed)
+            let r = crate::crafting::result(&Grid { width: 3, height: 3, items: &items }).expect("through the manager");
+            assert_eq!(r.id, id);
+        });
+    }
+    scoped(true, || {
+        assert!(!crafts(CUSTOM_PAINTING) && !crafts(CUSTOM_DISC), "the Easel and the Disc Writer make those");
+        // any wool, any planks, charcoal for coal
+        let mut easel = grid(&EASEL_GRID);
+        easel[4] = Some(ItemStack::new(35, 1, 14));
+        assert_eq!(craft_grid(&easel).map(|r| r.id), Some(EASEL));
+        let mut writer = grid(&WRITER_GRID);
+        writer[7] = Some(ItemStack::new(5, 1, 2));
+        assert_eq!(craft_grid(&writer).map(|r| r.id), Some(DISC_WRITER));
+        let mut blank = grid(&BLANK_GRID);
+        blank[1] = Some(ItemStack::new(263, 1, 1));
+        assert_eq!(craft_grid(&blank).map(|r| r.id), Some(BLANK_DISC));
+        // a wrong ingredient, a missing one, an empty grid
+        let mut bad = grid(&EASEL_GRID);
+        bad[4] = Some(ItemStack::new(1, 1, 0));
+        assert!(craft_grid(&bad).is_none());
+        bad[4] = None;
+        assert!(craft_grid(&bad).is_none());
+        assert!(craft_grid(&vec![None; 9]).is_none());
+        // a small grid (the 2x2 inventory) never matches a 3x3 recipe
+        let small: Vec<Option<ItemStack>> = vec![Some(ItemStack::new(280, 1, 0)); 4];
+        assert!(craft(&Grid { width: 2, height: 2, items: &small }).is_none());
+        // the recipes do not shadow a vanilla one: a crafting table (4 planks) is still a crafting table
+        let table: Vec<Option<ItemStack>> = vec![Some(ItemStack::new(5, 1, 0)), Some(ItemStack::new(5, 1, 0)), None, Some(ItemStack::new(5, 1, 0)), Some(ItemStack::new(5, 1, 0)), None, None, None, None];
+        assert_eq!(crate::crafting::result(&Grid { width: 3, height: 3, items: &table }).map(|r| r.id), Some(58));
+    });
+}
+
+#[test]
+fn the_creative_inventory_offers_the_blocks_and_the_blank_disc_while_on() {
+    for id in [EASEL, DISC_WRITER, BLANK_DISC, CUSTOM_PAINTING, CUSTOM_DISC, 58] {
+        assert!(!in_creative(id), "off: {id}");
+    }
+    scoped(true, || {
+        assert!(in_creative(EASEL) && in_creative(DISC_WRITER) && in_creative(BLANK_DISC));
+        assert!(!in_creative(CUSTOM_PAINTING) && !in_creative(CUSTOM_DISC) && !in_creative(58));
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------- NBT
+
+#[test]
+fn hash_and_text_checks() {
+    assert!(valid_hash(HASH));
+    for bad in ["", "abc", &HASH[..63], &format!("{HASH}0"), &HASH.to_uppercase(), "../../../etc/passwd", &"g".repeat(64), &format!("{}/", &HASH[..63]), &format!("{}\0", &HASH[..63])] {
+        assert!(!valid_hash(bad), "{bad:?}");
+    }
+    assert_eq!(clean_text("  Hello \u{a7}cWorld\u{7}\n "), "Hello cWorld");
+    assert_eq!(clean_text("\u{a7}\u{a7}"), "");
+    assert_eq!(clean_text(&"x".repeat(100)).len(), TEXT_MAX);
+    // characters, not bytes: 32 two-byte characters survive whole
+    assert_eq!(clean_text(&"\u{e9}".repeat(40)).chars().count(), TEXT_MAX);
+    assert_eq!(clean_text("end   \u{a7}\u{a7}"), "end");
+}
+
+#[test]
+fn a_painting_stack_round_trips_through_its_tag_and_through_the_save_format() {
+    let s = painting().to_stack();
+    assert_eq!((s.id, s.size, s.metadata), (CUSTOM_PAINTING, 1, 0));
+    assert_eq!(PaintingTag::from_stack(&s), Some(painting()));
+    // a stack saved in a chest keeps its tag and its id (the id must be registered or the loader drops the stack)
+    let mut saved = NbtCompound::new();
+    s.write_nbt(&mut saved);
+    let bytes = crate::nbt::write_ref(&mc_jvm::JString::from(""), &saved).expect("writes");
+    let back = crate::nbt::read(&bytes).expect("reads").compound;
+    let loaded = crate::chunk::read_item_stack_pub(&back).expect("reads").expect("a registered item");
+    assert_eq!(PaintingTag::from_stack(&loaded), Some(painting()));
+    assert!(loaded.copy().nbt.is_some(), "copy keeps the tag");
+}
+
+#[test]
+fn a_disc_stack_round_trips_and_clamps_its_signal() {
+    let s = disc().to_stack();
+    assert_eq!((s.id, s.size), (CUSTOM_DISC, 1));
+    assert_eq!(DiscTag::from_stack(&s), Some(disc()));
+    let mut saved = NbtCompound::new();
+    s.write_nbt(&mut saved);
+    let loaded = crate::chunk::read_item_stack_pub(&saved).unwrap().unwrap();
+    assert_eq!(DiscTag::from_stack(&loaded), Some(disc()));
+    // an out-of-range signal is clamped on the way in and on the way out
+    for (given, kept) in [(0, 1), (-5, 1), (1, 1), (15, 15), (16, 15), (i32::MAX, 15)] {
+        assert_eq!(DiscTag { signal: given, ..disc() }.to_stack().nbt.as_ref().and_then(|t| t.get_compound("CustomArt")).and_then(|c| c.get_int("Signal")), Some(kept));
+    }
+    let mut raw = disc().to_nbt();
+    raw.put("Signal", Nbt::Int(99));
+    assert_eq!(DiscTag::from_nbt(&raw).map(|t| t.signal), Some(15));
+    raw.remove("Signal");
+    assert_eq!(DiscTag::from_nbt(&raw).map(|t| t.signal), Some(1), "a missing signal is the default");
+}
+
+#[test]
+fn text_from_a_player_is_cleaned_on_the_way_in_and_on_the_way_out() {
+    let dirty = PaintingTag { title: "\u{a7}4Red\u{1}".into(), author: " ".repeat(5) + &"A".repeat(60), ..painting() };
+    let s = dirty.to_stack();
+    let got = PaintingTag::from_stack(&s).unwrap();
+    assert_eq!(got.title, "4Red");
+    assert_eq!(got.author.len(), TEXT_MAX);
+    // a tag written by something else (a hand-made stack) is cleaned when read
+    let mut raw = painting().to_nbt();
+    raw.put("Title", Nbt::String(mc_jvm::JString::from("\u{a7}kEvil\u{0}")));
+    assert_eq!(PaintingTag::from_nbt(&raw).unwrap().title, "kEvil");
+}
+
+#[test]
+fn hostile_or_broken_tags_read_as_none_and_never_panic() {
+    // painting: bad hash, bad sizes, wrong types, missing fields
+    for edit in [
+        |c: &mut NbtCompound| c.put("Hash", Nbt::String(mc_jvm::JString::from("../../x"))),
+        |c: &mut NbtCompound| c.put("Hash", Nbt::Int(1)),
+        |c: &mut NbtCompound| c.put("W", Nbt::Int(5)),
+        |c: &mut NbtCompound| c.put("W", Nbt::Int(0)),
+        |c: &mut NbtCompound| c.put("H", Nbt::Int(-1)),
+        |c: &mut NbtCompound| c.put("H", Nbt::Int(i32::MAX)),
+        |c: &mut NbtCompound| c.put("W", Nbt::Short(3)),
+        |c: &mut NbtCompound| c.put("W", Nbt::String(mc_jvm::JString::from("3"))),
+        |c: &mut NbtCompound| c.remove("Hash"),
+        |c: &mut NbtCompound| c.remove("W"),
+        |c: &mut NbtCompound| c.remove("H"),
+    ] {
+        let mut c = painting().to_nbt();
+        edit(&mut c);
+        assert!(PaintingTag::from_nbt(&c).is_none());
+    }
+    // a missing title / author is only empty
+    let mut c = painting().to_nbt();
+    c.remove("Title");
+    c.remove("Author");
+    assert_eq!(PaintingTag::from_nbt(&c).map(|t| (t.title, t.author)), Some((String::new(), String::new())));
+    // disc: bad hash, lengths out of range, wrong types
+    for edit in [
+        |c: &mut NbtCompound| c.put("Hash", Nbt::String(mc_jvm::JString::from("short"))),
+        |c: &mut NbtCompound| c.put("Seconds", Nbt::Int(0)),
+        |c: &mut NbtCompound| c.put("Seconds", Nbt::Int(-3)),
+        |c: &mut NbtCompound| c.put("Seconds", Nbt::Int(DISC_SECONDS_MAX + 1)),
+        |c: &mut NbtCompound| c.put("Seconds", Nbt::Long(60)),
+        |c: &mut NbtCompound| c.remove("Seconds"),
+        |c: &mut NbtCompound| c.remove("Hash"),
+    ] {
+        let mut c = disc().to_nbt();
+        edit(&mut c);
+        assert!(DiscTag::from_nbt(&c).is_none());
+    }
+    assert!(DiscTag::from_nbt(&DiscTag { seconds: DISC_SECONDS_MAX, ..disc() }.to_nbt()).is_some());
+    assert!(DiscTag::from_nbt(&DiscTag { seconds: 360, ..disc() }.to_nbt()).is_some(), "the 6 minute default fits");
+    // stacks: no tag, an empty tag, the wrong item, a tag under another key, the key holding a non-compound
+    assert!(PaintingTag::from_stack(&ItemStack::new(CUSTOM_PAINTING, 1, 0)).is_none());
+    let mut empty = ItemStack::new(CUSTOM_PAINTING, 1, 0);
+    empty.nbt = Some(NbtCompound::new());
+    assert!(PaintingTag::from_stack(&empty).is_none());
+    let mut wrong_item = painting().to_stack();
+    wrong_item.id = CUSTOM_DISC;
+    assert!(PaintingTag::from_stack(&wrong_item).is_none() && DiscTag::from_stack(&wrong_item).is_none());
+    let mut odd = ItemStack::new(CUSTOM_PAINTING, 1, 0);
+    let mut t = NbtCompound::new();
+    t.put("CustomArt", Nbt::Int(5));
+    odd.nbt = Some(t);
+    assert!(PaintingTag::from_stack(&odd).is_none());
+    assert!(PaintingTag::from_stack(&ItemStack::new(1, 1, 0)).is_none() && DiscTag::from_stack(&ItemStack::new(2256, 1, 0)).is_none());
+}
+
+#[test]
+fn the_tooltips_name_the_art() {
+    assert_eq!(tooltip_lines(&painting().to_stack()), ["Sunset", "by Steve", "3 x 2"]);
+    assert_eq!(tooltip_lines(&disc().to_stack()), ["Song", "by Alex", "3:35"]);
+    assert_eq!(tooltip_lines(&DiscTag { seconds: 360, title: String::new(), author: String::new(), ..disc() }.to_stack()), ["6:00"]);
+    assert!(tooltip_lines(&ItemStack::new(CUSTOM_PAINTING, 1, 0)).is_empty(), "a stack without art has no lines");
+    assert!(tooltip_lines(&ItemStack::new(BLANK_DISC, 1, 0)).is_empty() && tooltip_lines(&ItemStack::new(1, 1, 0)).is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------------------------- comparator
+
+#[test]
+fn the_jukebox_signal_is_the_stored_one_for_a_custom_disc_and_vanillas_for_the_rest() {
+    // 1.6.4: record id + 1 - 2256
+    assert_eq!(jukebox_signal(&ItemStack::new(2256, 1, 0)), 1);
+    assert_eq!(jukebox_signal(&ItemStack::new(2267, 1, 0)), 12);
+    for signal in 1..=15 {
+        assert_eq!(jukebox_signal(&DiscTag { signal, ..disc() }.to_stack()), signal);
+    }
+    // never the raw id (147), also for a disc with no or a broken tag
+    assert_eq!(jukebox_signal(&ItemStack::new(CUSTOM_DISC, 1, 0)), 1);
+    let mut broken = disc().to_stack();
+    broken.nbt.as_mut().unwrap().put("CustomArt", Nbt::Int(1));
+    assert_eq!(jukebox_signal(&broken), 1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- strip
+
+#[test]
+fn the_strip_routine_turns_art_content_into_vanilla_stand_ins() {
+    assert_eq!((strip_block(EASEL), strip_block(DISC_WRITER), strip_block(1), strip_block(0), strip_block(234)), (Some(58), Some(84), None, None, None));
+    let mut p = painting().to_stack();
+    p.size = 3;
+    let cases = [
+        (ItemStack::new(EASEL, 2, 0), Some((58, 2))),
+        (ItemStack::new(DISC_WRITER, 1, 0), Some((84, 1))),
+        (p, Some((PAINTING_ITEM, 3))),
+        (disc().to_stack(), Some((2256, 1))),
+        (ItemStack::new(CUSTOM_DISC, 1, 0), Some((2256, 1))),
+        (ItemStack::new(BLANK_DISC, 5, 0), None),
+    ];
+    for (s, want) in cases {
+        match (strip_stack(&s), want) {
+            (Stripped::Replace(r), Some((id, size))) => {
+                assert_eq!((r.id, r.size, r.metadata), (id, size, 0));
+                assert!(r.nbt.is_none(), "the art tag is gone");
+            }
+            (Stripped::Remove, None) => {}
+            (other, want) => panic!("{} -> {other:?}, wanted {want:?}", s.id),
+        }
+    }
+    for id in [1, 58, 84, 321, 2256, 2403, 0] {
+        assert!(matches!(strip_stack(&ItemStack::new(id, 1, 0)), Stripped::Keep), "{id}");
+    }
+    assert_eq!((painting_drop().id, painting_drop().size), (PAINTING_ITEM, 1));
+}
+
+#[test]
+fn strip_slots_handles_empty_inventories_and_mixed_ones() {
+    assert_eq!(strip_slots(&mut []), 0);
+    let mut empty: Vec<Option<ItemStack>> = vec![None; 27];
+    assert_eq!(strip_slots(&mut empty), 0);
+    assert!(empty.iter().all(Option::is_none));
+    let mut slots = vec![None, Some(ItemStack::new(EASEL, 1, 0)), Some(ItemStack::new(1, 64, 0)), Some(ItemStack::new(BLANK_DISC, 1, 0)), Some(disc().to_stack()), None];
+    assert_eq!(strip_slots(&mut slots), 3);
+    let ids: Vec<Option<i32>> = slots.iter().map(|s| s.as_ref().map(|s| s.id)).collect();
+    assert_eq!(ids, [None, Some(58), Some(1), None, Some(2256), None]);
+    assert_eq!(strip_slots(&mut slots), 0, "stripping twice changes nothing more");
+}

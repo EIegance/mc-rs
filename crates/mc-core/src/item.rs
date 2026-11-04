@@ -34,7 +34,8 @@ pub fn by_id(id: i32) -> Option<&'static ItemProps> {
     match ITEMS.binary_search_by_key(&id, |p| p.id) {
         Ok(i) => Some(&ITEMS[i]),
         // (the backports' block items, 200..=231, in `bp_ext::blocks`)
-        Err(_) => crate::bp_ext::blocks::item_props(id),
+        // (CUSTOM-ART's blocks and items, `custom_art`)
+        Err(_) => crate::bp_ext::blocks::item_props(id).or_else(|| crate::custom_art::item_props(id)),
     }
 }
 

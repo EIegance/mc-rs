@@ -176,6 +176,8 @@ impl World {
             151 | 205 => {}
             // stained glass and its panes (`bp_ext::blocks`): `Block`'s no-op, like glass; the observer's (203) too (it watches shape changes, not neighbour updates)
             200..=203 => {}
+            // CUSTOM-ART's Easel and Disc Writer: `Block`'s no-op
+            crate::custom_art::EASEL | crate::custom_art::DISC_WRITER => {}
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {

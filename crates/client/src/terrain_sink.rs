@@ -111,6 +111,8 @@ pub struct PassDraw<'a> {
     /// The blocks atlas the sections sample.
     pub atlas: Texture,
     pub sections: &'a [SectionDraw],
+    /// The colour pass of the translucent layer draws without depth writes (a frame with stained glass: `WorldRenderer::render_pass`).
+    pub no_depth_write: bool,
 }
 
 pub trait TerrainSink {
@@ -272,6 +274,9 @@ impl TerrainSink for GlTerrainSink {
     fn draw_pass(&mut self, pass: &PassDraw) {
         let groups = self.groups.fill(pass.sections);
         pass.atlas.bind();
+        if pass.no_depth_write {
+            unsafe { gl::DepthMask(gl::FALSE) };
+        }
         for &((rx, rz), ref lists) in groups {
             if lists.is_empty() {
                 continue;
@@ -282,6 +287,9 @@ impl TerrainSink for GlTerrainSink {
                 gl::CallLists(lists.len() as i32, gl::UNSIGNED_INT, lists.as_ptr() as *const _);
                 gl::PopMatrix();
             }
+        }
+        if pass.no_depth_write {
+            unsafe { gl::DepthMask(gl::TRUE) };
         }
     }
 }

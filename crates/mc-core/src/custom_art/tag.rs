@@ -1,0 +1,180 @@
+//! The NBT of the art items (the plan's section 2 and 8): a stack's tag holds one compound `CustomArt`.
+//!
+//! - Custom Painting: `Hash` (string, the sha256 of the stored PNG, 64 lowercase hex digits), `W`, `H` (ints, blocks), `Title`, `Author`.
+//! - Custom Disc: `Hash` (the Ogg), `Title`, `Author`, `Seconds` (int), `Signal` (int, 1..=15, the jukebox's comparator output).
+//!
+//! Everything that came from a player is cleaned on the way in (`Title`, `Author`: no control or `§` characters, 32 characters at most), and a tag that
+//! fails its checks reads as `None` (the item is then an empty canvas / silent disc), never as a panic.
+
+use super::{size_allowed, DISC_SECONDS_MAX};
+use crate::item::ItemStack;
+use crate::nbt::{Nbt, NbtCompound};
+use mc_jvm::JString;
+
+/// The key of the compound in the stack's tag.
+pub const KEY: &str = "CustomArt";
+/// The longest title or author, in characters.
+pub const TEXT_MAX: usize = 32;
+/// The comparator signal range and the default of a new disc.
+pub const SIGNAL_MIN: i32 = 1;
+pub const SIGNAL_MAX: i32 = 15;
+pub const SIGNAL_DEFAULT: i32 = 1;
+
+/// Whether `s` is a blob name: exactly 64 lowercase hex digits (the only thing ever taken from the network as a file name).
+pub fn valid_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A title or author as stored: control characters and `§` removed, the ends trimmed, at most [`TEXT_MAX`] characters.
+pub fn clean_text(s: &str) -> String {
+    let kept: String = s.chars().filter(|c| !c.is_control() && *c != '\u{a7}').collect();
+    kept.trim().chars().take(TEXT_MAX).collect::<String>().trim_end().to_string()
+}
+
+fn put_str(c: &mut NbtCompound, key: &str, v: &str) {
+    c.put(key, Nbt::String(JString::from(v)));
+}
+
+fn text(c: &NbtCompound, key: &str) -> String {
+    c.get_string(key).map(|s| clean_text(&s.to_string())).unwrap_or_default()
+}
+
+/// The `CustomArt` compound of a stack, if it has one.
+fn compound_of(stack: &ItemStack) -> Option<&NbtCompound> {
+    stack.nbt.as_ref()?.get_compound(KEY)
+}
+
+/// Puts `art` under [`KEY`] in the stack's tag (made if the stack had none).
+fn store(stack: &mut ItemStack, art: NbtCompound) {
+    let tag = stack.nbt.get_or_insert_with(NbtCompound::new);
+    tag.put(KEY, Nbt::Compound(art));
+}
+
+/// What a Custom Painting item carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaintingTag {
+    pub hash: String,
+    /// The size in blocks (one of [`super::SIZES`]).
+    pub w: i32,
+    pub h: i32,
+    pub title: String,
+    pub author: String,
+}
+
+impl PaintingTag {
+    /// The compound for the stack's tag.
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut c = NbtCompound::new();
+        put_str(&mut c, "Hash", &self.hash);
+        c.put("W", Nbt::Int(self.w));
+        c.put("H", Nbt::Int(self.h));
+        put_str(&mut c, "Title", &self.title);
+        put_str(&mut c, "Author", &self.author);
+        c
+    }
+
+    /// Reads and checks a compound: a valid hash and one of the allowed sizes, or `None`. Title and author are cleaned.
+    pub fn from_nbt(c: &NbtCompound) -> Option<Self> {
+        let hash = c.get_string("Hash")?.to_string();
+        let (w, h) = (c.get_int("W")?, c.get_int("H")?);
+        if !valid_hash(&hash) || !size_allowed(w, h) {
+            return None;
+        }
+        Some(Self { hash, w, h, title: text(c, "Title"), author: text(c, "Author") })
+    }
+
+    /// The art of a Custom Painting stack (`None` for another item or a missing or bad tag).
+    pub fn from_stack(stack: &ItemStack) -> Option<Self> {
+        if stack.id != super::CUSTOM_PAINTING {
+            return None;
+        }
+        Self::from_nbt(compound_of(stack)?)
+    }
+
+    /// A new Custom Painting stack of this art (title and author cleaned).
+    pub fn to_stack(&self) -> ItemStack {
+        let mut s = ItemStack::new(super::CUSTOM_PAINTING, 1, 0);
+        let clean = Self { title: clean_text(&self.title), author: clean_text(&self.author), ..self.clone() };
+        store(&mut s, clean.to_nbt());
+        s
+    }
+}
+
+/// What a Custom Disc item carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscTag {
+    pub hash: String,
+    pub title: String,
+    pub author: String,
+    /// The length in seconds, 1..=[`DISC_SECONDS_MAX`].
+    pub seconds: i32,
+    /// The jukebox's comparator signal, [`SIGNAL_MIN`]..=[`SIGNAL_MAX`].
+    pub signal: i32,
+}
+
+impl DiscTag {
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut c = NbtCompound::new();
+        put_str(&mut c, "Hash", &self.hash);
+        put_str(&mut c, "Title", &self.title);
+        put_str(&mut c, "Author", &self.author);
+        c.put("Seconds", Nbt::Int(self.seconds));
+        c.put("Signal", Nbt::Int(self.signal));
+        c
+    }
+
+    /// Reads and checks a compound: a valid hash and a length in range, or `None`. A missing signal is the default, one out of range is clamped.
+    pub fn from_nbt(c: &NbtCompound) -> Option<Self> {
+        let hash = c.get_string("Hash")?.to_string();
+        let seconds = c.get_int("Seconds")?;
+        if !valid_hash(&hash) || !(1..=DISC_SECONDS_MAX).contains(&seconds) {
+            return None;
+        }
+        let signal = c.get_int("Signal").unwrap_or(SIGNAL_DEFAULT).clamp(SIGNAL_MIN, SIGNAL_MAX);
+        Some(Self { hash, title: text(c, "Title"), author: text(c, "Author"), seconds, signal })
+    }
+
+    pub fn from_stack(stack: &ItemStack) -> Option<Self> {
+        if stack.id != super::CUSTOM_DISC {
+            return None;
+        }
+        Self::from_nbt(compound_of(stack)?)
+    }
+
+    /// A new Custom Disc stack of this sound.
+    pub fn to_stack(&self) -> ItemStack {
+        let mut s = ItemStack::new(super::CUSTOM_DISC, 1, 0);
+        let clean = Self { title: clean_text(&self.title), author: clean_text(&self.author), signal: self.signal.clamp(SIGNAL_MIN, SIGNAL_MAX), ..self.clone() };
+        store(&mut s, clean.to_nbt());
+        s
+    }
+}
+
+/// The extra tooltip lines of an art stack, after its name: a painting shows its title, author and size, a disc its title, author and length.
+pub fn tooltip_lines(stack: &ItemStack) -> Vec<String> {
+    fn add(out: &mut Vec<String>, title: &str, author: &str) {
+        if !title.is_empty() {
+            out.push(title.to_string());
+        }
+        if !author.is_empty() {
+            out.push(format!("by {author}"));
+        }
+    }
+    let mut out = Vec::new();
+    match stack.id {
+        super::CUSTOM_PAINTING => {
+            if let Some(t) = PaintingTag::from_stack(stack) {
+                add(&mut out, &t.title, &t.author);
+                out.push(format!("{} x {}", t.w, t.h));
+            }
+        }
+        super::CUSTOM_DISC => {
+            if let Some(t) = DiscTag::from_stack(stack) {
+                add(&mut out, &t.title, &t.author);
+                out.push(format!("{}:{:02}", t.seconds / 60, t.seconds % 60));
+            }
+        }
+        _ => {}
+    }
+    out
+}

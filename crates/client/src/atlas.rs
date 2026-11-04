@@ -567,7 +567,7 @@ fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> 
                 u_max: 0.0,
                 v_min: 0.0,
                 v_max: 0.0,
-                frames: vec![crate::ctm::make_variant(&s.frames[0], s.width, k)],
+                frames: vec![if crate::ctm::is_filled(base) { crate::ctm::make_variant_filled(&s.frames[0], s.width, k) } else { crate::ctm::make_variant(&s.frames[0], s.width, k) }],
                 frame_order: Vec::new(),
                 anim: None,
                 flip_h: false,
@@ -893,6 +893,48 @@ mod tests {
             assert_eq!(v.len(), 17 * 47, "{level:?}");
             for n in crate::backport_blocks::stained_glass_sprites() {
                 assert_eq!(v.iter().filter(|s| s.name.starts_with(&format!("{n}_ctm_"))).count(), 47, "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_connected_tiles_of_every_stained_colour_keep_the_tinted_fill() {
+        use crate::ctm::CtmLevel;
+        let colours: Vec<u32> = (0..16u32).map(|i| 0x0010_1010 * (i + 1) | (i * 7 + 20)).collect();
+        let tint = |name: &str, rgb: u32| {
+            let mut px = vec![0x8000_0000 | rgb; 256];
+            for i in 0..16usize {
+                for e in [(i, 0), (i, 15), (0, i), (15, i)] {
+                    px[e.1 * 16 + e.0] = 0xc000_0000 | rgb;
+                }
+            }
+            Sprite {
+                name: name.into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0,
+                frames: vec![px], frame_order: Vec::new(), anim: None, flip_h: false,
+            }
+        };
+        let sprites: Vec<Sprite> = crate::backport_blocks::stained_glass_sprites().iter().zip(&colours).map(|(n, &c)| tint(n, c)).collect();
+        let v = ctm_variants(&sprites, CtmLevel::GlassPanes);
+        assert_eq!(v.len(), 16 * 47);
+        for (n, &c) in crate::backport_blocks::stained_glass_sprites().iter().zip(&colours) {
+            let base = &sprites.iter().find(|s| s.name == *n).unwrap().frames[0];
+            for k in crate::ctm::valid_keys() {
+                let t = &v.iter().find(|s| s.name == crate::ctm::variant_name(n, k)).unwrap().frames[0];
+                for y in 0..16usize {
+                    for x in 0..16usize {
+                        let p = t[y * 16 + x];
+                        if (1..15).contains(&x) && (1..15).contains(&y) {
+                            assert_eq!(p, base[y * 16 + x], "{n} {k:02x} interior ({x}, {y})");
+                        }
+                        // the colour is the sprite's everywhere, and never clear
+                        assert_eq!(p & 0x00ff_ffff, c & 0x00ff_ffff, "{n} {k:02x} ({x}, {y})");
+                        assert!(p >> 24 >= 0x80, "{n} {k:02x} ({x}, {y}) is clear");
+                    }
+                }
+                // a fully joined tile is the tint all over, with no border line at all
+                if k == 15 {
+                    assert!(t.iter().all(|&p| p == 0x8000_0000 | c), "{n}: joined on all sides");
+                }
             }
         }
     }

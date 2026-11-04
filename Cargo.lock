@@ -1794,6 +1794,7 @@ dependencies = [
  "mc-net",
  "mc-settings",
  "mc-update",
+ "mc-voice",
  "mc-worldgen-config",
  "mimalloc",
  "png",

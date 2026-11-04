@@ -138,6 +138,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.sponge.wet.name" => Some("Wet Sponge"),
         _ if key.starts_with("tile.bp.") => crate::backport_blocks::lang_default(key),
+        _ if key.starts_with("tile.ca.") || key.starts_with("item.ca.") => crate::custom_art_blocks::lang_default(key),
         "enchantment.lootBonusFishing" => Some("Luck of the Sea"),
         "enchantment.fishingSpeed" => Some("Lure"),
         mc_core::illum::KEY => Some(mc_core::illum::NAME),
@@ -220,6 +221,10 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::item_gui(id, meta);
     }
+    // (CUSTOM-ART: the Easel, the Disc Writer and the three art items)
+    if mc_core::custom_art::is_reserved(id) {
+        return crate::custom_art_blocks::item_gui(id);
+    }
     if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(Feature::Sponge) {
         return Some(&WET_SPONGE_GUI);
     }
@@ -240,6 +245,9 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::block_gui(id, meta);
     }
+    if mc_core::custom_art::is_reserved(id) {
+        return crate::custom_art_blocks::block_gui(id);
+    }
     (id == 19 && meta & 1 == 1 && wet_sprite_in_atlas() && mc_core::bp_ext::render::is(Feature::Sponge)).then_some(&WET_SPONGE_BLOCK_GUI)
 }
 
@@ -249,6 +257,7 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
 pub fn with_extras(tab: i32, base: &[crate::item_gui_table::Entry]) -> Vec<crate::item_gui_table::Entry> {
     let mut out = base.to_vec();
     crate::backport_blocks::creative_after(mc_core::bp_ext::render::current(), tab, &mut out);
+    crate::custom_art_blocks::creative_after(tab, &mut out);
     if matches!(tab, 0 | 5) && mc_core::bp_ext::render::is(Feature::Sponge) {
         if let Some(i) = out.iter().position(|e| *e == (19, 0, None)) {
             out.insert(i + 1, (19, 1, None));

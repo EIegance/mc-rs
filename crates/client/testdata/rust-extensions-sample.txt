@@ -30,6 +30,7 @@ fix_traveller_position=off
 spectator_mode=off
 world_gen=on
 content_packs=off
+ca_enabled=off
 snow_golem_damage=5
 flight_recorder=off
 flight_seconds=60

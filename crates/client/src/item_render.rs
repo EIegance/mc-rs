@@ -87,7 +87,7 @@ pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
         return Some(crate::potion_gui::of(stack));
     }
     // (the backports' own items: the wet sponge and the books of Luck of the Sea and Lure)
-    if stack.id == 19 || stack.id == mc_core::item::ENCHANTED_BOOK || mc_core::bp_ext::blocks::in_range(stack.id) {
+    if stack.id == 19 || stack.id == mc_core::item::ENCHANTED_BOOK || mc_core::bp_ext::blocks::in_range(stack.id) || mc_core::custom_art::is_reserved(stack.id) {
         if let Some(g) = crate::backport::extra_gui(stack.id, stack.metadata, book_enchantment(stack)) {
             return Some(g);
         }
@@ -104,7 +104,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if matches!(id, 99 | 100) && matches!(meta, 14 | 15) && mc_core::bp_ext::mushroom::subtypes() {
         return Some(&crate::backport::MUSHROOM_GUI[((id - 99) * 2 + (meta - 14)) as usize]);
     }
-    if id == 19 || mc_core::bp_ext::blocks::in_range(id) {
+    if id == 19 || mc_core::bp_ext::blocks::in_range(id) || mc_core::custom_art::is_reserved(id) {
         if let Some(g) = crate::backport::extra_block_gui(id, meta) {
             return Some(g);
         }
@@ -278,6 +278,8 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
             }
         }
     }
+    // CUSTOM-ART: the title, author and size / length of a Custom Painting or Custom Disc
+    lines.extend(mc_core::custom_art::tag::tooltip_lines(stack));
     if advanced {
         let mut name = lines[0].clone();
         let mut close = "";

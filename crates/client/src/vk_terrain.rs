@@ -136,11 +136,13 @@ impl TerrainSink for VkTerrainSink {
         };
         let Some(emu) = render_vk::emu::active() else { return };
         let terrain = Arc::clone(&self.terrain);
+        let no_depth = pass.no_depth_write;
         // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
         emu.in_stream_with(&self.handles, move |i, bytes| {
             // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
             (params.proj, params.model_view) = i.camera;
             let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
+            terrain.set_translucent_no_depth(no_depth);
             i.native_pass(|nf| terrain.draw_pass_ids_in_frame(nf, params, ids));
         });
     }

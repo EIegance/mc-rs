@@ -137,6 +137,7 @@ mod options;
 mod orbit_cam;
 mod backport;
 mod backport_blocks;
+mod custom_art_blocks;
 mod modern_f3;
 mod options_screens;
 mod particles;
@@ -4545,6 +4546,10 @@ impl ApplicationHandler for App {
         res.set_assets_dir(sound::find_assets(&self.jar, &self.game_dir));
         // (BP-6: the backports' folder, for the sprites they add to the block atlas)
         backport::set_root(backport::find_root(&self.jar, &self.game_dir));
+        if self.scene.is_some() {
+            // (a scene has no server to announce the backports: the renderer reads the settings'. Every scene runs with `backports` off: vanilla)
+            mc_core::bp_ext::render::set(backport::current());
+        }
         let local =self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);

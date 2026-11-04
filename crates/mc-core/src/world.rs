@@ -2354,7 +2354,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old)) && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
@@ -2635,7 +2636,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old)) && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -3396,6 +3398,9 @@ mod hit_chip_tests;
 #[cfg(test)]
 #[path = "world/bp13_tests.rs"]
 mod bp13_tests;
+#[cfg(test)]
+#[path = "world/ca_tests.rs"]
+mod ca_tests;
 #[cfg(test)]
 #[path = "world/bp13_modern_tests.rs"]
 mod bp13_modern_tests;
