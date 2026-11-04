@@ -94,6 +94,8 @@ For a mob with `dmd: Some(st)`, its **current target** is `attack_target` (new A
 **difficulty key** is `(target_id, level, epoch)` where `level` is the target's `xp_level` (after `level.cap`), or the
 key is `None` when the target is absent, not a player, dead, in creative mode (vanilla never targets those), or exempt.
 
+**Exempt bystanders (user 2026-11-04: leave it).** An exempt player gets no DMD effect from a mob that targets them (vanilla stats, aim, arrows, lunge, blast, detection, tracking; test `a_level_zero_or_exempt_target_leaves_the_mob_exactly_vanilla`). A mob buffed against a non-exempt target can still hit an exempt bystander with its stronger stray arrows or its larger creeper blast; the user chose not to scale those per victim.
+
 `World::dmd_reconcile(e, l, kind, st, target)`: compute the key; if it equals `st.applied`, return (the common case:
 one comparison, one `entity_map` lookup for the level). Else remove every DMD modifier, and when the key is `Some`, add
 the ones whose amount is not 0.0 (2.2); store the key; reset `st`'s ability state (burst, lunge cooldown stays, leap,
