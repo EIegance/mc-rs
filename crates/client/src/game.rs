@@ -5009,7 +5009,7 @@ impl Game {
         self.render_chat(ctx, height);
         self.render_player_list(ctx, width);
         if !self.debug {
-            crate::voice::draw_indicator(ctx);
+            crate::voice::draw_indicator(ctx, width, height);
         }
         if self.debug {
             self.render_f3(ctx, width);
