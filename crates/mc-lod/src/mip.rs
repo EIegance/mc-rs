@@ -8,6 +8,7 @@
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
 //! 5. Biome = the most frequent biome of the group (same tie order); light = max sky and max block light of the group.
+//!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
 use std::collections::BTreeSet;

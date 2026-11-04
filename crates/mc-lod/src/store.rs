@@ -60,10 +60,6 @@ pub struct LodStore {
     inner: Mutex<Inner>,
 }
 
-fn bad(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
-}
-
 impl Inner {
     fn path(&self, id: RegionId) -> PathBuf {
         self.root.join(id.rel_path())

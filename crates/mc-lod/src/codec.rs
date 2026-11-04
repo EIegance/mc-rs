@@ -168,7 +168,7 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
     if payload.len() < pal_end {
         return Err(CodecError::Truncated);
     }
-    let palette: Vec<Voxel> = payload[2..pal_end].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let palette: Vec<Voxel> = (0..n).map(|i| u32::from_le_bytes([payload[2 + 4 * i], payload[3 + 4 * i], payload[4 + 4 * i], payload[5 + 4 * i]])).collect();
     let bits = index_bits(n);
     if bits == 0 {
         if payload.len() != pal_end {
