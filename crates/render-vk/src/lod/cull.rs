@@ -11,6 +11,13 @@
 //! A section is one command: 6 vertices, one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
 //! the table from it), `firstInstance = first`. The draw is one `vkCmdDrawIndirectCount` per arena over the arena's segment.
 //!
+//! **Level selection on the GPU (the hierarchy).** The client keeps a pyramid resident (a node's ancestors up to the top level stay while the node is wanted)
+//! and tells the renderer which column nodes are *ready* (all their sections resident): [`NodeSet`], a hash set the GPU probes. `cs_cull` then walks the
+//! quadtree for every section, per frame, with the camera of the frame: a section is drawn when its node is ready, does not itself refine, and every ancestor
+//! does (`refine(A)` = a voxel of A is bigger than the quality allows at A's nearest point, and all four children are ready or need no drawing: wholly under the
+//! real chunks or out of range). `accept(N)` is the CPU selection's rule (`mc_lod::select`): `level == 0 || 2^level <= quality * d / focal`. Where a finer node
+//! is not ready the ancestor stays drawn, so there is no hole while the camera moves, and no overlap.
+//!
 //! The CPU's share of a frame is the dirty entries of the table (arrivals), the pass' uniform block, three dispatches and one draw per arena: it does not
 //! grow with the number of sections.
 
@@ -35,7 +42,7 @@ pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
-pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * MAX_LAYER_ARENAS;
+pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * 3 + 16 * MAX_LAYER_ARENAS;
 pub const CULL_UNIFORM_STRIDE: u64 = 512;
 const _: () = assert!(CULL_UNIFORM_BYTES as u64 <= CULL_UNIFORM_STRIDE);
 /// Blocks beyond a plane before a box counts as outside (the CPU octree's margin).
@@ -78,8 +85,31 @@ pub struct CullPass {
     /// Arenas of the layer in use.
     pub arenas: u32,
     pub max_distance: f32,
+    /// The level selection (disabled: every resident section in range and view is a candidate).
+    pub select: Selection,
     /// Per arena: the first command of its segment and the segment's room.
     pub segs: [[u32; 2]; MAX_LAYER_ARENAS],
+}
+
+/// What the hierarchy walk needs besides the camera (the view sets it with each plan).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Selection {
+    pub enabled: bool,
+    /// Pixels a voxel may be (`lod_quality`) and the focal length in pixels (`SelectParams::focal_px`).
+    pub quality_px: f32,
+    pub focal_px: f32,
+    /// The coarsest level.
+    pub top_level: u32,
+    /// The square the real chunks cover at the plan, blocks `(x0, z0, x1, z1)`, end exclusive: nodes wholly inside it are never loaded.
+    pub cover: Option<[i32; 4]>,
+    /// The plan's range: nodes beyond are never loaded.
+    pub max_distance: f32,
+}
+
+impl Default for Selection {
+    fn default() -> Selection {
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0 }
+    }
 }
 
 impl CullPass {
@@ -110,6 +140,16 @@ impl CullPass {
         for v in [r * r, r, 0.0, 0.0] {
             put(v.to_bits());
         }
+        let sel = &self.select;
+        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, 0.0, 0.0] {
+            put(v.to_bits());
+        }
+        for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), 0] {
+            put(v);
+        }
+        for v in sel.cover.unwrap_or([0; 4]) {
+            put(v as u32);
+        }
         for s in &self.segs {
             put(s[0]);
             put(s[1]);
@@ -121,8 +161,219 @@ impl CullPass {
     }
 }
 
+
+/// Cells of the ready-node hash (a power of two; at most half are used).
+pub const NODE_CAP: usize = 1 << 15;
+const OCC: u32 = 1 << 31;
+const TOMB: u32 = 1 << 30;
+/// Probes the GPU makes before it gives up (the CPU refuses an insert that would need more).
+pub const MAX_PROBES: usize = 512;
+
+/// The cell where the probe for a node starts (`node_hash` of the shader).
+pub fn node_hash(level: u32, x: i32, z: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77) ^ level.wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 13;
+    h & (NODE_CAP as u32 - 1)
+}
+
+fn node_key(level: u32, x: i32, z: i32) -> [u32; 2] {
+    [x as u32, (z as u32 & 0xFF_FFFF) | level << 24 | OCC]
+}
+
+/// The set of column nodes whose sections are all resident ("ready"), as an open-addressing hash the GPU reads (two words a cell: `x`, then `z` (24 bits) |
+/// `level` << 24 | occupied; a removed cell keeps probes going). The changes since the last copy are tracked as dirty cells.
+#[derive(Clone, Debug)]
+pub struct NodeSet {
+    cells: Vec<[u32; 2]>,
+    live: usize,
+    tombs: usize,
+    dirty: Vec<u32>,
+    is_dirty: Vec<bool>,
+}
+
+impl Default for NodeSet {
+    fn default() -> NodeSet {
+        NodeSet { cells: vec![[0; 2]; NODE_CAP], live: 0, tombs: 0, dirty: Vec::new(), is_dirty: vec![false; NODE_CAP] }
+    }
+}
+
+impl NodeSet {
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    fn touch(&mut self, i: usize) {
+        if !self.is_dirty[i] {
+            self.is_dirty[i] = true;
+            self.dirty.push(i as u32);
+        }
+    }
+
+    fn find(&self, level: u32, x: i32, z: i32) -> Option<usize> {
+        let key = node_key(level, x, z);
+        let mut i = node_hash(level, x, z) as usize;
+        for _ in 0..MAX_PROBES {
+            let c = self.cells[i];
+            if c == key {
+                return Some(i);
+            }
+            if c[1] == 0 {
+                return None;
+            }
+            i = (i + 1) & (NODE_CAP - 1);
+        }
+        None
+    }
+
+    pub fn contains(&self, level: u32, x: i32, z: i32) -> bool {
+        self.find(level, x, z).is_some()
+    }
+
+    /// False when the set is full (the node is not added; the section stays out of the hierarchy).
+    pub fn insert(&mut self, level: u32, x: i32, z: i32) -> bool {
+        if self.contains(level, x, z) {
+            return true;
+        }
+        if self.tombs > NODE_CAP / 8 {
+            self.rebuild();
+        }
+        if (self.live + 1) * 2 > NODE_CAP {
+            return false;
+        }
+        let mut i = node_hash(level, x, z) as usize;
+        for _ in 0..MAX_PROBES {
+            let c = self.cells[i];
+            if c[1] & OCC == 0 {
+                if c[1] & TOMB != 0 {
+                    self.tombs -= 1;
+                }
+                self.cells[i] = node_key(level, x, z);
+                self.live += 1;
+                self.touch(i);
+                return true;
+            }
+            i = (i + 1) & (NODE_CAP - 1);
+        }
+        false
+    }
+
+    pub fn remove(&mut self, level: u32, x: i32, z: i32) {
+        if let Some(i) = self.find(level, x, z) {
+            self.cells[i] = [0, TOMB];
+            self.live -= 1;
+            self.tombs += 1;
+            self.touch(i);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for i in 0..NODE_CAP {
+            if self.cells[i] != [0, 0] {
+                self.cells[i] = [0, 0];
+                self.touch(i);
+            }
+        }
+        self.live = 0;
+        self.tombs = 0;
+    }
+
+    /// Re-inserts the live nodes into clean cells (the removed cells are gone); every cell is dirty afterwards.
+    fn rebuild(&mut self) {
+        let old = std::mem::replace(&mut self.cells, vec![[0; 2]; NODE_CAP]);
+        self.live = 0;
+        self.tombs = 0;
+        for c in old.iter().filter(|c| c[1] & OCC != 0) {
+            let (x, z, level) = (c[0] as i32, (((c[1] & 0xFF_FFFF) << 8) as i32) >> 8, (c[1] >> 24) & 7);
+            let mut i = node_hash(level, x, z) as usize;
+            while self.cells[i][1] != 0 {
+                i = (i + 1) & (NODE_CAP - 1);
+            }
+            self.cells[i] = *c;
+            self.live += 1;
+        }
+        for i in 0..NODE_CAP {
+            self.touch(i);
+        }
+    }
+
+    /// The cells changed since the last call (sorted), with their contents; they are clean afterwards.
+    pub fn take_dirty(&mut self) -> Vec<(u32, [u32; 2])> {
+        let mut d = std::mem::take(&mut self.dirty);
+        d.sort_unstable();
+        d.into_iter()
+            .map(|i| {
+                self.is_dirty[i as usize] = false;
+                (i, self.cells[i as usize])
+            })
+            .collect()
+    }
+}
+
+/// The horizontal distance from the camera to the column node's square (blocks).
+pub fn node_dist(level: u32, nx: i32, nz: i32, cam_floor: [i32; 3], cam_frac: [f32; 3]) -> f32 {
+    let size = (32i32 << level) as f32;
+    let (x0, z0) = (nx.wrapping_shl(5 + level), nz.wrapping_shl(5 + level));
+    let lx = x0.wrapping_sub(cam_floor[0]) as f32 - cam_frac[0];
+    let lz = z0.wrapping_sub(cam_floor[2]) as f32 - cam_frac[2];
+    let dx = lx.max(-(lx + size)).max(0.0);
+    let dz = lz.max(-(lz + size)).max(0.0);
+    (dx * dx + dz * dz).sqrt()
+}
+
+impl CullPass {
+    fn accepted(&self, level: u32, d: f32) -> bool {
+        level == 0 || (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d
+    }
+
+    /// A node needs no drawing: wholly under the real chunks, or out of the range (the view never loads it).
+    fn exempt(&self, level: u32, nx: i32, nz: i32) -> bool {
+        if let Some(c) = self.select.cover {
+            let size = 32i32 << level;
+            let (x0, z0) = (nx.wrapping_shl(5 + level), nz.wrapping_shl(5 + level));
+            if x0 >= c[0] && z0 >= c[1] && x0 + size <= c[2] && z0 + size <= c[3] {
+                return true;
+            }
+        }
+        node_dist(level, nx, nz, self.cam_floor, self.cam_frac) > self.select.max_distance
+    }
+
+    /// The node splits into its children: a voxel is bigger than the quality allows at its nearest point, and every child is ready or not needed.
+    pub fn refines(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
+        if level == 0 || self.accepted(level, node_dist(level, nx, nz, self.cam_floor, self.cam_frac)) {
+            return false;
+        }
+        (0..4).all(|c| {
+            let (cx, cz) = (nx * 2 + (c & 1), nz * 2 + (c >> 1));
+            nodes.contains(level - 1, cx, cz) || self.exempt(level - 1, cx, cz)
+        })
+    }
+
+    /// Whether the node of level `level` at (nx, nz) is the one drawn over its ground: ready, not refined, and every ancestor refined.
+    pub fn keeps_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
+        if !nodes.contains(level, nx, nz) || self.refines(nodes, level, nx, nz) {
+            return false;
+        }
+        let (mut l, mut x, mut z) = (level, nx, nz);
+        while l < self.select.top_level {
+            l += 1;
+            x >>= 1;
+            z >>= 1;
+            if !self.refines(nodes, l, x, z) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// The key of a section the pass keeps (`arena * BINS + bin`), or `None`: what `cs_cull` does for one slot, in Rust (the device test compares them).
-pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass) -> Option<u32> {
+pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> Option<u32> {
     let (count, arena) = if p.layer == 0 { (e[5], (e[3] >> 4) & 15) } else { (e[7], (e[3] >> 8) & 15) };
     if count == 0 {
         return None;
@@ -146,6 +397,9 @@ pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass) -> Option<u32> {
             return None;
         }
     }
+    if p.select.enabled && !p.keeps_node(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level)) {
+        return None;
+    }
     let mut bin = ((d2.sqrt() / r * BINS as f32) as u32).min(BINS - 1);
     if p.layer == 1 {
         bin = BINS - 1 - bin;
@@ -165,14 +419,14 @@ pub struct Reference {
     pub quads: u32,
 }
 
-pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass) -> Reference {
+pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) -> Reference {
     let mut r = Reference { counts: vec![0; KEYS], per_arena: vec![Vec::new(); MAX_LAYER_ARENAS], ..Reference::default() };
     for (slot, e) in table.iter().enumerate().take(p.slots as usize) {
         let count = if p.layer == 0 { e[5] } else { e[7] };
         if count > 0 {
             r.tested += 1;
         }
-        let k = reference_key(e, p);
+        let k = reference_key(e, p, nodes);
         r.keys.push(k);
         if let Some(k) = k {
             r.counts[k as usize] += 1;
@@ -186,7 +440,6 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass) -> Reference {
     for a in &mut r.per_arena {
         a.sort();
     }
-    let _ = &r.per_arena;
     r
 }
 
@@ -214,7 +467,7 @@ mod tests {
     fn pass(layer: u32) -> CullPass {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let planes = [[s, 0.0, s, 0.0], [-s, 0.0, s, 0.0], [0.0, s, s, 0.0], [0.0, -s, s, 0.0], [0.0, 0.0, 1.0, -0.05], [0.0, 0.0, -1.0, 4000.0]];
-        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, segs: [[0; 2]; MAX_LAYER_ARENAS] }
+        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS] }
     }
 
     fn entry(x: i64, y: i64, z: i64, level: u8, solid: Part, water: Part) -> [u32; ENTRY_WORDS] {
@@ -265,7 +518,7 @@ mod tests {
             entry(-16, 0, 900, 0, P(1, 100, 6), P(0, 0, 0)),   // in range at the edge, another arena
         ];
         p.slots = table.len() as u32;
-        let r = reference(&table, &p);
+        let r = reference(&table, &p, &NodeSet::default());
         assert_eq!(r.keys.iter().filter(|k| k.is_some()).count(), 2);
         assert!(r.keys[0].is_some() && r.keys[5].is_some());
         assert_eq!((r.tested, r.visible, r.quads), (5, 2, 11));
@@ -273,7 +526,7 @@ mod tests {
         // the water layer sees the second one only
         let mut w = pass(1);
         w.slots = p.slots;
-        let rw = reference(&table, &w);
+        let rw = reference(&table, &w, &NodeSet::default());
         assert_eq!((rw.tested, rw.visible, rw.quads), (1, 1, 9));
     }
 
@@ -286,11 +539,11 @@ mod tests {
         ];
         let mut p = pass(0);
         p.slots = 3;
-        let solid = reference_commands(&reference(&table, &p), 0);
+        let solid = reference_commands(&reference(&table, &p, &NodeSet::default()), 0);
         assert_eq!(solid.iter().map(|c| c[2] / 8).collect::<Vec<_>>(), vec![1, 2, 0], "near to far");
         let mut w = pass(1);
         w.slots = 3;
-        let water = reference_commands(&reference(&table, &w), 0);
+        let water = reference_commands(&reference(&table, &w, &NodeSet::default()), 0);
         assert_eq!(water.iter().map(|c| c[2] / 8).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
         assert_eq!(solid[0], [6, 2, 8, 0]);
     }
@@ -301,7 +554,7 @@ mod tests {
         p.slots = 2;
         // a level-3 section is 256 blocks wide: its far corner reaches past the range, its near edge does not
         let table = vec![entry(-128, 0, 900, 3, P(0, 0, 4), P(0, 0, 0)), entry(-128, 0, 1001, 3, P(0, 0, 4), P(0, 0, 0))];
-        let r = reference(&table, &p);
+        let r = reference(&table, &p, &NodeSet::default());
         assert!(r.keys[0].is_some());
         assert!(r.keys[1].is_none(), "its nearest point is beyond the range");
     }
@@ -323,6 +576,6 @@ mod tests {
         p.cam_frac = [0.5, 0.25, 0.75];
         p.slots = 1;
         let table = vec![entry(1_000_000 - 16, 60, 3_000_000 + 10, 0, P(0, 0, 3), P(0, 0, 0))];
-        assert!(reference(&table, &p).keys[0].is_some());
+        assert!(reference(&table, &p, &NodeSet::default()).keys[0].is_some());
     }
 }

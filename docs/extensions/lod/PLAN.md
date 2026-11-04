@@ -191,7 +191,7 @@ whether the cap grows past 80 later (the format allows 256+).
 
 | key | side | kind | default | where | apply |
 |---|---|---|---|---|---|
-| `lod` | client | toggle "Distant Terrain" | **on** (Vulkan only) | Video > Distant Terrain | live |
+| `lod` | client | toggle "Distant Terrain" | **off** (user 2026-11-04; Vulkan only) | Video > Distant Terrain | live |
 | `lod_distance` | client | slider 16..80 chunks (clamped by the server) | 80 | Video > Distant Terrain | live |
 | `lod_quality` | client | choice Fast 4 px / Balanced 2 px / Fine 1 px | Balanced | Video > Distant Terrain | live |
 | `lod_fade` | client | toggle | on | Video > Distant Terrain | live |
@@ -282,7 +282,7 @@ LODs never on server disk by default; LOD is Vulkan-only; one property `max-lod-
 
 ## 13. User answers (2026-11-03)
 1. Server `max-lod-render-distance`: 0 by default, the owner enables it.
-2. Client `lod`: on, distance 80 (capped by the server).
+2. Client `lod`: on, distance 80 (capped by the server). **Overridden 2026-11-04 (user): "LODs are off by default" - `lod` defaults to off; distance stays 80, `smooth_skies` stays on and follows `lod`.**
 3. Far ring: "whichever has the best performance to visual ratio" - coordinator: start with (a) far ring as the exact band up to render distance, LOD beyond; L-slice benchmarks (GPU ms + screenshots at 32/48/80) decide whether LOD should replace it; record the result.
 4. Seed LODs: clients may generate them ("I have no issues with clients having world seed") - take the load off the server and cache LODs locally on the client. So: the server sends the seed (and the worldgen preset/config) to clients with LOD on; clients generate seed LODs locally (singleplayer, LAN and dedicated) and cache them on disk per server+world+generator version; the server only serves LODs of explored (real) chunks. Bump COMPAT for the new packet.
 5. Unexplored land: approximated trees + temples/villages.

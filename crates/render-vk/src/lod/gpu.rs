@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use super::cull::{self, CullPass, CTL_STATS, CTL_WORDS, CULL_UNIFORM_BYTES, CULL_UNIFORM_STRIDE, ENTRY_BYTES, MAX_SECTIONS};
+use super::cull::{self, CullPass, CTL_STATS, CTL_WORDS, CULL_UNIFORM_BYTES, CULL_UNIFORM_STRIDE, ENTRY_BYTES, MAX_SECTIONS, NODE_CAP};
 use crate::device::Device;
 use crate::error::{VkCtx, VkError};
 use crate::particles::tex::HostBuffer;
@@ -39,6 +39,9 @@ pub struct Gpu {
     pipelines: [vk::Pipeline; 3],
     /// The section table (device memory); the graphics set reads it too.
     pub table: Buf,
+    /// The ready-node hash (device memory), copied from its staging area like the table.
+    nodes: Buf,
+    node_staging: HostBuffer,
     staging: HostBuffer,
     uniform: HostBuffer,
     passes: Vec<PassRes>,
@@ -72,6 +75,15 @@ impl Gpu {
                 return Err(e);
             }
         };
+        let nodes = match Buf::new(device, "lod ready nodes", (NODE_CAP * 8) as u64, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly) {
+            Ok(t) => t,
+            Err(e) => {
+                let mut t = table;
+                t.destroy(device);
+                unsafe { d.destroy_shader_module(shader, None) };
+                return Err(e);
+            }
+        };
         let mut me = Gpu {
             device: device.clone(),
             shader,
@@ -80,6 +92,8 @@ impl Gpu {
             pool: vk::DescriptorPool::null(),
             pipelines: [vk::Pipeline::null(); 3],
             table,
+            nodes,
+            node_staging: HostBuffer::new(device, (SLOTS * NODE_CAP * 8) as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod node staging")?,
             staging: HostBuffer::new(device, (SLOTS * MAX_SECTIONS * ENTRY_BYTES) as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod table staging")?,
             uniform: HostBuffer::new(device, CULL_UNIFORM_STRIDE * (SLOTS * 2) as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "lod cull uniforms")?,
             passes: Vec::new(),
@@ -100,6 +114,7 @@ impl Gpu {
             storage(1),
             storage(2),
             storage(3),
+            storage(5),
             vk::DescriptorSetLayoutBinding::default().binding(4).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
@@ -112,7 +127,7 @@ impl Gpu {
         }
         let n = (SLOTS * 2) as u32;
         let sizes = [
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(4 * n),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(5 * n),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(n),
         ];
         self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(n).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
@@ -140,7 +155,7 @@ impl Gpu {
             };
             let set = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }.ctx("vkAllocateDescriptorSets")?[0];
             let info = |b: &Buf| [vk::DescriptorBufferInfo::default().buffer(b.buffer).offset(0).range(b.size)];
-            let (i0, i1, i2, i3) = (info(&self.table), info(&binof), info(&ctl), info(&cmds));
+            let (i0, i1, i2, i3, i5) = (info(&self.table), info(&binof), info(&ctl), info(&cmds), info(&self.nodes));
             let ub = [vk::DescriptorBufferInfo::default().buffer(self.uniform.buffer).offset(0).range(CULL_UNIFORM_BYTES as u64)];
             let write = |binding: u32, ty: vk::DescriptorType, i: &[vk::DescriptorBufferInfo]| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(ty).buffer_info(i);
             let writes = [
@@ -149,6 +164,7 @@ impl Gpu {
                 write(2, vk::DescriptorType::STORAGE_BUFFER, &i2),
                 write(3, vk::DescriptorType::STORAGE_BUFFER, &i3),
                 write(4, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC, &ub),
+                write(5, vk::DescriptorType::STORAGE_BUFFER, &i5),
             ];
             unsafe { d.update_descriptor_sets(&writes, &[]) };
             let stats = HostBuffer::new(&self.device, 64, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "lod pass stats")?;
@@ -176,6 +192,11 @@ impl Gpu {
     /// Writes `bytes` into the staging area of frame slot `slot` at `offset`.
     pub fn stage(&mut self, slot: usize, offset: usize, bytes: &[u8]) -> Result<(), VkError> {
         self.staging.write(((slot % SLOTS) * MAX_SECTIONS * ENTRY_BYTES + offset) as u64, bytes)
+    }
+
+    /// Writes the ready-node cells' bytes into the node staging area of frame slot `slot`.
+    pub fn stage_nodes(&mut self, slot: usize, bytes: &[u8]) -> Result<(), VkError> {
+        self.node_staging.write(((slot % SLOTS) * NODE_CAP * 8) as u64, bytes)
     }
 
     /// The command buffer's and the control buffer's handles of the pass `(slot, layer)`: what the draws read.
@@ -208,7 +229,7 @@ impl Gpu {
 
     /// Records one pass into `cmd` (outside a rendering scope): the table's staged copies (`copies`, from the staging area of this slot), the zeroed control
     /// buffer, the three dispatches and the barriers that make the commands and the table visible to the draws.
-    pub fn record(&mut self, cmd: vk::CommandBuffer, slot: usize, layer: usize, copies: &[vk::BufferCopy], pass: &CullPass) -> Result<(), VkError> {
+    pub fn record(&mut self, cmd: vk::CommandBuffer, slot: usize, layer: usize, copies: &[vk::BufferCopy], node_copies: &[vk::BufferCopy], pass: &CullPass) -> Result<(), VkError> {
         let slot = slot % SLOTS;
         let index = slot * 2 + layer;
         let offset = index as u64 * CULL_UNIFORM_STRIDE;
@@ -234,6 +255,11 @@ impl Gpu {
             );
             if !regions.is_empty() {
                 d.cmd_copy_buffer(cmd, self.staging.buffer, self.table.buffer, &regions);
+            }
+            if !node_copies.is_empty() {
+                let base = (slot * NODE_CAP * 8) as u64;
+                let regions: Vec<vk::BufferCopy> = node_copies.iter().map(|c| vk::BufferCopy { src_offset: c.src_offset + base, ..*c }).collect();
+                d.cmd_copy_buffer(cmd, self.node_staging.buffer, self.nodes.buffer, &regions);
             }
             d.cmd_fill_buffer(cmd, p.ctl.buffer, 0, (CTL_WORDS * 4) as u64, 0);
             let to_compute = mem_barrier(vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
@@ -309,5 +335,6 @@ impl Gpu {
         }
         self.passes.clear();
         self.table.destroy(&dev);
+        self.nodes.destroy(&dev);
     }
 }

@@ -43,7 +43,7 @@ Every key of the settings registry: 249 rows on 8 pages, in registry order, one 
 | `clouds_far_fade` | Far Cloud Fade | `70` | 0..100% step 5 | `MC_GFX_CLOUDS_FAR_FADE` | Live | No cost | Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge. |
 | `cloud_height` | Cloud Height | `128` | 128..512 step 8 | `MC_GFX_CLOUD_HEIGHT` | Live | No cost | The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world. |
 | **Distant Terrain** | | | | | | | |
-| `lod` | Distant Terrain | `on` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
+| `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
 | `lod_quality` | Detail | `balanced` | `fast` / `balanced` / `fine` | - | Live | Medium cost | How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most. |
 | `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |

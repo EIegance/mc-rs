@@ -119,9 +119,9 @@ mod tests {
 
     #[test]
     fn defaults_are_the_users_answers() {
-        // user 2026-11-03: LOD on, distance 80, Smooth Skies on with it
+        // user 2026-11-04: LOD off by default (it overrides the 2026-11-03 answer); distance 80, Smooth Skies on with it
         let p = Params::from_words(&|_| None);
-        assert!(p.enabled && p.fade && p.smooth_skies);
+        assert!(!p.enabled && p.fade && p.smooth_skies);
         assert_eq!((p.distance_chunks, p.quality, p.fog, p.cache_mb), (80, Quality::Balanced, Fog::Far, 2048));
         assert_eq!(p.quality.pixels(), 2.0);
         assert_eq!(p.cache_bytes(), 2048 * 1024 * 1024);
@@ -144,13 +144,13 @@ mod tests {
 
     #[test]
     fn the_server_caps_the_distance() {
-        let on = Params::from_words(&|_| None);
+        let on = Params::from_words(&|k| (k == "lod").then(|| "on".to_string()));
         assert_eq!(on.distance_for(None), 80, "the single-player server has no cap");
         assert_eq!(on.distance_for(Some(48)), 48);
         assert_eq!(on.distance_for(Some(200)), 80);
         assert_eq!(on.distance_for(Some(0)), 0, "the owner has not enabled LOD (server default 0)");
-        let off = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
-        assert_eq!(off.distance_for(None), 0);
+        let off = Params::from_words(&|_| None);
+        assert_eq!(off.distance_for(None), 0, "off by default");
     }
 
     #[test]
@@ -161,6 +161,6 @@ mod tests {
         let Control::Slider { min, max, .. } = setting("lod_distance").unwrap().control else { panic!() };
         assert_eq!((min, max), (16, 256), "built for up to 256 chunks");
         assert_eq!(setting("lod_distance").unwrap().default_value(true, false), Some("80"));
-        assert_eq!(setting("lod").unwrap().default_value(true, false), Some("on"));
+        assert_eq!(setting("lod").unwrap().default_value(true, false), Some("off"));
     }
 }

@@ -35,7 +35,7 @@ use crate::particles::tex::HostBuffer;
 use crate::terrain::alloc::RangeAlloc;
 use crate::terrain::octree::{Class, Frustum};
 use crate::terrain::pass::{self, Fog};
-use cull::{CullPass, Part, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
+use cull::{CullPass, NodeSet, Part, Selection, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
 
 /// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `fs_main`).
 pub fn lod_spirv() -> Vec<u32> {
@@ -184,6 +184,9 @@ struct Inner {
     flushed_serial: u64,
     plans: Vec<[Plan; 2]>,
     start: std::time::Instant,
+    /// The column nodes whose sections are all resident, and how the hierarchy walk reads them (see `cull.rs`).
+    nodes: NodeSet,
+    select: Selection,
 }
 
 /// One section of a pass, ready to draw (kept in a vector the passes reuse).
@@ -326,6 +329,8 @@ impl LodRenderer {
             flushed_serial: 0,
             plans: vec![[Plan::default(), Plan::default()]; FRAME_SLOTS],
             start: std::time::Instant::now(),
+            nodes: NodeSet::default(),
+            select: Selection::default(),
         };
         // (on an error from here `Drop` destroys what exists)
         me.init()?;
@@ -360,12 +365,30 @@ impl LodRenderer {
         self.lock().remove(key);
     }
 
+    /// The hierarchy walk (`Selection::enabled`): from now on only the sections of the nodes it keeps are drawn. The view calls it with each plan.
+    pub fn set_selection(&self, sel: Selection) {
+        self.lock().select = sel;
+    }
+
+    /// Tells the walk that the column node (`level`, `x`, `z`) has all its sections resident (or no longer has).
+    pub fn set_node_ready(&self, level: u8, x: i32, z: i32, ready: bool) {
+        let mut g = self.lock();
+        if ready {
+            if !g.nodes.insert(level as u32, x, z) {
+                g.dropped += 1;
+            }
+        } else {
+            g.nodes.remove(level as u32, x, z);
+        }
+    }
+
     pub fn clear(&self) {
         let mut g = self.lock();
         let keys: Vec<u64> = g.sections.keys().copied().collect();
         for k in keys {
             g.remove(k);
         }
+        g.nodes.clear();
     }
 
     pub fn contains(&self, key: u64) -> bool {
@@ -760,6 +783,29 @@ impl Inner {
         Ok(copies)
     }
 
+    /// The ready-node cells changed since the last copy, as staged copies like [`Inner::flush_table`]'s.
+    fn flush_nodes(&mut self, frame_slot: usize) -> Result<Vec<vk::BufferCopy>, VkError> {
+        let cells = self.nodes.take_dirty();
+        if cells.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut copies: Vec<vk::BufferCopy> = Vec::new();
+        let mut bytes: Vec<u8> = Vec::with_capacity(cells.len() * 8);
+        let mut prev: Option<u32> = None;
+        for (i, c) in &cells {
+            match (prev, copies.last_mut()) {
+                (Some(p), Some(r)) if p + 1 == *i => r.size += 8,
+                _ => copies.push(vk::BufferCopy { src_offset: bytes.len() as u64, dst_offset: *i as u64 * 8, size: 8 }),
+            }
+            prev = Some(*i);
+            bytes.extend(c.iter().flat_map(|w| w.to_le_bytes()));
+        }
+        if let Some(g) = self.gpu.as_mut() {
+            g.stage_nodes(frame_slot, &bytes)?;
+        }
+        Ok(copies)
+    }
+
     fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>) -> Result<(), VkError> {
         if !self.gpu_active() {
             return Ok(());
@@ -772,8 +818,10 @@ impl Inner {
         let layer = p.layer.min(1);
         // (the table is copied once a frame, with the first pass: the second pass of the frame must see the table the first one culled)
         let mut copies = Vec::new();
+        let mut node_copies = Vec::new();
         if self.flushed_serial != serial {
             copies = self.flush_table(frame_slot)?;
+            node_copies = self.flush_nodes(frame_slot)?;
             self.gpu_live = [self.layers[0].live.clone(), self.layers[1].live.clone()];
             self.flushed_serial = serial;
         }
@@ -789,6 +837,7 @@ impl Inner {
             layer: layer as u32,
             arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
             max_distance: p.max_distance as f32,
+            select: self.select,
             segs,
         };
         self.plans[frame_slot][layer] = Plan {
@@ -796,7 +845,7 @@ impl Inner {
             parts: live.iter().enumerate().take(MAX_LAYER_ARENAS).filter(|(_, &n)| n > 0).map(|(a, &n)| (a as u32, segs[a][0], n)).collect(),
         };
         if let Some(g) = self.gpu.as_mut() {
-            g.record(cmd, frame_slot, layer, &copies, &cull_pass)?;
+            g.record(cmd, frame_slot, layer, &copies, &node_copies, &cull_pass)?;
         }
         Ok(())
     }
@@ -859,6 +908,18 @@ impl Inner {
         }
         // the CPU path: cull and order on the CPU, one instanced draw per section
         let frustum = Frustum::new(&p.proj, &p.model_view);
+        let (cam_floor, cam_frac) = pass::split_camera(p.cam);
+        let walk = CullPass {
+            planes: [[0.0; 4]; 6],
+            cam_floor,
+            cam_frac,
+            slots: 0,
+            layer: layer as u32,
+            arenas: 0,
+            max_distance: p.max_distance as f32,
+            select: self.select,
+            segs: [[0; 2]; MAX_LAYER_ARENAS],
+        };
         let max2 = p.max_distance * p.max_distance;
         let mut order = std::mem::take(&mut self.order);
         order.clear();
@@ -876,6 +937,10 @@ impl Inner {
             let dz = (min[2]).max(-max[2]).max(0.0);
             let d2 = dx * dx + dz * dz;
             if d2 > max2 || frustum.classify(min, max) == Class::Out {
+                stats.culled += 1;
+                continue;
+            }
+            if self.select.enabled && !walk.keeps_node(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32) {
                 stats.culled += 1;
                 continue;
             }

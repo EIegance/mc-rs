@@ -3,7 +3,7 @@
 //   cs_cull    one invocation per table slot: tests the section against the range and the frustum, counts it under key = arena * 64 + distance bin
 //   cs_scan    one invocation: exclusive prefix of the counts inside each arena's segment of the command buffer, the arena totals (the draw counts)
 //   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommand at its place
-// The table entry: [x, y, z, meta, solid_first, solid_count, water_first, water_count]; meta = level | solid arena << 4 | water arena << 8 | birth << 12.
+// The table entry: [x, y, z, mw, solid_first, solid_count, water_first, water_count]; mw = level | solid arena << 4 | water arena << 8 | birth << 12.
 
 struct CullU {
     // inward, normalised, camera-relative: inside when dot(n, p) + d >= 0
@@ -14,6 +14,12 @@ struct CullU {
     misc: vec4<u32>,
     // range squared, range
     range: vec4<f32>,
+    // the level selection: x = quality / focal, y = the plan's range
+    sel: vec4<f32>,
+    // x = selection enabled, y = top level, z = the plan has a cover
+    selu: vec4<u32>,
+    // the plan's cover, blocks x0 z0 x1 z1
+    cover: vec4<i32>,
     // per arena: x = first command of its segment, y = the segment's room
     segs: array<vec4<u32>, 16>,
 }
@@ -23,6 +29,8 @@ struct CullU {
 @group(0) @binding(2) var<storage, read_write> ctl: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> cmds: array<u32>;
 @group(0) @binding(4) var<uniform> u: CullU;
+// the ready-node hash (lod/cull.rs NodeSet): two words a cell
+@group(0) @binding(5) var<storage, read> nodes: array<u32>;
 
 const NONE: u32 = 0xFFFFFFFFu;
 const BINS: u32 = 64u;
@@ -33,6 +41,93 @@ const CURSORS: u32 = 2048u;
 const TOTALS: u32 = 3072u;
 const STATS: u32 = 3088u;
 const MARGIN: f32 = 0.25;
+const NODE_MASK: u32 = 32767u;
+const MAX_PROBES: u32 = 512u;
+
+fn node_hash(level: u32, x: i32, z: i32) -> u32 {
+    var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (level * 0xC2B2AE3Du);
+    h = h ^ (h >> 15u);
+    h = h * 0x2C1B3C6Du;
+    h = h ^ (h >> 13u);
+    return h & NODE_MASK;
+}
+
+fn node_has(level: u32, x: i32, z: i32) -> bool {
+    let k0 = bitcast<u32>(x);
+    let k1 = (bitcast<u32>(z) & 0xFFFFFFu) | (level << 24u) | 0x80000000u;
+    var i = node_hash(level, x, z);
+    for (var n = 0u; n < MAX_PROBES; n++) {
+        let c1 = nodes[i * 2u + 1u];
+        if (c1 == k1 && nodes[i * 2u] == k0) {
+            return true;
+        }
+        if (c1 == 0u) {
+            return false;
+        }
+        i = (i + 1u) & NODE_MASK;
+    }
+    return false;
+}
+
+// the horizontal distance from the camera to the column node's square
+fn node_dist(level: u32, nx: i32, nz: i32) -> f32 {
+    let size = f32(32u << level);
+    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x;
+    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z;
+    let dx = max(max(lx, -(lx + size)), 0.0);
+    let dz = max(max(lz, -(lz + size)), 0.0);
+    return sqrt(dx * dx + dz * dz);
+}
+
+fn accepted(level: u32, d: f32) -> bool {
+    return level == 0u || f32(1u << level) <= u.sel.x * d;
+}
+
+// a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
+fn exempt(level: u32, nx: i32, nz: i32) -> bool {
+    if (u.selu.z != 0u) {
+        let size = i32(32u << level);
+        let x0 = nx << (5u + level);
+        let z0 = nz << (5u + level);
+        if (x0 >= u.cover.x && z0 >= u.cover.y && x0 + size <= u.cover.z && z0 + size <= u.cover.w) {
+            return true;
+        }
+    }
+    return node_dist(level, nx, nz) > u.sel.y;
+}
+
+fn refines(level: u32, nx: i32, nz: i32) -> bool {
+    if (level == 0u || accepted(level, node_dist(level, nx, nz))) {
+        return false;
+    }
+    for (var c = 0u; c < 4u; c++) {
+        let cx = nx * 2 + i32(c & 1u);
+        let cz = nz * 2 + i32(c >> 1u);
+        if (!(node_has(level - 1u, cx, cz) || exempt(level - 1u, cx, cz))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// the node is the one drawn over its ground: ready, not refined, and every ancestor refined
+fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
+    if (!node_has(level, nx, nz) || refines(level, nx, nz)) {
+        return false;
+    }
+    var l = level;
+    var x = nx;
+    var z = nz;
+    while (l < u.selu.y) {
+        l += 1u;
+        x = x >> 1u;
+        z = z >> 1u;
+        if (!refines(l, x, z)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -41,19 +136,19 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let h = i * 8u;
-    let meta = table[h + 3u];
+    let mw = table[h + 3u];
     var count = table[h + 5u];
-    var arena = (meta >> 4u) & 15u;
+    var arena = (mw >> 4u) & 15u;
     if (u.misc.y != 0u) {
         count = table[h + 7u];
-        arena = (meta >> 8u) & 15u;
+        arena = (mw >> 8u) & 15u;
     }
     if (count == 0u) {
         binof[i] = NONE;
         return;
     }
     atomicAdd(&ctl[STATS], 1u);
-    let size = f32(32u << (meta & 15u));
+    let size = f32(32u << (mw & 15u));
     let origin = vec3<i32>(bitcast<i32>(table[h]), bitcast<i32>(table[h + 1u]), bitcast<i32>(table[h + 2u]));
     let lo = vec3<f32>(origin - u.cam_floor.xyz) - u.cam_frac.xyz;
     let hi = lo + vec3<f32>(size);
@@ -72,6 +167,10 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             binof[i] = NONE;
             return;
         }
+    }
+    if (u.selu.x != 0u && !keeps_node(mw & 15u, origin.x >> (5u + (mw & 15u)), origin.z >> (5u + (mw & 15u)))) {
+        binof[i] = NONE;
+        return;
     }
     var bin = min(u32(sqrt(d2) / u.range.y * f32(BINS)), BINS - 1u);
     if (u.misc.y != 0u) {

@@ -656,7 +656,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Microphone, mic test with a level meter, talk mode and the volume and mute of each player.")
         .at(U::Gameplay, "Voice Chat"),
     // ---- Video > Distant Terrain (LOD, docs/extensions/lod/PLAN.md; Vulkan only: L1 has the data model and the cache, the drawing comes with L3/L4) ----
-    tog("lod", DistantTerrain, "Distant Terrain", "on", Live)
+    tog("lod", DistantTerrain, "Distant Terrain", "off", Live)
         .vk()
         .hint("Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
