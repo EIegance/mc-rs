@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 241 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 243 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -52,6 +52,7 @@ Every key of the settings registry: 241 rows on 8 pages, in registry order, one 
 | **Details** | | | | | | | |
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
+| `clear_glass_water` | Clear Glass in Water | `on` | on / off | `MC_GFX_CLEAR_GLASS_WATER` | Live | No cost | Water draws no texture over glass or stained glass, so glass under water looks clear; off is vanilla's overlay. |
 | `animated_textures` | Animated Textures | `on` | on / off | `MC_GFX_ANIMATED_TEXTURES` | Live | Low cost | Off keeps water, lava, fire, the portal, the compass and the clock on their first frame. |
 | `name_tags` | Name Tags | `on` | on / off | `MC_GFX_NAME_TAGS` | Live | No cost | Off draws no name tags above players and named mobs. |
 | `beacon_beam` | Beacon Beams | `on` | on / off | `MC_GFX_BEACON_BEAM` | Live | No cost | Off leaves out the beam above a beacon. |
@@ -257,6 +258,7 @@ Every key of the settings registry: 241 rows on 8 pages, in registry order, one 
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
+| `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Writer blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |

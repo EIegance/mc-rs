@@ -31,6 +31,7 @@ pub mod flat;
 pub mod inventory;
 pub mod anvil;
 pub mod enchant;
+pub mod custom_art;
 pub mod illum;
 pub mod bp_ext;
 pub mod ench_ext;

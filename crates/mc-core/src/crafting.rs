@@ -497,5 +497,9 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
     if let Some(r) = crate::bp_ext::blocks::craft(backports, &g) {
         return Some(r);
     }
+    // (CUSTOM-ART: the Easel, the Disc Writer and the Blank Disc while `ca_enabled` is on)
+    if let Some(r) = crate::custom_art::craft(&g) {
+        return Some(r);
+    }
     crate::bp_ext::recipes::dye_wool(backports, items)
 }

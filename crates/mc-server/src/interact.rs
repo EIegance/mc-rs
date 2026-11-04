@@ -756,7 +756,7 @@ impl Net {
                             w.sign_item_use_on(p, &mut st, x, y, z, face)
                         } else if st.id == 355 {
                             (w.bed_item_use_on(p, &mut st, x, y, z, face), None)
-                        } else if (2256..=2267).contains(&st.id) {
+                        } else if (2256..=2267).contains(&st.id) || st.id == mc_core::custom_art::CUSTOM_DISC {
                             (w.music_disc_use_on(&mut st, x, y, z), None)
                         } else {
                             (w.block_item_use_on(p, &mut st, x, y, z, face, pk.faceX, pk.faceY, pk.faceZ), None)
@@ -780,7 +780,7 @@ impl Net {
                     if used.is_none() && dust_after && !sneaking && world.dust_use(x, y, z) {
                         self.drain_entity_events(world);
                     }
-                    if used.is_some() && held_id.is_some_and(|i| (2256..=2267).contains(&i)) {
+                    if used.is_some() && held_id.is_some_and(|i| (2256..=2267).contains(&i) || i == mc_core::custom_art::CUSTOM_DISC) {
                         self.bp_stat(world, idx, mc_core::bp_ext::stats::PLAY_RECORD, 1);
                     }
                     // ServerPlayerEntity.openSignEditor: OpenSignEditorPacket(0, x, y, z) (before the item-used statistic)

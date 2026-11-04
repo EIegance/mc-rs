@@ -214,7 +214,10 @@ fn rows() -> &'static [(i32, BlockRender)] {
 /// The render row of a block id: the original's table, else a backport block's. (Every caller that used `block_render_table::by_id` asks this.)
 #[inline]
 pub fn render(id: i32) -> Option<&'static BlockRender> {
-    table::by_id(id).or_else(|| if mc_core::bp_ext::blocks::in_range(id) { rows().iter().find(|r| r.0 == id).map(|r| &r.1) } else { None })
+    table::by_id(id)
+        .or_else(|| if mc_core::bp_ext::blocks::in_range(id) { rows().iter().find(|r| r.0 == id).map(|r| &r.1) } else { None })
+        // (CUSTOM-ART's Easel and Disc Writer)
+        .or_else(|| crate::custom_art_blocks::render(id))
 }
 
 /// `(name, vanilla sprite)` of every backport sprite that has no file or switch behind it: the atlas indexes the name as the vanilla sprite of the
