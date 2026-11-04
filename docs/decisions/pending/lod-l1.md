@@ -16,7 +16,7 @@ No wire change, no COMPAT bump (L5 takes the next free value; VOICE V2 has 11, C
 6. **Key packing:** x, z 24 bits, y 9 bits (-256..255 sections), level 3 bits (0..7: 256 chunks needs L6), dimension 4 bits.
 7. **Block classes come from a `ClassTable` (4096 entries) the voxelizer fills from the block registry in L2**; mc-lod stays free of mc-core.
 8. **Settings (client only):** `lod` (Vulkan, on), `lod_distance` 16..256 step 8 (80), `lod_quality`, `lod_fade`, `lod_fog`, `smooth_skies` (on, needs
-   `lod`, user 2026-11-03 answer 9), `lod_cache_mb`. New page Video > Distant Terrain; UI category "Distant Terrain" on Graphics, the cache on
+   `lod`, user 2026-11-03 answer 9), `lod_cache_mb`. New hub page Distant Terrain (Video is full at 12); UI category "Distant Terrain" on Graphics, the cache on
    Performance > Chunk Loading. Read through `client/src/lod_cfg.rs` (store words, like the orbit camera). NOT added yet: `smooth_skies_void/_clear`
    (L11), `lod_distant_players` (L10), and the server rows `lod-seed-*`, `lod-*-kbps`, `lod-store-mb`, `lod-distant-players` (L5/L6; the seed-generation
    ones are obsolete after answer 4: clients generate seed LODs). `max-lod-render-distance` stays 0..80, default 0; its range grows to 256 with L5.
