@@ -288,7 +288,7 @@ fn a_file_that_is_not_what_it_says_is_refused_after_the_check() {
     assert_eq!(upload(&mut a, &w, &text, PAINTING), Code::Invalid);
     let p = png(3);
     assert_eq!(upload(&mut a, &w, &p, Meta::Painting { w: 2, h: 1, px: 16 }), Code::Invalid, "16x16 declared as 32x16");
-    let ogg = include_bytes!("../../tests/data/sine_44100_mono_1s.ogg");
+    let ogg = &crate::art_validate::sine_44100()[..];
     assert_eq!(upload(&mut a, &w, ogg, PAINTING), Code::Invalid);
     assert_eq!(upload(&mut a, &w, &p, Meta::Disc { seconds: 1, signal: 1 }), Code::Invalid, "a PNG declared as a disc");
     assert!(a.store().unwrap().is_empty());
@@ -333,7 +333,7 @@ fn the_quota_is_enforced_for_bytes_and_for_counts_and_operators_have_none() {
     // discs have their own count
     let t3 = Tmp::new("quota_discs");
     let mut c = state(&t3, ArtConfig { max_discs: 0, ..ArtConfig::default() });
-    let ogg = include_bytes!("../../tests/data/sine_44100_mono_1s.ogg");
+    let ogg = &crate::art_validate::sine_44100()[..];
     assert_eq!(upload(&mut c, &alice, ogg, Meta::Disc { seconds: 1, signal: 1 }), Code::Quota);
 }
 

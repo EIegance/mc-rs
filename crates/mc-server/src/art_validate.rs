@@ -79,6 +79,23 @@ pub fn validate(meta: &Meta, bytes: &[u8], max_disc_secs: u32) -> Result<(), Str
     }
 }
 
+/// Test fixtures: a 1 s sine as Ogg Vorbis (mono, 44.1 kHz / 22.05 kHz), made with ffmpeg, kept as hex text because `*.ogg` is not committed.
+#[cfg(test)]
+pub(crate) fn sine_44100() -> Vec<u8> {
+    unhex(include_str!("../tests/data/sine_44100_mono_1s.hex"))
+}
+
+#[cfg(test)]
+pub(crate) fn sine_22050() -> Vec<u8> {
+    unhex(include_str!("../tests/data/sine_22050_mono_1s.hex"))
+}
+
+#[cfg(test)]
+fn unhex(s: &str) -> Vec<u8> {
+    let s = s.trim();
+    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).expect("hex")).collect()
+}
+
 /// A canonical PNG (8-bit RGBA, no interlace) of `w` x `h` pixels from RGBA bytes: what the Easel will produce, used by the tests.
 pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -100,8 +117,9 @@ mod tests {
         (0..w * h * 4).map(|i| (i as u8).wrapping_mul(7).wrapping_add(seed)).collect()
     }
 
-    const OGG: &[u8] = include_bytes!("../tests/data/sine_44100_mono_1s.ogg");
-    const OGG_22K: &[u8] = include_bytes!("../tests/data/sine_22050_mono_1s.ogg");
+    fn ogg() -> Vec<u8> {
+        sine_44100()
+    }
 
     #[test]
     fn a_canonical_png_of_the_declared_size_passes() {
@@ -160,22 +178,24 @@ mod tests {
 
     #[test]
     fn a_real_ogg_passes_and_wrong_ones_do_not() {
-        assert_eq!(validate_ogg(OGG, 1, 360, OGG_BUDGET), Ok(()));
-        assert_eq!(validate_ogg(OGG, 2, 360, OGG_BUDGET), Ok(()), "within a second of the declared length");
-        assert!(validate_ogg(OGG, 30, 360, OGG_BUDGET).is_err(), "declared 30 s");
-        assert!(validate_ogg(OGG_22K, 1, 360, OGG_BUDGET).is_err(), "22.05 kHz is not offered");
-        assert!(validate_ogg(OGG, 1, 360, Duration::ZERO).is_err(), "no time left");
+        let (ogg, ogg_22k) = (ogg(), sine_22050());
+        assert_eq!(validate_ogg(&ogg, 1, 360, OGG_BUDGET), Ok(()));
+        assert_eq!(validate_ogg(&ogg, 2, 360, OGG_BUDGET), Ok(()), "within a second of the declared length");
+        assert!(validate_ogg(&ogg, 30, 360, OGG_BUDGET).is_err(), "declared 30 s");
+        assert!(validate_ogg(&ogg_22k, 1, 360, OGG_BUDGET).is_err(), "22.05 kHz is not offered");
+        assert!(validate_ogg(&ogg, 1, 360, Duration::ZERO).is_err(), "no time left");
     }
 
     #[test]
     fn bogus_truncated_and_hostile_oggs_are_refused_without_a_panic() {
+        let ogg = ogg();
         assert!(validate_ogg(&[], 1, 360, OGG_BUDGET).is_err());
         assert!(validate_ogg(b"OggS this is not vorbis at all", 1, 360, OGG_BUDGET).is_err());
         assert!(validate_ogg(&[0xffu8; 4096], 1, 360, OGG_BUDGET).is_err());
-        for cut in [10, 50, 300, OGG.len() / 2, OGG.len() - 40] {
-            assert!(validate_ogg(&OGG[..cut], 1, 360, OGG_BUDGET).is_err(), "cut at {cut}");
+        for cut in [10, 50, 300, ogg.len() / 2, ogg.len() - 40] {
+            assert!(validate_ogg(&ogg[..cut], 1, 360, OGG_BUDGET).is_err(), "cut at {cut}");
         }
-        let mut damaged = OGG.to_vec();
+        let mut damaged = ogg.clone();
         for i in (damaged.len() / 3..damaged.len() / 3 + 64).step_by(3) {
             damaged[i] ^= 0x5a;
         }
@@ -184,10 +204,11 @@ mod tests {
 
     #[test]
     fn validate_dispatches_on_the_metadata() {
+        let ogg = ogg();
         let png = encode_png(16, 16, &picture(16, 16, 3));
         assert!(validate(&Meta::Painting { w: 1, h: 1, px: 16 }, &png, 360).is_ok());
-        assert!(validate(&Meta::Painting { w: 1, h: 1, px: 16 }, OGG, 360).is_err());
-        assert!(validate(&Meta::Disc { seconds: 1, signal: 1 }, OGG, 360).is_ok());
+        assert!(validate(&Meta::Painting { w: 1, h: 1, px: 16 }, &ogg, 360).is_err());
+        assert!(validate(&Meta::Disc { seconds: 1, signal: 1 }, &ogg, 360).is_ok());
         assert!(validate(&Meta::Disc { seconds: 1, signal: 1 }, &png, 360).is_err());
     }
 }
