@@ -486,7 +486,7 @@ mod tests {
         dark.set_block(0, 5, 0, STONE, 0, false);
         dark.biomes.clear();
         let col = voxelize_chunk(&mut dark, -1, false, 1);
-        let v = col.slabs[0].as_ref().unwrap()[(5 << 8)];
+        let v = col.slabs[0].as_ref().unwrap()[5 << 8];
         assert_eq!((voxel::block_id(v), voxel::biome(v), voxel::sky_light(v)), (STONE as u16, 1, 0));
     }
 
