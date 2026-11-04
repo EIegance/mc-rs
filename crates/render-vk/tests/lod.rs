@@ -499,11 +499,15 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
         // a slab per node, a level's slab as high as its voxels allow (4 voxels)
         let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
-        r.lod.set_node_ready(n.level, n.x, n.z, true);
+        if std::env::var_os("MC_T_NONODES").is_none() {
+            r.lod.set_node_ready(n.level, n.x, n.z, true);
+        }
     }
     let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0 };
     eprintln!("STEP 12");
-    r.lod.set_selection(sel);
+    if std::env::var_os("MC_T_NOSEL").is_none() {
+        r.lod.set_selection(sel);
+    }
     eprintln!("STEP 13");
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     eprintln!("STEP 14");
