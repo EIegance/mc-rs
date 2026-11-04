@@ -991,8 +991,12 @@ impl World {
                     block::is_solid_render(o) || o == id || o == 20 || crate::bp_ext::blocks::pane_joins(id, o)
                 };
                 let (n, s, w, e) = (connects(self, x, z - 1), connects(self, x, z + 1), connects(self, x - 1, z), connects(self, x + 1, z));
+                // `bp_pane_post`: a lone pane or bar is drawn as a 2 x 2 pixel post, so the ray trace (aim, dig, hit chips) takes the post too
+                // (1.6.4 gives it the full-block cross here)
+                let post = !n && !s && !w && !e && self.backports.is(mc_backports::Feature::PanePost);
                 let (mut x0, mut x1, mut z0, mut z1) = (0.4375f32, 0.5625f32, 0.4375f32, 0.5625f32);
-                if (!w || !e) && (w || e || n || s) {
+                if post {
+                } else if (!w || !e) && (w || e || n || s) {
                     if w && !e {
                         x0 = 0.0;
                     } else if !w && e {
@@ -1002,7 +1006,8 @@ impl World {
                     x0 = 0.0;
                     x1 = 1.0;
                 }
-                if (!n || !s) && (w || e || n || s) {
+                if post {
+                } else if (!n || !s) && (w || e || n || s) {
                     if n && !s {
                         z0 = 0.0;
                     } else if !n && s {

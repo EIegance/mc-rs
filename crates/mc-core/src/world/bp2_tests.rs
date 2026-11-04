@@ -218,6 +218,52 @@ fn a_lone_pane_or_bar_is_a_post_and_one_with_a_neighbour_is_not() {
 }
 
 #[test]
+fn the_ray_trace_of_a_lone_pane_or_bar_is_the_post_with_the_switch() {
+    for id in [101, 102, 202] {
+        let (mut w, _) = plateau(only(&[Feature::PanePost]));
+        w.set_block_with_metadata(12, 64, 12, id, 0, 3);
+        w.set_block_with_metadata(14, 64, 12, 1, 0, 3);
+        // along x through the empty corner of the cell (z 12.1) to a block two cells on: the ray passes the post
+        let along = |w: &mut World, z: f64| w.ray_trace((10.5, 64.5, z), (15.5, 64.5, z)).map(|h| (h.x, h.z, h.face));
+        // straight down through the corner onto the plateau
+        let down = |w: &mut World| w.ray_trace((12.1, 70.0, 12.1), (12.1, 62.0, 12.1)).map(|h| (h.x, h.y, h.z));
+        assert_eq!(along(&mut w, 12.1), Some((14, 12, 4)), "{id}: on, the block behind");
+        assert_eq!(down(&mut w), Some((12, 63, 12)), "{id}: on, the ground below");
+        // through the post itself
+        assert_eq!(along(&mut w, 12.5), Some((12, 12, 4)), "{id}: on, the post");
+        assert_eq!(w.hit_chip_bounds(12, 64, 12), [0.4375, 0.0, 0.4375, 0.5625, 1.0, 0.5625], "{id}: the state box of the hit chips");
+        // switch off: the cross of 1.6.4 is hit
+        w.backports = Backports::none();
+        assert_eq!(along(&mut w, 12.1), Some((12, 12, 4)), "{id}: off, the cross");
+        assert_eq!(down(&mut w), Some((12, 64, 12)), "{id}: off, the cross from above");
+        assert_eq!(w.hit_chip_bounds(12, 64, 12), [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "{id}: off, PaneBlock.updateShape gives a lone pane the whole cell");
+    }
+}
+
+#[test]
+fn the_ray_shape_of_a_pane_with_arms_is_the_same_on_both_sides_of_the_switch() {
+    for id in [101, 102, 202] {
+        // (neighbours as (dx, dz), the shape of PaneBlock.updateShape)
+        let cases: [(&[(i32, i32)], [f64; 6]); 4] = [
+            (&[(1, 0)], [0.4375, 0.0, 0.4375, 1.0, 1.0, 0.5625]),
+            (&[(1, 0), (-1, 0)], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625]),
+            (&[(0, 1)], [0.4375, 0.0, 0.4375, 0.5625, 1.0, 1.0]),
+            (&[(1, 0), (0, 1)], [0.4375, 0.0, 0.4375, 1.0, 1.0, 1.0]),
+        ];
+        for (arms, want) in cases {
+            for b in [only(&[Feature::PanePost]), Backports::none()] {
+                let (mut w, _) = plateau(b);
+                w.set_block_with_metadata(12, 64, 12, id, 0, 3);
+                for (dx, dz) in arms {
+                    w.set_block_with_metadata(12 + dx, 64, 12 + dz, 1, 0, 3);
+                }
+                assert_eq!(w.hit_chip_bounds(12, 64, 12), want, "{id} with {arms:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_second_minecart_goes_on_a_rail_that_has_one() {
     for (cart_item, creative) in [(328, false), (342, false), (343, false), (407, false), (408, false), (328, true)] {
         let (mut w, mut p) = plateau(only(&[Feature::CartStacking]));
