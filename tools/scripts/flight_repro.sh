@@ -37,11 +37,11 @@ echo Bench > "$OUT/files/ops.txt"
 SPID=$!
 sleep 12
 # the player stands still: 20 ticks a second, the script ends the run after SECS seconds (the first minute of a fresh world is spent filling)
-STEPS="wait:$((SECS * 20))|quit"
+STEPS=${PF_STEPS:-"wait:$((SECS * 20))|quit"}   # PF_STEPS: a --do script (the soak: teleports in a loop)
 env MC_GFX_RENDERER=vulkan MC_GFX_FPS_LIMIT=unlimited MC_GFX_RENDER_DISTANCE=$RD MC_NO_FOCUS=1 MC_GPU_TIMER=1 \
     MC_FRAME_LOG="$OUT/frames.txt" MC_FLIGHT_SAVE_AT_EXIT=1 MC_OPT_ITEM_MODEL_FIX=off "$@" \
     xvfb-run -a -s "-screen 0 1280x720x24" "$TGT/release/mc-client" --jar "$JAR" --gameDir "$OUT/game" --username Bench --no-tips \
-    --width 854 --height 480 --connect 127.0.0.1:$PORT --do "$STEPS" > "$OUT/client.log" 2>&1
+    --width ${PF_W:-854} --height ${PF_H:-480} --connect 127.0.0.1:$PORT --do "$STEPS" > "$OUT/client.log" 2>&1
 kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
 [ -d "$W/world" ] || cp -r "$OUT/files/world" "$W/world"
 rm -rf "$OUT/files"
