@@ -170,7 +170,7 @@ fn six_channels_are_mixed_down_to_stereo_and_mono_stays_mono() {
 fn normalisation_off_keeps_the_level_and_silence_gets_no_gain() {
     let quiet = sine(44_100, 1.0, 440.0, 0.05);
     let opts = Options { normalise: false, ..quick() };
-    let d = run(wav(44_100, &[quiet.clone()]), "wav", &opts).unwrap();
+    let d = run(wav(44_100, std::slice::from_ref(&quiet)), "wav", &opts).unwrap();
     assert_eq!(d.gain_db, 0.0);
     let on = run(wav(44_100, &[quiet]), "wav", &quick()).unwrap();
     assert!(on.gain_db > 3.0 && on.gain_db <= MAX_GAIN_DB, "{}", on.gain_db);
