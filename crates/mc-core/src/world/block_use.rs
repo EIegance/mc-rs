@@ -111,6 +111,20 @@ impl World {
     /// `MusicDiscItem.useOn`: into an empty jukebox (`setRecord`: a copy in the block entity, `markDirty`, metadata 1
     /// with flags 2), event 1005 with the record's id to everybody, one fewer in the stack. False elsewhere.
     pub fn music_disc_use_on(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
+        if !self.jukebox_insert(x, y, z, stack) {
+            return false;
+        }
+        if !self.is_multiplayer {
+            stack.size -= 1;
+        }
+        true
+    }
+
+    /// The one way a record goes into a jukebox (a player's right-click and `bp_dispenser_jukebox`): into an EMPTY jukebox
+    /// (`setRecord`: a copy of `stack` in the block entity, `markDirty`, metadata 1 with flags 2), then event 1005 with the
+    /// record's id to everybody (what a client plays; a Custom Disc's id is 2402). The caller takes the item from its stack.
+    /// False when the block is no jukebox or already holds a record; true without any change on a client's world.
+    pub fn jukebox_insert(&mut self, x: i32, y: i32, z: i32, stack: &ItemStack) -> bool {
         if self.get_block(x, y, z) != 84 || self.get_block_metadata(x, y, z) != 0 {
             return false;
         }
@@ -127,7 +141,6 @@ impl World {
             other => panic!("ClassCastException: not a jukebox block entity ({other:?})"),
         }
         self.do_event(None, 1005, x, y, z, stack.id);
-        stack.size -= 1;
         true
     }
 
