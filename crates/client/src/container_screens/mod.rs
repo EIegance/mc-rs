@@ -750,9 +750,14 @@ mod tests {
                     v.push((36 + c * 18, 58 + 137));
                 }
             }
-            Kind::Stonecutter => {
+            Kind::Stonecutter | Kind::DiscLathe => {
                 // StonecutterMenu: the input (20, 33), the result (143, 33), the inventory from (8, 84), the hotbar at 142
-                v.extend([(20, 33), (143, 33)]);
+                // (CUSTOM-ART's Disc Lathe: the input (27, 47) and the written disc (134, 47) on the anvil's panel)
+                if kind == Kind::DiscLathe {
+                    v.extend([(27, 47), (134, 47)]);
+                } else {
+                    v.extend([(20, 33), (143, 33)]);
+                }
                 for r in 0..3 {
                     for c in 0..9 {
                         v.push((8 + c * 18, 84 + r * 18));
