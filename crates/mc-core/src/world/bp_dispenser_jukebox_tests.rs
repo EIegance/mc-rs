@@ -110,14 +110,14 @@ fn a_full_jukebox_leaves_the_disc_to_the_normal_dispense() {
 fn the_switch_off_shoots_the_record_out() {
     let mut w = rig(Backports::none(), 4, ItemStack::new(2257, 1, 0));
     w.dispenser_tick(23, 2, 64, 1);
-    assert_eq!(record(&mut w), None);
+    assert!(record(&mut w).is_none());
     assert_eq!(w.get_block_metadata(1, 64, 1), 0);
     assert!(events(&w, 1005).is_empty());
     assert_eq!(items_in_world(&w), 1);
     // also for a Custom Disc
     let mut w = rig(Backports::none(), 4, custom_disc());
     w.dispenser_tick(23, 2, 64, 1);
-    assert_eq!(record(&mut w), None);
+    assert!(record(&mut w).is_none());
     assert_eq!(items_in_world(&w), 1);
 }
 
@@ -125,7 +125,7 @@ fn the_switch_off_shoots_the_record_out() {
 fn a_dispenser_facing_away_is_vanilla() {
     let mut w = rig(on(), 5, ItemStack::new(2257, 1, 0));
     w.dispenser_tick(23, 2, 64, 1);
-    assert_eq!(record(&mut w), None);
+    assert!(record(&mut w).is_none());
     assert!(events(&w, 1005).is_empty());
     assert_eq!(items_in_world(&w), 1);
 }
@@ -134,7 +134,7 @@ fn a_dispenser_facing_away_is_vanilla() {
 fn other_items_and_a_client_world_are_untouched() {
     let mut w = rig(on(), 4, ItemStack::new(280, 1, 0));
     w.dispenser_tick(23, 2, 64, 1);
-    assert_eq!(record(&mut w), None);
+    assert!(record(&mut w).is_none());
     assert_eq!(items_in_world(&w), 1);
     // a client's world changes nothing (the server's answer arrives as a block update)
     let mut c = World::new(true);
