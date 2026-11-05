@@ -866,6 +866,8 @@ mod deep_cap_tests {
                 w.add_band_ticket(cx, cz, Band::High, 1_000_000);
                 assert!(w.set_block_with_metadata(cx * 16 + 1, -60, cz * 16 + 1, 1, 0, 2));
                 assert!(w.set_block_with_metadata(cx * 16 + 1, 300, cz * 16 + 1, 1, 0, 2));
+                // (the spawner skips a band that is asleep; the sweep of a ticking world would wake these)
+                assert!(w.wake_band(cx, cz, Band::Deep) && w.wake_band(cx, cz, Band::High));
             }
         }
         w
