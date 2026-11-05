@@ -37,7 +37,7 @@ EOF
 echo Bench > "$OUT/files/ops.txt"
 "$TGT/release/mc_serve" --host 127.0.0.1 --port $PORT --world "$OUT/files/world" --files "$OUT/files" --jar "$JAR" > "$OUT/server.log" 2>&1 < /dev/null &
 SPID=$!
-sleep 10
+for i in $(seq 1 120); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 1; done; sleep 2
 
 client() { # spot steps
   local spot=$1 steps=$2
