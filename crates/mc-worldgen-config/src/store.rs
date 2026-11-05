@@ -371,15 +371,41 @@ impl WorldGenStore {
     /// Take the frontier of the world as it is on disk now (region headers only) for the activation of `number`. An empty world
     /// leaves no file (and removes an older one of the same number): "no frontier" is the zero-cost case. The caller must have
     /// written the loaded chunks out first (`World::save_all_chunks`), or they are missing.
-    fn snapshot_frontier(&self, number: u32) -> Result<()> {
+    fn snapshot_frontier(&self, number: u32) -> Result<usize> {
         let frontier = Frontier::scan_world(self.world_dir());
         let path = self.frontier_path(number);
         if frontier.is_empty() {
             let _ = std::fs::remove_file(&path);
-            return Ok(());
+            return Ok(0);
         }
         io(&path, std::fs::create_dir_all(path.parent().expect("a file in frontier/")))?;
-        write_atomic_bytes(&path, &frontier.encode(number))
+        write_atomic_bytes(&path, &frontier.encode(number))?;
+        Ok(frontier.chunk_count())
+    }
+
+    /// Whether chunk blending (WG-C1) has what it needs for the active version, for the logs and the managers. A missing, damaged or empty frontier
+    /// file switches blending off without a word (`load_frontier` gives `None`: the safe direction), so this says it.
+    pub fn blend_status(&self) -> BlendStatus {
+        let version = self.active;
+        let state = match std::fs::read(self.frontier_path(version)) {
+            Err(_) if self.versions.len() <= 1 => BlendState::FirstVersion,
+            Err(_) => BlendState::NoFrontier,
+            Ok(bytes) => match Frontier::decode(&bytes) {
+                Some((f, v)) if v == version && !f.is_empty() => BlendState::On { chunks: f.chunk_count() },
+                _ => BlendState::Damaged,
+            },
+        };
+        BlendStatus { version, state }
+    }
+
+    /// Take the frontier of the world as it is on disk now for the ACTIVE version again (blending was off because the file was lost or damaged, or
+    /// the chunks that exist now should count as old). Returns the chunks on the new frontier. The world must be closed (or its chunks saved first),
+    /// and the cached blend summaries are dropped (they are rebuilt from the chunks on first use).
+    pub fn retake_frontier(&self) -> Result<usize> {
+        let n = self.snapshot_frontier(self.active)?;
+        let _ = std::fs::remove_dir_all(self.blend_dir());
+        self.log("frontier retaken", self.active_version(), &format!("{n} chunks"));
+        Ok(n)
     }
 
     /// [`add_version`](Self::add_version) then [`activate`](Self::activate).
@@ -395,6 +421,44 @@ impl WorldGenStore {
         let line = format!("{secs}\t{what}\t{}-{}\t{name}\n", format_args!("{:04}", v.number), v.hash);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.root.join("history.log")) {
             let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+        }
+    }
+}
+
+/// Whether chunk blending works for the active version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlendState {
+    /// The frontier of `chunks` old chunks is there: new chunks blend into them.
+    On { chunks: usize },
+    /// The world has only its first config: there is nothing older to blend with.
+    FirstVersion,
+    /// A later version without a frontier file (the world had no chunks when it was activated, or the file was deleted).
+    NoFrontier,
+    /// The frontier file is unreadable, empty or belongs to another version.
+    Damaged,
+}
+
+/// [`WorldGenStore::blend_status`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlendStatus {
+    pub version: u32,
+    pub state: BlendState,
+}
+
+impl BlendStatus {
+    /// Blending is working or has nothing to do (no problem to report).
+    pub fn is_fine(&self) -> bool {
+        matches!(self.state, BlendState::On { .. } | BlendState::FirstVersion)
+    }
+
+    /// One line for a log or a status label.
+    pub fn line(&self) -> String {
+        let v = self.version;
+        match self.state {
+            BlendState::On { chunks } => format!("Blending: on ({chunks} chunks on the frontier of version {v})"),
+            BlendState::FirstVersion => format!("Blending: nothing to blend (version {v} is the world's first config)"),
+            BlendState::NoFrontier => format!("Blending: off (no frontier for version {v}: new chunks do not blend into the old ones; re-take the frontier to fix it)"),
+            BlendState::Damaged => format!("Blending: off (the frontier file of version {v} is damaged or belongs to another version; re-take the frontier to fix it)"),
         }
     }
 }

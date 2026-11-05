@@ -15,6 +15,10 @@ nothing is extracted to disk (the entries are read into memory). Code: `crates/m
 The zip is **deterministic**: entries sorted by name, timestamps 1980-01-01, deflate level 6 (the PNG stored), no extra fields. One config
 and one set of texts always give the same bytes. The manifest holds no export time for that reason.
 
+A content pack (`.mcsp`, ST-3) holds the same config and biomes as `worldgen/config.json` and `worldgen/biomes.json`, and carries the sculpted
+stamps the config names as `worldgen/stamps/<name>.stamp` (read: registered in the stamp library; a name nobody carries is a warning and the
+carvers that use it make nothing).
+
 ## Reading (what import checks)
 
 * Pack file at most 16 MiB, at most 32 entries, every known entry within its limit even when the zip header lies (the stream is cut at the

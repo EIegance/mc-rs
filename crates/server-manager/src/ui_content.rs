@@ -18,6 +18,8 @@ pub struct State {
     warnings: Vec<String>,
     /// A pack's world gen part that the world has not taken over yet (it is taken over when the server starts).
     worldgen_note: Option<String>,
+    /// Chunk blending of the world: the status line and whether it is fine (a world without a `worldgen/` folder has none).
+    blend: Option<(String, bool)>,
     backups: usize,
     lib: Vec<LibraryEntry>,
     lib_pick: usize,
@@ -42,6 +44,7 @@ impl State {
         self.packs.clear();
         self.warnings.clear();
         self.worldgen_note = None;
+        self.blend = world::blend_status(world_dir).map(|b| (b.line(), b.is_fine()));
         match world::open(world_dir) {
             Ok(Some(c)) => {
                 self.packs = c
@@ -75,9 +78,9 @@ impl State {
 /// What the Content tab says about a world gen part that waits for the next server start.
 fn worldgen_note(pack: &str, has_folder: bool) -> String {
     if has_folder {
-        format!("{pack}: its world gen settings become the world's active world gen the next time the server starts (restart a running server). Chunks that exist keep their terrain; new chunks use the pack and blend into the old ones.")
+        format!("{pack}: its world gen settings become the world's active world gen the next time the server starts (restart a running server). Chunks that exist keep their terrain above y 0 (their Deep, if the world is deep & tall, is made from the pack the first time it is needed); new chunks use the pack and blend into the old ones.")
     } else {
-        format!("{pack}: at the next server start (restart a running server) the server makes a backup of the world (a .zip next to the world folder), turns custom world gen on for it at its own height - no deep & tall upgrade needed - and applies this pack. Chunks that exist keep their terrain; new chunks use the pack and blend into the old ones.")
+        format!("{pack}: at the next server start (restart a running server) the server makes a backup of the world (a .zip next to the world folder), turns custom world gen on for it at its own height - no deep & tall upgrade needed - and applies this pack. Chunks that exist keep their terrain; new chunks use the pack and blend into the old ones. A pack's Deep (below the bedrock) needs a deep & tall world: use Upgrade to deep & tall world first.")
     }
 }
 
@@ -120,10 +123,13 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
                 let label = RichText::new(format!("{} {}", p.name, p.version));
                 ui.label(if p.active { label.strong() } else { label.weak() });
                 let mut note = p.summary.clone();
+                // (the state is shown as a word; the button beside it names the action, so "Off" never reads as the pack's state)
                 if !p.enabled {
-                    note.push_str("  (off)");
+                    note.push_str("  (switched off)");
                 } else if !p.active {
                     note.push_str("  (needs another pack)");
+                } else {
+                    note.push_str("  (in use)");
                 }
                 if p.pending_restart {
                     note.push_str("  (shows after a restart)");
@@ -136,7 +142,8 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
                     if ui.add_enabled(i + 1 < n, egui::Button::new("Down").small()).clicked() {
                         action = Some(world::move_pack(&world_dir, &p.file, 1).map(|()| format!("Moved {}.", p.file)));
                     }
-                    if ui.small_button(if p.enabled { "Off" } else { "On" }).on_hover_text("Keep the file but do not use it").clicked() {
+                    let (label, tip) = if p.enabled { ("Switch off", "The pack is in use. Click to keep the file but not use it.") } else { ("Switch on", "The pack is switched off. Click to use it again.") };
+                    if ui.small_button(label).on_hover_text(tip).clicked() {
                         action = Some(world::set_enabled(&world_dir, &p.file, !p.enabled).map(|()| format!("{} is {}.", p.file, if p.enabled { "off" } else { "on" })));
                     }
                     if ui.small_button("Remove").clicked() {
@@ -210,6 +217,20 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
         if let Some(note) = &state.worldgen_note {
             ui.add_space(4.0);
             ui.label(note);
+        }
+        if let Some((line, fine)) = state.blend.clone() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if fine {
+                    ui.weak(line);
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, line);
+                }
+                let tip = if running { "Stop the server first." } else { "Records the chunks that exist now as the old land the active world gen blends into. Use it when blending is off." };
+                if ui.add_enabled(!running, egui::Button::new("Re-take blend frontier").small()).on_hover_text(tip).clicked() {
+                    say(state, world::retake_frontier(&world_dir));
+                }
+            });
         }
         for w in &state.warnings {
             ui.colored_label(ui.visuals().warn_fg_color, w);
