@@ -122,11 +122,15 @@ mod tests {
         let down = vertical_step(&mut w, SPECTATOR, 0.05, false, true);
         assert!(up > 0.0 && down < 0.0, "the default climb and sink: {up} {down}");
         assert!((vertical_step(&mut w, SPECTATOR, 0.15, true, false) - 3.0 * up).abs() < 1e-6, "a fly speed of 0.15 climbs three times as fast");
-        assert!((vertical_step(&mut w, SPECTATOR, 0.15, false, true) - 3.0 * down).abs() < 1e-6, "and sinks three times as fast");
+        // (a sneak also lowers the body by a fixed amount whatever the fly speed: only the step grows, by 0.3 of velocity from
+        // 0.15 to 0.45, which moves the body twice its climb further down)
+        let down15 = vertical_step(&mut w, SPECTATOR, 0.15, false, true);
+        assert!((down15 - down + 2.0 * up).abs() < 1e-6, "the sneak step grows with the fly speed: {down} at 0.05, {down15} at 0.15");
         assert!((vertical_step(&mut w, SPECTATOR, 0.01, true, false) - up / 5.0).abs() < 1e-6, "the bottom of the wheel: a fifth of the default");
         // creative: the vanilla climb, whatever its fly speed
         assert!((vertical_step(&mut w, 1, 0.05, true, false) - up).abs() < 1e-9, "creative climbs as a spectator does at the default");
         assert!((vertical_step(&mut w, 1, 0.15, true, false) - up).abs() < 1e-9, "creative's climb ignores the fly speed");
-        assert!((vertical_step(&mut w, 1, 0.15, false, true) - down).abs() < 1e-9, "and its sink");
+        let creative_sink = vertical_step(&mut w, 1, 0.05, false, true);
+        assert!((vertical_step(&mut w, 1, 0.15, false, true) - creative_sink).abs() < 1e-9, "and its sink");
     }
 }
