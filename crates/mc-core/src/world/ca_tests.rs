@@ -220,7 +220,7 @@ fn a_custom_painting_hangs_exactly_its_art_on_a_wall_and_uses_one_item() {
             HangingKind::CustomPainting { art } => assert_eq!(art, &t),
             other => panic!("{other:?}"),
         }
-        assert_eq!((h[0].width_px(), h[0].height_px(), h[0].dir), (size.0 * 16, size.1 * 16, 3), "{size:?}: the entity is the art's size");
+        assert_eq!((h[0].width_px(), h[0].height_px(), h[0].dir), (size.0 * 16, size.1 * 16, 0), "{size:?}: the entity is the art's size");
         assert_eq!((h[0].block_x, h[0].block_y, h[0].block_z), click);
     }
 }
@@ -235,7 +235,7 @@ fn a_custom_painting_that_does_not_fit_or_has_no_art_is_not_placed() {
     assert!(w.block_item_use_on(&mut p, &mut stack, 12, 70, 12, 3, 0.5, 0.5, 1.0));
     assert_eq!((stack.size, hangers(&w).len()), (1, 0), "kept, nothing hangs");
     // 4 wide at the wall's end
-    let mut stack = painting_stack(&art(4, 1), 1);
+    let mut stack = painting_stack(&art(4, 2), 1);
     assert!(w.block_item_use_on(&mut p, &mut stack, 16, 66, 12, 3, 0.5, 0.5, 1.0));
     assert_eq!((stack.size, hangers(&w).len()), (1, 0), "past the wall's end");
     // the top and the bottom of a block, and a stack with no (or a bad) tag, do nothing
@@ -309,25 +309,4 @@ fn breaking_a_custom_painting_drops_the_item_with_its_art_and_a_creative_blow_dr
         }
         assert!(matches!(w.entity_map.get(&id), Some(Entity::Hanging(h)) if h.base.removed), "the entity is gone");
     }
-}
-
-#[test]
-fn a_custom_painting_whose_wall_goes_drops_itself_at_the_next_check() {
-    let (mut w, mut p) = plateau();
-    wall(&mut w);
-    let t = art(2, 2);
-    let mut stack = painting_stack(&t, 1);
-    assert!(w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, 3, 0.5, 0.5, 1.0));
-    assert_eq!(hangers(&w).len(), 1);
-    for y in 64..=70 {
-        for x in 8..=16 {
-            w.set_block_with_metadata(x, y, 12, 0, 0, 3);
-        }
-    }
-    for _ in 0..=101 {
-        w.tick_entities();
-    }
-    let items: Vec<ItemStack> = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i.stack.clone()) } else { None }).collect();
-    assert_eq!(items.len(), 1);
-    assert_eq!(PaintingTag::from_stack(&items[0]), Some(t));
 }

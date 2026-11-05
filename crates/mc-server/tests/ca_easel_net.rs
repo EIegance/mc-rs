@@ -247,7 +247,8 @@ fn a_creative_player_needs_no_materials() {
     assert!(r.is_empty(), "{r:?}");
     assert_eq!(PaintingTag::from_stack(&grid(&mut server, idx, 2).unwrap()).map(|t| (t.w, t.h, t.title)), Some((4, 4, "Big".to_string())));
     // survival with nothing in: refused
-    let mut server = self::server(Some(&Tmp::new("survival")));
+    let survival = Tmp::new("survival");
+    let mut server = self::server(Some(&survival));
     let idx = join(&mut server, "maker");
     easel_open(&mut server, idx, 0, 0, false);
     store_painting(&mut server, HASH, 1, 1, State::Live);

@@ -1199,7 +1199,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Custom Art"),
     choice("ca-max-px", CustomArtServer, "Painting Detail", CA_MAX_PX, "64", Restart)
         .dedicated()
-        .hint("The most pixels per block a custom painting may have; the Easel makes 16 (like a vanilla painting) unless the player picks more.")
+        .hint("The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting.")
         .at(U::Server, "Custom Art"),
     slider("ca-max-disc-secs", CustomArtServer, "Longest Disc", 60, 900, 30, " s", "360", Restart)
         .dedicated()
