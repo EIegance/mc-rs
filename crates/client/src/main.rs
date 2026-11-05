@@ -76,6 +76,7 @@ mod connect;
 mod container;
 mod container_screens;
 mod custom_disc;
+mod custom_painting;
 mod creative;
 mod credits;
 mod death;
@@ -504,6 +505,26 @@ impl Ctx {
             t.bind();
             self.textures.insert(path.to_string(), t);
             return;
+        }
+        if let Some(rest) = path.strip_prefix("ca:") {
+            // CUSTOM-ART: a custom painting's picture (by hash) or the Easel's preview, from `custom_painting`; one that is not there (yet) binds the grey
+            // placeholder and is not remembered, so the next frame asks again
+            return match custom_painting::texture_image(rest) {
+                Some(img) => {
+                    let t = Texture::upload(&img);
+                    t.bind();
+                    self.textures.insert(path.to_string(), t);
+                }
+                None => {
+                    if !self.textures.contains_key("ca:placeholder") {
+                        let grey = Image { width: 2, height: 2, rgba: [0xC6u8, 0xC6, 0xC6, 0xFF].repeat(4) };
+                        self.textures.insert("ca:placeholder".to_string(), Texture::upload(&grey));
+                    }
+                    if let Some(t) = self.textures.get("ca:placeholder") {
+                        t.bind();
+                    }
+                }
+            };
         }
         if path.starts_with("content:") {
             // ST-5: the texture of an entity variant, from the pack the server sent (the key holds a hash of the picture, so it is never stale)

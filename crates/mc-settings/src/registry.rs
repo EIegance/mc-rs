@@ -108,6 +108,7 @@ const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s
 const LOD_QUALITIES: &[(&str, &str)] = &[("fast", "Fast"), ("balanced", "Balanced"), ("fine", "Fine")];
 const LOD_FOGS: &[(&str, &str)] = &[("far", "Far"), ("scaled", "Scaled"), ("off", "Off")];
 const CA_UPLOADS: &[(&str, &str)] = &[("everyone", "Everyone"), ("ops", "Ops"), ("nobody", "Nobody")];
+const CA_MAX_PX: &[(&str, &str)] = &[("16", "16 px"), ("32", "32 px"), ("64", "64 px")];
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
@@ -1195,6 +1196,10 @@ pub static SETTINGS: &[Setting] = &[
     slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
         .dedicated()
         .hint("The most art data sent to one player each second, so terrain and entities are never starved.")
+        .at(U::Server, "Custom Art"),
+    choice("ca-max-px", CustomArtServer, "Painting Detail", CA_MAX_PX, "64", Restart)
+        .dedicated()
+        .hint("The most pixels per block a custom painting may have; the Easel makes 16 (like a vanilla painting) unless the player picks more.")
         .at(U::Server, "Custom Art"),
     slider("ca-max-disc-secs", CustomArtServer, "Longest Disc", 60, 900, 30, " s", "360", Restart)
         .dedicated()

@@ -99,7 +99,7 @@ fn save_id(e: &Entity) -> &'static str {
         },
         Entity::Boat(_) => "Boat",
         Entity::Hanging(h) => match h.kind {
-            crate::entity::HangingKind::Painting { .. } => "Painting",
+            crate::entity::HangingKind::Painting { .. } | crate::entity::HangingKind::CustomPainting { .. } => "Painting",
             crate::entity::HangingKind::ItemFrame { .. } => "ItemFrame",
             crate::entity::HangingKind::LeashKnot => "LeashKnot",
         },
@@ -715,6 +715,10 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                 crate::entity::HangingKind::LeashKnot => unreachable!("a knot is not saved"),
                 crate::entity::HangingKind::Painting { motive } => {
                     n.put("Motive", Nbt::String(js(crate::entity::MOTIVES[motive.expect("NullPointerException: no motive")].0)));
+                }
+                crate::entity::HangingKind::CustomPainting { art } => {
+                    // (CUSTOM-ART: the art instead of a motive)
+                    n.put(crate::custom_art::tag::KEY, Nbt::Compound(art.to_nbt()));
                 }
                 crate::entity::HangingKind::ItemFrame { item, rotation, drop_chance, .. } => {
                     if let Some(it) = item {
@@ -1441,7 +1445,10 @@ impl World {
                 use crate::entity::{HangingEntity, HangingKind, MOTIVES};
                 let mut h = HangingEntity::bare(id == "Painting", seed);
                 let py = read_base(&mut h.base, &mut last, n)?;
-                if id == "Painting" {
+                if let Some(art) = (id == "Painting").then(|| n.get_compound(crate::custom_art::tag::KEY)).flatten() {
+                    // CUSTOM-ART: a Custom Painting (a tag that does not check out loses the entity, like a motive that cannot be read)
+                    h.kind = HangingKind::CustomPainting { art: crate::custom_art::tag::PaintingTag::from_nbt(art)? };
+                } else if id == "Painting" {
                     // PaintingEntity.readCustomNbt: the last motive of that name, Kebab by default
                     let name = get_string(n, "Motive").ok()?.to_string();
                     let mut motive = None;

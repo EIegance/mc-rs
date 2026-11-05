@@ -18,6 +18,8 @@
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
 //! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` (A5) |
 //! | server -> client | 6 `PlayDisc` | `[x i32][y i32][z i32][hash][seconds u16][at ms u32][title: u8 length + UTF-8]`: a Custom Disc plays in the jukebox at x y z, `at` ms after its start (a player who arrives mid-song joins there; A6) |
+//! | client -> server | 20 `WritePainting` | `[window u8][hash][w u8][h u8][title: u8 length + UTF-8]`: the Easel (open window `window`) writes the stored painting `hash` of w x h blocks (the dye and the Painting item are paid from its slots) |
+//! | server -> client | 8 `AddCustomPainting` | `[entity id i32][x i32][y i32][z i32][facing u8][w u8][h u8][hash]`: a Custom Painting hangs on the block x y z (the wall block it is on), facing 0..=3, w x h blocks (replaces packet 25 for these entities; the entity is removed by the ordinary packet 29) |
 //! | server -> client | 7 `StopDisc` | `[x i32][y i32][z i32]`: the Custom Disc of that jukebox stopped (ejected, broken, replaced) |
 //!
 //! `window` in `Begin` is the Easel / Disc Lathe window id (13 / 14) the upload belongs to; those windows come with the slices after A2, until then the server
@@ -49,10 +51,12 @@ const K_MISSING: u8 = 4;
 const K_REMOVED: u8 = 5;
 const K_PLAY_DISC: u8 = 6;
 const K_STOP_DISC: u8 = 7;
+const K_ADD_CUSTOM_PAINTING: u8 = 8;
 const K_BEGIN: u8 = 16;
 const K_UPLOAD_CHUNK: u8 = 17;
 const K_WANT: u8 = 18;
 const K_WRITE_DISC: u8 = 19;
+const K_WRITE_PAINTING: u8 = 20;
 
 /// The 64 lowercase hex digits of a hash.
 pub fn hex(h: &Hash) -> String {
@@ -232,6 +236,24 @@ pub enum ToServer {
     Want(Vec<(Hash, u32)>),
     /// The Disc Lathe of open window `window` writes the stored disc `hash` with this comparator signal and title.
     WriteDisc { window: u8, hash: Hash, signal: u8, title: String },
+    /// The Easel of open window `window` writes the stored painting `hash` of `w` x `h` blocks with this title.
+    WritePainting { window: u8, hash: Hash, w: u8, h: u8, title: String },
+}
+
+/// A Custom Painting that hangs in the world (`AddCustomPainting`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddPainting {
+    /// The entity's network id (the ordinary `RemoveEntities` removes it).
+    pub id: i32,
+    /// The wall block it hangs on.
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// 0..=3, as packet 25's facing.
+    pub facing: u8,
+    pub w: u8,
+    pub h: u8,
+    pub hash: Hash,
 }
 
 /// A Custom Disc playing in a jukebox (`PlayDisc`).
@@ -257,6 +279,7 @@ pub enum ToClient {
     Removed(Hash),
     PlayDisc(PlayDisc),
     StopDisc { x: i32, y: i32, z: i32 },
+    AddCustomPainting(AddPainting),
 }
 
 fn put_title(w: &mut Writer, t: &str) -> Result<(), ArtError> {
@@ -410,6 +433,15 @@ impl ToServer {
                 put_title(&mut w, title)?;
                 w.0
             }
+            ToServer::WritePainting { window, hash, w: bw, h, title } => {
+                let mut w = Writer::new(K_WRITE_PAINTING);
+                w.u8(*window);
+                w.bytes(hash);
+                w.u8(*bw);
+                w.u8(*h);
+                put_title(&mut w, title)?;
+                w.0
+            }
         })
     }
 
@@ -458,6 +490,12 @@ impl ToServer {
                 let hash = r.hash()?;
                 let signal = r.u8()?;
                 ToServer::WriteDisc { window, hash, signal, title: get_title(&mut r)? }
+            }
+            K_WRITE_PAINTING => {
+                let window = r.u8()?;
+                let hash = r.hash()?;
+                let (w, h) = (r.u8()?, r.u8()?);
+                ToServer::WritePainting { window, hash, w, h, title: get_title(&mut r)? }
             }
             _ => return Err(ArtError::Kind),
         };
@@ -529,6 +567,18 @@ impl ToClient {
                 w.u32(*z as u32);
                 w.0
             }
+            ToClient::AddCustomPainting(p) => {
+                let mut w = Writer::new(K_ADD_CUSTOM_PAINTING);
+                w.u32(p.id as u32);
+                w.u32(p.x as u32);
+                w.u32(p.y as u32);
+                w.u32(p.z as u32);
+                w.u8(p.facing);
+                w.u8(p.w);
+                w.u8(p.h);
+                w.bytes(&p.hash);
+                w.0
+            }
         })
     }
 
@@ -582,6 +632,14 @@ impl ToClient {
                 ToClient::PlayDisc(PlayDisc { x, y, z, hash, seconds, at_ms, title: get_title(&mut r)? })
             }
             K_STOP_DISC => ToClient::StopDisc { x: r.i32()?, y: r.i32()?, z: r.i32()? },
+            K_ADD_CUSTOM_PAINTING => {
+                let (id, x, y, z) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+                let (facing, w, h) = (r.u8()?, r.u8()?, r.u8()?);
+                if facing > 3 {
+                    return Err(ArtError::Value);
+                }
+                ToClient::AddCustomPainting(AddPainting { id, x, y, z, facing, w, h, hash: r.hash()? })
+            }
             _ => return Err(ArtError::Kind),
         };
         r.end()?;
@@ -622,6 +680,7 @@ mod tests {
             ToServer::Want((0..MAX_WANT as u8).map(|i| (h(i), i as u32)).collect()),
             ToServer::WriteDisc { window: 7, hash: h(9), signal: 15, title: "Song \u{e9}".into() },
             ToServer::WriteDisc { window: 100, hash: h(9), signal: 1, title: String::new() },
+            ToServer::WritePainting { window: 13, hash: h(3), w: 4, h: 3, title: "Sunset \u{e9}".into() },
         ];
         for m in all {
             let d = m.encode().unwrap();
@@ -644,6 +703,7 @@ mod tests {
             ToClient::PlayDisc(PlayDisc { x: -30_000_000, y: 300, z: 12, hash: h(9), seconds: 360, at_ms: 359_999, title: "Night \u{e9}".into() }),
             ToClient::PlayDisc(PlayDisc { x: 1, y: -64, z: -1, hash: h(1), seconds: 1, at_ms: 0, title: String::new() }),
             ToClient::StopDisc { x: -5, y: 70, z: 29_999_999 },
+            ToClient::AddCustomPainting(AddPainting { id: 1_000_000, x: -30_000_000, y: 255, z: 5, facing: 3, w: 3, h: 2, hash: h(4) }),
         ];
         for m in all {
             let d = m.encode().unwrap();
@@ -701,6 +761,22 @@ mod tests {
             long.push(0);
             assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
         }
+        // the painting messages
+        let add = ToClient::AddCustomPainting(AddPainting { id: 5, x: 1, y: 2, z: 3, facing: 1, w: 4, h: 3, hash: h(2) }).encode().unwrap();
+        let wp = ToServer::WritePainting { window: 13, hash: h(2), w: 2, h: 1, title: "ab".into() }.encode().unwrap();
+        for cut in 0..add.len() {
+            assert!(ToClient::decode(&add[..cut]).is_err());
+        }
+        for cut in 0..wp.len() {
+            assert!(ToServer::decode(&wp[..cut]).is_err());
+        }
+        let mut long = add.clone();
+        long.push(0);
+        assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
+        let mut bad_facing = add.clone();
+        bad_facing[2 + 16] = 4;
+        assert_eq!(ToClient::decode(&bad_facing), Err(ArtError::Value), "a facing past 3");
+        assert_eq!(ToServer::WritePainting { window: 1, hash: h(2), w: 1, h: 1, title: "x".repeat(MAX_TITLE_BYTES + 1) }.encode(), Err(ArtError::Text));
         let write = ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, title: "ab".into() }.encode().unwrap();
         for cut in 0..write.len() {
             assert!(ToServer::decode(&write[..cut]).is_err());

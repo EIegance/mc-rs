@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 254 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 255 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -347,4 +347,5 @@ Every key of the settings registry: 254 rows on 8 pages, in registry order, one 
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
 | `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |
 | `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
+| `ca-max-px` | Painting Detail | `64` | `16` / `32` / `64` | - | Restart | - | The most pixels per block a custom painting may have; the Easel makes 16 (like a vanilla painting) unless the player picks more. |
 | `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |

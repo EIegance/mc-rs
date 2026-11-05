@@ -323,6 +323,13 @@ impl DedicatedSettings {
             if p.contains("ca-rate-kbps") {
                 c.rate_kbps = p.get_int("ca-rate-kbps", 512).clamp(64, 4096) as u32;
             }
+            if p.contains("ca-max-px") {
+                c.max_px = match p.get_int("ca-max-px", 64) {
+                    ..=16 => 16,
+                    17..=32 => 32,
+                    _ => 64,
+                };
+            }
             if p.contains("ca-max-disc-secs") {
                 c.max_disc_secs = p.get_int("ca-max-disc-secs", 360).clamp(60, 900) as u32;
             }
@@ -710,6 +717,9 @@ worldgen-preset=rare-diamonds
         let (s, file) = read_text(b"");
         assert_eq!(s.art, ArtConfig::default());
         assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate") && !file.contains("ca-max-disc"), "{file}");
+        assert_eq!(read_text(b"ca-max-px=16\n").0.art.max_px, 16);
+        assert_eq!(read_text(b"ca-max-px=1000\n").0.art.max_px, 64);
+        assert_eq!(read_text(b"ca-max-px=24\n").0.art.max_px, 32);
         assert_eq!(read_text(b"ca-max-disc-secs=10\n").0.art.max_disc_secs, 60);
         assert_eq!(read_text(b"ca-max-disc-secs=100000\n").0.art.max_disc_secs, 900);
         assert_eq!(read_text(b"ca-max-disc-secs=180\n").0.art.max_disc_secs, 180);

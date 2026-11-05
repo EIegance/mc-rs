@@ -10,6 +10,7 @@ pub mod brewing_stand;
 pub mod chest;
 pub mod crafting_table;
 pub mod disc_lathe;
+pub mod easel;
 pub mod dispenser;
 pub mod enchanting_table;
 pub mod furnace;
@@ -48,6 +49,8 @@ pub enum Kind {
     Stonecutter,
     /// CUSTOM-ART: the Disc Lathe (window type 14).
     DiscLathe,
+    /// CUSTOM-ART: the Easel (window type 13).
+    Easel,
 }
 
 impl Kind {
@@ -67,6 +70,7 @@ impl Kind {
             MenuKind::Beacon(..) => Kind::Beacon,
             MenuKind::Stonecutter(..) => Kind::Stonecutter,
             MenuKind::DiscLathe(..) => Kind::DiscLathe,
+            MenuKind::Easel(..) => Kind::Easel,
             MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
             MenuKind::Cart(_, true) => Kind::Hopper,
             MenuKind::Cart(_, false) => Kind::Chest { rows: 3 },
@@ -77,6 +81,7 @@ impl Kind {
     pub fn background_width(self) -> i32 {
         match self {
             Kind::Beacon => beacon::BACKGROUND_WIDTH,
+            Kind::Easel => easel::WIDTH,
             _ => 176,
         }
     }
@@ -87,6 +92,7 @@ impl Kind {
             Kind::Chest { rows } => chest::background_height(rows),
             Kind::Hopper => hopper::BACKGROUND_HEIGHT,
             Kind::Beacon => beacon::BACKGROUND_HEIGHT,
+            Kind::Easel => easel::HEIGHT,
             _ => 166,
         }
     }
@@ -107,6 +113,7 @@ impl Kind {
             Kind::Beacon => beacon::slot_pos(i),
             Kind::Stonecutter => stonecutter::slot_pos(i),
             Kind::DiscLathe => disc_lathe::slot_pos(i),
+            Kind::Easel => easel::slot_pos(i),
         }
     }
 
@@ -125,6 +132,7 @@ impl Kind {
             Kind::Anvil => 3 + 36,
             Kind::Beacon => 1 + 36,
             Kind::Stonecutter | Kind::DiscLathe => 2 + 36,
+            Kind::Easel => 3 + 36,
         }
     }
 
@@ -166,6 +174,7 @@ impl Kind {
             Kind::Furnace | Kind::Trade | Kind::Anvil => i != 2,
             Kind::Stonecutter => i != 1,
             Kind::DiscLathe if i < 2 => i == 0 && mc_core::custom_art::lathe_accepts(s),
+            Kind::Easel if i < 3 => (i == 0 && s.id == mc_core::custom_art::PAINTING_ITEM) || (i == 1 && s.id == mc_core::custom_art::DYE_ITEM),
             Kind::Beacon if i == 0 => beacon::payment_allowed(s.id),
             Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
             Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
@@ -215,6 +224,8 @@ pub struct ContainerScreen {
     cutter: stonecutter::State,
     /// The Disc Lathe screen's title field and buttons (made by `init`).
     lathe: Option<disc_lathe::State>,
+    /// The Easel screen's title field, buttons and preview bookkeeping (made by `init`).
+    easel: Option<easel::State>,
     /// The enchanting rework's table of an ext-capable client: a second container slot (the lapis, menu slot 37) and the 1.8-style layout.
     lapis: bool,
 }
@@ -232,7 +243,7 @@ impl ContainerScreen {
             _ => 0,
         };
         let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lathe: None, lapis }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lathe: None, easel: None, lapis }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -242,12 +253,15 @@ impl ContainerScreen {
     }
 
     /// The anvil menu's listener (`onSlotChanged` for the first slot).
-    fn poll_listener(&mut self, ctx: &Ctx) {
+    fn poll_listener(&mut self, ctx: &mut Ctx) {
         if let Some(a) = self.anvil.as_mut() {
             a.poll(ctx, &self.player);
         }
         if let Some(l) = self.lathe.as_mut() {
             l.poll(ctx, &self.player);
+        }
+        if let Some(e) = self.easel.as_mut() {
+            e.poll(ctx, &self.player);
         }
     }
 
@@ -350,6 +364,7 @@ impl Container for ContainerScreen {
             Kind::Beacon => beacon::render_background(ctx, &mut self.st),
             Kind::Stonecutter => stonecutter::render_background(ctx, &self.st, &self.player, &self.cutter, mouse_x, mouse_y),
             Kind::DiscLathe => disc_lathe::render_background(ctx, &self.st, &self.player),
+            Kind::Easel => easel::render_background(ctx, &self.st, &self.player),
         }
     }
 
@@ -362,6 +377,9 @@ impl Container for ContainerScreen {
         }
         if let Some(l) = self.lathe.as_mut() {
             l.render_buttons(ctx, mouse_x, mouse_y);
+        }
+        if let Some(e) = self.easel.as_mut() {
+            e.render_buttons(ctx, mouse_x, mouse_y);
         }
     }
 
@@ -412,6 +430,10 @@ impl Container for ContainerScreen {
             unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
             l.field.render(ctx);
         }
+        if let Some(e) = self.easel.as_mut() {
+            unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
+            e.field.render(ctx);
+        }
     }
 
     fn render_labels(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
@@ -436,6 +458,7 @@ impl Container for ContainerScreen {
             Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
             Kind::Stonecutter => stonecutter::render_labels(ctx, &self.st, &title),
             Kind::DiscLathe => disc_lathe::render_labels(ctx, &title),
+            Kind::Easel => easel::render_labels(ctx, &title, self.easel.as_ref()),
             Kind::Beacon => {
                 if let Some(b) = self.beacon.as_ref() {
                     beacon::render_labels(ctx, &mut self.st, b, mouse_x, mouse_y);
@@ -465,6 +488,14 @@ impl Screen for ContainerScreen {
                 crate::custom_disc::lathe_opened();
             }
             self.lathe = Some(disc_lathe::State::new(ctx, &self.st, old));
+        }
+        if self.kind == Kind::Easel {
+            // (a resize keeps the typed title; the first `init` is the screen opening: the Easel starts fresh)
+            let old = self.easel.take();
+            if old.is_none() {
+                crate::custom_painting::easel_opened();
+            }
+            self.easel = Some(easel::State::new(ctx, &self.st, old));
         }
         if self.kind == Kind::Beacon {
             // the client's beacon keeps its levels and effects over a resize; the buttons are made again
@@ -529,6 +560,11 @@ impl Screen for ContainerScreen {
         }
         if let (Some(l), 0) = (self.lathe.as_mut(), button) {
             if l.click(ctx, &self.player, mouse_x, mouse_y) {
+                return Action::None;
+            }
+        }
+        if let (Some(e), 0) = (self.easel.as_mut(), button) {
+            if e.click(ctx, &self.player, mouse_x, mouse_y) {
                 return Action::None;
             }
         }
@@ -598,6 +634,11 @@ impl Screen for ContainerScreen {
                 return if self.invalid() { Action::Close } else { Action::None };
             }
         }
+        if let Some(e) = self.easel.as_mut() {
+            if e.field.is_focused() && e.field.key_pressed(ctx, chr, key) {
+                return if self.invalid() { Action::Close } else { Action::None };
+            }
+        }
         if self.container_key_pressed(ctx, key) || self.invalid() {
             Action::Close
         } else {
@@ -607,7 +648,7 @@ impl Screen for ContainerScreen {
 
     /// `Keyboard.enableRepeatEvents(true)` (the anvil's rename field).
     fn repeat_events(&self) -> bool {
-        self.kind == Kind::Anvil || self.kind == Kind::DiscLathe
+        self.kind == Kind::Anvil || self.kind == Kind::DiscLathe || self.kind == Kind::Easel
     }
 
     fn script_sort(&mut self, ctx: &mut Ctx, what: &str) {
@@ -750,6 +791,11 @@ mod tests {
                     v.push((36 + c * 18, 58 + 137));
                 }
             }
+            Kind::Easel => {
+                for i in 0..3 + 36 {
+                    v.push(super::easel::slot_pos(i));
+                }
+            }
             Kind::Stonecutter | Kind::DiscLathe => {
                 // StonecutterMenu: the input (20, 33), the result (143, 33), the inventory from (8, 84), the hotbar at 142
                 // (CUSTOM-ART's Disc Lathe: the input (27, 47) and the written disc (134, 47) on the anvil's panel)
@@ -864,6 +910,8 @@ mod tests {
             (MenuKind::Anvil(0, 0, 0), Kind::Anvil),
             (MenuKind::Beacon(0, 0, 0), Kind::Beacon),
             (MenuKind::Stonecutter(0, 0, 0), Kind::Stonecutter),
+            (MenuKind::DiscLathe(0, 0, 0), Kind::DiscLathe),
+            (MenuKind::Easel(0, 0, 0), Kind::Easel),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -874,7 +922,7 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon, Kind::Stonecutter] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon, Kind::Stonecutter, Kind::Easel] {
             let mut st = ContainerState::new();
             st.background_width = kind.background_width();
             st.background_height = kind.background_height();

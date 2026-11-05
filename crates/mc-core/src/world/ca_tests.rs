@@ -79,10 +79,10 @@ fn the_blocks_break_and_drop_themselves() {
 }
 
 #[test]
-fn a_right_click_on_the_easel_does_nothing_yet_the_lathe_opens_and_the_art_items_are_inert() {
+fn a_right_click_opens_the_easel_and_the_lathe_and_the_art_items_do_nothing_on_a_block() {
     let (mut w, mut p) = plateau();
     w.set_block_with_metadata(12, 64, 12, EASEL, 0, 3);
-    assert!(matches!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::Nothing), "the Easel's window is A4");
+    assert_eq!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::OpenEasel(12, 64, 12));
     w.set_block_with_metadata(12, 64, 12, DISC_LATHE, 2, 3);
     assert_eq!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::OpenDiscLathe(12, 64, 12));
     // the art items use on a block do nothing and are not consumed (the painting is A3, the discs go to a jukebox only)
@@ -172,4 +172,162 @@ fn the_statistics_tables_do_not_grow() {
         assert!(crate::stats::used_stat(id).is_none(), "item {id}");
     }
     assert!(crate::stats::used_stat(321).is_some() && crate::stats::mined_stat(58).is_some());
+}
+
+// ---------------------------------------------------------------------------------------------------------------- Custom Paintings (A3)
+
+use crate::custom_art::tag::PaintingTag;
+use crate::entity::HangingKind;
+
+/// A wall of stone at z = 12 (x 8..=16, y 64..=70) on the plateau.
+fn wall(w: &mut World) {
+    for x in 8..=16 {
+        for y in 64..=70 {
+            w.set_block_with_metadata(x, y, 12, 1, 0, 3);
+        }
+    }
+}
+
+fn art(w: i32, h: i32) -> PaintingTag {
+    PaintingTag { hash: HASH.into(), w, h, title: "Sunset".into(), author: "Steve".into() }
+}
+
+fn hangers(w: &World) -> Vec<crate::entity::HangingEntity> {
+    let mut v: Vec<_> = w.entity_map.values().filter_map(|e| if let Entity::Hanging(h) = e { Some(h.clone()) } else { None }).collect();
+    v.sort_by_key(|h| h.base.id);
+    v
+}
+
+fn painting_stack(t: &PaintingTag, n: i32) -> ItemStack {
+    let mut s = t.to_stack();
+    s.size = n;
+    s
+}
+
+#[test]
+fn a_custom_painting_hangs_exactly_its_art_on_a_wall_and_uses_one_item() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    for (size, click, face) in [((2, 1), (12, 66, 12), 3), ((1, 1), (10, 65, 12), 3), ((3, 2), (12, 67, 12), 3), ((4, 3), (12, 67, 12), 3), ((4, 4), (12, 67, 12), 3)] {
+        w.entity_map.clear();
+        let t = art(size.0, size.1);
+        let mut stack = painting_stack(&t, 3);
+        assert!(w.block_item_use_on(&mut p, &mut stack, click.0, click.1, click.2, face, 0.5, 0.5, 1.0), "{size:?}");
+        assert_eq!(stack.size, 2, "{size:?}: one used");
+        let h = hangers(&w);
+        assert_eq!(h.len(), 1, "{size:?}");
+        match &h[0].kind {
+            HangingKind::CustomPainting { art } => assert_eq!(art, &t),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!((h[0].width_px(), h[0].height_px(), h[0].dir), (size.0 * 16, size.1 * 16, 3), "{size:?}: the entity is the art's size");
+        assert_eq!((h[0].block_x, h[0].block_y, h[0].block_z), click);
+    }
+}
+
+#[test]
+fn a_custom_painting_that_does_not_fit_or_has_no_art_is_not_placed() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    // 4 x 3 at the top edge of the wall: air above
+    let t = art(4, 3);
+    let mut stack = painting_stack(&t, 1);
+    assert!(w.block_item_use_on(&mut p, &mut stack, 12, 70, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!((stack.size, hangers(&w).len()), (1, 0), "kept, nothing hangs");
+    // 4 wide at the wall's end
+    let mut stack = painting_stack(&art(4, 1), 1);
+    assert!(w.block_item_use_on(&mut p, &mut stack, 16, 66, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!((stack.size, hangers(&w).len()), (1, 0), "past the wall's end");
+    // the top and the bottom of a block, and a stack with no (or a bad) tag, do nothing
+    for (face, stack) in [(1, painting_stack(&art(1, 1), 1)), (0, painting_stack(&art(1, 1), 1)), (3, ItemStack::new(CUSTOM_PAINTING, 1, 0))] {
+        let mut stack = stack;
+        w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, face, 0.5, 0.5, 1.0);
+        assert_eq!((stack.size, hangers(&w).len()), (1, 0), "face {face}");
+    }
+    let mut bad = painting_stack(&art(1, 1), 1);
+    bad.nbt.as_mut().unwrap().get_compound_mut("CustomArt").unwrap().put("W", crate::nbt::Nbt::Int(9));
+    assert!(!w.block_item_use_on(&mut p, &mut bad, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!(hangers(&w).len(), 0);
+    // a second painting over the first one's place is refused
+    let mut first = painting_stack(&art(2, 2), 1);
+    assert!(w.block_item_use_on(&mut p, &mut first, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!(hangers(&w).len(), 1);
+    let mut second = painting_stack(&art(1, 1), 1);
+    assert!(w.block_item_use_on(&mut p, &mut second, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!((second.size, hangers(&w).len()), (1, 1), "the wall space is taken");
+}
+
+#[test]
+fn a_custom_painting_is_saved_with_its_art_and_loses_the_entity_if_the_tag_is_bad() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    let t = art(3, 2);
+    let mut stack = painting_stack(&t, 1);
+    assert!(w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    let h = hangers(&w).remove(0);
+    let saved = crate::entity_nbt::write_entity(&Entity::Hanging(h.clone())).expect("saved");
+    assert!(saved.contains("CustomArt") && !saved.contains("Motive"), "the art instead of a motive");
+    assert_eq!(saved.get_string("id").map(|s| s.to_string()), Some("Painting".to_string()));
+    let Some(Entity::Hanging(back)) = w.read_entity(&saved) else { panic!("a hanging entity") };
+    match &back.kind {
+        HangingKind::CustomPainting { art } => assert_eq!(art, &t),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((back.dir, back.block_x, back.block_y, back.block_z, back.width_px(), back.height_px()), (h.dir, h.block_x, h.block_y, h.block_z, 48, 32));
+    assert_eq!((back.base.x, back.base.y, back.base.z), (h.base.x, h.base.y, h.base.z), "the same place on the wall");
+    // a tag that fails its checks: the entity is not read (no panic)
+    let mut broken = saved.clone();
+    broken.get_compound_mut("CustomArt").unwrap().put("Hash", crate::nbt::Nbt::String(mc_jvm::JString::from("../../x")));
+    assert!(w.read_entity(&broken).is_none());
+    // a vanilla painting still saves and reads as before
+    let mut vanilla = ItemStack::new(321, 1, 0);
+    w.entity_map.clear();
+    assert!(w.block_item_use_on(&mut p, &mut vanilla, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    let v = hangers(&w).remove(0);
+    let saved = crate::entity_nbt::write_entity(&Entity::Hanging(v)).expect("saved");
+    assert!(saved.contains("Motive") && !saved.contains("CustomArt"));
+}
+
+#[test]
+fn breaking_a_custom_painting_drops_the_item_with_its_art_and_a_creative_blow_drops_nothing() {
+    for creative in [false, true] {
+        let (mut w, mut p) = plateau();
+        wall(&mut w);
+        let t = art(2, 1);
+        let mut stack = painting_stack(&t, 1);
+        assert!(w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+        let id = hangers(&w)[0].base.id;
+        p.abilities.creative_mode = creative;
+        w.player_attack_hanging(&mut p, id);
+        let items: Vec<ItemStack> = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i.stack.clone()) } else { None }).collect();
+        if creative {
+            assert!(items.is_empty());
+        } else {
+            assert_eq!(items.len(), 1);
+            assert_eq!((items[0].id, items[0].size), (CUSTOM_PAINTING, 1));
+            assert_eq!(PaintingTag::from_stack(&items[0]), Some(t.clone()), "the art comes back with the item");
+        }
+        assert!(matches!(w.entity_map.get(&id), Some(Entity::Hanging(h)) if h.base.removed), "the entity is gone");
+    }
+}
+
+#[test]
+fn a_custom_painting_whose_wall_goes_drops_itself_at_the_next_check() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    let t = art(2, 2);
+    let mut stack = painting_stack(&t, 1);
+    assert!(w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, 3, 0.5, 0.5, 1.0));
+    let id = hangers(&w)[0].base.id;
+    for y in 64..=70 {
+        for x in 8..=16 {
+            w.set_block_with_metadata(x, y, 12, 0, 0, 3);
+        }
+    }
+    for _ in 0..=101 {
+        w.tick_entities();
+    }
+    let items: Vec<ItemStack> = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i.stack.clone()) } else { None }).collect();
+    assert_eq!(items.len(), 1);
+    assert_eq!(PaintingTag::from_stack(&items[0]), Some(t));
 }

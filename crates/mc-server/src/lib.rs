@@ -56,6 +56,7 @@ pub mod art_net;
 pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
+pub mod easel_net;
 pub mod far_ring;
 #[cfg(test)]
 mod far_ring_tests;
