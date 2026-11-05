@@ -4216,11 +4216,12 @@ impl Game {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
             // (PERF-ENT-FARM: hidden with its shadow, and a renderer that leaves nothing behind: not drawn at all, not even dry)
-            if occlusion.as_ref().is_some_and(|q| q.skips_entity(e, partial, view.target)) {
+            let verdict = occlusion.as_ref().map_or(crate::occlusion::Verdict::Draw, |q| q.verdict(e, partial, view.target));
+            if verdict == crate::occlusion::Verdict::Skip {
                 crate::flight::stage_add(crate::flight::Stage::EntSkip, 1);
                 return;
             }
-            if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
+            if verdict == crate::occlusion::Verdict::Dry {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
                 crate::flight::stage_add(crate::flight::Stage::EntDry, 1);
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
@@ -4273,6 +4274,9 @@ impl Game {
             let dump = std::env::var_os("MC_SCENE_DUMP").is_some() && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed);
             // (a scene's players are the original's `RemoteClientPlayerEntity`s: `viewDistanceScaling` 10)
             self.with_culler(cam, &frustum, true, |cull| {
+                if let Some(q) = occlusion.as_ref() {
+                    q.group_entities(self.scene_entities.iter().filter(|e| cull.is_drawn(e)), partial, view.target);
+                }
                 for e in &self.scene_entities {
                     if dump {
                         let b = e.base();
@@ -4333,6 +4337,9 @@ impl Game {
         if let Some(r) = self.remote.as_ref() {
             let own_seq = r.net.entities.own_seq;
             self.with_culler(cam, &frustum, true, |cull| {
+                if let Some(q) = occlusion.as_ref() {
+                    q.group_entities(r.net.entities.draw_order().map(|re| &re.entity).filter(|e| cull.is_drawn(e)), partial, view.target);
+                }
                 for re in r.net.entities.draw_order() {
                     if !body_drawn && re.seq > own_seq {
                         draw_body(ctx);
@@ -4349,6 +4356,9 @@ impl Game {
             }
         }
         self.with_culler(cam, &frustum, false, |cull| {
+            if let Some(q) = occlusion.as_ref().filter(|_| self.remote.is_none()) {
+                q.group_entities(w.entities().filter(|e| !e.base().removed && cull.is_drawn(e)), partial, view.target);
+            }
             for e in w.entities() {
                 let b = e.base();
                 if b.removed {

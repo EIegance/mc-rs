@@ -360,6 +360,27 @@ pub struct Query<'a> {
     /// PERF-ENT-FARM: entities judged for a skip this frame, and skipped (not drawn at all).
     pub skip_tested: Cell<u32>,
     pub skipped: Cell<u32>,
+    /// PERF-ENT-FARM: the frame's skip-safe entities grouped by the section of their bounds' centre ([`Query::group_entities`]): one proof of
+    /// the union of a crowded section's bounds answers for all of them (a farm: one line of sight instead of hundreds).
+    groups: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), Group>>,
+}
+
+/// The union of the skip bounds of the entities of one section, how many, and the proof's answer once asked.
+struct Group {
+    b: [f64; 6],
+    n: u32,
+    hidden: Option<bool>,
+}
+
+/// What the frame does with an entity ([`Query::verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Drawn as always.
+    Draw,
+    /// Its model parts are hidden: the renderer runs without them (`entity_model::with_dry`).
+    Dry,
+    /// Hidden with all it draws, and its renderer leaves nothing behind: not drawn at all.
+    Skip,
 }
 
 impl<'a> Query<'a> {
@@ -375,6 +396,7 @@ impl<'a> Query<'a> {
             graph_culled: Cell::new(0),
             skip_tested: Cell::new(0),
             skipped: Cell::new(0),
+            groups: Default::default(),
         }
     }
 
@@ -419,7 +441,10 @@ impl<'a> Query<'a> {
 
     /// The proof of [`Query::is_hidden`], not counted.
     fn proof(&self, b: [f64; 6]) -> bool {
-        let mut budget = BUDGET;
+        self.proof_with(b, BUDGET)
+    }
+
+    fn proof_with(&self, b: [f64; 6], mut budget: i32) -> bool {
         // (the section looked at last: the cells of one line of sight mostly share one)
         let mut cache: Cache<'a> = ((i32::MIN, 0, 0), None);
         self.hidden_box(&mut cache, b, 0, &mut budget)
@@ -643,20 +668,69 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// PERF-ENT-FARM: whether the entity is certainly hidden together with everything its renderer could draw (model parts, shadow, fire:
-    /// [`skip_bounds`]) and its renderer leaves nothing a later draw reads ([`skip_safe`]): then it is not drawn at all, not even dry. Asked
-    /// before [`Query::hides_entity`]; false means "ask that". The section graph's walk is asked first (a few slot reads), C1's proof after it.
-    pub fn skips_entity(&self, e: &mc_core::entity::Entity, partial: f32, target: Option<u64>) -> bool {
-        if !skip_active() || !skip_safe(e, target) {
+    /// PERF-ENT-FARM: what the frame does with the entity. Skipped when it is certainly hidden together with everything its renderer could
+    /// draw (model parts, shadow, fire: [`skip_bounds`]) and its renderer leaves nothing a later draw reads ([`skip_safe`]); else dry when its
+    /// model parts are hidden ([`Query::hides_entity`]); else drawn. The order keeps the cheap answers first: the section graph's walk for the
+    /// skip bounds (a few slot reads), the proof of the entity's crowded section ([`Query::group_entities`]), the model parts' rules, and only
+    /// for an entity whose model parts were proven hidden the proof of its skip bounds (a visible entity pays no more than before).
+    pub fn verdict(&self, e: &mc_core::entity::Entity, partial: f32, target: Option<u64>) -> Verdict {
+        let sb = if skip_active() && skip_safe(e, target) { skip_bounds(e, partial) } else { None };
+        if let Some(b) = sb {
+            self.skip_tested.set(self.skip_tested.get() + 1);
+            if (self.graph && self.src.unreached(b)) || (self.ray && self.group_hidden(b)) {
+                self.skipped.set(self.skipped.get() + 1);
+                return Verdict::Skip;
+            }
+        }
+        if !self.hides_entity(e, partial) {
+            return Verdict::Draw;
+        }
+        if let Some(b) = sb {
+            if self.ray && self.proof(b) {
+                self.skipped.set(self.skipped.get() + 1);
+                return Verdict::Skip;
+            }
+        }
+        Verdict::Dry
+    }
+
+    /// PERF-ENT-FARM: the frame's entities that will be asked about ([`Query::verdict`], same `partial` and `target`), before the first is: the
+    /// skip-safe ones are grouped by the section of their skip bounds' centre. A group of two or more is proven once, as the union of their
+    /// bounds (with the budget of up to eight objects); a hidden union hides each of them. Optional: without it each entity is proven alone.
+    pub fn group_entities<'e>(&self, entities: impl Iterator<Item = &'e mc_core::entity::Entity>, partial: f32, target: Option<u64>) {
+        if !self.ray || !skip_active() {
+            return;
+        }
+        let mut groups = self.groups.borrow_mut();
+        groups.clear();
+        for e in entities {
+            if !skip_safe(e, target) {
+                continue;
+            }
+            let Some(b) = skip_bounds(e, partial) else { continue };
+            let Some(key) = group_key(b) else { continue };
+            let g = groups.entry(key).or_insert(Group { b, n: 0, hidden: None });
+            for a in 0..3 {
+                g.b[a] = g.b[a].min(b[a]);
+                g.b[a + 3] = g.b[a + 3].max(b[a + 3]);
+            }
+            g.n += 1;
+        }
+    }
+
+    /// Whether the group of the box's section holds the box and its union is proven hidden (proven on the first ask, kept for the frame).
+    fn group_hidden(&self, b: [f64; 6]) -> bool {
+        let Some(key) = group_key(b) else { return false };
+        let mut groups = self.groups.borrow_mut();
+        let Some(g) = groups.get_mut(&key) else { return false };
+        if g.n < 2 || !(0..3).all(|a| g.b[a] <= b[a] && g.b[a + 3] >= b[a + 3]) {
             return false;
         }
-        let Some(b) = skip_bounds(e, partial) else { return false };
-        self.skip_tested.set(self.skip_tested.get() + 1);
-        let hidden = (self.graph && self.src.unreached(b)) || (self.ray && self.proof(b));
-        if hidden {
-            self.skipped.set(self.skipped.get() + 1);
+        if g.hidden.is_none() {
+            let (u, budget) = (g.b, BUDGET * g.n.min(8) as i32);
+            g.hidden = Some(self.proof_with(u, budget));
         }
-        hidden
+        g.hidden == Some(true)
     }
 
     /// Whether the block entity at `pos` is certainly hidden (chests, ender chests, signs, skulls).
@@ -774,6 +848,15 @@ pub fn skip_safe(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         _ => return false,
     };
     !b.removed && b.rider.is_none() && b.vehicle.is_none() && !l.leashed && l.custom_name.is_empty() && l.stuck_arrows == 0 && target != Some(b.id)
+}
+
+/// The section of a box's centre (None for a box that is not finite).
+fn group_key(b: [f64; 6]) -> Option<(i32, i32, i32)> {
+    if b.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let c = |a: usize| (((b[a] + b[a + 3]) * 0.5).floor() as i64 >> 4).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    Some((c(0), c(1), c(2)))
 }
 
 /// The bounds of everything a skipped entity's renderer could draw: the model parts' bounds ([`entity_bounds`]) and its shadow (the top faces
@@ -1278,32 +1361,58 @@ mod tests {
         let zombie = entity("zombie 40.5 64 8.5");
         let src = Walked(Grid::new(), vec![(0, 5, 0)]);
         let q = Query::new(&src, eye).with_rules(false, true);
-        assert!(q.skips_entity(&zombie, 0.5, None));
-        assert_eq!((q.skip_tested.get(), q.skipped.get()), (1, 1));
+        assert_eq!(q.verdict(&zombie, 0.5, None), Verdict::Skip);
+        assert_eq!((q.skip_tested.get(), q.skipped.get(), q.graph_tested.get()), (1, 1, 0), "the model parts' rules did not run");
         // a spider whose model is in section y 4 and whose shadow falls on the floor of section y 3: with that section reached it is not skipped,
         // but its model parts are still hidden (drawn dry)
         let spider = entity("spider 40.5 64.9 8.5");
         let src = Walked(Grid::new(), vec![(0, 5, 0), (2, 3, 0)]);
         let q = Query::new(&src, eye).with_rules(false, true);
-        assert!(!q.skips_entity(&spider, 0.5, None));
-        assert!(q.hides_entity(&spider, 0.5));
+        assert_eq!(q.verdict(&spider, 0.5, None), Verdict::Dry);
         let src = Walked(Grid::new(), vec![(0, 5, 0)]);
-        assert!(Query::new(&src, eye).with_rules(false, true).skips_entity(&spider, 0.5, None));
-        // a kind that is never skipped is not judged
+        assert_eq!(Query::new(&src, eye).with_rules(false, true).verdict(&spider, 0.5, None), Verdict::Skip);
+        // a kind that is never skipped is not judged for it: dried as before
         let q = Query::new(&src, eye).with_rules(false, true);
-        assert!(!q.skips_entity(&entity("enderman 40.5 64 8.5 block=2"), 0.5, None));
+        assert_eq!(q.verdict(&entity("enderman 40.5 64 8.5 block=2"), 0.5, None), Verdict::Dry);
         assert_eq!(q.skip_tested.get(), 0);
-        // the ray rule: a whole floor between the eye and the mob hides it and its shadow; with no rule on, nothing is skipped
+        // the ray rule: a whole floor between the eye and the mob hides it and its shadow; with no rule on, nothing is hidden
         let mut g = Grid::new();
         g.floor(70, -40..80, -40..60);
-        assert!(Query::new(&g, eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
-        assert!(!Query::new(&g, eye).with_rules(false, false).skips_entity(&zombie, 0.5, None));
-        // in the open: not skipped
-        assert!(!Query::new(&Grid::new(), eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
-        // held back (the differential test): never skipped
+        assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&zombie, 0.5, None), Verdict::Skip);
+        assert_eq!(Query::new(&g, eye).with_rules(false, false).verdict(&zombie, 0.5, None), Verdict::Draw);
+        // in the open: drawn
+        assert_eq!(Query::new(&Grid::new(), eye).with_rules(true, false).verdict(&zombie, 0.5, None), Verdict::Draw);
+        // held back (the differential test): never skipped, dried instead
         set_skip_suspended(true);
-        assert!(!Query::new(&g, eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
+        assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&zombie, 0.5, None), Verdict::Dry);
         set_skip_suspended(false);
+    }
+
+    #[test]
+    fn a_crowded_section_is_proven_once_for_all_its_mobs() {
+        let eye = [8.0, 80.0, 8.0];
+        set_skip_suspended(false);
+        if !skip_active() {
+            return;
+        }
+        let mut g = Grid::new();
+        g.floor(70, -40..120, -40..100);
+        let mobs: Vec<_> = (0..12).map(|i| entity(&format!("zombie {} 64 {}", 33.5 + (i % 4) as f64 * 3.0, 34.5 + (i / 4) as f64 * 3.0))).collect();
+        let q = Query::new(&g, eye).with_rules(true, false);
+        q.group_entities(mobs.iter(), 0.5, None);
+        for m in &mobs {
+            assert_eq!(q.verdict(m, 0.5, None), Verdict::Skip);
+        }
+        // one proof answered for all of them: no model parts' proof ran
+        assert_eq!((q.skipped.get(), q.tested.get()), (12, 0));
+        // a lone mob of a section is proven alone; a box the group does not hold is too
+        let lone = entity("zombie 90.5 64 70.5");
+        assert_eq!(q.verdict(&lone, 0.5, None), Verdict::Skip);
+        // in the open nothing is hidden, grouped or not
+        let open = Grid::new();
+        let q = Query::new(&open, eye).with_rules(true, false);
+        q.group_entities(mobs.iter(), 0.5, None);
+        assert!(mobs.iter().all(|m| q.verdict(m, 0.5, None) == Verdict::Draw));
     }
 
     #[test]
