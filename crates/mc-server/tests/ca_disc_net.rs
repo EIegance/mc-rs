@@ -37,6 +37,7 @@ fn server(art: Option<&Tmp>) -> Server {
     world.do_mob_spawning = false;
     let mut server = Server::new(world, 3, 20, 16);
     server.net().keep_bytes_up_to = 1 << 20;
+    server.net().arbitrary_attr_hashes = true;
     if let Some(t) = art {
         server.net().art = ArtState::open(&t.0, ArtConfig::default()).unwrap();
     }

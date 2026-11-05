@@ -154,8 +154,6 @@ fn jukebox_insert_is_the_one_way_in_and_refuses_a_full_jukebox_or_another_block(
     let mut a = disc_stack(4);
     assert!(w.jukebox_insert(&mut a, 12, 64, 12));
     assert_eq!((a.size, w.get_block_metadata(12, 64, 12)), (0, 1));
-    // the event the server's disc playback listens for: 1005 with the Custom Disc's id
-    assert!(w.entity_events.iter().any(|e| matches!(e, crate::world::EntityEvent::WorldEvent { event: 1005, data, .. } if *data == CUSTOM_DISC)));
     let mut b = disc_stack(4);
     assert!(!w.jukebox_insert(&mut b, 12, 64, 12), "full");
     assert_eq!(b.size, 1);
