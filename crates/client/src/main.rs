@@ -2635,6 +2635,7 @@ impl App {
         env.sort();
         let _ = writeln!(s, "environment: {}", env.join(" "));
         let _ = writeln!(s, "integrated server: {}", self.integrated.is_some());
+        let _ = writeln!(s, "timer resolution: {}", mc_server::win_timer::resolution_text());
         match self.game.as_ref() {
             Some(g) => {
                 let _ = writeln!(s, "game: {}", g.phase_state());
@@ -4888,6 +4889,8 @@ fn main() {
     // SRV-UPDATE: the `.old` files of a finished update (a running executable could not be deleted then)
     mc_update::swap::cleanup_old(&server_update::install_dir());
     frame_log::init();
+    // (PERF-FLIGHT-1104: a 1 ms timer period for the whole process, as Java runs; the integrated server runs in it too)
+    let _timer_period = mc_server::win_timer::Period1ms::from_env();
     bench::init();
     #[cfg(feature = "perf-probe")]
     profile::start();

@@ -63,6 +63,7 @@ mod fix_traveller_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
+pub mod win_timer;
 pub mod worldgen_admin;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
