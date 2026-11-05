@@ -4337,10 +4337,11 @@ impl Game {
         if let Some(r) = self.remote.as_ref() {
             let own_seq = r.net.entities.own_seq;
             self.with_culler(cam, &frustum, true, |cull| {
+                let order = r.net.entities.draw_order();
                 if let Some(q) = occlusion.as_ref() {
-                    q.group_entities(r.net.entities.draw_order().map(|re| &re.entity).filter(|e| cull.is_drawn(e)), partial, view.target);
+                    q.group_entities(order.iter().map(|re| &re.entity).filter(|e| cull.is_drawn(e)), partial, view.target);
                 }
-                for re in r.net.entities.draw_order() {
+                for re in order {
                     if !body_drawn && re.seq > own_seq {
                         draw_body(ctx);
                         body_drawn = true;

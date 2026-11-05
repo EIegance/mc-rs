@@ -1354,7 +1354,7 @@ mod tests {
         set_skip_suspended(false);
         if !skip_active() {
             // (a faithful build: nothing is skipped)
-            assert!(!Query::new(&Walked(Grid::new(), vec![]), eye).with_rules(false, true).skips_entity(&entity("zombie 40.5 64 8.5"), 0.5, None));
+            assert_eq!(Query::new(&Walked(Grid::new(), vec![]), eye).with_rules(false, true).verdict(&entity("zombie 40.5 64 8.5"), 0.5, None), Verdict::Dry);
             return;
         }
         // a zombie on the floor of section y 4 (y 64), 32 blocks off: the walk reached only the eye's section; it is skipped
