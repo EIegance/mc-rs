@@ -119,10 +119,19 @@ struct StreamVoice {
     primed: bool,
     lp: mc_voice::filter::OnePole,
     lp_a: f32,
+    /// The fade of the speech itself, 0 (silent) to 1: it rises over [`STREAM_FADE_IN_SECONDS`] when the stream plays and falls over
+    /// [`STREAM_FADE_OUT_SECONDS`] when it ends or runs dry (see the mix loop).
+    env: f32,
+    /// The last sample played (held while `env` falls after an underrun).
+    last_x: f32,
     stopping: bool,
     /// Underruns since the start (for the stats).
     underruns: u32,
 }
+
+/// The fade-in of a talk spurt (a stream that starts, or resumes after an underrun) and the fade-out of one that ends or runs dry.
+pub const STREAM_FADE_IN_SECONDS: f32 = 0.008;
+pub const STREAM_FADE_OUT_SECONDS: f32 = 0.006;
 
 /// Samples in the ring before a stream starts or resumes (20 ms).
 pub const STREAM_PRIME: usize = 960;
@@ -181,6 +190,8 @@ impl Mixer {
             primed: false,
             lp: mc_voice::filter::OnePole::new(),
             lp_a: 1.0,
+            env: 0.0,
+            last_x: 0.0,
             stopping: false,
             underruns: 0,
         });
@@ -229,6 +240,8 @@ impl Mixer {
         let l = st.listener;
         let rate = self.rate as f32;
         let step = mc_voice::SAMPLE_RATE as f64 / self.rate as f64;
+        let env_up = 1.0 / (STREAM_FADE_IN_SECONDS * rate).max(1.0);
+        let env_down = 1.0 / (STREAM_FADE_OUT_SECONDS * rate).max(1.0);
         let frames = out.len() / 2;
         let mut wet = std::mem::take(&mut st.stream_wet);
         let mut scratch = std::mem::take(&mut st.stream_scratch);
@@ -283,25 +296,37 @@ impl Mixer {
                     v.ring.skip(idx);
                     return false;
                 }
-                if !v.primed {
-                    continue;
-                }
-                if idx + 1 >= scratch.len() {
-                    // ran dry mid block: silence until the ring holds a frame again
+                if v.primed && idx + 1 >= scratch.len() {
+                    // ran dry mid block: the voice fades out below, and it stays silent until the ring holds a frame again
                     v.primed = false;
                     v.underruns += 1;
-                    continue;
                 }
-                let (s0, s1) = (scratch[idx], scratch[idx + 1]);
-                let x = v.lp.process(s0 + (s1 - s0) * frac as f32, v.lp_a);
+                // The speech enters and leaves through `env`: a talk spurt starts from the middle of a waveform and ends the same way, and a
+                // step to or from silence at full gain is the click of "voice chat pops when someone starts talking". On a dry ring the last
+                // sample is held while the envelope falls (continuous, no step).
+                let x = if v.primed {
+                    let (s0, s1) = (scratch[idx], scratch[idx + 1]);
+                    let x = v.lp.process(s0 + (s1 - s0) * frac as f32, v.lp_a);
+                    v.last_x = x;
+                    v.env = (v.env + env_up).min(1.0);
+                    frac += step;
+                    while frac >= 1.0 {
+                        frac -= 1.0;
+                        idx += 1;
+                    }
+                    x * v.env
+                } else if v.env > 0.0 {
+                    v.env = (v.env - env_down).max(0.0);
+                    v.last_x * v.env
+                } else {
+                    // silent: the filter and the held sample start the next spurt clean
+                    v.last_x = 0.0;
+                    v.lp.reset();
+                    continue;
+                };
                 f[0] += x * v.cur.0;
                 f[1] += x * v.cur.1;
                 wet[n] += x * (v.cur.0 + v.cur.1) * 0.5 * send;
-                frac += step;
-                while frac >= 1.0 {
-                    frac -= 1.0;
-                    idx += 1;
-                }
             }
             v.ring.skip(idx);
             v.frac = frac;
@@ -920,12 +945,14 @@ mod stream_tests {
         assert!(fill(&m, 100).iter().all(|v| *v == 0.0));
         ring.push(&[0.5; 960]);
         let out = fill(&m, 480);
-        assert!(out.iter().all(|v| (*v - 0.5).abs() < 1.0e-5), "the samples come through at gain 1: {:?}", &out[..4]);
+        // (the speech fades in over STREAM_FADE_IN_SECONDS, 384 frames here)
+        assert!(out[2 * 400..].iter().all(|v| (*v - 0.5).abs() < 1.0e-5), "the samples come through at gain 1: {:?}", &out[2 * 400..2 * 400 + 4]);
+        assert!(out[0].abs() < 0.01, "a stream starts from silence: {}", out[0]);
         assert_eq!(ring.len(), 960 - 480);
-        // the rest plays, then the ring runs dry: silence, one underrun
-        let out = fill(&m, 600);
+        // the rest plays, then the ring runs dry: the last sample fades out over STREAM_FADE_OUT_SECONDS (288 frames), one underrun
+        let out = fill(&m, 1000);
         assert!(out[..2 * 478].iter().all(|v| (*v - 0.5).abs() < 1.0e-5));
-        assert!(out[2 * 500..].iter().all(|v| *v == 0.0));
+        assert!(out[2 * 800..].iter().all(|v| *v == 0.0));
         assert_eq!(m.stream_underruns(7), 1);
         // a few samples are not enough to start again; a whole frame is
         ring.push(&[0.25; 100]);
@@ -943,7 +970,8 @@ mod stream_tests {
         let ramp: Vec<f32> = (0..1920).map(|i| i as f32 / 4000.0).collect();
         ring.push(&ramp);
         let out = fill(&m, 480);
-        for (n, f) in out.chunks_exact(2).enumerate() {
+        for (n, f) in out.chunks_exact(2).enumerate().skip(200) {
+            // (after the fade-in of the first 8 ms)
             assert!((f[0] - ramp[n * 2]).abs() < 1.0e-4, "frame {n}");
         }
         assert_eq!(ring.len(), 1920 - 960);
@@ -996,7 +1024,7 @@ mod stream_tests {
             let during = fill(&m, 2400);
             // the ring is empty now: a near voice is silent, a far one rings on in the reverb
             let after = fill(&m, 4800);
-            (rms(&during[2000..]), rms(&after))
+            (rms(&during[2000..]), rms(&after[2 * 400..]))
         };
         let (near_hf, near_tail) = run(10.0);
         let (far_hf, far_tail) = run(100.0);
@@ -1026,6 +1054,55 @@ mod stream_tests {
         m.open_stream(4, Ring::new(64), params(None));
         m.open_stream(4, Ring::new(64), params(None));
         assert_eq!(m.state.lock().unwrap().streams.len(), 1);
+    }
+
+    /// The largest step between two neighbouring samples of one channel.
+    fn max_jump(out: &[f32]) -> f32 {
+        let left: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+        left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// A talk spurt cut from the middle of a waveform: a DC offset plus a tone, the way a mic with an offset sounds when a key goes down.
+    fn spurt(n: usize) -> Vec<f32> {
+        (0..n).map(|i| 0.3 + 0.4 * (i as f32 * 0.07).sin()).collect()
+    }
+
+    #[test]
+    fn a_talk_spurt_starts_and_ends_without_a_click_even_on_a_stream_that_was_idle() {
+        for rate in [48_000u32, 44_100] {
+            let m = mixer_at_origin(rate);
+            let ring = Ring::new(16_384);
+            m.open_stream(2, ring.clone(), params(None));
+            fill(&m, 4_800);
+            // spurt one: a full frame arrives in an open, silent stream
+            ring.push(&spurt(960));
+            let out = fill(&m, 2_000);
+            let first = 20 * rate as usize / 1000;
+            assert!(max_jump(&out[..2 * first]) < 0.05, "{rate}: start {}", max_jump(&out[..2 * first]));
+            assert!(out[0].abs() < 0.01 && out[1].abs() < 0.01);
+            // the ring ran dry at the end of the frame: no step there either
+            assert!(max_jump(&out) < 0.1, "{rate}: end {}", max_jump(&out));
+            assert!(out[2 * 1_900..].iter().all(|v| *v == 0.0), "silent again");
+            // spurt two starts after an underrun, from a stale filter and last sample
+            fill(&m, 3_000);
+            ring.push(&spurt(1920));
+            let out = fill(&m, 3_000);
+            assert!(max_jump(&out[..2 * first]) < 0.05, "{rate}: restart {}", max_jump(&out[..2 * first]));
+            assert!(max_jump(&out) < 0.1, "{rate}: restart end {}", max_jump(&out));
+        }
+    }
+
+    #[test]
+    fn a_stream_that_resumes_after_a_short_dry_spell_does_not_jump() {
+        let m = mixer_at_origin(48_000);
+        let ring = Ring::new(16_384);
+        m.open_stream(2, ring.clone(), params(None));
+        ring.push(&spurt(1920));
+        let mut out = fill(&m, 1_000);
+        out.extend(fill(&m, 1_200));
+        ring.push(&spurt(960));
+        out.extend(fill(&m, 1_500));
+        assert!(max_jump(&out) < 0.1, "{}", max_jump(&out));
     }
 
     #[test]

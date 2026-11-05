@@ -23,6 +23,7 @@ impl std::error::Error for CodecError {}
 /// The Opus encoder of the microphone.
 pub struct VoiceEncoder {
     st: *mut opus::OpusEncoder,
+    bitrate: i32,
 }
 
 // The state is owned by this value alone and libopus keeps no thread-local data.
@@ -36,7 +37,7 @@ impl VoiceEncoder {
         if err != opus::OPUS_OK || st.is_null() {
             return Err(CodecError(err));
         }
-        let mut e = VoiceEncoder { st };
+        let mut e = VoiceEncoder { st, bitrate };
         unsafe {
             opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_SIGNAL_REQUEST, opus::OPUS_SIGNAL_VOICE);
             opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_VBR_REQUEST, 1);
@@ -55,10 +56,18 @@ impl VoiceEncoder {
     pub fn set_bitrate(&mut self, bitrate: i32) -> Result<(), CodecError> {
         let r = unsafe { opus::opus_encoder_ctl!(self.st, opus::OPUS_SET_BITRATE_REQUEST, bitrate.clamp(6_000, 128_000)) };
         if r == opus::OPUS_OK {
+            self.bitrate = bitrate;
             Ok(())
         } else {
             Err(CodecError(r))
         }
+    }
+
+    /// Forgets the signal so far (a new encoder at the same bitrate): the frame after a gap in the stream must not overlap with the frame
+    /// before it, or the receiver hears the old tail against the new start as a click.
+    pub fn reset(&mut self) -> Result<(), CodecError> {
+        *self = VoiceEncoder::new(self.bitrate)?;
+        Ok(())
     }
 
     /// Encodes one frame of [`FRAME_SAMPLES`] samples into `out` and returns the packet length.
@@ -113,6 +122,12 @@ impl VoiceDecoder {
             return Err(CodecError(err));
         }
         Ok(VoiceDecoder { st })
+    }
+
+    /// Forgets the speaker so far (a new decoder): the first frame of a talk spurt must not be decoded against the end of the last one.
+    pub fn reset(&mut self) -> Result<(), CodecError> {
+        *self = VoiceDecoder::new()?;
+        Ok(())
     }
 
     /// Decodes (or recovers, or conceals) one frame into `out` ([`FRAME_SAMPLES`] samples).

@@ -39,6 +39,38 @@ impl OnePole {
     }
 }
 
+/// A DC-blocking high-pass (`y = x - x1 + R y1`, about 38 Hz at 48 kHz): a microphone with an offset would otherwise start a talk spurt with a
+/// step. It starts from the first sample it sees, so the offset does not ring in at the start.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DcBlock {
+    x1: f32,
+    y1: f32,
+    started: bool,
+}
+
+const DC_R: f32 = 0.995;
+
+impl DcBlock {
+    pub fn new() -> Self {
+        DcBlock::default()
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        if !self.started {
+            self.started = true;
+            self.x1 = x;
+        }
+        let y = x - self.x1 + DC_R * self.y1;
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        *self = DcBlock::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +107,18 @@ mod tests {
             let got = gain_at(fc, hz);
             assert!((got - want).abs() < 0.03, "fc {fc} hz {hz}: {got} vs {want}");
         }
+    }
+
+    #[test]
+    fn the_dc_blocker_removes_an_offset_without_a_step_and_keeps_the_voice() {
+        let mut d = DcBlock::new();
+        let sig: Vec<f32> = (0..9600).map(|i| 0.3 + 0.2 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 48_000.0).sin()).collect();
+        let out: Vec<f32> = sig.iter().map(|x| d.process(*x)).collect();
+        assert!(out[0].abs() < 0.01, "no step at the start: {}", out[0]);
+        let mean: f32 = out[4800..].iter().sum::<f32>() / 4800.0;
+        assert!(mean.abs() < 0.002, "{mean}");
+        let peak = out[4800..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((peak - 0.2).abs() < 0.02, "the tone passes: {peak}");
     }
 
     #[test]
