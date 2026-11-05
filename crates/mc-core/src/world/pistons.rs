@@ -176,6 +176,8 @@ impl World {
             // MobSpawnerBlockEntity.doEvent: only a client's spawner reacts to event 1
             52 => false,
             130 => self.ender_chest_do_event(e.x, e.y, e.z, e.kind, e.data),
+            // a block of ours: `Block.doEvent` returns false
+            other if block::is_extension_block(other) => false,
             other => panic!("Block.doEvent of block {other} not ported yet"),
         }
     }
@@ -719,8 +721,12 @@ impl World {
                 return Found::None;
             }
             if id != MOVING_BLOCK {
-                let be = BlockEntity::create(id).unwrap_or_else(|| panic!("block entity of block {id} not ported yet"));
-                self.set_block_entity(x, y, z, be);
+                match BlockEntity::create(id) {
+                    Some(be) => self.set_block_entity(x, y, z, be),
+                    // a block of ours that says it has a block entity but none is registered: none (not a crash)
+                    None if block::is_extension_block(id) => return Found::None,
+                    None => panic!("block entity of block {id} not ported yet"),
+                }
             }
         }
         match self.chunk_at(x >> 4, z >> 4).block_entities.get(&key) {

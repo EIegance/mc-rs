@@ -881,6 +881,8 @@ impl World {
     fn ray_bounds_for(&mut self, id: i32, props: &block::BlockProps, meta: i32, x: i32, y: i32, z: i32) -> [f64; 6] {
         match self.ray_bounds_opt(id, props, meta, x, y, z) {
             Some(b) => b,
+            // a block of ours without a shape arm: its bounds (a full cube by default)
+            None if block::is_extension_block(id) => self.block_bounds.get(&id).unwrap_or(props.shape),
             None => panic!("ray tracing through block {id} ({}) is not ported", props.class),
         }
     }

@@ -94,6 +94,8 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
             let below = world.get_block(x, y - 1, z);
             below == CACTUS || below == SAND
         }
+        // a block of ours (the stonecutter, the easel, ...): `Block.canSurvive` is true
+        other if block::is_extension_block(other) => true,
         other => panic!("canSurvive of block {other} not ported yet"),
     }
 }
@@ -147,6 +149,8 @@ pub fn can_be_placed(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool
                 world.get_material(x, y - 1, z).props().blocks_movement
             }
         }
+        // a block of ours: `Block.canBePlaced` (air or replaceable)
+        other if block::is_extension_block(other) => block_can_be_placed(world, x, y, z),
         other => panic!("canBePlaced of block {other} not ported yet"),
     }
 }

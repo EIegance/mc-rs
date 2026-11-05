@@ -196,6 +196,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // the end portal, the command block and the liquids (`getBaseDropCount` 0); the skull (`dropItems` is empty: its
         // item drops from `onRemoved`)
         8..=11 | 119 | 137 | 144 => Drop::Nothing,
+        // a block of ours without a row above: itself
+        other if crate::block::is_extension_block(other) => Drop::Item(other, 0),
         other => panic!("dropItems of block {other} not ported yet"),
     }
 }
