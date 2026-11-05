@@ -34,6 +34,13 @@ VIEWS = {
     "pane_front": (76.5, 5.3, 20.5, 0, 8),    # the lone pane (x 75) and the row with the T (x 77..79), straight on
     "pane_angle": (72.5, 5.8, 20.5, -35, 10),  # the same from the west at an angle
     "pane_behind": (76.5, 5.3, 26.9, 180, 8),  # the same from the other side (between the panes and the backdrop)
+    # ice and water (the frozen pond at x 84..93, z 2..11 and the tank of water at x 84..93, y 4..8, z 18..27)
+    "pond_above": (88.5, 8.0, 0.0, 0, 55),   # the pond from above: checkerboard, sheet with a hole, ice over water
+    "pond_low": (88.5, 4.7, 14.0, 180, 12),  # from the shore, across the pond at a low angle
+    "pond_under": (91.5, 2.6, 4.5, 0, -50),  # inside the water under the sheet, looking up at the hole and the ice
+    "tank_side": (89.0, 6.5, 15.0, 0, 0),    # outside the tank, looking through its side at the ice cube and the ice in the top layer
+    "tank_in": (87.0, 6.5, 19.5, 0, 0),      # inside the tank, looking at the ice cube
+    "tank_top": (88.5, 13.0, 14.0, 0, 50),   # above the tank: ice in the top layer and a block above the water
 }
 
 

@@ -1675,6 +1675,22 @@ def world_bpglass():
     w.set(75, 4, 24, 202, 0)
     w.fill(77, 4, 24, 79, 4, 24, 202, 0)
     w.set(78, 4, 23, 202, 0)
+    # ice and water (2026-11-04, bug "ice and water don't render together"): a frozen pond sunk into the grass (x 84..93, z 2..11, water y 2..3):
+    # a checkerboard of ice cells in the surface (x 84..88), a solid sheet with a 2 x 2 hole (x 89..93, z 2..6), a block of ice above the water
+    # (x 90..91, z 8..9, y 4); and a free-standing tank of water (x 84..93, y 4..8, z 18..27) with a 2 x 2 x 2 cube of ice inside, ice in its
+    # top layer and a block of ice on top of it
+    w.fill(84, 2, 2, 93, 3, 11, 9)
+    for x in range(84, 89):
+        for z in range(2, 12):
+            if (x + z) % 2 == 0:
+                w.set(x, 3, z, 79)
+    w.fill(89, 3, 2, 93, 3, 6, 79)
+    w.fill(91, 3, 4, 92, 3, 5, 9)
+    w.fill(90, 4, 8, 91, 4, 9, 79)
+    w.fill(84, 4, 18, 93, 8, 27, 9)
+    w.fill(88, 6, 22, 89, 7, 23, 79)
+    w.fill(84, 8, 18, 86, 8, 20, 79)
+    w.fill(88, 9, 18, 89, 9, 19, 79)
     return w
 
 
