@@ -4689,8 +4689,8 @@ impl Game {
                 draw(ctx, x, y, u + 45, 27);
             }
         }
-        // air: the camera's eye block is water (isSubmergedIn(WATER))
-        if self.submerged_in_water() {
+        // air: the camera's eye block is water (isSubmergedIn(WATER)), or with `bp_air_refill` the air is still refilling out of it
+        if self.air_bubbles_shown(bars.breath) {
             let air = bars.breath;
             let full = ((air - 2) as f64 * 10.0 / 300.0).ceil() as i32;
             let popping = (air as f64 * 10.0 / 300.0).ceil() as i32 - full;
@@ -4702,6 +4702,20 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// `bp_air_refill` for the HUD: the server's announced backports on a server game, the world's otherwise (a scene).
+    fn air_refill_on(&self) -> bool {
+        let f = mc_backports::Feature::AirRefill;
+        match self.remote.as_ref() {
+            Some(r) => r.net.backports.is(f),
+            None => self.world.as_ref().is_some_and(|w| w.backports.is(f)),
+        }
+    }
+
+    /// The air bubbles of the status row now (`survival::air_bubbles_shown`): under the water, or out of it while the air refills.
+    fn air_bubbles_shown(&self, breath: i32) -> bool {
+        survival::air_bubbles_shown(self.submerged_in_water(), self.air_refill_on(), breath)
     }
 
     /// `Entity.vehicle` of the camera's player: the body's, or a scene's `ride=`.
@@ -4739,8 +4753,8 @@ impl Game {
         status = status.mix(bars.health as i64).mix(bars.prev_health as i64).mix(bars.blink as i64).mix_f32(bars.max_health).mix_f32(bars.absorption);
         status = status.mix(bars.food as i64).mix((bars.xp_progress * 183.0) as i64).mix(bars.xp_level as i64);
         status = status.mix(bars.regeneration as i64 | (bars.poison as i64) << 1 | (bars.wither as i64) << 2 | (bars.hunger as i64) << 3);
-        // (the air bar shows only under water; a mount's hearts and a horse's jump bar replace the food row and the experience bar)
-        status = status.mix(if self.submerged_in_water() { bars.breath as i64 } else { -1 });
+        // (the air bar shows under water, and out of it while `bp_air_refill` refills it; a mount's hearts and a horse's jump bar replace the food row and the experience bar)
+        status = status.mix(if self.air_bubbles_shown(bars.breath) { bars.breath as i64 } else { -1 });
         if let Some(v) = self.own_vehicle() {
             status = status.mix(self.entity_by_id(v).and_then(living_health).map_or(-1, |(h, _)| h.ceil() as i64));
         }
