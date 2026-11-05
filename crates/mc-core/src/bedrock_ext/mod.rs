@@ -29,6 +29,12 @@ pub const KEYS: &[KeyDoc] = &[
     KeyDoc { key: "reach.factor", default: "1.5", doc: "The damage falls to 0 at a distance of reach.factor * sqrt(total power) blocks (4.5 at power 9 and 3.0 at power 4)." },
     KeyDoc { key: "decay.after.ticks", default: "6000", doc: "Ticks without new damage (6000 = 5 minutes) after which a damaged block starts to heal." },
     KeyDoc { key: "decay.ticks", default: "600", doc: "Ticks a block takes to heal from full damage to none once it started." },
+    KeyDoc {
+        key: "shield.one",
+        default: "0.3",
+        doc: "A bedrock block with ONE other bedrock block between it and the blast centre (along the straight line) takes this fraction of the damage a bare block would. Blocks of other kinds do not shield.",
+    },
+    KeyDoc { key: "shield.two", default: "0.1", doc: "The same with TWO bedrock blocks in between. With three or more in between a block takes nothing." },
     KeyDoc { key: "refresh.ticks", default: "200", doc: "How often (ticks) the crack of every damaged block is sent again to the players near it (the client forgets a crack after 400 ticks)." },
 ];
 
@@ -44,6 +50,8 @@ pub struct BedrockConfig {
     pub decay_after_ticks: i64,
     pub decay_ticks: i64,
     pub refresh_ticks: i64,
+    pub shield_one: f32,
+    pub shield_two: f32,
 }
 
 impl Default for BedrockConfig {
@@ -58,6 +66,8 @@ impl Default for BedrockConfig {
             decay_after_ticks: 6000,
             decay_ticks: 600,
             refresh_ticks: 200,
+            shield_one: 0.3,
+            shield_two: 0.1,
         }
     }
 }
@@ -94,6 +104,8 @@ impl BedrockConfig {
             "decay.after.ticks" => self.decay_after_ticks.to_string(),
             "decay.ticks" => self.decay_ticks.to_string(),
             "refresh.ticks" => self.refresh_ticks.to_string(),
+            "shield.one" => self.shield_one.to_string(),
+            "shield.two" => self.shield_two.to_string(),
             _ => String::new(),
         }
     }
@@ -125,6 +137,8 @@ impl BedrockConfig {
                 "decay.after.ticks" => value.parse::<i64>().ok().filter(|v| (0..=100_000_000).contains(v)).map(|v| c.decay_after_ticks = v).ok_or_else(|| bad("a whole number of ticks")),
                 "decay.ticks" => value.parse::<i64>().ok().filter(|v| (1..=100_000_000).contains(v)).map(|v| c.decay_ticks = v).ok_or_else(|| bad("a whole number of ticks, at least 1")),
                 "refresh.ticks" => value.parse::<i64>().ok().filter(|v| (20..=380).contains(v)).map(|v| c.refresh_ticks = v).ok_or_else(|| bad("a whole number of ticks from 20 to 380")),
+                "shield.one" => value.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).map(|v| c.shield_one = v).ok_or_else(|| bad("a number from 0 to 1")),
+                "shield.two" => value.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).map(|v| c.shield_two = v).ok_or_else(|| bad("a number from 0 to 1")),
                 _ => {
                     unknown.push((i + 1, key.to_string()));
                     Ok(())
@@ -163,6 +177,67 @@ impl BedrockConfig {
         };
         self.base_damage * (power / 4.0).max(0.0).powf(self.power_exponent) * falloff as f32
     }
+}
+
+impl BedrockConfig {
+    /// The share of the damage a bedrock block keeps with `between` other bedrock blocks between it and the blast centre:
+    /// 1 for none, `shield.one`, `shield.two`, and 0 for three or more (the geometric falloff is cut off there).
+    pub fn shield_factor(&self, between: u32) -> f32 {
+        match between {
+            0 => 1.0,
+            1 => self.shield_one,
+            2 => self.shield_two,
+            _ => 0.0,
+        }
+    }
+}
+
+/// How many bedrock blocks lie strictly between the cell containing `from` and the `target` cell (the line runs from `from` to the target
+/// cell's centre; cells it only touches at an edge or corner do not count). Stops counting at `cap`.
+pub fn bedrock_between(from: (f64, f64, f64), target: (i32, i32, i32), cap: u32, mut is_bedrock: impl FnMut(i32, i32, i32) -> bool) -> u32 {
+    let end = (target.0 as f64 + 0.5, target.1 as f64 + 0.5, target.2 as f64 + 0.5);
+    let dir = [end.0 - from.0, end.1 - from.1, end.2 - from.2];
+    let mut cell = [from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32];
+    let goal = [target.0, target.1, target.2];
+    let org = [from.0, from.1, from.2];
+    let mut step = [0i32; 3];
+    let mut t_max = [f64::INFINITY; 3];
+    let mut t_delta = [f64::INFINITY; 3];
+    for a in 0..3 {
+        if dir[a] > 0.0 {
+            step[a] = 1;
+            t_delta[a] = 1.0 / dir[a];
+            t_max[a] = ((cell[a] + 1) as f64 - org[a]) / dir[a];
+        } else if dir[a] < 0.0 {
+            step[a] = -1;
+            t_delta[a] = -1.0 / dir[a];
+            t_max[a] = (org[a] - cell[a] as f64) / -dir[a];
+        }
+    }
+    let mut count = 0;
+    // Each step crosses one boundary (or several at once at an exact edge/corner); the walk ends in the target cell.
+    for _ in 0..4096 {
+        if cell == goal {
+            break;
+        }
+        let t = t_max[0].min(t_max[1]).min(t_max[2]);
+        if t > 1.0 + 1e-9 {
+            break;
+        }
+        for a in 0..3 {
+            if step[a] != 0 && (t_max[a] - t).abs() <= 1e-9 {
+                cell[a] += step[a];
+                t_max[a] += t_delta[a];
+            }
+        }
+        if cell != goal && is_bedrock(cell[0], cell[1], cell[2]) {
+            count += 1;
+            if count >= cap {
+                break;
+            }
+        }
+    }
+    count
 }
 
 /// One key with its comment lines.
@@ -353,6 +428,21 @@ mod tests {
     }
 
     #[test]
+    fn bedrock_between_counts_the_blocks_on_the_line_and_not_the_corners() {
+        let wall = |x: i32, _y: i32, _z: i32| (1..=3).contains(&x);
+        // centre in x 0, target in x 3 (the third block of the wall): 2 in between; target x 2: 1; x 1: 0
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (3, 0, 0), 9, wall), 2);
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (2, 0, 0), 9, wall), 1);
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (1, 0, 0), 9, wall), 0);
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (-3, 0, 0), 9, wall), 0, "away from the wall");
+        // an exact diagonal passes the corner of the cells at (1,0,0) and (0,1,0) without counting them
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (1, 1, 0), 9, |x, y, _| (x, y) == (1, 0) || (x, y) == (0, 1)), 0);
+        assert_eq!(bedrock_between((0.5, 0.5, 0.5), (3, 0, 0), 1, wall), 1, "stops at the cap");
+        let c = BedrockConfig::default();
+        assert_eq!((c.shield_factor(0), c.shield_factor(1), c.shield_factor(2), c.shield_factor(3)), (1.0, 0.3, 0.1, 0.0));
+    }
+
+    #[test]
     fn the_default_file_text_parses_to_the_defaults() {
         let text = BedrockConfig::default().to_text();
         let p = BedrockConfig::parse_report(&text).unwrap();
@@ -363,6 +453,7 @@ mod tests {
         assert_eq!(p.unknown, vec![(2, "what".to_string())]);
         assert_eq!(p.missing.len(), KEYS.len() - 1);
         assert!(BedrockConfig::parse_report("base.damage=2\n").is_err());
+        assert!(BedrockConfig::parse_report("shield.one=1.5\n").is_err());
         assert!(BedrockConfig::parse_report("refresh.ticks=400\n").is_err(), "the client forgets a crack after 400 ticks");
     }
 

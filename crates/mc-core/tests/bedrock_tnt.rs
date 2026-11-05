@@ -247,3 +247,86 @@ fn a_damaged_block_that_is_gone_is_forgotten_and_unloaded_chunks_are_left_alone(
     pump(&mut w, 4);
     assert!(!w.is_chunk_loaded_at(3, 0), "the extension never loads a chunk");
 }
+
+/// A config where distance does not matter (full damage to 4 blocks, reach 6): only the shielding changes the damage.
+fn flat_world_with_wall(depth: i32) -> World {
+    let mut w = world(true);
+    let cfg = BedrockConfig { full_distance: 4.0, reach_factor: 3.0, ..BedrockConfig::default() };
+    w.bedrock_tnt = Some(Box::new(BedrockTnt::new(Arc::new(cfg))));
+    for d in 1..depth {
+        w.set_block_with_metadata(0, 60 - d, 0, BEDROCK, 0, 2);
+    }
+    w
+}
+
+#[test]
+fn bedrock_behind_bedrock_takes_a_third_then_a_tenth_then_nothing() {
+    let mut w = flat_world_with_wall(4);
+    tnt(&mut w, 0, 0);
+    pump(&mut w, 4);
+    assert!(near(w.bedrock_damage_at(0, 60, 0), 0.10), "exposed: {}", w.bedrock_damage_at(0, 60, 0));
+    assert!(near(w.bedrock_damage_at(0, 59, 0), 0.03), "behind one: {}", w.bedrock_damage_at(0, 59, 0));
+    assert!(near(w.bedrock_damage_at(0, 58, 0), 0.01), "behind two: {}", w.bedrock_damage_at(0, 58, 0));
+    assert_eq!(w.bedrock_damage_at(0, 57, 0), 0.0, "behind three: nothing");
+}
+
+#[test]
+fn only_bedrock_shields_and_the_falloff_factors_are_configurable() {
+    // an obsidian block (it survives the blast) in place of the top bedrock does not shield
+    let mut w = flat_world_with_wall(3);
+    w.set_block_with_metadata(0, 60, 0, 49, 0, 2);
+    tnt(&mut w, 0, 0);
+    pump(&mut w, 4);
+    assert!(near(w.bedrock_damage_at(0, 59, 0), 0.10), "stone does not shield: {}", w.bedrock_damage_at(0, 59, 0));
+    assert!(near(w.bedrock_damage_at(0, 58, 0), 0.03), "one bedrock between: {}", w.bedrock_damage_at(0, 58, 0));
+    // the factors from the config
+    let mut w = flat_world_with_wall(2);
+    let cfg = BedrockConfig { full_distance: 4.0, reach_factor: 3.0, shield_one: 0.5, ..BedrockConfig::default() };
+    w.bedrock_tnt = Some(Box::new(BedrockTnt::new(Arc::new(cfg))));
+    tnt(&mut w, 0, 0);
+    pump(&mut w, 4);
+    assert!(near(w.bedrock_damage_at(0, 59, 0), 0.05), "{}", w.bedrock_damage_at(0, 59, 0));
+}
+
+#[test]
+fn bedrock_beside_the_first_ray_is_damaged_by_its_own_exposure() {
+    let mut w = flat_world_with_wall(3);
+    tnt(&mut w, 0, 0);
+    pump(&mut w, 4);
+    // the floor cells beside the wall's column are bare from above: full damage
+    for (x, z) in [(1, 0), (0, 2), (2, 1)] {
+        assert!(near(w.bedrock_damage_at(x, 60, z), 0.10), "({x},{z}): {}", w.bedrock_damage_at(x, 60, z));
+    }
+    // a floor cell far to the side is reached, though the blast's first rays hit the cell below the centre
+    assert!(w.bedrock_damage_at(4, 60, 0) > 0.0);
+}
+
+#[test]
+fn a_blast_with_the_extension_on_draws_the_same_randoms_and_breaks_the_same_blocks() {
+    fn run(on: bool) -> ((i64, f64, bool), (i64, f64, bool), Vec<i32>) {
+        let mut w = world(on);
+        // a mixed pile: dirt, sand, gravel, planks, glass, tnt, stone, wood around the blast
+        for (i, id) in [3, 12, 13, 5, 20, 46, 1, 17].into_iter().enumerate() {
+            let i = i as i32;
+            w.set_block_with_metadata(-3 + i % 4, 61 + i / 4, -2 + i % 3, id, 0, 2);
+        }
+        tnt(&mut w, 0, 0);
+        let after_blast = w.random.state();
+        pump(&mut w, 4);
+        let after_ticks = w.random.state();
+        let mut blocks = Vec::new();
+        for x in -6..=6 {
+            for y in 56..=66 {
+                for z in -6..=6 {
+                    blocks.push(w.get_block(x, y, z));
+                }
+            }
+        }
+        (after_blast, after_ticks, blocks)
+    }
+    let (b_on, t_on, blocks_on) = run(true);
+    let (b_off, t_off, blocks_off) = run(false);
+    assert_eq!(b_on, b_off, "the Random after the blast");
+    assert_eq!(t_on, t_off, "the Random after the bedrock pass");
+    assert_eq!(blocks_on, blocks_off, "the same blocks (one blast breaks no bedrock)");
+}
