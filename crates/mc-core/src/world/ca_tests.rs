@@ -318,7 +318,7 @@ fn a_custom_painting_whose_wall_goes_drops_itself_at_the_next_check() {
     let t = art(2, 2);
     let mut stack = painting_stack(&t, 1);
     assert!(w.block_item_use_on(&mut p, &mut stack, 12, 66, 12, 3, 0.5, 0.5, 1.0));
-    let id = hangers(&w)[0].base.id;
+    assert_eq!(hangers(&w).len(), 1);
     for y in 64..=70 {
         for x in 8..=16 {
             w.set_block_with_metadata(x, y, 12, 0, 0, 3);
