@@ -280,6 +280,8 @@ fn the_precipitation_height_sees_the_high_band() {
 #[test]
 fn a_zombie_spawns_in_a_deep_band_cave() {
     let mut w = tall_world(4);
+    // (DEEP-CAP: with the Deep cap a player above the Deep spawns nothing in it; this is the band spawn itself)
+    w.mob_caps.deep_cap = false;
     w.do_mob_spawning = true;
     w.spawn_monsters = true;
     w.spawn_animals = false;

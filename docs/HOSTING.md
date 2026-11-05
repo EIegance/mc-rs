@@ -60,7 +60,8 @@ Spawning and spawn point (extensions, not vanilla):
   (torches, lava; not the sky) is at most this, on top of vanilla's unchanged rule (so the night surface still spawns). `0` keeps
   every lit area spawn-free. Swamp slimes follow it. Mob caps and the sky / underground split: `mob-cap-monsters`, `mob-cap-animals`,
   `mob-cap-ambient`, `mob-cap-water`, `mob-cap-split-monsters`, `mob-cap-monsters-surface`, `mob-cap-monsters-underground`
-  (docs/extensions/mob-caps-and-spawn-light.md; all default to vanilla).
+  (docs/extensions/mob-caps-and-spawn-light.md; all default to vanilla). The Deep's own cap in a world with a Deep: `deep-mob-cap` (default
+  true), `mob-cap-deep-monsters`, `-animals`, `-ambient`, `-water` (same section of that file).
 - `announce-achievements` (default `false`; EXT-ACH, not vanilla): the first time a player earns an achievement on this server, every
   player gets a chat line `<player> has just earned the achievement [X]` (X in green). The server keeps each player's earned ids in
   `players/<name>.achievements`; a repeat is not announced. Off: vanilla (no line). openInventory is not announced (a local statistic, never

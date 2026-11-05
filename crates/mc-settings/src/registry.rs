@@ -1141,6 +1141,26 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla.")
         .at(U::Server, "Server"),
+    tog("deep-mob-cap", Server, "Deep Mob Cap", "true", Restart)
+        .dedicated()
+        .hint("A world with a Deep spawns below bedrock only near players in the Deep and above only near players above, each against its own cap.")
+        .at(U::Server, "Server"),
+    slider("mob-cap-deep-monsters", Server, "Deep Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Server"),
+    slider("mob-cap-deep-animals", Server, "Deep Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Server"),
+    slider("mob-cap-deep-ambient", Server, "Deep Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Server"),
+    slider("mob-cap-deep-water", Server, "Deep Water Mob Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Server"),
     tog("server-relight", Server, "Server Relight", "false", Restart)
         .dedicated()
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")

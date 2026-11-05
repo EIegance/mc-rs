@@ -253,7 +253,10 @@ impl DedicatedSettings {
             let (monster, creature, ambient, water) = (int("mob-cap-monsters", v.monster), int("mob-cap-animals", v.creature), int("mob-cap-ambient", v.ambient), int("mob-cap-water", v.water));
             let (monster_surface, monster_underground) = (int("mob-cap-monsters-surface", v.monster_surface), int("mob-cap-monsters-underground", v.monster_underground));
             let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
-            mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground }
+            // (the Deep's cap, DEEP-CAP: on unless the file says false; its numbers like the others)
+            let deep_cap = if p.contains("deep-mob-cap") { p.get_bool("deep-mob-cap", true) } else { true };
+            let (deep_monster, deep_creature, deep_ambient, deep_water) = (int("mob-cap-deep-monsters", v.deep_monster), int("mob-cap-deep-animals", v.deep_creature), int("mob-cap-deep-ambient", v.deep_ambient), int("mob-cap-deep-water", v.deep_water));
+            mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground, deep_cap, deep_monster, deep_creature, deep_ambient, deep_water }
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
@@ -447,12 +450,17 @@ impl DedicatedSettings {
         let c = self.mob_caps;
         if c != mc_core::world::MobCaps::VANILLA {
             v.push(format!(
-                "mob caps (extension, vanilla 1.6.4: 70 monsters / 10 animals / 15 ambient / 5 water per 17x17 chunks): monsters {}, animals {}, ambient {}, water {}{}",
+                "mob caps (extension, vanilla 1.6.4: 70 monsters / 10 animals / 15 ambient / 5 water per 17x17 chunks): monsters {}, animals {}, ambient {}, water {}{}{}",
                 c.monster,
                 c.creature,
                 c.ambient,
                 c.water,
-                if c.split_monsters { format!("; monsters split by sky exposure: {} under the open sky, {} under blocks", c.monster_surface, c.monster_underground) } else { String::new() }
+                if c.split_monsters { format!("; monsters split by sky exposure: {} under the open sky, {} under blocks", c.monster_surface, c.monster_underground) } else { String::new() },
+                if !c.deep_cap {
+                    "; no separate Deep caps".to_string()
+                } else {
+                    format!("; Deep caps (a world with a Deep): monsters {}, animals {}, ambient {}, water {}", c.deep_monster, c.deep_creature, c.deep_ambient, c.deep_water)
+                }
             ));
         }
         if self.announce_achievements {

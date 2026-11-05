@@ -270,6 +270,8 @@ impl World {
     /// One spawn attempt of `NaturalSpawner.tick` at a picked spot: the spot must be free (or water for the water category), then up to
     /// three groups of four wandering tries.
     fn spawn_attempt(&mut self, category: Category, (x, y, z): (i32, i32, i32), split: bool, over_surface: bool, over_underground: bool, (sx, sy, sz): (i32, i32, i32)) {
+        #[cfg(test)]
+        self.spawn_trace.push((Category::ALL.iter().position(|c| *c == category).unwrap(), x, y, z));
         let material = if category.water() { Material::Water } else { Material::Air };
         if self.is_solid_block(x, y, z) || self.get_material(x, y, z) != material {
             return;
@@ -704,5 +706,186 @@ mod band_tests {
         w.source = Some(Box::new(ChunkSource::new(7, WorldGeneratorType::Default, false)));
         w.chunks.insert((0, 0), Chunk::empty(0, 0));
         assert!(w.band_spawn_entries(Category::Monster, 1, -20, 1).is_none());
+    }
+}
+
+#[cfg(test)]
+mod deep_cap_tests {
+    //! DEEP-CAP: the third mob cap. A tall world (-128..512) of empty chunks; the spawn attempts are read from `spawn_trace`.
+    use super::*;
+    use crate::chunk_bands::Band;
+    use mc_worldgen_config::WorldBounds;
+
+    const RADIUS: i32 = 2;
+
+    /// Chunks -8..=8 loaded with one stone block in each deep section (so the deep band has content) and one at y 300 in chunk (0, 0).
+    fn world(deep_cap: bool) -> World {
+        let mut w = World::new(true);
+        w.set_bounds(WorldBounds::TALL);
+        w.simulation_distance = RADIUS;
+        w.mob_caps.deep_cap = deep_cap;
+        for cx in -8..=8 {
+            for cz in -8..=8 {
+                let mut c = Chunk::empty(cx, cz);
+                c.biomes = vec![1; 256];
+                w.insert_chunk(c);
+                w.add_band_ticket(cx, cz, Band::Deep, 1_000_000);
+                w.add_band_ticket(cx, cz, Band::High, 1_000_000);
+                assert!(w.set_block_with_metadata(cx * 16 + 1, -60, cz * 16 + 1, 1, 0, 2));
+                assert!(w.set_block_with_metadata(cx * 16 + 1, 300, cz * 16 + 1, 1, 0, 2));
+            }
+        }
+        w
+    }
+
+    const ABOVE: (f64, f64, f64) = (0.5, 64.0, 0.5);
+    const BELOW: (f64, f64, f64) = (0.5, -60.0, 0.5);
+
+    /// One monster pass; returns (attempts above y 0 in the core band, in the high band, in the Deep).
+    fn pass(w: &mut World, players: Vec<(f64, f64, f64)>) -> (usize, usize, usize) {
+        w.players = players;
+        w.spawn_trace.clear();
+        w.natural_spawner_tick(true, false, false);
+        let t = &w.spawn_trace;
+        (t.iter().filter(|a| (0..256).contains(&a.2)).count(), t.iter().filter(|a| a.2 >= 256).count(), t.iter().filter(|a| a.2 < 0).count())
+    }
+
+    #[test]
+    fn only_a_player_above_means_no_attempts_in_the_deep() {
+        let mut w = world(true);
+        let (core, high, deep) = pass(&mut w, vec![ABOVE]);
+        assert!(core > 0 && high > 0, "the surface and the high band spawn: {core} {high}");
+        assert_eq!(deep, 0);
+    }
+
+    #[test]
+    fn only_a_player_in_the_deep_means_no_attempts_above() {
+        let mut w = world(true);
+        let (core, high, deep) = pass(&mut w, vec![BELOW]);
+        assert_eq!((core, high), (0, 0));
+        assert!(deep > 0);
+    }
+
+    #[test]
+    fn both_kinds_of_players_spawn_in_both_and_a_chunk_near_one_kind_only_does_that_part() {
+        let mut w = world(true);
+        let (core, high, deep) = pass(&mut w, vec![ABOVE, BELOW]);
+        assert!(core > 0 && high > 0 && deep > 0, "{core} {high} {deep}");
+        // two players on the same chunk: the same inner chunks as one player, each part once per inner chunk
+        let inner = (2 * (RADIUS + 1) - 1).pow(2) as usize;
+        assert_eq!(core, inner);
+        assert_eq!(deep, inner);
+        // far apart: the Deep player's chunks get Deep attempts only, the surface player's the surface ones
+        let mut w = world(true);
+        w.players = vec![(-64.0 + 0.5, 64.0, 0.5), (64.0 + 0.5, -60.0, 0.5)];
+        w.spawn_trace.clear();
+        w.natural_spawner_tick(true, false, false);
+        for &(_, x, y, _) in w.spawn_trace.iter() {
+            if y < 0 {
+                assert!(x >= 32, "a Deep attempt next to the Deep player: x {x}");
+            } else {
+                assert!(x < 0, "a surface attempt next to the surface player: x {x}");
+            }
+        }
+        assert!(w.spawn_trace.iter().any(|a| a.2 < 0) && w.spawn_trace.iter().any(|a| a.2 >= 0));
+    }
+
+    #[test]
+    fn each_part_is_capped_by_its_own_cap_and_its_own_mobs() {
+        let zombie = |w: &mut World, x: f64, y: f64| {
+            let m = w.new_animal(MobKind::Zombie, x, y, 0.5);
+            assert!(w.add_entity(Entity::PathMob(m)));
+        };
+        // the Deep's cap 0: only the surface spawns, though both kinds of players are there
+        let mut w = world(true);
+        w.mob_caps.deep_monster = 0;
+        let (core, _, deep) = pass(&mut w, vec![ABOVE, BELOW]);
+        assert!(core > 0 && deep == 0);
+        // the surface cap 0: only the Deep
+        let mut w = world(true);
+        w.mob_caps.monster = 0;
+        let (core, high, deep) = pass(&mut w, vec![ABOVE, BELOW]);
+        assert!(core == 0 && high == 0 && deep > 0);
+        // counted apart: zombies in the Deep fill the Deep's cap (1 * 25 / 256 = 0: any count above 0), not the surface's
+        let mut w = world(true);
+        w.mob_caps.deep_monster = 1;
+        zombie(&mut w, 100.5, -60.0);
+        assert_eq!(w.category_counts_by_region(Category::Monster), (0, 1));
+        let (core, _, deep) = pass(&mut w, vec![ABOVE, BELOW]);
+        assert!(core > 0 && deep == 0, "{core} {deep}");
+        // and the other way: a zombie above fills the surface's cap and leaves the Deep's alone
+        let mut w = world(true);
+        w.mob_caps.monster = 1;
+        zombie(&mut w, 100.5, 70.0);
+        assert_eq!(w.category_counts_by_region(Category::Monster), (1, 0));
+        let (core, high, deep) = pass(&mut w, vec![ABOVE, BELOW]);
+        assert!(core == 0 && high == 0 && deep > 0);
+    }
+
+    #[test]
+    fn the_cap_scales_with_the_chunks_of_its_own_players() {
+        // one player above, one in the Deep, far apart: 7 x 7 chunks each (r = 3), so a cap of 70 allows 70 * 49 / 256 = 13
+        let mut w = world(true);
+        w.mob_caps.deep_monster = 70;
+        for i in 0..14 {
+            let m = w.new_animal(MobKind::Zombie, 100.5, -60.0, i as f64 + 0.5);
+            assert!(w.add_entity(Entity::PathMob(m)));
+        }
+        let (_, _, deep) = pass(&mut w, vec![ABOVE, (48.5, -60.0, 0.5)]);
+        assert_eq!(deep, 0, "14 > 13 in the Deep");
+        let mut w = world(true);
+        for i in 0..13 {
+            let m = w.new_animal(MobKind::Zombie, 100.5, -60.0, i as f64 + 0.5);
+            assert!(w.add_entity(Entity::PathMob(m)));
+        }
+        let (_, _, deep) = pass(&mut w, vec![ABOVE, (48.5, -60.0, 0.5)]);
+        assert!(deep > 0, "13 is not above 13");
+    }
+
+    #[test]
+    fn switched_off_every_player_gets_both_parts_as_before() {
+        let mut w = world(false);
+        let (core, high, deep) = pass(&mut w, vec![ABOVE]);
+        assert!(core > 0 && high > 0 && deep > 0);
+        let mut w = world(false);
+        let (core, _, deep) = pass(&mut w, vec![BELOW]);
+        assert!(core > 0 && deep > 0, "the player's depth does not matter");
+    }
+
+    #[test]
+    fn a_world_without_a_deep_is_vanilla_whatever_the_setting_says() {
+        for deep_cap in [true, false] {
+            let mut a = World::new(true);
+            a.simulation_distance = RADIUS;
+            a.mob_caps.deep_cap = deep_cap;
+            assert!(!a.deep_cap_active(), "vanilla bounds: no Deep");
+            let mut b = World::new(true);
+            b.simulation_distance = RADIUS;
+            b.mob_caps.deep_cap = !deep_cap;
+            for w in [&mut a, &mut b] {
+                for cx in -3..=3 {
+                    for cz in -3..=3 {
+                        w.insert_chunk(Chunk::empty(cx, cz));
+                    }
+                }
+                w.players = vec![ABOVE];
+                w.natural_spawner_tick(true, false, false);
+            }
+            // (the same draws in the same order: the same trace, and the same Random state afterwards)
+            assert_eq!(a.spawn_trace, b.spawn_trace);
+            assert_eq!(a.random.next_int_bounded(1 << 30), b.random.next_int_bounded(1 << 30));
+        }
+    }
+
+    #[test]
+    fn nobody_in_the_world_or_unloaded_chunks_do_not_crash() {
+        let mut w = world(true);
+        assert_eq!(pass(&mut w, vec![]), (0, 0, 0));
+        // a Deep player over chunks nobody loaded: the attempts find no band and spawn nothing
+        let mut w = World::new(true);
+        w.set_bounds(WorldBounds::TALL);
+        w.simulation_distance = 1;
+        let (core, high, deep) = pass(&mut w, vec![(1000.5, -60.0, 1000.5)]);
+        assert_eq!((core, high, deep), (0, 0, 0));
     }
 }

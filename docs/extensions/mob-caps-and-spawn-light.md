@@ -53,5 +53,20 @@ spot costs no random draw beyond what vanilla already made for the spot.
 Example for dangerous caves and fast farms: `mob-cap-split-monsters=true`, `mob-cap-monsters-surface=40`,
 `mob-cap-monsters-underground=140`.
 
+## The Deep cap (DEEP-CAP, default on; acts only in a world whose bounds reach below y 0)
+
+| Key | Range | Default | Meaning |
+|---|---|---|---|
+| `deep-mob-cap` | true/false | true | A third spawn region: the Deep (y < 0) apart from everything above. |
+| `mob-cap-deep-monsters` / `-animals` / `-ambient` / `-water` | 0..1000 | 70 / 10 / 15 / 5 | The Deep's cap per category. |
+
+The spawner's chunk map is vanilla's. A chunk is eligible for the part above the Deep (the core band's random spot and the high band) when a
+player standing above the Deep (feet y >= 0) is within range, and for the Deep (the deep band's attempt) when a player in the Deep (feet y < 0)
+is. A chunk near both kinds of players does both. Mobs are counted by where they stand (feet y < 0 is the Deep), and each region's cap is scaled by
+the chunks of its own players: `count > cap * chunks / 256`. With only players above the Deep there are no attempts in it; with only players in the
+Deep none above. The sky split (`mob-cap-split-monsters`) applies to the part above the Deep only, the Deep's monsters are one pool under
+`mob-cap-deep-monsters`. Off, or a world without a Deep: the single pool and the deep band attempts for every player, as before.
+
 Tests: `crates/mc-core/tests/mob_caps.rs` (cap math, caps 0 / low, the pools), `crates/mc-core/tests/monster_spawn_light.rs`
-(night surface, torches, draws), `crates/mc-server/src/settings.rs` (key reading and clamping).
+(night surface, torches, draws), `crates/mc-server/src/settings.rs` (key reading and clamping), `crates/mc-core/src/world/spawner.rs`
+(`deep_cap_tests`: the Deep cap).
