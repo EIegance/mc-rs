@@ -106,6 +106,17 @@ fn save_id(e: &Entity) -> &'static str {
     }
 }
 
+/// The save id of an entity of the world (`Entities.getSaveId`), None for the ones that have none: a player, a thrown egg, a fishing bobber.
+/// (`/kill @e[type=...]`, COMMANDS.)
+pub fn type_name(e: &Entity) -> Option<&'static str> {
+    match e {
+        Entity::Player(_) | Entity::Bobber(_) => None,
+        Entity::Thrown(t) if matches!(t.kind, ThrownKind::Egg) => None,
+        Entity::Minecart(m) if m.variant > 5 => None,
+        _ => Some(save_id(e)),
+    }
+}
+
 /// `SimpleInventory.setItem`: a stack above the inventory's 64 is cut to it.
 fn capped(s: Option<crate::item::ItemStack>) -> Option<crate::item::ItemStack> {
     s.map(|mut s| {

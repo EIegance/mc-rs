@@ -28,6 +28,7 @@ mob_difficulty=on
 breakable_bedrock=off
 fix_traveller_position=off
 spectator_mode=off
+modern_commands=off
 world_gen=on
 content_packs=off
 ca_enabled=off

@@ -7,6 +7,9 @@
 pub mod admin;
 mod basic;
 mod dmd;
+mod modern;
+pub mod names;
+pub mod snbt;
 mod worldgen;
 pub mod jv;
 pub mod player;
@@ -153,6 +156,11 @@ const EXTENSION_COMMANDS: &[CmdDef] = &[
     CmdDef { name: "worldgen", aliases: &[], level: 4, usage: "commands.worldgen.usage" },
     // ST-5 (content packs): a mob of an entity variant of the world's packs
     CmdDef { name: "summon", aliases: &[], level: 2, usage: "commands.summon.usage" },
+    // COMMANDS (the `modern_commands` extension): unknown unless the switch is on
+    CmdDef { name: "locate", aliases: &[], level: 2, usage: "commands.locate.usage" },
+    CmdDef { name: "setblock", aliases: &[], level: 2, usage: "commands.setblock.usage" },
+    CmdDef { name: "fill", aliases: &[], level: 2, usage: "commands.fill.usage" },
+    CmdDef { name: "clone", aliases: &[], level: 2, usage: "commands.clone.usage" },
 ];
 
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
@@ -394,7 +402,17 @@ impl Net {
         let parts = jv::split_space(line);
         let name = parts[0].clone();
         let mut args: Vec<String> = parts[1..].to_vec();
-        let def = self.registry().get(&name);
+        let def = self.registry().get(&name).filter(|d| self.modern_commands || !modern::MODERN_ONLY.contains(&d.name));
+        // COMMANDS (`modern_commands`): `/effect give|clear <target> ...` is the vanilla form with the word dropped
+        if self.modern_commands && name == "effect" && args.len() >= 2 && args[0] == "give" {
+            args.remove(0);
+        } else if self.modern_commands && name == "effect" && args.len() >= 2 && args[0] == "clear" && args[1] != "clear" {
+            let target = args[1].clone();
+            args = match args.get(2) {
+                Some(effect) => vec![target, effect.clone(), "0".to_string()],
+                None => vec![target, "clear".to_string()],
+            };
+        }
         let sel_index = match def {
             Some(d) => (0..args.len()).find(|&i| Self::has_selector_at(d.name, &args, i) && selector::matches_multiple(&args[i])),
             None => None,
@@ -486,6 +504,7 @@ impl Net {
             "gamemode" => self.cmd_gamemode(world, src, args),
             "difficulty" => self.cmd_difficulty(world, src, args),
             "defaultgamemode" => self.cmd_defaultgamemode(world, src, args),
+            "kill" if self.modern_commands && !args.is_empty() => self.cmd_kill_modern(world, src, args),
             "kill" => self.cmd_kill(world, src),
             "toggledownfall" => self.cmd_toggledownfall(world, src),
             "weather" => self.cmd_weather(world, src, args),
@@ -504,6 +523,10 @@ impl Net {
             "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
             "worldgen" => self.cmd_worldgen(world, src, args),
             "summon" => self.cmd_summon(world, src, args),
+            "locate" => self.cmd_locate(world, src, args),
+            "setblock" => self.cmd_setblock(world, src, args),
+            "fill" => self.cmd_fill(world, src, args),
+            "clone" => self.cmd_clone(world, src, args),
             "gamerule" => self.cmd_gamerule(world, src, args),
             "clear" => self.cmd_clear(world, src, args),
             "testfor" => self.cmd_testfor(world, src, args),
@@ -682,6 +705,14 @@ impl Net {
                     out.push(k);
                 }
             }
+            // COMMANDS (`modern_commands`): the commands of the extension, after the vanilla ones
+            if self.modern_commands {
+                for c in EXTENSION_COMMANDS.iter().filter(|c| modern::MODERN_ONLY.contains(&c.name) || c.name == "summon") {
+                    if jv::starts_with_ignore_case(&first, c.name) && self.command_can_use(src, c) {
+                        out.push(c.name.to_string());
+                    }
+                }
+            }
             return Some(out);
         }
         let d = self.registry().get(&first)?;
@@ -696,6 +727,11 @@ impl Net {
         let names = |net: &Net| -> Vec<String> { net.players.iter().map(|p| p.name.clone()).collect() };
         let matching = |opts: Vec<String>| -> Vec<String> { opts.into_iter().filter(|o| jv::starts_with_ignore_case(&last, o)).collect() };
         let _ = world;
+        if self.modern_commands {
+            if let Some(list) = self.modern_suggestions(name, args) {
+                return Some(list);
+            }
+        }
         match name {
             "time" => {
                 if n == 1 {

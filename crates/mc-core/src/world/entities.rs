@@ -1529,7 +1529,8 @@ impl World {
                 _ => section_class::BOAT,
             };
             for id in self.entities_in_box_of(mover, &b.grown(g, g, g), mask) {
-                let other = &self.entity_map[&id];
+                // (an entity that is out of the map while its own tick runs is not an obstacle: crowds made by `/summon` met this)
+                let Some(other) = self.entity_map.get(&id) else { continue };
                 if let Entity::Boat(bo) = other {
                     if bo.base.shape.intersects(b) {
                         out.push(bo.base.shape);

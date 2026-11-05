@@ -72,6 +72,8 @@ mod hoppers;
 mod dispense;
 mod fireworks;
 mod spawn_eggs;
+pub mod summon;
+mod locate;
 mod egg_baby;
 pub mod signs;
 mod projectiles;
