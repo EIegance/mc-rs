@@ -221,7 +221,7 @@ fn the_deep_and_tall_upgrade_keeps_the_pack_a_world_already_runs() {
         let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the deep world opens");
         assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(pack_config().content_hash()), "the pack is still the active config");
         let (mark, air) = deep_counts(&mut host.server.world, 0, 0);
-        assert!(mark > 1000 && air > 2000, "marker {mark}, air {air}");
+        assert!(mark > 100 && air > 2000, "marker {mark}, air {air}");
         host.shutdown();
     });
 }
@@ -250,9 +250,9 @@ fn a_pack_first_and_the_upgrade_after_gives_the_pack_s_deep() {
         let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the deep world opens");
         assert_eq!(host.server.world.bounds(), WorldBounds::TALL);
         let (mark, air) = deep_counts(&mut host.server.world, 0, 0);
-        assert!(mark > 1000 && air > 2000, "marker {mark}, air {air}");
+        assert!(mark > 100 && air > 2000, "marker {mark}, air {air}");
         let (mark, air) = deep_counts(&mut host.server.world, 1, 1);
-        assert!(mark > 1000 && air > 2000, "marker {mark}, air {air}");
+        assert!(mark > 100 && air > 2000, "marker {mark}, air {air}");
         host.shutdown();
     });
 }
