@@ -31,9 +31,9 @@ VIEWS = {
     "single": (21.5, 6.8, 7.2, 0, 25),   # the single light blue block in the open, from above in front
     "above": (55.0, 11.5, 8.5, 0, 45),   # above the deep water block, looking down at the glass in it
     "panes": (69.0, 7.0, 8.0, 0, 35),    # the stained panes standing in the shallow pool
-    "pane_front": (76.5, 5.5, 6.5, 0, 5),    # the lone pane (x 75) and the row with the T (x 77..79), straight on
-    "pane_angle": (72.5, 6.0, 7.0, -35, 12),  # the same from the west at an angle
-    "pane_behind": (76.5, 5.5, 12.9, 180, 5),  # the same from the other side (between the panes and the backdrop)
+    "pane_front": (76.5, 5.3, 20.5, 0, 8),    # the lone pane (x 75) and the row with the T (x 77..79), straight on
+    "pane_angle": (72.5, 5.8, 20.5, -35, 10),  # the same from the west at an angle
+    "pane_behind": (76.5, 5.3, 26.9, 180, 8),  # the same from the other side (between the panes and the backdrop)
 }
 
 
