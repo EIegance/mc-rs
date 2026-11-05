@@ -44,6 +44,8 @@ pub const WINDOW_DISC_LATHE: u8 = 14;
 
 /// The vanilla Painting item (the canvas an Easel consumes) and the crafting table / jukebox / record 13 the strip routine turns art content into.
 pub const PAINTING_ITEM: i32 = 321;
+/// The dye item (`Items.DYE`, any damage is a dye of some colour) the Easel charges.
+pub const DYE_ITEM: i32 = 351;
 const CRAFTING_TABLE: i32 = 58;
 const JUKEBOX: i32 = 84;
 const RECORD_13: i32 = 2256;
@@ -248,6 +250,50 @@ pub fn lathe_write(grid: &mut [Option<ItemStack>], tag: &tag::DiscTag) -> Result
         grid[0] = None;
     }
     grid[1] = Some(tag.to_stack());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the Easel
+
+/// Why the Easel did not write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EaselRefusal {
+    /// Not enough: no vanilla Painting in the canvas slot, or fewer dye than [`dye_cost`].
+    NoMaterial,
+    /// The output still holds a written painting.
+    OutputFull,
+    /// The size is not one of [`SIZES`].
+    BadSize,
+}
+
+/// The Easel writes `tag` (canvas `grid[0]`, dye `grid[1]`, output `grid[2]`): one Painting and [`dye_cost`] dye are used up (nothing in `creative`, where the
+/// slots may be empty) and the Custom Painting is put in the output.
+pub fn easel_write(grid: &mut [Option<ItemStack>], tag: &tag::PaintingTag, creative: bool) -> Result<(), EaselRefusal> {
+    if grid.len() < 3 {
+        return Err(EaselRefusal::NoMaterial);
+    }
+    if !size_allowed(tag.w, tag.h) {
+        return Err(EaselRefusal::BadSize);
+    }
+    if grid[2].is_some() {
+        return Err(EaselRefusal::OutputFull);
+    }
+    if !creative {
+        let cost = dye_cost(tag.w, tag.h);
+        let painting_ok = grid[0].as_ref().is_some_and(|s| s.id == PAINTING_ITEM && s.size >= 1);
+        let dye_ok = grid[1].as_ref().is_some_and(|s| s.id == DYE_ITEM && s.size >= cost);
+        if !painting_ok || !dye_ok {
+            return Err(EaselRefusal::NoMaterial);
+        }
+        for (slot, n) in [(0usize, 1), (1, cost)] {
+            let s = grid[slot].as_mut().expect("checked");
+            s.size -= n;
+            if s.size <= 0 {
+                grid[slot] = None;
+            }
+        }
+    }
+    grid[2] = Some(tag.to_stack());
     Ok(())
 }
 

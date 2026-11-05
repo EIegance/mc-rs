@@ -50,6 +50,9 @@ pub enum MenuKind {
     /// CUSTOM-ART: the Disc Lathe's menu at its block (window type 14, `custom_art::WINDOW_DISC_LATHE`): a disc to write on is `grid[0]`, the written Custom Disc
     /// `grid[1]` (the server puts it there when the upload is stored, `custom_art::lathe_write`; it only takes items out). Both are given back on close.
     DiscLathe(i32, i32, i32),
+    /// CUSTOM-ART: the Easel's menu at its block (window type 13, `custom_art::WINDOW_EASEL`): a vanilla Painting is `grid[0]`, the dye `grid[1]`, the written Custom
+    /// Painting `grid[2]` (the server puts it there when the upload is stored, `custom_art::easel_write`; it only takes items out). All are given back on close.
+    Easel(i32, i32, i32),
 }
 
 /// The stonecutter menu's own state: which cut of the input's list is chosen (`-1` none) and the kind of the input the list was made for (modern
@@ -178,6 +181,7 @@ impl PlayerMenu {
             }
             MenuKind::Stonecutter(..) => 2,
             MenuKind::DiscLathe(..) => 2,
+            MenuKind::Easel(..) => 3,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false, ench_ext: None, lapis: None, cutter: CutterState::default() }
     }
@@ -217,13 +221,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..) | MenuKind::Easel(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..) | MenuKind::Easel(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -1073,6 +1077,14 @@ impl Menu<'_> {
             // PaymentSlot.isItemAllowed
             return matches!(item.id, 388 | 264 | 266 | 265);
         }
+        if matches!(self.menu.kind, MenuKind::Easel(..)) && slot < 3 {
+            // CUSTOM-ART: the easel's canvas slot takes a vanilla Painting, the next any dye; its output only gives
+            return match slot {
+                0 => item.id == crate::custom_art::PAINTING_ITEM,
+                1 => item.id == crate::custom_art::DYE_ITEM,
+                _ => false,
+            };
+        }
         if matches!(self.menu.kind, MenuKind::DiscLathe(..)) && slot < 2 {
             // CUSTOM-ART: the lathe's input takes a disc to write on; its output only gives
             return slot == 0 && crate::custom_art::lathe_accepts(item);
@@ -1368,6 +1380,21 @@ impl Menu<'_> {
                 self.move_item_from_slot(slot, &mut st, 29, 38, false)
             } else if (29..38).contains(&slot) {
                 self.move_item_from_slot(slot, &mut st, 2, 29, false)
+            } else {
+                false
+            }
+        } else if let MenuKind::Easel(..) = self.menu.kind {
+            // CUSTOM-ART: the written painting and the inputs to the player; a Painting or a dye into its slot; the main slots to the hotbar and back
+            if slot < 3 {
+                self.move_item_from_slot(slot, &mut st, 3, 39, slot == 2)
+            } else if orig.id == crate::custom_art::PAINTING_ITEM {
+                self.move_item_from_slot(slot, &mut st, 0, 1, false)
+            } else if orig.id == crate::custom_art::DYE_ITEM {
+                self.move_item_from_slot(slot, &mut st, 1, 2, false)
+            } else if (3..30).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 30, 39, false)
+            } else if (30..39).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 3, 30, false)
             } else {
                 false
             }
@@ -1876,6 +1903,15 @@ impl Menu<'_> {
             }
             self.menu.grid[1] = None;
             self.menu.cutter = CutterState::default();
+            return;
+        }
+        if let MenuKind::Easel(..) = self.menu.kind {
+            // CUSTOM-ART: the canvas, the dye and a written painting are given back (dropped after the cursor, as a crafting table's grid)
+            for i in 0..3 {
+                if let Some(s) = self.menu.grid[i].take() {
+                    self.events.push(MenuEvent::Drop(s));
+                }
+            }
             return;
         }
         if let MenuKind::DiscLathe(..) = self.menu.kind {

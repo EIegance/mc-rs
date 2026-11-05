@@ -1204,6 +1204,9 @@ pub enum HangingKind {
     LeashKnot,
     /// `PaintingEntity`: the motive (an index into [`MOTIVES`]; None until the constructor or `readCustomNbt` chose one).
     Painting { motive: Option<usize> },
+    /// CUSTOM-ART (not vanilla): a Custom Painting - a painting of exactly its art's size in blocks (`w * 16` x `h * 16` sixteenths), whose front shows the
+    /// picture the hash names. Saved as a `Painting` with a `CustomArt` compound instead of a `Motive`; placed, dropped and synced by the Custom Painting item.
+    CustomPainting { art: crate::custom_art::tag::PaintingTag },
     /// `ItemFrameEntity`: the displayed item (synced data 2), its rotation (synced data 3), `setDropChance`, and a counter
     /// of the `setDisplayItem` calls (each one marks the synced entry dirty, whatever it holds).
     ItemFrame { item: Option<crate::item::ItemStack>, rotation: i32, drop_chance: f32, item_version: u32 },
@@ -1250,6 +1253,7 @@ impl HangingEntity {
     pub fn width_px(&self) -> i32 {
         match &self.kind {
             HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].1,
+            HangingKind::CustomPainting { art } => art.w * 16,
             HangingKind::ItemFrame { .. } | HangingKind::LeashKnot => 9,
         }
     }
@@ -1257,6 +1261,7 @@ impl HangingEntity {
     pub fn height_px(&self) -> i32 {
         match &self.kind {
             HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].2,
+            HangingKind::CustomPainting { art } => art.h * 16,
             HangingKind::ItemFrame { .. } | HangingKind::LeashKnot => 9,
         }
     }

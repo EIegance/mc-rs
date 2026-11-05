@@ -498,6 +498,7 @@ impl Remote {
             content: None,
             art: {
                 crate::custom_disc::new_connection();
+                crate::custom_painting::new_connection();
                 mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
             },
             art_remote: false,
@@ -654,8 +655,11 @@ impl Remote {
     fn art_pump(&mut self) {
         // (CUSTOM-ART discs: the Disc Lathe's upload and write, the jukeboxes' Custom Discs; `crate::custom_disc`)
         crate::custom_disc::pump(&mut self.art);
+        // (CUSTOM-ART paintings: the Easel's upload and write, the pictures of the paintings on walls; `crate::custom_painting`)
+        crate::custom_painting::pump(&mut self.art);
         let mut out = self.art.poll();
         for ev in self.art.take_events() {
+            crate::custom_painting::on_event(&mut self.art, &ev, &mut out);
             crate::custom_disc::on_event(&mut self.art, ev, &mut out);
         }
         for data in out {
@@ -667,8 +671,18 @@ impl Remote {
     /// network; a payload that does not decode is refused and ignored.
     fn art_message(&mut self, data: Option<&[u8]>) {
         let Some(d) = data else { return };
-        if let (true, Ok(mc_net::art_channel::ToClient::Hello(h))) = (self.art_remote, mc_net::art_channel::ToClient::decode(d)) {
-            mc_core::custom_art::set_active(h.enabled);
+        match mc_net::art_channel::ToClient::decode(d) {
+            Ok(mc_net::art_channel::ToClient::Hello(h)) if self.art_remote => mc_core::custom_art::set_active(h.enabled),
+            // CUSTOM-ART: a Custom Painting hangs in the world (handled here, in order with the ordinary entity packets: a removal that follows must find it)
+            Ok(mc_net::art_channel::ToClient::AddCustomPainting(p)) => {
+                if self.entities.add_custom_painting(&p) {
+                    crate::custom_painting::wanted(&mut self.art, p.hash);
+                } else {
+                    self.note("a custom painting of an unknown size or facing is not drawn".to_string());
+                }
+                return;
+            }
+            _ => {}
         }
         match self.art.on_message(d) {
             Ok(replies) => {

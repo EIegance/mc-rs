@@ -898,6 +898,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
         Entity::Hanging(h) => match h.kind {
             mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright),
+            mc_core::entity::HangingKind::CustomPainting { ref art } => render_custom_painting(ctx, h, art, d, bright),
             mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
             mc_core::entity::HangingKind::LeashKnot => render_leash_knot(ctx, d),
             _ => {}
@@ -3252,6 +3253,99 @@ fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: us
                 vert(var24, var26, var8, var17, var20);
                 vert(var24, var25, var8, var17, var19);
                 tb_end();
+            }
+        }
+        gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+    }
+}
+
+/// CUSTOM-ART: a Custom Painting (`HangingKind::CustomPainting`). The frame - the sides and the back, and the front too while the picture is not here yet - is
+/// the vanilla sheet's, laid out exactly as `render_painting` does; the front is the picture itself, one texture over the whole painting (so any size is one
+/// image, 16 pixels per block by default), nearest filtering like every painting.
+fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art: &mc_core::custom_art::tag::PaintingTag, d: (f64, f64, f64), bright: f32) {
+    let (width, height) = (art.w * 16, art.h * 16);
+    let picture = crate::custom_painting::texture_key(&art.hash);
+    ctx.bind("textures/painting/paintings_kristoffer_zetterstrand.png");
+    let (var8, var9, var10, var11, var12) = (0.5f32, 0.75f32, 0.8125f32, 0.0f32, 0.0625f32);
+    let (var13, var14, var15, var16) = (0.75f32, 0.8125f32, 0.001953125f32, 0.001953125f32);
+    let (var17, var18, var19, var20) = (0.7519531f32, 0.7519531f32, 0.0f32, 0.0625f32);
+    let var6 = -(width as f32) / 2.0f32;
+    let var7 = -(height as f32) / 2.0f32;
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Rotatef(h.base.yaw, 0.0, 1.0, 0.0);
+        gl::Enable(RESCALE_NORMAL);
+        let s = 0.0625f32;
+        gl::Scalef(s, s, s);
+        gl::Color3f(bright, bright, bright);
+        for var21 in 0..width / 16 {
+            for var22 in 0..height / 16 {
+                let var23 = var6 + ((var21 + 1) * 16) as f32;
+                let var24 = var6 + (var21 * 16) as f32;
+                let var25 = var7 + ((var22 + 1) * 16) as f32;
+                let var26 = var7 + (var22 * 16) as f32;
+                tb_begin();
+                let vert = |x: f32, y: f32, z: f32, tu: f32, tw: f32| tv(x, y, z, tu, tw);
+                if picture.is_none() {
+                    // (the picture is on its way: the blank back of the sheet's frame tile)
+                    tb_normal(0.0, 0.0, -1.0);
+                    vert(var23, var26, -var8, var9, var11);
+                    vert(var24, var26, -var8, var10, var11);
+                    vert(var24, var25, -var8, var10, var12);
+                    vert(var23, var25, -var8, var9, var12);
+                }
+                tb_normal(0.0, 0.0, 1.0);
+                vert(var23, var25, var8, var9, var11);
+                vert(var24, var25, var8, var10, var11);
+                vert(var24, var26, var8, var10, var12);
+                vert(var23, var26, var8, var9, var12);
+                tb_normal(0.0, 1.0, 0.0);
+                vert(var23, var25, -var8, var13, var15);
+                vert(var24, var25, -var8, var14, var15);
+                vert(var24, var25, var8, var14, var16);
+                vert(var23, var25, var8, var13, var16);
+                tb_normal(0.0, -1.0, 0.0);
+                vert(var23, var26, var8, var13, var15);
+                vert(var24, var26, var8, var14, var15);
+                vert(var24, var26, -var8, var14, var16);
+                vert(var23, var26, -var8, var13, var16);
+                tb_normal(-1.0, 0.0, 0.0);
+                vert(var23, var25, var8, var18, var19);
+                vert(var23, var26, var8, var18, var20);
+                vert(var23, var26, -var8, var17, var20);
+                vert(var23, var25, -var8, var17, var19);
+                tb_normal(1.0, 0.0, 0.0);
+                vert(var24, var25, -var8, var18, var19);
+                vert(var24, var26, -var8, var18, var20);
+                vert(var24, var26, var8, var17, var20);
+                vert(var24, var25, var8, var17, var19);
+                tb_end();
+            }
+        }
+        if let Some(key) = picture {
+            // the front: the whole picture over the painting, mirrored in x like the sheet's tiles (the front faces -z)
+            ctx.bind(&key);
+            let (wt, ht) = (art.w as f32, art.h as f32);
+            for var21 in 0..art.w {
+                for var22 in 0..art.h {
+                    let var23 = var6 + ((var21 + 1) * 16) as f32;
+                    let var24 = var6 + (var21 * 16) as f32;
+                    let var25 = var7 + ((var22 + 1) * 16) as f32;
+                    let var26 = var7 + (var22 * 16) as f32;
+                    let var27 = 1.0 - var21 as f32 / wt;
+                    let var28 = 1.0 - (var21 + 1) as f32 / wt;
+                    let var29 = 1.0 - var22 as f32 / ht;
+                    let var30 = 1.0 - (var22 + 1) as f32 / ht;
+                    tb_begin();
+                    tb_normal(0.0, 0.0, -1.0);
+                    tv(var23, var26, -var8, var28, var29);
+                    tv(var24, var26, -var8, var27, var29);
+                    tv(var24, var25, -var8, var27, var30);
+                    tv(var23, var25, -var8, var28, var30);
+                    tb_end();
+                }
             }
         }
         gl::Disable(RESCALE_NORMAL);

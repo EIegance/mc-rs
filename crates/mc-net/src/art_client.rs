@@ -177,6 +177,8 @@ pub enum ArtEvent {
     PlayDisc(ch::PlayDisc),
     /// The Custom Disc of the jukebox at x y z stopped.
     StopDisc { x: i32, y: i32, z: i32 },
+    /// A Custom Painting hangs in the world: the game makes the entity and wants the picture.
+    AddCustomPainting(ch::AddPainting),
 }
 
 /// Why an upload cannot start.
@@ -331,6 +333,12 @@ impl ArtClient {
         ToServer::WriteDisc { window, hash, signal, title: clean_title(title) }.encode().ok()
     }
 
+    /// The Easel's request to write the stored painting `hash` of `w` x `h` blocks (sent after the upload ended `Ok`); `None` without a server with Custom Art on.
+    pub fn write_painting(&self, window: u8, hash: Hash, w: u8, h: u8, title: &str) -> Option<Vec<u8>> {
+        self.hello.filter(|h| h.enabled)?;
+        ToServer::WritePainting { window, hash, w, h, title: clean_title(title) }.encode().ok()
+    }
+
     /// Gives up the running upload (the server keeps what it received for a while; starting the same file again continues it).
     pub fn cancel_upload(&mut self) {
         self.upload = None;
@@ -413,6 +421,7 @@ impl ArtClient {
             ToClient::Chunk { hash, total, offset, data } => self.on_chunk(hash, total, offset, &data),
             ToClient::PlayDisc(p) => self.events.push_back(ArtEvent::PlayDisc(p)),
             ToClient::StopDisc { x, y, z } => self.events.push_back(ArtEvent::StopDisc { x, y, z }),
+            ToClient::AddCustomPainting(p) => self.events.push_back(ArtEvent::AddCustomPainting(p)),
         }
         Ok(Vec::new())
     }

@@ -841,6 +841,22 @@ impl Entities {
         true
     }
 
+    /// CUSTOM-ART: `AddCustomPainting` - a Custom Painting of `w` x `h` blocks of the picture `hash` on the block, facing 0..=3. False for a size or facing that is not allowed.
+    pub fn add_custom_painting(&mut self, p: &mc_net::art_channel::AddPainting) -> bool {
+        let art = mc_core::custom_art::tag::PaintingTag { hash: mc_net::art_channel::hex(&p.hash), w: p.w as i32, h: p.h as i32, title: String::new(), author: String::new() };
+        if !mc_core::custom_art::size_allowed(art.w, art.h) || p.facing > 3 {
+            return false;
+        }
+        let mut h = mc_core::entity::HangingEntity::bare(true, 0);
+        h.kind = mc_core::entity::HangingKind::CustomPainting { art };
+        (h.block_x, h.block_y, h.block_z) = (p.x, p.y, p.z);
+        h.set_direction(p.facing as i32);
+        h.base.id = p.id.max(0) as u64;
+        h.base.network_id = p.id;
+        self.insert(p.id, "painting", "", Entity::Hanging(h), (p.x * 32, p.y * 32, p.z * 32), 0);
+        true
+    }
+
     /// `handleAttachEntity` (type 1): `mob.attachLeash(holder, false)`, or `detachLeash(false, false)` when the holder is -1 or unknown.
     pub fn leash(&mut self, mob: i32, holder: i32) {
         let known = holder >= 0 && (self.map.contains_key(&holder) || Some(holder) == self.own_id);

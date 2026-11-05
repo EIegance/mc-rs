@@ -1,0 +1,12 @@
+[package]
+name = "mc-art-image"
+description = "CUSTOM-ART paintings (docs/extensions/custom-art/PLAN.md section 6): the Easel's image pipeline on the uploader's PC - decode (PNG, JPEG, WebP, GIF, BMP), crop or letterbox to the painting's shape, downsample to 16 pixels per block (box filter), optional map palette with dither, canonical RGBA PNG. No devices, no network."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Decoders only (MIT/Apache-2.0); the formats a player is likely to pick. The first frame of a GIF.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+# The canonical output file (8-bit RGBA, exactly the painting's size): the encoder the server's validator reads back.
+png = "0.18.1"

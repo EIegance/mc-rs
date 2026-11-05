@@ -432,3 +432,119 @@ fn the_lathe_menu_takes_one_disc_refuses_the_output_moves_by_shift_click_and_giv
     let dropped: Vec<i32> = m.events.iter().filter_map(|e| if let MenuEvent::Drop(s) = e { Some(s.id) } else { None }).collect();
     assert_eq!(dropped, vec![BLANK_DISC, CUSTOM_DISC]);
 }
+
+// ---------------------------------------------------------------------------------------------------------------- the Easel (A4)
+
+fn canvas(painting: i32, dye: i32) -> Vec<Option<ItemStack>> {
+    vec![(painting > 0).then(|| ItemStack::new(PAINTING_ITEM, painting, 0)), (dye > 0).then(|| ItemStack::new(DYE_ITEM, dye, 4)), None]
+}
+
+#[test]
+fn the_easel_uses_one_painting_and_the_dye_the_size_costs() {
+    // 1 dye up to 4 blocks of area, 2 above
+    for ((w, h), cost) in [((1, 1), 1), ((2, 1), 1), ((2, 2), 1), ((3, 2), 2), ((4, 2), 2), ((4, 3), 2), ((4, 4), 2)] {
+        assert_eq!(dye_cost(w, h), cost, "{w}x{h}");
+        let tag = PaintingTag { w, h, ..painting() };
+        let mut g = canvas(2, 5);
+        assert_eq!(easel_write(&mut g, &tag, false), Ok(()));
+        assert_eq!(g[0].as_ref().map(|s| s.size), Some(1), "one painting used");
+        assert_eq!(g[1].as_ref().map(|s| s.size), Some(5 - cost), "{w}x{h}");
+        let out = g[2].as_ref().expect("the written painting");
+        assert_eq!(PaintingTag::from_stack(out), Some(tag));
+    }
+    // the last painting and the last dye empty their slots
+    let mut g = canvas(1, 1);
+    assert_eq!(easel_write(&mut g, &painting_of(1, 1), false), Ok(()));
+    assert!(g[0].is_none() && g[1].is_none() && g[2].is_some());
+}
+
+fn painting_of(w: i32, h: i32) -> PaintingTag {
+    PaintingTag { w, h, ..painting() }
+}
+
+#[test]
+fn the_easel_refuses_without_the_materials_with_a_full_output_or_a_bad_size() {
+    let t = painting_of(4, 3);
+    let mut g = canvas(1, 1);
+    assert_eq!(easel_write(&mut g, &t, false), Err(EaselRefusal::NoMaterial), "4x3 needs 2 dye");
+    assert_eq!(easel_write(&mut canvas(0, 5), &t, false), Err(EaselRefusal::NoMaterial), "no painting");
+    assert_eq!(easel_write(&mut canvas(1, 0), &t, false), Err(EaselRefusal::NoMaterial), "no dye");
+    // the wrong item in a slot is not a canvas
+    let mut wrong = canvas(1, 5);
+    wrong[0] = Some(ItemStack::new(280, 1, 0));
+    assert_eq!(easel_write(&mut wrong, &t, false), Err(EaselRefusal::NoMaterial));
+    let mut full = canvas(1, 5);
+    full[2] = Some(painting().to_stack());
+    assert_eq!(easel_write(&mut full, &t, false), Err(EaselRefusal::OutputFull));
+    assert_eq!(easel_write(&mut canvas(1, 5), &painting_of(5, 5), false), Err(EaselRefusal::BadSize));
+    assert_eq!(easel_write(&mut canvas(1, 5), &painting_of(0, 1), false), Err(EaselRefusal::BadSize));
+    assert_eq!(easel_write(&mut [], &t, false), Err(EaselRefusal::NoMaterial));
+    // a refusal changes nothing
+    let mut g = canvas(1, 1);
+    let before = format!("{g:?}");
+    let _ = easel_write(&mut g, &t, false);
+    assert_eq!(format!("{g:?}"), before);
+}
+
+#[test]
+fn a_creative_player_pays_nothing_and_needs_no_inputs() {
+    let mut g = canvas(0, 0);
+    assert_eq!(easel_write(&mut g, &painting(), true), Ok(()));
+    assert!(g[0].is_none() && g[1].is_none());
+    assert_eq!(PaintingTag::from_stack(g[2].as_ref().unwrap()), Some(painting()));
+    // the checks that are not about cost stay
+    assert_eq!(easel_write(&mut canvas(0, 0), &painting_of(7, 7), true), Err(EaselRefusal::BadSize));
+    let mut full = canvas(0, 0);
+    full[2] = Some(painting().to_stack());
+    assert_eq!(easel_write(&mut full, &painting(), true), Err(EaselRefusal::OutputFull));
+}
+
+#[test]
+fn the_easel_menu_takes_a_painting_and_dye_only_and_gives_everything_back() {
+    use crate::inventory::PlayerInventory;
+    use crate::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
+    let mut inv = PlayerInventory::default();
+    let mut menu = PlayerMenu::new(MenuKind::Easel(1, 2, 3));
+    assert_eq!((menu.grid.len(), menu.slots(), menu.main_start()), (3, 39, 3));
+    inv.items[0] = Some(ItemStack::new(PAINTING_ITEM, 3, 0));
+    inv.items[1] = Some(ItemStack::new(DYE_ITEM, 6, 1));
+    inv.items[2] = Some(ItemStack::new(1, 10, 0));
+    {
+        let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+        // hotbar 0 is menu slot 30: the whole stack of paintings goes into slot 0 (no one-item limit)
+        m.click(30, 0, 0);
+        m.click(0, 0, 0);
+        // dye (slot 31) into slot 1; the painting cannot go there, the dye cannot go into slot 0
+        m.click(31, 0, 0);
+        m.click(1, 0, 0);
+        // stone into the canvas slot or the output: refused (it stays on the cursor, then goes back)
+        m.click(32, 0, 0);
+        m.click(0, 0, 0);
+        m.click(2, 0, 0);
+        m.click(32, 0, 0);
+    }
+    assert_eq!(menu.grid[0].as_ref().map(|s| (s.id, s.size)), Some((PAINTING_ITEM, 3)));
+    assert_eq!(menu.grid[1].as_ref().map(|s| (s.id, s.size)), Some((DYE_ITEM, 6)));
+    assert!(menu.grid[2].is_none());
+    assert_eq!(inv.items[2].as_ref().map(|s| (s.id, s.size)), Some((1, 10)), "the stone is back");
+    // the written painting leaves by shift-click; a shift-clicked painting and dye go to their slots, stone to the hotbar and back
+    menu.grid[2] = Some(painting().to_stack());
+    inv.items[3] = Some(ItemStack::new(PAINTING_ITEM, 2, 0));
+    inv.items[4] = Some(ItemStack::new(DYE_ITEM, 1, 1));
+    {
+        let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+        m.click(2, 0, 1);
+        m.click(33, 0, 1);
+        m.click(34, 0, 1);
+    }
+    assert!(menu.grid[2].is_none());
+    assert!(inv.items.iter().flatten().any(|s| s.id == CUSTOM_PAINTING));
+    assert_eq!(menu.grid[0].as_ref().map(|s| s.size), Some(5), "merged into the canvas slot");
+    assert_eq!(menu.grid[1].as_ref().map(|s| s.size), Some(7), "merged into the dye slot");
+    // closing gives all three back
+    menu.grid[2] = Some(painting().to_stack());
+    let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+    m.close();
+    let dropped: Vec<i32> = m.events.iter().filter_map(|e| if let MenuEvent::Drop(s) = e { Some(s.id) } else { None }).collect();
+    assert_eq!(dropped, vec![PAINTING_ITEM, DYE_ITEM, CUSTOM_PAINTING]);
+}

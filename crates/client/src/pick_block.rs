@@ -182,6 +182,8 @@ pub fn entity_pick(e: &Entity) -> Option<Pick> {
     match e {
         Entity::Hanging(h) => match &h.kind {
             HangingKind::Painting { .. } => plain(321),
+            // (CUSTOM-ART: the pick carries no tag, so a bare Custom Painting would be an empty canvas: nothing is picked)
+            HangingKind::CustomPainting { .. } => None,
             HangingKind::LeashKnot => plain(420),
             HangingKind::ItemFrame { item: None, .. } => plain(389),
             // the displayed stack: `var4 = true` whatever the item says

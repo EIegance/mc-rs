@@ -52,6 +52,7 @@ mc-voice = { version = "0.1.0", path = "../mc-voice" }
 lewton = "0.10.2"
 # CUSTOM-ART discs: the Disc Lathe's audio pipeline (decode, resample, loudness, Ogg Vorbis encode) and the system's file picker
 mc-disc-audio = { version = "0.1.0", path = "../disc-audio" }
+mc-art-image = { version = "0.1.0", path = "../art-image" }
 rfd = "0.17.2"
 mc-server = { version = "0.1.0", path = "../mc-server" }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
