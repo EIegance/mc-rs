@@ -19,7 +19,8 @@ spectator|sp|3` is refused as in vanilla; nothing is sent that vanilla would not
   leaves a spectator out of every area query: no pressure plate or tripwire, no arrow hit, no blast, no push, no pickup of items or orbs
   (`player_collide_entities` returns at once). Mobs do not target it (invulnerable).
 - Client: hotbar, status bars, experience and held item hidden, crosshair kept; the wheel sets the fly speed (a fifth per notch, 0.01 to 0.5;
-  the server resends 0.05 on the next mode change); inventory key and drop key do nothing.
+  the server resends 0.05 on the next mode change); the fly speed scales the vertical flight too (a jump or sneak step is 0.15 at the
+  default 0.05, times fly speed / 0.05); inventory key and drop key do nothing.
 - Tab list: `MCRS|Spec` (mc-net `spec_channel`) carries the names of the spectators online to every player when the set changes and to a player
   who joins; the tab list shows them last, in grey (`§7`). Nothing is sent while nobody is a spectator.
 - Saved: `playerGameType` 3 in the player data (no format change; an older world's players read as before). Read with the switch off it is
