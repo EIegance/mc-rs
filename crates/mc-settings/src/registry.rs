@@ -1208,6 +1208,26 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla.")
         .at(U::Server, "Mobs"),
+    tog("deep-mob-cap", MobRules, "Deep Mob Cap", "true", Restart)
+        .dedicated()
+        .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-monsters", MobRules, "Deep Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-animals", MobRules, "Deep Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-ambient", MobRules, "Deep Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-water", MobRules, "Deep Water Mob Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()
