@@ -3758,6 +3758,20 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (occlusion::GRAPH_TESTED.load(Ordering::Relaxed), occlusion::GRAPH_CULLED.load(Ordering::Relaxed)),
             exact: true,
         }),
+        // PERF-ENT-FARM: `MC_GFX_DIFF=entity_skip:2000:7` draws random cameras with the hidden entities that `occlusion::skip_safe` allows drawn dry
+        // and not drawn at all (both hiding rules as the run has them). The counts are (entities judged, entities skipped)
+        "entity_skip" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entities",
+            verb: "skipped",
+            set: |on| {
+                section_graph::set_sync(true);
+                occlusion::set_skip_suspended(!on);
+            },
+            counts: || (occlusion::SKIP_TESTED.load(Ordering::Relaxed), occlusion::SKIPPED.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // SOD-5: `MC_GFX_DIFF=vertex_palette:2000:7` draws random cameras with the 28-byte terrain vertices, then (after meshing the world again) with the
         // palette vertices, and compares the frames (a switch costs a remesh, so the two runs are not interleaved: see `palette_diff`)
         "vertex_palette" => Some(GfxToggle {

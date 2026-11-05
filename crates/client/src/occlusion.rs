@@ -357,11 +357,25 @@ pub struct Query<'a> {
     graph: bool,
     pub graph_tested: Cell<u32>,
     pub graph_culled: Cell<u32>,
+    /// PERF-ENT-FARM: entities judged for a skip this frame, and skipped (not drawn at all).
+    pub skip_tested: Cell<u32>,
+    pub skipped: Cell<u32>,
 }
 
 impl<'a> Query<'a> {
     pub fn new(src: &'a dyn Source, eye: [f64; 3]) -> Self {
-        Self { src, eye, tested: Cell::new(0), culled: Cell::new(0), ray: true, graph: false, graph_tested: Cell::new(0), graph_culled: Cell::new(0) }
+        Self {
+            src,
+            eye,
+            tested: Cell::new(0),
+            culled: Cell::new(0),
+            ray: true,
+            graph: false,
+            graph_tested: Cell::new(0),
+            graph_culled: Cell::new(0),
+            skip_tested: Cell::new(0),
+            skipped: Cell::new(0),
+        }
     }
 
     /// SOD-9: which of the two rules decide (C1's line of sight, the section graph's walk); both false hides nothing.
@@ -396,14 +410,19 @@ impl<'a> Query<'a> {
     /// Whether the box `b` (min x y z, max x y z) is certainly not visible from the eye.
     pub fn is_hidden(&self, b: [f64; 6]) -> bool {
         self.tested.set(self.tested.get() + 1);
-        let mut budget = BUDGET;
-        // (the section looked at last: the cells of one line of sight mostly share one)
-        let mut cache: Cache<'a> = ((i32::MIN, 0, 0), None);
-        let hidden = self.hidden_box(&mut cache, b, 0, &mut budget);
+        let hidden = self.proof(b);
         if hidden {
             self.culled.set(self.culled.get() + 1);
         }
         hidden
+    }
+
+    /// The proof of [`Query::is_hidden`], not counted.
+    fn proof(&self, b: [f64; 6]) -> bool {
+        let mut budget = BUDGET;
+        // (the section looked at last: the cells of one line of sight mostly share one)
+        let mut cache: Cache<'a> = ((i32::MIN, 0, 0), None);
+        self.hidden_box(&mut cache, b, 0, &mut budget)
     }
 
     fn hidden_box(&self, cache: &mut Cache<'a>, b: [f64; 6], depth: u32, budget: &mut i32) -> bool {
@@ -624,6 +643,22 @@ impl<'a> Query<'a> {
         }
     }
 
+    /// PERF-ENT-FARM: whether the entity is certainly hidden together with everything its renderer could draw (model parts, shadow, fire:
+    /// [`skip_bounds`]) and its renderer leaves nothing a later draw reads ([`skip_safe`]): then it is not drawn at all, not even dry. Asked
+    /// before [`Query::hides_entity`]; false means "ask that". The section graph's walk is asked first (a few slot reads), C1's proof after it.
+    pub fn skips_entity(&self, e: &mc_core::entity::Entity, partial: f32, target: Option<u64>) -> bool {
+        if !skip_active() || !skip_safe(e, target) {
+            return false;
+        }
+        let Some(b) = skip_bounds(e, partial) else { return false };
+        self.skip_tested.set(self.skip_tested.get() + 1);
+        let hidden = (self.graph && self.src.unreached(b)) || (self.ray && self.proof(b));
+        if hidden {
+            self.skipped.set(self.skipped.get() + 1);
+        }
+        hidden
+    }
+
     /// Whether the block entity at `pos` is certainly hidden (chests, ender chests, signs, skulls).
     pub fn hides_block_entity(&self, e: &mc_core::block_entity::BlockEntity, pos: (i32, i32, i32)) -> bool {
         if !block_entity_eligible(e) {
@@ -658,7 +693,106 @@ impl Drop for Query<'_> {
         CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
         GRAPH_TESTED.fetch_add(self.graph_tested.get() as u64, Ordering::Relaxed);
         GRAPH_CULLED.fetch_add(self.graph_culled.get() as u64, Ordering::Relaxed);
+        SKIP_TESTED.fetch_add(self.skip_tested.get() as u64, Ordering::Relaxed);
+        SKIPPED.fetch_add(self.skipped.get() as u64, Ordering::Relaxed);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PERF-ENT-FARM: hidden entities that are not drawn at all
+
+/// Held back by the differential test (`MC_GFX_DIFF=entity_skip`): the entities are drawn dry instead (C1 / SOD-9 as before).
+static SKIP_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Entities judged for a skip and skipped since the start (the differential test and the benchmark read them).
+pub static SKIP_TESTED: AtomicU64 = AtomicU64::new(0);
+pub static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Holds the skip back (true) or lets it work again; for the differential test only.
+pub fn set_skip_suspended(on: bool) {
+    SKIP_SUSPENDED.store(on, Ordering::Relaxed);
+}
+
+/// `MC_ENTITY_SKIP` (`on` / `off`; anything else: the default): whether hidden entities are skipped. On in a performance-layer build, off
+/// in the faithful build (whose occlusion culling is off too). The debugging aids of the dry draw (`MC_OCC_FORCE_DRY`, `MC_OCC_ONLY_IDS`,
+/// `MC_OCC_AUDIT`) turn it off: they look at dry draws.
+pub fn skip_parse(env: Option<&str>) -> bool {
+    let default = cfg!(feature = "perf-layer");
+    match env.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) if matches!(v.as_str(), "on" | "1" | "true" | "yes") => true,
+        Some(v) if matches!(v.as_str(), "off" | "0" | "false" | "no") => false,
+        _ => default,
+    }
+}
+
+fn skip_active() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        skip_parse(std::env::var("MC_ENTITY_SKIP").ok().as_deref()) && !force_dry() && only_ids().is_none() && !crate::occlusion_audit::enabled()
+    });
+    on && !SKIP_SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// Whether the entity's renderer, run dry, leaves nothing that a later draw of the frame reads, so that not running it at all draws the same
+/// frame (what a hidden entity changes is then only its own pixels, which are hidden). The kinds are those whose renderer sets every pose of
+/// its model from the entity and restores the GL state it changes, with nothing kept across draws; left out: the enderman (its renderer's
+/// shared `Random`), the slimes and magma cubes (the translucent pass leaves `GL_NORMALIZE` on), the horse (its animation progresses and
+/// layered textures are kept by the renderer), the wither and the dragon (they set the boss bar), players, items and every other kind.
+/// Left out too: a mob with a custom name (its tag can show through walls), a leashed one (the lead), a rider or a vehicle (the other's
+/// pose), stuck arrows, and the entity the view ray points at (its name tag).
+pub fn skip_safe(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
+    use mc_core::entity::{Entity, MobKind as K};
+    let (b, l) = match e {
+        Entity::PathMob(m)
+            if matches!(
+                m.kind,
+                K::Zombie
+                    | K::ZombiePigman
+                    | K::Skeleton
+                    | K::Creeper
+                    | K::Spider
+                    | K::CaveSpider
+                    | K::Cow
+                    | K::MushroomCow
+                    | K::Pig
+                    | K::Sheep
+                    | K::Chicken
+                    | K::Squid
+                    | K::Witch
+                    | K::Blaze
+                    | K::Silverfish
+                    | K::Villager
+                    | K::Wolf
+                    | K::Ocelot
+                    | K::IronGolem
+                    | K::SnowGolem
+                    | K::Ghast
+            ) =>
+        {
+            (&m.base, &m.living)
+        }
+        Entity::Bat(m) => (&m.base, &m.living),
+        _ => return false,
+    };
+    !b.removed && b.rider.is_none() && b.vehicle.is_none() && !l.leashed && l.custom_name.is_empty() && l.stuck_arrows == 0 && target != Some(b.id)
+}
+
+/// The bounds of everything a skipped entity's renderer could draw: the model parts' bounds ([`entity_bounds`]) and its shadow (the top faces
+/// of the blocks under it that `render_shadow` darkens: the cells within the shadow's size round the interpolated position, from the floor
+/// of `y + height / 2 - size` up). The fire is inside the model's bounds.
+pub fn skip_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]> {
+    let mut r = entity_bounds(e, partial)?;
+    let (size, _) = crate::entity_render::shadow_of(e);
+    if size > 0.0 {
+        let p = crate::entity_render::position(e, partial);
+        let s = size as f64;
+        let py = p.1 + e.base().height as f64 / 2.0;
+        let shadow = [p.0 - s - 1.0, (py - s).floor() - 0.05, p.2 - s - 1.0, p.0 + s + 1.0, py.floor() + 0.1, p.2 + s + 1.0];
+        for a in 0..3 {
+            r[a] = r[a].min(shadow[a]);
+            r[a + 3] = r[a + 3].max(shadow[a + 3]);
+        }
+    }
+    Some(r)
 }
 
 /// The block entities whose model parts are tested: chests, ender chests, signs and skulls.
@@ -1071,5 +1205,112 @@ mod tests {
         }
         let map = OpaqueMap { w: 4, h: 4, holes };
         assert!(FaceMasks::scan(&quad_buffer(&[top]), &map).is_none());
+    }
+
+    // PERF-ENT-FARM
+
+    #[test]
+    fn only_mobs_whose_renderer_leaves_nothing_behind_may_be_skipped() {
+        for line in ["zombie 10 64 10", "skeleton 10 64 10", "creeper 10 64 10", "spider 10 64 10", "pig 10 64 10", "sheep 10 64 10", "bat 10 64 10", "villager 10 64 10"] {
+            assert!(skip_safe(&entity(line), None), "{line} may be skipped");
+        }
+        for line in [
+            "enderman 10 64 10 block=2", // the renderer's shared Random
+            "slime 10 64 10 size=2",     // leaves GL_NORMALIZE on
+            "horse 10 64 10",            // keeps animation tracks
+            "wither 10 64 10",           // the boss bar
+            "player 10 64 10",
+            "item 10 64 10 id=1 count=1",
+            "pig 10 64 10 cname=Wilbur", // a name that may show through walls
+        ] {
+            assert!(!skip_safe(&entity(line), None), "{line} is never skipped");
+        }
+        let z = entity("zombie 10 64 10");
+        let id = z.base().id;
+        assert!(!skip_safe(&z, Some(id)), "the entity the view ray points at keeps its name tag");
+        assert!(skip_safe(&z, Some(id + 1)));
+        let with = |f: &dyn Fn(&mut mc_core::entity::PathMob)| {
+            let mut e = entity("zombie 10 64 10");
+            if let mc_core::entity::Entity::PathMob(m) = &mut e {
+                f(m);
+            }
+            skip_safe(&e, None)
+        };
+        assert!(!with(&|m| m.living.leashed = true));
+        assert!(!with(&|m| m.base.rider = Some(99)));
+        assert!(!with(&|m| m.base.vehicle = Some(99)));
+        assert!(!with(&|m| m.living.stuck_arrows = 2));
+        assert!(!with(&|m| m.base.removed = true));
+    }
+
+    #[test]
+    fn the_skip_bounds_hold_the_model_bounds_and_the_shadow_under_the_mob() {
+        for line in ["zombie 10.3 64 10.7", "spider 10.5 64.5 10.5", "chicken 3.9 70 -4.2", "bat 10 64 10", "cow 0.2 63.9 -0.1"] {
+            let e = entity(line);
+            let (m, s) = (entity_bounds(&e, 0.5).unwrap(), skip_bounds(&e, 0.5).unwrap());
+            for a in 0..3 {
+                assert!(s[a] <= m[a] && s[a + 3] >= m[a + 3], "{line}: {s:?} holds {m:?}");
+            }
+            // every top face the shadow can darken: the cells round the position, from the floor of y + height / 2 - size up to y + height / 2
+            let (size, _) = crate::entity_render::shadow_of(&e);
+            if size > 0.0 {
+                let p = crate::entity_render::position(&e, 0.5);
+                let py = p.1 + e.base().height as f64 / 2.0;
+                let size = size as f64;
+                let (x0, x1) = ((p.0 - size).floor(), (p.0 + size).floor() + 1.0);
+                let (z0, z1) = ((p.2 - size).floor(), (p.2 + size).floor() + 1.0);
+                let (y0, y1) = ((py - size).floor(), py.floor() + 0.015625);
+                assert!(s[0] <= x0 && s[3] >= x1 && s[2] <= z0 && s[5] >= z1 && s[1] <= y0 && s[4] >= y1, "{line}: the shadow in {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_mob_is_skipped_only_when_its_shadow_is_hidden_too() {
+        let eye = [8.0, 80.0, 8.0];
+        set_skip_suspended(false);
+        if !skip_active() {
+            // (a faithful build: nothing is skipped)
+            assert!(!Query::new(&Walked(Grid::new(), vec![]), eye).with_rules(false, true).skips_entity(&entity("zombie 40.5 64 8.5"), 0.5, None));
+            return;
+        }
+        // a zombie on the floor of section y 4 (y 64), 32 blocks off: the walk reached only the eye's section; it is skipped
+        let zombie = entity("zombie 40.5 64 8.5");
+        let src = Walked(Grid::new(), vec![(0, 5, 0)]);
+        let q = Query::new(&src, eye).with_rules(false, true);
+        assert!(q.skips_entity(&zombie, 0.5, None));
+        assert_eq!((q.skip_tested.get(), q.skipped.get()), (1, 1));
+        // a spider whose model is in section y 4 and whose shadow falls on the floor of section y 3: with that section reached it is not skipped,
+        // but its model parts are still hidden (drawn dry)
+        let spider = entity("spider 40.5 64.9 8.5");
+        let src = Walked(Grid::new(), vec![(0, 5, 0), (2, 3, 0)]);
+        let q = Query::new(&src, eye).with_rules(false, true);
+        assert!(!q.skips_entity(&spider, 0.5, None));
+        assert!(q.hides_entity(&spider, 0.5));
+        let src = Walked(Grid::new(), vec![(0, 5, 0)]);
+        assert!(Query::new(&src, eye).with_rules(false, true).skips_entity(&spider, 0.5, None));
+        // a kind that is never skipped is not judged
+        let q = Query::new(&src, eye).with_rules(false, true);
+        assert!(!q.skips_entity(&entity("enderman 40.5 64 8.5 block=2"), 0.5, None));
+        assert_eq!(q.skip_tested.get(), 0);
+        // the ray rule: a whole floor between the eye and the mob hides it and its shadow; with no rule on, nothing is skipped
+        let mut g = Grid::new();
+        g.floor(70, -40..80, -40..60);
+        assert!(Query::new(&g, eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
+        assert!(!Query::new(&g, eye).with_rules(false, false).skips_entity(&zombie, 0.5, None));
+        // in the open: not skipped
+        assert!(!Query::new(&Grid::new(), eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
+        // held back (the differential test): never skipped
+        set_skip_suspended(true);
+        assert!(!Query::new(&g, eye).with_rules(true, false).skips_entity(&zombie, 0.5, None));
+        set_skip_suspended(false);
+    }
+
+    #[test]
+    fn the_skip_switch_parses() {
+        let d = cfg!(feature = "perf-layer");
+        assert_eq!(skip_parse(None), d);
+        assert!(skip_parse(Some("on")) && !skip_parse(Some(" OFF ")));
+        assert_eq!(skip_parse(Some("maybe")), d);
     }
 }

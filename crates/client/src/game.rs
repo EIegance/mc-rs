@@ -4215,6 +4215,11 @@ impl Game {
         let draw = |ctx: &mut Ctx, e: &Entity| {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
+            // (PERF-ENT-FARM: hidden with its shadow, and a renderer that leaves nothing behind: not drawn at all, not even dry)
+            if occlusion.as_ref().is_some_and(|q| q.skips_entity(e, partial, view.target)) {
+                crate::flight::stage_add(crate::flight::Stage::EntSkip, 1);
+                return;
+            }
             if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
                 crate::flight::stage_add(crate::flight::Stage::EntDry, 1);
@@ -4368,6 +4373,8 @@ impl Game {
             crate::frame_log::count("#occ_culled", q.culled.get() as u64);
             crate::frame_log::count("#entgraph_tested", q.graph_tested.get() as u64);
             crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
+            crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
+            crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
         }
         unsafe {
             if culling {
