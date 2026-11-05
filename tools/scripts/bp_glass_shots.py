@@ -40,6 +40,8 @@ VIEWS = {
     "pond_under": (91.5, 2.6, 4.5, 0, -50),  # inside the water under the sheet, looking up at the hole and the ice
     "tank_side": (89.0, 6.5, 15.0, 0, 0),    # outside the tank, looking through its side at the ice cube and the ice in the top layer
     "tank_in": (87.0, 6.5, 19.5, 0, 0),      # inside the tank, looking at the ice cube
+    "shelf_low": (36.0, 6.0, 25.0, -90, 22),  # the shelf pond (x 40..49) from the west at a shallow angle: air pocket under the shelf, notch in the wall
+    "shelf_high": (44.5, 12.0, 25.0, 0, 70),  # the same from high above
     "tank_top": (88.5, 13.0, 14.0, 0, 50),   # above the tank: ice in the top layer and a block above the water
 }
 

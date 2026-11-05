@@ -1691,6 +1691,13 @@ def world_bpglass():
     w.fill(88, 6, 22, 89, 7, 23, 79)
     w.fill(84, 8, 18, 86, 8, 20, 79)
     w.fill(88, 9, 18, 89, 9, 19, 79)
+    # water over air (2026-11-04, "you can see where there is no water underneath"): a pond sunk into the ground (x 40..49, z 20..29): a 1-deep
+    # shelf (x 40..44, water y 3 only) with a 2 x 2 air pocket under it, next to the deep part (x 45..49, water y 1..3) with an air notch in its wall
+    w.fill(40, 3, 20, 44, 3, 29, 9)
+    w.fill(45, 1, 20, 49, 3, 29, 9)
+    w.fill(42, 2, 24, 43, 2, 25, 0)
+    w.fill(45, 2, 22, 45, 2, 23, 0)
+    w.fill(45, 1, 26, 46, 1, 27, 0)
     return w
 
 
