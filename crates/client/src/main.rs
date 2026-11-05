@@ -2728,6 +2728,7 @@ impl App {
             frame_log::span("chunk_pump", || g.pump_remote_chunks(ctx));
         }
         frame_log::count("#ticks", ticks.max(0) as u64);
+        flight::stage_add(flight::Stage::TickCount, ticks.max(0) as u64);
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
             frame_log::count("#hidden", 1);
@@ -2865,7 +2866,7 @@ impl App {
         self.frames += 1;
         self.run_menu_steps(event_loop);
         self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
-        flight::frame_end(frame_start.elapsed().as_micros() as u64);
+        flight::stage_add(flight::Stage::Body, frame_start.elapsed().as_micros() as u64);
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
             let mut ready = match self.game.as_ref() {
@@ -2984,7 +2985,10 @@ impl App {
         // (the Vulkan renderer's timestamps come from its own queries; the GL timer finds no GL functions loaded then)
         let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
         frame_log::count("#gpu_us", gpu_us);
+        flight::stage_add(flight::Stage::Gpu, gpu_us);
+        let limiter_at = std::time::Instant::now();
         self.limiter_wait_before_present(pace);
+        flight::stage_add(flight::Stage::Limiter, limiter_at.elapsed().as_micros() as u64);
         let swap_at = std::time::Instant::now();
         frame_log::span("swap", || match (self.gl.as_ref(), self.vk.as_ref()) {
             (Some(g), _) => {
@@ -2999,7 +3003,12 @@ impl App {
         // (`emu_thread`: the emulator worker's share of the frame that was just submitted; PERF-GEN: only the frame log reads these, so a run
         // without `MC_FRAME_LOG` neither locks the terrain's statistics nor reads the worker's)
         let logging = frame_log::enabled();
-        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().filter(|_| logging).and_then(|v| v.take_emu_stats()) {
+        // (PERF-FLIGHT-1104: the flight recorder reads the worker's and the renderer's figures every frame, a few atomics)
+        let recording = flight::enabled();
+        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().filter(|_| logging || recording).and_then(|v| v.take_emu_stats()) {
+            flight::stage_add(flight::Stage::RtBusy, worker_us);
+            flight::stage_add(flight::Stage::EmuWait, wait_us);
+            flight::stage_add(flight::Stage::EmuSyncs, syncs);
             frame_log::count("#emu_worker_us", worker_us);
             frame_log::count("#emu_wait_us", wait_us);
             frame_log::count("#emu_syncs", syncs);
@@ -3017,8 +3026,16 @@ impl App {
             frame_log::count("#translucent_ordered", ordered);
         }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
+        if let Some(t) = self.vk.as_ref().filter(|_| recording).map(|v| v.take_render_times()) {
+            flight::stage_add(flight::Stage::RtFence, t[0]);
+            flight::stage_add(flight::Stage::RtAcquire, t[1]);
+            flight::stage_add(flight::Stage::RtSubmit, t[2]);
+            flight::stage_add(flight::Stage::RtPresent, t[3]);
+        }
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
+        let limiter_at = std::time::Instant::now();
         self.sync_frame_rate(pace);
+        flight::stage_add(flight::Stage::Limiter, limiter_at.elapsed().as_micros() as u64);
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
         self.update_paused();
         frame_log::count("#bt", bench::tick_index());
@@ -3028,6 +3045,7 @@ impl App {
         if bench::finished() {
             event_loop.exit();
         }
+        flight::frame_end(frame_start.elapsed().as_micros() as u64);
         frame_log::end_frame();
     }
 
@@ -5097,6 +5115,14 @@ fn main() {
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();
+    // (PERF-FLIGHT-1104, a test hook: `MC_FLIGHT_SAVE_AT_EXIT=1` writes the flight record when the program ends, for the headless runs)
+    if std::env::var_os("MC_FLIGHT_SAVE_AT_EXIT").is_some() {
+        let stem = flight::next_stem(&game_dir_for_scene, "-exit");
+        match flight::write(&stem, "saved at exit (MC_FLIGHT_SAVE_AT_EXIT)", "(exit)") {
+            Ok(p) => eprintln!("[flight] saved at exit: {}", p.display()),
+            Err(e) => eprintln!("[flight] could not save at exit: {e}"),
+        }
+    }
     frame_log::finish();
     #[cfg(feature = "perf-probe")]
     profile::finish();

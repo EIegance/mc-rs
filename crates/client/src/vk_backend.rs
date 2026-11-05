@@ -553,7 +553,8 @@ mod real {
         let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
         let options = RendererOptions {
             validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
-            gpu_timer: std::env::var_os("MC_GPU_TIMER").is_some(),
+            // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
+            gpu_timer: std::env::var_os("MC_GPU_TIMER").is_some() || (!offscreen && crate::flight::enabled()),
             want: PresentWant::from_flags(true, uncapped),
         };
         let renderer = if offscreen {
@@ -985,6 +986,12 @@ mod real {
             let s = render_vk::emu::active()?.take_thread_stats()?;
             Some((s.worker_ns / 1000, s.wait_ns / 1000, s.syncs, s.worker_cycles))
         }
+
+        /// The renderer's blocking calls since the last call, microseconds: the frame slot's fence wait, the image acquire, the submit, the
+        /// present (PERF-FLIGHT-1104; on the render thread with `emu_thread`).
+        pub fn take_render_times(&self) -> [u64; 4] {
+            render_vk::frame_times::take()
+        }
     }
 
     impl Drop for VkState {
@@ -1272,6 +1279,10 @@ mod none {
         }
 
         pub fn take_emu_stats(&self) -> Option<(u64, u64, u64, u64)> {
+            match *self {}
+        }
+
+        pub fn take_render_times(&self) -> [u64; 4] {
             match *self {}
         }
     }

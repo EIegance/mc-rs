@@ -6,7 +6,8 @@
 //! - every packet in and out: id, size, and a short decoded summary (not for the big ones, e.g. chunk data);
 //! - events: health changes with their source, hurt-shake triggers, the client's own block placements and digs, sounds, input events,
 //!   port diagnostics and panics;
-//! - the frame times (microseconds per frame);
+//! - the frame times (microseconds per frame) and where each frame's time went (PERF-FLIGHT-1104: the main thread's stages, the render
+//!   thread's, the GPU, and the limiter's deliberate sleep, which is not work);
 //! - for the last ~2 seconds, every entity draw: id, type, position, yaw, the lightmap coordinates it was drawn with, the draw order in
 //!   the frame; the GL state (lighting, normal rescale, texture, colour) of each draw only for the capture frame (F3 + R makes the frame it
 //!   is pressed in read it back; the always-on record copies a compact tuple and never queries GL, which cost 1.7 ms CPU per frame).
@@ -201,6 +202,90 @@ impl EntityRing {
     }
 }
 
+/// The parts of a frame the recorder keeps the time of (microseconds, except the counts). The main thread's stages are wall-clock times of the
+/// code, waits inside it included (the stage that waits says so: `EmuWait` is the part of the main thread's time spent waiting for the
+/// emulator's worker, inside whichever of `World` / `Gui` / `Swap` it happened). `World` holds `Cull`, `Terrain`, `Entities` and `Particles`;
+/// `Ticks` holds `NetTick`. The render thread's figures (`Rt*`) and `Gpu` are those that were taken in this frame, not of its own picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Stage {
+    /// All the client ticks of the frame (the network's packets are applied in them).
+    Ticks,
+    NetTick,
+    ChunkPump,
+    World,
+    Cull,
+    Terrain,
+    Entities,
+    Particles,
+    Gui,
+    /// The buffer swap: with the render thread, queueing the frame's end and waiting until the frame before it is on the screen.
+    Swap,
+    /// The frame limiter's sleeps (deliberate; taken out of the frame's work).
+    Limiter,
+    /// The main thread's waits for the emulator's worker at sync points, and how many sync points there were.
+    EmuWait,
+    EmuSyncs,
+    /// The emulator worker's busy time (the render thread), and in it the renderer's waits: for the frame slot's fence (the GPU is behind),
+    /// for a swapchain image, the submit and the present.
+    RtBusy,
+    RtFence,
+    RtAcquire,
+    RtSubmit,
+    RtPresent,
+    /// The GPU time of the frames that finished (timestamp queries).
+    Gpu,
+    /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
+    Body,
+    /// The number of client ticks run in the frame.
+    TickCount,
+}
+
+/// The number of [`Stage`]s.
+pub const STAGES: usize = Stage::TickCount as usize + 1;
+/// The columns of the report, in [`Stage`] order.
+pub const STAGE_NAMES: [&str; STAGES] =
+    ["ticks", "net", "pump", "world", "cull", "terrain", "entities", "particles", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
+
+static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
+
+/// Adds `us` to `stage` of the current frame (the counts add one at a time). One relaxed load when the recorder is off.
+#[inline]
+pub fn stage_add(stage: Stage, us: u64) {
+    if enabled() {
+        STAGE_US[stage as usize].fetch_add(us.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+    }
+}
+
+/// The stage a `frame_log` span of this name belongs to, if the recorder keeps it.
+#[inline]
+pub fn stage_of(name: &str) -> Option<Stage> {
+    Some(match name {
+        "ticks" => Stage::Ticks,
+        "net_tick" => Stage::NetTick,
+        "chunk_pump" => Stage::ChunkPump,
+        "world" => Stage::World,
+        "cull" => Stage::Cull,
+        "terrain" => Stage::Terrain,
+        "entities" => Stage::Entities,
+        "particles" => Stage::Particles,
+        "gui" => Stage::Gui,
+        "swap" => Stage::Swap,
+        _ => return None,
+    })
+}
+
+/// One frame of the record: when it ended, its work (start to end with the limiter's sleep taken out), the whole time, the time since the
+/// previous frame's start, and the stages.
+#[derive(Clone, Copy, Default)]
+struct FrameRec {
+    ms: u32,
+    work: u32,
+    total: u32,
+    period: u32,
+    st: [u32; STAGES],
+}
+
 struct Flight {
     start: Instant,
     tick: i32,
@@ -215,7 +300,11 @@ struct Flight {
     /// The time of the frame's start (milliseconds), so that an entity draw needs no clock read.
     frame_ms: u32,
     /// (ms since start, frame time in microseconds)
-    frames: Vec<(u32, u32)>,
+    frames: Vec<FrameRec>,
+    /// When the frame before began (for the time between two frames).
+    last_begin: Option<Instant>,
+    /// The time from the previous frame's start to this one's.
+    pending_period: u32,
     frame_head: usize,
     frame_count: usize,
     /// When the last automatic dump (a panic) was written, and how many were.
@@ -285,7 +374,9 @@ pub fn configure(enabled: bool, seconds: u32, key: char) {
         entities: EntityRing::new(ENTITY_SECONDS as usize * 60 * ENTITIES_PER_FRAME as usize / 2),
         details: Vec::new(),
         frame_ms: 0,
-        frames: vec![(0, 0); s * 240],
+        frames: vec![FrameRec::default(); s * 240],
+        last_begin: None,
+        pending_period: 0,
         frame_head: 0,
         frame_count: 0,
         last_auto: None,
@@ -419,24 +510,38 @@ pub fn frame_begin() {
         return;
     }
     ENTITY_ORDER.store(0, Ordering::Relaxed);
+    for s in &STAGE_US {
+        s.store(0, Ordering::Relaxed);
+    }
     let detail = CAPTURE.load(Ordering::Relaxed);
     DETAIL_FRAME.store(detail, Ordering::Relaxed);
     with(|f| {
         f.frame = f.frame.wrapping_add(1);
         FRAME_NO.store(f.frame, Ordering::Relaxed);
         f.frame_ms = f.ms();
+        let now = Instant::now();
+        f.pending_period = f.last_begin.replace(now).map_or(0, |t| now.duration_since(t).as_micros().min(u32::MAX as u128) as u32);
         if detail {
             f.details.clear();
         }
     });
 }
 
-/// A frame ended after `micros` microseconds of work.
+/// A frame ended `micros` microseconds after it began (the swap done, the limiter's sleeps included): its work is that without the sleeps.
 pub fn frame_end(micros: u64) {
+    if !enabled() {
+        return;
+    }
+    let mut st = [0u32; STAGES];
+    for (o, s) in st.iter_mut().zip(&STAGE_US) {
+        *o = s.swap(0, Ordering::Relaxed);
+    }
+    let total = micros.min(u32::MAX as u64) as u32;
+    let work = total.saturating_sub(st[Stage::Limiter as usize]);
     with(|f| {
         let ms = f.ms();
         let cap = f.frames.len();
-        f.frames[f.frame_head] = (ms, micros.min(u32::MAX as u64) as u32);
+        f.frames[f.frame_head] = FrameRec { ms, work, total, period: f.pending_period, st };
         f.frame_head = (f.frame_head + 1) % cap;
         f.frame_count = (f.frame_count + 1).min(cap);
     });
@@ -538,6 +643,74 @@ pub fn write(stem: &Path, reason: &str, context: &str) -> std::io::Result<PathBu
     Ok(path)
 }
 
+/// The value at fraction `q` of the sorted values.
+fn quantile(sorted: &[u32], q: f64) -> u32 {
+    if sorted.is_empty() {
+        0
+    } else {
+        sorted[((sorted.len() - 1) as f64 * q) as usize]
+    }
+}
+
+/// The "frame stages" section: per column the average, median, p99 and max over the kept frames, the frames with client ticks against
+/// those without, where the waits are, and the last frames in full.
+fn write_stages(out: &mut String, recs: &[FrameRec]) {
+    let _ = writeln!(out, "\n== frame stages (PERF-FLIGHT-1104; microseconds, wall-clock; emu_syncs and n_ticks are counts) ==");
+    if recs.is_empty() {
+        let _ = writeln!(out, "(no frames)");
+        return;
+    }
+    let _ = writeln!(out, "work = start of the frame to after the swap minus the limiter's sleeps; total = with them; gap = from the previous frame's start to this one's");
+    let _ = writeln!(out, "main thread: ticks (net inside), pump, world (cull, terrain, entities, particles inside), gui, swap; emu_wait = the part of those spent");
+    let _ = writeln!(out, "waiting for the render thread at sync points; rt_* = the render thread / renderer in the frames taken (busy, fence wait = the GPU is behind,");
+    let _ = writeln!(out, "acquire, submit, present); gpu = GPU time of the frames that finished (0: no timestamps); body = the frame up to the swap");
+    let col = |name: &str, get: &dyn Fn(&FrameRec) -> u32| {
+        let mut v: Vec<u32> = recs.iter().map(get).collect();
+        v.sort_unstable();
+        let avg = v.iter().map(|&x| x as u64).sum::<u64>() / v.len() as u64;
+        format!("  {name:<10} avg {avg:>7} median {:>7} p99 {:>7} max {:>7}", quantile(&v, 0.5), quantile(&v, 0.99), v[v.len() - 1])
+    };
+    let _ = writeln!(out, "{}", col("work", &|r| r.work));
+    let _ = writeln!(out, "{}", col("total", &|r| r.total));
+    let _ = writeln!(out, "{}", col("gap", &|r| r.period));
+    for (i, name) in STAGE_NAMES.iter().enumerate() {
+        let _ = writeln!(out, "{}", col(name, &|r| r.st[i]));
+    }
+    let ticking: Vec<&FrameRec> = recs.iter().filter(|r| r.st[Stage::TickCount as usize] > 0).collect();
+    let quiet: Vec<&FrameRec> = recs.iter().filter(|r| r.st[Stage::TickCount as usize] == 0).collect();
+    let avg = |v: &[&FrameRec], get: &dyn Fn(&FrameRec) -> u32| if v.is_empty() { 0 } else { v.iter().map(|r| get(r) as u64).sum::<u64>() / v.len() as u64 };
+    let _ = writeln!(
+        out,
+        "frames with client ticks: {} (avg work {}, ticks {}, net {}); without: {} (avg work {})",
+        ticking.len(),
+        avg(&ticking, &|r| r.work),
+        avg(&ticking, &|r| r.st[Stage::Ticks as usize]),
+        avg(&ticking, &|r| r.st[Stage::NetTick as usize]),
+        quiet.len(),
+        avg(&quiet, &|r| r.work)
+    );
+    let n = recs.len() as u64;
+    let sum = |i: Stage| recs.iter().map(|r| r.st[i as usize] as u64).sum::<u64>();
+    let work: u64 = recs.iter().map(|r| r.work as u64).sum::<u64>().max(1);
+    let pct = |v: u64| v * 100 / work;
+    let _ = writeln!(
+        out,
+        "waits inside the work (average per frame): emu_wait {} us ({} %), swap {} us ({} %; the render thread's present and the wait for the frame before), render thread: fence {} us, present {} us; limiter sleep (not work) {} us",
+        sum(Stage::EmuWait) / n,
+        pct(sum(Stage::EmuWait)),
+        sum(Stage::Swap) / n,
+        pct(sum(Stage::Swap)),
+        sum(Stage::RtFence) / n,
+        sum(Stage::RtPresent) / n,
+        sum(Stage::Limiter) / n
+    );
+    let _ = writeln!(out, "the last 120 frames (end ms, work, gap, then the columns {}):", STAGE_NAMES.join(" "));
+    for r in &recs[recs.len().saturating_sub(120)..] {
+        let cols: Vec<String> = r.st.iter().map(|v| v.to_string()).collect();
+        let _ = writeln!(out, "  {} {} {} {}", r.ms, r.work, r.period, cols.join(" "));
+    }
+}
+
 fn render(reason: &str, context: &str) -> Option<String> {
     // (a try-lock: a panic hook that fires while this thread holds the lock must not deadlock)
     let g = FLIGHT.try_lock().ok()?;
@@ -552,12 +725,13 @@ fn render(reason: &str, context: &str) -> Option<String> {
     let _ = writeln!(out, "\n== context ==\n{}", context.trim_end());
 
     // frame times
-    let mut times: Vec<(u32, u32)> = {
+    let recs: Vec<FrameRec> = {
         let cap = f.frames.len();
         let start = (f.frame_head + cap - f.frame_count) % cap;
-        (0..f.frame_count).map(|i| f.frames[(start + i) % cap]).filter(|(ms, _)| *ms >= from).collect()
+        (0..f.frame_count).map(|i| f.frames[(start + i) % cap]).filter(|r| r.ms >= from).collect()
     };
-    let _ = writeln!(out, "\n== frame times (microseconds of work per frame) ==");
+    let mut times: Vec<(u32, u32)> = recs.iter().map(|r| (r.ms, r.work)).collect();
+    let _ = writeln!(out, "\n== frame times (microseconds of work per frame: from the start of the frame to after the swap, the limiter's sleeps taken out) ==");
     if times.is_empty() {
         let _ = writeln!(out, "(no frames)");
     } else {
@@ -581,6 +755,8 @@ fn render(reason: &str, context: &str) -> Option<String> {
             let _ = writeln!(out, "  {}", row.join(" "));
         }
     }
+
+    write_stages(&mut out, &recs);
 
     // the timeline: ticks, packets and events merged by sequence number
     let mut lines: Vec<(u64, String)> = Vec::new();
@@ -663,6 +839,9 @@ pub fn on_crash(game_dir: &Path, message: &str) {
 mod tests {
     use super::*;
 
+    /// The recorder is one global: the tests that start it run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_ring_keeps_the_newest_lines_in_order() {
         let mut r: Ring<32> = Ring::new(3);
@@ -687,6 +866,40 @@ mod tests {
     }
 
     #[test]
+    fn the_stage_report_splits_a_frame_and_leaves_the_limiter_out_of_the_work() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(Path::new("flight-test-unused"));
+        // an empty record reports no frames and does not divide by zero
+        let mut s = String::new();
+        write_stages(&mut s, &[]);
+        assert!(s.contains("(no frames)"), "{s}");
+        for tick_frame in [true, false, false, true] {
+            frame_begin();
+            stage_add(Stage::World, 4000);
+            stage_add(Stage::Swap, 1500);
+            stage_add(Stage::EmuWait, 900);
+            stage_add(Stage::Limiter, 2000);
+            if tick_frame {
+                stage_add(Stage::Ticks, 3000);
+                stage_add(Stage::TickCount, 1);
+            }
+            frame_end(12_000);
+        }
+        let text = render("test", "").unwrap();
+        assert!(text.contains("== frame stages"), "{text}");
+        // 12000 us total, 2000 of them the limiter's sleep: 10000 of work
+        assert!(text.contains("work       avg   10000 median   10000"), "{text}");
+        assert!(text.contains("frames with client ticks: 2 (avg work 10000, ticks 3000, net 0); without: 2 (avg work 10000)"), "{text}");
+        assert!(text.contains("limiter sleep (not work) 2000 us"), "{text}");
+        // the stage names and the stage list stay in step
+        assert_eq!(STAGE_NAMES[Stage::TickCount as usize], "n_ticks");
+        assert_eq!(STAGE_NAMES[Stage::Gpu as usize], "gpu");
+        assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
+        assert_eq!(stage_of("mesh_upload"), None);
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
     fn letters_map_to_the_lwjgl_codes_and_back() {
         assert_eq!(letter_code('r'), Some(19));
         assert_eq!(letter_code('Q'), Some(16));
@@ -697,6 +910,7 @@ mod tests {
 
     #[test]
     fn entity_draws_are_kept_compact_and_the_gl_state_only_in_the_capture_frame() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let draw = |id: u64| EntityDraw { id, net: 7, label: Label::player("Steve"), pos: (1.5, 64.0, -2.25), rel: (0.5, -1.0, 3.0), yaw: 90.0, body_yaw: 45.0, level: 15728880 };
         init(Path::new("flight-test-unused"));
         assert!(enabled());
