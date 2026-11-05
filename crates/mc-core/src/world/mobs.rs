@@ -934,7 +934,7 @@ impl World {
             // the landing block's step sound (half volume, 0.75 pitch)
             let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
             if id > 0 && l.sends_sounds {
-                let s = &block::by_id(id).expect("registered").sounds;
+                let s = crate::bp_ext::bed::sounds_of(self.backports, id);
                 self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
             }
         }
@@ -1477,7 +1477,7 @@ impl World {
                             let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
                             let b = block::by_id(id).expect("registered");
                             let snow = self.get_block(x, y + 1, z) == 78;
-                            let s = if snow { &block::by_id(78).expect("registered").sounds } else { &b.sounds };
+                            let s = if snow { crate::bp_ext::bed::sounds_of(self.backports, 78) } else { crate::bp_ext::bed::sounds_of(self.backports, id) };
                             if snow || !b.material.props().liquid {
                                 if let Some(h) = l.horse.as_mut() {
                                     let ty = h.htype;

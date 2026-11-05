@@ -205,7 +205,7 @@ impl World {
             // the block at (y - 0.2 - lastYaw): the yaw in degrees where the y offset belongs
             let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2 - l.last_yaw as f64), floor_d(e.z));
             if id > 0 {
-                let s = &block::by_id(id).expect("registered").sounds;
+                let s = crate::bp_ext::bed::sounds_of(self.backports, id);
                 self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
             }
         }

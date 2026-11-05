@@ -69,7 +69,7 @@ impl World {
             self.entity_notify(EntityEvent::Sound { name, x, y, z, volume: 1.0f32, pitch: 1.0f32, except: None });
             let id = self.get_block(floor_d(p.base.x), floor_d(p.base.y - 0.2f32 as f64 - p.base.eye_height as f64), floor_d(p.base.z));
             if id > 0 {
-                let s = &crate::block::by_id(id).expect("registered").sounds;
+                let s = crate::bp_ext::bed::sounds_of(self.backports, id);
                 self.entity_notify(EntityEvent::Sound { name: s.step_sound, x, y, z, volume: s.volume * 0.5f32, pitch: s.pitch * 0.75f32, except: None });
             }
         }

@@ -956,6 +956,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_axe_ladder", BackportFixes, "Axe on Ladders", "Axes break ladders at their tool speed.")
         .integrated("bp-axe-ladder")
         .at(U::Backports, "Fixes"),
+    bp("bp_bed_wood", BackportFixes, "Wood Beds", "Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft.")
+        .integrated("bp-bed-wood")
+        .at(U::Backports, "Fixes"),
     bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
         .integrated("bp-pet-death")
         .at(U::Backports, "Fixes"),

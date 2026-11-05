@@ -219,3 +219,29 @@ fn stonecutter_and_observer_mine_like_stone_with_a_pickaxe() {
         assert_eq!(w0.tool_for(257, block), (1.0, false));
     }
 }
+
+#[test]
+fn a_bed_digs_at_the_axe_speed_with_the_switch_and_by_hand_without() {
+    // hardness 0.2 (1.6.4 and modern); a bed needs no tool to drop: by hand 1 / 0.2 / 30 (6 ticks), a wood axe 2 (3 ticks), an iron axe 6 (1 tick);
+    // without the switch an axe is no tool on a bed and digs by hand
+    let hardness = crate::block::by_id(26).expect("the bed").mining_time;
+    assert_eq!(hardness, 0.2f32);
+    for (on, held, tier, ticks) in [
+        (true, None, 1.0f32, 6u32),
+        (true, Some(271), 2.0, 3),
+        (true, Some(258), 6.0, 1),
+        (false, None, 1.0, 6),
+        (false, Some(271), 1.0, 6),
+        (false, Some(258), 1.0, 6),
+    ] {
+        let mut w = world(if on { Backports::all() } else { Backports::none() });
+        let mut p = w.new_server_player("digger", (0, 64, 0), 0, 2);
+        p.base.on_ground = true;
+        let sel = p.selected_slot as usize;
+        p.inventory.items[sel] = held.map(|id| ItemStack::new(id, 1, 0));
+        let speed = w.player_mining_speed_of(&p, 26);
+        assert_eq!(speed, tier / hardness / 30.0f32, "on {on} held {held:?}");
+        assert_eq!((1.0f32 / speed).round() as u32, ticks, "ticks on {on} held {held:?}");
+        assert!(World::player_can_mine_with(p.inventory.items[sel].as_ref(), 26), "the bed drops for any hand");
+    }
+}

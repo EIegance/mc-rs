@@ -6,6 +6,7 @@
 pub mod air;
 pub mod arrow;
 pub mod baby;
+pub mod bed;
 pub mod blocks;
 pub mod boats;
 pub mod building;

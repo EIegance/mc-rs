@@ -220,15 +220,13 @@ impl Interaction {
             }
             self.progress += world.client_player_mining_speed(b, x, y, z);
             // `if (miningSoundTimer % 4.0F == 0.0F) soundEngine.play(stepSound, x + 0.5F, ..., (volume + 1) / 8, pitch * 0.5)`
-            if self.sound_timer % 4.0f32 == 0.0f32 {
-                if let Some(blk) = mc_core::block::by_id(id) {
-                    let s = &blk.sounds;
-                    let hit = (s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32);
-                    // (played at once, as `tickBlockMining` does: the block's break sound comes after it in the same call)
-                    crate::sound::with(|e| e.play(hit.0, hit.1, hit.2, hit.3, hit.4, hit.5));
-                    #[cfg(test)]
-                    self.hits.push(hit);
-                }
+            if self.sound_timer % 4.0f32 == 0.0f32 && mc_core::block::by_id(id).is_some() {
+                let s = mc_core::bp_ext::bed::sounds_of(world.backports, id);
+                let hit = (s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32);
+                // (played at once, as `tickBlockMining` does: the block's break sound comes after it in the same call)
+                crate::sound::with(|e| e.play(hit.0, hit.1, hit.2, hit.3, hit.4, hit.5));
+                #[cfg(test)]
+                self.hits.push(hit);
             }
             self.sound_timer += 1.0f32;
             if self.progress >= 1.0 {

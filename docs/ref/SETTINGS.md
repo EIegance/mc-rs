@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 254 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 255 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -280,6 +280,7 @@ Every key of the settings registry: 254 rows on 8 pages, in registry order, one 
 | `bp_witch_sounds` | Witch Sounds | `on` | on / off | - | Live | - | Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them. |
 | `bp_hoe_speed` | Hoe Speeds | `on` | on / off | - | Next world | - | Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it. |
 | `bp_axe_ladder` | Axe on Ladders | `on` | on / off | - | Next world | - | Axes break ladders at their tool speed. |
+| `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |

@@ -40,12 +40,14 @@ pub enum Feature {
     AirRefill,
     /// Server-only: a dispenser facing an empty jukebox puts a music disc (a vanilla record or a Custom Disc) into it and it plays.
     DispenserJukebox,
+    /// Beds are wood (`bp_bed_wood`): the bed's sounds are the planks', and an axe digs it at its tier speed (flag bit 22: a client predicts both).
+    BedWood,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
-/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill and each new block); a client
+/// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill, bed wood and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 34] = [
+const TABLE: [(Feature, &str, Option<u8>); 35] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -80,6 +82,7 @@ const TABLE: [(Feature, &str, Option<u8>); 34] = [
     (Feature::DustDots, "bp_dust_dots", Some(20)),
     (Feature::AirRefill, "bp_air_refill", Some(21)),
     (Feature::DispenserJukebox, "bp_dispenser_jukebox", None),
+    (Feature::BedWood, "bp_bed_wood", Some(22)),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -93,10 +96,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 34] = {
-        let mut all = [Feature::GhastAim; 34];
+    pub const ALL: [Feature; 35] = {
+        let mut all = [Feature::GhastAim; 35];
         let mut i = 0;
-        while i < 34 {
+        while i < 35 {
             all[i] = TABLE[i].0;
             i += 1;
         }
