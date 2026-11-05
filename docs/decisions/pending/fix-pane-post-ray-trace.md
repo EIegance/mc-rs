@@ -12,3 +12,9 @@ Decisions:
   as bounding boxes (arm 7/16..9/16 wide, reaching the cell edge). The collision arm of a one-sided pane still stops at the
   cell centre (0.5), as 1.6.4 does; not changed.
 - No packet / format change, so no COMPAT bump (the flag bit 5 of the Ext v2 set already reaches the server and client).
+
+## Stained pane "double layer" (user 0.6.31)
+Checked on Azure (lavapipe, GL and Vulkan native, `tools/scripts/bp_glass_shots.py` views `pane_front`, `pane_angle`, `pane_behind`:
+lone pane, row of three, T joint). With `translucent_sort` on only the near sheet of the 2px pane shows from either side and no inner
+arm/post face shows at the joint (every quad of `stained_pane.rs` winds outward, so the back-face cull drops the far one). With it off
+the far sheet blends in (1.6.4's no-cull pass): that is the setting's off path, not changed. PNGs: U:/mcwt/reports/panes-a8ff.
