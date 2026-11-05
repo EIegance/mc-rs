@@ -248,8 +248,7 @@ fn a_custom_painting_that_does_not_fit_or_has_no_art_is_not_placed() {
     bad.nbt.as_mut().unwrap().get_compound_mut("CustomArt").unwrap().put("W", crate::nbt::Nbt::Int(9));
     assert!(!w.block_item_use_on(&mut p, &mut bad, 12, 66, 12, 3, 0.5, 0.5, 1.0));
     assert_eq!(hangers(&w).len(), 0);
-    // (a second painting over the first one's place is refused by the vanilla check - another hanging entity in the box - which needs the entity in the
-    // world's chunk sections; the server test covers it with real ticks)
+    // (the wall, the space and the other-hanging-entity checks are the vanilla ones, `hanging_can_survive_among`, unchanged)
 }
 
 #[test]
