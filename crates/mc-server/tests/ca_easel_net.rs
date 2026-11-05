@@ -352,6 +352,17 @@ fn a_custom_painting_on_a_wall_is_told_to_the_players_near_with_its_art_and_brea
     assert_eq!((p.x, p.y, p.z, p.facing, p.w, p.h, p.hash), (x, y + 2, z0, 2, 3, 2, HASH));
     let hanging_id = server.with_net(|_, w| w.entity_map.values().find_map(|e| if let Entity::Hanging(h) = e { Some((h.base.network_id, matches!(h.kind, HangingKind::CustomPainting { .. }))) } else { None }));
     assert_eq!(hanging_id, Some((p.id, true)), "the message names the entity's network id");
+    // a second Custom Painting over the same place is refused (another hanging entity is in the way): the item is kept
+    let tick = server.net().ticks + 1;
+    let mut again = None;
+    server.world_edit_at(tick, |w| {
+        again = Some(mc_server::handler::with_player(w, eid, |w, p| {
+            let mut stack = art.to_stack();
+            w.block_item_use_on(p, &mut stack, x, y + 2, z0, 2, 0.5, 0.5, 0.0);
+            stack.size
+        }));
+    });
+    assert_eq!(again, Some(1), "the wall space is taken");
     // the wall goes: at the next check the painting breaks, the clients are told it is removed, and the item with its art drops
     let from = sent(&mut server, a);
     let tick = server.net().ticks + 1;
