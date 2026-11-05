@@ -20,13 +20,15 @@ FEATURES = "mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimal
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("labels", nargs="+")
+    ap.add_argument("labels", nargs="*", help="LABEL or LABEL@K=V,K=V (that run's own environment)")
     ap.add_argument("--vm", default="azure")
     ap.add_argument("--rd", type=int, default=16)
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--keep-target", action="store_true")
     ap.add_argument("--only", default="", help="spots to run (space separated; the set-up always runs)")
     ap.add_argument("--perf", default="", help="spots to profile with perf record")
+    ap.add_argument("--diff", default="", help="screens scenes for entity_skip_diff.py (space separated), run before the spots")
+    ap.add_argument("--diff-n", type=int, default=200)
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
     sha = remote.snapshot_commit()
@@ -34,13 +36,26 @@ def main():
     tgt = f"$HOME/mcwt/target-{name}-farm"
     env = " ".join(shlex.quote(e) for e in a.env)
     pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}\n"
-    runs = pre + "\n".join(f"bash tools/scripts/farm_repro.sh \"$PWD\" \"{tgt}\" {shlex.quote(l)} {a.rd} {env}" for l in a.labels)
+    runs = [pre]
+    if a.diff:
+        runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+                    f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/farm-diff-{name}.txt")
+    labels = []
+    for l in a.labels:
+        label, _, kv = l.partition("@")
+        own = " ".join(shlex.quote(x) for x in kv.split(",") if x)
+        labels.append(label)
+        runs.append(f"bash tools/scripts/farm_repro.sh \"$PWD\" \"{tgt}\" {shlex.quote(label)} {a.rd} {env} {own}")
+    runs = "\n".join(runs)
     body = (f"cargo build -q --release -p client --bin mc-client -p mc-server --bin mc_serve --features {FEATURES} --target-dir \"{tgt}\"\n"
             f"set +e\n{runs}\n" + ("" if a.keep_target else f"rm -rf \"{tgt}\"\n"))
     job, rc = remote.run(a.vm, "farm", name, sha, body)
     out = remote.REPORTS
     out.mkdir(parents=True, exist_ok=True)
-    for l in a.labels:
+    if a.diff:
+        remote.scp_from(a.vm, f"mcwt/reports/farm-diff-{name}.txt", out / f"farm-diff-{name}.txt")
+        print(f"[farm] {out / f'farm-diff-{name}.txt'}")
+    for l in labels:
         try:
             remote.scp_from(a.vm, f"mcwt/perf-ent-farm/{l}/summary.txt", out / f"farm-{l}.txt")
             print(f"[farm] {out / f'farm-{l}.txt'}")
