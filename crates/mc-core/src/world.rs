@@ -193,11 +193,23 @@ pub struct MobCaps {
     pub monster_surface: i32,
     /// The pool of monsters (and spawn spots) under blocks; only with `split_monsters`. Default 70 (as `monster`).
     pub monster_underground: i32,
+    /// The third cap, for the Deep (`deep-mob-cap`; only in a world whose bounds reach below y 0): the Deep (y < 0) has its own caps below, counted
+    /// from the mobs standing in it and scaled by the chunks of the players in it; the part above is capped and scaled by the players above. False
+    /// (or a world without a Deep): the one pool of vanilla, deep band attempts for every player.
+    pub deep_cap: bool,
+    /// `monster` for the Deep; only with `deep_cap`. Default 70.
+    pub deep_monster: i32,
+    /// `creature` for the Deep. Default 10.
+    pub deep_creature: i32,
+    /// `ambient` for the Deep. Default 15.
+    pub deep_ambient: i32,
+    /// `water` for the Deep. Default 5.
+    pub deep_water: i32,
 }
 
 impl MobCaps {
-    /// Vanilla 1.6.4's caps, no split.
-    pub const VANILLA: MobCaps = MobCaps { monster: 70, creature: 10, ambient: 15, water: 5, split_monsters: false, monster_surface: 70, monster_underground: 70 };
+    /// Vanilla 1.6.4's caps, no split (the Deep cap is on but acts only in a world that has a Deep).
+    pub const VANILLA: MobCaps = MobCaps { monster: 70, creature: 10, ambient: 15, water: 5, split_monsters: false, monster_surface: 70, monster_underground: 70, deep_cap: true, deep_monster: 70, deep_creature: 10, deep_ambient: 15, deep_water: 5 };
     /// The values the extension keys accept (0 = that kind never spawns naturally; the top keeps `cap * chunks` far from overflow).
     pub const RANGE: std::ops::RangeInclusive<i32> = 0..=1000;
 
@@ -687,6 +699,9 @@ pub struct World {
     pub leader_uuids: HashMap<i32, (i64, i64)>,
     /// The data a group of horses shares while it is initialized (`HorseBaseEntity.Data`: type, variant).
     pub horse_group: Option<(i32, i32)>,
+    /// Unit tests of the natural spawner: every spawn attempt's category (as its enum index) and spot, in order.
+    #[cfg(test)]
+    pub(crate) spawn_trace: Vec<(usize, i32, i32, i32)>,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
     pub spawn_animals: bool,
     /// The extension `simulation-distance` (D1; vanilla has no such setting): the chunk radius around each player whose chunks get
@@ -1147,6 +1162,8 @@ impl World {
             hooks: None,
             next_network_id: 0,
             leader_uuids: HashMap::new(),
+            #[cfg(test)]
+            spawn_trace: Vec::new(),
             spawn_point: (0, 64, 0),
             spawn_prot: None,
             spawn_npcs: true,

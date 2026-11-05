@@ -1548,7 +1548,7 @@ impl Server {
 
     pub fn set_mob_caps(&mut self, caps: mc_core::world::MobCaps) -> mc_core::world::MobCaps {
         let c = |n: i32| n.clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end());
-        let caps = mc_core::world::MobCaps { monster: c(caps.monster), creature: c(caps.creature), ambient: c(caps.ambient), water: c(caps.water), monster_surface: c(caps.monster_surface), monster_underground: c(caps.monster_underground), ..caps };
+        let caps = mc_core::world::MobCaps { monster: c(caps.monster), creature: c(caps.creature), ambient: c(caps.ambient), water: c(caps.water), monster_surface: c(caps.monster_surface), monster_underground: c(caps.monster_underground), deep_monster: c(caps.deep_monster), deep_creature: c(caps.deep_creature), deep_ambient: c(caps.deep_ambient), deep_water: c(caps.deep_water), ..caps };
         self.world.mob_caps = caps;
         for o in self.net().others.iter_mut() {
             o.world.mob_caps = caps;
