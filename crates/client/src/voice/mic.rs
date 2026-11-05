@@ -23,6 +23,35 @@ pub fn input_device_names() -> Vec<String> {
     names
 }
 
+/// A microphone that is not one (headless runs and tests): the voice thread reads it like a device, in real time at 48 kHz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NullMic {
+    /// Digital silence.
+    Silence,
+    /// A quiet room on a microphone with a DC offset: the offset and a little noise (about -70 dBFS), the signal that pops when a gate cuts it.
+    Offset(f32),
+}
+
+static NULL_MIC: Mutex<Option<NullMic>> = Mutex::new(None);
+
+/// Makes the next [`MicInput::open`] a [`NullMic`] (`None`: the real device again). `MC_VOICE_NULL_MIC=silence` or `=offset` does the same for a
+/// whole run.
+#[allow(dead_code)] // (tests)
+pub fn set_null_mic(kind: Option<NullMic>) {
+    *NULL_MIC.lock().unwrap() = kind;
+}
+
+fn null_mic() -> Option<NullMic> {
+    if let Some(k) = *NULL_MIC.lock().unwrap() {
+        return Some(k);
+    }
+    match std::env::var("MC_VOICE_NULL_MIC").ok().as_deref() {
+        Some("silence") => Some(NullMic::Silence),
+        Some("offset") => Some(NullMic::Offset(0.08)),
+        _ => None,
+    }
+}
+
 pub struct MicInput {
     /// The device's sample rate; the samples in `ring` are mono at this rate.
     pub rate: u32,
@@ -49,7 +78,10 @@ where
                 mono.extend(data.chunks_exact(channels).map(|f| f.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32));
                 ring.push(&mono);
             },
-            |e| eprintln!("[voice] microphone stream error: {e}"),
+            |e| {
+                crate::audio_stats::global().mic_errors.fetch_add(1, Ordering::Relaxed);
+                eprintln!("[voice] microphone stream error: {e}");
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -58,6 +90,51 @@ where
 impl MicInput {
     /// Opens input device number `device` (1 is the first of [`input_device_names`]) or the system default.
     pub fn open(device: Option<usize>) -> Result<MicInput, String> {
+        let r = Self::open_inner(device);
+        let g = crate::audio_stats::global();
+        match &r {
+            Ok(_) => g.mic_opens.fetch_add(1, Ordering::Relaxed),
+            Err(_) => g.mic_open_fails.fetch_add(1, Ordering::Relaxed),
+        };
+        r
+    }
+
+    fn open_null(kind: NullMic, device: Option<usize>) -> Result<MicInput, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ring = Ring::new(48_000);
+        let (r2, stop2) = (ring.clone(), stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("voice-mic".into())
+            .spawn(move || {
+                let mut seed = 0x1234_5678u32;
+                let t0 = Instant::now();
+                let mut done = 0u64;
+                let mut buf = [0.0f32; 480];
+                while !stop2.load(Ordering::Relaxed) {
+                    // (10 ms blocks on the clock, like a device's period)
+                    while (done + 1) * 10 <= t0.elapsed().as_millis() as u64 {
+                        for v in buf.iter_mut() {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            let noise = ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.0006;
+                            *v = match kind {
+                                NullMic::Silence => 0.0,
+                                NullMic::Offset(dc) => dc + noise,
+                            };
+                        }
+                        r2.push(&buf);
+                        done += 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(MicInput { rate: 48_000, ring, name: "null microphone".into(), device, stop, thread: Some(thread) })
+    }
+
+    fn open_inner(device: Option<usize>) -> Result<MicInput, String> {
+        if let Some(kind) = null_mic() {
+            return Self::open_null(kind, device);
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, String, Arc<Ring>), String>>();
         let stop2 = stop.clone();
@@ -117,6 +194,7 @@ impl MicInput {
 
 impl Drop for MicInput {
     fn drop(&mut self) {
+        crate::audio_stats::global().mic_closes.fetch_add(1, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             t.thread().unpark();

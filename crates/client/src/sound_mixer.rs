@@ -7,6 +7,8 @@
 use crate::sound::{Kind, Listener, NewVoice, Output};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use crate::audio_stats::MixerStats;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// A decoded Ogg file: interleaved 16 bit samples.
@@ -74,12 +76,17 @@ struct State {
     /// Scratch buffers of the stream mix (kept so the audio callback does not allocate).
     stream_wet: Vec<f32>,
     stream_scratch: Vec<f32>,
+    /// The output before the streams were mixed in, and the last sample of the voice signal alone (the step counters of [`MixerStats`]).
+    stream_before: Vec<f32>,
+    last_voice: [f32; 2],
 }
 
 /// The shared mixer: the audio callback and the game thread both reach it.
 pub struct Mixer {
     state: Mutex<State>,
     rate: u32,
+    /// Counters for the flight recorder (see [`crate::audio_stats`]).
+    pub stats: crate::audio_stats::MixerStats,
 }
 
 /// `Source.calculateGain` for `ATTENUATION_LINEAR` (OpenAL's `AL_LINEAR_DISTANCE_CLAMPED` with a reference distance of 0).
@@ -159,7 +166,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::new(), stream_scratch: Vec::new() }), rate })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2] }), rate, stats: Default::default() })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -199,6 +206,10 @@ impl Mixer {
     /// VOICE: starts a stream of `key` that pulls from `ring` (a stream of the same key is replaced).
     pub fn open_stream(&self, key: i64, ring: Arc<mc_voice::ring::Ring>, p: StreamParams) {
         let mut s = self.state.lock().unwrap();
+        self.stats.stream_opens.fetch_add(1, Relaxed);
+        if s.streams.iter().any(|v| v.key == key) {
+            self.stats.stream_replaced.fetch_add(1, Relaxed);
+        }
         s.streams.retain(|v| v.key != key);
         s.streams.push(StreamVoice {
             key,
@@ -222,6 +233,9 @@ impl Mixer {
     /// VOICE: the gain, place and ranges of a stream (every frame for a moving speaker).
     pub fn update_stream(&self, key: i64, p: StreamParams) {
         if let Some(v) = self.state.lock().unwrap().streams.iter_mut().find(|v| v.key == key && !v.stopping) {
+            if (v.gain - p.gain).abs() > 0.25 {
+                self.stats.gain_jumps.fetch_add(1, Relaxed);
+            }
             v.gain = p.gain;
             v.pos = p.pos;
             v.range = p.range;
@@ -231,6 +245,9 @@ impl Mixer {
     /// VOICE: fades a stream out and removes it.
     pub fn close_stream(&self, key: i64) {
         for v in self.state.lock().unwrap().streams.iter_mut().filter(|v| v.key == key) {
+            if !v.stopping {
+                self.stats.stream_closes.fetch_add(1, Relaxed);
+            }
             v.stopping = true;
         }
     }
@@ -257,6 +274,7 @@ impl Mixer {
     /// VOICE: mixes the streams into `out` (interleaved L R) and runs the shared reverb on their sends.
     fn mix_streams(&self, st: &mut State, out: &mut [f32], max_move: f32) {
         if st.streams.is_empty() && st.reverb_left == 0 {
+            st.last_voice = [0.0; 2];
             return;
         }
         let l = st.listener;
@@ -270,6 +288,10 @@ impl Mixer {
         wet.clear();
         wet.resize(frames, 0.0);
         let mut any_send = false;
+        let mut dry = false;
+        let mut before = std::mem::take(&mut st.stream_before);
+        before.clear();
+        before.extend_from_slice(out);
         st.streams.retain_mut(|v| {
             let (dist, rel) = match v.pos {
                 Some(p) => {
@@ -322,6 +344,7 @@ impl Mixer {
                     // ran dry mid block: the voice fades out below, and it stays silent until the ring holds a frame again
                     v.primed = false;
                     v.underruns += 1;
+                    dry = true;
                 }
                 // The speech enters and leaves through `env`: a talk spurt starts from the middle of a waveform and ends the same way, and a
                 // step to or from silence at full gain is the click of "voice chat pops when someone starts talking". On a dry ring the last
@@ -371,12 +394,40 @@ impl Mixer {
         }
         st.stream_wet = wet;
         st.stream_scratch = scratch;
+        // the voice signal alone (what the streams and their reverb added): its largest step is the click a listener hears
+        let (mut worst, mut over) = (0.0f32, 0u32);
+        let mut last = st.last_voice;
+        for (f, b) in out.chunks_exact(2).zip(before.chunks_exact(2)) {
+            let now = [f[0] - b[0], f[1] - b[1]];
+            let step = (now[0] - last[0]).abs().max((now[1] - last[1]).abs());
+            worst = worst.max(step);
+            over += (step > 0.1) as u32;
+            last = now;
+        }
+        st.last_voice = last;
+        st.stream_before = before;
+        let ms = &self.stats;
+        MixerStats::max_u32(&ms.voice_jump_max_milli, (worst * 1000.0) as u32);
+        if over > 0 {
+            ms.voice_jumps.fetch_add(over, Relaxed);
+            ms.voice_jump_at_ms.store(crate::audio_stats::now_ms().max(1), Relaxed);
+        }
+        if dry {
+            ms.underrun_callbacks.fetch_add(1, Relaxed);
+            ms.underrun_at_ms.store(crate::audio_stats::now_ms().max(1), Relaxed);
+        }
     }
 
     /// Mixes `frames` stereo frames into `out` (interleaved L R).
     pub(crate) fn fill(&self, out: &mut [f32]) {
         out.fill(0.0);
+        let waited = std::time::Instant::now();
         let mut s = self.state.lock().unwrap();
+        let wait_us = waited.elapsed().as_micros().min(u32::MAX as u128) as u32;
+        MixerStats::max_u32(&self.stats.lock_wait_max_us, wait_us);
+        if wait_us > 1000 {
+            self.stats.lock_waits_over_1ms.fetch_add(1, Relaxed);
+        }
         let st = &mut *s;
         let l = st.listener;
         let dev = self.rate as f64;
@@ -499,7 +550,10 @@ impl MixerOutput {
                     let config: cpal::StreamConfig = cfg.into();
                     let mixer = Mixer::new(rate);
                     let m = mixer.clone();
-                    let err = |e| eprintln!("audio stream error: {e}");
+                    let err = |e| {
+                        crate::audio_stats::global().out_errors.fetch_add(1, Relaxed);
+                        eprintln!("audio stream error: {e}");
+                    };
                     let stream = match format {
                         cpal::SampleFormat::F32 => device.build_output_stream(&config, callback::<f32>(m, channels), err, None),
                         cpal::SampleFormat::I16 => device.build_output_stream(&config, callback::<i16>(m, channels), err, None),
@@ -508,6 +562,8 @@ impl MixerOutput {
                     }
                     .map_err(|e| e.to_string())?;
                     stream.play().map_err(|e| e.to_string())?;
+                    crate::audio_stats::global().out_opens.fetch_add(1, Relaxed);
+                    mixer.stats.rate.store(rate, Relaxed);
                     Ok((mixer, stream))
                 };
                 match setup() {
@@ -531,7 +587,9 @@ impl MixerOutput {
 
 fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, channels: usize) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
     let mut scratch: Vec<f32> = Vec::new();
+    let mut last_start: Option<std::time::Instant> = None;
     move |data: &mut [T], _| {
+        let started = std::time::Instant::now();
         let frames = data.len() / channels;
         scratch.resize(frames * 2, 0.0);
         mixer.fill(&mut scratch);
@@ -547,6 +605,25 @@ fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, cha
                 *o = T::from_sample(v);
             }
         }
+        // (the counters: how long this callback took, and how long after the one before it came, against the buffer's duration)
+        let budget_us = (frames as u64 * 1_000_000 / mixer.rate.max(1) as u64) as u32;
+        let took_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
+        let ms = &mixer.stats;
+        ms.callbacks.fetch_add(1, Relaxed);
+        ms.last_block.store(frames as u32, Relaxed);
+        MixerStats::max_u32(&ms.cb_max_us, took_us);
+        if took_us > budget_us / 2 {
+            ms.cb_slow.fetch_add(1, Relaxed);
+        }
+        if let Some(prev) = last_start {
+            let gap_us = started.duration_since(prev).as_micros().min(u32::MAX as u128) as u32;
+            MixerStats::max_u32(&ms.cb_gap_max_us, gap_us);
+            if gap_us > budget_us * 2 + 5000 {
+                ms.cb_late.fetch_add(1, Relaxed);
+                ms.cb_late_at_ms.store(crate::audio_stats::now_ms().max(1), Relaxed);
+            }
+        }
+        last_start = Some(started);
     }
 }
 
@@ -1135,6 +1212,54 @@ mod stream_tests {
         ring.push(&spurt(960));
         out.extend(fill(&m, 1_500));
         assert!(max_jump(&out) < 0.1, "{}", max_jump(&out));
+    }
+
+    /// Virtual time: the voice thread pushes one 20 ms frame per tick, up to `late_max_ms` late (it sleeps 5 ms between looks), and the audio
+    /// callback pulls `block` frames every `block` frames of the device clock. Returns the output and the stream's underruns.
+    fn steady_speech(block: usize, late_max_ms: u32, frames_of_speech: usize) -> (Vec<f32>, u32) {
+        let m = mixer_at_origin(48_000);
+        let ring = Ring::new(16_384);
+        m.open_stream(2, ring.clone(), params(None));
+        let mut out = Vec::new();
+        let mut pushed = 0usize;
+        let mut tone = 0usize;
+        let mut seed = 12345u32;
+        let mut next_push = 0usize;
+        let mut clock = 0usize;
+        let total = (frames_of_speech + 10) * 960;
+        let late = |seed: &mut u32| {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((*seed >> 16) % (late_max_ms + 1)) as usize * 48
+        };
+        let mut due = late(&mut seed);
+        while clock < total {
+            while pushed < frames_of_speech && next_push + due <= clock + block {
+                let frame: Vec<f32> = (0..960).map(|i| 0.4 * ((tone + i) as f32 * 0.05).sin()).collect();
+                tone += 960;
+                ring.push(&frame);
+                pushed += 1;
+                next_push += 960;
+                due = late(&mut seed);
+            }
+            out.extend(fill(&m, block));
+            clock += block;
+        }
+        (out, m.stream_underruns(2))
+    }
+
+    #[test]
+    fn steady_speech_does_not_starve_the_stream_whatever_the_blocks_and_the_push_jitter() {
+        let mut bad = Vec::new();
+        for block in [128usize, 480, 960] {
+            for late in [0u32, 2, 5] {
+                let (out, underruns) = steady_speech(block, late, 150);
+                eprintln!("[sim] block {block} late {late} ms: underruns {underruns}, max jump {}", max_jump(&out));
+                if underruns > 3 {
+                    bad.push(format!("block {block}, {late} ms late: {underruns} underruns"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]

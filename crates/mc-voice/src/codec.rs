@@ -1,4 +1,4 @@
-//! Opus for voice: 48 kHz mono, 20 ms frames, `VOIP` mode, in-band FEC on, DTX on (PLAN section 3). A thin safe wrapper over
+//! Opus for voice: 48 kHz mono, 20 ms frames, `VOIP` mode, in-band FEC on, DTX off (PLAN section 3; see the decoder for why). A thin safe wrapper over
 //! `unsafe-libopus` (libopus 1.3.1 transpiled to Rust, so no C toolchain is needed on any platform).
 
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
@@ -44,12 +44,20 @@ impl VoiceEncoder {
             opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_INBAND_FEC_REQUEST, 1);
             // (FEC only spends bits when the encoder expects loss: 10 % is the usual internet guess)
             opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_PACKET_LOSS_PERC_REQUEST, 10);
-            opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_DTX_REQUEST, 1);
+            // (DTX off, user 2026-11-05: with it on a silent microphone makes 1-byte packets after 200 ms, which this libopus decodes to full-scale
+            // noise - the "pop with nothing said". Silence costs about 3 kbit/s as ordinary packets; the decoder also copes with old senders' DTX)
+            opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_DTX_REQUEST, 0);
             // (a lower complexity keeps the weak client light; voice does not gain much above 5)
             opus::opus_encoder_ctl!(e.st, opus::OPUS_SET_COMPLEXITY_REQUEST, 5);
         }
         e.set_bitrate(bitrate)?;
         Ok(e)
+    }
+
+    /// DTX on or off (off is the default; senders of older builds had it on - for the tests of the receiving side).
+    #[cfg(test)]
+    pub fn set_dtx(&mut self, on: bool) {
+        unsafe { opus::opus_encoder_ctl!(self.st, opus::OPUS_SET_DTX_REQUEST, on as i32) };
     }
 
     /// Changes the target bitrate (bit/s) on the fly.
@@ -110,6 +118,8 @@ pub enum Decode<'a> {
 /// The Opus decoder of one speaker.
 pub struct VoiceDecoder {
     st: *mut opus::OpusDecoder,
+    /// The frames before were silence we made up (a DTX keep-alive or a concealed frame): the next real packet starts a clean decoder.
+    gap: bool,
 }
 
 unsafe impl Send for VoiceDecoder {}
@@ -121,7 +131,7 @@ impl VoiceDecoder {
         if err != opus::OPUS_OK || st.is_null() {
             return Err(CodecError(err));
         }
-        Ok(VoiceDecoder { st })
+        Ok(VoiceDecoder { st, gap: false })
     }
 
     /// Forgets the speaker so far (a new decoder): the first frame of a talk spurt must not be decoded against the end of the last one.
@@ -131,8 +141,42 @@ impl VoiceDecoder {
     }
 
     /// Decodes (or recovers, or conceals) one frame into `out` ([`FRAME_SAMPLES`] samples).
+    ///
+    /// **libopus' own concealment is not used**: in this build a DTX keep-alive (a 1-byte packet) and a lost frame (`Conceal`, or `Fec` of a packet without
+    /// FEC data) come out as full-scale constant output (measured: every sample 1.0), a loud pop and a buzz. Those frames are silence here, and the
+    /// first real packet after them starts a fresh decoder (the silence before it is what the encoder's memory holds too). A decoded frame that is
+    /// all full scale is silence as well, whatever made it.
     pub fn decode(&mut self, what: Decode<'_>, out: &mut [f32]) -> Result<(), CodecError> {
         assert_eq!(out.len(), FRAME_SAMPLES);
+        match what {
+            Decode::Packet(p) if is_dtx(p) => {
+                out.fill(0.0);
+                self.gap = true;
+                return Ok(());
+            }
+            Decode::Conceal => {
+                out.fill(0.0);
+                self.gap = true;
+                return Ok(());
+            }
+            Decode::Fec(_) if self.gap => {
+                out.fill(0.0);
+                return Ok(());
+            }
+            Decode::Packet(_) if self.gap => {
+                *self = VoiceDecoder::new()?;
+            }
+            _ => {}
+        }
+        let r = self.decode_raw(what, out);
+        if out.iter().all(|v| v.abs() >= 0.99) {
+            out.fill(0.0);
+            self.gap = true;
+        }
+        r
+    }
+
+    fn decode_raw(&mut self, what: Decode<'_>, out: &mut [f32]) -> Result<(), CodecError> {
         let (ptr, len, fec) = match what {
             Decode::Packet(p) => (p.as_ptr(), p.len() as i32, 0),
             Decode::Fec(p) => (p.as_ptr(), p.len() as i32, 1),
@@ -166,6 +210,25 @@ pub fn is_dtx(packet: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::{rms_db, FRAME_SAMPLES};
+
+    /// A talk spurt starts with a new encoder and a new decoder (a key press, on the voice thread): measure what that costs.
+    #[test]
+    fn making_a_codec_at_the_start_of_a_spurt_is_cheap() {
+        let mut worst = std::time::Duration::ZERO;
+        let mut total = std::time::Duration::ZERO;
+        for _ in 0..30 {
+            let t = std::time::Instant::now();
+            let mut e = VoiceEncoder::new(24_000).unwrap();
+            let mut d = VoiceDecoder::new().unwrap();
+            e.reset().unwrap();
+            d.reset().unwrap();
+            let dt = t.elapsed();
+            total += dt;
+            worst = worst.max(dt);
+        }
+        eprintln!("[codec-cost] new encoder + new decoder + reset both: average {:?}, worst {:?}", total / 30, worst);
+        assert!(worst < std::time::Duration::from_millis(50), "{worst:?}");
+    }
 
     /// The cross-correlation based SNR of a decoded signal against the input, searching a small lag window (Opus has a look-ahead delay).
     fn best_corr(a: &[f32], b: &[f32]) -> f32 {
@@ -215,16 +278,59 @@ mod tests {
     }
 
     #[test]
-    fn silence_becomes_dtx_keepalives() {
+    fn silence_is_sent_as_ordinary_small_packets_not_dtx_keepalives() {
         let mut enc = VoiceEncoder::new(24_000).unwrap();
         let silence = [0.0f32; FRAME_SAMPLES];
-        let mut small = 0;
-        for _ in 0..40 {
-            if is_dtx(&enc.encode_vec(&silence).unwrap()) {
-                small += 1;
-            }
+        for i in 0..60 {
+            let p = enc.encode_vec(&silence).unwrap();
+            assert!(!is_dtx(&p), "frame {i}: a {} byte packet", p.len());
         }
-        assert!(small >= 20, "{small} of 40 silent frames were DTX");
+    }
+
+    /// The pop of the bug report: a talker holding the key with nothing to say. With DTX on, the encoder's 1-byte keep-alives decoded to full scale.
+    #[test]
+    fn a_silent_microphone_decodes_to_silence_from_every_kind_of_sender() {
+        for dtx in [false, true] {
+            let mut enc = VoiceEncoder::new(24_000).unwrap();
+            enc.set_dtx(dtx);
+            let mut dec = VoiceDecoder::new().unwrap();
+            let mut pcm = [0.0f32; FRAME_SAMPLES];
+            for i in 0..60 {
+                let p = enc.encode_vec(&[0.0f32; FRAME_SAMPLES]).unwrap();
+                dec.decode(Decode::Packet(&p), &mut pcm).unwrap();
+                assert!(pcm.iter().all(|v| v.abs() < 0.001), "dtx {dtx}, frame {i} ({} bytes): peak {}", p.len(), pcm.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+            }
+            // speech after the silence decodes (a fresh decoder after the keep-alives)
+            let sig = crate::synth::voice(0, FRAME_SAMPLES * 20, 1.0);
+            let mut out = Vec::new();
+            for f in sig.chunks_exact(FRAME_SAMPLES) {
+                let p = enc.encode_vec(f).unwrap();
+                dec.decode(Decode::Packet(&p), &mut pcm).unwrap();
+                out.extend_from_slice(&pcm);
+            }
+            let tail = &out[FRAME_SAMPLES * 8..];
+            assert!(rms_db(tail) > -30.0 && tail.iter().all(|v| v.abs() < 0.99), "dtx {dtx}: speech after silence: {} dB", rms_db(tail));
+        }
+    }
+
+    #[test]
+    fn a_lost_frame_with_nothing_to_recover_it_from_is_silence_never_full_scale() {
+        let mut enc = VoiceEncoder::new(32_000).unwrap();
+        let mut dec = VoiceDecoder::new().unwrap();
+        let sig = crate::synth::voice(0, FRAME_SAMPLES * 30, 1.0);
+        let mut pcm = [0.0f32; FRAME_SAMPLES];
+        for f in sig.chunks_exact(FRAME_SAMPLES).take(20) {
+            let p = enc.encode_vec(f).unwrap();
+            dec.decode(Decode::Packet(&p), &mut pcm).unwrap();
+        }
+        for _ in 0..4 {
+            dec.decode(Decode::Conceal, &mut pcm).unwrap();
+            assert!(pcm.iter().all(|v| *v == 0.0));
+        }
+        // and the stream goes on with the next real packet
+        let p = enc.encode_vec(&sig[20 * FRAME_SAMPLES..21 * FRAME_SAMPLES]).unwrap();
+        dec.decode(Decode::Packet(&p), &mut pcm).unwrap();
+        assert!(pcm.iter().all(|v| v.abs() < 0.99));
     }
 
     #[test]
@@ -239,11 +345,13 @@ mod tests {
         }
         // frame 20 is lost: FEC from packet 21 gives a frame with energy, then 21 itself decodes
         dec.decode(Decode::Fec(&packets[21]), &mut pcm).unwrap();
-        assert!(rms_db(&pcm) > -40.0, "the recovered frame is not silent: {}", rms_db(&pcm));
+        let peak = pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak < 0.99, "the recovered frame is not full scale noise: {peak}");
+        assert!(best_corr(&sig[20 * FRAME_SAMPLES..21 * FRAME_SAMPLES], &pcm) > 0.7, "the recovered frame is the lost one");
         dec.decode(Decode::Packet(&packets[21]), &mut pcm).unwrap();
-        // frame 22 is lost and nothing follows: concealment keeps going from the state
+        // frame 22 is lost and nothing follows: silence (libopus' own concealment is full scale noise in this build)
         dec.decode(Decode::Conceal, &mut pcm).unwrap();
-        assert!(rms_db(&pcm) > -60.0 && pcm.iter().all(|v| v.is_finite()));
+        assert!(pcm.iter().all(|v| v.is_finite() && v.abs() < 0.99));
     }
 
     #[test]
