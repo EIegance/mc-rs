@@ -1668,6 +1668,13 @@ def world_bpglass():
     w.fill(66, 4, 12, 72, 5, 12, 202, 11)
     w.set(73, 4, 12, 202, 14)
     w.set(73, 5, 12, 202, 4)
+    # white stained panes in the open on a stone floor against a wool backdrop (z 28): a lone pane, and a row of three with a pane
+    # branching off its middle (a T joint); the double-layer check of the pane mesh (2026-11-04)
+    w.fill(74, 3, 18, 82, 3, 28, 1)
+    w.fill(74, 4, 28, 82, 6, 28, 35, 0)
+    w.set(75, 4, 24, 202, 0)
+    w.fill(77, 4, 24, 79, 4, 24, 202, 0)
+    w.set(78, 4, 23, 202, 0)
     return w
 
 
