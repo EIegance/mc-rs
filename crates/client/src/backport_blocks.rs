@@ -216,7 +216,7 @@ fn rows() -> &'static [(i32, BlockRender)] {
 pub fn render(id: i32) -> Option<&'static BlockRender> {
     table::by_id(id)
         .or_else(|| if mc_core::bp_ext::blocks::in_range(id) { rows().iter().find(|r| r.0 == id).map(|r| &r.1) } else { None })
-        // (CUSTOM-ART's Easel and Disc Writer)
+        // (CUSTOM-ART's Easel and Disc Lathe)
         .or_else(|| crate::custom_art_blocks::render(id))
 }
 

@@ -1,5 +1,5 @@
 //! CUSTOM-ART slice A1 (`docs/extensions/custom-art/PLAN.md`; **not vanilla**; setting `ca_enabled`, default on): the content the later slices stand on - the
-//! ids, the two blocks (the Easel and the Disc Writer: plain cubes with placeholder looks until the user's textures exist), the three items (Custom
+//! ids, the two blocks (the Easel and the Disc Lathe: plain cubes with placeholder looks until the user's textures exist), the three items (Custom
 //! Painting, Blank Disc, Custom Disc), their recipes, the NBT an art item carries ([`tag`]), the jukebox's comparator signal for a custom disc and the strip
 //! routine for a world that goes back to vanilla ([`strip`]).
 //!
@@ -8,11 +8,13 @@
 //! `crate::item` ask this module only for an id they do not know, and no vanilla code path reads the switch.
 //!
 //! **Ids** (the plan's section 3; checked free on main 2026-11-03 beside the backports' 200..=231 / 2300..=2399, the enchantment id 8 and window 12): blocks
-//! 232..=239 (232 easel, 233 disc writer; metadata = facing 0..=3), items 2400..=2419 (2400 custom painting, 2401 blank disc, 2402 custom disc), window
-//! types 13 (easel) and 14 (disc writer). The mod system's per-world allocator must skip these ranges as well.
+//! 232..=239 (232 easel, 233 disc lathe; metadata = facing 0..=3), items 2400..=2419 (2400 custom painting, 2401 blank disc, 2402 custom disc), window
+//! types 13 (easel) and 14 (disc lathe). The mod system's per-world allocator must skip these ranges as well.
 //!
-//! **What A1 does not do**: the `MCRS|Art` channel and the store (A2), the painting entity (A3), the Easel and Disc Writer windows (A4, A5), playback (A6).
-//! Until then the two blocks place, break and drop, a right-click on them does nothing, and the art items are inert.
+//! **The discs (A5/A6)**: a right-click on the Disc Lathe opens its window (type 14, `MenuKind::DiscLathe`): a disc to write on goes in ([`lathe_accepts`]), the
+//! client turns a sound file into an Ogg Vorbis disc and uploads it (`MCRS|Art`), and the server writes the Custom Disc into the output ([`lathe_write`]). A
+//! Custom Disc in a jukebox plays for every player near it ([`World::jukebox_insert`](crate::world::World::jukebox_insert), the server's `disc_net`).
+//! The Easel (A3/A4) and the painting entity are not done: a right-click on the Easel does nothing, the Custom Painting item is inert.
 
 use crate::block::BlockProps;
 use crate::block_table::Material;
@@ -29,16 +31,16 @@ pub mod tag;
 pub const BLOCK_FIRST: i32 = 232;
 pub const BLOCK_LAST: i32 = 239;
 pub const EASEL: i32 = 232;
-pub const DISC_WRITER: i32 = 233;
+pub const DISC_LATHE: i32 = 233;
 /// The reserved item ids (non-block) and the three in use.
 pub const ITEM_FIRST: i32 = 2400;
 pub const ITEM_LAST: i32 = 2419;
 pub const CUSTOM_PAINTING: i32 = 2400;
 pub const BLANK_DISC: i32 = 2401;
 pub const CUSTOM_DISC: i32 = 2402;
-/// The window types (packet 100) of the Easel and the Disc Writer (12 is the stonecutter).
+/// The window types (packet 100) of the Easel and the Disc Lathe (12 is the stonecutter).
 pub const WINDOW_EASEL: u8 = 13;
-pub const WINDOW_DISC_WRITER: u8 = 14;
+pub const WINDOW_DISC_LATHE: u8 = 14;
 
 /// The vanilla Painting item (the canvas an Easel consumes) and the crafting table / jukebox / record 13 the strip routine turns art content into.
 pub const PAINTING_ITEM: i32 = 321;
@@ -80,7 +82,7 @@ pub fn set_active(on: bool) {
     ACTIVE.store(on, Ordering::Relaxed);
 }
 
-/// Whether the Easel, the Disc Writer and the art items can be obtained (recipes, creative inventory).
+/// Whether the Easel, the Disc Lathe and the art items can be obtained (recipes, creative inventory).
 pub fn active() -> bool {
     SCOPED.with(Cell::get).unwrap_or_else(|| ACTIVE.load(Ordering::Relaxed))
 }
@@ -103,11 +105,11 @@ pub const fn is_reserved(id: i32) -> bool {
 
 const WOOD: crate::block::Sounds = crate::bp_ext::blocks::SOUND_WOOD;
 
-/// The block rows, in id order: the Easel (232: a wooden cube like a crafting table, hardness 2.0) and the Disc Writer (233: a wooden cube like a jukebox, hardness
-/// 2.0, resistance 10). Their classes `EaselBlock` and `DiscWriterBlock` have no `use` yet (the windows are A4 and A5), so a click does nothing.
+/// The block rows, in id order: the Easel (232: a wooden cube like a crafting table, hardness 2.0) and the Disc Lathe (233: a wooden cube like a jukebox, hardness
+/// 2.0, resistance 10). `EaselBlock` has no `use` yet (A4); `DiscLatheBlock.use` opens the lathe's window (`BlockUse::OpenDiscLathe`).
 pub(crate) const ROWS: [BlockProps; 2] = [
     crate::bp_ext::blocks::row(EASEL, "ca.easel", "planks_birch", "EaselBlock", Material::Wood, true, 2.0, 5.0, 0, WOOD),
-    crate::bp_ext::blocks::row(DISC_WRITER, "ca.discWriter", "jukebox_side", "DiscWriterBlock", Material::Wood, true, 2.0, 10.0, 0, WOOD),
+    crate::bp_ext::blocks::row(DISC_LATHE, "ca.discLathe", "jukebox_side", "DiscLatheBlock", Material::Wood, true, 2.0, 10.0, 0, WOOD),
 ];
 
 /// The properties of an art block id (`None` for any other id, including a reserved id nothing uses yet).
@@ -138,7 +140,7 @@ const fn item(id: i32, max_stack_size: i32) -> ItemProps {
 
 /// The items: the two block items, then the three others. A Custom Disc stacks to 1 like every record; the others to 64 (stacks with different art tags
 /// stay apart: the inventory compares the tags).
-static ITEMS: [ItemProps; 5] = [item(EASEL, 64), item(DISC_WRITER, 64), item(CUSTOM_PAINTING, 64), item(BLANK_DISC, 64), item(CUSTOM_DISC, 1)];
+static ITEMS: [ItemProps; 5] = [item(EASEL, 64), item(DISC_LATHE, 64), item(CUSTOM_PAINTING, 64), item(BLANK_DISC, 64), item(CUSTOM_DISC, 1)];
 
 /// `Item.BY_ID[id]` of an art item (`None` for any other id).
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -152,7 +154,7 @@ pub fn item_props(id: i32) -> Option<&'static ItemProps> {
 pub fn display_name(id: i32) -> Option<&'static str> {
     match id {
         EASEL => Some("Easel"),
-        DISC_WRITER => Some("Disc Writer"),
+        DISC_LATHE => Some("Disc Lathe"),
         CUSTOM_PAINTING => Some("Custom Painting"),
         BLANK_DISC => Some("Blank Disc"),
         CUSTOM_DISC => Some("Custom Disc"),
@@ -161,9 +163,9 @@ pub fn display_name(id: i32) -> Option<&'static str> {
 }
 
 /// Whether the creative inventory offers the id: the switch is on, and it is a block or the Blank Disc. (A Custom Painting or a Custom Disc without art
-/// is nothing worth giving; the Easel and the Disc Writer make them.)
+/// is nothing worth giving; the Easel and the Disc Lathe make them.)
 pub fn in_creative(id: i32) -> bool {
-    active() && matches!(id, EASEL | DISC_WRITER | BLANK_DISC)
+    active() && matches!(id, EASEL | DISC_LATHE | BLANK_DISC)
 }
 
 // ---------------------------------------------------------------------------------------------------------------- recipes
@@ -183,8 +185,8 @@ const FLINT: Cell9 = Some((318, 0));
 
 /// A stick frame round a wool pad: ` S ` / `SWS` / `S S` makes an Easel.
 static EASEL_GRID: [Cell9; 9] = [None, STICK, None, STICK, WOOL, STICK, STICK, None, STICK];
-/// A note block over iron, a jukebox and iron, over planks: ` N ` / `IJI` / `PPP` makes a Disc Writer.
-static WRITER_GRID: [Cell9; 9] = [None, NOTE_BLOCK, None, IRON, JUKEBOX_C, IRON, PLANKS, PLANKS, PLANKS];
+/// A note block over iron, a jukebox and iron, over planks: ` N ` / `IJI` / `PPP` makes a Disc Lathe.
+static LATHE_GRID: [Cell9; 9] = [None, NOTE_BLOCK, None, IRON, JUKEBOX_C, IRON, PLANKS, PLANKS, PLANKS];
 /// Coal round a flint: ` C ` / `CFC` / ` C ` makes a Blank Disc.
 static BLANK_GRID: [Cell9; 9] = [None, COAL, None, COAL, FLINT, COAL, None, COAL, None];
 
@@ -198,7 +200,7 @@ pub struct Recipe {
 /// The crafting recipes (the custom painting's cost is paid at the Easel, A4: one vanilla Painting and [`dye_cost`] dye).
 pub static RECIPES: [Recipe; 3] = [
     Recipe { grid: &EASEL_GRID, result: (EASEL, 1, 0) },
-    Recipe { grid: &WRITER_GRID, result: (DISC_WRITER, 1, 0) },
+    Recipe { grid: &LATHE_GRID, result: (DISC_LATHE, 1, 0) },
     Recipe { grid: &BLANK_GRID, result: (BLANK_DISC, 1, 0) },
 ];
 
@@ -213,6 +215,40 @@ pub fn craft(g: &Grid) -> Option<ItemStack> {
 /// Whether a recipe makes item `id` (with the switch on).
 pub fn crafts(id: i32) -> bool {
     active() && RECIPES.iter().any(|r| r.result.0 == id)
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the Disc Lathe
+
+/// Whether the Disc Lathe's input takes `stack` (user answer 7: "a blank / any music disc per custom disc"): a Blank Disc, a Custom Disc (written again) or any
+/// vanilla record.
+pub fn lathe_accepts(stack: &ItemStack) -> bool {
+    stack.size > 0 && (matches!(stack.id, BLANK_DISC | CUSTOM_DISC) || (RECORD_13..=RECORD_13 + 11).contains(&stack.id))
+}
+
+/// Why the lathe did not write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LatheRefusal {
+    /// No disc in the input.
+    NoInput,
+    /// The output still holds a written disc.
+    OutputFull,
+}
+
+/// The Disc Lathe writes `tag` (input `grid[0]`, output `grid[1]`): one disc of the input is used up and the Custom Disc is put in the output.
+pub fn lathe_write(grid: &mut [Option<ItemStack>], tag: &tag::DiscTag) -> Result<(), LatheRefusal> {
+    if grid.len() < 2 || !grid[0].as_ref().is_some_and(lathe_accepts) {
+        return Err(LatheRefusal::NoInput);
+    }
+    if grid[1].is_some() {
+        return Err(LatheRefusal::OutputFull);
+    }
+    let input = grid[0].as_mut().expect("an input");
+    input.size -= 1;
+    if input.size <= 0 {
+        grid[0] = None;
+    }
+    grid[1] = Some(tag.to_stack());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------- comparator

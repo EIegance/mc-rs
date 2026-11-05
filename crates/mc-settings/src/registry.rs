@@ -921,7 +921,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
-        .hint("Adds the Easel and Disc Writer blocks (recipes, creative entries); off hides them, placed ones keep working.")
+        .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
         .integrated("snow-golem-damage")
@@ -1198,6 +1198,10 @@ pub static SETTINGS: &[Setting] = &[
     slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
         .dedicated()
         .hint("The most art data sent to one player each second, so terrain and entities are never starved.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-max-disc-secs", CustomArtServer, "Longest Disc", 60, 900, 30, " s", "360", Restart)
+        .dedicated()
+        .hint("The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out.")
         .at(U::Server, "Custom Art"),
     // ---- Mobs (dedicated server.properties only) ----
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)

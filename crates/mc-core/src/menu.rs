@@ -47,6 +47,9 @@ pub enum MenuKind {
     /// `StonecutterMenu` at a stonecutter block (`bp_stonecutter`, window type 12): the input is `grid[0]`, the result `grid[1]`; the chosen cut is
     /// [`PlayerMenu::cutter`].
     Stonecutter(i32, i32, i32),
+    /// CUSTOM-ART: the Disc Lathe's menu at its block (window type 14, `custom_art::WINDOW_DISC_LATHE`): a disc to write on is `grid[0]`, the written Custom Disc
+    /// `grid[1]` (the server puts it there when the upload is stored, `custom_art::lathe_write`; it only takes items out). Both are given back on close.
+    DiscLathe(i32, i32, i32),
 }
 
 /// The stonecutter menu's own state: which cut of the input's list is chosen (`-1` none) and the kind of the input the list was made for (modern
@@ -174,6 +177,7 @@ impl PlayerMenu {
                 }
             }
             MenuKind::Stonecutter(..) => 2,
+            MenuKind::DiscLathe(..) => 2,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false, ench_ext: None, lapis: None, cutter: CutterState::default() }
     }
@@ -213,13 +217,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) | MenuKind::Stonecutter(..) | MenuKind::DiscLathe(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -1053,7 +1057,7 @@ impl Menu<'_> {
 
     fn max_stack(&self, slot: usize) -> i32 {
         // (BrewingStandMenu.PotionSlot.getMaxStackSize() is 1; the ingredient slot's 64)
-        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) || self.is_potion_slot(slot) || self.is_beacon_slot(slot) {
+        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) || self.is_potion_slot(slot) || self.is_beacon_slot(slot) || (slot == 0 && matches!(self.menu.kind, MenuKind::DiscLathe(..))) {
             1
         } else {
             64
@@ -1068,6 +1072,10 @@ impl Menu<'_> {
         if self.is_beacon_slot(slot) {
             // PaymentSlot.isItemAllowed
             return matches!(item.id, 388 | 264 | 266 | 265);
+        }
+        if matches!(self.menu.kind, MenuKind::DiscLathe(..)) && slot < 2 {
+            // CUSTOM-ART: the lathe's input takes a disc to write on; its output only gives
+            return slot == 0 && crate::custom_art::lathe_accepts(item);
         }
         if self.menu.lapis_slot() && slot == self.menu.lapis_index() {
             // the rework's lapis slot takes lapis lazuli (the dye with damage 4) only
@@ -1355,6 +1363,19 @@ impl Menu<'_> {
             } else if slot == 0 {
                 self.move_item_from_slot(slot, &mut st, 2, 38, false)
             } else if crate::bp_ext::stonecutter::is_input(&orig) {
+                self.move_item_from_slot(slot, &mut st, 0, 1, false)
+            } else if (2..29).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 29, 38, false)
+            } else if (29..38).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 2, 29, false)
+            } else {
+                false
+            }
+        } else if let MenuKind::DiscLathe(..) = self.menu.kind {
+            // CUSTOM-ART: the written disc and the input to the player; a disc into the input; the main slots to the hotbar and back
+            if slot < 2 {
+                self.move_item_from_slot(slot, &mut st, 2, 38, slot == 1)
+            } else if crate::custom_art::lathe_accepts(&orig) && self.menu.grid[0].is_none() {
                 self.move_item_from_slot(slot, &mut st, 0, 1, false)
             } else if (2..29).contains(&slot) {
                 self.move_item_from_slot(slot, &mut st, 29, 38, false)
@@ -1855,6 +1876,15 @@ impl Menu<'_> {
             }
             self.menu.grid[1] = None;
             self.menu.cutter = CutterState::default();
+            return;
+        }
+        if let MenuKind::DiscLathe(..) = self.menu.kind {
+            // CUSTOM-ART: the disc to write on and a written one are given back (dropped after the cursor, as a crafting table's grid)
+            for i in 0..2 {
+                if let Some(s) = self.menu.grid[i].take() {
+                    self.events.push(MenuEvent::Drop(s));
+                }
+            }
             return;
         }
         if let MenuKind::Anvil(..) = self.menu.kind {

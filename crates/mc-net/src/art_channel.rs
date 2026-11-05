@@ -16,8 +16,11 @@
 //! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
 //! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
+//! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` (A5) |
+//! | server -> client | 6 `PlayDisc` | `[x i32][y i32][z i32][hash][seconds u16][at ms u32][title: u8 length + UTF-8]`: a Custom Disc plays in the jukebox at x y z, `at` ms after its start (a player who arrives mid-song joins there; A6) |
+//! | server -> client | 7 `StopDisc` | `[x i32][y i32][z i32]`: the Custom Disc of that jukebox stopped (ejected, broken, replaced) |
 //!
-//! `window` in `Begin` is the Easel / Disc Writer window id (13 / 14) the upload belongs to; those windows come with the slices after A2, until then the server
+//! `window` in `Begin` is the Easel / Disc Lathe window id (13 / 14) the upload belongs to; those windows come with the slices after A2, until then the server
 //! does not read it.
 
 use std::fmt;
@@ -44,9 +47,12 @@ const K_RESULT: u8 = 2;
 const K_CHUNK: u8 = 3;
 const K_MISSING: u8 = 4;
 const K_REMOVED: u8 = 5;
+const K_PLAY_DISC: u8 = 6;
+const K_STOP_DISC: u8 = 7;
 const K_BEGIN: u8 = 16;
 const K_UPLOAD_CHUNK: u8 = 17;
 const K_WANT: u8 = 18;
+const K_WRITE_DISC: u8 = 19;
 
 /// The 64 lowercase hex digits of a hash.
 pub fn hex(h: &Hash) -> String {
@@ -224,6 +230,21 @@ pub enum ToServer {
     Begin(Begin),
     Chunk { hash: Hash, offset: u32, data: Vec<u8> },
     Want(Vec<(Hash, u32)>),
+    /// The Disc Lathe of open window `window` writes the stored disc `hash` with this comparator signal and title.
+    WriteDisc { window: u8, hash: Hash, signal: u8, title: String },
+}
+
+/// A Custom Disc playing in a jukebox (`PlayDisc`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayDisc {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub hash: Hash,
+    pub seconds: u16,
+    /// How far into the disc playback is now, ms (0 at the start; a player who arrives later joins there).
+    pub at_ms: u32,
+    pub title: String,
 }
 
 /// A message the server sends.
@@ -234,6 +255,25 @@ pub enum ToClient {
     Chunk { hash: Hash, total: u32, offset: u32, data: Vec<u8> },
     Missing(Hash),
     Removed(Hash),
+    PlayDisc(PlayDisc),
+    StopDisc { x: i32, y: i32, z: i32 },
+}
+
+fn put_title(w: &mut Writer, t: &str) -> Result<(), ArtError> {
+    if t.len() > MAX_TITLE_BYTES {
+        return Err(ArtError::Text);
+    }
+    w.u8(t.len() as u8);
+    w.bytes(t.as_bytes());
+    Ok(())
+}
+
+fn get_title(r: &mut Reader<'_>) -> Result<String, ArtError> {
+    let n = r.u8()? as usize;
+    if n > MAX_TITLE_BYTES {
+        return Err(ArtError::Text);
+    }
+    Ok(std::str::from_utf8(r.take(n)?).map_err(|_| ArtError::Text)?.to_string())
 }
 
 struct Writer(Vec<u8>);
@@ -281,6 +321,9 @@ impl<'a> Reader<'a> {
     }
     fn u64(&mut self) -> Result<u64, ArtError> {
         Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> Result<i32, ArtError> {
+        Ok(i32::from_be_bytes(self.take(4)?.try_into().unwrap()))
     }
     fn hash(&mut self) -> Result<Hash, ArtError> {
         Ok(self.take(32)?.try_into().unwrap())
@@ -359,6 +402,14 @@ impl ToServer {
                 }
                 w.0
             }
+            ToServer::WriteDisc { window, hash, signal, title } => {
+                let mut w = Writer::new(K_WRITE_DISC);
+                w.u8(*window);
+                w.bytes(hash);
+                w.u8(*signal);
+                put_title(&mut w, title)?;
+                w.0
+            }
         })
     }
 
@@ -401,6 +452,12 @@ impl ToServer {
                     list.push((r.hash()?, r.u32()?));
                 }
                 ToServer::Want(list)
+            }
+            K_WRITE_DISC => {
+                let window = r.u8()?;
+                let hash = r.hash()?;
+                let signal = r.u8()?;
+                ToServer::WriteDisc { window, hash, signal, title: get_title(&mut r)? }
             }
             _ => return Err(ArtError::Kind),
         };
@@ -454,6 +511,24 @@ impl ToClient {
                 w.bytes(h);
                 w.0
             }
+            ToClient::PlayDisc(p) => {
+                let mut w = Writer::new(K_PLAY_DISC);
+                w.u32(p.x as u32);
+                w.u32(p.y as u32);
+                w.u32(p.z as u32);
+                w.bytes(&p.hash);
+                w.u16(p.seconds);
+                w.u32(p.at_ms);
+                put_title(&mut w, &p.title)?;
+                w.0
+            }
+            ToClient::StopDisc { x, y, z } => {
+                let mut w = Writer::new(K_STOP_DISC);
+                w.u32(*x as u32);
+                w.u32(*y as u32);
+                w.u32(*z as u32);
+                w.0
+            }
         })
     }
 
@@ -499,6 +574,14 @@ impl ToClient {
             }
             K_MISSING => ToClient::Missing(r.hash()?),
             K_REMOVED => ToClient::Removed(r.hash()?),
+            K_PLAY_DISC => {
+                let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+                let hash = r.hash()?;
+                let seconds = r.u16()?;
+                let at_ms = r.u32()?;
+                ToClient::PlayDisc(PlayDisc { x, y, z, hash, seconds, at_ms, title: get_title(&mut r)? })
+            }
+            K_STOP_DISC => ToClient::StopDisc { x: r.i32()?, y: r.i32()?, z: r.i32()? },
             _ => return Err(ArtError::Kind),
         };
         r.end()?;
@@ -537,6 +620,8 @@ mod tests {
             ToServer::Chunk { hash: h(4), offset: 0, data: Vec::new() },
             ToServer::Want(vec![(h(1), 0), (h(2), 29_999)]),
             ToServer::Want((0..MAX_WANT as u8).map(|i| (h(i), i as u32)).collect()),
+            ToServer::WriteDisc { window: 7, hash: h(9), signal: 15, title: "Song \u{e9}".into() },
+            ToServer::WriteDisc { window: 100, hash: h(9), signal: 1, title: String::new() },
         ];
         for m in all {
             let d = m.encode().unwrap();
@@ -556,6 +641,9 @@ mod tests {
             ToClient::Chunk { hash: h(6), total: 70_000, offset: 30_000, data: vec![1; CHUNK] },
             ToClient::Missing(h(7)),
             ToClient::Removed(h(8)),
+            ToClient::PlayDisc(PlayDisc { x: -30_000_000, y: 300, z: 12, hash: h(9), seconds: 360, at_ms: 359_999, title: "Night \u{e9}".into() }),
+            ToClient::PlayDisc(PlayDisc { x: 1, y: -64, z: -1, hash: h(1), seconds: 1, at_ms: 0, title: String::new() }),
+            ToClient::StopDisc { x: -5, y: 70, z: 29_999_999 },
         ];
         for m in all {
             let d = m.encode().unwrap();
@@ -603,6 +691,29 @@ mod tests {
         for cut in 0..hello_bytes.len() {
             assert!(ToClient::decode(&hello_bytes[..cut]).is_err());
         }
+        // the disc messages (A5/A6): every cut, one byte too many, a title too long or not UTF-8
+        let play = ToClient::PlayDisc(PlayDisc { x: 1, y: 2, z: 3, hash: h(2), seconds: 10, at_ms: 5, title: "ab".into() }).encode().unwrap();
+        for m in [play.clone(), ToClient::StopDisc { x: 1, y: 2, z: 3 }.encode().unwrap()] {
+            for cut in 0..m.len() {
+                assert!(ToClient::decode(&m[..cut]).is_err());
+            }
+            let mut long = m.clone();
+            long.push(0);
+            assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
+        }
+        let write = ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, title: "ab".into() }.encode().unwrap();
+        for cut in 0..write.len() {
+            assert!(ToServer::decode(&write[..cut]).is_err());
+        }
+        let mut bad = write.clone();
+        let n = bad.len();
+        bad[n - 1] = 0xff;
+        assert_eq!(ToServer::decode(&bad), Err(ArtError::Text));
+        assert_eq!(ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, title: "x".repeat(MAX_TITLE_BYTES + 1) }.encode(), Err(ArtError::Text));
+        let mut huge = play.clone();
+        let t = huge.len() - 3;
+        huge[t] = 200;
+        assert_eq!(ToClient::decode(&huge), Err(ArtError::Text));
         // a length that lies
         let mut c = ToServer::Chunk { hash: h(4), offset: 0, data: vec![1; 10] }.encode().unwrap();
         let len_at = 2 + 32 + 4;

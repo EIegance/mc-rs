@@ -1,4 +1,4 @@
-//! CUSTOM-ART A1 on a world: the Easel and the Disc Writer place facing the player, break and drop themselves, survive a chunk reload, are inert on a
+//! CUSTOM-ART A1 on a world: the Easel and the Disc Lathe place facing the player, break and drop themselves, survive a chunk reload, are inert on a
 //! right-click; the art items do nothing when used; a Custom Disc goes into a jukebox and gives its stored comparator signal; the switch changes nothing
 //! about a world that already has the blocks.
 
@@ -6,7 +6,7 @@ use super::*;
 use crate::block_entity::BlockEntity;
 use crate::chunk::Chunk;
 use crate::custom_art::tag::DiscTag;
-use crate::custom_art::{self, BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_WRITER, EASEL};
+use crate::custom_art::{self, BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_LATHE, EASEL};
 use crate::entity::{Entity, PlayerEntity};
 use crate::item::ItemStack;
 
@@ -51,9 +51,9 @@ fn the_blocks_place_facing_the_player_with_the_switch_on_or_off() {
     for on in [false, true] {
         custom_art::scoped(on, || {
             let (mut w, mut p) = plateau();
-            assert!(crate::world::mining::is_placeable_item(EASEL) && crate::world::mining::is_placeable_item(DISC_WRITER));
+            assert!(crate::world::mining::is_placeable_item(EASEL) && crate::world::mining::is_placeable_item(DISC_LATHE));
             // yaw 0 looks south: the front faces the player, i.e. north (2); 90 west -> east (3); 180 north -> south (0); 270 east -> west (1)
-            for (id, yaw, want) in [(EASEL, 0.0, 2), (EASEL, 90.0, 3), (EASEL, 180.0, 0), (DISC_WRITER, 270.0, 1), (DISC_WRITER, 0.0, 2)] {
+            for (id, yaw, want) in [(EASEL, 0.0, 2), (EASEL, 90.0, 3), (EASEL, 180.0, 0), (DISC_LATHE, 270.0, 1), (DISC_LATHE, 0.0, 2)] {
                 World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, yaw, 0.0);
                 w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
                 let mut stack = ItemStack::new(id, 2, 0);
@@ -69,7 +69,7 @@ fn the_blocks_place_facing_the_player_with_the_switch_on_or_off() {
 #[test]
 fn the_blocks_break_and_drop_themselves() {
     let (mut w, _) = plateau();
-    for (id, meta) in [(EASEL, 0), (EASEL, 3), (DISC_WRITER, 1)] {
+    for (id, meta) in [(EASEL, 0), (EASEL, 3), (DISC_LATHE, 1)] {
         w.set_block_with_metadata(12, 64, 12, id, meta, 3);
         w.break_block(12, 64, 12);
         assert_eq!(w.get_block(12, 64, 12), 0, "gone");
@@ -79,12 +79,12 @@ fn the_blocks_break_and_drop_themselves() {
 }
 
 #[test]
-fn a_right_click_on_the_blocks_does_nothing_yet_and_the_art_items_are_inert() {
+fn a_right_click_on_the_easel_does_nothing_yet_the_lathe_opens_and_the_art_items_are_inert() {
     let (mut w, mut p) = plateau();
-    for id in [EASEL, DISC_WRITER] {
-        w.set_block_with_metadata(12, 64, 12, id, 0, 3);
-        assert!(matches!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::Nothing), "id {id}: the windows are A4 and A5");
-    }
+    w.set_block_with_metadata(12, 64, 12, EASEL, 0, 3);
+    assert!(matches!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::Nothing), "the Easel's window is A4");
+    w.set_block_with_metadata(12, 64, 12, DISC_LATHE, 2, 3);
+    assert_eq!(w.block_use(12, 64, 12, 0, 0.0, Some(&mut p)), crate::world::mining::BlockUse::OpenDiscLathe(12, 64, 12));
     // the art items use on a block do nothing and are not consumed (the painting is A3, the discs go to a jukebox only)
     for mut stack in [ItemStack::new(CUSTOM_PAINTING, 1, 0), ItemStack::new(BLANK_DISC, 1, 0), disc_stack(5)] {
         w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
@@ -102,13 +102,13 @@ fn a_right_click_on_the_blocks_does_nothing_yet_and_the_art_items_are_inert() {
 fn the_blocks_survive_a_chunk_save_and_load() {
     let (mut w, _) = plateau();
     w.set_block_with_metadata(12, 64, 12, EASEL, 2, 3);
-    w.set_block_with_metadata(13, 64, 12, DISC_WRITER, 1, 3);
+    w.set_block_with_metadata(13, 64, 12, DISC_LATHE, 1, 3);
     let level = w.chunk(0, 0).expect("loaded").write_nbt(7, true, &[]);
     let mut root = crate::nbt::NbtCompound::new();
     root.put("Level", crate::nbt::Nbt::Compound(level));
     let back = Chunk::load_nbt(&root, 0, 0, true, &mut Vec::new()).expect("loads").expect("a chunk");
     assert_eq!((back.get_block(12, 64, 12), back.get_metadata(12, 64, 12)), (EASEL, 2));
-    assert_eq!((back.get_block(13, 64, 12), back.get_metadata(13, 64, 12)), (DISC_WRITER, 1));
+    assert_eq!((back.get_block(13, 64, 12), back.get_metadata(13, 64, 12)), (DISC_LATHE, 1));
 }
 
 #[test]
@@ -148,11 +148,27 @@ fn a_custom_disc_goes_into_a_jukebox_and_gives_its_stored_comparator_signal() {
 }
 
 #[test]
+fn jukebox_insert_is_the_one_way_in_and_refuses_a_full_jukebox_or_another_block() {
+    let (mut w, _p) = plateau();
+    w.set_block_with_metadata(12, 64, 12, 84, 0, 3);
+    let a = disc_stack(4);
+    assert!(w.jukebox_insert(12, 64, 12, &a));
+    assert_eq!(w.get_block_metadata(12, 64, 12), 1);
+    match w.get_block_entity(12, 64, 12) {
+        Some(BlockEntity::RecordPlayer(Some(r))) => assert_eq!(DiscTag::from_stack(r).map(|t| t.signal), Some(4)),
+        other => panic!("{other:?}"),
+    }
+    let b = disc_stack(4);
+    assert!(!w.jukebox_insert(12, 64, 12, &b), "full");
+    assert!(!w.jukebox_insert(12, 63, 12, &b), "stone");
+}
+
+#[test]
 fn the_statistics_tables_do_not_grow() {
-    for id in [EASEL, DISC_WRITER] {
+    for id in [EASEL, DISC_LATHE] {
         assert!(crate::stats::mined_stat(id).is_none(), "block {id}");
     }
-    for id in [EASEL, DISC_WRITER, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
+    for id in [EASEL, DISC_LATHE, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
         assert!(crate::stats::used_stat(id).is_none(), "item {id}");
     }
     assert!(crate::stats::used_stat(321).is_some() && crate::stats::mined_stat(58).is_some());

@@ -1778,8 +1778,8 @@ impl World {
             // DaylightDetectorBlock: the constructor's bounds, which its updateShape sets again every time
             // stained glass (`bp_ext::blocks`): a full cube like glass; the observer (203) too
             151 | 205 | 200 | 201 | 203 => Some(table(&props.shape)),
-            // CUSTOM-ART's Easel and Disc Writer: full cubes
-            crate::custom_art::EASEL | crate::custom_art::DISC_WRITER => Some(table(&props.shape)),
+            // CUSTOM-ART's Easel and Disc Lathe: full cubes
+            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }

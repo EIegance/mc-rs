@@ -124,6 +124,8 @@ impl World {
     /// (`setRecord`: a copy of `stack` in the block entity, `markDirty`, metadata 1 with flags 2), then event 1005 with the
     /// record's id to everybody (what a client plays; a Custom Disc's id is 2402). The caller takes the item from its stack.
     /// False when the block is no jukebox or already holds a record; true without any change on a client's world.
+    /// CUSTOM-ART: a Custom Disc's event 1005 (data 2402) is what the server's `disc_net` watches: it reads the disc from the block entity, records the start
+    /// tick (for players who arrive mid-song) and sends `PlayDisc` to the players near it, whoever inserted it (a player or a dispenser).
     pub fn jukebox_insert(&mut self, x: i32, y: i32, z: i32, stack: &ItemStack) -> bool {
         if self.get_block(x, y, z) != 84 || self.get_block_metadata(x, y, z) != 0 {
             return false;
