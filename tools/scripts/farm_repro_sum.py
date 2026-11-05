@@ -5,7 +5,7 @@
 import sys
 from pathlib import Path
 
-SPOTS = ["plains", "buried", "buried_away", "hidden_far", "hidden_near", "visible", "open_hidden", "open_visible"]
+SPOTS = ["plains", "buried", "buried_away", "hidden_far", "hidden_near", "sealed_above", "open_hidden", "open_visible"]
 NAMED = ["cull", "terrain", "entities", "particles"]
 
 

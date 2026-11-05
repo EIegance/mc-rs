@@ -25,13 +25,16 @@ def main():
     ap.add_argument("--rd", type=int, default=16)
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--keep-target", action="store_true")
+    ap.add_argument("--only", default="", help="spots to run (space separated; the set-up always runs)")
+    ap.add_argument("--perf", default="", help="spots to profile with perf record")
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
     sha = remote.snapshot_commit()
     remote.sync(a.vm, [sha])
     tgt = f"$HOME/mcwt/target-{name}-farm"
     env = " ".join(shlex.quote(e) for e in a.env)
-    runs = "\n".join(f"bash tools/scripts/farm_repro.sh \"$PWD\" \"{tgt}\" {shlex.quote(l)} {a.rd} {env}" for l in a.labels)
+    pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}\n"
+    runs = pre + "\n".join(f"bash tools/scripts/farm_repro.sh \"$PWD\" \"{tgt}\" {shlex.quote(l)} {a.rd} {env}" for l in a.labels)
     body = (f"cargo build -q --release -p client --bin mc-client -p mc-server --bin mc_serve --features {FEATURES} --target-dir \"{tgt}\"\n"
             f"set +e\n{runs}\n" + ("" if a.keep_target else f"rm -rf \"{tgt}\"\n"))
     job, rc = remote.run(a.vm, "farm", name, sha, body)

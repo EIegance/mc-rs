@@ -42,7 +42,10 @@ sleep 10
 client() { # spot steps
   local spot=$1 steps=$2
   mkdir -p "$OUT/$spot/game"
-  env MC_GFX_RENDERER=vulkan MC_GFX_FPS_LIMIT=unlimited MC_GFX_RENDER_DISTANCE=$RD MC_NO_FOCUS=1 MC_GPU_TIMER=1 \
+  local prof=()
+  # FARM_PERF="spot ...": a flat sampling profile of those sessions (perf record, all threads; the main thread's top goes to summary.txt)
+  if [[ " ${FARM_PERF:-} " == *" $spot "* ]]; then prof=(sudo -E perf record -F 1999 -o "$OUT/$spot/perf.data" --); fi
+  "${prof[@]}" env MC_GFX_RENDERER=vulkan MC_GFX_FPS_LIMIT=unlimited MC_GFX_RENDER_DISTANCE=$RD MC_NO_FOCUS=1 MC_GPU_TIMER=1 \
       MC_FRAME_LOG="$OUT/$spot/frames.txt" MC_FLIGHT_SAVE_AT_EXIT=1 MC_OPT_ITEM_MODEL_FIX=off "${EXTRA[@]}" \
       timeout 600 xvfb-run -a -s "-screen 0 1024x768x24" "$TGT/release/mc-client" --jar "$JAR" --gameDir "$OUT/$spot/game" --username Bench --no-tips \
       --width ${FARM_W:-426} --height ${FARM_H:-240} --connect 127.0.0.1:$PORT --do "$steps" > "$OUT/$spot/client.log" 2>&1
@@ -58,7 +61,7 @@ for k in 0 1 2 3 4 5 6 7 8; do
   S="$S|say:/fill $((-30 + 3 * k)) $((4 + 2 * k)) $((40 + 2 * k)) $((47 - 3 * k)) $((5 + 2 * k)) $((75 - 2 * k)) stone"
 done
 # the lookout over the farm (the visible spot): a platform at y 30
-S="$S|say:/fill 7 30 69 10 30 72 stone|wait:20"
+S="$S|say:/fill 7 30 69 10 30 72 stone|say:/fill 7 30 87 10 30 90 glass|wait:20"
 n=0
 for kind in zombie skeleton creeper; do
   cnt=$([ $kind = zombie ] && echo 100 || ([ $kind = skeleton ] && echo 80 || echo 70))
@@ -89,6 +92,8 @@ client setup "$S"
 
 FARM="8.5,9,88.5"
 spot() { # name x y z look
+  # FARM_ONLY="spot ...": only those spots (the set-up always runs)
+  if [ -n "${FARM_ONLY:-}" ] && [[ " $FARM_ONLY " != *" $1 "* ]]; then return; fi
   client "$1" "wait:60|say:/tp Bench $2 $3 $4|wait:40|lookat:$5|wait:$FILL|lookat:$5|wait:$MEASURE|quit"
 }
 spot plains 8.5 4 28.5 "8.5,5,-50"
@@ -96,14 +101,21 @@ spot buried 200.5 20 -20.5 "200,12,24"
 spot buried_away 200.5 20 -20.5 "200,21,-80"
 spot hidden_far 8.5 4 28.5 "$FARM"
 spot hidden_near 8.5 4 36.5 "$FARM"
-spot visible 8.5 31 70.5 "8.5,6,88.5"
+spot sealed_above 8.5 31 70.5 "8.5,6,88.5"
 # the variant open to the sky: the roof and the ceiling taken off
 client open_setup "wait:60|say:/fill 1 14 81 16 15 96 air|wait:60|quit"
 spot open_hidden 8.5 4 28.5 "$FARM"
-spot open_visible 8.5 31 70.5 "8.5,6,88.5"
+# (on the glass over the open farm, looking down: every mob in sight)
+spot open_visible 8.5 31 88.5 "8.5,5,88.6"
 
 kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
 echo "summoned: $(grep -c Summoned "$OUT/server.log"), not loaded: $(grep -c "not loaded" "$OUT/setup/client.log"), chat: $(grep -c "CHAT" "$OUT/setup/client.log")"
 python3 -I "$SNAP/tools/scripts/farm_repro_sum.py" "$OUT" $MEASURE | tee "$OUT/summary.txt"
+for d in "$OUT"/*/; do
+  if [ -f "$d/perf.data" ]; then
+    echo "== profile $(basename "$d") (main thread, self) ==" | tee -a "$OUT/summary.txt"
+    sudo perf report -i "$d/perf.data" --comm mc-client --no-children --sort sym --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | head -70 | tee -a "$OUT/summary.txt"
+  fi
+done
 rm -rf "$OUT/files/world/region.tmp"
 echo "done: $OUT"

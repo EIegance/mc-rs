@@ -3156,6 +3156,7 @@ impl Game {
         self.update_dyn_lights(ctx, cam, partial, &frustum);
         crate::frame_log::lap("l_prep");
         crate::frame_log::span("terrain", || self.terrain_pass(ctx, cam, 0));
+        crate::frame_log::lap("l_terrain0");
         self.reset_recycled_sections();
         if late_sky {
             // the state the sky found before the terrain: the lightmap off, the sky's fog; afterwards the terrain's again

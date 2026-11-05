@@ -314,7 +314,7 @@ pub fn lap_stage(name: &str) -> Option<Stage> {
         "l_pre" | "l_pre2" | "l_env" | "l_lmcalc" | "l_lightmap" | "l_clear" | "l_camera" => Stage::WSetup,
         "l_sky" | "l_sky_late" => Stage::WSky,
         // (the cull and terrain spans are their own stages; the laps that close them add only what is around them)
-        "l_cull" | "l_terrain" | "l_entities" | "l_particles" => return None,
+        "l_cull" | "l_terrain0" | "l_terrain" | "l_entities" | "l_particles" => return None,
         "l_update" | "l_count" => Stage::WUpdate,
         "l_clouds" | "l_clouds2" => Stage::WClouds,
         "l_prep" => Stage::WPrep,
