@@ -81,11 +81,10 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
 
 /// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
 pub fn block_break(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
-    if id > 0 {
-        if let Some(b) = mc_core::block::by_id(id) {
-            let s = &b.sounds;
-            e.play(s.break_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 2.0f32, s.pitch * 0.8f32);
-        }
+    if id > 0 && mc_core::block::by_id(id).is_some() {
+        // (`bp_bed_wood`: the process's set, the one the server announced, as the mesher reads it)
+        let s = mc_core::bp_ext::bed::sounds_of(mc_core::bp_ext::render::current(), id);
+        e.play(s.break_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 2.0f32, s.pitch * 0.8f32);
     }
 }
 
