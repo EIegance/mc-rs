@@ -329,13 +329,20 @@ pub fn lap_stage(name: &str) -> Option<Stage> {
 
 /// One frame of the record: when it ended, its work (start to end with the limiter's sleep taken out), the whole time, the time since the
 /// previous frame's start, and the stages.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct FrameRec {
     ms: u32,
     work: u32,
     total: u32,
     period: u32,
     st: [u32; STAGES],
+}
+
+// (by hand: an array of more than 32 has no derived `Default`)
+impl Default for FrameRec {
+    fn default() -> Self {
+        Self { ms: 0, work: 0, total: 0, period: 0, st: [0; STAGES] }
+    }
 }
 
 struct Flight {

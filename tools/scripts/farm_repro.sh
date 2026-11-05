@@ -68,6 +68,22 @@ for kind in zombie skeleton creeper; do
     n=$((n + 1))
   done
 done
+# the buried farm (the user's: a lit room under the ground, ~40 blocks off and 8 below the eye): a stone ground x 160..240, y 4..19,
+# z -40..40 with a room x 192..207, y 8..16, z 16..31 under a glowstone ceiling (y 17); the player stands on the ground at z -20
+S="$S|say:/tp Bench 200.5 21 -20.5|wait:300"
+for z0 in -40 -20 0 20; do
+  S="$S|say:/fill 160 4 $z0 240 19 $((z0 + 19)) stone"
+done
+S="$S|say:/fill 160 4 40 240 19 40 stone|say:/fill 192 8 16 207 17 31 air|say:/fill 192 17 16 207 17 31 glowstone|wait:20"
+n=0
+for kind in zombie skeleton creeper; do
+  cnt=$([ $kind = zombie ] && echo 100 || ([ $kind = skeleton ] && echo 80 || echo 70))
+  for i in $(seq 1 $cnt); do
+    x=$(( 192 + (n % 16) )); z=$(( 16 + (n / 16) % 16 ))
+    S="$S|say:/summon $kind $x.5 8 $z.5 {PersistenceRequired:1b}"
+    n=$((n + 1))
+  done
+done
 S="$S|wait:100|quit"
 client setup "$S"
 
@@ -76,6 +92,8 @@ spot() { # name x y z look
   client "$1" "wait:60|say:/tp Bench $2 $3 $4|wait:40|lookat:$5|wait:$FILL|lookat:$5|wait:$MEASURE|quit"
 }
 spot plains 8.5 4 28.5 "8.5,5,-50"
+spot buried 200.5 20 -20.5 "200,12,24"
+spot buried_away 200.5 20 -20.5 "200,21,-80"
 spot hidden_far 8.5 4 28.5 "$FARM"
 spot hidden_near 8.5 4 36.5 "$FARM"
 spot visible 8.5 31 70.5 "8.5,6,88.5"
