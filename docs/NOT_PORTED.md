@@ -63,8 +63,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/anvil.rs:139` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/anvil.rs:207` | ClassCastException: a written book whose title is not a string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/anvil.rs:221` | ClassCastException: a SkullOwner that is not a string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/block_logic.rs:97` | canSurvive of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
-| `crates/mc-core/src/block_logic.rs:150` | canBePlaced of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
+| `crates/mc-core/src/block_logic.rs:99` | canSurvive of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
+| `crates/mc-core/src/block_logic.rs:154` | canBePlaced of block {other} not ported yet | every caller passes a fixed id that has an arm | np1-block-arms |
 | `crates/mc-core/src/enchant.rs:104` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
 | `crates/mc-core/src/enchant.rs:145` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
 | `crates/mc-core/src/enchant.rs:162` | enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data |
@@ -91,13 +91,13 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/client_mobs.rs:263` | a jump of a ridden horse on a client is not ported | jumpStrength is set only by the server's packet handler | np6-mob-ai-states |
 | `crates/mc-core/src/world/combat.rs:534` | a {kind:?} attacking is not ported | callers are the melee goals and the old AI kinds that have melee | np3-damage-matrix |
 | `crates/mc-core/src/world/combat.rs:666` | a monster attacking {other:?} is not ported | a target is a goal's target (living) or the walk target = getAttacker() (alive) | np3-damage-matrix |
-| `crates/mc-core/src/world/drops.rs:199` | dropItems of block {other} not ported yet | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites |
+| `crates/mc-core/src/world/drops.rs:201` | dropItems of block {other} not ported yet | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites |
 | `crates/mc-core/src/world/entities.rs:1146` | falling block {} landing not ported | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms |
 | `crates/mc-core/src/world/entities.rs:1215` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
-| `crates/mc-core/src/world/entities.rs:1785` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1787` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:408` | an explosion credited to an igniter that was never a player in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/explosion.rs:476` | a vehicle blown up by an igniter that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/explosion.rs:884` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
+| `crates/mc-core/src/world/explosion.rs:886` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
 | `crates/mc-core/src/world/fishing.rs:181` | a bobber hooked to an ender dragon part whose dragon is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/fishing.rs:569` | a fishing bobber that is gone but still held is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/fishing.rs:594` | a fishing bobber that could not be added is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
@@ -115,8 +115,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/lightning.rs:90` | a global entity added while the global entities tick is not ported | addGlobalEntity has one caller, ServerWorld.tickChunks, outside World.tickEntities | np8-tick-order-edge-cases |
 | `crates/mc-core/src/world/lightning.rs:205` | a lightning bolt striking an entity that is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/lightning.rs:331` | a lightning bolt striking an entity that is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/liquid.rs:230` | neighborChanged of block {other} not ported yet | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms |
-| `crates/mc-core/src/world/liquid.rs:383` | tick of block {other} not ported yet | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms |
+| `crates/mc-core/src/world/liquid.rs:232` | neighborChanged of block {other} not ported yet | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms |
+| `crates/mc-core/src/world/liquid.rs:385` | tick of block {other} not ported yet | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms |
 | `crates/mc-core/src/world/maps.rs:630` | a map over an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/mining.rs:424` | mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item) | player_mine_block has no callers | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:775` | a brewing stand over {other:?} is not ported | a block entity of another class cannot sit under the block (setBlock removes it) | np1-block-arms |
@@ -145,10 +145,10 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/old_ai.rs:150` | the old AI's findTarget of a {other:?} is not ported | the old AI kinds are exactly the matched ones | np3-damage-matrix |
 | `crates/mc-core/src/world/old_ai.rs:249` | a fleeing mob's speed bonus ending is not ported | fastMovementCooldown is set only by AnimalEntity.takeDamage, never in old AI | np6-mob-ai-states |
 | `crates/mc-core/src/world/pig_ride.rs:39` | a pig ridden by something but a player is not ported | PlayerControlGoal.canStart needs a player rider | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/pistons.rs:179` | Block.doEvent of block {other} not ported yet | block events are added only by blocks that have arms | np1-block-arms |
-| `crates/mc-core/src/world/pistons.rs:628` | a burning ender crystal put out while a piston moves it is not ported (its Random is not kept) | an ender crystal is removed by any damage (cactus, fire, lightning, a flame arrow), so a burning one is never in the world to be pushed; its Random is not kept | piston-entity-move-tail |
-| `crates/mc-core/src/world/pistons.rs:633` | an ender crystal in an end portal block while a piston moves it is not ported | the crystals stand on the obsidian pillars of the End island and the exit portal is far from them; no oracle case got one there | piston-entity-move-tail |
-| `crates/mc-core/src/world/pistons.rs:722` | block entity of block {id} not ported yet | BlockEntity::create covers every has_block_entity id | np1-block-arms |
+| `crates/mc-core/src/world/pistons.rs:181` | Block.doEvent of block {other} not ported yet | block events are added only by blocks that have arms | np1-block-arms |
+| `crates/mc-core/src/world/pistons.rs:630` | a burning ender crystal put out while a piston moves it is not ported (its Random is not kept) | an ender crystal is removed by any damage (cactus, fire, lightning, a flame arrow), so a burning one is never in the world to be pushed; its Random is not kept | piston-entity-move-tail |
+| `crates/mc-core/src/world/pistons.rs:635` | an ender crystal in an end portal block while a piston moves it is not ported | the crystals stand on the obsidian pillars of the End island and the exit portal is far from them; no oracle case got one there | piston-entity-move-tail |
+| `crates/mc-core/src/world/pistons.rs:728` | block entity of block {id} not ported yet | BlockEntity::create covers every has_block_entity id | np1-block-arms |
 | `crates/mc-core/src/world/potions.rs:27` | ClassCastException: a CustomPotionEffects that is no list is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/potions.rs:30` | ClassCastException: a custom potion effect that is no compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/potions.rs:143` | a potion whose thrower was never in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
@@ -163,7 +163,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/projectiles.rs:1258` | releasing an item that left its slot is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/protection.rs:87` | an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/redstone.rs:241` | signal of block {id} (a redstone signal source) not ported yet | all 19 is_signal_source ids have arms | np1-block-arms |
-| `crates/mc-core/src/world/redstone_io.rs:29` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
+| `crates/mc-core/src/world/redstone_io.rs:31` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
 | `crates/mc-core/src/world/reinforce.rs:159` | a reinforcement added in an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/sb.rs:94` | the attacking player of that damage source is out of the entity map (scoreboard teams are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/sb.rs:102` | the killer {id} is out of the entity map (scoreboard kill counts are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
