@@ -670,6 +670,7 @@ fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
             yaw: b.yaw,
             body_yaw,
             level,
+            dry: crate::entity_model::is_dry(),
         },
         gl,
     );

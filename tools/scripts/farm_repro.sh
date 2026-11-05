@@ -44,14 +44,14 @@ client() { # spot steps
   mkdir -p "$OUT/$spot/game"
   env MC_GFX_RENDERER=vulkan MC_GFX_FPS_LIMIT=unlimited MC_GFX_RENDER_DISTANCE=$RD MC_NO_FOCUS=1 MC_GPU_TIMER=1 \
       MC_FRAME_LOG="$OUT/$spot/frames.txt" MC_FLIGHT_SAVE_AT_EXIT=1 MC_OPT_ITEM_MODEL_FIX=off "${EXTRA[@]}" \
-      timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" "$TGT/release/mc-client" --jar "$JAR" --gameDir "$OUT/$spot/game" --username Bench --no-tips \
-      --width 854 --height 480 --connect 127.0.0.1:$PORT --do "$steps" > "$OUT/$spot/client.log" 2>&1
+      timeout 600 xvfb-run -a -s "-screen 0 1024x768x24" "$TGT/release/mc-client" --jar "$JAR" --gameDir "$OUT/$spot/game" --username Bench --no-tips \
+      --width ${FARM_W:-426} --height ${FARM_H:-240} --connect 127.0.0.1:$PORT --do "$steps" > "$OUT/$spot/client.log" 2>&1
   echo "spot $spot: rc $?"
 }
 EXTRA=("$@")
 
 # the farm: shell x 0..17, y 4..15, z 80..97; inside x 1..16, y 5..13, z 81..96 under a glowstone ceiling (y 14)
-S="wait:100|say:/gamerule doMobSpawning false|say:/gamerule doDaylightCycle false|say:/time set 18000|say:/gamemode 1|wait:10"
+S="wait:100|say:/tp Bench 8.5 4 50.5|wait:300|say:/gamerule doMobSpawning false|say:/gamerule doDaylightCycle false|say:/time set 18000|say:/gamemode 1|wait:10"
 S="$S|say:/fill 0 4 80 17 15 97 stone|say:/fill 1 5 81 16 14 96 air|say:/fill 1 14 81 16 14 96 glowstone"
 # the hill: nine stone steps between z 40 and 75, up to y 21
 for k in 0 1 2 3 4 5 6 7 8; do
@@ -85,7 +85,7 @@ spot open_hidden 8.5 4 28.5 "$FARM"
 spot open_visible 8.5 31 70.5 "8.5,6,88.5"
 
 kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
-grep -c "Zombie\|Skeleton\|Creeper" "$OUT/server.log" > /dev/null 2>&1
+echo "summoned: $(grep -c Summoned "$OUT/server.log"), not loaded: $(grep -c "not loaded" "$OUT/setup/client.log"), chat: $(grep -c "CHAT" "$OUT/setup/client.log")"
 python3 -I "$SNAP/tools/scripts/farm_repro_sum.py" "$OUT" $MEASURE | tee "$OUT/summary.txt"
 rm -rf "$OUT/files/world/region.tmp"
 echo "done: $OUT"

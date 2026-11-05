@@ -3154,6 +3154,7 @@ impl Game {
         };
         self.renderer.set_fog_cull(fog_cull);
         self.update_dyn_lights(ctx, cam, partial, &frustum);
+        crate::frame_log::lap("l_prep");
         crate::frame_log::span("terrain", || self.terrain_pass(ctx, cam, 0));
         self.reset_recycled_sections();
         if late_sky {
@@ -4215,6 +4216,7 @@ impl Game {
             crate::taau::note_entity(e, partial);
             if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
+                crate::flight::stage_add(crate::flight::Stage::EntDry, 1);
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
             } else if crate::occlusion_audit::enabled() && crate::occlusion::entity_bounds(e, partial).is_some() {
                 // (the audit: does the dry draw of this entity leave the GL state as the real one?)
@@ -4225,6 +4227,7 @@ impl Game {
                 crate::entity_render::render_entity(ctx, e, &view);
                 crate::occlusion_audit::report(&crate::occlusion::describe(e), &dry, &crate::occlusion_audit::snapshot());
             } else {
+                crate::flight::stage_add(crate::flight::Stage::EntWet, 1);
                 crate::entity_render::render_entity(ctx, e, &view);
             }
         };
