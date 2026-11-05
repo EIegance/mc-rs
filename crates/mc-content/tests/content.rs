@@ -280,3 +280,48 @@ fn the_offer_respects_the_cap_and_the_wire_ignores_junk() {
     }
     assert!(wire::registers(b"MCRS|Skin\0MCRS|Content") && !wire::registers(b"MCRS|Skin"));
 }
+
+/// A deep config whose carver scatters a sculpted stamp (a tunnel); the stamp is in this process's library.
+fn config_with_a_stamp() -> (WorldgenConfig, String) {
+    use mc_worldgen_config::stamps::{register, PathPoint, Shape};
+    use mc_worldgen_config::{ExtraCarver, ExtraKind, Stamp, StampRef, StampScatter};
+    let pts = vec![PathPoint { x: -30.0, y: 0.0, z: 0.0, radius: 2.5 }, PathPoint { x: 0.0, y: 4.0, z: 6.0, radius: 3.0 }, PathPoint { x: 30.0, y: 0.0, z: -4.0, radius: 2.5 }];
+    let sha = register(&Stamp::new(Shape::Path { points: pts }).encode()).expect("a stamp registers");
+    let mut cfg = mc_worldgen_config::preset("tall-mountains").expect("a preset");
+    let mut carver = ExtraCarver::new(ExtraKind::Stamps, true);
+    carver.stamps = vec![StampScatter { spacing: 64, chance: 0.9, ..StampScatter::new(StampRef { name: "tunnel".into(), sha: sha.clone() }) }];
+    cfg.gen.deep.carvers.extra = vec![carver];
+    (cfg, sha)
+}
+
+/// Pack-deep bug (2026-11-04): a `.mcsp` dropped the stamps its config names, so on the server the carvers that use them made nothing.
+#[test]
+fn a_pack_carries_the_stamps_its_config_names_and_a_reader_has_them() {
+    let (cfg, sha) = config_with_a_stamp();
+    let p = ContentPack::build(&meta("Stamped"), "test", Some(&cfg), BTreeMap::new()).expect("builds");
+    let want = mc_worldgen_config::stamps::raw(&sha).expect("in the library");
+    assert_eq!(p.entries.get("worldgen/stamps/tunnel.stamp").map(Vec::as_slice), Some(want.as_slice()), "the stamp travels in the pack");
+    assert!(!p.warnings.iter().any(|w| w.contains("stamp")), "{:?}", p.warnings);
+    let bytes = p.to_bytes().unwrap();
+    let back = pack::read(&bytes).expect("reads");
+    assert_eq!(back.entries, p.entries);
+    assert_eq!(back.to_bytes().unwrap(), bytes, "and the round trip is byte for byte");
+    assert!(back.worldgen.is_some());
+    // a stamp that is nowhere (not in the library) cannot be packed
+    let mut broken = cfg.clone();
+    broken.gen.deep.carvers.extra[0].stamps[0].stamp.sha = "ab".repeat(32);
+    broken.gen.deep.carvers.extra[0].stamps[0].stamp.name = "ghost".into();
+    let err = ContentPack::build(&meta("Ghost"), "test", Some(&broken), BTreeMap::new()).unwrap_err().to_string();
+    assert!(err.contains("ghost") && err.contains("library"), "{err}");
+}
+
+/// A `.mcwg` (which always carried its stamps) converts to an `.mcsp` that keeps them.
+#[test]
+fn a_mcwg_with_stamps_converts_to_a_pack_that_keeps_them() {
+    let (cfg, sha) = config_with_a_stamp();
+    let mcwg = wgpack::write_pack(&cfg, &wgpack::PackMeta { name: "Stamped".into(), author: "t".into(), description: String::new() }, "test", None).expect("a .mcwg");
+    let p = pack::read(&mcwg).expect("reads");
+    assert_eq!(p.source_format, 1);
+    assert!(p.entries.contains_key("worldgen/stamps/tunnel.stamp"));
+    assert!(mc_worldgen_config::stamps::lookup(&sha).is_some());
+}
