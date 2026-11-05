@@ -175,7 +175,7 @@ fn the_disc_lathe_writes_a_blank_disc_into_a_custom_disc() {
     assert_eq!(grid(&mut server, idx, 0).map(|s| (s.id, s.size)), Some((BLANK_DISC, 1)));
     // the output takes nothing; the two left go back to the hotbar
     click(&mut server, idx, 1);
-    assert_eq!(grid(&mut server, idx, 1), None);
+    assert!(grid(&mut server, idx, 1).is_none());
     click(&mut server, idx, 29);
     // a hash the store does not have: refused, nothing changes
     let r = write(&mut server, idx, [1; 32], "x");
@@ -190,7 +190,7 @@ fn the_disc_lathe_writes_a_blank_disc_into_a_custom_disc() {
     let from = sent(&mut server, idx);
     let r = write(&mut server, idx, HASH, "Night \u{a7}cSong");
     assert!(r.is_empty(), "{r:?}");
-    assert_eq!(grid(&mut server, idx, 0), None);
+    assert!(grid(&mut server, idx, 0).is_none());
     let out = grid(&mut server, idx, 1).expect("the written disc");
     assert_eq!(out.id, CUSTOM_DISC);
     let tag = DiscTag::from_stack(&out).expect("its tag");
@@ -262,7 +262,7 @@ fn eject(server: &mut Server, at: (i32, i32, i32)) {
     server.world_edit_at(tick, |w| {
         // (JukeboxBlock.use with a record in it: `removeRecord`, event 1005 with data 0)
         assert!(w.get_block_metadata(at.0, at.1, at.2) == 1);
-        w.set_block(at.0, at.1, at.2, 0);
+        w.set_block_with_metadata(at.0, at.1, at.2, 0, 0, 3);
     });
 }
 
