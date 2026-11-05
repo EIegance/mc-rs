@@ -75,6 +75,7 @@ mod clipboard;
 mod connect;
 mod container;
 mod container_screens;
+mod custom_disc;
 mod creative;
 mod credits;
 mod death;

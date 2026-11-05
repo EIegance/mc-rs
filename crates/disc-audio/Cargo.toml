@@ -1,0 +1,16 @@
+[package]
+name = "mc-disc-audio"
+description = "CUSTOM-ART discs (docs/extensions/custom-art/PLAN.md section 6): the Disc Lathe's audio pipeline on the uploader's PC - decode (Ogg Vorbis, MP3, FLAC, WAV, AAC/M4A), down-mix, resample to 44.1 kHz, loudness normalisation, a length cap and Ogg Vorbis encoding. No devices, no network."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Pure Rust decoders (MPL-2.0); only the formats a player is likely to pick.
+symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "vorbis", "mp3", "flac", "wav", "pcm", "isomp4", "aac"] }
+# EBU R128 loudness, pure Rust port of libebur128 (MIT).
+ebur128 = "0.1.10"
+# libvorbis (aoTuV) encoder, BSD; its -sys crate builds the C sources with `cc` (MSVC on Windows, gcc on the Linux VMs; no CMake, no bindgen).
+vorbis_rs = "0.5.6"
+# The decoder every client and the server use for the canonical file (the round-trip check).
+lewton = "0.10.2"

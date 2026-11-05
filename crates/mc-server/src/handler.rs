@@ -658,6 +658,10 @@ impl Net {
                     return self.voice_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::art_channel::CHANNEL {
+                    // (the Disc Lathe's write needs the world: the player's open menu)
+                    if let Some(Ok(mc_net::art_channel::ToServer::WriteDisc { window, hash, signal, title })) = p.data.as_deref().map(mc_net::art_channel::ToServer::decode) {
+                        return self.disc_lathe_write(world, idx, window, hash, signal, &title);
+                    }
                     return self.art_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::pick_channel::CHANNEL {

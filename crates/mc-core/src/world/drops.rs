@@ -185,8 +185,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         203 => Drop::Item(203, 0),
         // a stonecutter drops itself (a pickaxe, as any stone block)
         200 => Drop::Item(200, 0),
-        // CUSTOM-ART's Easel and Disc Writer drop themselves
-        crate::custom_art::EASEL | crate::custom_art::DISC_WRITER => Drop::Item(id, 0),
+        // CUSTOM-ART's Easel and Disc Lathe drop themselves
+        crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => Drop::Item(id, 0),
         // a wither rose (`bp_ext::blocks`) drops itself
         204 => Drop::Item(204, 0),
         // stained glass and its panes (`bp_ext::blocks`): nothing by themselves (glass and panes; silk touch keeps them)

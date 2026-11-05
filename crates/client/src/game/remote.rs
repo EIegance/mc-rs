@@ -2062,6 +2062,8 @@ impl Game {
                     9 => Some(MenuKind::Hopper(0, 0, 0)),
                     // `bp_stonecutter` (window type 12, `mc_backports::ids::WINDOW_STONECUTTER`)
                     12 => Some(MenuKind::Stonecutter(0, 0, 0)),
+                    // CUSTOM-ART: the Disc Lathe (window type 14, `mc_core::custom_art::WINDOW_DISC_LATHE`)
+                    14 => Some(MenuKind::DiscLathe(0, 0, 0)),
                     _ => None,
                 };
                 match kind_of {

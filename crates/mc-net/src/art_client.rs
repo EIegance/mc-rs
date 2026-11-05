@@ -173,6 +173,10 @@ pub enum ArtEvent {
     Damaged(Hash),
     /// The upload ended: `Code::Ok` is stored; anything else is the reason it was not.
     Upload { hash: Hash, code: Code },
+    /// A Custom Disc plays in a jukebox (A6): the game plays it from the cache, or wants it first.
+    PlayDisc(ch::PlayDisc),
+    /// The Custom Disc of the jukebox at x y z stopped.
+    StopDisc { x: i32, y: i32, z: i32 },
 }
 
 /// Why an upload cannot start.
@@ -321,6 +325,12 @@ impl ArtClient {
         Some((sent, u.begin.total))
     }
 
+    /// The Disc Lathe's request to write the stored disc `hash` (sent after the upload ended `Ok`); `None` without a server with Custom Art on.
+    pub fn write_disc(&self, window: u8, hash: Hash, signal: u8, title: &str) -> Option<Vec<u8>> {
+        self.hello.filter(|h| h.enabled)?;
+        ToServer::WriteDisc { window, hash, signal, title: clean_title(title) }.encode().ok()
+    }
+
     /// Gives up the running upload (the server keeps what it received for a while; starting the same file again continues it).
     pub fn cancel_upload(&mut self) {
         self.upload = None;
@@ -401,6 +411,8 @@ impl ArtClient {
                 }
             }
             ToClient::Chunk { hash, total, offset, data } => self.on_chunk(hash, total, offset, &data),
+            ToClient::PlayDisc(p) => self.events.push_back(ArtEvent::PlayDisc(p)),
+            ToClient::StopDisc { x, y, z } => self.events.push_back(ArtEvent::StopDisc { x, y, z }),
         }
         Ok(Vec::new())
     }

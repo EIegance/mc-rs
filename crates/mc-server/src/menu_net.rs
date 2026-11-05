@@ -1249,6 +1249,11 @@ impl Net {
                 }
                 _ => false,
             },
+            // CUSTOM-ART: the Disc Lathe's menu, while the block is still a lathe, within 8
+            Some(MenuKind::DiscLathe(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == mc_core::custom_art::DISC_LATHE && dx * dx + dy * dy + dz * dz <= 64.0
+            }
             // StonecutterMenu.stillValid: the block is still a stonecutter, within 8
             Some(MenuKind::Stonecutter(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

@@ -86,7 +86,7 @@ fn host_config(
     let ext = crate::ext_options::current();
     // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
     mc_core::illum::set_active(ext.illumination_enchant);
-    // (CUSTOM-ART: the Easel and the Disc Writer, recipes and creative entries)
+    // (CUSTOM-ART: the Easel and the Disc Lathe, recipes and creative entries)
     mc_core::custom_art::set_active(ext.ca_enabled);
     let view = ext.server_view_distance as i32;
     let simulation = ext.simulation_distance as i32;

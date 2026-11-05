@@ -26,14 +26,14 @@ fn craft_grid(items: &[Option<ItemStack>]) -> Option<ItemStack> {
 #[test]
 fn the_ids_are_frozen_and_clear_of_the_other_ranges() {
     // worlds store these numbers; changing one is a world format change
-    assert_eq!((EASEL, DISC_WRITER, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC), (232, 233, 2400, 2401, 2402));
-    assert_eq!((WINDOW_EASEL, WINDOW_DISC_WRITER), (13, 14));
+    assert_eq!((EASEL, DISC_LATHE, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC), (232, 233, 2400, 2401, 2402));
+    assert_eq!((WINDOW_EASEL, WINDOW_DISC_LATHE), (13, 14));
     assert_eq!((BLOCK_FIRST, BLOCK_LAST, ITEM_FIRST, ITEM_LAST), (232, 239, 2400, 2419));
     // beside the backports' 200..=231 / 2300..=2399, 1.6.4's last block (173) and last record (2267), below 256 (no extra nibble), above the window 12
     assert!(BLOCK_FIRST > *mc_backports::ids::BLOCK_RANGE.end() as i32 && BLOCK_LAST < 256);
     assert!(ITEM_FIRST > *mc_backports::ids::ITEM_RANGE.end() as i32);
     const { assert!(WINDOW_EASEL > mc_backports::ids::WINDOW_STONECUTTER) };
-    for id in [EASEL, DISC_WRITER] {
+    for id in [EASEL, DISC_LATHE] {
         assert!(block_props(id).is_some() && is_reserved(id) && is_block(id), "{id}");
     }
     for id in [CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
@@ -48,7 +48,7 @@ fn the_ids_are_frozen_and_clear_of_the_other_ranges() {
 
 #[test]
 fn the_registries_answer_for_the_new_ids_and_not_for_their_neighbours() {
-    for (id, key, class) in [(EASEL, "ca.easel", "EaselBlock"), (DISC_WRITER, "ca.discWriter", "DiscWriterBlock")] {
+    for (id, key, class) in [(EASEL, "ca.easel", "EaselBlock"), (DISC_LATHE, "ca.discLathe", "DiscLatheBlock")] {
         let b = crate::block::by_id(id).expect("registered");
         assert_eq!((b.key, b.class, b.id), (Some(key), class, id));
         assert!(b.solid_render && b.is_cube && b.opacity == 255 && !b.has_block_entity && b.light == 0);
@@ -73,7 +73,7 @@ fn the_registries_answer_for_the_new_ids_and_not_for_their_neighbours() {
 
 #[test]
 fn the_names_are_english_and_the_display_name_lookup_finds_them() {
-    for (id, name) in [(EASEL, "Easel"), (DISC_WRITER, "Disc Writer"), (CUSTOM_PAINTING, "Custom Painting"), (BLANK_DISC, "Blank Disc"), (CUSTOM_DISC, "Custom Disc")] {
+    for (id, name) in [(EASEL, "Easel"), (DISC_LATHE, "Disc Lathe"), (CUSTOM_PAINTING, "Custom Painting"), (BLANK_DISC, "Blank Disc"), (CUSTOM_DISC, "Custom Disc")] {
         assert_eq!(display_name(id), Some(name));
         assert_eq!(crate::item_display_names::display_name(id, 0), name);
     }
@@ -113,7 +113,7 @@ fn the_switch_is_per_thread_scoped_and_off_by_default() {
 
 #[test]
 fn the_recipes_give_the_blocks_and_the_blank_disc_only_while_the_switch_is_on() {
-    let want = [(&EASEL_GRID, EASEL), (&WRITER_GRID, DISC_WRITER), (&BLANK_GRID, BLANK_DISC)];
+    let want = [(&EASEL_GRID, EASEL), (&LATHE_GRID, DISC_LATHE), (&BLANK_GRID, BLANK_DISC)];
     for (cells, id) in want {
         let items = grid(cells);
         assert!(craft_grid(&items).is_none(), "off: no recipe for {id}");
@@ -128,14 +128,14 @@ fn the_recipes_give_the_blocks_and_the_blank_disc_only_while_the_switch_is_on() 
         });
     }
     scoped(true, || {
-        assert!(!crafts(CUSTOM_PAINTING) && !crafts(CUSTOM_DISC), "the Easel and the Disc Writer make those");
+        assert!(!crafts(CUSTOM_PAINTING) && !crafts(CUSTOM_DISC), "the Easel and the Disc Lathe make those");
         // any wool, any planks, charcoal for coal
         let mut easel = grid(&EASEL_GRID);
         easel[4] = Some(ItemStack::new(35, 1, 14));
         assert_eq!(craft_grid(&easel).map(|r| r.id), Some(EASEL));
-        let mut writer = grid(&WRITER_GRID);
+        let mut writer = grid(&LATHE_GRID);
         writer[7] = Some(ItemStack::new(5, 1, 2));
-        assert_eq!(craft_grid(&writer).map(|r| r.id), Some(DISC_WRITER));
+        assert_eq!(craft_grid(&writer).map(|r| r.id), Some(DISC_LATHE));
         let mut blank = grid(&BLANK_GRID);
         blank[1] = Some(ItemStack::new(263, 1, 1));
         assert_eq!(craft_grid(&blank).map(|r| r.id), Some(BLANK_DISC));
@@ -157,11 +157,11 @@ fn the_recipes_give_the_blocks_and_the_blank_disc_only_while_the_switch_is_on() 
 
 #[test]
 fn the_creative_inventory_offers_the_blocks_and_the_blank_disc_while_on() {
-    for id in [EASEL, DISC_WRITER, BLANK_DISC, CUSTOM_PAINTING, CUSTOM_DISC, 58] {
+    for id in [EASEL, DISC_LATHE, BLANK_DISC, CUSTOM_PAINTING, CUSTOM_DISC, 58] {
         assert!(!in_creative(id), "off: {id}");
     }
     scoped(true, || {
-        assert!(in_creative(EASEL) && in_creative(DISC_WRITER) && in_creative(BLANK_DISC));
+        assert!(in_creative(EASEL) && in_creative(DISC_LATHE) && in_creative(BLANK_DISC));
         assert!(!in_creative(CUSTOM_PAINTING) && !in_creative(CUSTOM_DISC) && !in_creative(58));
     });
 }
@@ -317,12 +317,12 @@ fn the_jukebox_signal_is_the_stored_one_for_a_custom_disc_and_vanillas_for_the_r
 
 #[test]
 fn the_strip_routine_turns_art_content_into_vanilla_stand_ins() {
-    assert_eq!((strip_block(EASEL), strip_block(DISC_WRITER), strip_block(1), strip_block(0), strip_block(234)), (Some(58), Some(84), None, None, None));
+    assert_eq!((strip_block(EASEL), strip_block(DISC_LATHE), strip_block(1), strip_block(0), strip_block(234)), (Some(58), Some(84), None, None, None));
     let mut p = painting().to_stack();
     p.size = 3;
     let cases = [
         (ItemStack::new(EASEL, 2, 0), Some((58, 2))),
-        (ItemStack::new(DISC_WRITER, 1, 0), Some((84, 1))),
+        (ItemStack::new(DISC_LATHE, 1, 0), Some((84, 1))),
         (p, Some((PAINTING_ITEM, 3))),
         (disc().to_stack(), Some((2256, 1))),
         (ItemStack::new(CUSTOM_DISC, 1, 0), Some((2256, 1))),
@@ -355,4 +355,80 @@ fn strip_slots_handles_empty_inventories_and_mixed_ones() {
     let ids: Vec<Option<i32>> = slots.iter().map(|s| s.as_ref().map(|s| s.id)).collect();
     assert_eq!(ids, [None, Some(58), Some(1), None, Some(2256), None]);
     assert_eq!(strip_slots(&mut slots), 0, "stripping twice changes nothing more");
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the Disc Lathe (A5)
+
+#[test]
+fn the_lathe_takes_blank_custom_and_vanilla_discs_only() {
+    for id in [BLANK_DISC, CUSTOM_DISC, 2256, 2261, 2267] {
+        assert!(lathe_accepts(&ItemStack::new(id, 1, 0)), "{id}");
+    }
+    for id in [2255, 2268, CUSTOM_PAINTING, EASEL, DISC_LATHE, 1, 84] {
+        assert!(!lathe_accepts(&ItemStack::new(id, 1, 0)), "{id}");
+    }
+    assert!(!lathe_accepts(&ItemStack::new(BLANK_DISC, 0, 0)), "an empty stack");
+}
+
+#[test]
+fn the_lathe_writes_one_disc_of_the_input_into_the_output() {
+    let mut g = vec![Some(ItemStack::new(BLANK_DISC, 2, 0)), None];
+    assert_eq!(lathe_write(&mut g, &disc()), Ok(()));
+    assert_eq!(g[0].as_ref().map(|s| s.size), Some(1));
+    assert_eq!(g[1].as_ref().and_then(DiscTag::from_stack), Some(disc()));
+    assert_eq!(lathe_write(&mut g, &disc()), Err(LatheRefusal::OutputFull));
+    assert_eq!(g[0].as_ref().map(|s| s.size), Some(1), "nothing used");
+    g[1] = None;
+    assert_eq!(lathe_write(&mut g, &disc()), Ok(()));
+    assert!(g[0].is_none(), "the last disc used up");
+    g[1] = None;
+    assert_eq!(lathe_write(&mut g, &disc()), Err(LatheRefusal::NoInput));
+    g[0] = Some(ItemStack::new(1, 1, 0));
+    assert_eq!(lathe_write(&mut g, &disc()), Err(LatheRefusal::NoInput), "not a disc");
+    // a custom disc is written again, a vanilla record becomes a custom one
+    for id in [CUSTOM_DISC, 2260] {
+        let mut g = vec![Some(ItemStack::new(id, 1, 0)), None];
+        assert_eq!(lathe_write(&mut g, &disc()), Ok(()));
+        assert!(g[0].is_none());
+    }
+    assert_eq!(lathe_write(&mut [], &disc()), Err(LatheRefusal::NoInput));
+}
+
+#[test]
+fn the_lathe_menu_takes_one_disc_refuses_the_output_moves_by_shift_click_and_gives_both_back() {
+    use crate::inventory::PlayerInventory;
+    use crate::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
+    let mut inv = PlayerInventory::default();
+    let mut menu = PlayerMenu::new(MenuKind::DiscLathe(1, 2, 3));
+    assert_eq!((menu.grid.len(), menu.slots(), menu.main_start()), (2, 38, 2));
+    inv.items[0] = Some(ItemStack::new(BLANK_DISC, 5, 0));
+    inv.items[1] = Some(ItemStack::new(1, 10, 0));
+    {
+        let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+        // hotbar 0 is menu slot 29: pick up, put one in the input (it holds one), none in the output
+        m.click(29, 0, 0);
+        m.click(0, 0, 0);
+        m.click(1, 0, 0);
+        m.click(29, 0, 0);
+    }
+    assert_eq!(menu.grid[0].as_ref().map(|s| (s.id, s.size)), Some((BLANK_DISC, 1)));
+    assert!(menu.grid[1].is_none());
+    assert_eq!(inv.items[0].as_ref().map(|s| s.size), Some(4));
+    // a shift-click of stone does not go into the input; the written disc goes to the player by shift-click
+    menu.grid[1] = Some(disc().to_stack());
+    {
+        let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+        m.click(30, 0, 1);
+        m.click(1, 0, 1);
+    }
+    assert!(menu.grid[1].is_none());
+    assert_eq!(menu.grid[0].as_ref().map(|s| s.id), Some(BLANK_DISC));
+    assert!(inv.items.iter().flatten().any(|s| s.id == CUSTOM_DISC));
+    assert!(inv.items.iter().flatten().any(|s| s.id == 1 && s.size == 10), "the stone stayed in the player's inventory");
+    // closing gives both back
+    menu.grid[1] = Some(disc().to_stack());
+    let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
+    m.close();
+    let dropped: Vec<i32> = m.events.iter().filter_map(|e| if let MenuEvent::Drop(s) = e { Some(s.id) } else { None }).collect();
+    assert_eq!(dropped, vec![BLANK_DISC, CUSTOM_DISC]);
 }

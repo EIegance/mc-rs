@@ -9,6 +9,7 @@ pub mod beacon;
 pub mod brewing_stand;
 pub mod chest;
 pub mod crafting_table;
+pub mod disc_lathe;
 pub mod dispenser;
 pub mod enchanting_table;
 pub mod furnace;
@@ -45,6 +46,8 @@ pub enum Kind {
     Beacon,
     /// `StonecutterScreen` over `StonecutterMenu` (`bp_stonecutter`).
     Stonecutter,
+    /// CUSTOM-ART: the Disc Lathe (window type 14).
+    DiscLathe,
 }
 
 impl Kind {
@@ -63,6 +66,7 @@ impl Kind {
             MenuKind::Anvil(..) => Kind::Anvil,
             MenuKind::Beacon(..) => Kind::Beacon,
             MenuKind::Stonecutter(..) => Kind::Stonecutter,
+            MenuKind::DiscLathe(..) => Kind::DiscLathe,
             MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
             MenuKind::Cart(_, true) => Kind::Hopper,
             MenuKind::Cart(_, false) => Kind::Chest { rows: 3 },
@@ -102,6 +106,7 @@ impl Kind {
             Kind::Anvil => anvil::slot_pos(i),
             Kind::Beacon => beacon::slot_pos(i),
             Kind::Stonecutter => stonecutter::slot_pos(i),
+            Kind::DiscLathe => disc_lathe::slot_pos(i),
         }
     }
 
@@ -119,7 +124,7 @@ impl Kind {
             Kind::Horse { chest, .. } => horse::horse_slots(chest) + 36,
             Kind::Anvil => 3 + 36,
             Kind::Beacon => 1 + 36,
-            Kind::Stonecutter => 2 + 36,
+            Kind::Stonecutter | Kind::DiscLathe => 2 + 36,
         }
     }
 
@@ -160,6 +165,7 @@ impl Kind {
             Kind::CraftingTable => i != 0,
             Kind::Furnace | Kind::Trade | Kind::Anvil => i != 2,
             Kind::Stonecutter => i != 1,
+            Kind::DiscLathe if i < 2 => i == 0 && mc_core::custom_art::lathe_accepts(s),
             Kind::Beacon if i == 0 => beacon::payment_allowed(s.id),
             Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
             Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
@@ -207,6 +213,8 @@ pub struct ContainerScreen {
     beacon: Option<beacon::State>,
     /// The stonecutter screen's list position and scroller.
     cutter: stonecutter::State,
+    /// The Disc Lathe screen's title field and buttons (made by `init`).
+    lathe: Option<disc_lathe::State>,
     /// The enchanting rework's table of an ext-capable client: a second container slot (the lapis, menu slot 37) and the 1.8-style layout.
     lapis: bool,
 }
@@ -224,7 +232,7 @@ impl ContainerScreen {
             _ => 0,
         };
         let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lapis }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lathe: None, lapis }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -237,6 +245,9 @@ impl ContainerScreen {
     fn poll_listener(&mut self, ctx: &Ctx) {
         if let Some(a) = self.anvil.as_mut() {
             a.poll(ctx, &self.player);
+        }
+        if let Some(l) = self.lathe.as_mut() {
+            l.poll(ctx, &self.player);
         }
     }
 
@@ -290,7 +301,7 @@ impl Container for ContainerScreen {
     }
     /// `PaymentSlot.getMaxStackSize()`: 1.
     fn slot_max_stack(&self, i: usize) -> i32 {
-        if self.kind == Kind::Beacon && i == 0 {
+        if (self.kind == Kind::Beacon || self.kind == Kind::DiscLathe) && i == 0 {
             1
         } else {
             64
@@ -338,6 +349,7 @@ impl Container for ContainerScreen {
             Kind::Anvil => anvil::render_background(ctx, &self.st, &self.player),
             Kind::Beacon => beacon::render_background(ctx, &mut self.st),
             Kind::Stonecutter => stonecutter::render_background(ctx, &self.st, &self.player, &self.cutter, mouse_x, mouse_y),
+            Kind::DiscLathe => disc_lathe::render_background(ctx, &self.st, &self.player),
         }
     }
 
@@ -347,6 +359,9 @@ impl Container for ContainerScreen {
         }
         if let Some(b) = self.beacon.as_mut() {
             beacon::render_buttons(ctx, b, mouse_x, mouse_y);
+        }
+        if let Some(l) = self.lathe.as_mut() {
+            l.render_buttons(ctx, mouse_x, mouse_y);
         }
     }
 
@@ -393,6 +408,10 @@ impl Container for ContainerScreen {
             unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
             a.field.render(ctx);
         }
+        if let Some(l) = self.lathe.as_mut() {
+            unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
+            l.field.render(ctx);
+        }
     }
 
     fn render_labels(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
@@ -416,6 +435,7 @@ impl Container for ContainerScreen {
             }
             Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
             Kind::Stonecutter => stonecutter::render_labels(ctx, &self.st, &title),
+            Kind::DiscLathe => disc_lathe::render_labels(ctx, &title),
             Kind::Beacon => {
                 if let Some(b) = self.beacon.as_ref() {
                     beacon::render_labels(ctx, &mut self.st, b, mouse_x, mouse_y);
@@ -437,6 +457,14 @@ impl Screen for ContainerScreen {
         if self.kind == Kind::Anvil {
             // (the field is made again, and the menu's `addListener` reports the first slot)
             self.anvil = Some(anvil::State::new(ctx, &self.st, &self.player));
+        }
+        if self.kind == Kind::DiscLathe {
+            // (a resize keeps the typed title; the first `init` is the screen opening: the lathe starts fresh)
+            let old = self.lathe.take();
+            if old.is_none() {
+                crate::custom_disc::lathe_opened();
+            }
+            self.lathe = Some(disc_lathe::State::new(ctx, &self.st, old));
         }
         if self.kind == Kind::Beacon {
             // the client's beacon keeps its levels and effects over a resize; the buttons are made again
@@ -499,6 +527,11 @@ impl Screen for ContainerScreen {
                 }
             }
         }
+        if let (Some(l), 0) = (self.lathe.as_mut(), button) {
+            if l.click(ctx, &self.player, mouse_x, mouse_y) {
+                return Action::None;
+            }
+        }
         if self.kind == Kind::Stonecutter && button == 0 {
             // StonecutterScreen.mouseClicked: a cell chooses its cut (the click sound, then clickMenuButton and the packet); the scroller's track grabs it
             let (px, py) = (mouse_x - self.st.x, mouse_y - self.st.y);
@@ -559,6 +592,12 @@ impl Screen for ContainerScreen {
                 return if self.invalid() { Action::Close } else { Action::None };
             }
         }
+        // (the Disc Lathe's title field takes the keys it uses; the inventory key still closes when the field is not focused)
+        if let Some(l) = self.lathe.as_mut() {
+            if l.field.is_focused() && l.field.key_pressed(ctx, chr, key) {
+                return if self.invalid() { Action::Close } else { Action::None };
+            }
+        }
         if self.container_key_pressed(ctx, key) || self.invalid() {
             Action::Close
         } else {
@@ -568,7 +607,7 @@ impl Screen for ContainerScreen {
 
     /// `Keyboard.enableRepeatEvents(true)` (the anvil's rename field).
     fn repeat_events(&self) -> bool {
-        self.kind == Kind::Anvil
+        self.kind == Kind::Anvil || self.kind == Kind::DiscLathe
     }
 
     fn script_sort(&mut self, ctx: &mut Ctx, what: &str) {

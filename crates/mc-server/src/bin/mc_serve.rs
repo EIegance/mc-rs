@@ -165,7 +165,7 @@ fn main() {
     });
     // the extension `illumination-enchant` (LIGHT-HELMET): the helmet enchantment Illumination is registered for this process (table, books, /enchant)
     mc_core::illum::set_active(s.illumination_enchant);
-    // the extension `ca-enabled` (CUSTOM-ART): the Easel and the Disc Writer (recipes) are offered in this process
+    // the extension `ca-enabled` (CUSTOM-ART): the Easel and the Disc Lathe (recipes) are offered in this process
     mc_core::custom_art::set_active(s.ca_enabled);
     mc_server::art_net::set_config(s.art.clone());
     // the extension `breakable-bedrock` (BEDROCK-TNT): its parameter file sits next to server.properties, read only when the switch is on

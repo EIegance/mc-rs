@@ -21,7 +21,7 @@ Slice A2 = the `MCRS|Art` channel, the server store, quotas, validation, the cli
 - **Download pacing**: `ca-rate-kbps` as a per-tick byte credit, at most 4 chunks a tick per client, skipped while the client's outbox holds > 256 KB.
 - **Dedup**: a stored hash is answered `Ok` at once to any uploader (no quota charge for the second uploader); a removed hash is `NotAllowed`; state `Pending` exists in
   the index but nothing sets it yet (A7).
-- **`Begin.window`** (13 / 14) is on the wire but the server does not read it until the Easel / Disc Writer windows exist (A4/A5 should require it then).
+- **`Begin.window`** (13 / 14) is on the wire but the server does not read it until the Easel / Disc Lathe windows exist (A4/A5 should require it then).
 - **Hello again after each stored upload** so the client's "used space" stays right.
 - Not done here: the `AddCustomPainting` / `PlayDisc` messages (A3/A6), `/art` commands, approval, bans, the Server Manager page, fuzz targets (proptest of the decoders: the
   unit tests cut every message at every length instead).

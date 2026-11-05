@@ -38,12 +38,16 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                     let p = 2.6f32 + (rng.next_float() - rng.next_float()) * 0.8f32;
                     at(e, cf, "random.fizz", 0.5, p)
                 }
+                // CUSTOM-ART: a Custom Disc's event (its item id): the server's `PlayDisc` starts it (`custom_disc`), so this one does nothing
+                1005 if data == mc_core::custom_art::CUSTOM_DISC => {}
                 1005 => {
                     let rec = data.checked_sub(2256).and_then(|i| RECORDS.get(i as usize).copied());
                     // `playRecordMusic(record)`: the overlay text, then the engine's `playRecord`
                     if let Some(r) = rec {
                         e.overlay = Some(format!("Now playing: C418 - {r}"));
                     }
+                    // (the one record stream: a Custom Disc that played is replaced or stopped too)
+                    crate::custom_disc::record_event();
                     e.play_record(rec, x as f32, y as f32, z as f32);
                 }
                 1007 => at(e, c, "mob.ghast.charge", 10.0, spread(rng)),

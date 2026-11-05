@@ -639,6 +639,8 @@ pub enum BlockUse {
     OpenBeacon(i32, i32, i32),
     /// `StonecutterBlock.use` (`bp_stonecutter`): true, the player opens the stonecutter menu.
     OpenStonecutter(i32, i32, i32),
+    /// CUSTOM-ART: the Disc Lathe's use: true, the player opens the lathe's menu (window type 14).
+    OpenDiscLathe(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -847,6 +849,10 @@ impl World {
             }
             if b.class == "AnvilBlock" {
                 return BlockUse::OpenAnvil(x, y, z);
+            }
+            if b.class == "DiscLatheBlock" {
+                // CUSTOM-ART: a placed lathe works whatever the switch says (like the stonecutter)
+                return BlockUse::OpenDiscLathe(x, y, z);
             }
             if b.class == "StonecutterBlock" {
                 // `bp_stonecutter` (`StonecutterBlock.useWithoutItem`): true, the stonecutter menu opens (a placed one works whatever the switch says)
@@ -1471,8 +1477,8 @@ impl World {
             200 => {
                 self.set_block_metadata(x, y, z, crate::bp_ext::stonecutter::facing_for_yaw(yaw), 2);
             }
-            // CUSTOM-ART's Easel and Disc Writer: they face the player, like the stonecutter
-            crate::custom_art::EASEL | crate::custom_art::DISC_WRITER => {
+            // CUSTOM-ART's Easel and Disc Lathe: they face the player, like the stonecutter
+            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => {
                 self.set_block_metadata(x, y, z, crate::custom_art::facing_for_yaw(yaw), 2);
             }
             // `bp_observer` (`ObserverBlock.getStateForPlacement`): facing away from the player (the side it watches is the way the player looks; its back,
