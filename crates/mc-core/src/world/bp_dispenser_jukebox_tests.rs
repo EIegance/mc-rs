@@ -2,7 +2,9 @@
 //! a full jukebox or a dispenser facing elsewhere shoots the disc out as in 1.6.4, and with the switch off the disc is always shot out.
 
 use super::*;
+use crate::block_entity::BlockEntity;
 use crate::custom_art::tag::DiscTag;
+use crate::entity::Entity;
 use crate::custom_art::CUSTOM_DISC;
 use crate::item::ItemStack;
 use mc_backports::{Backports, Feature};
@@ -35,8 +37,10 @@ fn record(w: &mut World) -> Option<ItemStack> {
 }
 
 fn slot(w: &mut World) -> Option<ItemStack> {
-    let me: Inv = vec![(2, 64, 1)];
-    w.inv_get(&me, 0)
+    match w.get_block_entity(2, 64, 1) {
+        Some(BlockEntity::Dispenser(d)) => d.inventory[0].clone().filter(|s| s.size > 0),
+        other => panic!("no dispenser ({other:?})"),
+    }
 }
 
 fn events(w: &World, event: i32) -> Vec<i32> {
