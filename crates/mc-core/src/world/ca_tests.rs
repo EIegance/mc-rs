@@ -151,14 +151,16 @@ fn a_custom_disc_goes_into_a_jukebox_and_gives_its_stored_comparator_signal() {
 fn jukebox_insert_is_the_one_way_in_and_refuses_a_full_jukebox_or_another_block() {
     let (mut w, _p) = plateau();
     w.set_block_with_metadata(12, 64, 12, 84, 0, 3);
-    let mut a = disc_stack(4);
-    assert!(w.jukebox_insert(&mut a, 12, 64, 12));
-    assert_eq!((a.size, w.get_block_metadata(12, 64, 12)), (0, 1));
-    let mut b = disc_stack(4);
-    assert!(!w.jukebox_insert(&mut b, 12, 64, 12), "full");
-    assert_eq!(b.size, 1);
-    assert!(!w.jukebox_insert(&mut b, 12, 63, 12), "stone");
-    assert_eq!(b.size, 1);
+    let a = disc_stack(4);
+    assert!(w.jukebox_insert(12, 64, 12, &a));
+    assert_eq!(w.get_block_metadata(12, 64, 12), 1);
+    match w.get_block_entity(12, 64, 12) {
+        Some(BlockEntity::RecordPlayer(Some(r))) => assert_eq!(DiscTag::from_stack(r).map(|t| t.signal), Some(4)),
+        other => panic!("{other:?}"),
+    }
+    let b = disc_stack(4);
+    assert!(!w.jukebox_insert(12, 64, 12, &b), "full");
+    assert!(!w.jukebox_insert(12, 63, 12, &b), "stone");
 }
 
 #[test]

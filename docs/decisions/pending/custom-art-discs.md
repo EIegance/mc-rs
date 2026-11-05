@@ -14,8 +14,8 @@ Slices A5 (Disc Lathe) + A6 (playback) in one go (user 2026-11-04: discs before 
   (live disc; seconds from the store), input/output, writes `DiscTag` (author = player). Empty title -> the upload's title. Refusals answer `Result` with a code; the
   client also times out after 8 s. Comparator signal: always the default 1 (no UI yet).
 - **Lathe input**: Blank Disc, Custom Disc (rewrite) or any vanilla record (user answer 7), one at a time; output is take-only; both given back on close.
-- **Jukebox**: `World::jukebox_insert(stack, x, y, z) -> bool` is the single insert path (the click goes `music_disc_use_on` -> `jukebox_insert`); the dispenser
-  slice should call it. Server `disc_net` watches every world event 1005: a Custom Disc's (data 2402) starts tracking (start tick) and sends `PlayDisc{pos, hash,
+- **Jukebox**: `World::jukebox_insert(x, y, z, &stack) -> bool` (from the dispenser slice, merged) is the single insert path for players and dispensers; it
+  raises event 1005 with the disc id, which `disc_net` watches, so both start custom discs the same way. Server `disc_net` watches every world event 1005: a Custom Disc's (data 2402) starts tracking (start tick) and sends `PlayDisc{pos, hash,
   seconds, at_ms, title}` to registered players within 64; any other 1005 there sends `StopDisc` to everyone told. Every 10 ticks a player who comes within 64
   (walks up, joins, returns from another dimension) gets `PlayDisc` with the elapsed time (user answer 9). Entries end at the song's end + 2 s, or when a loaded
   jukebox no longer holds that disc.

@@ -78,6 +78,16 @@ impl World {
     pub(super) fn dispense_behaviour(&mut self, x: i32, y: i32, z: i32, mut item: ItemStack) -> ItemStack {
         let f = self.dispense_dir(x, y, z);
         let (tx, ty, tz) = (x + DX[f], y + DY[f], z + DZ[f]);
+        // `bp_dispenser_jukebox`: a record into the empty jukebox in front (a full one, or no jukebox: the behaviours below)
+        if self.backports.is(mc_backports::Feature::DispenserJukebox) && crate::bp_ext::jukebox::is_disc(item.id) && self.get_block(tx, ty, tz) == 84 {
+            let mut one = item.copy();
+            one.size = 1;
+            if self.jukebox_insert(tx, ty, tz, &one) {
+                item.size -= 1;
+                self.dispense_events(x, y, z, 1000, f);
+                return item;
+            }
+        }
         match item.id {
             // DispenseProjectileBehavior: sound 1002
             262 => {

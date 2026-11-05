@@ -1583,6 +1583,7 @@ impl World {
 
     pub fn insert_chunk(&mut self, mut chunk: Chunk) {
         chunk.adopt_bounds(self.bounds);
+        self.backfill_deep_cells(&mut chunk);
         // WorldChunk.load -> World.loadBlockEntities: the moving blocks of the chunk join the ticking (or pending) list
         let moving: Vec<_> = chunk
             .block_entities
@@ -3383,6 +3384,9 @@ mod bp8_tests;
 #[cfg(test)]
 #[path = "world/bp_air_tests.rs"]
 mod bp_air_tests;
+#[cfg(test)]
+#[path = "world/bp_dispenser_jukebox_tests.rs"]
+mod bp_dispenser_jukebox_tests;
 #[cfg(test)]
 #[path = "world/bp10_tests.rs"]
 mod bp10_tests;

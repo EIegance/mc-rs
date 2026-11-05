@@ -35,6 +35,8 @@ pub const WORLDGEN_CONFIG: &str = "worldgen/config.json";
 pub const WORLDGEN_BIOMES: &str = "worldgen/biomes.json";
 pub const PREVIEW: &str = "preview.png";
 pub const SPAWNS: &str = "spawns.json";
+/// The folder of the sculpted stamps the world gen config refers to: `worldgen/stamps/<name>.stamp` (the same layout as a `.mcwg`).
+pub const STAMP_DIR: &str = "worldgen/stamps/";
 
 /// A pack bigger than this is refused unread.
 pub const MAX_PACK_BYTES: u64 = 64 << 20;
@@ -128,7 +130,12 @@ pub fn classify(name: &str) -> (Section, u64) {
         PREVIEW => (Section::Preview, 4 << 20),
         SPAWNS => (Section::Spawns, 1 << 20),
         _ => {
-            if let Some(r) = name.strip_prefix("entities/") {
+            if let Some(r) = name.strip_prefix(STAMP_DIR) {
+                // the sculpted stamps the world gen config refers to (WG-T3), as in a `.mcwg`
+                if r.strip_suffix(".stamp").is_some_and(mc_worldgen_config::stamps::valid_name) {
+                    return (Section::Worldgen, mc_worldgen_config::stamps::MAX_STAMP_BYTES as u64);
+                }
+            } else if let Some(r) = name.strip_prefix("entities/") {
                 if item(r, ".json") {
                     return (Section::Entities, 64 << 10);
                 }
@@ -369,6 +376,21 @@ impl ContentPack {
             if !issues.is_empty() {
                 return Err(PackError::Worldgen(mc_worldgen_config::ConfigError::Invalid(issues).to_string()));
             }
+            // the stamps the config refers to travel in the pack (from the library, by sha), or the carvers that use them would do nothing on
+            // the machine that reads the pack (the server)
+            let mut stamp_count = 0;
+            for r in mc_worldgen_config::stamps::referenced(&cfg.gen) {
+                let key = format!("{STAMP_DIR}{}.stamp", r.name);
+                if entries.contains_key(&key) {
+                    return Err(PackError::Worldgen(format!("two different stamps are both called \"{}\"", r.name)));
+                }
+                let bytes = mc_worldgen_config::stamps::raw(&r.sha).ok_or_else(|| PackError::Worldgen(format!("the stamp \"{}\" ({}) is not in the library", r.name, r.sha)))?;
+                entries.insert(key, bytes.to_vec());
+                stamp_count += 1;
+            }
+            if stamp_count > mc_worldgen_config::stamps::MAX_PACK_STAMPS {
+                return Err(PackError::TooBig(format!("{stamp_count} stamps (a pack holds at most {})", mc_worldgen_config::stamps::MAX_PACK_STAMPS)));
+            }
             entries.insert(WORLDGEN_CONFIG.into(), cfg.pretty_json().into_bytes());
             entries.insert(WORLDGEN_BIOMES.into(), biome_json(cfg).into_bytes());
             wg_meta = Some(json!({"config_format": FORMAT_VERSION, "config_hash": cfg.content_hash_full()}));
@@ -583,6 +605,23 @@ pub fn read(bytes: &[u8]) -> Result<ContentPack, PackError> {
             )))
         }
     };
+    // the pack's stamps join the library (the generator looks a stamp up by its hash); a stamp the config names that the pack does not carry (a pack
+    // exported before packs carried them) leaves its carver doing nothing
+    let mut carried = 0;
+    for (name, data) in entries.iter().filter(|(n, _)| n.starts_with(STAMP_DIR)) {
+        mc_worldgen_config::stamps::register(data).map_err(|e| PackError::Entry(name.clone(), format!("not a usable stamp: {e}")))?;
+        carried += 1;
+    }
+    if carried > mc_worldgen_config::stamps::MAX_PACK_STAMPS {
+        return Err(PackError::TooBig(format!("{carried} stamps (a pack holds at most {})", mc_worldgen_config::stamps::MAX_PACK_STAMPS)));
+    }
+    if let Some(part) = &worldgen {
+        for r in mc_worldgen_config::stamps::referenced(&part.config.gen) {
+            if mc_worldgen_config::stamps::lookup(&r.sha).is_none() {
+                warnings.push(format!("the stamp \"{}\" is not in the pack or in this game's stamp library: the carvers that use it make nothing (export the pack again)", r.name));
+            }
+        }
+    }
     if let Some(png) = entries.get(PREVIEW) {
         wg::check_png(png).map_err(|e| PackError::Entry(PREVIEW.into(), e.to_string().trim_start_matches("preview.png: ").to_string()))?;
     }

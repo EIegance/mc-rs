@@ -304,7 +304,10 @@ pub fn upgrade_world(world: &Path, opts: &UpgradeOptions) -> Result<UpgradeRepor
         } else {
             WorldBounds::upgrade(world, opts.bounds).map_err(|e| e.to_string())?;
         }
-        if preset != "vanilla" || deep_added {
+        // (a world that already runs a custom config - a content pack's, a Studio version - keeps it: the "vanilla" default of this call must not
+        // replace the active config with the level type's vanilla one; pack-deep bug)
+        let keeps_custom_config = !created && preset == "vanilla" && store.versions().len() > 1;
+        if !keeps_custom_config && (preset != "vanilla" || deep_added) {
             store.publish(&target).map_err(|e| e.to_string())?;
         }
         let version = store.active_number();

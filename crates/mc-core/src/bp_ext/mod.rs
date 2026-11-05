@@ -12,6 +12,7 @@ pub mod building;
 pub mod explosion;
 pub mod fishing;
 pub mod ghast;
+pub mod jukebox;
 pub mod leads;
 pub mod mushroom;
 pub mod pets;

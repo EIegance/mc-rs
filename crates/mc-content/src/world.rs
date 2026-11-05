@@ -485,6 +485,19 @@ pub fn restore_latest(world: &Path) -> Result<String, String> {
 
 // ------------------------------------------------------------------------------------------------------------------------------ world gen
 
+/// Whether chunk blending works in the world (the managers' status line): `None` for a world without a `worldgen/` folder (or one that does not
+/// open). Reads files only; safe on a running server.
+pub fn blend_status(world: &Path) -> Option<mc_worldgen_config::BlendStatus> {
+    mc_worldgen_config::WorldGenStore::open(world).ok().flatten().map(|s| s.blend_status())
+}
+
+/// Take the blend frontier of the active config version again from the chunks on disk (the world must be closed). The text says what happened.
+pub fn retake_frontier(world: &Path) -> Result<String, String> {
+    let store = mc_worldgen_config::WorldGenStore::open(world).map_err(|e| e.to_string())?.ok_or("this world has no worldgen folder")?;
+    let n = store.retake_frontier().map_err(|e| e.to_string())?;
+    Ok(format!("{} ({})", store.blend_status().line(), if n == 0 { "the world has no chunks yet".to_string() } else { format!("{n} chunks taken") }))
+}
+
 /// A content pack's world gen part as a `.mcwg` pack value, for the world gen import code.
 fn as_wg_pack(pack: &ContentPack) -> Option<wg::Pack> {
     let part = pack.worldgen.as_ref()?;

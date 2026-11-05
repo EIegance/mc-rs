@@ -252,9 +252,8 @@ fn a_player_who_did_not_register_or_a_server_without_custom_art_writes_nothing()
 fn insert(server: &mut Server, at: (i32, i32, i32), seconds: i32) {
     let tick = server.net().ticks + 1;
     server.world_edit_at(tick, |w| {
-        let mut st = DiscTag { hash: ch::hex(&HASH), title: "Night".into(), author: "a".into(), seconds, signal: 2 }.to_stack();
-        assert!(w.jukebox_insert(&mut st, at.0, at.1, at.2));
-        assert_eq!(st.size, 0);
+        let st = DiscTag { hash: ch::hex(&HASH), title: "Night".into(), author: "a".into(), seconds, signal: 2 }.to_stack();
+        assert!(w.jukebox_insert(at.0, at.1, at.2, &st));
     });
 }
 
@@ -345,8 +344,7 @@ fn a_disc_that_ended_is_not_joined_and_a_vanilla_record_or_custom_art_off_sends_
     place(&mut server, (x - 2, y, z), 84);
     let tick = server.net().ticks + 1;
     server.world_edit_at(tick, |w| {
-        let mut st = ItemStack::new(2257, 1, 0);
-        assert!(w.jukebox_insert(&mut st, x - 2, y, z));
+        assert!(w.jukebox_insert(x - 2, y, z, &ItemStack::new(2257, 1, 0)));
     });
     server.tick();
     assert!(art_msgs(&since(&mut server, a, fa)).is_empty());

@@ -111,22 +111,27 @@ impl World {
     /// `MusicDiscItem.useOn`: into an empty jukebox (`setRecord`: a copy in the block entity, `markDirty`, metadata 1
     /// with flags 2), event 1005 with the record's id to everybody, one fewer in the stack. False elsewhere.
     pub fn music_disc_use_on(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
+        if !self.jukebox_insert(x, y, z, stack) {
+            return false;
+        }
+        if !self.is_multiplayer {
+            stack.size -= 1;
+        }
+        true
+    }
+
+    /// The one way a record goes into a jukebox (a player's right-click and `bp_dispenser_jukebox`): into an EMPTY jukebox
+    /// (`setRecord`: a copy of `stack` in the block entity, `markDirty`, metadata 1 with flags 2), then event 1005 with the
+    /// record's id to everybody (what a client plays; a Custom Disc's id is 2402). The caller takes the item from its stack.
+    /// False when the block is no jukebox or already holds a record; true without any change on a client's world.
+    /// CUSTOM-ART: a Custom Disc's event 1005 (data 2402) is what the server's `disc_net` watches: it reads the disc from the block entity, records the start
+    /// tick (for players who arrive mid-song) and sends `PlayDisc` to the players near it, whoever inserted it (a player or a dispenser).
+    pub fn jukebox_insert(&mut self, x: i32, y: i32, z: i32, stack: &ItemStack) -> bool {
         if self.get_block(x, y, z) != 84 || self.get_block_metadata(x, y, z) != 0 {
             return false;
         }
         if self.is_multiplayer {
             return true;
-        }
-        self.jukebox_insert(stack, x, y, z)
-    }
-
-    /// The one way a disc goes into a jukebox on the server (a player's click through [`World::music_disc_use_on`]; a dispenser may call it too): into an
-    /// empty jukebox at `x, y, z` (`setRecord`: a copy in the block entity, `markDirty`, metadata 1 with flags 2), event 1005 with the record's id to everybody,
-    /// one fewer in the stack; false (nothing changed) when the block is not an empty jukebox. A Custom Disc's event carries its id (2402): the server's
-    /// `disc_net` sees it, reads the disc from the block entity and starts the custom playback for the players near it (CUSTOM-ART).
-    pub fn jukebox_insert(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
-        if self.get_block(x, y, z) != 84 || self.get_block_metadata(x, y, z) != 0 {
-            return false;
         }
         match self.get_block_entity(x, y, z) {
             Some(BlockEntity::RecordPlayer(r)) => {
@@ -138,7 +143,6 @@ impl World {
             other => panic!("ClassCastException: not a jukebox block entity ({other:?})"),
         }
         self.do_event(None, 1005, x, y, z, stack.id);
-        stack.size -= 1;
         true
     }
 
