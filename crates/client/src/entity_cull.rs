@@ -64,7 +64,7 @@ pub fn should_render(e: &Entity, dist_sq: f64, remote: bool, factor: f64) -> boo
             HangingKind::LeashKnot => fixed(1024.0),
             // `ItemFrameEntity`: `16.0 * 64.0 * viewDistanceScaling`, whatever its box
             HangingKind::ItemFrame { .. } => by_size(16.0, 1.0),
-            HangingKind::Painting { .. } => by_size(avg, 1.0),
+            HangingKind::Painting { .. } | HangingKind::CustomPainting { .. } => by_size(avg, 1.0),
         },
         _ => by_size(avg, 1.0),
     }

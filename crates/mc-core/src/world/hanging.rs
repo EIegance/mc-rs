@@ -111,6 +111,13 @@ impl World {
                 }
                 self.entity_drop_stack(&base, ItemStack::new(PAINTING_ITEM, 1, 0), 0.0);
             }
+            HangingKind::CustomPainting { art } => {
+                // CUSTOM-ART: the Custom Painting item comes back with its art (title, author, size)
+                if attacker_creative == Some(true) {
+                    return;
+                }
+                self.entity_drop_stack(&base, art.to_stack(), 0.0);
+            }
             HangingKind::ItemFrame { item, drop_chance, .. } => {
                 if attacker_creative == Some(true) {
                     // removeItem(item): a map's decoration of the frame goes
@@ -149,7 +156,7 @@ impl World {
         let empty = match &h.kind {
             HangingKind::LeashKnot => unreachable!("a knot"),
             HangingKind::ItemFrame { item, .. } => item.is_none(),
-            HangingKind::Painting { .. } => return,
+            HangingKind::Painting { .. } | HangingKind::CustomPainting { .. } => return,
         };
         let sel = p.selected_slot as usize;
         if empty {
@@ -182,6 +189,10 @@ impl World {
             return false;
         }
         let dir = [-1, -1, 2, 0, 1, 3][face as usize];
+        // CUSTOM-ART: a Custom Painting hangs exactly its art (no motive is chosen, no Random is drawn); one that does not fit is not placed
+        if stack.id == crate::custom_art::CUSTOM_PAINTING {
+            return self.custom_painting_use_on_among(stack, x, y, z, face, others);
+        }
         let painting = stack.id == PAINTING_ITEM;
         let mut h = HangingEntity::bare(painting, self.entity_randoms);
         h.block_x = x;
@@ -214,6 +225,27 @@ impl World {
             // (constructed all the same: a network id and a Random seed were taken)
             self.entity_constructed_unused();
         }
+        true
+    }
+
+    /// CUSTOM-ART: the Custom Painting item's `useOn`: the entity of the stack's art on the wall face (side faces only), added if it can survive (the same
+    /// wall and space checks as a vanilla painting). A stack without a readable tag does nothing; a painting that does not fit leaves the stack alone.
+    fn custom_painting_use_on_among(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32, others: &[Aabb]) -> bool {
+        let Some(art) = crate::custom_art::tag::PaintingTag::from_stack(stack) else { return false };
+        let dir = [-1, -1, 2, 0, 1, 3][face as usize];
+        let mut h = HangingEntity::bare(true, self.entity_randoms);
+        h.block_x = x;
+        h.block_y = y;
+        h.block_z = z;
+        h.kind = HangingKind::CustomPainting { art };
+        h.set_direction(dir);
+        if !self.hanging_can_survive_among(&h, None, others) {
+            return true;
+        }
+        if !self.is_multiplayer {
+            self.add_entity(Entity::Hanging(h));
+        }
+        stack.size -= 1;
         true
     }
 

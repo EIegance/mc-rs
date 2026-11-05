@@ -641,6 +641,8 @@ pub enum BlockUse {
     OpenStonecutter(i32, i32, i32),
     /// CUSTOM-ART: the Disc Lathe's use: true, the player opens the lathe's menu (window type 14).
     OpenDiscLathe(i32, i32, i32),
+    /// CUSTOM-ART: the Easel's use: true, the player opens the easel's menu (window type 13).
+    OpenEasel(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -849,6 +851,10 @@ impl World {
             }
             if b.class == "AnvilBlock" {
                 return BlockUse::OpenAnvil(x, y, z);
+            }
+            if b.class == "EaselBlock" {
+                // CUSTOM-ART: a placed easel works whatever the switch says
+                return BlockUse::OpenEasel(x, y, z);
             }
             if b.class == "DiscLatheBlock" {
                 // CUSTOM-ART: a placed lathe works whatever the switch says (like the stonecutter)
@@ -1797,7 +1803,7 @@ impl World {
             323 => self.sign_item_use_on(p, stack, x, y, z, face).0,
             355 => self.bed_item_use_on(p, stack, x, y, z, face),
             2256..=2267 | crate::custom_art::CUSTOM_DISC => self.music_disc_use_on(stack, x, y, z),
-            321 | 389 => self.decoration_item_use_on_among(p, stack, x, y, z, face, hanging),
+            321 | 389 | crate::custom_art::CUSTOM_PAINTING => self.decoration_item_use_on_among(p, stack, x, y, z, face, hanging),
             _ => self.block_item_use_on_among(p, stack, x, y, z, face, cursor.0, cursor.1, cursor.2, others, all),
         };
         // every sound a `useOn` makes is the 6-argument `World.playSound` (BlockItem's place sound, the hoe's, flint and steel's ...): it only
@@ -1846,7 +1852,7 @@ impl World {
             420 => return self.lead_item_use_on(p, x, y, z),
             381 => return self.ender_eye_use_on(p, stack, x, y, z, face),
             328 | 342 | 343 | 407 | 408 => return self.minecart_item_use_on(stack, x, y, z),
-            321 | 389 => return self.decoration_item_use_on(p, stack, x, y, z, face),
+            321 | 389 | crate::custom_art::CUSTOM_PAINTING => return self.decoration_item_use_on(p, stack, x, y, z, face),
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             // PotionItem.useOn (false) and the glass bottle's Item.useOn: they act through startUsing only
             373 | 374 => return false,

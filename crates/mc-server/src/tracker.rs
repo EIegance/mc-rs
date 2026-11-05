@@ -1606,6 +1606,21 @@ impl Net {
                     facing: h.dir,
                     motive: js(mc_core::entity::MOTIVES[motive.expect("a motive")].0),
                 }),
+                mc_core::entity::HangingKind::CustomPainting { art } => {
+                    // CUSTOM-ART: the art channel's own spawn message (the picture is named by its hash; the client downloads it on demand)
+                    let msg = mc_net::art_channel::ToClient::AddCustomPainting(mc_net::art_channel::AddPainting {
+                        id: b.network_id,
+                        x: h.block_x,
+                        y: h.block_y,
+                        z: h.block_z,
+                        facing: h.dir.clamp(0, 3) as u8,
+                        w: art.w as u8,
+                        h: art.h as u8,
+                        hash: mc_net::art_channel::unhex(&art.hash).unwrap_or([0; 32]),
+                    });
+                    let data = msg.encode().expect("a custom painting message encodes");
+                    Box::new(CustomPayload { channel: js(mc_net::art_channel::CHANNEL), size: data.len() as i32, data: Some(data) })
+                }
                 mc_core::entity::HangingKind::LeashKnot => {
                     let mut p = add(77, 0);
                     p.x = h.block_x.wrapping_mul(32);

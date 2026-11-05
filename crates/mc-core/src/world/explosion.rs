@@ -1079,6 +1079,8 @@ impl World {
                 };
                 [0.0, y0 as f64, 0.0, 1.0, y1 as f64, 1.0]
             }
+            // CUSTOM-ART's Easel and Disc Lathe: full cubes (the separate CRASH-NEWBLOCKS fix gives the same)
+            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).unwrap_or(props.shape),
             // pistons, signs, ladders, levers, plates, buttons, trap doors, stems, ...: `ray_shapes.rs` (stored by it)
             other => self.ray_extra_bounds(other, x, y, z)?,

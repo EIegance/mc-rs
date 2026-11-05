@@ -1249,6 +1249,11 @@ impl Net {
                 }
                 _ => false,
             },
+            // CUSTOM-ART: the Easel's menu, while the block is still an easel, within 8
+            Some(MenuKind::Easel(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == mc_core::custom_art::EASEL && dx * dx + dy * dy + dz * dz <= 64.0
+            }
             // CUSTOM-ART: the Disc Lathe's menu, while the block is still a lathe, within 8
             Some(MenuKind::DiscLathe(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
