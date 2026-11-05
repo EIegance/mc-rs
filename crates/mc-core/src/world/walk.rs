@@ -79,11 +79,14 @@ impl World {
             self.walk_push_away_from(p, x + w, y, z + w);
         }
         if p.abilities.flying {
+            // SPECTATOR (extension): the fly speed scales the vertical step too (0.15 at the default 0.05, as the
+            // horizontal flight scales with it; modern's flySpeed * 3). Creative keeps the vanilla 0.15.
+            let step = if p.is_spectator() { 0.15 * (p.abilities.fly_speed as f64 / 0.05f32 as f64) } else { 0.15 };
             if i.sneaking {
-                p.base.velocity_y -= 0.15;
+                p.base.velocity_y -= step;
             }
             if i.jumping {
-                p.base.velocity_y += 0.15;
+                p.base.velocity_y += step;
             }
         }
     }
