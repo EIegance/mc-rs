@@ -35,6 +35,8 @@ static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 
 fn main() {
     mc_server::crash::install_panic_hook();
+    // (PERF-FLIGHT-1104: a 1 ms timer period for the whole process, as Java runs; `MC_TIMER_1MS=0` keeps the default tick)
+    let _timer_period = mc_server::win_timer::Period1ms::from_env();
     let mut seed_arg: Option<i64> = None;
     let mut port_arg: Option<u16> = None;
     let mut view_arg: Option<i32> = None;

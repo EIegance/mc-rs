@@ -269,6 +269,7 @@ impl Waiter for SysWaiter {
 
 #[cfg(windows)]
 mod win {
+    use mc_server::win_timer::Period1ms;
     use std::ffi::c_void;
 
     #[link(name = "kernel32")]
@@ -279,12 +280,6 @@ mod win {
         fn CloseHandle(h: *mut c_void) -> i32;
     }
 
-    #[link(name = "winmm")]
-    extern "system" {
-        fn timeBeginPeriod(ms: u32) -> u32;
-        fn timeEndPeriod(ms: u32) -> u32;
-    }
-
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x2;
     const TIMER_ALL_ACCESS: u32 = 0x1F_0003;
     const INFINITE: u32 = 0xFFFF_FFFF;
@@ -292,15 +287,16 @@ mod win {
     /// A high-resolution waitable timer, or (Windows before 10 1803, which rejects the flag) `Sleep` with a 1 ms timer period.
     pub struct Timer {
         handle: *mut c_void,
-        period_set: bool,
+        /// The fallback's own 1 ms period (`win_timer`, reference-counted: the process already has one when the game runs).
+        _period: Period1ms,
     }
 
     impl Timer {
         pub fn new() -> Self {
             // SAFETY: plain Win32 calls; the handle is closed in `Drop`.
             let handle = unsafe { CreateWaitableTimerExW(std::ptr::null_mut(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) };
-            let period_set = handle.is_null() && unsafe { timeBeginPeriod(1) } == 0;
-            Self { handle, period_set }
+            let _period = Period1ms::begin(handle.is_null());
+            Self { handle, _period }
         }
 
         pub fn high_resolution(&self) -> bool {
@@ -336,13 +332,10 @@ mod win {
 
     impl Drop for Timer {
         fn drop(&mut self) {
-            // SAFETY: closes the handle this struct made, and ends the period it began.
+            // SAFETY: closes the handle this struct made (the period ends with the `_period` field).
             unsafe {
                 if !self.handle.is_null() {
                     CloseHandle(self.handle);
-                }
-                if self.period_set {
-                    timeEndPeriod(1);
                 }
             }
         }
