@@ -1537,7 +1537,7 @@ impl World {
 
     /// The place sound of a block item: `world.playSound(x + 0.5F, y + 0.5F, z + 0.5F, place sound, (volume + 1) / 2, pitch * 0.8)`.
     fn place_sound(&mut self, b: &crate::block::BlockProps, x: i32, y: i32, z: i32) {
-        let s = &b.sounds;
+        let s = crate::bp_ext::bed::sounds_of(self.backports, b.id);
         self.entity_notify(EntityEvent::Sound {
             name: s.place_sound,
             x: (x as f32 + 0.5f32) as f64,

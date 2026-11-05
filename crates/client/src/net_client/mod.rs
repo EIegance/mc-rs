@@ -2405,6 +2405,7 @@ mod tests {
             stats_survival_only: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,

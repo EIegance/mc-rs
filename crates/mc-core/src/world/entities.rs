@@ -1264,7 +1264,7 @@ impl World {
             let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
             let b = crate::block::by_id(id).expect("registered");
             let snow = self.get_block(x, y + 1, z) == 78;
-            let s = if snow { &crate::block::by_id(78).expect("registered").sounds } else { &b.sounds };
+            let s = if snow { crate::bp_ext::bed::sounds_of(self.backports, 78) } else { crate::bp_ext::bed::sounds_of(self.backports, id) };
             if snow || !b.material.props().liquid {
                 self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
             }
@@ -1529,7 +1529,8 @@ impl World {
                 _ => section_class::BOAT,
             };
             for id in self.entities_in_box_of(mover, &b.grown(g, g, g), mask) {
-                let other = &self.entity_map[&id];
+                // (an entity that is out of the map while its own tick runs is not an obstacle: crowds made by `/summon` met this)
+                let Some(other) = self.entity_map.get(&id) else { continue };
                 if let Entity::Boat(bo) = other {
                     if bo.base.shape.intersects(b) {
                         out.push(bo.base.shape);

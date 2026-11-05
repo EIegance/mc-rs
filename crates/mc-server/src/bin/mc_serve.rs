@@ -238,6 +238,7 @@ fn main() {
         stats_survival_only: s.stats_survival_only,
         fix_traveller_position: s.fix_traveller_position,
         spectator_mode: s.spectator_mode,
+        modern_commands: s.modern_commands,
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,
@@ -283,6 +284,7 @@ fn main() {
         net.stats_survival_only = s.stats_survival_only;
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
+        net.modern_commands = s.modern_commands;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

@@ -5,7 +5,7 @@
 //! again every `refresh.ticks` (the client drops a crack nobody updated for 400 ticks), and with stage -1 when the block is whole or gone.
 
 use super::*;
-use crate::bedrock_ext::{crack_id, stage_of, Blast, Entry, BEDROCK, BREAK_AT};
+use crate::bedrock_ext::{bedrock_between, crack_id, stage_of, Blast, Entry, BEDROCK, BREAK_AT};
 
 impl World {
     /// A TNT or TNT minecart blast of `power` at the given centre (every dimension, bedrock anywhere).
@@ -55,7 +55,12 @@ impl World {
                         if d >= reach || self.get_block(x, y, z) != BEDROCK {
                             continue;
                         }
-                        let dmg = cfg.damage_at(power, d);
+                        let mut dmg = cfg.damage_at(power, d);
+                        if dmg > 0.0 {
+                            // bedrock between the centre and this block shields it (0.3, then 0.1, then nothing)
+                            let between = bedrock_between((cx, cy, cz), (x, y, z), 3, |bx, by, bz| self.bedrock_block_if_loaded(bx, by, bz) == Some(BEDROCK));
+                            dmg *= cfg.shield_factor(between);
+                        }
                         if dmg > 0.0 {
                             hits.push(((x, y, z), dmg));
                         }

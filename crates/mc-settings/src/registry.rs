@@ -908,6 +908,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    tog("modern_commands", WorldRules, "Modern Commands", "on", NextWorld)
+        .integrated("modern-commands")
+        .hint("Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant.")
+        .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")
@@ -956,6 +960,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Backports, "Fixes"),
     bp("bp_axe_ladder", BackportFixes, "Axe on Ladders", "Axes break ladders at their tool speed.")
         .integrated("bp-axe-ladder")
+        .at(U::Backports, "Fixes"),
+    bp("bp_bed_wood", BackportFixes, "Wood Beds", "Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft.")
+        .integrated("bp-bed-wood")
         .at(U::Backports, "Fixes"),
     bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
         .integrated("bp-pet-death")
@@ -1209,6 +1216,26 @@ pub static SETTINGS: &[Setting] = &[
     tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
         .dedicated()
         .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla.")
+        .at(U::Server, "Mobs"),
+    tog("deep-mob-cap", MobRules, "Deep Mob Cap", "true", Restart)
+        .dedicated()
+        .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-monsters", MobRules, "Deep Monster Cap", 0, 1000, 1, "", "70", Restart)
+        .dedicated()
+        .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-animals", MobRules, "Deep Animal Cap", 0, 1000, 1, "", "10", Restart)
+        .dedicated()
+        .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-ambient", MobRules, "Deep Ambient Cap", 0, 1000, 1, "", "15", Restart)
+        .dedicated()
+        .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::Server, "Mobs"),
+    slider("mob-cap-deep-water", MobRules, "Deep Water Mob Cap", 0, 1000, 1, "", "5", Restart)
+        .dedicated()
+        .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::Server, "Mobs"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)

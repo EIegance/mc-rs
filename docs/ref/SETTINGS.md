@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 255 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 262 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -260,6 +260,7 @@ Every key of the settings registry: 255 rows on 8 pages, in registry order, one 
 | `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
+| `modern_commands` | Modern Commands | `on` | on / off | - | Next world | - | Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
@@ -280,6 +281,7 @@ Every key of the settings registry: 255 rows on 8 pages, in registry order, one 
 | `bp_witch_sounds` | Witch Sounds | `on` | on / off | - | Live | - | Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them. |
 | `bp_hoe_speed` | Hoe Speeds | `on` | on / off | - | Next world | - | Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it. |
 | `bp_axe_ladder` | Axe on Ladders | `on` | on / off | - | Next world | - | Axes break ladders at their tool speed. |
+| `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |
@@ -330,6 +332,11 @@ Every key of the settings registry: 255 rows on 8 pages, in registry order, one 
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
 | **Mobs** | | | | | | | |
 | `enderman-griefing` | Enderman Griefing | `true` | on / off | - | Restart | - | Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla. |
+| `deep-mob-cap` | Deep Mob Cap | `true` | on / off | - | Restart | - | In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap. |
+| `mob-cap-deep-monsters` | Deep Monster Cap | `70` | 0..1000 step 1 | - | Restart | - | Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob-cap-deep-animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Restart | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob-cap-deep-ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Restart | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob-cap-deep-water` | Deep Water Mob Cap | `5` | 0..1000 step 1 | - | Restart | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |

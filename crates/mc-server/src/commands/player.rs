@@ -1,6 +1,6 @@
 //! The commands that act on a player: `xp`, `tp`, `give`, `effect`, `enchant`, `spawnpoint`, `clear` and `playsound`.
 
-use super::{jv, CmdErr, Net, Source, Tx, R};
+use super::{jv, names, CmdErr, Net, Source, Tx, R};
 use crate::handler::with_player;
 use mc_core::entity::Entity;
 use mc_net::packets_gen::SpawnPoint;
@@ -191,6 +191,10 @@ impl Net {
         if args.is_empty() {
             return Err(CmdErr::usage("commands.tp.usage"));
         }
+        // COMMANDS (`modern_commands`): a rotation (`x y z yaw pitch`) or `facing`
+        if self.modern_commands && self.tp_modern(world, src, args)? {
+            return Ok(());
+        }
         let who = if args.len() != 2 && args.len() != 4 { self.as_player(src)? } else { self.parse_player(world, src, &args[0])? };
         let (dim, eid) = (self.players[who].dim, self.players[who].eid);
         if args.len() != 3 && args.len() != 4 {
@@ -252,9 +256,18 @@ impl Net {
             return Err(CmdErr::usage("commands.give.usage"));
         }
         let idx = self.parse_player(world, src, &args[0])?;
-        let id = Self::parse_int_min(&args[1], 1)?;
+        // COMMANDS (`modern_commands`): an item by its name (`diamond_sword`, `minecraft:stone:1`); a number stays the id
+        let named = if self.modern_commands && jv::parse_int(&args[1]).is_none() {
+            Some(names::item(&args[1]).ok_or_else(|| CmdErr::cmd(&format!("There is no item called '{}'", args[1]), Vec::new()))?)
+        } else {
+            None
+        };
+        let id = match named {
+            Some((id, _)) => id,
+            None => Self::parse_int_min(&args[1], 1)?,
+        };
         let mut count = 1;
-        let mut damage = 0;
+        let mut damage = named.map_or(0, |n| n.1);
         // Item.BY_ID has 32000 entries: a larger id is an ArrayIndexOutOfBoundsException
         if id >= 32000 {
             return Err(CmdErr::throwable("ArrayIndexOutOfBoundsException"));
@@ -303,7 +316,12 @@ impl Net {
             self.send_success(src, 0, "commands.effect.success.removed.all", vec![Tx::lit(name)]);
             return Ok(());
         }
-        let id = Self::parse_int_min(&args[1], 1)?;
+        // COMMANDS (`modern_commands`): an effect by its name (`speed`, `minecraft:instant_health`); a number stays the id
+        let id = if self.modern_commands && jv::parse_int(&args[1]).is_none() {
+            names::effect(&args[1]).ok_or_else(|| CmdErr::cmd(&format!("There is no effect called '{}'", args[1]), Vec::new()))?
+        } else {
+            Self::parse_int_min(&args[1], 1)?
+        };
         let mut duration = 600;
         let mut seconds = 30;
         let mut amplifier = 0;
@@ -349,7 +367,12 @@ impl Net {
         }
         let idx = self.parse_player(world, src, &args[0])?;
         // Enchantment.BY_ID.length is 256
-        let id = Self::parse_int_range(&args[1], 0, 255)?;
+        // COMMANDS (`modern_commands`): an enchantment by its name (`sharpness`, `minecraft:fire_aspect`); a number stays the id
+        let id = if self.modern_commands && jv::parse_int(&args[1]).is_none() {
+            names::enchantment(&args[1]).ok_or_else(|| CmdErr::cmd(&format!("There is no enchantment called '{}'", args[1]), Vec::new()))?
+        } else {
+            Self::parse_int_range(&args[1], 0, 255)?
+        };
         let mut level = 1;
         let held = {
             let p = self.player_ref(world, idx);

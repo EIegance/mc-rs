@@ -40,7 +40,7 @@ fn the_light_cap_reaches_the_three_dimensions_and_is_vanilla_by_default() {
 fn the_mob_caps_reach_the_three_dimensions_and_are_vanilla_by_default() {
     use mc_core::world::MobCaps;
     let tmp = Temp::new("caps");
-    let split = MobCaps { monster: 90, creature: 20, ambient: 0, water: 8, split_monsters: true, monster_surface: 30, monster_underground: 140 };
+    let split = MobCaps { monster: 90, creature: 20, ambient: 0, water: 8, split_monsters: true, monster_surface: 30, monster_underground: 140, ..MobCaps::VANILLA };
     for want in [MobCaps::VANILLA, split] {
         let mut host = Host::open(HostConfig { mob_caps: want, ..config(&tmp.0, 7) }, |_, _| {}).expect("the world opens");
         assert_eq!(host.server.world.mob_caps, want);

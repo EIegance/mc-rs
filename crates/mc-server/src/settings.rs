@@ -149,6 +149,9 @@ pub struct DedicatedSettings {
     pub fix_traveller_position: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
+    /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
+    /// Default on; never added to the file.
+    pub modern_commands: bool,
     /// The extension `fix-traveller-position` (not a vanilla property): a player who comes through a portal is at its real place for the
     /// watchers of the arrival (vanilla: the spawn packet has the old y until the forced teleport, ~40 s). Default on; never added to the file.
     /// The extension `enchanting-rework` (ENCH-1; not a vanilla property): the enchanting / anvil / repair rework, parameters in
@@ -248,12 +251,15 @@ impl DedicatedSettings {
         let monster_spawn_block_light_limit = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
         let mob_caps = {
             // (each key is read only when present: an absent key keeps vanilla's value and the file does not gain it)
+            let deep_cap = if p.contains("deep-mob-cap") { p.get_bool("deep-mob-cap", true) } else { true };
             let mut int = |key: &str, vanilla: i32| if p.contains(key) { p.get_int(key, vanilla).clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end()) } else { vanilla };
             let v = mc_core::world::MobCaps::VANILLA;
             let (monster, creature, ambient, water) = (int("mob-cap-monsters", v.monster), int("mob-cap-animals", v.creature), int("mob-cap-ambient", v.ambient), int("mob-cap-water", v.water));
             let (monster_surface, monster_underground) = (int("mob-cap-monsters-surface", v.monster_surface), int("mob-cap-monsters-underground", v.monster_underground));
+            // (the Deep's cap, DEEP-CAP: on unless the file says false; its numbers like the others)
+            let (deep_monster, deep_creature, deep_ambient, deep_water) = (int("mob-cap-deep-monsters", v.deep_monster), int("mob-cap-deep-animals", v.deep_creature), int("mob-cap-deep-ambient", v.deep_ambient), int("mob-cap-deep-water", v.deep_water));
             let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
-            mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground }
+            mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground, deep_cap, deep_monster, deep_creature, deep_ambient, deep_water }
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
@@ -302,6 +308,7 @@ impl DedicatedSettings {
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
         let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
+        let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
@@ -391,6 +398,7 @@ impl DedicatedSettings {
             stats_survival_only,
             fix_traveller_position,
             spectator_mode,
+            modern_commands,
             enchanting_rework,
             mob_difficulty,
             breakable_bedrock,
@@ -454,12 +462,17 @@ impl DedicatedSettings {
         let c = self.mob_caps;
         if c != mc_core::world::MobCaps::VANILLA {
             v.push(format!(
-                "mob caps (extension, vanilla 1.6.4: 70 monsters / 10 animals / 15 ambient / 5 water per 17x17 chunks): monsters {}, animals {}, ambient {}, water {}{}",
+                "mob caps (extension, vanilla 1.6.4: 70 monsters / 10 animals / 15 ambient / 5 water per 17x17 chunks): monsters {}, animals {}, ambient {}, water {}{}{}",
                 c.monster,
                 c.creature,
                 c.ambient,
                 c.water,
-                if c.split_monsters { format!("; monsters split by sky exposure: {} under the open sky, {} under blocks", c.monster_surface, c.monster_underground) } else { String::new() }
+                if c.split_monsters { format!("; monsters split by sky exposure: {} under the open sky, {} under blocks", c.monster_surface, c.monster_underground) } else { String::new() },
+                if !c.deep_cap {
+                    "; no separate Deep caps".to_string()
+                } else {
+                    format!("; Deep caps (a world with a Deep): monsters {}, animals {}, ambient {}, water {}", c.deep_monster, c.deep_creature, c.deep_ambient, c.deep_water)
+                }
             ));
         }
         if self.announce_achievements {
@@ -767,6 +780,14 @@ ca-rate-kbps=99999
         assert!(s.stats_survival_only && !file.contains("stats-survival-only"), "{file}");
         assert!(!read_text(b"stats-survival-only=false\n").0.stats_survival_only);
         assert!(read_text(b"stats-survival-only=true\n").0.stats_survival_only);
+    }
+
+    #[test]
+    fn modern_commands_are_on_unless_the_file_says_false_and_are_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.modern_commands && !file.contains("modern-commands"), "{file}");
+        assert!(!read_text(b"modern-commands=false\n").0.modern_commands);
+        assert!(read_text(b"modern-commands=true\n").0.modern_commands);
     }
 
     #[test]
