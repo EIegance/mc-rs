@@ -5,7 +5,7 @@ blocks. A easel where you can create painting, picking your size, uploading your
 type of music disk rewriting block where you can upload a sound file to play (all files hosted on the server)."
 
 Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items, recipes, NBT, creative entries, comparator, strip, `ca_enabled`; decisions in
-`docs/decisions/pending/custom-art-a1.md`). **A2 done** (branch worktree-agent-a317176f80afa430a: `MCRS|Art` channel + Hello with `ca-enabled`, server store by sha256 in the world folder, quotas, validation thread, client cache + resumable up/downloader, COMPAT 13; `docs/decisions/pending/custom-art-a2.md`). A3..A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
+`docs/decisions/pending/custom-art-a1.md`). **A2 done** (branch worktree-agent-a317176f80afa430a: `MCRS|Art` channel + Hello with `ca-enabled`, server store by sha256 in the world folder, quotas, validation thread, client cache + resumable up/downloader, COMPAT 13; `docs/decisions/pending/custom-art-a2.md`). **A5 + A6 done** (branch worktree-agent-a158fa5976331bb82, user 2026-11-04 "custom discs first"; renamed **Disc Lathe** the same day): the lathe's window 14 (input: blank / custom / vanilla disc, take-only output), file picker (`rfd`), the `mc-disc-audio` pipeline (symphonia decode, sinc resample to 44.1 kHz, EBU R128 to -16 LUFS, cut at `ca-max-disc-secs` with a fade, vorbis_rs encode), upload + `WriteDisc`, `PlayDisc` / `StopDisc` with mid-song join (answer 9), download on demand, COMPAT 15; `docs/decisions/pending/custom-art-discs.md`. A3, A4, A7, A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
 
 ## 1. What exists today
 
@@ -150,8 +150,8 @@ Limits: input file <= 200 MB, output <= `ca_max_disc_secs` (default 360 s) and <
   art in the inventory is a later option.
 - **Disc playback**: `PlayDisc` -> `SoundEngine::play_custom_record(hash, pos)`: a `Kind::Record` stream that decodes the cached
   Ogg progressively (it can start before the download completes once 2 s are buffered), the jukebox's linear falloff to 64,
-  the gain path of `set_stream_gains`, the "Now playing" overlay with the title. As in vanilla, a player who arrives after the
-  disc started does not hear it (question 9).
+  the gain path of `set_stream_gains`, the "Now playing" overlay with the title. A player who arrives after the disc started joins at
+  the current position (user answer 9; `PlayDisc.at_ms`, the server's start tick per jukebox). Done in A6 without progressive streaming (whole-file decode first).
 
 ## 9. Safety
 

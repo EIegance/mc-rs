@@ -31,7 +31,7 @@ pub mod swap;
 /// The compatibility number of this build. **Bump it when a client must update to play on a server of this build** (a new block, a new or
 /// changed packet, a changed world format): a server announces its own number and a client whose number is lower is offered the update.
 /// A newer client connects normally. `tools/scripts/update_sign.py` reads this line to stamp the bundles.
-pub const COMPAT: u32 = 14;
+pub const COMPAT: u32 = 15;
 
 /// The most bytes of a bundle a server serves and a client takes.
 pub const MAX_BUNDLE_BYTES: u64 = 200 << 20;
