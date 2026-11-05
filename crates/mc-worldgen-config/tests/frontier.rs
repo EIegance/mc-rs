@@ -67,3 +67,40 @@ fn a_damaged_frontier_file_means_no_frontier() {
     std::fs::write(store.frontier_path(1), f.encode(5)).unwrap();
     assert!(store.load_frontier(1).is_none());
 }
+
+/// A frontier that is gone or damaged switches blending off without a word; the status says so and the frontier can be taken again.
+#[test]
+fn blend_status_names_a_missing_or_damaged_frontier_and_a_retake_fixes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    assert_eq!(store.blend_status(), BlendStatus { version: 0, state: BlendState::FirstVersion });
+    assert!(store.blend_status().is_fine());
+    fake_region(w, 0, 0, &[(0, 0), (1, 0), (31, 31)]);
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    let on = store.blend_status();
+    assert_eq!(on, BlendStatus { version: 1, state: BlendState::On { chunks: 3 } });
+    assert!(on.line().starts_with("Blending: on (3 chunks"), "{}", on.line());
+
+    // the file is deleted: off, and the status says which version has none
+    std::fs::remove_file(store.frontier_path(1)).unwrap();
+    let off = store.blend_status();
+    assert_eq!(off.state, BlendState::NoFrontier);
+    assert!(!off.is_fine() && off.line().contains("no frontier for version 1"), "{}", off.line());
+    assert!(store.load_frontier(1).is_none());
+
+    // re-take: the chunks that exist now (a new one among them) are the frontier again
+    fake_region(w, 0, 0, &[(0, 0), (1, 0), (31, 31), (2, 2)]);
+    assert_eq!(store.retake_frontier().unwrap(), 4);
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 4 });
+    assert!(store.load_frontier(1).unwrap().contains(2, 2));
+
+    // damaged and wrong-version files read as damaged
+    std::fs::write(store.frontier_path(1), b"garbage").unwrap();
+    assert_eq!(store.blend_status().state, BlendState::Damaged);
+    assert!(store.blend_status().line().contains("damaged"));
+    std::fs::write(store.frontier_path(1), Frontier::scan_world(w).encode(5)).unwrap();
+    assert_eq!(store.blend_status().state, BlendState::Damaged);
+    assert_eq!(store.retake_frontier().unwrap(), 4);
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 4 });
+}

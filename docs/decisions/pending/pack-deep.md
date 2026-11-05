@@ -14,6 +14,17 @@ Report: existing server world made deep & tall (Server Manager), pack "gib deep"
    stamp that is nowhere.
 4. Server Manager: the row button said "Off" while the pack was ON (it names the action). Now "Switch off" / "Switch on", and the row says
    "(in use)" / "(switched off)". Packs import enabled; nothing was wrong with the default.
+5. The Server Manager's "Upgrade to deep & tall" (deep biome on) on a world that already ran a pack published the level type's VANILLA config
+   (+ the_deep) as the active version, replacing the pack's. `upgrade_world` now keeps the active config when the world has more than its
+   first version and the preset is the default `vanilla`.
+Chunk blending (second report, same day): a pack change goes through `apply_content_worldgen` (server start) or `Host::publish_content` (live) ->
+`WorldGenSetup::publish` -> `activate`, which snapshots the frontier of the chunks on disk and hands the generator the blend context, for
+add / enable / disable / reorder / remove alike (the source is the last active pack with a world gen part; the whole config of that pack is used,
+packs are not merged field by field). Nothing in that path skips `load_frontier`. What was missing is visibility: a lost, empty or damaged
+frontier file silently switched blending off. Now `WorldGenStore::blend_status()` (log line at every start: "(worldgen) Blending: on (N chunks
+...)" / "off (no frontier for version N ...)", a note on a live publish, a status line + "Re-take blend frontier" button on the Server Manager
+Content tab) and `retake_frontier()` (offline: scans the region files for the active version, drops the blend cache). Re-taking counts the
+chunks made under the active version as old too; they blend into new ones as identical terrain, which is harmless.
 Not a cause: `server.properties` (`worldgen-height` only matters for NEW worlds; an existing world needs "Upgrade to deep & tall world"), the
 generator config cache (`switch_config` rebuilds the generator; the deep generators are keyed by config).
 

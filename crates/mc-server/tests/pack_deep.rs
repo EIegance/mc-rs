@@ -145,6 +145,87 @@ fn the_deep_biomes_of_chunks_that_existed_before_the_pack_come_from_the_pack() {
     });
 }
 
+/// A pack that changes the surface too (Extreme Hills four times as common and wide), with the distinctive Deep.
+fn surface_and_deep_config() -> WorldgenConfig {
+    let mut cfg = pack_config();
+    for (b, w) in cfg.gen.layers.biome_table.iter_mut() {
+        if *b == mc_core::biome_layer::biome::EXTREME_HILLS {
+            *w = 4.0;
+        }
+    }
+    cfg.gen.layers.zoom_count += 2;
+    WorldgenConfig::new("hills and a deep", BaseKind::VanillaDefault, cfg.gen)
+}
+
+/// Chunk blending with a pack added to a deep & tall world (user 2026-11-04: "chunk blending isn't working on my latest content pack"): adding the
+/// pack makes a new config version with a frontier of the chunks that exist, the border chunks blend, and a lost frontier is reported and re-taken.
+#[test]
+fn a_pack_added_to_a_deep_world_blends_new_chunks_into_the_old_ones_and_a_lost_frontier_is_named() {
+    big(|| {
+        let tmp = Temp::new("blend");
+        old_deep_world(&tmp.0);
+        let world = tmp.0.join("world");
+        let cfg = surface_and_deep_config();
+        mc_content::world::add_pack(&world, &pack_bytes(&cfg)).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens");
+        let setup = host.worldgen.as_ref().expect("worldgen is on");
+        assert_eq!(setup.stamp.config, cfg.content_hash());
+        assert!(setup.blend.is_some(), "the active version has a frontier, so the generator blends");
+        let status = mc_content::world::blend_status(&world).expect("a worldgen folder");
+        let n = match status.state {
+            mc_worldgen_config::BlendState::On { chunks } => chunks,
+            other => panic!("{other:?}"),
+        };
+        assert!(n >= 25, "the explored chunks are on the frontier: {n}");
+        // the border chunk blends; a far one is plain pack terrain; both are stamped with the pack
+        host.server.world.load_chunk(3, 0);
+        let c = host.server.world.chunk(3, 0).unwrap();
+        assert!(c.gen_blended && c.gen_stamp.as_ref().map(|s| s.config.clone()) == Some(cfg.content_hash()), "the border chunk is blended");
+        host.server.world.load_chunk(900, 900);
+        assert!(!host.server.world.chunk(900, 900).unwrap().gen_blended);
+        host.shutdown();
+        drop(host);
+
+        // the frontier file is lost: the next start says so (status) and blends nothing; the re-take brings it back
+        let store = mc_worldgen_config::WorldGenStore::open(&world).unwrap().unwrap();
+        std::fs::remove_file(store.frontier_path(store.active_number())).unwrap();
+        drop(store);
+        let off = mc_content::world::blend_status(&world).unwrap();
+        assert_eq!(off.state, mc_worldgen_config::BlendState::NoFrontier);
+        assert!(off.line().contains("off (no frontier for version"), "{}", off.line());
+        let text = mc_content::world::retake_frontier(&world).unwrap();
+        assert!(text.starts_with("Blending: on ("), "{text}");
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens again");
+        assert!(host.worldgen.as_ref().unwrap().blend.is_some());
+        host.server.world.load_chunk(-3, 0);
+        assert!(host.server.world.chunk(-3, 0).unwrap().gen_blended);
+        host.shutdown();
+    });
+}
+
+/// The Server Manager's upgrade (deep biome on) on a world that already runs a pack must not put the level type's vanilla config in its place.
+#[test]
+fn the_deep_and_tall_upgrade_keeps_the_pack_a_world_already_runs() {
+    big(|| {
+        let tmp = Temp::new("keep");
+        let world = tmp.0.join("world");
+        {
+            let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the old world");
+            host.server.world.load_chunk(0, 0);
+            host.shutdown();
+        }
+        mc_content::world::add_pack(&world, &pack_bytes(&pack_config())).unwrap();
+        Host::open(config(&tmp.0, false), |_, _| {}).expect("the first start applies the pack").shutdown();
+        let opts = mc_core::worldgen_upgrade::UpgradeOptions { deep_biome: true, ..Default::default() };
+        mc_core::worldgen_upgrade::upgrade_world(&world, &opts).expect("the upgrade");
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the deep world opens");
+        assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(pack_config().content_hash()), "the pack is still the active config");
+        let (mark, air) = deep_counts(&mut host.server.world, 0, 0);
+        assert!(mark > 1000 && air > 2000, "marker {mark}, air {air}");
+        host.shutdown();
+    });
+}
+
 /// The other order: the pack first (the world is still vanilla height), the deep & tall upgrade after. The old chunks were made by the pack's version,
 /// so their Deep is the pack's too.
 #[test]

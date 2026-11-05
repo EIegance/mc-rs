@@ -205,6 +205,15 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
     }
 }
 
+/// Chunk blending (WG-C1) works from the active version's frontier file; a missing or damaged one switches it off without a word, so every start
+/// says what the state is ("Blending: on (N chunks ...)" / "off (no frontier ...)").
+pub fn log_blend_status(w: &mc_core::worldgen_ext::WorldGenSetup) {
+    let s = w.store.blend_status();
+    if s.state != mc_worldgen_config::BlendState::FirstVersion {
+        eprintln!("(worldgen) {}", s.line());
+    }
+}
+
 /// WG-QUICK at a server start: give the existing world `dir` its `worldgen/` folder (version 0 = the world's own vanilla config, no frontier) at
 /// the world's own height, a backup first. A world that cannot take it (superflat, a custom level type) stays vanilla; the reason goes to the log.
 fn enable_worldgen_for_existing_world(dir: &std::path::Path) {
@@ -273,6 +282,9 @@ impl Host {
                     self.publish_worldgen(&plan.config)?;
                     worldgen_applied = Some(plan.config.content_hash());
                     c.mark_worldgen_applied(Some(&sha));
+                    if let Some(w) = &self.worldgen {
+                        notes.push(w.store.blend_status().line());
+                    }
                 }
             }
         }
@@ -426,6 +438,9 @@ impl Host {
                         }
                         worldgen = mc_core::worldgen_ext::WorldGenSetup::open(&dir)?;
                         apply_content_worldgen(worldgen.as_mut(), content.as_mut());
+                        if let Some(w) = &worldgen {
+                            log_blend_status(w);
+                        }
                         if worldgen.is_none() && !integrated {
                             eprintln!("(note) this world stays vanilla: custom world gen could not be turned on for it (see above); /worldgen upgrade makes it a deep & tall world, with a backup first");
                         }

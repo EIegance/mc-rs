@@ -18,6 +18,8 @@ pub struct State {
     warnings: Vec<String>,
     /// A pack's world gen part that the world has not taken over yet (it is taken over when the server starts).
     worldgen_note: Option<String>,
+    /// Chunk blending of the world: the status line and whether it is fine (a world without a `worldgen/` folder has none).
+    blend: Option<(String, bool)>,
     backups: usize,
     lib: Vec<LibraryEntry>,
     lib_pick: usize,
@@ -42,6 +44,7 @@ impl State {
         self.packs.clear();
         self.warnings.clear();
         self.worldgen_note = None;
+        self.blend = world::blend_status(world_dir).map(|b| (b.line(), b.is_fine()));
         match world::open(world_dir) {
             Ok(Some(c)) => {
                 self.packs = c
@@ -214,6 +217,20 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
         if let Some(note) = &state.worldgen_note {
             ui.add_space(4.0);
             ui.label(note);
+        }
+        if let Some((line, fine)) = state.blend.clone() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if fine {
+                    ui.weak(line);
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, line);
+                }
+                let tip = if running { "Stop the server first." } else { "Records the chunks that exist now as the old land the active world gen blends into. Use it when blending is off." };
+                if ui.add_enabled(!running, egui::Button::new("Re-take blend frontier").small()).on_hover_text(tip).clicked() {
+                    say(state, world::retake_frontier(&world_dir));
+                }
+            });
         }
         for w in &state.warnings {
             ui.colored_label(ui.visuals().warn_fg_color, w);
