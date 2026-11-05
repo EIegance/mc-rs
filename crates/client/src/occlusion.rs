@@ -695,8 +695,9 @@ impl<'a> Query<'a> {
     }
 
     /// PERF-ENT-FARM: the frame's entities that will be asked about ([`Query::verdict`], same `partial` and `target`), before the first is: the
-    /// skip-safe ones are grouped by the section of their skip bounds' centre. A group of two or more is proven once, as the union of their
-    /// bounds (with the budget of up to eight objects); a hidden union hides each of them. Optional: without it each entity is proven alone.
+    /// skip-safe ones are grouped by the section of their skip bounds' centre. A group of three or more is proven once, as the union of their
+    /// bounds, with the budget of one object (a union that fails costs no more than one entity's proof); a hidden union hides each of them.
+    /// Optional: without it each entity is proven alone.
     pub fn group_entities<'e>(&self, entities: impl Iterator<Item = &'e mc_core::entity::Entity>, partial: f32, target: Option<u64>) {
         if !self.ray || !skip_active() {
             return;
@@ -723,11 +724,11 @@ impl<'a> Query<'a> {
         let Some(key) = group_key(b) else { return false };
         let mut groups = self.groups.borrow_mut();
         let Some(g) = groups.get_mut(&key) else { return false };
-        if g.n < 2 || !(0..3).all(|a| g.b[a] <= b[a] && g.b[a + 3] >= b[a + 3]) {
+        if g.n < 3 || !(0..3).all(|a| g.b[a] <= b[a] && g.b[a + 3] >= b[a + 3]) {
             return false;
         }
         if g.hidden.is_none() {
-            let (u, budget) = (g.b, BUDGET * g.n.min(8) as i32);
+            let (u, budget) = (g.b, BUDGET);
             g.hidden = Some(self.proof_with(u, budget));
         }
         g.hidden == Some(true)
