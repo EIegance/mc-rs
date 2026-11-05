@@ -27,6 +27,17 @@ Constants: `bedrock-tnt.properties` (next to server.properties / in the game dir
    Everyone sees them; a hash collision of two blocks would only merge two cracks. No client change, so `mc_update::COMPAT` stays 3.
 
 ## Open / notes
-- The explosion's own rays never reach bedrock (resistance 6,000,000), so the bedrock damage is computed from distance only (no shielding by blocks between).
+- The explosion's own rays never reach bedrock (resistance 6,000,000), so the bedrock damage is computed from distance only, plus the bedrock shielding of BEDROCK-TNT-2 below.
+
+## BEDROCK-TNT-2 (user 2026-11-04): shielding by bedrock in between
+User: bedrock TNT should not hit only the first block; bedrock behind other bedrock takes about 0.3, the next 0.1.
+- Every bedrock block within reach is still damaged (the old distance rule: full up to `full.distance`, then `(1-t)^2`), now multiplied by a shield factor
+  from the number N of OTHER bedrock blocks strictly between the group centre and the block centre along the straight line: N=0 -> 1, N=1 -> `shield.one`
+  (0.3), N=2 -> `shield.two` (0.1), N>=3 -> 0 (cut-off; documented in the keys' comments). Two new keys in `bedrock-tnt.properties` (no registry change).
+- Only bedrock shields (stone, obsidian, air do not): the line is a voxel walk (`bedrock_between`, centre to target cell centre); cells touched only at an
+  edge/corner do not count (a tie steps all axes at once). Unloaded chunks count as not bedrock. Breaks of the same event do not change its shielding
+  (hits are collected before any damage is applied).
+- Damage accumulation, hit count (BREAK_AT), decay, saving: unchanged. The pass runs in `bedrock_tick`, after the explosion; the explosion's Random draws are untouched.
+- Extension off: nothing changes.
 - Break gives no sound/particles of its own (the blast's sound plays).
 - Ticks of the 5-minute window count only while the world is ticked (unloaded dimensions do not decay).

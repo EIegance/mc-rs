@@ -4,6 +4,8 @@
 //! axe's list. Modern (`mineable/hoe`, `mineable/axe`): leaves, hay, sponges (wet sponge is the sponge's metadata 1) for the hoe, ladders for the axe,
 //! at the tier's speed: wood 2, stone 4, iron 6, diamond 8, gold 12 (`EnumToolMaterial.efficiency`), Efficiency on top as for any tool; a hoe loses one
 //! durability per block of hardness above 0. The blocks 1.6.4 lacks of the modern tag (nether wart block, shroomlight ...) are not here.
+//!
+//! `bp_bed_wood` adds the bed (26, `mineable/axe`, hardness 0.2 in both): an axe digs it at its tier speed, by hand it is as in 1.6.4.
 
 use mc_backports::{Backports, Feature};
 
@@ -11,6 +13,8 @@ use mc_backports::{Backports, Feature};
 pub const HOE_BLOCKS: [i32; 3] = [18, 19, 170];
 /// The ladder.
 pub const LADDER: i32 = 65;
+/// The bed (`bp_bed_wood`), dug by an axe.
+pub const BED: i32 = super::bed::BED;
 
 /// A hoe's tier speed (wood, stone, iron, diamond, gold); `None` for any other item.
 pub fn hoe_speed(item: i32) -> Option<f32> {
@@ -55,6 +59,9 @@ pub fn tool_speed(b: Backports, item: i32, block: i32) -> Option<f32> {
     if b.is(Feature::AxeLadder) && block == LADDER {
         return axe_speed(item);
     }
+    if b.is(Feature::BedWood) && block == BED {
+        return axe_speed(item);
+    }
     None
 }
 
@@ -83,6 +90,8 @@ mod tests {
             assert_eq!(tool_for(hoe, 18), (1.0, false), "1.6.4: a hoe is no tool");
         }
         assert_eq!(tool_speed(on, 290, 1), None, "stone is not hoe work");
+        assert_eq!(tool_speed(on, 258, BED), Some(6.0), "an iron axe on a bed");
+        assert_eq!(tool_speed(on, 290, BED), None, "a hoe does not dig a bed");
         assert_eq!(tool_speed(on, 257, 18), None, "a pickaxe on leaves is untouched");
     }
 
@@ -96,5 +105,10 @@ mod tests {
         assert_eq!(tool_speed(axe, 292, 18), None);
         assert_eq!(tool_speed(Backports::none(), 292, 18), None);
         assert!(hoe_wears(hoe, 293) && !hoe_wears(axe, 293) && !hoe_wears(hoe, 258) && !hoe_wears(Backports::none(), 293));
+        let bed = Backports::none().with(Feature::BedWood, true);
+        assert_eq!(tool_speed(bed, 271, BED), Some(2.0));
+        assert_eq!(tool_speed(bed, 258, 18), None, "the bed switch does not touch leaves");
+        assert_eq!(tool_speed(axe, 271, BED), None, "the ladder switch does not touch the bed");
+        assert_eq!(tool_speed(Backports::none(), 271, BED), None, "1.6.4: an axe is no tool on a bed");
     }
 }
