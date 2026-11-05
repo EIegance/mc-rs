@@ -51,7 +51,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/mob_spawner.rs:237` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:285` | guard | S1 | a synced id outside 0..31 is not ported | put |
-| `crates/mc-server/src/host.rs:411` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
+| `crates/mc-server/src/host.rs:413` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
 
 ## D (kept) (147): the panic stays
 
@@ -74,7 +74,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/enchant.rs:325` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/enchant.rs:329` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/entity_nbt.rs:98` | minecart variant {v} is not ported | carts are made with variants 0, 1, 2, 3, 5; type 4 is opaque NBT | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/entity_nbt.rs:1215` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/entity_nbt.rs:1226` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/item_attrs.rs:221` | a horse's jumpStrength modifier is not ported | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites |
 | `crates/mc-core/src/menu.rs:1422` | a quick move in a horse menu whose inventory is larger than its slots is not ported | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites |
 | `crates/mc-core/src/populate.rs:214` | creature spawn entries of biome {other} not ported | biome above 22: vanilla's biomeList[id] is null and throws too | np2-closed-sets |
@@ -82,8 +82,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:733` | a score of an unknown objective in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:764` | a team member that is no string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world.rs:2377` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
-| `crates/mc-core/src/world.rs:2659` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2379` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2661` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
 | `crates/mc-core/src/world/beds.rs:252` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:101` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
@@ -94,7 +94,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/drops.rs:199` | dropItems of block {other} not ported yet | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites |
 | `crates/mc-core/src/world/entities.rs:1146` | falling block {} landing not ported | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms |
 | `crates/mc-core/src/world/entities.rs:1215` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
-| `crates/mc-core/src/world/entities.rs:1784` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1785` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:408` | an explosion credited to an igniter that was never a player in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/explosion.rs:476` | a vehicle blown up by an igniter that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/explosion.rs:884` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
@@ -184,8 +184,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/wither.rs:462` | a wither skull whose shooter is {other:?} is not ported | same | np3-damage-matrix |
 | `crates/mc-core/src/world/wither.rs:551` | magic damage to {other:?} is not ported | the only caller is a wither skull's hit, and a skull only finds entities with `hasCollision()` (nether_mobs.rs:467): an item, orb, arrow, throwable, bobber, firework and eye have none | np9-open-sites |
 | `crates/mc-core/src/world/wither.rs:603` | a wither hurt by {other:?} is not ported | the attacker of a living damage source is read from the map or `ghosts` (`bury` keeps every player, mob and bat that leaves the map), never another class | np9-open-sites |
-| `crates/mc-server/src/commands/basic.rs:242` | /publish without an integrated server is not ported | publish is registered only in the singleplayer list (lan is set) | np2-closed-sets |
-| `crates/mc-server/src/commands/mod.rs:531` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
+| `crates/mc-server/src/commands/basic.rs:252` | /publish without an integrated server is not ported | publish is registered only in the singleplayer list (lan is set) | np2-closed-sets |
+| `crates/mc-server/src/commands/mod.rs:554` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/commands/text.rs:41` | a colored sibling text is not ported | the only Seq is built in basic.rs and passed to source_message | np2-closed-sets |
 | `crates/mc-server/src/commands/text.rs:49` | an italic sibling text is not ported | same | np2-closed-sets |
 | `crates/mc-server/src/dimension.rs:81` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
