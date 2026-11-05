@@ -375,9 +375,9 @@ use render_vk::lod::cull::{self, CullPass, NodeSet, Selection};
 use render_vk::terrain::octree::Frustum;
 use render_vk::terrain::pass::split_camera;
 
-/// A one-quad mesh (a unit rectangle at the section's origin): enough for the selection tests, which count sections.
+/// A one-quad mesh (a unit +Y rectangle at the section's origin: the camera sees it from above): enough for the selection tests, which count sections.
 fn tiny_upload(r: &LodReplay, key: SectionKey) -> bool {
-    r.lod.upload(key.raw(), key.origin(), key.level(), &[[0, 0x0000_0100]], &[])
+    r.lod.upload(key.raw(), key.origin(), key.level(), &[[1 << 25, 0x0000_0100]], &[])
 }
 
 #[test]
@@ -461,6 +461,7 @@ fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (C
         max_distance: p.max_distance as f32,
         select: sel,
         segs: cull::segments(&live),
+        face_cull: true,
     };
     (pass, table, nodes)
 }
@@ -504,24 +505,37 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
     assert!(stats[0].drawn < stats[0].sections, "the walk and the view drop sections: {:?}", stats[0]);
     let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
     // the counts per key agree (a few sections on the border of a plane may differ between the shader's f32 and the reference's)
+    // (the counts are commands: a section is up to three, one per run of visible faces)
     let total_gpu: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().sum();
-    assert_eq!(total_gpu, stats[0].drawn);
+    assert!(total_gpu >= stats[0].drawn && total_gpu <= 3 * stats[0].drawn, "{total_gpu} commands for {} sections", stats[0].drawn);
     let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&reference.counts).map(|(a, b)| a.abs_diff(*b)).sum();
     assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
     // the commands of arena 0 run near to far: the bins of their sections never fall
     let n0 = ctl[cull::CTL_TOTALS] as usize;
-    assert_eq!(n0 as u32, stats[0].drawn);
+    assert_eq!(n0 as u32, total_gpu);
+    // the face culling drew fewer quads than the sections hold
+    assert!(stats[0].quads > 0 && stats[0].quads < stats[0].quads_all, "face culling: {} of {} quads drawn", stats[0].quads, stats[0].quads_all);
     let mut last = 0u32;
     for c in &cmds[..n0] {
         assert_eq!(c[0], 6, "six vertices");
-        assert_eq!(c[2] % 8, 0);
-        let slot = (c[2] / 8) as usize;
-        assert!(slot < table.len() && table[slot][5] == c[1] && table[slot][4] == c[3], "a command is its section's: {c:?}");
+        assert_eq!(c[2] % cull::ENTRY_WORDS as u32, 0);
+        let slot = (c[2] / cull::ENTRY_WORDS as u32) as usize;
+        assert!(slot < table.len() && c[3] >= table[slot][4] && c[3] + c[1] <= table[slot][4] + table[slot][5], "a command draws a range of its section's quads: {c:?}");
         if off == 0 {
             let k = cull::reference_key(&table[slot], &pass, &nodes).expect("the reference keeps what the GPU drew") % cull::BINS;
             assert!(k >= last, "the commands fall back to a nearer bin");
             last = k;
         }
+    }
+    if off == 0 {
+        // the very commands of the reference (the faces and their runs included), as a set
+        let mut gpu: Vec<[u32; 4]> = cmds[..n0].to_vec();
+        let mut want = cull::reference_commands(&reference, 0);
+        gpu.sort();
+        want.sort();
+        assert_eq!(gpu, want, "the GPU's commands are the reference's");
+        assert_eq!(stats[0].quads, reference.quads as u64);
+        assert_eq!(stats[0].quads_all, reference.all_quads as u64);
     }
     // the CPU path draws the same sections and nearly the same picture
     r.lod.set_gpu_driven(false);
@@ -630,3 +644,48 @@ fn an_empty_renderer_and_a_cleared_one_draw_nothing_and_do_not_fail() {
     drop(r);
     e.finish();
 }
+
+#[test]
+fn face_culling_draws_fewer_quads_and_changes_no_pixel_on_either_path() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // a field of slabs of different heights (their side faces show where one is higher than the next), with water over some
+    for z in 0..6 {
+        for x in -3..3 {
+            let top = 4 + ((x + 3 + z) % 3) as usize * 7;
+            let s = ground_section(SectionKey::new(0, 0, x, 0, z + 1), top, if (x + z) % 2 == 0 { top + 2 } else { top });
+            upload(&r, &s);
+        }
+    }
+    // cameras: above the field looking along it, inside a slab's column looking sideways, below the ground looking up, and far to the side
+    let views: [((f64, f64, f64), [f32; 3]); 4] = [((8.0, 50.0, -20.0), [0.1, -0.35, 1.0]), ((8.0, 6.0, 40.0), [1.0, 0.05, 0.3]), ((8.0, -30.0, 60.0), [0.2, 0.6, 1.0]), ((-200.0, 40.0, 100.0), [1.0, -0.1, 0.1])];
+    for gpu in [true, false] {
+        r.lod.set_gpu_driven(gpu);
+        if gpu && !r.lod.gpu_driven() {
+            continue;
+        }
+        let mode = if gpu { "gpu" } else { "cpu" };
+        for (i, (cam, dir)) in views.iter().enumerate() {
+            let p = params(*cam, *dir, &lm);
+            r.lod.set_face_culling(false);
+            let (all, s_all) = r.render(SKY, &p).unwrap();
+            r.lod.set_face_culling(true);
+            let (culled, s_cull) = r.render(SKY, &p).unwrap();
+            save(&format!("facecull_{mode}_{i}.png"), &culled);
+            let differing = all.rgba.iter().zip(&culled.rgba).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "{mode} path, view {i}: {differing} bytes differ with the faces culled");
+            assert!(s_all[0].drawn > 0, "view {i} sees sections: {:?}", s_all[0]);
+            assert_eq!(s_all[0].quads, s_all[0].quads_all, "without the culling every quad of a visible section is drawn");
+            assert!(s_cull[0].quads <= s_all[0].quads, "view {i}: {} of {}", s_cull[0].quads, s_all[0].quads);
+            if i == 0 {
+                assert!(s_cull[0].quads * 10 < s_all[0].quads * 8, "from above, a good part of the quads face away: {} of {}", s_cull[0].quads, s_all[0].quads);
+            }
+            eprintln!("{mode} path, view {i}: quads drawn {} of {}", s_cull[0].quads, s_all[0].quads);
+        }
+    }
+    r.lod.set_gpu_driven(true);
+    drop(r);
+    e.finish();
+}
+
