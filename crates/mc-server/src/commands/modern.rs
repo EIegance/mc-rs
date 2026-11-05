@@ -88,10 +88,8 @@ struct EntitySel {
 fn parse_entity_selector(s: &str) -> Option<EntitySel> {
     let (all, rest) = if let Some(r) = s.strip_prefix("@e") {
         (true, r)
-    } else if let Some(r) = s.strip_prefix("@s") {
-        (false, r)
     } else {
-        return None;
+        (false, s.strip_prefix("@s")?)
     };
     let mut kv = Vec::new();
     if !rest.is_empty() {
