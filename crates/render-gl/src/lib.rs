@@ -244,23 +244,35 @@ impl Tesselator {
         self.vertex_count
     }
 
-    /// Adds, for each whole quad from vertex `first` on, the same quad facing the other way (its vertices in the reverse order: 0, 3, 2, 1), right
-    /// after the quads (the translucent sort's water surfaces, seen from both sides once the back faces are culled; modern draws them so too).
-    pub fn mirror_quads_from(&mut self, first: i32) {
+    /// Adds, for each whole quad from vertex `first` on that faces up (the winding's normal has a positive y: a water surface), the same quad
+    /// facing the other way (its vertices in the reverse order: 0, 3, 2, 1), right after the quads (the translucent sort's water surfaces, seen
+    /// from below once the back faces are culled; modern draws them so too). Side and bottom quads are not doubled: their reversed copy would
+    /// show, from above through the surface, the water's inner faces against air (ICEWATER-1: "you can see where there is no water below").
+    pub fn mirror_up_quads_from(&mut self, first: i32) {
         let (from, to) = (first.max(0) as usize * 8, self.vertex_count.max(0) as usize * 8);
         if from >= to {
             return;
         }
         let quads = (to - from) / 32;
-        self.buf.reserve(quads * 32);
+        let mut mirrored = 0;
         for q in 0..quads {
             let base = from + q * 32;
+            let p = |k: usize| {
+                let at = base + k * 8;
+                [f32::from_bits(self.buf[at]), f32::from_bits(self.buf[at + 1]), f32::from_bits(self.buf[at + 2])]
+            };
+            let (p0, p1, p2) = (p(0), p(1), p(2));
+            let (e1, e2) = ([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]]);
+            if e1[2] * e2[0] - e1[0] * e2[2] <= 0.0 {
+                continue;
+            }
             for k in [0usize, 3, 2, 1] {
                 let at = base + k * 8;
                 self.buf.extend_from_within(at..at + 8);
             }
+            mirrored += 1;
         }
-        self.vertex_count += (quads * 4) as i32;
+        self.vertex_count += mirrored * 4;
     }
 
     /// `end()` (vanilla `draw()`): draws the batch with vertex arrays and returns the bytes it held.
