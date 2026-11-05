@@ -25,6 +25,7 @@ fn rig(b: Backports, facing: i32, disc: ItemStack) -> World {
     w.set_block_with_metadata(1, 64, 1, 84, 0, 0);
     w.set_block_with_metadata(2, 64, 1, 23, facing, 0);
     w.dispenser_set_item(2, 64, 1, 0, disc);
+    w.pin_dispenser_random(2, 64, 1, 42);
     w.heard.clear();
     w
 }
