@@ -304,3 +304,24 @@ fn breaking_a_custom_painting_drops_the_item_with_its_art_and_a_creative_blow_dr
         assert!(matches!(w.entity_map.get(&id), Some(Entity::Hanging(h)) if h.base.removed), "the entity is gone");
     }
 }
+
+#[test]
+fn the_easel_and_the_lathe_can_be_aimed_at_clicked_and_broken_without_a_panic() {
+    for id in [EASEL, DISC_LATHE] {
+        let (mut w, mut p) = plateau();
+        w.set_block_with_metadata(12, 64, 12, id, 2, 3);
+        // the aim ray (dig, use, the outline) hits the full cube from every side
+        for (from, to, face) in [((12.5, 66.0, 12.5), (12.5, 63.0, 12.5), 1), ((10.0, 64.5, 12.5), (14.0, 64.5, 12.5), 4), ((12.5, 64.5, 15.0), (12.5, 64.5, 10.0), 3)] {
+            let hit = w.ray_trace(from, to).unwrap_or_else(|| panic!("id {id} {from:?}"));
+            assert_eq!((hit.x, hit.y, hit.z, hit.face), (12, 64, 12, face), "id {id}");
+        }
+        assert!(w.collision_shape(id, 12, 64, 12).is_some(), "a solid cube");
+        // a right-click, then breaking it by hand (the dig progress, the drop, the particles' source)
+        let used = w.block_use(12, 64, 12, 1, 0.0, Some(&mut p));
+        assert!(matches!(used, crate::world::mining::BlockUse::OpenEasel(..) | crate::world::mining::BlockUse::OpenDiscLathe(..)), "{used:?}");
+        w.break_block(12, 64, 12);
+        assert_eq!(w.get_block(12, 64, 12), 0);
+        assert_eq!(dropped(&w), [(id, 1, 0)]);
+        assert!(w.ray_trace((12.5, 66.0, 12.5), (12.5, 63.0, 12.5)).is_some_and(|h| h.y == 63), "the stone under it is hit now");
+    }
+}
