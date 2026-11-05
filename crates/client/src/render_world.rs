@@ -305,7 +305,7 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                                 } else if sort_on && layer == 1 && (id == 8 || id == 9) {
                                     let first = r.tess.vertex_count();
                                     drew |= r.tesselate_in_world(id, x, y, z);
-                                    r.tess.mirror_quads_from(first);
+                                    r.tess.mirror_up_quads_from(first);
                                 } else {
                                     drew |= r.tesselate_in_world(id, x, y, z);
                                     tint_glass |= layer == 1 && sweep == 1;

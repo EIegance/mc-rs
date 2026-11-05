@@ -368,7 +368,7 @@ mod tests {
             for (dx, dz) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
                 t.vertex_uv(x as f64 + dx, 14.875, dz, 0.0, 0.0);
             }
-            t.mirror_quads_from(first);
+            t.mirror_up_quads_from(first);
         }
         let lake = t.take();
         assert_eq!(lake.vertex_count, 24);
@@ -387,7 +387,7 @@ mod tests {
         for (x, z) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
             t.vertex_uv(x, 1.0, z, x, z);
         }
-        t.mirror_quads_from(0);
+        t.mirror_up_quads_from(0);
         let b = t.take();
         let q = quads(&b);
         assert_eq!(q.len(), 2);
@@ -404,6 +404,32 @@ mod tests {
         a.sort();
         m.sort();
         assert_eq!(a, m);
+    }
+
+    /// Only the quads that face up are doubled: a side or a bottom face of water has no reversed copy (from above, through the surface, it
+    /// would show the water's inner faces against air); the surface keeps its copy for the view from below.
+    #[test]
+    fn only_up_facing_quads_get_a_mirror() {
+        let mut t = Tesselator::new();
+        t.begin();
+        // top (up), bottom (down: the mesher's order for it), a side (z 0, facing north)
+        for (x, z) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+            t.vertex_uv(x, 1.0, z, x, z);
+        }
+        for (x, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            t.vertex_uv(x, 0.0, z, x, z);
+        }
+        for (x, y) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
+            t.vertex_uv(x, y, 0.0, x, y);
+        }
+        t.mirror_up_quads_from(0);
+        let b = t.take();
+        assert_eq!(quads(&b).len(), 4, "one mirror, for the top only");
+        // no quads at all: nothing happens
+        let mut t = Tesselator::new();
+        t.begin();
+        t.mirror_up_quads_from(0);
+        assert_eq!(t.vertex_count(), 0);
     }
 
     #[test]
