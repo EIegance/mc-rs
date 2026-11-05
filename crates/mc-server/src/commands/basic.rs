@@ -53,6 +53,16 @@ impl Net {
     // ---- time
 
     pub(super) fn cmd_time(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {
+        // COMMANDS (`modern_commands`): `query <daytime|gametime|day>`, and `noon` / `midnight` for `set`
+        if self.modern_commands && args.len() == 2 && args[0] == "query" {
+            return self.time_query(world, src, &args[1]);
+        }
+        if self.modern_commands && args.len() == 2 && args[0] == "set" && matches!(args[1].as_str(), "noon" | "midnight") {
+            let t = if args[1] == "noon" { 6000 } else { 18000 };
+            self.in_dim(world, 0, |_, w| w.day_time = t as i64);
+            self.send_success(src, 0, "commands.time.set", vec![Tx::int(t as i64)]);
+            return Ok(());
+        }
         if args.len() > 1 {
             if args[0] == "set" {
                 let t = if args[1] == "day" {
@@ -411,6 +421,7 @@ impl Net {
                     self.send_success(src, 0, "commands.gamerule.norule", vec![Tx::lit(name.clone())]);
                 }
             }
+            1 if self.modern_commands && args[0] == "list" && !self.overworld_rules(world).contains("list") => self.gamerule_list(world, src),
             1 => {
                 let name = &args[0];
                 let rules = self.overworld_rules(world);

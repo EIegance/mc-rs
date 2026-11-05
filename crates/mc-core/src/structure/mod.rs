@@ -1181,6 +1181,60 @@ impl StructureFeature {
         None
     }
 
+    /// `/locate` (COMMANDS, the `modern_commands` extension; not vanilla): the start chunk of this feature nearest to the chunk (`cx`, `cz`), within `radius`
+    /// chunks, that `accept` takes (the temple generator's chunks are told apart by their biome). The chunks are asked in square rings outward, each as
+    /// `generate` asks it (the carver Random seeded for it, the first draw, then `is_feature_chunk`); the ring after the first hit is looked at too, as a
+    /// corner of a ring is farther than the middle of the next. Strongholds are the caller's (`find_nearest_position`).
+    pub fn locate_start_chunk(
+        &mut self,
+        ctx: &mut StartContext,
+        cx: i32,
+        cz: i32,
+        radius: i32,
+        accept: &mut dyn FnMut(&mut StartContext, i32, i32) -> bool,
+    ) -> Option<(i32, i32)> {
+        if !self.enabled || self.kind == StartKind::Stronghold || self.kind == StartKind::Custom {
+            return None;
+        }
+        let seed = ctx.seed;
+        let mut best: Option<(i64, (i32, i32))> = None;
+        let mut first_ring = None;
+        for r in 0..=radius {
+            if first_ring.is_some_and(|f| r > f + 1) {
+                break;
+            }
+            let mut ring = Vec::new();
+            if r == 0 {
+                ring.push((cx, cz));
+            } else {
+                for d in -r..=r {
+                    ring.push((cx + d, cz - r));
+                    ring.push((cx + d, cz + r));
+                }
+                for d in -r + 1..r {
+                    ring.push((cx - r, cz + d));
+                    ring.push((cx + r, cz + d));
+                }
+            }
+            for (sx, sz) in ring {
+                self.random.set_seed(seed);
+                let a = self.random.next_long();
+                let b = self.random.next_long();
+                self.random.set_seed((sx as i64).wrapping_mul(a) ^ (sz as i64).wrapping_mul(b) ^ seed);
+                self.random.next_int();
+                if self.is_feature_chunk(sx, sz, ctx) && accept(ctx, sx, sz) {
+                    let (dx, dz) = ((sx - cx) as i64, (sz - cz) as i64);
+                    let d2 = dx * dx + dz * dz;
+                    if best.is_none_or(|(bd, _)| d2 < bd) {
+                        best = Some((d2, (sx, sz)));
+                    }
+                    first_ring.get_or_insert(r);
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
     /// `StructureFeature.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn place_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) {
         let key = chunk_key(sx, sz);

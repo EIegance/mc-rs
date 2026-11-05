@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 44] = [
+pub const KEYS: [&str; 45] = [
     "ctrl_sprint",
     "instant_travel",
     "survival_pick_block",
@@ -71,6 +71,7 @@ pub const KEYS: [&str; 44] = [
     "breakable_bedrock",
     "fix_traveller_position",
     "spectator_mode",
+    "modern_commands",
     "world_gen",
     "content_packs",
     "ca_enabled",
@@ -141,6 +142,9 @@ pub struct ExtOptions {
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
     pub spectator_mode: bool,
+    /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
+    /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
+    pub modern_commands: bool,
     /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
     /// `<game dir>/enchanting-rework.properties`.
     pub enchanting_rework: bool,
@@ -225,6 +229,7 @@ impl Default for ExtOptions {
             stats_survival_only: true,
             fix_traveller_position: true,
             spectator_mode: true,
+            modern_commands: true,
             enchanting_rework: false,
             illumination_enchant: true,
             modern_trapdoors: true,
@@ -293,6 +298,7 @@ impl ExtOptions {
             "stats_survival_only" => on_off(self.stats_survival_only),
             "fix_traveller_position" => on_off(self.fix_traveller_position),
             "spectator_mode" => on_off(self.spectator_mode),
+            "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "illumination_enchant" => on_off(self.illumination_enchant),
             "modern_trapdoors" => on_off(self.modern_trapdoors),
@@ -355,6 +361,7 @@ impl ExtOptions {
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
+            "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "illumination_enchant" => parse_bool(value).map(|v| self.illumination_enchant = v).is_some(),
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
@@ -787,6 +794,7 @@ mod tests {
             stats_survival_only: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            modern_commands: false,
             enchanting_rework: true,
             illumination_enchant: false,
             modern_trapdoors: false,
@@ -1081,6 +1089,7 @@ taau_sharpness=30");
             want.fix_traveller_position = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
+            want.modern_commands = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.survival_pick_block = true;

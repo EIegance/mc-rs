@@ -907,6 +907,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    tog("modern_commands", WorldRules, "Modern Commands", "on", NextWorld)
+        .integrated("modern-commands")
+        .hint("Adds /locate, /setblock, /fill, /clone and /summon of any mob, and names instead of ids in /give, /effect and /enchant (with tab completion).")
+        .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")

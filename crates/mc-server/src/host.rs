@@ -68,6 +68,8 @@ pub struct HostConfig {
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
     pub spectator_mode: bool,
+    /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
+    pub modern_commands: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
     /// Inert until ENCH-4: nothing reads it yet.
     pub enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
@@ -613,6 +615,7 @@ impl Host {
         server.net().stats_survival_only = cfg.stats_survival_only;
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
+        server.net().modern_commands = cfg.modern_commands;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
         if cfg.mob_difficulty.is_some() {
@@ -1137,6 +1140,7 @@ mod tests {
             stats_survival_only: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,

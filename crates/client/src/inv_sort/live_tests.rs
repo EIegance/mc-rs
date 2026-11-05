@@ -43,6 +43,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         stats_survival_only: false,
         fix_traveller_position: false,
         spectator_mode: false,
+        modern_commands: false,
         enchanting_rework: None,
         max_players: 8,
         spawn_protection: 0,

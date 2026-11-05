@@ -447,6 +447,10 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `modern-commands` (COMMANDS, extension, default on in the servers, off in the core): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
+    /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
+    /// vanilla's command set.
+    pub modern_commands: bool,
     /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
     pub spectators: Vec<String>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
@@ -619,6 +623,7 @@ impl Net {
             stats_survival_only: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            modern_commands: false,
             spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
