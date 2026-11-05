@@ -50,6 +50,16 @@ impl Category {
         }
     }
 
+    /// The Deep's cap of the category (`deep-mob-cap`, [`MobCaps::deep_cap`]).
+    fn deep_cap(self, caps: &MobCaps) -> i32 {
+        match self {
+            Category::Monster => caps.deep_monster,
+            Category::Creature => caps.deep_creature,
+            Category::Ambient => caps.deep_ambient,
+            Category::WaterCreature => caps.deep_water,
+        }
+    }
+
     fn water(self) -> bool {
         self == Category::WaterCreature
     }
@@ -164,6 +174,11 @@ impl World {
     /// The split monster pools as the spawner counts them: (monsters on the surface, monsters underground), each by its
     /// feet block (`floor` of the position) through [`World::is_underground`]. Persistent mobs are not counted (vanilla).
     pub fn split_monster_counts(&mut self) -> (i32, i32) {
+        self.split_monster_counts_in(false)
+    }
+
+    /// [`World::split_monster_counts`], leaving out the monsters standing in the Deep (y < 0) when `above_deep` (the Deep has its own cap).
+    fn split_monster_counts_in(&mut self, above_deep: bool) -> (i32, i32) {
         let mut feet = Vec::new();
         for id in self.entity_order.iter() {
             let e = &self.entity_map[id];
@@ -174,6 +189,9 @@ impl World {
             };
             if !persistent && Category::Monster.contains(e) {
                 let b = e.base();
+                if above_deep && floor_d(b.y) < 0 {
+                    continue;
+                }
                 feet.push((floor_d(b.x), floor_d(b.y), floor_d(b.z)));
             }
         }
@@ -209,6 +227,11 @@ impl World {
             true,
         );
         let (sx, sy, sz) = self.spawn_point;
+        // DEEP-CAP: a world with a Deep and the Deep cap on spawns in two regions (see [`World::natural_spawner_deep_pass`]); everything else is vanilla
+        if self.deep_cap_active() {
+            self.natural_spawner_deep_pass(r, (sx, sy, sz), spawn_monsters, spawn_animals, rare);
+            return;
+        }
         for category in Category::ALL {
             if !(!category.peaceful() || spawn_animals) || !(category.peaceful() || spawn_monsters) || !(!category.rare() || rare) {
                 continue;
@@ -253,6 +276,116 @@ impl World {
                         let x = pos.0 * 16 + self.random.next_int_bounded(16);
                         let z = pos.1 * 16 + self.random.next_int_bounded(16);
                         self.spawn_attempts(category, (x, y, z), split, over_surface, over_underground, (sx, sy, sz));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Deep cap is in force: `deep-mob-cap` is on and the world reaches below y 0.
+    pub fn deep_cap_active(&self) -> bool {
+        self.mob_caps.deep_cap && self.bounds.min_y < 0
+    }
+
+    /// DEEP-CAP: whether a player stands in the Deep (feet block below y 0).
+    fn in_deep(y: f64) -> bool {
+        floor_d(y) < 0
+    }
+
+    /// The mobs of `category` as the spawner counts them (persistent ones are not), split by where they stand: (above the Deep, in the Deep).
+    fn category_counts_by_region(&self, category: Category) -> (i32, i32) {
+        let (mut up, mut deep) = (0, 0);
+        for id in self.entity_order.iter() {
+            let e = &self.entity_map[id];
+            let persistent = match e {
+                Entity::PathMob(m) => m.living.persistent,
+                Entity::Bat(b) => b.living.persistent,
+                _ => false,
+            };
+            if !persistent && category.contains(e) {
+                if Self::in_deep(e.base().y) {
+                    deep += 1;
+                } else {
+                    up += 1;
+                }
+            }
+        }
+        (up, deep)
+    }
+
+    /// DEEP-CAP: `NaturalSpawner.tick` with a third cap. The chunk map is vanilla's (same identities, same order); each chunk of it is
+    /// eligible for the part above the Deep when a player standing above the Deep is within range, and for the Deep when a player in the
+    /// Deep is. The part above (the core band's random spot and the high band) is capped by the mobs above the Deep against the chunks of
+    /// the players above; the Deep (the deep band's attempt) by the mobs in it against the chunks of the players in it. A chunk near both
+    /// kinds of players does both. With every player above the Deep this is vanilla's pass without the Deep attempts.
+    fn natural_spawner_deep_pass(&mut self, r: i32, sp: (i32, i32, i32), spawn_monsters: bool, spawn_animals: bool, rare: bool) {
+        let (mut up_centres, mut deep_centres) = (Vec::new(), Vec::new());
+        for &(px, py, pz) in self.players.iter() {
+            let c = (floor_d(px / 16.0), floor_d(pz / 16.0));
+            if Self::in_deep(py) {
+                deep_centres.push(c);
+            } else {
+                up_centres.push(c);
+            }
+        }
+        let within = |centres: &[(i32, i32)], x: i32, z: i32, r: i32| centres.iter().any(|&(cx, cz)| (x - cx).abs() <= r && (z - cz).abs() <= r);
+        // (the chunk map's size is what scales a cap: a region's own chunks, edge ring included, as for one group of players in vanilla)
+        let (mut up_chunks, mut deep_chunks) = (0, 0);
+        let mut cells = Vec::new();
+        for (k, edge) in self.spawn_chunks.iter() {
+            let (x, z) = (k.x, k.z);
+            up_chunks += i32::from(within(&up_centres, x, z, r));
+            deep_chunks += i32::from(within(&deep_centres, x, z, r));
+            if !*edge {
+                cells.push((x, z, within(&up_centres, x, z, r - 1), within(&deep_centres, x, z, r - 1)));
+            }
+        }
+        let caps = self.mob_caps;
+        for category in Category::ALL {
+            if !(!category.peaceful() || spawn_animals) || !(category.peaceful() || spawn_monsters) || !(!category.rare() || rare) {
+                continue;
+            }
+            let split = category == Category::Monster && caps.split_monsters;
+            let (up_count, deep_count) = self.category_counts_by_region(category);
+            let (mut over_surface, mut over_underground) = (false, false);
+            let up_open = if up_centres.is_empty() {
+                false
+            } else if split {
+                let (surface, underground) = self.split_monster_counts_in(true);
+                over_surface = MobCaps::exceeded(caps.monster_surface, up_chunks, surface);
+                over_underground = MobCaps::exceeded(caps.monster_underground, up_chunks, underground);
+                !(over_surface && over_underground)
+            } else {
+                !MobCaps::exceeded(category.cap(&caps), up_chunks, up_count)
+            };
+            let deep_open = !deep_centres.is_empty() && !MobCaps::exceeded(category.deep_cap(&caps), deep_chunks, deep_count);
+            if !up_open && !deep_open {
+                continue;
+            }
+            for &(cx, cz, up_here, deep_here) in cells.iter() {
+                let up_here = up_open && up_here;
+                let deep_here = deep_open && deep_here;
+                if up_here {
+                    let (x, y, z) = self.random_pos_in_chunk(cx, cz);
+                    self.spawn_attempts(category, (x, y, z), split, over_surface, over_underground, sp);
+                }
+                if !up_here && !deep_here {
+                    continue;
+                }
+                for (lo, len) in self.band_spawn_ranges(cx, cz) {
+                    // (the deep band starts below y 0, the high band at 256)
+                    let is_deep = lo < 0;
+                    if (is_deep && !deep_here) || (!is_deep && !up_here) {
+                        continue;
+                    }
+                    let y = lo + self.random.next_int_bounded(len - 1);
+                    let x = cx * 16 + self.random.next_int_bounded(16);
+                    let z = cz * 16 + self.random.next_int_bounded(16);
+                    // (the Deep has no sky split: its own cap is the whole pool)
+                    if is_deep {
+                        self.spawn_attempts(category, (x, y, z), false, false, false, sp);
+                    } else {
+                        self.spawn_attempts(category, (x, y, z), split, over_surface, over_underground, sp);
                     }
                 }
             }

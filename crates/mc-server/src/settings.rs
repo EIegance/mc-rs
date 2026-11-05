@@ -248,14 +248,14 @@ impl DedicatedSettings {
         let monster_spawn_block_light_limit = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
         let mob_caps = {
             // (each key is read only when present: an absent key keeps vanilla's value and the file does not gain it)
+            let deep_cap = if p.contains("deep-mob-cap") { p.get_bool("deep-mob-cap", true) } else { true };
             let mut int = |key: &str, vanilla: i32| if p.contains(key) { p.get_int(key, vanilla).clamp(*mc_core::world::MobCaps::RANGE.start(), *mc_core::world::MobCaps::RANGE.end()) } else { vanilla };
             let v = mc_core::world::MobCaps::VANILLA;
             let (monster, creature, ambient, water) = (int("mob-cap-monsters", v.monster), int("mob-cap-animals", v.creature), int("mob-cap-ambient", v.ambient), int("mob-cap-water", v.water));
             let (monster_surface, monster_underground) = (int("mob-cap-monsters-surface", v.monster_surface), int("mob-cap-monsters-underground", v.monster_underground));
-            let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
             // (the Deep's cap, DEEP-CAP: on unless the file says false; its numbers like the others)
-            let deep_cap = if p.contains("deep-mob-cap") { p.get_bool("deep-mob-cap", true) } else { true };
             let (deep_monster, deep_creature, deep_ambient, deep_water) = (int("mob-cap-deep-monsters", v.deep_monster), int("mob-cap-deep-animals", v.deep_creature), int("mob-cap-deep-ambient", v.deep_ambient), int("mob-cap-deep-water", v.deep_water));
+            let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
             mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground, deep_cap, deep_monster, deep_creature, deep_ambient, deep_water }
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
