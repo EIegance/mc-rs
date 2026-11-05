@@ -95,12 +95,51 @@ pub fn blinks(invulnerable_timer: i32) -> bool {
     invulnerable_timer >= 10 && invulnerable_timer / 3 % 2 == 1
 }
 
+/// Whether the status row draws the air bubbles (`GameGui.renderStatusBars`' air): under the water, as in 1.6.4; and with `bp_air_refill` also
+/// out of it while the air is refilling (below a full breath), so the bubbles stay until they are full, as in modern Minecraft. With the row off,
+/// out of the water they are not drawn (vanilla).
+pub fn air_bubbles_shown(submerged: bool, air_refill: bool, breath: i32) -> bool {
+    submerged || (air_refill && breath < mc_core::bp_ext::air::MAX_AIR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mc_core::world::{WalkClient, WalkKeys};
     use mc_core::chunk::Chunk;
     use mc_core::item::ItemStack;
+
+    #[test]
+    fn the_air_bubbles_show_under_the_water_and_stay_out_of_it_until_full_with_the_refill() {
+        // in the water: always, the row on or off
+        for refill in [false, true] {
+            assert!(air_bubbles_shown(true, refill, 300), "in the water, full");
+            assert!(air_bubbles_shown(true, refill, 0), "in the water, empty");
+        }
+        // out of the water, the row on: refilling shows, full hides
+        assert!(air_bubbles_shown(false, true, 0));
+        assert!(air_bubbles_shown(false, true, 120));
+        assert!(air_bubbles_shown(false, true, 296));
+        assert!(!air_bubbles_shown(false, true, 300), "full: no bubbles out of the water");
+        // the row off: out of the water the bubbles are hidden at any air (vanilla)
+        assert!(!air_bubbles_shown(false, false, 0));
+        assert!(!air_bubbles_shown(false, false, 120));
+        assert!(!air_bubbles_shown(false, false, 300));
+    }
+
+    #[test]
+    fn a_refill_from_nothing_out_of_the_water_shows_74_ticks_then_hides_at_full() {
+        use mc_core::bp_ext::air::out_of_water;
+        let (mut air, mut shown) = (0, 0);
+        loop {
+            air = out_of_water(true, air);
+            if !air_bubbles_shown(false, true, air) {
+                break;
+            }
+            shown += 1;
+        }
+        assert_eq!((air, shown), (300, 74), "the 75th tick is the full breath and the bubbles go");
+    }
 
     /// A stone plateau (y 0..=63) over 3x3 chunks around the origin.
     fn plateau() -> World {
