@@ -411,6 +411,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
                 max_distance: 1280.0,
             },
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
+            face_cull: true,
         };
         let kept: Vec<Node> = all.iter().copied().filter(|n| pass.keeps_node(&set, n.level as u32, n.x, n.z)).collect();
         let want: std::collections::HashSet<Node> = leaves.iter().copied().collect();

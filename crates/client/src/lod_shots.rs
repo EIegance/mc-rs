@@ -305,6 +305,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         };
         // the same scene through the GPU-driven pass (the default where the device can) and through the CPU path of L3
         let mut modes: Vec<(&str, render_vk::Frame, [lod::LodStats; 2], f64, f64)> = Vec::new();
+        let mut face_ab = String::new();
         for gpu in [true, false] {
             r.lod.set_gpu_driven(gpu);
             let mode = if r.lod.gpu_driven() { "gpu" } else { "cpu" };
@@ -314,6 +315,21 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
             let (f, stats) = r.render(SKY, &dp).unwrap();
             save(&dir, &name.replace(".png", &format!("_{mode}.png")), &f);
             let (cpu, wall) = r.bench(SKY, &dp, 10).unwrap();
+            // LOD-G6: the same view with the face culling off (every face of a visible section), picture and numbers
+            r.lod.set_face_culling(false);
+            let (f_all, st_all) = r.render(SKY, &dp).unwrap();
+            let (cpu_all, _) = r.bench(SKY, &dp, 10).unwrap();
+            r.lod.set_face_culling(true);
+            let diff = f.rgba.iter().zip(&f_all.rgba).filter(|(a, b)| a != b).count();
+            face_ab.push_str(&format!(
+                "  {mode} path face culling: vertices drawn {} (all faces {}, {:.1} %), picture differs in {diff} bytes, record CPU median {:.3} ms (all faces {:.3} ms)
+",
+                stats[0].quads * 6,
+                st_all[0].quads * 6,
+                100.0 * stats[0].quads as f64 / st_all[0].quads.max(1) as f64,
+                cpu[cpu.len() / 2],
+                cpu_all[cpu_all.len() / 2]
+            ));
             modes.push((mode, f, stats, cpu[cpu.len() / 2], wall));
         }
         r.lod.set_gpu_driven(true);
@@ -328,6 +344,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
                 st[0].drawn, st[0].sections, st[0].quads
             ));
         }
+        per_mode.push_str(&face_ab);
         if modes.len() == 2 {
             let differing = modes[0].1.rgba.chunks(4).zip(modes[1].1.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
             per_mode.push_str(&format!("  gpu vs cpu picture: {differing} of {} pixels differ by more than 6\n", W * H));
