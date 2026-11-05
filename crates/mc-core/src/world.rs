@@ -3384,6 +3384,9 @@ mod bp8_tests;
 #[path = "world/bp_air_tests.rs"]
 mod bp_air_tests;
 #[cfg(test)]
+#[path = "world/bp_dispenser_jukebox_tests.rs"]
+mod bp_dispenser_jukebox_tests;
+#[cfg(test)]
 #[path = "world/bp10_tests.rs"]
 mod bp10_tests;
 #[cfg(test)]

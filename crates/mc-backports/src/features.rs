@@ -38,12 +38,14 @@ pub enum Feature {
     DustDots,
     /// Server-only in the game logic (flag bit 21 tells a client to predict it): out of the water the air rises by 4 a tick, not 300 at once.
     AirRefill,
+    /// Server-only: a dispenser facing an empty jukebox puts a music disc (a vanilla record or a Custom Disc) into it and it plays.
+    DispenserJukebox,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 33] = [
+const TABLE: [(Feature, &str, Option<u8>); 34] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -77,6 +79,7 @@ const TABLE: [(Feature, &str, Option<u8>); 33] = [
     (Feature::BabyZombies, "bp_baby_zombies", None),
     (Feature::DustDots, "bp_dust_dots", Some(20)),
     (Feature::AirRefill, "bp_air_refill", Some(21)),
+    (Feature::DispenserJukebox, "bp_dispenser_jukebox", None),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -90,10 +93,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 33] = {
-        let mut all = [Feature::GhastAim; 33];
+    pub const ALL: [Feature; 34] = {
+        let mut all = [Feature::GhastAim; 34];
         let mut i = 0;
-        while i < 33 {
+        while i < 34 {
             all[i] = TABLE[i].0;
             i += 1;
         }

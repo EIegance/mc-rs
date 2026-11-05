@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 252 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 253 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -303,6 +303,7 @@ Every key of the settings registry: 252 rows on 8 pages, in registry order, one 
 | `bp_boats` | Modern Boats | `on` | on / off | - | Next world | - | Boats steer with A/D and go with W/S, move smoothly and do not break on a bump; one rider, player or animal. |
 | `bp_baby_zombies` | Baby Zombie Drops | `on` | on / off | - | Next world | - | Baby zombies, zombie pigmen and zombie villagers drop their loot, what they picked up, and experience, as adults do. |
 | `bp_air_refill` | Gradual Air Refill | `on` | on / off | - | Next world | - | Out of the water the air bubbles refill one by one, 4 a tick, as in modern Minecraft, not all at once. |
+| `bp_dispenser_jukebox` | Dispenser Jukebox | `on` | on / off | - | Next world | - | A dispenser facing an empty jukebox puts a music disc into it, and it plays. |
 | **New Blocks** | | | | | | | |
 | `bp_inverted_detector` | Inverted Detectors | `on` | on / off | - | Next world | - | Right-clicking a daylight detector inverts it: it is strongest at night. |
 | `bp_stained_glass` | Stained Glass | `on` | on / off | - | Next world | - | Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces. |
