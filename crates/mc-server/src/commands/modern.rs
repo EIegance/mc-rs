@@ -337,9 +337,6 @@ impl Net {
         }
         let dest_hi = (to.0 + size.0, to.1 + size.1, to.2 + size.2);
         let overlap = lo.0 <= dest_hi.0 && hi.0 >= to.0 && lo.1 <= dest_hi.1 && hi.1 >= to.1 && lo.2 <= dest_hi.2 && hi.2 >= to.2;
-        if overlap && clone_mode == "normal" {
-            return Err(err("The source and destination areas cannot overlap (use force or move)"));
-        }
         let dim = self.source_dimension(src);
         let count = self.in_dim(world, dim, |net, w| -> R<i64> {
             for y in [lo.1, hi.1, to.1, dest_hi.1] {
@@ -347,6 +344,9 @@ impl Net {
             }
             if !Self::region_loaded(w, lo, hi) || !Self::region_loaded(w, to, dest_hi) || to.0.abs() > 30_000_000 || to.2.abs() > 30_000_000 {
                 return Err(err("That position is not loaded"));
+            }
+            if overlap && clone_mode == "normal" {
+                return Err(err("The source and destination areas cannot overlap (use force or move)"));
             }
             // the source is read whole first, so an overlapping copy sees the blocks as they were
             let mut snap = Vec::with_capacity(volume as usize);

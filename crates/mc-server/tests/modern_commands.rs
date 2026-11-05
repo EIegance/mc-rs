@@ -229,7 +229,8 @@ fn summon_other_entities_and_every_listed_name_works() {
         let out = joined(&mut s, &format!("summon {name} {x} {y} {z} {{Invulnerable:1b}}"));
         assert!(out.contains("Summoned"), "{name} with a tag: {out}");
     }
-    for _ in 0..5 {
+    // (all of them at one spot, ticking together)
+    for _ in 0..10 {
         s.tick();
     }
 }
