@@ -192,10 +192,24 @@ impl BedrockConfig {
     }
 }
 
-/// How many bedrock blocks lie strictly between the cell containing `from` and the `target` cell (the line runs from `from` to the target
-/// cell's centre; cells it only touches at an edge or corner do not count). Stops counting at `cap`.
+/// How many bedrock blocks shield the `target` cell from `from`: the fewest on the straight lines to the cell's centre and to the centres of
+/// its six faces (a block is exposed when any of them is open, so a flat floor is not shielded by its own near cells at a grazing angle).
+/// Stops counting at `cap`.
 pub fn bedrock_between(from: (f64, f64, f64), target: (i32, i32, i32), cap: u32, mut is_bedrock: impl FnMut(i32, i32, i32) -> bool) -> u32 {
-    let end = (target.0 as f64 + 0.5, target.1 as f64 + 0.5, target.2 as f64 + 0.5);
+    let c = (target.0 as f64 + 0.5, target.1 as f64 + 0.5, target.2 as f64 + 0.5);
+    let mut best = bedrock_on_line(from, target, c, cap, &mut is_bedrock);
+    for (dx, dy, dz) in [(-0.5, 0.0, 0.0), (0.5, 0.0, 0.0), (0.0, -0.5, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, -0.5), (0.0, 0.0, 0.5)] {
+        if best == 0 {
+            break;
+        }
+        best = best.min(bedrock_on_line(from, target, (c.0 + dx, c.1 + dy, c.2 + dz), cap, &mut is_bedrock));
+    }
+    best
+}
+
+/// The bedrock cells strictly between the cell containing `from` and the `target` cell on the line from `from` to `end` (a point of the
+/// target cell; cells the line only touches at an edge or corner do not count). Stops counting at `cap`.
+fn bedrock_on_line(from: (f64, f64, f64), target: (i32, i32, i32), end: (f64, f64, f64), cap: u32, is_bedrock: &mut impl FnMut(i32, i32, i32) -> bool) -> u32 {
     let dir = [end.0 - from.0, end.1 - from.1, end.2 - from.2];
     let mut cell = [from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32];
     let goal = [target.0, target.1, target.2];
