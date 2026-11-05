@@ -3425,6 +3425,9 @@ mod bp13_tests;
 #[path = "world/ca_tests.rs"]
 mod ca_tests;
 #[cfg(test)]
+#[path = "world/ext_block_tests.rs"]
+mod ext_block_tests;
+#[cfg(test)]
 #[path = "world/bp13_modern_tests.rs"]
 mod bp13_modern_tests;
 #[cfg(test)]

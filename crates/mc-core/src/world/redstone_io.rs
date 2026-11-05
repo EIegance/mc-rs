@@ -26,6 +26,8 @@ impl World {
             71 => {}
             96 => self.trapdoor_use(x, y, z, None),
             0 => {}
+            // a block of ours: no use without a player
+            other if block::is_extension_block(other) => {}
             other => panic!("use of block {other} is not ported"),
         }
     }

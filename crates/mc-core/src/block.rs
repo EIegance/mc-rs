@@ -93,6 +93,16 @@ fn check(id: i32) {
     assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block array index {id}");
 }
 
+/// The highest block id 1.6.4 has (coal block). Every block above it is ours (backports 200..=231, CUSTOM-ART 232..=239, ...): the "not ported"
+/// panics that stand for a vanilla block nobody ported yet must never fire for one of them, which falls back to `Block`'s defaults instead.
+pub const MAX_VANILLA_BLOCK_ID: i32 = 173;
+
+/// Whether `id` is a block of this game that vanilla 1.6.4 lacks.
+#[inline]
+pub const fn is_extension_block(id: i32) -> bool {
+    id > MAX_VANILLA_BLOCK_ID
+}
+
 /// `Block.BY_ID[id]` (`None` where the original has null, including id 0, air). Panics outside 0..4095 like Java.
 pub fn by_id(id: i32) -> Option<&'static BlockProps> {
     check(id);

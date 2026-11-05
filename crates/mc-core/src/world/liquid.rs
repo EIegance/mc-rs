@@ -227,6 +227,8 @@ impl World {
             }
             26 => self.bed_neighbor_changed(x, y, z),
             137 => self.command_block_neighbor_changed(x, y, z),
+            // a block of ours without an arm above: `Block`'s no-op
+            other if block::is_extension_block(other) => {}
             other => panic!("neighborChanged of block {other} not ported yet"),
         }
     }
@@ -379,7 +381,7 @@ impl World {
                 self.fire_tick(x, y, z)
             }
             other => {
-                if !self.random_tick_block(other, x, y, z) {
+                if !self.random_tick_block(other, x, y, z) && !block::is_extension_block(other) {
                     panic!("tick of block {other} not ported yet");
                 }
             }

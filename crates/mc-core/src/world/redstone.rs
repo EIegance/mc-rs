@@ -237,7 +237,7 @@ impl World {
                 if direct { 0 } else { 15 }
             }
             _ => {
-                if block::by_id(id).is_some_and(|b| b.is_signal_source) {
+                if !block::is_extension_block(id) && block::by_id(id).is_some_and(|b| b.is_signal_source) {
                     panic!("signal of block {id} (a redstone signal source) not ported yet");
                 }
                 0

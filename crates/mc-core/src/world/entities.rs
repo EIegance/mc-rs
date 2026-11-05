@@ -1782,6 +1782,8 @@ impl World {
             // CUSTOM-ART's Easel and Disc Lathe: full cubes
             crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
+            // a block of ours without an arm above: its bounds when it is a cube, else nothing to collide with
+            other if block::is_extension_block(other) => if props.is_cube { Some(table(&props.shape)) } else { None },
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }
     }
