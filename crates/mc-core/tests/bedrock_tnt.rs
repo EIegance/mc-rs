@@ -303,7 +303,8 @@ fn bedrock_beside_the_first_ray_is_damaged_by_its_own_exposure() {
 
 #[test]
 fn a_blast_with_the_extension_on_draws_the_same_randoms_and_breaks_the_same_blocks() {
-    fn run(on: bool) -> ((i64, f64, bool), (i64, f64, bool), Vec<i32>) {
+    type RandomState = (i64, f64, bool);
+    fn run(on: bool) -> (RandomState, RandomState, Vec<i32>) {
         let mut w = world(on);
         // a mixed pile: dirt, sand, gravel, planks, glass, tnt, stone, wood around the blast
         for (i, id) in [3, 12, 13, 5, 20, 46, 1, 17].into_iter().enumerate() {
