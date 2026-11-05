@@ -1,5 +1,5 @@
 //! CUSTOM-ART A2: the server's check of an uploaded file (`docs/extensions/custom-art/PLAN.md` section 6, "Server validation"). The server never decodes a player's
-//! original file, only the two canonical formats the Easel and the Disc Writer produce: a PNG painting and an Ogg Vorbis disc. Both decoders are pure Rust with caps
+//! original file, only the two canonical formats the Easel and the Disc Lathe produce: a PNG painting and an Ogg Vorbis disc. Both decoders are pure Rust with caps
 //! on size, samples and time. These functions run on a worker thread (never on the tick thread); they take the bytes after the sha256 was checked.
 
 use mc_net::art_channel::Meta;
@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 const PNG_END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82];
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 /// The longest a disc may take to decode here.
-pub const OGG_BUDGET: Duration = Duration::from_secs(2);
+/// (A5: 2 s was too short for a 6-minute stereo disc on a slow server - lewton decodes about 100x real time; this runs on a worker thread, so 30 s.)
+pub const OGG_BUDGET: Duration = Duration::from_secs(30);
 /// The rates a disc may have.
 pub const OGG_RATES: [u32; 2] = [44_100, 48_000];
 

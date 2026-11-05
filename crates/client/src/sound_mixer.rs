@@ -61,6 +61,9 @@ struct State {
     listener: Listener,
     /// Streams being decoded (they are "playing" for the music timer).
     pending: [bool; 3],
+    /// Bumped by every stop of a kind: a stream whose decoding started before the stop is not played when it is ready (CUSTOM-ART: a disc ejected while it
+    /// still decodes stays silent).
+    stopped: [u32; 3],
     /// `SoundEngine.pause()`: the looping sources hold still.
     loops_paused: bool,
     /// VOICE: the streaming sources (other players' voices, the mic test) and the one small reverb they share.
@@ -156,13 +159,32 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::new(), stream_scratch: Vec::new() }), rate })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::new(), stream_scratch: Vec::new() }), rate })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         let mut s = self.state.lock().unwrap();
         s.pending[kind_index(kind)] = false;
         s.voices.push(Voice::new(None, kind, data, pitch, gain, spatial));
+    }
+
+    /// A stream that finished decoding: played from `start` seconds in (nothing when past its end), unless its kind was stopped since `gen`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_stream(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, gen: u32) {
+        let mut s = self.state.lock().unwrap();
+        let k = kind_index(kind);
+        if s.stopped[k] != gen {
+            return;
+        }
+        s.pending[k] = false;
+        let frames = data.data.len() / data.channels.max(1);
+        let pos = start * data.rate as f64;
+        if pos >= frames as f64 {
+            return;
+        }
+        let mut v = Voice::new(None, kind, data, pitch, gain, spatial);
+        v.pos = pos;
+        s.voices.push(v);
     }
 
     fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -569,11 +591,20 @@ impl Output for MixerOutput {
             }
             Kind::Music | Kind::Record => {
                 // a stream: decoded in the background, started when ready
-                self.mixer.state.lock().unwrap().pending[kind_index(v.kind)] = true;
+                let gen = {
+                    let mut s = self.mixer.state.lock().unwrap();
+                    s.pending[kind_index(v.kind)] = true;
+                    s.stopped[kind_index(v.kind)]
+                };
                 let mixer = self.mixer.clone();
                 let (root, packs, rel) = (self.root.clone(), self.packs.clone(), v.file.clone());
+                let asked = std::time::Instant::now();
                 std::thread::spawn(move || match read_sound(&root, &packs, &rel).and_then(|b| decode_ogg(&b)) {
-                    Ok(d) => mixer.add(v.kind, Arc::new(d), v.pitch, v.gain, v.spatial),
+                    // (a stream that starts later than its start: the time the decoding took is skipped too)
+                    Ok(d) => {
+                        let start = if v.start > 0.0 { v.start + asked.elapsed().as_secs_f64() } else { 0.0 };
+                        mixer.add_stream(v.kind, Arc::new(d), v.pitch, v.gain, v.spatial, start, gen)
+                    }
                     Err(e) => {
                         eprintln!("music {}: {e}", path.display());
                         mixer.state.lock().unwrap().pending[kind_index(v.kind)] = false;
@@ -594,6 +625,7 @@ impl Output for MixerOutput {
             v.stopping = true;
         }
         s.pending[kind_index(kind)] = false;
+        s.stopped[kind_index(kind)] = s.stopped[kind_index(kind)].wrapping_add(1);
     }
 
     fn set_gain(&mut self, kind: Kind, gain: f32) {

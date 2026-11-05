@@ -162,7 +162,7 @@ pub struct ExtOptions {
     /// The single-player server loads the world's `content/` packs and offers them to joining Rust clients (`content-packs`, ST-3; default on).
     /// Without packs it does nothing.
     pub content_packs: bool,
-    /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Writer (recipes, creative entries). Placed
+    /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the

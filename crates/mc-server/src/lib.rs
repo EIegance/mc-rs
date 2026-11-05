@@ -55,6 +55,7 @@ pub mod voice_net;
 pub mod art_net;
 pub mod art_store;
 pub mod art_validate;
+pub mod disc_net;
 pub mod far_ring;
 #[cfg(test)]
 mod far_ring_tests;
@@ -416,6 +417,8 @@ pub struct Net {
     pub voice_cfg: voice_net::VoiceConfig,
     /// CUSTOM-ART (A2, extension `ca-enabled`): the `MCRS|Art` store and transfers; disabled (every entry point returns at once) unless the host opened a store.
     pub art: art_net::ArtState,
+    /// CUSTOM-ART discs: the Custom Discs playing in jukebox, for the players who arrive mid-song (`disc_net`).
+    pub discs: disc_net::Discs,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
@@ -602,6 +605,7 @@ impl Net {
             voice: None,
             voice_cfg: voice_net::VoiceConfig::default(),
             art: art_net::ArtState::disabled(),
+            discs: Default::default(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
@@ -1974,6 +1978,10 @@ impl Server {
                     let dim = net.players[i].dim;
                     net.enter_dim(world, dim);
                     net.handler_tick(world, i);
+                    // (CUSTOM-ART: a Custom Disc that plays near the player and it was not told of; nothing while none plays)
+                    if let Some(i) = net.players.iter().position(|p| p.conn == conn) {
+                        net.disc_join(world, i);
+                    }
                     // (VOICE: where the player's head is after its tick; nothing with voice off)
                     if net.voice.is_some() {
                         net.voice_sample(world, conn);

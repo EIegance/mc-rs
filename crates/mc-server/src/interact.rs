@@ -74,6 +74,10 @@ impl Net {
                 self.send_world_event(world, i, WorldEvent { event, data, x, y, z, global: false });
             }
         }
+        // (CUSTOM-ART: a jukebox's event starts or ends a Custom Disc's playback; nothing with Custom Art off)
+        if event == 1005 {
+            self.disc_event(world, x, y, z, data);
+        }
     }
 
     /// `handleInteractEntity`: the target by network id; within 6 if the player sees it (a ray from its eyes to the
@@ -729,6 +733,8 @@ impl Net {
                     self.open_anvil(world, idx, (ax, ay, az));
                 } else if let BlockUse::OpenStonecutter(sx, sy, sz) = used {
                     self.open_stonecutter(world, idx, (sx, sy, sz));
+                } else if let BlockUse::OpenDiscLathe(lx, ly, lz) = used {
+                    self.open_disc_lathe(world, idx, (lx, ly, lz));
                 } else if let BlockUse::OpenEnderChest(ex, ey, ez) = used {
                     self.open_ender_chest(world, idx, (ex, ey, ez));
                 } else if used == BlockUse::Used {

@@ -1,4 +1,4 @@
-//! CUSTOM-ART slice A1 on the client (the game side is `mc_core::custom_art`): how the Easel and the Disc Writer are drawn, how their items and the three art
+//! CUSTOM-ART slice A1 on the client (the game side is `mc_core::custom_art`): how the Easel and the Disc Lathe are drawn, how their items and the three art
 //! items look in a slot, what the creative inventory lists and what the keys say in English.
 //!
 //! **Placeholder looks** (user answer 1): the two blocks are plain 16x16 cubes drawn with sprites 1.6.4 already has - the Easel in birch planks, the Disc
@@ -7,7 +7,7 @@
 
 use crate::block_render_table::{self as table, BlockRender};
 use crate::item_gui_table::{BlockGui, Entry, ItemGui};
-use mc_core::custom_art::{BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_WRITER, EASEL};
+use mc_core::custom_art::{BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_LATHE, EASEL};
 use std::sync::OnceLock;
 
 const WHITE: [i32; 2] = [0xffffffu32 as i32, 0x0u32 as i32];
@@ -19,7 +19,7 @@ fn easel_row() -> (i32, BlockRender) {
     (EASEL, BlockRender { render_type: base.render_type, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites: [faces; 16] })
 }
 
-/// The Disc Writer's row: the jukebox's sides and bottom with a note block's face on top.
+/// The Disc Lathe's row: the jukebox's sides and bottom with a note block's face on top.
 fn writer_row() -> (i32, BlockRender) {
     let base = table::by_id(84).expect("the jukebox's row");
     let note = table::by_id(25).expect("the note block's row");
@@ -27,7 +27,7 @@ fn writer_row() -> (i32, BlockRender) {
     for faces in sprites.iter_mut() {
         faces[1] = note.sprites[0][0];
     }
-    (DISC_WRITER, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
+    (DISC_LATHE, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
 }
 
 fn rows() -> &'static [(i32, BlockRender)] {
@@ -86,7 +86,7 @@ macro_rules! flat_item {
 }
 
 static EASEL_GUI: ItemGui = block_item!(EASEL, "planks_birch", "tile.ca.easel.name");
-static WRITER_GUI: ItemGui = block_item!(DISC_WRITER, "jukebox_top", "tile.ca.discWriter.name");
+static LATHE_GUI: ItemGui = block_item!(DISC_LATHE, "jukebox_top", "tile.ca.discLathe.name");
 static PAINTING_GUI: ItemGui = flat_item!(CUSTOM_PAINTING, "painting", 0xb0d8ffu32, 15, 64, "item.ca.customPainting.name");
 static BLANK_GUI: ItemGui = flat_item!(BLANK_DISC, "record_13", 0x606060u32, 15, 64, "item.ca.blankDisc.name");
 static DISC_GUI: ItemGui = flat_item!(CUSTOM_DISC, "record_13", 0x70c0ffu32, 11, 1, "item.ca.customDisc.name");
@@ -101,8 +101,8 @@ static EASEL_BLOCK_GUI: BlockGui = BlockGui {
     sprites_meta: [Some("planks_birch"); 6],
     sprites: [Some("planks_birch"); 6],
 };
-static WRITER_BLOCK_GUI: BlockGui = BlockGui {
-    id: DISC_WRITER,
+static LATHE_BLOCK_GUI: BlockGui = BlockGui {
+    id: DISC_LATHE,
     meta: 0,
     render_type: 0,
     color: 0xffffffu32 as i32,
@@ -115,7 +115,7 @@ static WRITER_BLOCK_GUI: BlockGui = BlockGui {
 pub fn item_gui(id: i32) -> Option<&'static ItemGui> {
     match id {
         EASEL => Some(&EASEL_GUI),
-        DISC_WRITER => Some(&WRITER_GUI),
+        DISC_LATHE => Some(&LATHE_GUI),
         CUSTOM_PAINTING => Some(&PAINTING_GUI),
         BLANK_DISC => Some(&BLANK_GUI),
         CUSTOM_DISC => Some(&DISC_GUI),
@@ -127,7 +127,7 @@ pub fn item_gui(id: i32) -> Option<&'static ItemGui> {
 pub fn block_gui(id: i32) -> Option<&'static BlockGui> {
     match id {
         EASEL => Some(&EASEL_BLOCK_GUI),
-        DISC_WRITER => Some(&WRITER_BLOCK_GUI),
+        DISC_LATHE => Some(&LATHE_BLOCK_GUI),
         _ => None,
     }
 }
@@ -136,7 +136,7 @@ pub fn block_gui(id: i32) -> Option<&'static BlockGui> {
 pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.ca.easel.name" => Some("Easel"),
-        "tile.ca.discWriter.name" => Some("Disc Writer"),
+        "tile.ca.discLathe.name" => Some("Disc Lathe"),
         "item.ca.customPainting.name" => Some("Custom Painting"),
         "item.ca.blankDisc.name" => Some("Blank Disc"),
         "item.ca.customDisc.name" => Some("Custom Disc"),
@@ -147,12 +147,12 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------------------------------------------- creative inventory
 
 /// Where the creative inventory lists an art id: `(tab, after this entry, id)`. Tab 1 is Decorations, 4 Misc and 5 the search (`item_gui_table::TABS`): the
-/// Easel follows the crafting table, the Disc Writer the jukebox, the Blank Disc the last record.
+/// Easel follows the crafting table, the Disc Lathe the jukebox, the Blank Disc the last record.
 const CREATIVE: [(i32, Entry, i32); 6] = [
     (1, (58, 0, None), EASEL),
     (5, (58, 0, None), EASEL),
-    (1, (84, 0, None), DISC_WRITER),
-    (5, (84, 0, None), DISC_WRITER),
+    (1, (84, 0, None), DISC_LATHE),
+    (5, (84, 0, None), DISC_LATHE),
     (4, (2267, 0, None), BLANK_DISC),
     (5, (2267, 0, None), BLANK_DISC),
 ];
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn the_blocks_have_render_rows_and_the_vanilla_ones_are_the_originals() {
-        for id in [EASEL, DISC_WRITER] {
+        for id in [EASEL, DISC_LATHE] {
             let r = render(id).expect("a row");
             assert!(r.is_cube && r.solid_render && r.render_layer == 0);
             for meta in 0..16 {
@@ -184,22 +184,22 @@ mod tests {
             }
         }
         assert_eq!(render(EASEL).unwrap().sprite(2, 1), Some("planks_birch"));
-        assert_eq!(render(DISC_WRITER).unwrap().sprite(1, 0), Some("noteblock"));
-        assert_eq!(render(DISC_WRITER).unwrap().sprite(2, 0), Some("jukebox_side"));
+        assert_eq!(render(DISC_LATHE).unwrap().sprite(1, 0), Some("noteblock"));
+        assert_eq!(render(DISC_LATHE).unwrap().sprite(2, 0), Some("jukebox_side"));
         assert!(render(234).is_none() && render(58).is_none() && render(231).is_none());
         assert!(table::by_id(EASEL).is_none(), "the generated table is the original's");
     }
 
     #[test]
     fn every_art_id_has_a_gui_entry_with_an_english_name() {
-        for id in [EASEL, DISC_WRITER, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
+        for id in [EASEL, DISC_LATHE, CUSTOM_PAINTING, BLANK_DISC, CUSTOM_DISC] {
             let g = item_gui(id).unwrap_or_else(|| panic!("{id}"));
             assert_eq!(g.id, id);
             let key = g.tooltip[0].trim_matches(|c| matches!(c, '\u{e000}' | '\u{e001}' | '\u{e004}'));
             assert_eq!(lang_default(key), mc_core::custom_art::display_name(id), "{id}");
             assert_eq!(g.max_size, mc_core::item::by_id(id).unwrap().max_stack_size, "{id}");
         }
-        assert!(block_gui(EASEL).is_some() && block_gui(DISC_WRITER).is_some() && block_gui(CUSTOM_DISC).is_none());
+        assert!(block_gui(EASEL).is_some() && block_gui(DISC_LATHE).is_some() && block_gui(CUSTOM_DISC).is_none());
         assert!(item_gui(2403).is_none() && lang_default("tile.ca.nothing.name").is_none());
     }
 
@@ -212,14 +212,14 @@ mod tests {
         mc_core::custom_art::scoped(true, || {
             let mut on = tab1.clone();
             creative_after(1, &mut on);
-            assert_eq!(on, [(1, 0, None), (58, 0, None), (EASEL, 0, None), (60, 0, None), (84, 0, None), (DISC_WRITER, 0, None)]);
+            assert_eq!(on, [(1, 0, None), (58, 0, None), (EASEL, 0, None), (60, 0, None), (84, 0, None), (DISC_LATHE, 0, None)]);
             let mut misc: Vec<Entry> = vec![(2266, 0, None), (2267, 0, None)];
             creative_after(4, &mut misc);
             assert_eq!(misc.last(), Some(&(BLANK_DISC, 0, None)));
             // no sibling in the list: appended; a tab with none of it: unchanged
             let mut empty: Vec<Entry> = Vec::new();
             creative_after(5, &mut empty);
-            assert_eq!(empty, [(EASEL, 0, None), (DISC_WRITER, 0, None), (BLANK_DISC, 0, None)]);
+            assert_eq!(empty, [(EASEL, 0, None), (DISC_LATHE, 0, None), (BLANK_DISC, 0, None)]);
             let mut other: Vec<Entry> = vec![(1, 0, None)];
             creative_after(7, &mut other);
             assert_eq!(other.len(), 1);

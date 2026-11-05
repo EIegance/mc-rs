@@ -517,6 +517,8 @@ impl Net {
                 self.art.want(conn, &list);
                 return;
             }
+            // (the handler gives it to `disc_lathe_write`, which needs the world)
+            ToServer::WriteDisc { .. } => return,
         };
         for m in out {
             self.art_send(idx, &m);

@@ -174,11 +174,12 @@ pub struct DedicatedSettings {
     /// The extension `content-packs` (ST-3; not a vanilla property): the world's `content/` folder is read at the start and its packs are
     /// offered to joining Rust clients. Default TRUE (it does nothing without packs); read (and written back) only when the file has it.
     pub content_packs: bool,
-    /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Writer blocks (recipes, creative entries). Default TRUE (the
+    /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Lathe blocks (recipes, creative entries). Default TRUE (the
     /// registry's); read (and never written back) only when the file has it.
     pub ca_enabled: bool,
     /// The extensions `ca-uploads` (everyone / ops / nobody), `ca-quota-mb` (8..=1024) and `ca-rate-kbps` (64..=4096) (CUSTOM-ART A2; not vanilla properties):
-    /// who may upload art, the space per player and the download speed per client. Read (and never written back) only when the file has them.
+    /// who may upload art, the space per player and the download speed per client; `ca-max-disc-secs` (60..=900, A5) the longest disc. Read (and never written
+    /// back) only when the file has them.
     pub art: crate::art_net::ArtConfig,
     pub max_players: i32,
     pub white_list: bool,
@@ -321,6 +322,9 @@ impl DedicatedSettings {
             }
             if p.contains("ca-rate-kbps") {
                 c.rate_kbps = p.get_int("ca-rate-kbps", 512).clamp(64, 4096) as u32;
+            }
+            if p.contains("ca-max-disc-secs") {
+                c.max_disc_secs = p.get_int("ca-max-disc-secs", 360).clamp(60, 900) as u32;
             }
             c
         };
@@ -705,7 +709,10 @@ worldgen-preset=rare-diamonds
         use crate::art_net::{ArtConfig, Uploads};
         let (s, file) = read_text(b"");
         assert_eq!(s.art, ArtConfig::default());
-        assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate"), "{file}");
+        assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate") && !file.contains("ca-max-disc"), "{file}");
+        assert_eq!(read_text(b"ca-max-disc-secs=10\n").0.art.max_disc_secs, 60);
+        assert_eq!(read_text(b"ca-max-disc-secs=100000\n").0.art.max_disc_secs, 900);
+        assert_eq!(read_text(b"ca-max-disc-secs=180\n").0.art.max_disc_secs, 180);
         let a = read_text(b"ca-uploads=OPS
 ca-quota-mb=100000
 ca-rate-kbps=1

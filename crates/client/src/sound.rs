@@ -49,6 +49,8 @@ pub struct NewVoice {
     pub pitch: f32,
     pub gain: f32,
     pub spatial: Option<([f32; 3], f32)>,
+    /// Where a stream starts, seconds into its file (0: the start; CUSTOM-ART: a player who arrives mid-song), counted from the moment `play` is called.
+    pub start: f64,
 }
 
 /// The sound card side.
@@ -425,7 +427,7 @@ impl SoundEngine {
             } else if let Some(file) = self.music.get_any().map(str::to_string) {
                 self.music_cooldown = self.random.next_int_bounded(12000) + 12000;
                 self.record("music", &file, self.music_volume, 1.0, None);
-                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain, spatial: None });
+                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain, spatial: None, start: 0.0 });
             }
         }
     }
@@ -481,7 +483,7 @@ impl SoundEngine {
         let v = volume.min(1.0);
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, Some([x, y, z]));
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: Some(([x, y, z], range)) });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: Some(([x, y, z], range)), start: 0.0 });
     }
 
     /// `play(id, volume, pitch)`: a GUI sound, without a place, a quarter as loud.
@@ -503,7 +505,7 @@ impl SoundEngine {
         let v = volume.min(1.0) * 0.25;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, None);
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: None });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: None, start: 0.0 });
     }
 
     /// One game tick passes (the sound thread of paulscode starts a queued source before the next one).
@@ -550,7 +552,7 @@ impl SoundEngine {
         let _ = priority;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, volume, pitch, Some(pos));
-        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume * cat, spatial: Some((pos, range)) });
+        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume * cat, spatial: Some((pos, range)), start: 0.0 });
         self.loop_cat.insert(key, category);
         self.loop_started.insert(key, self.ticks);
         self.moving.insert(key);
@@ -657,6 +659,31 @@ impl SoundEngine {
         }
     }
 
+    /// CUSTOM-ART (A6): a Custom Disc in a jukebox, as `playRecord` plays a record (the one record stream, the gain of the Jukebox level, the falloff to
+    /// 64 blocks, "Now playing: <title>"), from `file` (a verified file of the art cache, an absolute path) and `start` seconds into it (a player who arrives
+    /// mid-song). [`SoundEngine::play_record`] with `None` stops it, as any record.
+    pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, title: &str) {
+        self.trace('R', "custom", [x, y, z], 0.0, 1.0, "");
+        if self.out.playing(Kind::Record) {
+            self.out.stop(Kind::Record);
+        }
+        if self.sound_volume == 0.0 {
+            return;
+        }
+        let cat = self.mix.gain(Category::Jukebox);
+        if cat == 0.0 {
+            return;
+        }
+        if self.out.playing(Kind::Music) {
+            self.out.stop(Kind::Music);
+        }
+        self.overlay = Some(format!("Now playing: {}", if title.is_empty() { "Custom Disc" } else { title }));
+        let gain = 0.5 * self.sound_volume * cat;
+        let file = file.to_string_lossy().to_string();
+        self.record("custom_disc", &file, gain, 1.0, Some([x, y, z]));
+        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
+    }
+
     /// `playRecord(id, x, y, z)`: a jukebox (`None` stops it).
     pub fn play_record(&mut self, id: Option<&str>, x: f32, y: f32, z: f32) {
         self.trace('R', id.unwrap_or("null"), [x, y, z], 0.0, 1.0, "");
@@ -677,7 +704,7 @@ impl SoundEngine {
                 }
                 let gain = 0.5 * self.sound_volume * cat;
                 self.record(id, &file, gain, 1.0, Some([x, y, z]));
-                self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)) });
+                self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: 0.0 });
             }
         }
     }

@@ -496,7 +496,10 @@ impl Remote {
             vanilla: false,
             ench_ack: true,
             content: None,
-            art: mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES)),
+            art: {
+                crate::custom_disc::new_connection();
+                mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
+            },
             art_remote: false,
             content_packs: Vec::new(),
             modern_trapdoors: false,
@@ -649,7 +652,13 @@ impl Remote {
 
     /// `MCRS|Art`: the wants and upload chunks that are due go out (nothing before the server's `Hello`).
     fn art_pump(&mut self) {
-        for data in self.art.poll() {
+        // (CUSTOM-ART discs: the Disc Lathe's upload and write, the jukeboxes' Custom Discs; `crate::custom_disc`)
+        crate::custom_disc::pump(&mut self.art);
+        let mut out = self.art.poll();
+        for ev in self.art.take_events() {
+            crate::custom_disc::on_event(&mut self.art, ev, &mut out);
+        }
+        for data in out {
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::art_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
         }
     }

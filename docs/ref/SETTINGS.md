@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 253 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 254 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -262,7 +262,7 @@ Every key of the settings registry: 253 rows on 8 pages, in registry order, one 
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
-| `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Writer blocks (recipes, creative entries); off hides them, placed ones keep working. |
+| `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |
@@ -347,3 +347,4 @@ Every key of the settings registry: 253 rows on 8 pages, in registry order, one 
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
 | `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |
 | `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
+| `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |

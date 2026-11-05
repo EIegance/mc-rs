@@ -5,7 +5,7 @@ blocks. A easel where you can create painting, picking your size, uploading your
 type of music disk rewriting block where you can upload a sound file to play (all files hosted on the server)."
 
 Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items, recipes, NBT, creative entries, comparator, strip, `ca_enabled`; decisions in
-`docs/decisions/pending/custom-art-a1.md`). **A2 done** (branch worktree-agent-a317176f80afa430a: `MCRS|Art` channel + Hello with `ca-enabled`, server store by sha256 in the world folder, quotas, validation thread, client cache + resumable up/downloader, COMPAT 13; `docs/decisions/pending/custom-art-a2.md`). A3..A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
+`docs/decisions/pending/custom-art-a1.md`). **A2 done** (branch worktree-agent-a317176f80afa430a: `MCRS|Art` channel + Hello with `ca-enabled`, server store by sha256 in the world folder, quotas, validation thread, client cache + resumable up/downloader, COMPAT 13; `docs/decisions/pending/custom-art-a2.md`). **A5 + A6 done** (branch worktree-agent-a158fa5976331bb82, user 2026-11-04 "custom discs first"; renamed **Disc Lathe** the same day): the lathe's window 14 (input: blank / custom / vanilla disc, take-only output), file picker (`rfd`), the `mc-disc-audio` pipeline (symphonia decode, sinc resample to 44.1 kHz, EBU R128 to -16 LUFS, cut at `ca-max-disc-secs` with a fade, vorbis_rs encode), upload + `WriteDisc`, `PlayDisc` / `StopDisc` with mid-song join (answer 9), download on demand, COMPAT 15; `docs/decisions/pending/custom-art-discs.md`. A3, A4, A7, A8 todo. The user's answers (end of this file, 2026-11-03) override the recommended defaults assumed below.
 
 ## 1. What exists today
 
@@ -19,7 +19,7 @@ Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items
 | HTTP host | `server-manager/src/build_host.rs` (port 25580, `/files/<sha256>`, Range, hex-only names, no path joins) | Optional mirror (slice A8); its "a name is only 64 hex digits" rule is the model for our blob store |
 | New ids | `mc-backports/src/ids.rs`: blocks 200..=231, items 2300..=2399, window 12 | We reserve our own ranges next to them (section 3) |
 | Version gate | `mc_update::COMPAT` = 10 on main | Bump to 11 with the first wire change (A2) |
-| File picker | `rfd` 0.17.2 (launcher, server-manager, studio, installer) | Added to the client for the Easel / Disc Writer |
+| File picker | `rfd` 0.17.2 (launcher, server-manager, studio, installer) | Added to the client for the Easel / Disc Lathe |
 
 ## 2. The player's view
 
@@ -30,7 +30,7 @@ Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items
   width, height, title, author). A "My art" tab lists the player's earlier uploads to paint another copy without uploading again.
 - **Custom Painting** (item). Placed like a painting, but it hangs exactly its art (no random motive); if the art does not
   fit the wall it is not placed. Breaking it drops the same item (NBT kept). Tooltip: title, author, size.
-- **Disc Writer** (block). Input slot: a Blank Disc (new item) or a Custom Disc to rewrite. "Choose sound file...", title field,
+- **Disc Lathe** (block). Input slot: a Blank Disc (new item) or a Custom Disc to rewrite. "Choose sound file...", title field,
   a trim (start / end seconds), "Normalise loudness" (on), a comparator signal 1..15 (default 1), a preview play button,
   then "Write". Output: a **Custom Disc** (NBT: audio hash, title, author, seconds, signal).
 - **Jukebox** with a Custom Disc: plays it with the record falloff, the Jukebox slider and "Now playing: <title>".
@@ -40,22 +40,22 @@ Status: **A1 done** (branch worktree-agent-a7033c9057b4d8eed: ids, blocks, items
 
 | Kind | Reserved | Used |
 |---|---|---|
-| Blocks | 232..=239 | 232 easel (meta = facing 0-3), 233 disc writer (meta = facing) |
+| Blocks | 232..=239 | 232 easel (meta = facing 0-3), 233 disc lathe (meta = facing) |
 | Items | 2400..=2419 | 2400 custom painting, 2401 blank disc, 2402 custom disc |
-| Window types (packet 100) | 13, 14 | 13 easel, 14 disc writer |
+| Window types (packet 100) | 13, 14 | 13 easel, 14 disc lathe |
 
 The mod system's per-world allocator (M5) must skip these ranges too (one line in its brief, as for the backports).
 **Pitfall**: 1.6.4 writes a slot's NBT only when the item is damageable or `getShareTag()`; all three items share their tag.
 
 Recipes (shaped, survival; question 7):
 - Easel: ` S ` / `SWS` / `S S` (S stick, W any wool) -> 1.
-- Disc Writer: ` N ` / `IJI` / `PPP` (N note block, I iron ingot, J jukebox, P planks) -> 1.
+- Disc Lathe: ` N ` / `IJI` / `PPP` (N note block, I iron ingot, J jukebox, P planks) -> 1.
 - Blank Disc: ` C ` / `CFC` / ` C ` (C coal, F flint) -> 1. Rewriting a Custom Disc costs nothing more.
 - Custom painting cost: one vanilla Painting item per painting, any size.
 
 Jukebox comparator output (1.6.4: `record id + 1 - 2256`): a custom disc returns its stored signal (1..15), never the raw id.
 Strip (extension off, or a world exported for vanilla): custom painting entities -> removed, a vanilla Painting item dropped;
-custom discs -> record 13; easel / disc writer -> crafting table / jukebox; blank disc -> removed.
+custom discs -> record 13; easel / disc lathe -> crafting table / jukebox; blank disc -> removed.
 
 ## 4. Storage (server side, `mc-server/src/custom_art/`)
 
@@ -111,7 +111,7 @@ Optional palette: Off (default), "Map colours" (1.6.4's map palette, 36 base x 4
 with a palette: None, Floyd-Steinberg, Bayer 4x4. Alpha: opaque by default (flatten on the canvas colour), "Keep transparency"
 cuts out at alpha < 128. Everything is deterministic (tests compare bytes). Result: PNG, a few to 256 KB at 4x4 x 64.
 
-**Audio (client, Disc Writer)**: `symphonia` (pure Rust: Ogg Vorbis, MP3, FLAC, WAV, AAC/M4A) decode on a worker thread,
+**Audio (client, Disc Lathe)**: `symphonia` (pure Rust: Ogg Vorbis, MP3, FLAC, WAV, AAC/M4A) decode on a worker thread,
 stopping at the length limit + trim (never decodes a whole 2-hour file); `rubato` resample to 44.1 kHz; mono or stereo (down-mix
 above 2 channels); optional loudness normalisation (`ebur128`: -16 LUFS integrated, true peak <= -1 dBTP, never a gain over
 +12 dB); encode Ogg Vorbis with `vorbis_rs` (libvorbis, BSD, built by `cc`; q 0.4, about 1 MB a minute stereo). Vorbis is
@@ -150,8 +150,8 @@ Limits: input file <= 200 MB, output <= `ca_max_disc_secs` (default 360 s) and <
   art in the inventory is a later option.
 - **Disc playback**: `PlayDisc` -> `SoundEngine::play_custom_record(hash, pos)`: a `Kind::Record` stream that decodes the cached
   Ogg progressively (it can start before the download completes once 2 s are buffered), the jukebox's linear falloff to 64,
-  the gain path of `set_stream_gains`, the "Now playing" overlay with the title. As in vanilla, a player who arrives after the
-  disc started does not hear it (question 9).
+  the gain path of `set_stream_gains`, the "Now playing" overlay with the title. A player who arrives after the disc started joins at
+  the current position (user answer 9; `PlayDisc.at_ms`, the server's start tick per jukebox). Done in A6 without progressive streaming (whole-file decode first).
 
 ## 9. Safety
 
@@ -186,7 +186,7 @@ Limits: input file <= 200 MB, output <= `ca_max_disc_secs` (default 360 s) and <
 | A2 | `MCRS|Art` channel + server store (index, blobs, quotas, permissions, validation thread) + client cache and downloader; COMPAT 11 | L |
 | A3 | Custom painting entity: placement, drop, NBT, `AddCustomPainting`; atlas pages in both renderers; blank canvas fallback | M-L |
 | A4 | Easel: container window 13, screen, file picker + drag-drop, crop / fit, filters, palette, dither, preview, "My art" | L |
-| A5 | Disc Writer: window 14, screen, symphonia / rubato / ebur128 / vorbis pipeline, trim, preview play | L |
+| A5 | Disc Lathe: window 14, screen, symphonia / rubato / ebur128 / vorbis pipeline, trim, preview play | L |
 | A6 | Custom disc playback: `PlayDisc`, progressive streaming, falloff, Jukebox slider, overlay | M |
 | A7 | Moderation: `/art` commands, approval, bans, Server Manager page (thumbnails, audio, quotas, prune) | M-L |
 | A8 | Optional: HTTP mirror of the blobs on the Manager host (`/files/<sha256>`), inventory thumbnails | S-M |
@@ -207,7 +207,7 @@ Order: A1 -> A2 -> A3 -> A4 (paintings playable end to end), then A5 -> A6, then
 
 ## Questions for the user
 
-1. **"Managed in game using placeholder blocks" means?** (a) The Easel and Disc Writer are those blocks: you create and
+1. **"Managed in game using placeholder blocks" means?** (a) The Easel and Disc Lathe are those blocks: you create and
    manage your uploads there (recommended); (b) plus a "Canvas" block you place to mark a wall area, then pick any server art
    for it; (c) a placeholder item / block that stays blank until its file downloads (just the loading look).
 2. **Largest painting size?** (a) 4x4 blocks, like vanilla (recommended); (b) up to 8x8; (c) up to 16x16.
@@ -226,7 +226,7 @@ Order: A1 -> A2 -> A3 -> A4 (paintings playable end to end), then A5 -> A6, then
 10. **Default for "Custom Art" (`ca_enabled`)?** (a) On (recommended); (b) off.
 
 ## User answers (2026-11-03)
-1. The placeholder blocks are the Easel and the Disc Writer: basic 16x16 blocks with placeholder textures until the user makes the textures.
+1. The placeholder blocks are the Easel and the Disc Lathe: basic 16x16 blocks with placeholder textures until the user makes the textures.
 2. Painting sizes: all the vanilla painting sizes (1x1, 2x1, 1x2, 2x2, 4x2, 4x3, 4x4) plus 3x2.
 3. Files travel over the game connection.
 4. Everyone may upload, with a per-player quota.

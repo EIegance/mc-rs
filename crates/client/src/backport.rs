@@ -221,7 +221,7 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::item_gui(id, meta);
     }
-    // (CUSTOM-ART: the Easel, the Disc Writer and the three art items)
+    // (CUSTOM-ART: the Easel, the Disc Lathe and the three art items)
     if mc_core::custom_art::is_reserved(id) {
         return crate::custom_art_blocks::item_gui(id);
     }
