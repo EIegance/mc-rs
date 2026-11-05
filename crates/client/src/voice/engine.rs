@@ -585,7 +585,7 @@ mod pop_tests {
             let frames = mixer_rate as usize / 50;
             let mut buf = vec![0.0f32; frames * 2];
             mixer.fill(&mut buf);
-            out.extend(buf.chunks_exact(2).map(|f| f[0]));
+            out.extend(buf.iter().step_by(2).copied());
         }
         out
     }
