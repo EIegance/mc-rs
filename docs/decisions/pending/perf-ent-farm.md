@@ -27,4 +27,17 @@ counts ent_wet / ent_dry / ent_skip; entity draw lines end in ` dry` for dry dra
 **Not changed.** Packet rates (velocity / move / head packets per mob are the vanilla tracker's); C1's per-entity proof for mobs the graph reaches
 (bounded by its budget).
 
-RESULTS_TABLE
+**Before / after** (Azure lavapipe, RD 16, 426x240, `MC_ENTITY_SKIP=off` / on, same binary, medians of the last 20 s of each spot, main-thread ms;
+two rounds ab2 / ab3, the shared VM moves the frame rate by up to 3x between runs, so read the entities column):
+
+| spot | mobs judged / skipped (on) | entities off -> on | world off -> on | unnamed off -> on |
+|---|---|---|---|---|
+| buried farm (44 off, 8 below) | 250 / 250 | 0.62-0.65 -> 0.16 | 1.6-2.1 -> 1.2-1.4 | 0.33-0.95 -> 0.38-0.85 |
+| sealed box behind a hill, near | 216 / 216 | 0.54-0.55 -> 0.10-0.15 | 1.2-1.3 -> 0.5-1.0 | 0.12-0.14 -> 0.05-0.14 |
+| sealed box behind a hill, far | 160 / 152 | 0.64-0.74 -> 0.55-0.57 | 1.4-1.6 -> 1.5-1.7 | 0.12-0.15 -> 0.12-0.16 |
+| open farm, all in sight | 214 / 0 | 0.71-0.76 -> 0.51-0.83 | 1.0-1.1 -> 0.6-1.2 | 0.12 -> 0.05-0.13 |
+| plains, looking away | 0 | 0.05-0.06 -> 0.06 | 1.2-1.3 -> 1.3-1.6 | 0.13-0.14 -> 0.15-0.18 |
+
+Left: "far" keeps ~0.5 ms of C1 proofs (about 24 mobs the graph reaches through the box's edge sections, behind a stepped hill: a failing proof
+spends its whole budget, ~20 us here; the union of a section does not prove there). The 2.7 ms the user's record has outside the named spans is
+not in this repro; the w_* stages will name it in the next record.
