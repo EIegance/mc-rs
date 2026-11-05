@@ -27,7 +27,7 @@ fn every_size_comes_out_at_exactly_blocks_times_pixels_as_a_png_that_reads_back(
             for fit in [Fit::Fill, Fit::Letterbox, Fit::Stretch] {
                 let out = render(&src, (w, h), &opts(fit, Filter::Box, px)).unwrap();
                 assert_eq!((out.width, out.height), (w * px, h * px));
-                assert!(out.rgba.chunks_exact(4).all(|p| p[3] == 255), "opaque");
+                assert!(out.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "opaque");
                 let png = encode_png(&out);
                 assert_eq!(decode_canonical(&png).as_ref(), Some(&out), "{w}x{h} at {px}");
                 // and the generic decoder reads our own file too
@@ -116,10 +116,10 @@ fn the_map_palette_limits_the_colours_and_the_dither_spreads_the_error() {
     let plain = render(&grad, (1, 1), &Options { palette: Palette::Map, px: 16, ..Options::default() }).unwrap();
     let dith = render(&grad, (1, 1), &Options { palette: Palette::MapDither, px: 16, ..Options::default() }).unwrap();
     for img in [&plain, &dith] {
-        assert!(img.rgba.chunks_exact(4).all(|p| pal.contains(&[p[0], p[1], p[2]])));
+        assert!(img.rgba.as_chunks::<4>().0.iter().all(|p| pal.contains(&[p[0], p[1], p[2]])));
     }
     assert_ne!(plain, dith);
-    let distinct = |img: &Image| img.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len();
+    let distinct = |img: &Image| img.rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len();
     assert!(distinct(&dith) >= distinct(&plain), "dither uses at least as many palette colours");
     // a palette colour stays itself
     let c = pal[7];

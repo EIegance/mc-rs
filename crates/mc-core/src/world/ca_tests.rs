@@ -252,6 +252,8 @@ fn a_custom_painting_that_does_not_fit_or_has_no_art_is_not_placed() {
     let mut first = painting_stack(&art(2, 2), 1);
     assert!(w.block_item_use_on(&mut p, &mut first, 12, 66, 12, 3, 0.5, 0.5, 1.0));
     assert_eq!(hangers(&w).len(), 1);
+    // (an entity is found in the world's sections once it has ticked, as for a vanilla painting)
+    w.tick_entities();
     let mut second = painting_stack(&art(1, 1), 1);
     assert!(w.block_item_use_on(&mut p, &mut second, 12, 66, 12, 3, 0.5, 0.5, 1.0));
     assert_eq!((second.size, hangers(&w).len()), (1, 1), "the wall space is taken");

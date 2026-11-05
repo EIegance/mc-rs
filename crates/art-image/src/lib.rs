@@ -227,7 +227,7 @@ pub fn render(src: &Image, blocks: (u32, u32), opts: &Options) -> Result<Image, 
     }
     quantise(&mut out, tw, th, opts.palette);
     let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
-    for p in out.chunks_exact(3) {
+    for p in out.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
     }
     Image::new(tw, th, rgba).ok_or(Error::BadSize)
@@ -236,7 +236,7 @@ pub fn render(src: &Image, blocks: (u32, u32), opts: &Options) -> Result<Image, 
 /// The picture over the canvas colour, RGB only: `c * a + bg * (255 - a)` rounded.
 fn flatten(src: &Image, bg: [u8; 3]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.rgba.len() / 4 * 3);
-    for p in src.rgba.chunks_exact(4) {
+    for p in src.rgba.as_chunks::<4>().0 {
         let a = p[3] as u32;
         for k in 0..3 {
             out.push(((p[k] as u32 * a + bg[k] as u32 * (255 - a) + 127) / 255) as u8);
@@ -395,7 +395,7 @@ pub fn decode_canonical(bytes: &[u8]) -> Option<Image> {
     buf.truncate(n);
     match info.color_type {
         png::ColorType::Rgba => Image::new(w, h, buf),
-        png::ColorType::Rgb => Image::new(w, h, buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()),
+        png::ColorType::Rgb => Image::new(w, h, buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()),
         _ => None,
     }
 }
