@@ -203,6 +203,14 @@ identity draw (D161); oracle suite is the gate. **Measure.** perfbench, oracle.
 **Why.** Fire fields: ~80 ns a particle, compute-bound (PERF-GEN-3); low in the user's records (7 us), so ranked last.
 **Lossless.** Same update order, same Random draws. **Measure.** `part_storm`, the fx bench of PERF-GEN-3.
 
+### S6 - SRV-FARM: stuck mobs (done, branch worktree-agent-a2bc7948ca7a42ddf)
+**What.** A cross-tick path search memo keyed on (start, target, box, flags, range, fall) and validated by per-section content
+stamps (`Section::content_stamp`), so mobs sealed in rooms stop re-running the same flood. Lossless: the digest of the probe's
+packet stream, Random seed and entity counts is equal with the memo on and off in every scene. **Measured** (probe scenes `farm`,
+`sealed`, `hall`, `--no-path-memo` for the A/B): sealed hall of 100 mobs 2.23 -> 1.30 ms/tick; a crammed 3x3 with 120 mobs is not
+path-bound (push-away 12.5 %, find_path ~1 %); busy scenes unchanged. Details and the "dormant mobs" estimate (SPX, not built):
+`docs/decisions/pending/srv-farm.md`.
+
 ## Decisions for the user
 - **C6**: a proto2 entity-movement batch packet (our client and server only; older own clients keep v1).
 - **C9**: self-checks (render audit, graph audit, chunk audit) on a rotating sample instead of every frame.
