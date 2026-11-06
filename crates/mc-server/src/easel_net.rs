@@ -49,6 +49,7 @@ impl Net {
     /// `WritePainting` from player `idx`: the Easel of its open window `window` writes the stored painting `hash` of `size` blocks. Refused (a `Result` with the
     /// reason, nothing changed) unless the window is that easel, the hash is a live painting of exactly that size in the store, the size is allowed, the materials
     /// are in (creative: none needed) and the output is empty.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn easel_write(&mut self, world: &mut World, idx: usize, window: u8, hash: Hash, size: (u8, u8), clear: bool, title: &str) {
         let conn = self.players[idx].conn;
         if !self.art.enabled() || !self.art.is_registered(conn) {
