@@ -487,13 +487,13 @@ impl DecodeMode {
 /// Where the decoding runs.
 enum Decode {
     Thread { tx: mpsc::Sender<Job>, rx: mpsc::Receiver<Batch> },
-    Inline { parser: Parser, out: VecDeque<Batch> },
+    Inline { parser: Box<Parser>, out: VecDeque<Batch> },
 }
 
 impl Decode {
     fn new(mode: DecodeMode) -> Self {
         match mode {
-            DecodeMode::Inline => Decode::Inline { parser: Parser::new(false), out: VecDeque::new() },
+            DecodeMode::Inline => Decode::Inline { parser: Box::new(Parser::new(false)), out: VecDeque::new() },
             DecodeMode::Thread => {
                 let (tx, jobs) = mpsc::channel::<Job>();
                 let (done, rx) = mpsc::channel::<Batch>();

@@ -161,7 +161,7 @@ fn a_keepalive_is_answered_on_either_path_and_never_reaches_the_queue() {
         remote.tick(&mut world);
         assert_eq!(world.get_block(1, 70, 1), 1, "{mode:?}: the block change in between was applied");
         assert_eq!(remote.conn.sent, 10, "{mode:?}: both keep-alives were answered (5 bytes each)");
-        assert!(remote.packets_in.get(&0).is_none(), "{mode:?}: a keep-alive is not a packet of the queue");
+        assert!(!remote.packets_in.contains_key(&0), "{mode:?}: a keep-alive is not a packet of the queue");
     }
 }
 
