@@ -114,7 +114,7 @@ Tools: `python -I tools/scripts/load_hitch_bench.py spans B-sp-24-0` (set `MC_CI
 
 # After: the three fixes (2026-11-06, branch `worktree-agent-a64f01164eeed25af`)
 
-A = main `d5dd9e466`-equivalent code (build `hitch2-A`), B = this branch (`hitch2-B`), both `--profile dist --features client/perf-layer,client/vulkan,client/mimalloc`.
+A = main `a44e5ff80` (build `hitch2-A`), B = this branch (`hitch2-B`), both `--profile dist --features client/perf-layer,client/vulkan,client/mimalloc`.
 Same bench world and driver as above, interleaved A/B, no other `mc-client` running, GPU 1 % before each run; the Shine agent's GPU load was not seen (`nvidia-smi` read 1 %),
 other agents' `rustc` ran at times during the earlier diagnosis builds, not during the final runs. Raw data: `U:/mcwt/agent-a64f01164eeed25af-bench/results/` (A-, B- prefixes).
 
