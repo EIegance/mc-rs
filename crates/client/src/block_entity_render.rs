@@ -1829,6 +1829,60 @@ mod list_cache_tests {
         assert!(!column_beyond(&col(false), (16.0 + 127.0, 64.0, 8.0), 2.0));
     }
 
+    /// C3's micro-bench (`cargo test --release -p client c3_bench -- --ignored --nocapture`): the CPU of the per-frame block-entity list work on a
+    /// 41 x 41 column map with 6 block entities a column (chests, signs; 300 or so within 64 blocks), before (two full fills, three signature
+    /// walks, the loop's lookups over the whole list) and after (one signature walk, one nearby list, the lookups over it).
+    #[test]
+    #[ignore]
+    fn c3_bench() {
+        let mut rng = Lcg(0xB3);
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        for cx in -20..=20 {
+            for cz in -20..=20 {
+                let mut c = Chunk::empty(cx, cz);
+                for _ in 0..6 {
+                    let (lx, y, lz) = (rng.next(16), 60 + rng.next(4), rng.next(16));
+                    let id = [54, 63, 130][rng.next(3) as usize];
+                    put(&mut c, lx, y, lz, id);
+                    c.add_block_entity(BlockEntity::create(id).unwrap(), cx * 16 + lx, y, cz * 16 + lz).unwrap();
+                }
+                chunks.insert((cx, cz), c);
+            }
+        }
+        let cam = (3.3, 64.0, 5.1);
+        let lookups = |out: &[(i32, i32, i32)]| {
+            let mut n = 0usize;
+            for &(x, y, z) in out {
+                let Some(e) = chunks.get(&(x >> 4, z >> 4)).and_then(|c| c.block_entities.get(&BlockPos { x: x & 15, y, z: z & 15 })) else { continue };
+                let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
+                n += crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, 1.0) as usize;
+            }
+            n
+        };
+        let frames = 300;
+        let mut old = Drawn::default();
+        let t = std::time::Instant::now();
+        let mut in_range = 0;
+        for _ in 0..frames {
+            old.fill(&chunks, true);
+            old.refresh(&chunks);
+            old.fill(&chunks, true);
+            in_range = lookups(&old.out);
+        }
+        let before = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        let mut new = Drawn::default();
+        let t = std::time::Instant::now();
+        let mut in_range_new = 0;
+        for _ in 0..frames {
+            new.fill_near(&chunks, true, cam, 1.0);
+            new.refresh(&chunks);
+            in_range_new = lookups(&new.out);
+        }
+        let after = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        assert_eq!(in_range, in_range_new);
+        println!("C3 list work per frame: before {before:.3} ms, after {after:.3} ms ({} of {} block entities in range, {} listed)", in_range, old.out.len(), new.out.len());
+    }
+
     #[test]
     fn a_get_mut_does_not_change_the_key_set_and_an_insert_does() {
         let mut c = Chunk::empty(0, 0);
