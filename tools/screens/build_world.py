@@ -125,6 +125,8 @@ class World:
         self.ring = 2
         self.game_type = 1
         self.generator = "flat"
+        # the time of day of level.dat (a Rust-only scene reads it from the save)
+        self.day_time = 6000
 
     def set(self, x, y, z, bid, meta=0):
         self.blocks[(x, y, z)] = (bid, meta)
@@ -305,7 +307,7 @@ class World:
         data = comp(
             RandomSeed=lo(0), generatorName=s(self.generator), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
             version=i(19133), initialized=b_(1), LevelName=s("scene"), SpawnX=i(spawn[0]), SpawnY=i(spawn[1]),
-            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
+            SpawnZ=i(spawn[2]), Time=lo(self.day_time if self.day_time != 6000 else 0), DayTime=lo(self.day_time), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
             hardcore=b_(0), allowCommands=b_(1), raining=b_(0), rainTime=i(1000000), thundering=b_(0), thunderTime=i(1000000),
         )
         (dest / "level.dat").write_bytes(gzip.compress(nbt_bytes("", {"Data": data})))
@@ -716,30 +718,30 @@ def world_ents_torch():
 
 
 def world_shine():
-    """SHINE (emissive glow): a dark stone hall x 1..39, z 0..6 (interior y 4..6, sealed: no sky light), seen along x. Powered redstone wire (power 15 down to 1),
-    powered repeaters and comparators, powered rails and redstone ore in the dark half (nothing there gives light), a redstone torch, then lava, a lit furnace,
-    a jack o'lantern and glowstone at the far end."""
+    """SHINE (emissive glow): a dark stone hall x 9..61, z 8..14 (interior y 4..6, sealed: no sky light), at night, seen along x from its west end. Powered
+    redstone wire (power 15 down to 1) and powered rails where nothing gives light (the XP orbs of the scene hover there too), then powered repeaters and
+    comparators (light 9), redstone ore, a redstone torch, and at the far end lava, a lit furnace, a jack o'lantern and glowstone."""
     w = World()
-    w.fill(0, 4, -1, 40, 8, 7, 1)
-    w.fill(1, 4, 0, 39, 7, 6, 0)
-    # the dark half: wire along z 1, repeaters and comparators along z 3, rails along z 5
+    w.day_time = 18000
+    ox, oz = 8, 8  # (the saves hold region r.0.0 only: no negative chunk)
+    w.fill(ox, 4, oz - 1, ox + 54, 8, oz + 7, 1)
+    w.fill(ox + 1, 4, oz, ox + 53, 7, oz + 6, 0)
     for n in range(14):
-        w.set(2 + n, 4, 1, 55, 15 - n)
-    for n in range(6):
-        w.set(3 + n * 2, 4, 3, 94, n % 4 | (n % 4) << 2)
-    w.set(15, 4, 3, 150, 1)
-    w.set(17, 4, 3, 150, 1)
+        w.set(ox + 2 + n, 4, oz + 1, 55, 15 - n)
     for n in range(8):
-        w.set(2 + n, 4, 5, 27, 8)
-    w.set(22, 4, 5, 73)
-    w.set(24, 4, 5, 73)
-    w.set(24, 4, 3, 76, 5)
-    w.set(28, 4, 1, 76, 5)
+        w.set(ox + 2 + n, 4, oz + 5, 27, 8)
+    for n in range(6):
+        w.set(ox + 18 + n * 2, 4, oz + 3, 94, n % 4 | (n % 4) << 2)
+    w.set(ox + 30, 4, oz + 3, 150, 1)
+    w.set(ox + 32, 4, oz + 3, 150, 1)
+    w.set(ox + 36, 4, oz + 5, 73)
+    w.set(ox + 38, 4, oz + 5, 73)
+    w.set(ox + 40, 4, oz + 3, 76, 5)
     # the far end: light of its own
-    w.fill(34, 3, 1, 36, 3, 3, 11)
-    w.set(38, 4, 1, 62, 5)
-    w.set(38, 4, 3, 91, 4)
-    w.set(38, 4, 5, 89)
+    w.fill(ox + 48, 3, oz + 1, ox + 50, 3, oz + 3, 11)
+    w.set(ox + 52, 4, oz + 1, 62, 5)
+    w.set(ox + 52, 4, oz + 3, 91, 4)
+    w.set(ox + 52, 4, oz + 5, 89)
     return w
 
 
@@ -1323,7 +1325,7 @@ WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 WORLDS["ents_shade"] = (world_ents_shade, (16, 4, 8))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 WORLDS["slabs"] = (world_slabs, (13, 4, 13))
-WORLDS["shine"] = (world_shine, (1, 4, 3))
+WORLDS["shine"] = (world_shine, (9, 4, 11))
 WORLDS["stairs"] = (world_stairs, (16, 4, 6))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))

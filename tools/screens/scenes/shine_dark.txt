@@ -1,11 +1,11 @@
-# SHINE (docs/extensions/shine/PLAN.md): a dark hall with powered redstone wire, repeaters, comparators, powered rails, ores, XP orbs and a spider, lava and a lit
-# furnace at the far end. Rust-only; the shots with `MC_GFX_SHINE_EMISSIVE=on` against off are in tools/scripts/shine_shots.py.
+# SHINE (docs/extensions/shine/PLAN.md): a dark hall (night, sealed) with powered redstone wire, repeaters, comparators, powered rails, ores, XP orbs and a spider, lava
+# and a lit furnace at the far end. Rust-only; the pictures with `MC_GFX_SHINE_EMISSIVE=on` against off come from tools/scripts/shine_shots.py.
 world=shine
 rustonly=1
 seed=1
-x=1.5
+x=9.5
 y=5.4
-z=3.0
+z=11.0
 yaw=-90
 pitch=14
 time=18000
@@ -15,8 +15,7 @@ width=1280
 height=720
 opt.clouds=false
 opt.viewDistance=1
-opt.gamma=0.0
-e1=xporb 5.0 4.9 2.0 xp=7 rt=10
-e2=xporb 8.5 5.2 4.0 xp=37 rt=30
-e3=xporb 12.0 4.9 2.2 xp=149 rt=50
-e4=spider 10.5 4.0 5.0 yaw=100
+e1=xporb 13.0 4.9 10.0 xp=7 rt=10
+e2=xporb 16.5 5.2 12.0 xp=37 rt=30
+e3=xporb 19.5 4.9 10.2 xp=149 rt=50
+e4=spider 17.5 4.0 12.5 yaw=100

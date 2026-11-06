@@ -162,6 +162,7 @@ pub struct EmissiveMask {
     pub levels: Vec<Vec<u8>>,
 }
 
+#[cfg(test)]
 impl EmissiveMask {
     /// Whether any texel glows.
     pub fn any(&self) -> bool {
