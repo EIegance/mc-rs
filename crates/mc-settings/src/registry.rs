@@ -382,6 +382,14 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CHUNK_PREP_THREAD"])
         .hint("What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("mesh_inline_cap", Optimisations, "Mesh Inline Cap", "on", Live)
+        .env(&["MC_MESH_INLINE_CAP"])
+        .hint("If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain.")
+        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("chunk_apply_cap", Optimisations, "Chunk Apply Cap", "on", Live)
+        .env(&["MC_CHUNK_APPLY_CAP"])
+        .hint("A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order.")
+        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")

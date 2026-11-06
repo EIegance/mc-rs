@@ -13,6 +13,10 @@
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
+/// The emulator worker's figures of a frame: busy us, the frame thread's waits us, sync points, worker cycles, the longest wait (us, file, line), and
+/// (longest pick-up latency us, longest lock wait us, timed-out parks, longest sleep us).
+pub type EmuFigures = (u64, u64, u64, u64, (u64, &'static str, u32), (u64, u64, u64, u64));
+
 /// Whether the fog is measured from the eye rather than by depth when the GL context cannot say. On by default (`MC_VK_FOG_RADIAL=0` turns it
 /// off): the original asks for `GL_EYE_RADIAL_NV` where the driver has `GL_NV_fog_distance`, which NVIDIA's do, and the oracle's screens were
 /// captured on one (VK9: planar fog differs in the far third of the picture, radial matches at a mean of 0.12).
@@ -982,9 +986,9 @@ mod real {
 
         /// With `emu_thread`: the emulator worker's busy time, the main thread's waits for it (both microseconds) and the sync points since
         /// the last call (the frame log's `#emu_*` columns); `None` otherwise.
-        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64, u64)> {
+        pub fn take_emu_stats(&self) -> Option<EmuFigures> {
             let s = render_vk::emu::active()?.take_thread_stats()?;
-            Some((s.worker_ns / 1000, s.wait_ns / 1000, s.syncs, s.worker_cycles))
+            Some((s.worker_ns / 1000, s.wait_ns / 1000, s.syncs, s.worker_cycles, (s.worst_ns / 1000, s.worst_at.0, s.worst_at.1), (s.pickup_ns / 1000, s.lock_ns / 1000, s.park_timeouts, s.sleep_ns / 1000)))
         }
 
         /// The renderer's blocking calls since the last call, microseconds: the frame slot's fence wait, the image acquire, the submit, the
@@ -1278,7 +1282,7 @@ mod none {
             match *self {}
         }
 
-        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64, u64)> {
+        pub fn take_emu_stats(&self) -> Option<EmuFigures> {
             match *self {}
         }
 

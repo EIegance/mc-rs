@@ -109,3 +109,70 @@ a weaker CPU or a busy one (as in `B-sp-24-0`) is the likelier source of the use
 
 Raw data: `U:/mcwt/agent-af50b28abcd6c9abe-bench/results/*.frames` (A- and B- prefixes; `tp` as A, A2, B, B2).
 Tools: `python -I tools/scripts/load_hitch_bench.py spans B-sp-24-0` (set `MC_CI_DIR=U:/mcwt/agent-af50b28abcd6c9abe-bench`).
+
+---
+
+# After: the three fixes (2026-11-06, branch `worktree-agent-a64f01164eeed25af`)
+
+A = main `a44e5ff80` (build `hitch2-A`), B = this branch (`hitch2-B`), both `--profile dist --features client/perf-layer,client/vulkan,client/mimalloc`.
+Same bench world and driver as above, interleaved A/B, no other `mc-client` running, GPU 1 % before each run; the Shine agent's GPU load was not seen (`nvidia-smi` read 1 %),
+other agents' `rustc` ran at times during the earlier diagnosis builds, not during the final runs. Raw data: `U:/mcwt/agent-a64f01164eeed25af-bench/results/` (A-, B- prefixes).
+
+## Cause 1, named: the wait is the render thread being scheduled late, not Vulkan, not a lock, not a buffer
+
+New frame-log columns (`MC_FRAME_LOG`): `#rt_fence/acquire/submit/present_us` (the renderer's blocking calls), `#emu_wait_max_us` + a `[hitch]` line with the file:line of any
+sync wait of 5 ms or more, `#emu_pickup_us` (a block handed to the render thread until it takes it), `#emu_lock_us` (its wait for the emulator lock), `#emu_sleep_us`,
+`#emu_park_to`, and `#off!<span>` (wall minus CPU of each span). Findings (B0 diagnostic build, 8 flights RD 24/32 + 2 tp, then the same with 24 busy processes):
+
+- Idle machine, 8 flights: no stall in the flight; the only waits of 11-211 ms are in the first frames of the world join (`emu/mod.rs:817`, the frame's end wait, and
+  `emu/api.rs:376` GenTextures at startup): the render thread running its first big blocks. One-time, same in A and B.
+- With every core busy (24 spinners, the stand-in for another agent's `rustc`): 13-20 frames over 25 ms per 15 s flight at RD 24, and 85 % of their time is the main
+  thread waiting at the swap for the previous frame's end. In those frames the render thread's work is 1-3 ms, `rt_fence/acquire/submit/present` are 0, the lock wait is 0,
+  but `#emu_pickup_us` is 20-50 ms and equals the swap wait: the render thread slept on its condition variable and took 20-50 ms to run again after the wake-up
+  (the frame thread's parks end by their 2 ms timeout 10-20 times). It is the OS giving a woken thread a core, not a fence, an image or a buffer growth.
+  Per-span `#off!` shows the rest is the same thing on the frame thread (`net_tick`, `chunk_pump`, `terrain` descheduled mid-span).
+- What was done: the render thread now runs at the frame thread's priority (`main_priority.rs`, one step above normal; `MC_MAIN_PRIO=0` turns both off). In the bench
+  (bgproc starts the game at BelowNormal, which also decides the spinners' class) the load runs were bimodal with or without it (3-4 or 13-19 frames over 25 ms), so
+  the priority is unproven here; it is kept because it costs nothing. No fix that removes the wake-up latency without spinning a core was found.
+
+## Cause 2: inline meshing cap (`mesh_inline_cap`, default on, `MC_MESH_INLINE_CAP`)
+
+`integrate_deferred` meshes at most 2 ms (`mesh_defer::INLINE_CAP`) of waiting sections per frame in pick order (visible first, nearest next); past that a section keeps
+waiting, a section with no job gets one again, nothing is withdrawn from a worker. Edits stay inline. The cause-2 run of the first report (`B-sp-24-0`) did not
+reappear in the 22 clean runs of this round, so there is no before/after of the 12 ms frames; the cap is tested as a rule (`the_inline_cap_stops_...`) and the
+loaded runs show `#defer_capped` in the frame log. Not measured as a gain.
+
+## Cause 3: jumps
+
+- `sort_chunks` of a jump (the slot re-target, not the distance sort, which already ran on the async sort worker): every recycled slot ran the full `replace(key, None)`
+  (9 hash operations); a slot whose new key has no mesh now takes `blank_slot`, the same state by construction and by `a_blanked_slot_is_what_the_full_replace_leaves`.
+  Path-end frame of the flight (18 720 slots moved at RD 32): `sort_chunks` 14.0 / 13.4 ms -> 1.3 / 1.5 ms, frame 19.0 / 20.0 -> 6.2 / 7.1 ms. RD 24: 10.0 -> 4.8 ms frame.
+  Join frame at RD 32: `sort_chunks` 51-54 ms -> 4.6 / 3.7 ms.
+- Chunk burst (`chunk_apply_cap`, default on, `MC_CHUNK_APPLY_CAP`): at most 64 columns a frame go into the world (the time budget only covered the insert, 3 us a column, not
+  the events after it, 8 us more). First teleport at RD 16: 312 / 273 chunks in one frame (11.2 / 12.5 ms wall) -> 64 a frame (4-6 ms); RD 32: 192 -> 64 (14.5 -> 10 ms).
+  Same chunks, same order (`the_apply_cap_spreads_a_burst_over_frames_and_the_world_is_the_same`).
+
+## Flight, pooled (idle machine, 4 interleaved rounds per RD, flight window, ms per frame)
+
+| RD | build | runs | frames | avg | p50 | p99 | p99.9 | max | >16.7 | >25 | >33 |
+|---:|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 24 | A | 4 | 78701 | 0.765 | 0.69 | 2.03 | 4.22 | 38.7 | 1 | 1 | 1 |
+| 24 | B | 4 | 78273 | 0.769 | 0.69 | 2.06 | 3.94 | 6.6 | 0 | 0 | 0 |
+| 32 | A | 4 | 53937 | 1.116 | 0.97 | 3.46 | 6.25 | 36.5 | 6 | 2 | 2 |
+| 32 | B | 4 | 53853 | 1.118 | 0.98 | 3.38 | 5.42 | 10.5 | 0 | 0 | 0 |
+
+(A's 36-39 ms frames are the OS "between frames" kind and the 20 ms path-end `sort_chunks` frames; B's maxima are 5.6-10.5 ms in all 8 runs.) Average and p50 are equal.
+
+## Teleport (`tp`), 2 runs per build
+
+Jumps (3 teleports + return): RD 16 A 0 / 1 frame over 25 ms (max 12.5, 41.9), B 0 / 1 (max 5.4, 45.6); RD 32 A 1 / 1 (36.5, 44.4), B 1 / 1 (40.3, 38.0). The remaining >25 ms frame
+of every run is "between frames" (outside the game loop, `#in_frame_us` < 30 % of the wall) in both builds. Join: identical (31-32 ms RD 16, 53-58 ms RD 32, the render thread's first blocks).
+
+## Loaded machine (24 busy processes, RD 24, 3 interleaved rounds)
+
+A: 9 / 14 / 15 frames over 25 ms, max 38.8 / 53.7 / 38.7. B: 12 / 3 / 10, max 58.5 / 32.2 / 52.0. Pooled p99 10.4 -> 8.3 ms, >25 ms 38 -> 25 frames, but the spread inside each build
+is larger than the difference: not a measured gain. With every core taken the render thread's wake-up decides the frame, see cause 1.
+
+## Not fixed
+
+The one-time render-thread blocks of the first world frames (37-211 ms at the join) and the wake-up latency of a sleeping render thread on a saturated machine.

@@ -23,6 +23,13 @@ use std::time::{Duration, Instant};
 
 /// The longest a section waits for its worker before the frame thread meshes it itself.
 pub const MAX_WAIT: Duration = Duration::from_millis(100);
+/// `mesh_inline_cap`: the time the frame thread may spend meshing waiting sections itself in one frame (the section that crosses it is finished).
+pub const INLINE_CAP: Duration = Duration::from_millis(2);
+
+/// Whether the frame thread may mesh another waiting section itself: always without the cap, else while the frame's inline time is under it.
+pub fn inline_allowed(cap: bool, spent: Duration) -> bool {
+    !cap || spent < INLINE_CAP
+}
 /// How often a section's job may be made again after its copy was found stale (or the job was lost) before it is meshed inline.
 pub const MAX_TRIES: u8 = 3;
 
@@ -137,6 +144,16 @@ impl Deferred {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inline_cap_stops_the_frame_threads_meshing_at_two_milliseconds() {
+        assert!(inline_allowed(true, Duration::ZERO), "the first section of a frame is always meshed");
+        assert!(inline_allowed(true, INLINE_CAP - Duration::from_micros(1)));
+        assert!(!inline_allowed(true, INLINE_CAP));
+        assert!(!inline_allowed(true, Duration::from_millis(12)));
+        assert!(inline_allowed(false, Duration::from_secs(1)), "off: as before, no limit");
+        assert_eq!(INLINE_CAP, Duration::from_millis(2));
+    }
 
     #[test]
     fn a_waiting_section_is_integrated_waited_for_or_meshed_inline() {

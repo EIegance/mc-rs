@@ -122,6 +122,18 @@ pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// `#off!<name>`: the counter of the time a span was not on the CPU (leaked once per span name).
+fn off_name(name: &'static str) -> &'static str {
+    static NAMES: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut v = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, n)) = v.iter().find(|(k, _)| std::ptr::eq(*k, name) || *k == name) {
+        return n;
+    }
+    let n: &'static str = Box::leak(format!("#off!{name}").into_boxed_str());
+    v.push((name, n));
+    n
+}
+
 fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let on = LOG.with(|l| {
         let _untracked = crate::alloc_count::untracked();
@@ -138,12 +150,30 @@ fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
         return f();
     }
     let c0 = cycles();
+    let w0 = std::time::Instant::now();
     let r = f();
     let dc = cycles() - c0;
+    let wall_us = w0.elapsed().as_micros() as u64;
     LOG.with(|l| {
         let _untracked = crate::alloc_count::untracked();
         if let Some(log) = l.borrow_mut().as_mut() {
             log.depth -= 1;
+            // (the time the thread was not running in this span: waits for a lock, the worker, the OS; `#off!<span>`, microseconds, from 1 ms up)
+            let cpu_us = (dc as f64 * 1e6 / log.hz) as u64;
+            if wall_us > cpu_us + 1000 {
+                let n = off_name(name);
+                let i = match log.names.iter().position(|x| *x == n) {
+                    Some(i) => i,
+                    None => {
+                        log.names.push(n);
+                        log.names.len() - 1
+                    }
+                };
+                if log.frame.len() <= i {
+                    log.frame.resize(i + 1, 0);
+                }
+                log.frame[i] += wall_us - cpu_us;
+            }
             let i = match log.names.iter().position(|n| *n == name) {
                 Some(i) => i,
                 None => {
