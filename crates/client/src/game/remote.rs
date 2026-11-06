@@ -1890,7 +1890,7 @@ impl Game {
         if let Some(pitch) = self.walk.portal_trigger.take() {
             crate::sound::with(|e| e.play_gui("portal.trigger", 1.0, pitch));
         }
-        if std::mem::take(&mut self.walk.portal_close_screen) {
+        if std::mem::take(&mut self.walk.portal_close_screen) && crate::portal_death::portal_closes_screen(b.living.health <= 0.0, crate::ext_options::portal_death_screen()) {
             r.close_screen = true;
         }
         // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the
