@@ -500,6 +500,9 @@ pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> 
     Some(Keep { key: arena.min(MAX_LAYER_ARENAS as u32 - 1) * BINS + bin, runs, all_quads: count })
 }
 
+/// A reference survivor: (key, slot, first quad, runs).
+pub type RefSection = (u32, u32, u32, Vec<[u32; 2]>);
+
 /// What the three passes leave: per arena the commands in the order of the buffer (the bins ascending; inside a bin the order is the GPU's, here the
 /// slot's), the survivors and their quads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -508,7 +511,7 @@ pub struct Reference {
     /// Commands per key (a section with several runs counts each).
     pub counts: Vec<u32>,
     /// Per arena: (key, slot, first quad, runs), sorted.
-    pub per_arena: Vec<Vec<(u32, u32, u32, Vec<[u32; 2]>)>>,
+    pub per_arena: Vec<Vec<RefSection>>,
     pub tested: u32,
     pub visible: u32,
     /// Quads drawn (after the face culling) and quads of the sections that passed (before it).
