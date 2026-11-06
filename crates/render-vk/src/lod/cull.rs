@@ -650,14 +650,54 @@ mod tests {
     }
 
     #[test]
+    fn the_clip_matrix_is_the_vertex_shaders_reverse_z_chain() {
+        // GL projection (fov 70, aspect 4/3, near 0.05, far 4000) and a model-view that turns by 30 degrees about y
+        let (n, f) = (0.05f32, 4000.0f32);
+        let fl = 1.0 / (35f32.to_radians()).tan();
+        let mut proj = [0f32; 16];
+        proj[0] = fl / (4.0 / 3.0);
+        proj[5] = fl;
+        proj[10] = (f + n) / (n - f);
+        proj[11] = -1.0;
+        proj[14] = 2.0 * f * n / (n - f);
+        let (sn, cs) = 30f32.to_radians().sin_cos();
+        let mut mv = [0f32; 16];
+        mv[0] = cs;
+        mv[2] = -sn;
+        mv[5] = 1.0;
+        mv[8] = sn;
+        mv[10] = cs;
+        mv[15] = 1.0;
+        let clip = reverse_z_clip(&proj, &mv);
+        for p in [[0.0f32, 0.0, -10.0], [5.0, 2.0, -100.0], [-30.0, 7.0, -900.0]] {
+            let apply = |m: &[f32; 16], v: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|k| m[k * 4 + r] * v[k]).sum()) };
+            // lod.wgsl `place`: eye = mv * rel, cl = proj * eye, z = (w - z) / 2
+            let eye = apply(&mv, [p[0], p[1], p[2], 1.0]);
+            let cl = apply(&proj, eye);
+            let want = [cl[0], cl[1], (cl[3] - cl[2]) * 0.5, cl[3]];
+            let got = apply(&clip, [p[0], p[1], p[2], 1.0]);
+            for i in 0..4 {
+                assert!((got[i] - want[i]).abs() <= 1e-3 * want[i].abs().max(1.0), "{p:?} component {i}: {} against {}", got[i], want[i]);
+            }
+            assert!(got[2] / got[3] > 0.0 && got[2] / got[3] < 1.0, "inside the reverse-Z range");
+        }
+    }
+
+    #[test]
     fn the_uniform_block_is_the_size_the_shader_declares() {
         let mut p = pass(0);
         p.slots = 9;
         p.arenas = 3;
         p.segs[1] = [5, 7];
+        p.hiz = HizPass { phase: 2, retest: true, cut: false, retest_boxes: true, share: 0.02, clip: std::array::from_fn(|i| i as f32) };
         let b = p.to_bytes();
-        assert_eq!(b.len(), 464);
+        assert_eq!(b.len(), 560);
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        // LOD-G1: after the 29 vectors of the block above: hiz, the clip matrix, the box growth and share
+        assert_eq!([w(116), w(117), w(118), w(119)], [2, 1, 0, 1]);
+        assert_eq!(f32::from_bits(w(120 + 5)), 5.0);
+        assert_eq!(f32::from_bits(w(136)), HIZ_EXPAND);
+        assert_eq!(f32::from_bits(w(137)), 0.02);
         assert_eq!(f32::from_bits(w(0)), p.planes[0][0]);
         assert_eq!(w(32), 9, "misc.x = slots");
         assert_eq!(w(34), BINS);
