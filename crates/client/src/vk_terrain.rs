@@ -201,6 +201,11 @@ impl TerrainSink for VkTerrainSink {
         self.in_stream(move |t| t.atlas_region(x, y, width, height, rgba));
     }
 
+    fn atlas_emissive(&mut self, mask: &crate::shine::EmissiveMask) {
+        let (w, h, levels) = (mask.width, mask.height, mask.levels.clone());
+        self.in_stream(move |t| t.set_emissive_mask(w, h, levels));
+    }
+
     fn atlas_opaque(&mut self, width: u32, height: u32, rects: &[[i32; 4]]) {
         // (for the meshing workers, which read it as they convert a section: not queued in the emulator's stream)
         terrain::solid::set_map(Some(Arc::new(terrain::solid::SolidMap::new(width as i32, height as i32, rects))));

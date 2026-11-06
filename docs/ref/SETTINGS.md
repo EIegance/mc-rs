@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 269 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 271 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -49,6 +49,11 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |
 | `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
 | `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
+| **Shine** | | | | | | | |
+| `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
+| `shine_glow` | Glow Strength | `100` | 0..100% step 5 | `MC_GFX_SHINE_GLOW` | Live | No cost | How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting. |
+| `shine_tint` | Coloured Light | `off` | on / off | `MC_GFX_SHINE_TINT` | Live | Low cost | Block light takes the colour of its source: warm torches, orange lava, red redstone, purple portals. |
+| `shine_bloom` | Glow Bloom | `off` | on / off | `MC_GFX_SHINE_BLOOM` | Live | Medium cost | A soft halo around the glowing pixels only. |
 | **Details** | | | | | | | |
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
@@ -80,8 +85,6 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
 | `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
 | `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
-| `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
-| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |

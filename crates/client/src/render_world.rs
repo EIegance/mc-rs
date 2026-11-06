@@ -857,6 +857,7 @@ impl WorldRenderer {
             return;
         }
         self.sink.atlas_opaque(atlas.width as u32, atlas.height as u32, &crate::occlusion::opaque_rects(atlas));
+        self.sink.atlas_emissive(&crate::shine::emissive_mask(atlas));
         self.sprite_mips.clear();
         let levels = atlas.mip_level_cap(self.sink.mip_levels());
         if levels > 0 {
