@@ -12,6 +12,7 @@ The player stands `warm` ticks at the start (the first fill), then flies `fly` t
 new columns arrive all the time (the world is generated: they come from disk). The FLIGHT WINDOW is the frames whose path tick (`#bt`) is inside the flight.
 """
 import argparse
+import gzip
 import re
 import shutil
 import statistics
@@ -80,6 +81,16 @@ def spans(a):
     for w, c in sorted(long_, key=lambda t: -t[0])[:25]:
         top = sorted(((v, k) for k, v in c.items() if not k.startswith("#") and not k.startswith("l_") and k != "cpu_total"), reverse=True)[:3]
         print(f"  bt {c.get('#bt', 0):.0f} wall {w:6.1f} cpu {c.get('cpu_total', 0):6.1f} chunks_in {c.get('#chunks_in', 0):.0f}  " + "  ".join(f"{k} {v:.1f}" for v, k in top))
+
+
+def allow_commands(level_dat):
+    """level.dat with allowCommands = 1 (same-length edit): the bench world was made with cheats off, and /tp, /gamemode then answer "no permission"."""
+    b = bytearray(gzip.decompress(Path(level_dat).read_bytes()))
+    key = b"\x01\x00\x0dallowCommands"
+    i = b.find(key)
+    if i >= 0 and b[i + len(key)] != 1:
+        b[i + len(key)] = 1
+        Path(level_dat).write_bytes(gzip.compress(bytes(b)))
 
 
 def tp_script(sx, settle, jumps):
@@ -169,6 +180,7 @@ def run_tp(a):
         pb.write_options(game, {"viewDistance": "0"})
         x, z = cb.spawn()
         shutil.copytree(cb.WORLD, game / "saves" / "bench")
+        allow_commands(game / "saves" / "bench" / "level.dat")
         sc = cb.WORK / f"script-{tag}.txt"
         sc.write_text(tp_script(int(x), a.settle, a.jumps))
         frames = cb.RESULTS / f"{tag}.frames"
