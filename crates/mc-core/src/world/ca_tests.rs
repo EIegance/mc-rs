@@ -43,7 +43,7 @@ fn dropped(w: &World) -> Vec<(i32, i32, i32)> {
 }
 
 fn disc_stack(signal: i32) -> ItemStack {
-    DiscTag { hash: HASH.into(), title: "T".into(), author: "A".into(), seconds: 100, signal }.to_stack()
+    DiscTag { hash: HASH.into(), title: "T".into(), author: "A".into(), seconds: 100, signal, look: Default::default() }.to_stack()
 }
 
 #[test]

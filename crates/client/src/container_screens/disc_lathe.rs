@@ -83,7 +83,7 @@ impl State {
         if self.write.mouse_clicked(ctx, mouse_x, mouse_y) {
             crate::sound::click();
             let window = player.borrow().open.as_ref().map_or(0, |o| o.network_id);
-            custom_disc::request_write(window as u8, mc_core::custom_art::tag::SIGNAL_DEFAULT as u8, &self.field.text());
+            custom_disc::request_write(window as u8, mc_core::custom_art::tag::SIGNAL_DEFAULT as u8, Default::default(), &self.field.text());
             return true;
         }
         self.field.mouse_clicked(ctx, mouse_x, mouse_y, 0);

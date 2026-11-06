@@ -224,7 +224,7 @@ impl Net {
 
     /// `WriteDisc` from player `idx`: the Disc Lathe of its open window `window` writes the stored disc `hash`. Refused (a `Result` with the reason, nothing
     /// changed) unless the window is that lathe, the hash is a live disc in the store, the input holds a disc and the output is empty.
-    pub(crate) fn disc_lathe_write(&mut self, world: &mut World, idx: usize, window: u8, hash: Hash, signal: u8, title: &str) {
+    pub(crate) fn disc_lathe_write(&mut self, world: &mut World, idx: usize, window: u8, hash: Hash, signal: u8, look: custom_art::tag::DiscLook, title: &str) {
         let conn = self.players[idx].conn;
         if !self.art.enabled() || !self.art.is_registered(conn) {
             return;
@@ -243,7 +243,7 @@ impl Net {
             _ => return refuse(self, Code::Invalid),
         };
         let title = if title.trim().is_empty() { row_title } else { title.to_string() };
-        let tag = DiscTag { hash: ch::hex(&hash), title, author: self.players[idx].name.clone(), seconds: seconds as i32, signal: signal as i32 };
+        let tag = DiscTag { hash: ch::hex(&hash), title, author: self.players[idx].name.clone(), seconds: seconds as i32, signal: signal as i32, look: look.clamped() };
         let eid = self.players[idx].eid;
         let written = with_player(world, eid, |_w, p| match p.open_menu.as_mut() {
             Some(m) if matches!(m.kind, MenuKind::DiscLathe(..)) => custom_art::lathe_write(&mut m.grid, &tag).is_ok(),

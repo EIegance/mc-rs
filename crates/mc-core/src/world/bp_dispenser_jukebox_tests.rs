@@ -62,7 +62,7 @@ fn items_in_world(w: &World) -> usize {
 }
 
 fn custom_disc() -> ItemStack {
-    DiscTag { hash: HASH.into(), title: "Song".into(), author: "Alex".into(), seconds: 215, signal: 7 }.to_stack()
+    DiscTag { hash: HASH.into(), title: "Song".into(), author: "Alex".into(), seconds: 215, signal: 7, look: Default::default() }.to_stack()
 }
 
 #[test]

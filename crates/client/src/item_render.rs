@@ -82,6 +82,10 @@ pub fn has_enchantment_glint(stack: &ItemStack) -> bool {
 
 /// The GUI data of a stack: the exact entry, else the item at metadata 0 (stacks the table has never seen).
 pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
+    // a Custom Disc looks as its tag says (LATHE-COLORS)
+    if stack.id == mc_core::custom_art::CUSTOM_DISC {
+        return Some(crate::custom_art_blocks::disc_gui(stack));
+    }
     // a potion's name, tooltip, colour and glint follow from its damage value, whatever a brewing stand made of it
     if stack.id == 373 {
         return Some(crate::potion_gui::of(stack));
@@ -1581,7 +1585,7 @@ mod tests {
     fn a_custom_disc_is_named_after_its_track() {
         use mc_core::custom_art::tag::DiscTag;
         let lang = Lang::load(b"item.ca.customDisc.name=Custom Disc\n");
-        let disc = |title: &str| DiscTag { hash: "0".repeat(64), title: title.into(), author: "Alex".into(), seconds: 215, signal: 3 }.to_stack();
+        let disc = |title: &str| DiscTag { hash: "0".repeat(64), title: title.into(), author: "Alex".into(), seconds: 215, signal: 3, look: Default::default() }.to_stack();
         let s = disc("Night Drive");
         assert_eq!(hover_name(&s, &lang), "Night Drive");
         assert_eq!(tooltip(&s, false, &lang), vec!["Night Drive".to_string(), "by Alex".to_string(), "3:35".to_string()]);

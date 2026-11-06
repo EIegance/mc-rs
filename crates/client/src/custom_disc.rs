@@ -10,6 +10,7 @@
 //!
 //! Both are process-wide (one connection, one lathe screen at a time); a new connection resets them ([`new_connection`]).
 
+use mc_core::custom_art::tag::DiscLook;
 use mc_disc_audio::{Disc, Options, Stage};
 use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta, PlayDisc};
 use mc_net::art_client::{ArtClient, ArtEvent};
@@ -47,8 +48,8 @@ pub struct Lathe {
     pub disc: Option<Disc>,
     /// The upload's hash, once it started.
     pub hash: Option<Hash>,
-    /// The write the player asked for: (window id, comparator signal, title).
-    write: Option<(u8, u8, String)>,
+    /// The write the player asked for: (window id, comparator signal, look, title).
+    write: Option<(u8, u8, DiscLook, String)>,
     /// Bumped by every new file: a worker that finishes for an older one is ignored.
     job: u64,
     /// The server's `Hello` (its limits).
@@ -181,12 +182,12 @@ pub fn title_of(file_name: &str) -> String {
 }
 
 /// "Write": the disc goes to the server, then into the output of the lathe of window `window`. False when there is no disc ready.
-pub fn request_write(window: u8, signal: u8, title: &str) -> bool {
+pub fn request_write(window: u8, signal: u8, look: DiscLook, title: &str) -> bool {
     lathe(|l| {
         if !matches!(l.status, Status::Ready | Status::Error(_)) || l.disc.is_none() {
             return false;
         }
-        l.write = Some((window, signal.clamp(1, 15), mc_core::custom_art::tag::clean_text(title)));
+        l.write = Some((window, signal.clamp(1, 15), look.clamped(), mc_core::custom_art::tag::clean_text(title)));
         l.hash = None;
         l.status = Status::Uploading(0, l.disc.as_ref().map_or(0, |d| d.ogg.len() as u32));
         true
@@ -212,7 +213,7 @@ pub fn lathe_output(stack: Option<&mc_core::item::ItemStack>) {
 /// The connection's part, each tick: a write that was asked for starts its upload; the upload's progress shows.
 pub fn pump(art: &mut ArtClient) {
     lathe(|l| {
-        let Some((_, signal, title)) = l.write.clone() else { return };
+        let Some((_, signal, _, title)) = l.write.clone() else { return };
         if l.hash.is_none() {
             let Some(d) = l.disc.as_ref() else { return };
             let meta = Meta::Disc { seconds: d.seconds.min(u16::MAX as u32) as u16, signal };
@@ -297,9 +298,9 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
             if l.hash != Some(hash) {
                 return;
             }
-            let Some((window, signal, title)) = l.write.clone() else { return };
+            let Some((window, signal, look, title)) = l.write.clone() else { return };
             if code == Code::Ok {
-                if let Some(p) = art.write_disc(window, hash, signal, &title) {
+                if let Some(p) = art.write_disc(window, hash, signal, look, &title) {
                     out.push(p);
                 }
                 l.status = Status::Writing(Instant::now());
@@ -424,7 +425,7 @@ mod tests {
             assert_eq!(l.line().0, "Uploading 25%");
             assert!(!l.can_pick());
         });
-        assert!(!request_write(1, 1, "x"), "no disc");
+        assert!(!request_write(1, 1, DiscLook::default(), "x"), "no disc");
         assert_eq!(title_of("My Song.final.mp3"), "My Song.final");
         assert_eq!(title_of("\u{a7}cRed.ogg"), "cRed");
         lathe_opened();
