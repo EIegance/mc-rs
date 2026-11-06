@@ -226,6 +226,10 @@ pub enum Stage {
     /// All the client ticks of the frame (the network's packets are applied in them).
     Ticks,
     NetTick,
+    /// C5: inside `NetTick`, the time the apply loop spent applying packets (not chunks); and, on the reader thread (not main-thread time), the time
+    /// it spent decoding the packets this frame's ticks took.
+    NetApply,
+    NetDecode,
     ChunkPump,
     World,
     Cull,
@@ -279,8 +283,8 @@ pub enum Stage {
 pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
-    ["ticks", "net", "pump", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
+    ["ticks", "net", "net_app", "net_dec", "pump", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -298,6 +302,7 @@ pub fn stage_of(name: &str) -> Option<Stage> {
     Some(match name {
         "ticks" => Stage::Ticks,
         "net_tick" => Stage::NetTick,
+        "net_apply" => Stage::NetApply,
         "chunk_pump" => Stage::ChunkPump,
         "world" => Stage::World,
         "cull" => Stage::Cull,
@@ -542,7 +547,27 @@ pub fn packet(dir: char, id: u8, size: usize, summary: impl FnOnce() -> String) 
     if !enabled() {
         return;
     }
-    let text = if size <= SUMMARY_MAX_SIZE && !matches!(id, 51 | 56) { humanize(&summary()) } else { String::from("(not decoded)") };
+    let text = if wants_summary(id, size) { humanize(&summary()) } else { String::from("(not decoded)") };
+    packet_text(dir, id, size, text);
+}
+
+/// Whether a received packet of this id and size gets its field dump listed (the reader thread asks before it makes the dump).
+pub fn wants_summary(id: u8, size: usize) -> bool {
+    enabled() && size <= SUMMARY_MAX_SIZE && !matches!(id, 51 | 56)
+}
+
+/// [`packet`] for a packet the reader thread decoded: `dump` is its field dump (made there when [`wants_summary`] said so).
+pub fn packet_dumped(dir: char, id: u8, size: usize, dump: Option<String>) {
+    if !enabled() {
+        return;
+    }
+    packet_text(dir, id, size, dump.map_or_else(|| String::from("(not decoded)"), |d| humanize(&d)));
+}
+
+fn packet_text(dir: char, id: u8, size: usize, text: String) {
+    if !enabled() {
+        return;
+    }
     with(|f| {
         let (s, ms, t) = f.next();
         f.packets.push(s, ms, t, format_args!("{dir} id={id} size={size} {text}"));

@@ -979,6 +979,7 @@ impl Remote {
         self.pace_answer();
         self.art_pump();
         let mut budget = 4000;
+        let mut apply_us = 0u64;
         self.fetch(world);
         while budget > 0 {
             if self.queue.is_empty() {
@@ -989,7 +990,12 @@ impl Remote {
             match front {
                 Queued::Raw(raw) => {
                     *self.packets_in.entry(raw.id()).or_insert(0) += 1;
+                    // (the flight recorder: the time the packets take to apply, apart from the time they took to decode)
+                    let t = crate::flight::enabled().then(Instant::now);
                     self.apply(&raw, world, &mut ev);
+                    if let Some(t) = t {
+                        apply_us += t.elapsed().as_micros() as u64;
+                    }
                 }
                 Queued::Chunk(mut slot) => {
                     if !self.apply_chunk_slot(&mut slot, world, &mut ev) {
@@ -1003,12 +1009,13 @@ impl Remote {
                 break;
             }
         }
+        crate::flight::stage_add(crate::flight::Stage::NetApply, apply_us);
         if self.world_switch {
             // (the packets after a respawn packet belong to the world it made: they stay queued until the game has switched worlds)
             self.conn.flush();
             return ev;
         }
-        if self.phase != Phase::Closed && self.queue.is_empty() {
+        if self.phase != Phase::Closed && self.queue.is_empty() && self.conn.drained() {
             if let Some(r) = self.conn.closed.clone() {
                 self.phase = Phase::Closed;
                 let f = Failure::from_closed(&r);
@@ -1975,6 +1982,8 @@ fn named_sound_pitch(byte: i32) -> f32 {
 mod block_entity_tests;
 #[cfg(test)]
 mod chunk_decode_tests;
+#[cfg(test)]
+mod net_decode_tests;
 #[cfg(test)]
 mod client_mob_tests;
 #[cfg(test)]
@@ -4368,7 +4377,7 @@ mod tests {
         p.write(&mut o).expect("the packet writes");
         let mut bytes = vec![p.id()];
         bytes.extend(o.buf);
-        Raw(bytes)
+        Raw::new(bytes)
     }
 
     /// `handlePlayerSleep` (17) and `handleEntityAnimation` 3 (P8-3): the packets reach the game as events naming the entity - the own
