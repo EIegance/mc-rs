@@ -162,7 +162,7 @@ Every key of the settings registry: 264 rows on 8 pages, in registry order, one 
 | `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
 | `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
 | `sound_voice` | Voice Chat | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
-| `directional_music` | Directional Music | `off` | on / off | - | Live | - | Jukebox records, vanilla and custom, sound as if they play from the jukebox: panned by its direction and quieter with the distance; off is vanilla's sound. |
+| `directional_music` | Directional Music | `off` | on / off | - | Live | - | Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's. |
 
 ## Gameplay
 

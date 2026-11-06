@@ -609,7 +609,7 @@ pub static SETTINGS: &[Setting] = &[
     pct("sound_voice", Sounds, "Voice Chat").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
         .at(U::Sounds, "Sound"),
     tog("directional_music", Sounds, "Directional Music", "off", Live)
-        .hint("Jukebox records, vanilla and custom, sound as if they play from the jukebox: panned by its direction and quieter with the distance; off is vanilla's sound.")
+        .hint("Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's.")
         .at(U::Sounds, "Sound"),
     // ---- Voice Chat (VOICE V1: the microphone side; the network comes with V2) ----
     tog("voice_enabled", VoiceChat, "Voice Chat", "on", Live)

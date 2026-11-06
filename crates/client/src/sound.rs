@@ -1584,7 +1584,8 @@ mod tests {
         e.play_record(Some("cat"), 4.0, 5.0, 6.0);
         let first = seen.lock().unwrap().voices.last().cloned().unwrap();
         assert_eq!((first.kind, first.spatial, first.gain), (Kind::Record, Some(([4.0, 5.0, 6.0], 64.0)), 0.4));
-        let (n_voices, n_stops) = (seen.lock().unwrap().voices.len(), seen.lock().unwrap().stopped.len());
+        let n_voices = seen.lock().unwrap().voices.len();
+        let n_stops = seen.lock().unwrap().stopped.len();
         e.set_directional_music(true);
         e.set_directional_music(true);
         assert!(e.out.playing(Kind::Record));
