@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 263 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 264 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -162,6 +162,7 @@ Every key of the settings registry: 263 rows on 8 pages, in registry order, one 
 | `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
 | `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
 | `sound_voice` | Voice Chat | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
+| `directional_music` | Directional Music | `off` | on / off | - | Live | - | Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's. |
 
 ## Gameplay
 

@@ -101,6 +101,9 @@ impl Game {
             return;
         }
         sound::set_volumes(ctx.options.sound, ctx.options.music, crate::sound_category::Mix::from_levels(&crate::gfx_options::sound_levels()));
+        // (DIRECTIONAL-MUSIC: live, mid-song)
+        let directional = crate::ext_options::directional_music();
+        sound::with(|e| e.set_directional_music(directional));
         let camera = self.pos;
         let in_world = self.world.is_some();
         let events: Vec<EntityEvent> = match self.world.as_mut() {

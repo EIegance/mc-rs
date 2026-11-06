@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 46] = [
+pub const KEYS: [&str; 47] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -88,6 +88,7 @@ pub const KEYS: [&str; 46] = [
     "taau_sharpness",
     "upscale_sharpness",
     "item_model_fix",
+    "directional_music",
 ];
 
 /// The options.
@@ -100,6 +101,9 @@ pub struct ExtOptions {
     /// Survival Pick Block (`survival_pick_block`, not vanilla, default on): the middle click in survival and adventure brings a block's item
     /// from the main inventory into the hotbar (`pick_block.rs`). Off is vanilla's pick (only a hotbar stack is selected). Applies live.
     pub survival_pick_block: bool,
+    /// Directional Music (`directional_music`, not vanilla, default off): the records of jukeboxes (vanilla and Custom Discs) are positioned in 3D, panned by
+    /// the direction of the jukebox and quieter with the distance (`sound_mixer.rs`). Off is today's sound. Applies live, mid-song.
+    pub directional_music: bool,
     /// A player that dies standing in a nether portal keeps the death screen (`portal_death_screen`, not vanilla, default on). Off is vanilla:
     /// the portal step closes the open screen every tick, the death screen opens again at once as a new one, and its buttons (on after 20
     /// ticks) never come on. Read in the portal step (`portal_death_screen()`).
@@ -214,6 +218,7 @@ impl Default for ExtOptions {
             ctrl_sprint: false,
             instant_travel: true,
             survival_pick_block: true,
+            directional_music: false,
             portal_death_screen: true,
             bed_chat_history: true,
             craft_shift_into_grid: true,
@@ -284,6 +289,7 @@ impl ExtOptions {
             "ctrl_sprint" => on_off(self.ctrl_sprint),
             "instant_travel" => on_off(self.instant_travel),
             "survival_pick_block" => on_off(self.survival_pick_block),
+            "directional_music" => on_off(self.directional_music),
             "portal_death_screen" => on_off(self.portal_death_screen),
             "bed_chat_history" => on_off(self.bed_chat_history),
             "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
@@ -338,6 +344,7 @@ impl ExtOptions {
             "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
             "survival_pick_block" => parse_bool(value).map(|v| self.survival_pick_block = v).is_some(),
+            "directional_music" => parse_bool(value).map(|v| self.directional_music = v).is_some(),
             "portal_death_screen" => parse_bool(value).map(|v| self.portal_death_screen = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
             "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
@@ -606,6 +613,11 @@ pub fn survival_pick_block() -> bool {
     current().survival_pick_block
 }
 
+/// Directional Music (`directional_music`): the records of jukeboxes are positioned in 3D.
+pub fn directional_music() -> bool {
+    current().directional_music
+}
+
 /// A player that dies in a nether portal keeps the death screen (`portal_death_screen`; off is vanilla: the portal closes it every tick).
 pub fn portal_death_screen() -> bool {
     current().portal_death_screen
@@ -788,6 +800,7 @@ mod tests {
             instant_travel: false,
             portal_death_screen: false,
             survival_pick_block: false,
+            directional_music: true,
             bed_chat_history: false,
             craft_shift_into_grid: false,
             stats_per_world: false,
@@ -1107,6 +1120,8 @@ taau_sharpness=30");
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.survival_pick_block = true;
+            // (nor `directional_music`: off unless the file says so)
+            want.directional_music = false;
             // (nor does `portal_death_screen`: no launcher flag, and the file above does not list it)
             want.portal_death_screen = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)

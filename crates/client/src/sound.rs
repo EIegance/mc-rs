@@ -60,6 +60,9 @@ pub trait Output: Send {
     fn stop(&mut self, kind: Kind);
     fn set_gain(&mut self, kind: Kind, gain: f32);
     fn set_listener(&mut self, l: Listener);
+    /// DIRECTIONAL-MUSIC: the record stream is positioned in 3D (panned by direction, a stereo record mixed down to mono) while `on`; off it plays as it
+    /// always did. Takes effect on the voice that plays, without restarting it.
+    fn set_directional_records(&mut self, _on: bool) {}
     fn sfx_voices(&self) -> usize;
     /// A looping source of an entity (`SoundEngine.play(id, entity, ...)`), named by the entity's network id.
     fn play_loop(&mut self, key: i32, v: NewVoice);
@@ -96,6 +99,8 @@ pub struct NullOutput {
     /// The looping sources: key -> (gain, pitch, position).
     pub loops: BTreeMap<i32, (f32, f32, Option<[f32; 3]>)>,
     pub loops_paused: bool,
+    /// DIRECTIONAL-MUSIC: the last [`Output::set_directional_records`].
+    pub directional_records: bool,
 }
 
 impl Output for NullOutput {
@@ -117,6 +122,9 @@ impl Output for NullOutput {
     fn set_gain(&mut self, _kind: Kind, _gain: f32) {}
     fn set_listener(&mut self, l: Listener) {
         self.listener = l;
+    }
+    fn set_directional_records(&mut self, on: bool) {
+        self.directional_records = on;
     }
     fn sfx_voices(&self) -> usize {
         0
@@ -263,6 +271,9 @@ pub struct SoundEngine {
     custom: Option<CustomRec>,
     /// LATHE-UI: the Disc Lathe's preview plays on the record stream.
     previewing: bool,
+    /// DIRECTIONAL-MUSIC (`directional_music`, default off): the jukebox's record (vanilla or custom) is positioned in 3D. The place of the jukebox is in the
+    /// record's voice (`spatial`) and the listener is updated every frame, so toggling it moves the sound without restarting the song.
+    directional_music: bool,
 }
 
 /// A Custom Disc in a jukebox, as the engine remembers it.
@@ -348,6 +359,7 @@ impl SoundEngine {
             carts: BTreeMap::new(),
             custom: None,
             previewing: false,
+            directional_music: false,
         }
     }
 
@@ -412,6 +424,14 @@ impl SoundEngine {
     /// The gain of the background music: the Music slider times the Music and Master levels (EXT-SND; the slider alone at 100 %).
     fn music_gain(&self) -> f32 {
         self.music_volume * self.mix.gain(Category::Music)
+    }
+
+    /// DIRECTIONAL-MUSIC: turns the 3D position of the records on or off (read each tick by the game). A playing record changes at once, the song goes on.
+    pub fn set_directional_music(&mut self, on: bool) {
+        if self.directional_music != on {
+            self.directional_music = on;
+            self.out.set_directional_records(on);
+        }
     }
 
     /// `volumeChanged()`: the music slider moved. The records get the slider's value too (paulscode's `streaming` source, a quirk of the
@@ -1373,6 +1393,7 @@ mod tests {
         gains: Vec<(Kind, f32)>,
         stopped: Vec<Kind>,
         loop_gains: Vec<(i32, f32)>,
+        directional: Vec<bool>,
     }
 
     struct Spy {
@@ -1397,6 +1418,9 @@ mod tests {
         }
         fn set_listener(&mut self, l: Listener) {
             self.inner.set_listener(l);
+        }
+        fn set_directional_records(&mut self, on: bool) {
+            self.seen.lock().unwrap().directional.push(on);
         }
         fn sfx_voices(&self) -> usize {
             0
@@ -1546,6 +1570,59 @@ mod tests {
         e.sound_volume = 0.8;
         e.play_custom_record(Path::new("cache/x.ogg"), 1.0, 2.0, 3.0, 10.0, 120.0, "Song");
         (e, seen)
+    }
+
+    /// DIRECTIONAL-MUSIC: off, the engine asks the output for nothing and the record's voice is what it always was; on, only the output's flag changes, so
+    /// a song that plays goes on (no new voice, no stop) with the place of its jukebox.
+    #[test]
+    fn directional_music_toggles_without_restarting_the_song_and_off_is_unchanged() {
+        // a vanilla record
+        let (mut e, seen) = spy_engine(&["records/cat.ogg"]);
+        e.sound_volume = 0.8;
+        e.set_directional_music(false);
+        assert!(seen.lock().unwrap().directional.is_empty(), "off at the start: the output is not asked");
+        e.play_record(Some("cat"), 4.0, 5.0, 6.0);
+        let first = seen.lock().unwrap().voices.last().cloned().unwrap();
+        assert_eq!((first.kind, first.spatial, first.gain), (Kind::Record, Some(([4.0, 5.0, 6.0], 64.0)), 0.4));
+        let n_voices = seen.lock().unwrap().voices.len();
+        let n_stops = seen.lock().unwrap().stopped.len();
+        e.set_directional_music(true);
+        e.set_directional_music(true);
+        assert!(e.out.playing(Kind::Record));
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(s.directional, vec![true], "once, on the change");
+            assert_eq!((s.voices.len(), s.stopped.len()), (n_voices, n_stops), "the song was not restarted");
+        }
+        // the next record has the same voice (place, range, gain) as with it off
+        e.play_record(Some("cat"), 4.0, 5.0, 6.0);
+        let again = seen.lock().unwrap().voices.last().cloned().unwrap();
+        assert_eq!((again.spatial, again.gain, again.pitch), (first.spatial, first.gain, first.pitch));
+        e.set_directional_music(false);
+        assert_eq!(seen.lock().unwrap().directional, vec![true, false]);
+        assert!(e.out.playing(Kind::Record));
+        // a Custom Disc keeps its place and its remembered state across the toggle too
+        let (mut c, cseen) = custom_engine();
+        let v0 = cseen.lock().unwrap().voices.last().cloned().unwrap();
+        c.set_directional_music(true);
+        c.custom_refresh();
+        c.volume_changed();
+        assert!(c.custom_active() && c.out.playing(Kind::Record));
+        let n = cseen.lock().unwrap().voices.len();
+        assert_eq!(n, 1, "no second voice");
+        assert_eq!(v0.spatial, Some(([1.0, 2.0, 3.0], 64.0)));
+    }
+
+    /// With it on and nothing playing (or the listener not yet known), toggling and a world change are harmless.
+    #[test]
+    fn directional_music_with_nothing_playing_is_harmless() {
+        let (mut e, seen) = spy_engine(&["records/cat.ogg"]);
+        e.set_directional_music(true);
+        e.update((1.0, 2.0, 3.0), 90.0, 10.0);
+        e.play_record(None, 0.0, 0.0, 0.0);
+        e.set_directional_music(false);
+        assert!(!e.out.playing(Kind::Record));
+        assert_eq!(seen.lock().unwrap().directional, vec![true, false]);
     }
 
     #[test]
