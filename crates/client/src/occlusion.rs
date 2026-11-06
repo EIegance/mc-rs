@@ -906,13 +906,15 @@ fn hanging_bounds(h: &mc_core::entity::HangingEntity) -> Option<[f64; 6]> {
     }
     let (b, s) = (&h.base, &h.base.shape);
     let m = 0.6;
+    // (the draw is at the interpolated position, `entity_render::position`: the previous one counts once the entity has ticked)
+    let pv = if b.ticks > 0 { [b.prev_x, b.prev_y, b.prev_z] } else { [b.x, b.y, b.z] };
     let r = [
-        s.min_x.min(b.x).min(b.prev_x) - m,
-        s.min_y.min(b.y).min(b.prev_y) - m,
-        s.min_z.min(b.z).min(b.prev_z) - m,
-        s.max_x.max(b.x).max(b.prev_x) + m,
-        s.max_y.max(b.y).max(b.prev_y) + m,
-        s.max_z.max(b.z).max(b.prev_z) + m,
+        s.min_x.min(b.x).min(pv[0]) - m,
+        s.min_y.min(b.y).min(pv[1]) - m,
+        s.min_z.min(b.z).min(pv[2]) - m,
+        s.max_x.max(b.x).max(pv[0]) + m,
+        s.max_y.max(b.y).max(pv[1]) + m,
+        s.max_z.max(b.z).max(pv[2]) + m,
     ];
     r.iter().all(|v| v.is_finite()).then_some(r)
 }
