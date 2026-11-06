@@ -242,8 +242,13 @@ pub trait Container {
     fn shift_button(&self, id: i32, button: i32) -> i32 {
         let player = self.player();
         let p = player.borrow();
-        let table = p.open.as_ref().is_some_and(|o| matches!(o.menu.kind, mc_core::menu::MenuKind::CraftingTable(..)));
-        if p.net && table && (10..46).contains(&id) && craft_grid_wanted() {
+        // (the survival inventory screen has no open container: its menu is the player's own, whose main + hotbar slots are 9..45)
+        let range = match p.open.as_ref() {
+            Some(o) if matches!(o.menu.kind, mc_core::menu::MenuKind::CraftingTable(..)) => 10..46,
+            None if p.menu_screen && !p.creative => 9..45,
+            _ => 0..0,
+        };
+        if p.net && range.contains(&id) && craft_grid_wanted() {
             mc_core::menu::CRAFT_SHIFT_BUTTON
         } else {
             button
