@@ -32,7 +32,11 @@ struct Env {
 }
 
 fn env() -> Option<Env> {
-    env_with(true)
+    // (the validation layer where it exists; the PC has none, and the tests then run without it)
+    if VkInstance::new(true).is_ok() {
+        return env_with(true);
+    }
+    env_with(false)
 }
 
 /// `validation` off for the timings (the layer slows every call down).
@@ -412,6 +416,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
             },
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
             face_cull: true,
+            hiz: Default::default(),
         };
         let kept: Vec<Node> = all.iter().copied().filter(|n| pass.keeps_node(&set, n.level as u32, n.x, n.z)).collect();
         let want: std::collections::HashSet<Node> = leaves.iter().copied().collect();
@@ -463,6 +468,7 @@ fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (C
         select: sel,
         segs: cull::segments(&live),
         face_cull: true,
+        hiz: Default::default(),
     };
     (pass, table, nodes)
 }
@@ -690,3 +696,144 @@ fn face_culling_draws_fewer_quads_and_changes_no_pixel_on_either_path() {
     e.finish();
 }
 
+
+/// LOD-G1: a ridge of tall sections with a low field behind it. Over a camera path (steps, turns, a jump that is a cut, a view from above the ridge) the
+/// picture with the occlusion test is the picture without it on every pose and on the repeats of a pose (when the `seen` flags are warm), and behind the ridge
+/// the test finds sections hidden.
+#[test]
+fn occlusion_hides_the_field_behind_a_ridge_and_changes_no_pixel_over_a_camera_path() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        drop(r);
+        e.finish();
+        return;
+    }
+    let lm = [0xFFFF_FFFFu32; 256];
+    // (the picture is 160 x 120: a box covers a larger share of it than in the game)
+    r.lod.set_hiz_share(0.25);
+    for x in -4..4 {
+        upload(&r, &ground_section(SectionKey::new(0, 0, x, 0, 2), 32, 32));
+        upload(&r, &ground_section(SectionKey::new(0, 0, x, 1, 2), 20, 20));
+        for z in 3..13 {
+            upload(&r, &ground_section(SectionKey::new(0, 0, x, 0, z), 4, if (x + z) % 3 == 0 { 6 } else { 4 }));
+        }
+    }
+    // (cameras are not too near the sections: a box across the near plane is drawn first, never tested)
+    let path: [((f64, f64, f64), [f32; 3]); 12] = [
+        ((0.0, 10.0, -40.0), [0.0, 0.0, 1.0]),
+        ((3.0, 10.0, -40.0), [0.0, 0.0, 1.0]),
+        ((3.0, 10.0, -38.0), [0.1, 0.0, 1.0]),
+        ((3.0, 10.0, -38.0), [0.5, 0.0, 1.0]),
+        ((-10.0, 12.0, -40.0), [0.2, 0.05, 1.0]),
+        // a jump: a cut
+        ((100.0, 10.0, -150.0), [-0.3, 0.0, 1.0]),
+        ((100.0, 10.0, -150.0), [-0.3, 0.0, 1.0]),
+        // above the ridge, looking down at the field
+        ((0.0, 120.0, 20.0), [0.0, -0.5, 1.0]),
+        ((2.0, 120.0, 22.0), [0.0, -0.5, 1.0]),
+        ((0.0, 70.0, -60.0), [0.0, -0.15, 1.0]),
+        // along the ridge
+        ((-150.0, 20.0, 70.0), [1.0, 0.0, 0.3]),
+        ((0.0, 10.0, -40.0), [0.0, 0.0, 1.0]),
+    ];
+    let mut hidden_seen = 0u32;
+    let mut off_quads = 0u64;
+    let mut on_quads = 0u64;
+    for (i, (cam, dir)) in path.iter().enumerate() {
+        let p = params(*cam, *dir, &lm);
+        r.lod.set_hiz(false);
+        let (off, s_off) = r.render(SKY, &p).unwrap();
+        r.lod.set_hiz(true);
+        // (twice: the second time the flags of the first are there)
+        for repeat in 0..2 {
+            let (on, s_on) = r.render(SKY, &p).unwrap();
+            save(&format!("hiz_{i}_{repeat}.png"), &on);
+            let differing = off.rgba.iter().zip(&on.rgba).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "pose {i} repeat {repeat}: {differing} bytes differ with the occlusion test ({:?})", s_on[0]);
+            assert!(s_on[0].hiz, "pose {i}: the pass is two-phase");
+            assert!(s_on[0].drawn <= s_off[0].drawn, "pose {i}: {} drawn with the test, {} without", s_on[0].drawn, s_off[0].drawn);
+            if repeat == 1 {
+                hidden_seen += s_on[0].hiz_hidden;
+                off_quads += s_off[0].quads;
+                on_quads += s_on[0].quads;
+            }
+            if i == 0 && repeat == 1 {
+                assert!(s_on[0].hiz_hidden >= 20, "behind the ridge the field is hidden: {:?}", s_on[0]);
+                assert!(s_on[0].drawn * 2 < s_off[0].drawn, "less than half is drawn: {:?} against {:?}", s_on[0], s_off[0]);
+            }
+        }
+    }
+    // a pseudo-random walk (steps small and large, turns, both box shares): the pictures stay the same
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |lo: f64, hi: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        lo + (hi - lo) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let mut cam = (0.0f64, 30.0f64, -60.0f64);
+    for i in 0..30 {
+        let jump = i % 7 == 6;
+        let step = if jump { 120.0 } else { 6.0 };
+        cam = (cam.0 + next(-step, step), (cam.1 + next(-step, step)).clamp(3.0, 150.0), (cam.2 + next(-step, step)).clamp(-160.0, 20.0));
+        let dir = [next(-0.6, 0.6) as f32, next(-0.5, 0.2) as f32, 1.0];
+        let p = params(cam, dir, &lm);
+        r.lod.set_hiz_share(if i % 2 == 0 { 0.25 } else { 0.01 });
+        r.lod.set_hiz(false);
+        let (off, _) = r.render(SKY, &p).unwrap();
+        r.lod.set_hiz(true);
+        let (on, s_on) = r.render(SKY, &p).unwrap();
+        let differing = off.rgba.iter().zip(&on.rgba).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0, "walk step {i} at {cam:?}: {differing} bytes differ ({:?})", s_on[0]);
+    }
+    eprintln!("occlusion over the path: quads drawn {on_quads} of {off_quads}, {hidden_seen} candidate sections found hidden");
+    assert!(on_quads < off_quads);
+    drop(r);
+    e.finish();
+}
+
+/// LOD-G1: what the frame holds before the pass (the real terrain, drawn first in the game) occludes the sections too: with a wall of depth in front of the
+/// camera nothing behind it can show, the test finds every candidate hidden, and the picture is the empty one either way.
+#[test]
+fn terrain_drawn_before_the_pass_hides_the_sections_behind_it() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        drop(r);
+        e.finish();
+        return;
+    }
+    let lm = [0xFFFF_FFFFu32; 256];
+    r.lod.set_hiz_share(0.25);
+    for x in -4..4 {
+        for z in 3..13 {
+            upload(&r, &ground_section(SectionKey::new(0, 0, x, 0, z), 4 + (x + 4) as usize, 4));
+        }
+    }
+    let p = params((0.0, 20.0, -40.0), [0.0, -0.1, 1.0], &lm);
+    // (reverse-Z: a point 25 blocks away has about 0.05 / 25 = 0.002)
+    r.set_clear_depth(0.002);
+    r.lod.set_hiz(false);
+    let (off, s_off) = r.render(SKY, &p).unwrap();
+    assert!(off.rgba.chunks(4).all(|px| is_sky([px[0], px[1], px[2], px[3]])), "nothing shows behind the wall");
+    r.lod.set_hiz(true);
+    // (the first frame is a cut: everything is drawn first, and the picture is the same)
+    let (first, s_first) = r.render(SKY, &p).unwrap();
+    assert_eq!(off.rgba, first.rgba);
+    assert_eq!(s_first[0].hiz_candidates, 0, "a cut tests nothing: {:?}", s_first[0]);
+    for repeat in 0..2 {
+        let (on, s_on) = r.render(SKY, &p).unwrap();
+        assert_eq!(off.rgba, on.rgba, "repeat {repeat}");
+        assert!(s_on[0].hiz && s_on[0].hiz_candidates > 0, "{:?}", s_on[0]);
+        assert_eq!(s_on[0].hiz_hidden, s_on[0].hiz_candidates, "every candidate is behind the wall: {:?}", s_on[0]);
+        assert!(s_on[0].drawn < s_off[0].drawn / 4, "{:?} against {:?}", s_on[0], s_off[0]);
+    }
+    // without the wall the same sections show
+    r.set_clear_depth(0.0);
+    let (open, s_open) = r.render(SKY, &p).unwrap();
+    assert!(open.rgba.chunks(4).any(|px| !is_sky([px[0], px[1], px[2], px[3]])));
+    assert!(s_open[0].hiz_hidden < s_open[0].hiz_candidates || s_open[0].hiz_candidates == 0 || s_open[0].drawn > 0);
+    drop(r);
+    e.finish();
+}
