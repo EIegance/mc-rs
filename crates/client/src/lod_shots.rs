@@ -22,8 +22,10 @@ use crate::lod_render::{LodTarget, LodView, ViewParams};
 
 const SEED: i64 = 1_234_567;
 const SKY: [f32; 4] = [0.62, 0.74, 0.92, 1.0];
-const W: u32 = 960;
-const H: u32 = 540;
+/// The picture's size: 960x540, or `MC_LOD_SHOT_SIZE=1920x1080`.
+fn size() -> (u32, u32) {
+    std::env::var("MC_LOD_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 540))
+}
 
 fn perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
     let f = 1.0 / (fovy_deg.to_radians() / 2.0).tan();
@@ -154,10 +156,78 @@ fn save(dir: &std::path::Path, name: &str, f: &render_vk::Frame) {
     enc.write_header().unwrap().write_image_data(&f.rgba).unwrap();
 }
 
-fn device() -> Option<Arc<Device>> {
+fn device() -> Option<(Arc<Device>, String)> {
     // (validation where the layer exists; the PC has none)
     let instance = Arc::new(render_vk::Instance::new(true).or_else(|_| render_vk::Instance::new(false)).ok()?);
-    Device::new(instance, None).ok()
+    let name = instance.caps().device_name.clone();
+    Device::new(instance, None).ok().map(|d| (d, name))
+}
+
+/// LOD-G1: the same views with and without the occlusion test. A turn in eight steps with the camera creeping along (each pose rendered without the test,
+/// then with it twice: the second time the flags of the first are there), the sections and vertices drawn, the pictures compared, and the GPU time of a
+/// frame from timestamps (median of five alternating runs of 20 frames, the two layers).
+fn hiz_ab(r: &mut LodReplay, dp: &DrawParams<'_>, device_name: &str) -> String {
+    let (mut drawn_on, mut drawn_off, mut q_on, mut q_off, mut hidden, mut cands, mut differing) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0usize);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let mut q = dp.clone();
+        q.cam = (dp.cam.0 + 6.0 * i as f64, dp.cam.1, dp.cam.2);
+        q.model_view = look([a.cos(), -0.06, a.sin()]);
+        r.lod.set_hiz(false);
+        let (off, so) = r.render(SKY, &q).unwrap();
+        r.lod.set_hiz(true);
+        let _ = r.render(SKY, &q).unwrap();
+        let (on, sn) = r.render(SKY, &q).unwrap();
+        differing += off.rgba.iter().zip(&on.rgba).filter(|(a, b)| a != b).count();
+        drawn_on += sn[0].drawn as u64;
+        drawn_off += so[0].drawn as u64;
+        q_on += sn[0].quads;
+        q_off += so[0].quads;
+        hidden += sn[0].hiz_hidden as u64;
+        cands += sn[0].hiz_candidates as u64;
+    }
+    // the first pose again, as a bench: GPU time
+    let mut ms = [Vec::new(), Vec::new()];
+    let mut split: [Vec<[f64; 3]>; 2] = [Vec::new(), Vec::new()];
+    for _ in 0..5 {
+        for (k, on) in [false, true].into_iter().enumerate() {
+            r.lod.set_hiz(on);
+            r.bench(SKY, dp, 20).unwrap();
+            if let (Some(g), Some(sp)) = (r.gpu_ms(), r.gpu_split()) {
+                ms[k].push(g);
+                split[k].push(sp);
+            }
+        }
+    }
+    let med_split = |v: &mut Vec<[f64; 3]>| -> String {
+        let mut out = [0.0; 3];
+        for (c, o) in out.iter_mut().enumerate() {
+            let mut col: Vec<f64> = v.iter().map(|x| x[c]).collect();
+            col.sort_by(|a, b| a.total_cmp(b));
+            *o = col.get(col.len() / 2).copied().unwrap_or(0.0);
+        }
+        format!("selection {:.3} + opaque {:.3} + water {:.3}", out[0], out[1], out[2])
+    };
+    let (split_off, split_on) = (med_split(&mut split[0]), med_split(&mut split[1]));
+    r.lod.set_hiz(true);
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v.get(v.len() / 2).copied()
+    };
+    let (off_ms, on_ms) = (med(&mut ms[0]), med(&mut ms[1]));
+    let fmt = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.3}"));
+    format!(
+        "  gpu path occlusion test (LOD-G1), 8 poses: sections drawn {drawn_on} of {drawn_off} ({:.1} %), vertices drawn {} of {} ({:.1} %), {cands} candidates of which {hidden} found hidden, \
+         picture differs in {differing} bytes; GPU ms per frame, two layers, {}x{} on {device_name} (median of 5, other GPU load possible): off {} ({split_off}) on {} ({split_on})\n",
+        100.0 * drawn_on as f64 / drawn_off.max(1) as f64,
+        q_on * 6,
+        q_off * 6,
+        100.0 * q_on as f64 / q_off.max(1) as f64,
+        size().0,
+        size().1,
+        fmt(off_ms),
+        fmt(on_ms),
+    )
 }
 
 /// The cache of a generated world, `radius` chunks round (0, 0): returns the ingest and the surface height at the middle.
@@ -220,7 +290,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         eprintln!("SKIPPED: MC_LOD_SHOT_DIR is not set");
         return;
     };
-    let Some(device) = device() else {
+    let Some((device, device_name)) = device() else {
         eprintln!("SKIPPED: no Vulkan device");
         return;
     };
@@ -233,7 +303,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
     let (atlas, rgba, aw, ah) = synthetic_atlas();
     let colors = crate::render_world::Colormaps { grass: vec![0xFF5CA03C; 65536], foliage: vec![0xFF3C8C28; 65536] };
     let tables = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES);
-    let mut r = LodReplay::new(&device, W, H).unwrap();
+    let mut r = LodReplay::new(&device, size().0, size().1).unwrap();
     r.set_atlas(aw, ah, &rgba).unwrap();
     r.lod.set_tables(&lod::Tables { faces: tables.faces, tiles: tables.tiles, tints: tables.tints }).unwrap();
     let lm = [0xFFFF_FFFFu32; 256];
@@ -298,7 +368,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         let dp = DrawParams {
             layer: 0,
             cam,
-            proj: perspective(70.0, W as f32 / H as f32, 0.05, fog_end * 1.3),
+            proj: perspective(70.0, size().0 as f32 / size().1 as f32, 0.05, fog_end * 1.3),
             model_view: look(view_dir),
             fog: Fog { mode: FogMode::Linear, start: fog_end * 0.75, end: fog_end, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true },
             lightmap: &lm,
@@ -307,6 +377,8 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         // the same scene through the GPU-driven pass (the default where the device can) and through the CPU path of L3
         let mut modes: Vec<(&str, render_vk::Frame, [lod::LodStats; 2], f64, f64)> = Vec::new();
         let mut face_ab = String::new();
+        // (the occlusion test is off for these: its flags warm up over frames and would change the quads of the face-culling A/B; `hiz_ab` turns it on)
+        r.lod.set_hiz(false);
         for gpu in [true, false] {
             r.lod.set_gpu_driven(gpu);
             let mode = if r.lod.gpu_driven() { "gpu" } else { "cpu" };
@@ -334,6 +406,9 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
             modes.push((mode, f, stats, cpu[cpu.len() / 2], wall));
         }
         r.lod.set_gpu_driven(true);
+        if r.lod.gpu_driven() {
+            face_ab.push_str(&hiz_ab(&mut r, &dp, &device_name));
+        }
         let (_, f, ..) = &modes[0];
         save(&dir, name, f);
         let rs = r.lod.stats();
@@ -341,14 +416,14 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         let mut per_mode = String::new();
         for (mode, _, st, cpu, wall) in &modes {
             per_mode.push_str(&format!(
-                "  {mode} path: drawn {} of {} sections, {} quads; record CPU median {cpu:.3} ms (two layers), submission wall {wall:.1} ms per frame at {W}x{H} on lavapipe (software: indicative only)\n",
+                "  {mode} path: drawn {} of {} sections, {} quads; record CPU median {cpu:.3} ms (two layers), submission wall {wall:.1} ms per frame (the GPU time of the real device is in the occlusion line)\n",
                 st[0].drawn, st[0].sections, st[0].quads
             ));
         }
         per_mode.push_str(&face_ab);
         if modes.len() == 2 {
             let differing = modes[0].1.rgba.chunks(4).zip(modes[1].1.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
-            per_mode.push_str(&format!("  gpu vs cpu picture: {differing} of {} pixels differ by more than 6\n", W * H));
+            per_mode.push_str(&format!("  gpu vs cpu picture: {differing} of {} pixels differ by more than 6\n", size().0 * size().1));
         }
         log.push_str(&format!(
             "{name}: lod distance {chunks} chunks (world {radius}), cover {cover_rd:?}: nodes {} (leaves + ancestors) sections {} (L0..L5 {by_level}), {} quads ({:.1} MB of quads), \
@@ -362,7 +437,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
         ));
         // the picture shows terrain (not just sky)
         let non_sky = (0..f.rgba.len() / 4).filter(|&i| (f.rgba[i * 4] as i32 - (SKY[0] * 255.0) as i32).abs() > 6 || (f.rgba[i * 4 + 2] as i32 - (SKY[2] * 255.0) as i32).abs() > 6).count();
-        assert!(non_sky > (W * H / 6) as usize, "{name}: terrain fills the lower picture ({non_sky} px)");
+        assert!(non_sky > (size().0 * size().1 / 6) as usize, "{name}: terrain fills the lower picture ({non_sky} px)");
     }
     std::fs::write(dir.join("report.txt"), &log).unwrap();
     eprintln!("{log}");

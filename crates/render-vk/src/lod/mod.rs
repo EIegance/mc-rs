@@ -15,8 +15,16 @@
 //! sections. Solid and water quads live in arenas of their own (the water pass is one or two draws, far to near). Without `drawIndirectCount` (or with
 //! `MC_LOD_CPU=1`) the L3 path stays: culling and sorting on the CPU, one instanced draw per section.
 //!
-//! **Not yet:** hierarchical-Z occlusion (render-vk has no depth pyramid; the terrain's occlusion is box-raster based on its own sections) and the fade-in
-//! (needs the view to keep a replaced node until the new one has faded in). The pass draws into a rendering scope the caller opened (colour + reverse-Z
+//! **LOD-G1 (occlusion, `shaders/lod_cull.wgsl` / `lod_hiz.wgsl`, on by default, `MC_LOD_NO_HIZ=1` turns it off):** the opaque pass is split in two. Phase 1 draws the
+//! sections that were seen last frame; the other sections that pass the frustum are candidates, and their boxes are rastered against the depth the frame holds
+//! at that point (the real terrain, drawn just before, and phase 1's sections) with a forced early depth test: a box with a passing fragment lights its
+//! section. Phase 2 (the same compute on a second set of buffers, between the two halves of the rendering scope) draws the lit candidates. The depth test
+//! of the hardware stands for a depth pyramid (the frame's depth image may be multisampled, scaled or not sampleable, which a pyramid would have to
+//! handle; the terrain's occlusion culling works the same way). Lossless: a box that fails everywhere lies behind surfaces that are already drawn, so every
+//! fragment of its section would fail the depth test; a wrong `seen` flag only costs a draw or a frame of lateness in the flags, never a missing section.
+//! A camera cut (a jump of [`cull::HIZ_CUT_BLOCKS`], a range change, a cleared renderer) draws every section first. The water layer is not tested.
+//!
+//! **Not yet:** the fade-in (needs the view to keep a replaced node until the new one has faded in). The pass draws into a rendering scope the caller opened (colour + reverse-Z
 //! depth, `LOAD` ops), like the particle pass.
 
 pub mod cull;
@@ -109,6 +117,19 @@ pub struct LodStats {
     pub dropped_uploads: u64,
     /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
     pub quads_all: u64,
+    /// LOD-G1: the opaque pass was two-phase, the sections that passed the other tests but were not seen last time (their boxes were rastered), and how many of
+    /// those the boxes found hidden (not drawn).
+    pub hiz: bool,
+    pub hiz_candidates: u32,
+    pub hiz_hidden: u32,
+}
+
+/// How a pass may break and reopen the rendering scope it records in (LOD-G1: the second phase is compute work, which cannot run inside one). `end` ends the
+/// scope on the pass' command buffer; `resume` opens it again on the same targets, keeping the colour and the depth (`LOAD`), with the multisampled
+/// targets resolved as the caller does.
+pub struct Scope<'a> {
+    pub end: &'a dyn Fn(),
+    pub resume: &'a dyn Fn(),
 }
 
 struct Arena {
@@ -146,6 +167,9 @@ impl Sec {
 #[derive(Clone, Default)]
 struct Plan {
     serial: u64,
+    /// LOD-G1: the pass is the first phase of a two-phase pass (`record` must finish it), and it is a retest frame.
+    hiz: bool,
+    retest: bool,
     /// (arena, first command, room for commands) of the arenas that have sections.
     parts: Vec<(u32, u32, u32)>,
 }
@@ -179,6 +203,12 @@ struct Inner {
     gpu_on: bool,
     /// Face culling of the opaque layer (LOD-G6; off only for A/B tests and `MC_LOD_NO_FACECULL=1`).
     face_cull: bool,
+    /// The occlusion test of the opaque layer (LOD-G1; off only for A/B tests and `MC_LOD_NO_HIZ=1`).
+    hiz: bool,
+    /// The last two-phase pass' camera and range, and the number of times the renderer was cleared (a change is a cut).
+    hiz_last: Option<((f64, f64, f64), f64, u64)>,
+    hiz_epoch: u64,
+    hiz_share: f32,
     /// The section table as the CPU keeps it, the slots changed since the last copy to the GPU, free and unused slots.
     shadow: Vec<[u32; ENTRY_WORDS]>,
     dirty: Vec<u32>,
@@ -329,6 +359,10 @@ impl LodRenderer {
             order: Vec::new(),
             gpu_on: gpu.is_some(),
             face_cull: std::env::var("MC_LOD_NO_FACECULL").map_or(true, |v| v != "1"),
+            hiz: std::env::var("MC_LOD_NO_HIZ").map_or(true, |v| v != "1"),
+            hiz_last: None,
+            hiz_epoch: 0,
+            hiz_share: std::env::var("MC_LOD_HIZ_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(cull::HIZ_SCREEN_SHARE),
             gpu,
             shadow: Vec::new(),
             dirty: Vec::new(),
@@ -399,6 +433,7 @@ impl LodRenderer {
             g.remove(k);
         }
         g.nodes.clear();
+        g.hiz_epoch += 1;
     }
 
     pub fn contains(&self, key: u64) -> bool {
@@ -424,6 +459,17 @@ impl LodRenderer {
     /// Switches the face culling of the opaque layer (LOD-G6; on by default). The picture is the same either way; off draws every face of a visible section.
     pub fn set_face_culling(&self, on: bool) {
         self.lock().face_cull = on;
+    }
+
+    /// Switches the occlusion test of the opaque layer (LOD-G1; on by default). The picture is the same either way.
+    pub fn set_hiz(&self, on: bool) {
+        self.lock().hiz = on;
+    }
+
+    /// Sets the share of the screen above which a candidate's box is not rastered (its section is drawn first); see [`cull::HIZ_SCREEN_SHARE`]. A small picture
+    /// needs a larger one.
+    pub fn set_hiz_share(&self, share: f32) {
+        self.lock().hiz_share = share;
     }
 
     /// Tests: the control words and commands of the last finished pass of `(slot, layer)` are kept in host memory from now on.
@@ -456,20 +502,25 @@ impl LodRenderer {
             return;
         }
         if let (true, Some(gpu)) = (g.gpu_on, g.gpu.as_ref()) {
-            let (tested, visible, quads, quads_all) = gpu.read_stats(slot, layer);
+            let (tested, visible, quads, quads_all, cand, cand_drawn) = gpu.read_stats(slot, layer);
             stats.sections = tested;
             stats.drawn = visible;
             stats.culled = tested.saturating_sub(visible);
             stats.quads = quads as u64;
             stats.quads_all = quads_all as u64;
+            stats.hiz = g.plans[slot % FRAME_SLOTS][layer.min(1)].hiz;
+            stats.hiz_candidates = cand;
+            stats.hiz_hidden = cand.saturating_sub(cand_drawn);
         }
     }
 
     /// The GPU-driven selection of one pass: records the table's changes and the compute passes into `cmd`, which must be **outside** a rendering scope
     /// (the frame's upload command buffer). Does nothing on the CPU path. The draws of [`LodRenderer::record`] with the same `slot`, `serial` and layer
     /// (in the same frame) use what this made; a pass that was not prepared draws nothing.
-    pub fn prepare(&self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>) -> Result<(), VkError> {
-        self.lock().prepare(cmd, slot, serial, p)
+    ///
+    /// `hiz`: the caller will give [`LodRenderer::record`] a [`Scope`], so the opaque layer may be drawn in two phases (LOD-G1).
+    pub fn prepare(&self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
+        self.lock().prepare(cmd, slot, serial, p, hiz)
     }
 
     /// Records one pass into `cmd`, which must be inside a rendering scope with colour of `color_format` / `samples` and the reverse-Z depth
@@ -486,17 +537,19 @@ impl LodRenderer {
         samples: vk::SampleCountFlags,
         p: &DrawParams<'_>,
         atlas: Option<(vk::ImageView, u64)>,
+        scope: Option<&Scope<'_>>,
     ) -> Result<LodStats, VkError> {
-        self.lock().record(cmd, slot, serial, extent, color_format, samples, p, atlas)
+        self.lock().record(cmd, slot, serial, extent, color_format, samples, p, atlas, scope)
     }
 
     /// [`LodRenderer::prepare`] in the frame's upload command buffer, then [`LodRenderer::record`] inside the emulator's frame.
     pub fn draw_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, p: &DrawParams<'_>, atlas: Option<(vk::ImageView, u64)>) -> LodStats {
-        if let Err(e) = self.prepare(nf.upload_cmd, nf.target.slot, nf.serial, p) {
+        if let Err(e) = self.prepare(nf.upload_cmd, nf.target.slot, nf.serial, p, true) {
             eprintln!("[render-vk] lod: the selection could not be recorded: {e}");
             return LodStats::default();
         }
-        match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas) {
+        let scope = Scope { end: &|| nf.end_scope(), resume: &|| nf.resume_scope() };
+        match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas, Some(&scope)) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("[render-vk] lod: the pass could not be recorded: {e}");
@@ -836,7 +889,7 @@ impl Inner {
         Ok(copies)
     }
 
-    fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>) -> Result<(), VkError> {
+    fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
         if !self.gpu_active() {
             return Ok(());
         }
@@ -859,6 +912,21 @@ impl Inner {
         let (cam_floor, cam_frac) = pass::split_camera(p.cam);
         let live = &self.gpu_live[layer];
         let segs = cull::segments(live);
+        // LOD-G1: the opaque layer in two phases; a cut (the camera jumped, the range changed, the renderer was cleared) draws every section first
+        let mut hiz_pass = cull::HizPass::default();
+        if hiz && self.hiz && layer == 0 && self.gpu.as_ref().is_some_and(|g| g.hiz_capable()) {
+            let cut = match self.hiz_last {
+                Some((cam, range, epoch)) => {
+                    let (dx, dy, dz) = (cam.0 - p.cam.0, cam.1 - p.cam.1, cam.2 - p.cam.2);
+                    dx * dx + dy * dy + dz * dz > cull::HIZ_CUT_BLOCKS * cull::HIZ_CUT_BLOCKS || range != p.max_distance || epoch != self.hiz_epoch
+                }
+                None => true,
+            };
+            self.hiz_last = Some((p.cam, p.max_distance, self.hiz_epoch));
+            hiz_pass = cull::HizPass { phase: 1, retest: cut || serial.is_multiple_of(cull::HIZ_RETEST_EVERY), cut, retest_boxes: false, share: self.hiz_share, clip: cull::reverse_z_clip(&p.proj, &p.model_view) };
+        } else if layer == 0 {
+            self.hiz_last = None;
+        }
         let cull_pass = CullPass {
             planes: frustum.planes().map(|pl| pl.map(|v| v as f32)),
             cam_floor,
@@ -870,9 +938,12 @@ impl Inner {
             select: self.select,
             segs,
             face_cull: self.face_cull,
+            hiz: hiz_pass.clone(),
         };
         self.plans[frame_slot][layer] = Plan {
             serial,
+            hiz: hiz_pass.phase == 1,
+            retest: hiz_pass.retest,
             parts: live.iter().enumerate().take(MAX_LAYER_ARENAS).filter(|(_, &n)| n > 0).map(|(a, _)| (a as u32, segs[a][0], segs[a][1])).collect(),
         };
         if let Some(g) = self.gpu.as_mut() {
@@ -892,6 +963,7 @@ impl Inner {
         samples: vk::SampleCountFlags,
         p: &DrawParams<'_>,
         atlas: Option<(vk::ImageView, u64)>,
+        scope: Option<&Scope<'_>>,
     ) -> Result<LodStats, VkError> {
         self.release(serial);
         let mut stats = self.stats();
@@ -918,22 +990,50 @@ impl Inner {
             let frame_slot = slot % FRAME_SLOTS;
             let plan = self.plans[frame_slot][layer].clone();
             let g = self.gpu.as_ref().expect("the GPU path");
-            let (tested, visible, quads, quads_all) = g.read_stats(frame_slot, layer);
+            let (tested, visible, quads, quads_all, cand, cand_drawn) = g.read_stats(frame_slot, layer);
             stats.sections = tested;
             stats.drawn = visible;
             stats.culled = tested.saturating_sub(visible);
             stats.quads = quads as u64;
             stats.quads_all = quads_all as u64;
+            stats.hiz_candidates = cand;
+            stats.hiz_hidden = cand.saturating_sub(cand_drawn);
             if plan.serial != serial || plan.parts.is_empty() {
                 return Ok(stats);
             }
-            let (cmds, ctl) = g.draw_buffers(frame_slot, layer);
+            let two_phase = plan.hiz && scope.is_some();
+            stats.hiz = two_phase;
+            let (cmds, ctl) = g.draw_buffers(frame_slot, layer, false);
             let d = self.device.raw();
             bind_common(d, self.layout, self.set);
             unsafe {
                 for &(arena, base, n) in &plan.parts {
                     d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer], &[0]);
                     d.cmd_draw_indirect_count(cmd, cmds, base as u64 * cull::CMD_BYTES, ctl, (cull::CTL_TOTALS + arena as usize) as u64 * 4, n, cull::CMD_BYTES as u32);
+                }
+            }
+            if plan.hiz {
+                // (a first phase without a scope to break cannot be finished: `prepare` is only told `hiz` by the callers that give one)
+                let Some(scope) = scope else {
+                    eprintln!("[render-vk] lod: a two-phase pass was prepared but recorded without a scope; its candidates are not drawn");
+                    return Ok(stats);
+                };
+                let g = self.gpu.as_mut().expect("the GPU path");
+                // the candidates' boxes against the depth now in the frame, then the compute of the second phase between the halves of the scope
+                g.record_boxes(cmd, frame_slot, layer, color_format, samples, false)?;
+                (scope.end)();
+                g.record_second(cmd, frame_slot, layer);
+                (scope.resume)();
+                bind_common(d, self.layout, self.set);
+                let (cmds2, ctl2) = g.draw_buffers(frame_slot, layer, true);
+                unsafe {
+                    for &(arena, base, n) in &plan.parts {
+                        d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer], &[0]);
+                        d.cmd_draw_indirect_count(cmd, cmds2, base as u64 * cull::CMD_BYTES, ctl2, (cull::CTL_TOTALS + arena as usize) as u64 * 4, n, cull::CMD_BYTES as u32);
+                    }
+                }
+                if plan.retest {
+                    g.record_boxes(cmd, frame_slot, layer, color_format, samples, true)?;
                 }
             }
             return Ok(stats);
@@ -952,6 +1052,7 @@ impl Inner {
             select: self.select,
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
+            hiz: cull::HizPass::default(),
         };
         let max2 = p.max_distance * p.max_distance;
         let mut order = std::mem::take(&mut self.order);
@@ -1081,6 +1182,9 @@ mod tests {
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
         assert_eq!(UNIFORM_SIZE, 9456);
+        // the cull block (LOD-G1: the occlusion fields follow the arena segments)
+        assert_eq!(cull::CULL_UNIFORM_BYTES, 560);
+        assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default() }.to_bytes().len(), 560);
         // the window lanes: after proj, mv, fog colour, fog, misc, cam
         let at = 128 + 16 * 6;
         assert_eq!(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()), -5);

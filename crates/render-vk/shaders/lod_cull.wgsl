@@ -7,6 +7,18 @@
 // The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]; mw = level | solid arena << 4 |
 // water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0).
 // binof[slot] = NONE, or key | face mask << 16.
+//
+// LOD-G1 (occlusion, opaque layer, `u.hiz.x` = the phase; 0 = off: the dispatches above, once). The pass is run twice on two sets of buffers:
+//   phase 1  cs_cull as before, but a section that passes every test and was not seen last time (`seen`) is a candidate: its box (grown by `occ.x` blocks) goes to
+//            `boxes_b` and it is not binned. A section whose box crosses the near plane or covers over `occ.y` of the screen (the raster cannot judge it), and every
+//            section on a cut frame, is drawn first. The sections drawn first are drawn (scan, scatter, draw) ...
+//   (boxes)  ... then the candidates' boxes are rastered against the depth in the frame with a forced early depth test (lod_hiz.wgsl): a box with a passing fragment
+//            sets `cand_vis[slot]`.
+//   phase 2  cs_cull again on the second set: only the slots with `cand_vis` pass (the same tests again), they get their `seen` flag and are binned, scanned,
+//            scattered and drawn.
+//   On a retest frame the sections drawn first (but not the forced ones) lose their flag and their boxes go to `boxes_a`; after phase 2 they are rastered
+//   against the final depth, which gives the flag back to those still visible.
+// ctl: STATS+4 / +8 hold the two box draws' VkDrawIndirectCommand (36, instances, 0, 0); the instance counts are counted here.
 
 struct CullU {
     // inward, normalised, camera-relative: inside when dot(n, p) + d >= 0
@@ -25,6 +37,19 @@ struct CullU {
     cover: vec4<i32>,
     // per arena: x = first command of its segment, y = the segment's room
     segs: array<vec4<u32>, 16>,
+    // LOD-G1: x = phase (0 off, 1, 2), y = retest frame, z = cut, w = the retest boxes are drawn (lod_hiz.wgsl)
+    hiz: vec4<u32>,
+    // projection * model-view with the reverse-Z depth, camera-relative
+    clip: mat4x4<f32>,
+    // box growth in blocks, the share of the screen above which a box counts as unjudgeable
+    occ: vec4<f32>,
+}
+
+struct Box {
+    lo: vec3<f32>,
+    flag: u32,
+    hi: vec3<f32>,
+    quads: u32,
 }
 
 @group(0) @binding(0) var<storage, read> table: array<u32>;
@@ -34,6 +59,11 @@ struct CullU {
 @group(0) @binding(4) var<uniform> u: CullU;
 // the ready-node hash (lod/cull.rs NodeSet): two words a cell
 @group(0) @binding(5) var<storage, read> nodes: array<u32>;
+// LOD-G1: the flags of the slots drawn last time, the candidates the boxes lit, the candidates' boxes and the retest boxes
+@group(0) @binding(6) var<storage, read_write> seen: array<u32>;
+@group(0) @binding(7) var<storage, read_write> cand_vis: array<u32>;
+@group(0) @binding(8) var<storage, read_write> boxes_b: array<Box>;
+@group(0) @binding(9) var<storage, read_write> boxes_a: array<Box>;
 
 const NONE: u32 = 0xFFFFFFFFu;
 const BINS: u32 = 64u;
@@ -43,6 +73,8 @@ const OFFSETS: u32 = 1024u;
 const CURSORS: u32 = 2048u;
 const TOTALS: u32 = 3072u;
 const STATS: u32 = 3088u;
+const CAND: u32 = 3092u;
+const RETEST: u32 = 3096u;
 const MARGIN: f32 = 0.25;
 const NODE_MASK: u32 = 32767u;
 const MAX_PROBES: u32 = 512u;
@@ -213,6 +245,11 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.misc.x) {
         return;
     }
+    let phase = u.hiz.x;
+    if (phase == 2u && cand_vis[i] == 0u) {
+        binof[i] = NONE;
+        return;
+    }
     let h = i * ENTRY;
     let mw = table[h + 3u];
     var count = table[h + 5u];
@@ -225,7 +262,9 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         binof[i] = NONE;
         return;
     }
-    atomicAdd(&ctl[STATS], 1u);
+    if (phase != 2u) {
+        atomicAdd(&ctl[STATS], 1u);
+    }
     let size = f32(32u << (mw & 15u));
     let origin = vec3<i32>(bitcast<i32>(table[h]), bitcast<i32>(table[h + 1u]), bitcast<i32>(table[h + 2u]));
     let lo = vec3<f32>(origin - u.cam_floor.xyz) - u.cam_frac.xyz;
@@ -262,6 +301,51 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (u.selu.x != 0u && !keeps_node(mw & 15u, origin.x >> (5u + (mw & 15u)), origin.z >> (5u + (mw & 15u)))) {
         binof[i] = NONE;
         return;
+    }
+    if (phase == 1u) {
+        // the box and its projection
+        let e = u.occ.x;
+        let blo = lo - vec3<f32>(e);
+        let bhi = hi + vec3<f32>(e);
+        var forced = false;
+        var mn = vec2<f32>(1.0e30);
+        var mx = vec2<f32>(-1.0e30);
+        for (var c = 0u; c < 8u; c++) {
+            let p = vec3<f32>(select(blo.x, bhi.x, (c & 1u) != 0u), select(blo.y, bhi.y, (c & 2u) != 0u), select(blo.z, bhi.z, (c & 4u) != 0u));
+            let q = u.clip * vec4<f32>(p, 1.0);
+            // behind the eye, or across the near plane (reverse-Z: z' > w): the raster would miss the part in front of it
+            if (q.w < 0.001 || q.z > q.w * 0.999) {
+                forced = true;
+            } else {
+                let n = q.xy / q.w;
+                mn = min(mn, n);
+                mx = max(mx, n);
+            }
+        }
+        if (!forced) {
+            let w = max(min(mx.x, 1.0) - max(mn.x, -1.0), 0.0);
+            let hh = max(min(mx.y, 1.0) - max(mn.y, -1.0), 0.0);
+            if (w * hh * 0.25 > u.occ.y) {
+                forced = true;
+            }
+        }
+        let cut = u.hiz.z != 0u;
+        let was_seen = seen[i] != 0u;
+        if (!(forced || cut || was_seen)) {
+            let pb = atomicAdd(&ctl[CAND + 1u], 1u);
+            boxes_b[pb] = Box(blo, i, bhi, count);
+            binof[i] = NONE;
+            return;
+        }
+        if (forced) {
+            seen[i] = 1u;
+        } else if (u.hiz.y != 0u) {
+            seen[i] = 0u;
+            let pr = atomicAdd(&ctl[RETEST + 1u], 1u);
+            boxes_a[pr] = Box(blo, i, bhi, count);
+        }
+    } else if (phase == 2u) {
+        seen[i] = 1u;
     }
     var bin = min(u32(sqrt(d2) / u.range.y * f32(BINS)), BINS - 1u);
     if (u.misc.y != 0u) {
