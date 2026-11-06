@@ -4,7 +4,7 @@
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::entity::Entity;
-use mc_server::Server;
+use crate::Server;
 
 fn server() -> Server {
     let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);

@@ -62,6 +62,8 @@ pub mod far_ring;
 mod far_ring_tests;
 #[cfg(test)]
 mod fix_traveller_tests;
+#[cfg(test)]
+mod portal_death_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
