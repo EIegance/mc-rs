@@ -56,6 +56,19 @@ fn stand_in_portal(server: &mut Server, idx: usize, block: i32) {
     });
 }
 
+/// One tick of the client's play: a position packet (11) at `at`, as the client sends it every tick, alive or dead (`handleFlying`
+/// moves a dead player too; it is what touches the portal block).
+fn client_tick(server: &mut Server, idx: usize, at: (f64, f64, f64)) {
+    let mut pkt = vec![11u8];
+    for v in [at.0, at.1, at.1 + 1.62, at.2] {
+        pkt.extend_from_slice(&v.to_be_bytes());
+    }
+    pkt.push(1);
+    let t = server.net().ticks + 1;
+    server.queue_incoming(idx, t, pkt);
+    server.tick();
+}
+
 fn count_sent(server: &mut Server, idx: usize, id: i32) -> usize {
     server.net().players[idx].sent.iter().filter(|s| s.id as i32 == id).count()
 }
@@ -74,15 +87,17 @@ fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
         }
     }
     stand_in_portal(&mut server, idx, block);
+    let (_, _, x, y, z, _, _) = player_info(&mut server, idx);
+    let at = (x, y, z);
     for _ in 0..3 {
-        server.tick();
+        client_tick(&mut server, idx, at);
     }
     let before = player_info(&mut server, idx);
     assert!(before.5 || block == 119, "the player stands in the nether portal: {before:?}");
     let t = server.net().ticks + 1;
     assert!(server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
     for _ in 0..wait {
-        server.tick();
+        client_tick(&mut server, idx, at);
     }
     let dead = player_info(&mut server, idx);
     // (vanilla: the portal's timer or touch still changes a dead player's dimension; the player is then in limbo there)
