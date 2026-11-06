@@ -119,7 +119,7 @@ pub fn decode_sections(raw: &[u8], count: usize, has_sky: bool) -> Result<Vec<(i
         if flags & 1 != 0 {
             s.add = Some(take(2048)?.to_vec());
         }
-        s.recount_blocks();
+        s.recount_blocks_from_server();
         out.push((sy, s));
     }
     Ok(out)

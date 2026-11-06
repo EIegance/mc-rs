@@ -89,7 +89,7 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
     let mut tiles: Vec<[u32; 4]> = vec![[0, 0, 0, 0]];
     let mut slot_of: HashMap<(i32, i32), u32> = HashMap::new();
     for id in 1..4096i32 {
-        let Some(br) = crate::block_render_table::by_id(id) else { continue };
+        let Some(br) = crate::backport_blocks::render(id) else { continue };
         for meta in 0..16i32 {
             for face in 0..6i32 {
                 let idx = br.sprite_index(face, meta);

@@ -1704,6 +1704,20 @@ def world_bpglass():
 WORLDS["bpglass"] = (world_bpglass, (12, 4, 4))
 
 
+def world_ctmedge():
+    """CTM-EDGE (2026-11-06, `tools/scripts/ctm_edge_shots.py`): rows of 4 joined stained glass blocks on a dark spruce floor: white (x 10..13, z 10),
+    light blue (x 10..13, z 13) and a 4 x 2 wall of white glass (x 10..13, y 4..5, z 16)."""
+    w = World()
+    w.fill(6, 3, 6, 18, 3, 20, 5, 1)
+    w.fill(10, 4, 10, 13, 4, 10, 201, 0)
+    w.fill(10, 4, 13, 13, 4, 13, 201, 3)
+    w.fill(10, 4, 16, 13, 5, 16, 201, 0)
+    return w
+
+
+WORLDS["ctmedge"] = (world_ctmedge, (8, 4, 6))
+
+
 def _mob():
     return dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
                 PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))

@@ -116,6 +116,22 @@ pub fn make_variant_filled(src: &[u32], w: i32, k: u8) -> Vec<u32> {
     make_variant_with(src, w, k, true)
 }
 
+/// The background of a filled tint: the pixel value that most of the interior (inside the border ring) has, when it is at least half of it. The 1.12
+/// stained glass textures are a flat translucent colour (102 / 255 alpha) with a few lighter streak pixels, some of them in the column / row next to the
+/// border; `None` for a tint without such a flat background (a gradient or a pattern: the border then copies the nearest pixel).
+pub fn flat_background(src: &[u32], w: i32, b: i32) -> Option<u32> {
+    let mut counts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for py in b..w - b {
+        for px in b..w - b {
+            *counts.entry(src[(py * w + px) as usize]).or_default() += 1;
+        }
+    }
+    let total = ((w - 2 * b) * (w - 2 * b)) as u32;
+    // (the most frequent value; the larger value on a tie, so the answer does not depend on the hash order)
+    let (&v, &n) = counts.iter().max_by_key(|(&v, &n)| (n, v))?;
+    (n * 2 >= total).then_some(v)
+}
+
 fn make_variant_with(src: &[u32], w: i32, k: u8, fill: bool) -> Vec<u32> {
     assert_eq!(src.len(), (w * w) as usize, "a square tile");
     let b = (w / 16).max(1);
@@ -123,9 +139,17 @@ fn make_variant_with(src: &[u32], w: i32, k: u8, fill: bool) -> Vec<u32> {
     let along_left = |p: i32| 2 * b - 1 - p;
     let along_right = |p: i32| 2 * (w - b) - 1 - p;
     let mut out = src.to_vec();
-    // (a removed border pixel: clear, or the tint of the nearest pixel inside the border)
+    let background = if fill { flat_background(src, w, b) } else { None };
+    // (a removed border pixel: clear, or the tint of the nearest pixel inside the border; where the tint has a flat background the pixel is that
+    // background, so a streak pixel next to the border is not copied into the border: two blocks side by side would show it two pixels wide)
     let gone = |px: i32, py: i32| -> u32 {
-        if fill { src[(py.clamp(b, w - b - 1) * w + px.clamp(b, w - b - 1)) as usize] } else { 0 }
+        if !fill {
+            0
+        } else if let Some(bg) = background {
+            bg
+        } else {
+            src[(py.clamp(b, w - b - 1) * w + px.clamp(b, w - b - 1)) as usize]
+        }
     };
     for py in 0..w {
         for px in 0..w {
@@ -296,6 +320,104 @@ mod tests {
         }
         let v = make_variant_filled(&big, 32, 15);
         assert!(v.iter().all(|&p| p == 0x80112233), "all joined: the tint everywhere");
+    }
+
+    /// The 1.12 stained glass look: a flat translucent background with a few lighter streak pixels, one of them in the column next to the border
+    /// ring. A joined side is the background there: copying the streak pixel into the ring would show it two pixels wide (CTM-EDGE, user 2026-11-06).
+    #[test]
+    fn a_joined_border_pixel_is_the_background_not_a_copy_of_a_streak_pixel() {
+        let bg = 0x6600_8000 | 0xff_ffff;
+        let streak = 0x8300_8000 | 0xff_ffff;
+        let ring = 0xb400_0000 | 0xff_ffff;
+        for w in [16usize, 32] {
+            let b = w / 16;
+            let mut t = vec![bg; w * w];
+            for y in 0..w {
+                for x in 0..w {
+                    if x < b || y < b || x >= w - b || y >= w - b {
+                        t[y * w + x] = ring;
+                    }
+                }
+            }
+            // streak pixels right inside the border on every side (the 16 px texture has them at column 14 rows 9 and 10, column 1, row 14, row 1)
+            let (e, n) = (w - b - 1, w / 2);
+            for i in 0..2 {
+                t[(n + i) * w + e] = streak;
+                t[(n + i) * w + b] = streak;
+                t[e * w + n + i] = streak;
+                t[b * w + n + i] = streak;
+            }
+            for k in valid_keys() {
+                let v = make_variant_filled(&t, w as i32, k);
+                for (bit, xs, ys) in [(LEFT, 0..b, b..w - b), (RIGHT, w - b..w, b..w - b), (UP, b..w - b, 0..b), (DOWN, b..w - b, w - b..w)] {
+                    if k & bit == 0 {
+                        continue;
+                    }
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            assert_eq!(v[y * w + x], bg, "w {w} key {k:02x}: joined border pixel ({x}, {y})");
+                        }
+                    }
+                }
+                // the streak pixels themselves stay where the sprite has them
+                for i in 0..2 {
+                    assert_eq!(v[(n + i) * w + e], streak, "w {w} key {k:02x}: streak (right)");
+                    assert_eq!(v[e * w + n + i], streak, "w {w} key {k:02x}: streak (bottom)");
+                }
+            }
+        }
+        // no flat background (every interior pixel differs): the nearest interior pixel is copied, as before
+        assert_eq!(flat_background(&noisy(16), 16, 1), None);
+        assert_eq!(flat_background(&stained(0x112233), 16, 1), Some(0x8011_2233));
+    }
+
+    /// The backports' real stained glass textures (`vendor-private/backports`, the user's assets; skipped without them): every tile the game builds for
+    /// each of the 16 colours has the background colour on every joined side, and the sprite's own interior and unjoined border. Set `CTM_DUMP=<dir>`
+    /// to write the alpha of every tile as text.
+    #[test]
+    fn the_real_stained_glass_tiles_have_the_flat_background_on_every_joined_side() {
+        let root = std::env::var("MC_BACKPORTS").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor-private/backports"));
+        let mut checked = 0;
+        for name in crate::backport_blocks::stained_glass_sprites() {
+            let Some(l) = crate::atlas::load_sprite_file(&root.join(format!("textures/blocks/{name}.png"))) else { continue };
+            let (w, src) = (l.width, &l.frames[0]);
+            let wi = w as usize;
+            let b = (wi / 16).max(1);
+            let bg = flat_background(src, w, b as i32).unwrap_or_else(|| panic!("{name}: no flat background"));
+            assert_eq!(bg >> 24, 102, "{name}: the background is 40 % opaque");
+            for k in valid_keys() {
+                let v = make_variant_filled(src, w, k);
+                for y in 0..wi {
+                    for x in 0..wi {
+                        let hc = (x < b && k & LEFT != 0) || (x >= wi - b && k & RIGHT != 0);
+                        let vc = (y < b && k & UP != 0) || (y >= wi - b && k & DOWN != 0);
+                        let corner = (x < b || x >= wi - b) && (y < b || y >= wi - b);
+                        if !corner && (hc || vc) {
+                            assert_eq!(v[y * wi + x], bg, "{name} tile {k:02x}: ({x}, {y}) should be the background");
+                        }
+                        if corner && hc && vc {
+                            let dot = (y < b && x < b && k & DOT_UL != 0) || (y < b && x >= wi - b && k & DOT_UR != 0) || (y >= wi - b && x < b && k & DOT_DL != 0) || (y >= wi - b && x >= wi - b && k & DOT_DR != 0);
+                            assert_eq!(v[y * wi + x], if dot { src[y * wi + x] } else { bg }, "{name} tile {k:02x}: corner ({x}, {y})");
+                        }
+                        // (an interior pixel is the sprite's own)
+                        if (b..wi - b).contains(&x) && (b..wi - b).contains(&y) {
+                            assert_eq!(v[y * wi + x], src[y * wi + x], "{name} tile {k:02x}: interior ({x}, {y})");
+                        }
+                    }
+                }
+                if let Ok(dir) = std::env::var("CTM_DUMP") {
+                    let mut text = String::new();
+                    for y in 0..wi {
+                        text.push_str(&(0..wi).map(|x| format!("{:3}", v[y * wi + x] >> 24)).collect::<Vec<_>>().join(" "));
+                        text.push('\n');
+                    }
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}_{k:02x}.txt")), text);
+                }
+            }
+            checked += 1;
+        }
+        eprintln!("checked the tiles of {checked} real stained glass colours");
     }
 
     /// A tile of distinct pixels (every pixel tells where it came from), `w` x `w`.

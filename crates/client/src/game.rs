@@ -601,6 +601,8 @@ pub struct Game {
     live_gen: (u64, u64),
     /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
     leaf_gen: u64,
+    /// `mc_core::bp_ext::render::generation()` as the sections were last meshed under.
+    bp_render_gen: u32,
     /// GFXFIX-2: the `biome_blend::generation` this game has meshed with.
     blend_gen: u64,
     /// SOD-5: the `vk_backend::vertex_palette_generation` this game has meshed with (the terrain drops its sections when the vertex form changes).
@@ -915,6 +917,7 @@ impl Game {
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
+            bp_render_gen: mc_core::bp_ext::render::generation(),
             blend_gen: crate::biome_blend::generation(),
             palette_gen: crate::vk_backend::vertex_palette_generation(),
             solid_gen: crate::vk_backend::solid_split_generation(),
@@ -1513,6 +1516,12 @@ impl Game {
         let leaf_gen = crate::leaf_cull::generation();
         if leaf_gen != self.leaf_gen {
             self.leaf_gen = leaf_gen;
+            remesh = true;
+        }
+        // the backports the mesher reads changed (a server's announcement after the first chunks of a join): the sections meshed before it are meshed again
+        let bp_gen = mc_core::bp_ext::render::generation();
+        if bp_gen != self.bp_render_gen {
+            self.bp_render_gen = bp_gen;
             remesh = true;
         }
         // GFXFIX-2: the biome blend radius changed (Video > Biome Blend): every section is meshed again with the new square
