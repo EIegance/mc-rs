@@ -168,6 +168,13 @@ pub fn transport() -> (u8, u32) {
     engine::HOST.lock().unwrap().as_ref().map_or((0, 0), |e| e.shared.transport())
 }
 
+/// The "audio" section of the flight recorder (`crate::audio_stats`): the device, mixer and voice engine counters.
+pub fn audio_report() -> String {
+    let mixer = crate::sound::with(|e| e.voice_mixer()).flatten();
+    let host = engine::HOST.lock().unwrap();
+    crate::audio_stats::report(mixer.as_deref().map(|m| &m.stats), host.as_ref().map(|e| &e.shared.stats))
+}
+
 /// The engine tried to open the microphone and could not.
 pub fn mic_failed() -> bool {
     engine::HOST.lock().unwrap().as_ref().is_some_and(|e| e.shared.mic_ok() == Some(false))

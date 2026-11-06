@@ -12,6 +12,7 @@
 //! other Rust players of a server (`MCRS|Skin`, an extension) unless `--no-share-skin` is given.
 
 mod alloc_count;
+mod audio_stats;
 mod anim_lazy;
 mod animal_models;
 mod atlas;
@@ -2658,6 +2659,7 @@ impl App {
         let _ = writeln!(s, "environment: {}", env.join(" "));
         let _ = writeln!(s, "integrated server: {}", self.integrated.is_some());
         let _ = writeln!(s, "timer resolution: {}", mc_server::win_timer::resolution_text());
+        let _ = writeln!(s, "{}", voice::audio_report());
         match self.game.as_ref() {
             Some(g) => {
                 let _ = writeln!(s, "game: {}", g.phase_state());

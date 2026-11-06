@@ -64,6 +64,8 @@ pub struct Shared {
     speaking: Mutex<HashSet<String>>,
     /// 0 the microphone was not tried yet, 1 it is open, 2 it could not be opened.
     mic_state: AtomicU8,
+    /// Debug counters (the flight recorder's audio section).
+    pub stats: crate::audio_stats::EngineStats,
 }
 
 impl Shared {
@@ -168,7 +170,9 @@ impl Engine {
             prefs_gen: AtomicU64::new(0),
             speaking: Mutex::new(HashSet::new()),
             mic_state: AtomicU8::new(0),
+            stats: Default::default(),
         });
+        crate::audio_stats::global().engine_starts.fetch_add(1, Ordering::Relaxed);
         let s2 = shared.clone();
         let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(s2, mixer)).ok();
         Engine { shared, thread }
@@ -181,6 +185,7 @@ impl Drop for Engine {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        crate::audio_stats::global().engine_stops.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -193,6 +198,12 @@ struct Speaker {
     group: bool,
     /// The last frame was a whisper: the volume falls over the whisper range.
     whisper: bool,
+}
+
+/// Whether a decoded frame goes to the mixer. A concealed frame (a lost packet nothing could recover) is silence made up by the decoder: pushed, it
+/// would be a step from the speech to zero; left out, the mixer's stream runs dry and fades the speech out (and in again with the next frame).
+pub fn pushes(kind: FrameKind) -> bool {
+    !matches!(kind, FrameKind::Silence | FrameKind::Concealed)
 }
 
 /// The listener's choice for a player (by name); the default for a player not in the table.
@@ -254,11 +265,21 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut last_sent_ms: Option<u64> = None;
     let mut prefs: HashMap<String, Pref> = HashMap::new();
     let mut prefs_gen = u64::MAX;
+    let mut was_key = false;
+    let mut watch = AudioWatch::default();
     while !shared.stop.load(Ordering::Relaxed) {
+        let pass = Instant::now();
         let mut s = shared.settings.lock().unwrap().clone();
         let key = shared.key_down.load(Ordering::Relaxed);
         let whisper = shared.whisper_down.load(Ordering::Relaxed);
         let now_ms = t0.elapsed().as_millis() as u64;
+        // (the key's edges, for the flight recorder: a pop that lines up with one is not in the samples)
+        if key != was_key {
+            was_key = key;
+            let c = if key { &shared.stats.ptt_presses } else { &shared.stats.ptt_releases };
+            c.fetch_add(1, Ordering::Relaxed);
+            crate::flight::event("voice", format_args!("key {} (mic open {}x, output streams {})", if key { "down" } else { "up" }, shared.stats.mic_opens.load(Ordering::Relaxed), mixer.as_ref().map_or(0, |m| m.stream_count())));
+        }
 
         // the session of the game connection: a new Hello builds the link (the old one is dropped with its streams), no session drops it
         {
@@ -297,6 +318,8 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
                     shared.mic_state.store(1, Ordering::Relaxed);
+                    shared.stats.mic_opens.fetch_add(1, Ordering::Relaxed);
+                    crate::flight::event("voice", format_args!("microphone opened: {} ({} Hz)", m.name, m.rate));
                     capture = Capture::new(s.capture_config(m.rate)).map_err(|e| eprintln!("[voice] cannot create the encoder: {e}")).ok();
                     mic = Some(m);
                 }
@@ -324,7 +347,19 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             }
             while let Some(r) = c.next_frame(key, false) {
                 shared.level_x10.store((r.level_db.max(-120.0) * 10.0) as i32, Ordering::Relaxed);
+                match r.event {
+                    mc_voice::gate::GateEvent::Start => {
+                        shared.stats.gate_starts.fetch_add(1, Ordering::Relaxed);
+                        crate::flight::event("voice", format_args!("gate opened (level {:.1} dB)", r.level_db));
+                    }
+                    mc_voice::gate::GateEvent::End => {
+                        shared.stats.gate_ends.fetch_add(1, Ordering::Relaxed);
+                        crate::flight::event("voice", format_args!("gate closed"));
+                    }
+                    _ => {}
+                }
                 if let Some(p) = r.packet {
+                    shared.stats.packets.fetch_add(1, Ordering::Relaxed);
                     last_sent_ms = Some(now_ms);
                     // (V4: a whisper is a flag on the frame; the server relays it to the players within eight blocks)
                     let flags = if whisper { p.flags | FLAG_WHISPER } else { p.flags };
@@ -393,7 +428,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             let kind = stream.tick(t, &mut pcm);
             ticks_done += 1;
             shared.talking.store(stream.is_talking(), Ordering::Relaxed);
-            if kind != FrameKind::Silence && out.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
+            if pushes(kind) && out.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
                 out.push(&pcm);
             }
             for (eid, sp) in speakers.iter_mut() {
@@ -402,7 +437,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 // (a muted player's voice is still decoded, so the stream stays in step, but nothing reaches the mixer)
                 let name = name_for(*eid, &places, &names);
                 let playable = places.contains_key(eid) || sp.group;
-                if kind != FrameKind::Silence && playable && name.is_none_or(|n| !pref_of(&prefs, n).muted) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
+                if pushes(kind) && playable && name.is_none_or(|n| !pref_of(&prefs, n).muted) && sp.ring.len() < FRAME_SAMPLES * MAX_OUT_FRAMES {
                     sp.ring.push(&pcm);
                 }
             }
@@ -442,6 +477,14 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         });
         *shared.heard.lock().unwrap() = heard;
         *shared.speaking.lock().unwrap() = speaking;
+        let took = pass.elapsed().as_millis() as u32;
+        crate::audio_stats::MixerStats::max_u32(&shared.stats.loop_max_ms, took);
+        if took > 30 {
+            shared.stats.loop_slow.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(m) = &mixer {
+            watch.look(&m.stats, now_ms);
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     if let Some(m) = &mixer {
@@ -449,6 +492,39 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         for (eid, _) in speakers.drain() {
             m.close_stream(eid as i64);
         }
+    }
+}
+
+/// Notices when the output side's counters moved (a late callback, an underrun, a step in the voice signal, a long wait for the mixer's lock) and
+/// puts one line about it in the flight recorder's events, at most one per 200 ms, so a record shows what happened next to the key presses.
+#[derive(Default)]
+struct AudioWatch {
+    seen: [u64; 5],
+    last_ms: u64,
+}
+
+impl AudioWatch {
+    fn look(&mut self, s: &crate::audio_stats::MixerStats, now_ms: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let cur = [s.cb_late.load(Relaxed) as u64, s.underrun_callbacks.load(Relaxed) as u64, s.voice_jumps.load(Relaxed) as u64, s.lock_waits_over_1ms.load(Relaxed) as u64, s.cb_slow.load(Relaxed) as u64];
+        if cur == self.seen || now_ms < self.last_ms + 200 {
+            return;
+        }
+        let d: Vec<u64> = cur.iter().zip(self.seen.iter()).map(|(c, p)| c - p).collect();
+        self.seen = cur;
+        self.last_ms = now_ms;
+        crate::flight::event(
+            "audio",
+            format_args!(
+                "late callbacks +{}, voice underrun callbacks +{}, voice steps over 0.1 +{} (largest {:.3}), mixer lock waits over 1 ms +{}, slow callbacks +{}",
+                d[0],
+                d[1],
+                d[2],
+                s.voice_jump_max_milli.load(Relaxed) as f32 / 1000.0,
+                d[3],
+                d[4]
+            ),
+        );
     }
 }
 
@@ -559,6 +635,11 @@ mod pop_tests {
 
     /// The left channel of the mixer for a push-to-talk mic that is held down on `keys` (frame ranges), on an open stream that stays open.
     fn run(device_rate: u32, mixer_rate: u32, keys: &[std::ops::Range<usize>], total: usize) -> Vec<f32> {
+        run_with(device_rate, mixer_rate, keys, total, &|k, n| mc_voice::synth::voice(k * n, n, 1.0).iter().map(|v| v + 0.15).collect())
+    }
+
+    /// [`run`] with any microphone: `mic(frame, samples per frame)`.
+    fn run_with(device_rate: u32, mixer_rate: u32, keys: &[std::ops::Range<usize>], total: usize, mic: &dyn Fn(usize, usize) -> Vec<f32>) -> Vec<f32> {
         let cfg = CaptureConfig { device_rate, gate: GateConfig { mode: Mode::PushToTalk, release_ms: 100, ..GateConfig::default() }, ..CaptureConfig::default() };
         let mut cap = Capture::new(cfg).unwrap();
         let mut stream = SpeakerStream::new().unwrap();
@@ -570,8 +651,7 @@ mod pop_tests {
         let mut pcm = [0.0f32; FRAME_SAMPLES];
         for k in 0..total {
             // the mic: a voice on a 0.15 DC offset, always running; the key decides what is sent
-            let mic: Vec<f32> = mc_voice::synth::voice(k * per_frame, per_frame, 1.0).iter().map(|v| v + 0.15).collect();
-            cap.push_samples(&mic);
+            cap.push_samples(&mic(k, per_frame));
             let key = keys.iter().any(|r| r.contains(&k));
             let now = k as u64 * 20;
             while let Some(r) = cap.next_frame(key, false) {
@@ -616,6 +696,26 @@ mod pop_tests {
         (starts, ends)
     }
 
+    /// Pressing the key with nothing to say (digital silence, or a quiet room on a microphone with a DC offset) is silence at the speakers: the
+    /// press itself makes no sound (user 2026-11-05: "it pops just by pressing the push to talk button").
+    #[test]
+    fn pressing_the_key_with_nothing_to_say_makes_no_sound_through_the_whole_pipeline() {
+        type Mic = dyn Fn(usize, usize) -> Vec<f32>;
+        let mics: [(&str, &Mic); 3] = [
+            ("silence", &|_, n| vec![0.0; n]),
+            ("dc offset", &|_, n| vec![0.3; n]),
+            ("room noise on an offset", &|k, n| (0..n).map(|i| 0.2 + 0.0006 * (((k * n + i) as f32 * 12.9898).sin() * 43758.547).fract()).collect()),
+        ];
+        for (dev, mix) in [(48_000u32, 48_000u32), (44_100, 48_000)] {
+            for (name, mic) in &mics {
+                let out = run_with(dev, mix, &[25..65, 110..150], 220, mic);
+                let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(peak < 0.01, "{name} {dev}/{mix}: the key press is audible: peak {peak}");
+                assert!(max_jump(&out) < 0.005, "{name} {dev}/{mix}: a step at the key: {}", max_jump(&out));
+            }
+        }
+    }
+
     #[test]
     fn a_talk_spurt_starts_and_ends_without_a_click_through_the_whole_pipeline() {
         for (dev, mix) in [(48_000u32, 48_000u32), (44_100, 48_000), (48_000, 44_100)] {
@@ -635,5 +735,54 @@ mod pop_tests {
                 assert!(j < 0.08, "{dev}/{mix}: click at the end: {j}");
             }
         }
+    }
+}
+
+/// The running engine with a microphone that is not one, and the test thread as the audio callback: key presses open no device, restart no
+/// stream and leave no step in the voice signal (the counters of `crate::audio_stats` say so).
+#[cfg(test)]
+mod ptt_tests {
+    use super::super::mic::{set_null_mic, NullMic};
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn key_presses_open_no_device_restart_no_stream_and_leave_no_step_in_the_output() {
+        set_null_mic(Some(NullMic::Offset(0.3)));
+        let mixer = Mixer::new(48_000);
+        let mut settings = Settings::from_words(&|_| None);
+        settings.enabled = true;
+        settings.mic_test = true;
+        let engine = Engine::start(settings.clone(), Some(mixer.clone()));
+        let presses = [300u64..700, 1200..1500, 1900..2000];
+        let mut out: Vec<f32> = Vec::new();
+        let mut buf = vec![0.0f32; 480 * 2];
+        let t0 = Instant::now();
+        let mut next = t0;
+        loop {
+            let ms = t0.elapsed().as_millis() as u64;
+            if ms > 3000 {
+                break;
+            }
+            engine.shared.set(settings.clone(), presses.iter().any(|r| r.contains(&ms)), false, 1.0);
+            mixer.fill(&mut buf);
+            out.extend(buf.iter().step_by(2));
+            next += Duration::from_millis(10);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let st = &engine.shared.stats;
+        let (opens, presses_seen, releases) = (st.mic_opens.load(Relaxed), st.ptt_presses.load(Relaxed), st.ptt_releases.load(Relaxed));
+        let (starts, ends) = (st.gate_starts.load(Relaxed), st.gate_ends.load(Relaxed));
+        let ms = &mixer.stats;
+        let streams = (ms.stream_opens.load(Relaxed), ms.stream_replaced.load(Relaxed), ms.stream_closes.load(Relaxed));
+        drop(engine);
+        set_null_mic(None);
+        // the key was pressed three times; the microphone was opened once and the output stream was never touched
+        assert_eq!((presses_seen, releases), (3, 3), "key edges seen");
+        assert_eq!((starts, ends), (3, 3), "talk spurts");
+        assert_eq!(opens, 1, "the microphone opens once per engine, not per key press");
+        assert_eq!(streams, (1, 0, 0), "one stream, never reopened");
+        assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.05), "a step in the output across a key press");
+        assert!(ms.voice_jump_max_milli.load(Relaxed) < 100, "voice signal step {}", ms.voice_jump_max_milli.load(Relaxed));
     }
 }

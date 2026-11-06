@@ -65,6 +65,10 @@ impl SpeakerStream {
             // (the decoder zeroed the frame; the next ones conceal from its state)
             return FrameKind::Concealed;
         }
+        // (a frame "recovered" from a packet that carried no FEC data comes out silent: it is a concealed one)
+        if mode == 1 && out.iter().all(|v| *v == 0.0) {
+            return FrameKind::Concealed;
+        }
         kind
     }
 
@@ -125,6 +129,50 @@ mod tests {
             pcm.extend_from_slice(&frame);
         }
         (kinds, pcm, s)
+    }
+
+    /// Holding the key with nothing to say, for a second and a half: the listener hears silence (user 2026-11-05: "it pops just by pressing the
+    /// push to talk button"). Before the fix the encoder's DTX keep-alives decoded to full scale after 200 ms.
+    #[test]
+    fn a_spurt_of_silence_or_of_room_noise_plays_as_silence() {
+        for (name, level) in [("zero", 0.0f32), ("dc offset", 0.3), ("room noise", 0.0006)] {
+            for dtx in [false, true] {
+                let mut enc = VoiceEncoder::new(24_000).unwrap();
+                enc.set_dtx(dtx);
+                let frames = 75usize;
+                let packets: Vec<(u32, u8, Vec<u8>)> = (0..frames)
+                    .map(|i| {
+                        let f: Vec<f32> = (0..FRAME_SAMPLES).map(|j| if level == 0.0006 { level * (((i * FRAME_SAMPLES + j) as f32 * 12.9898).sin() * 43758.547).fract() } else { level }).collect();
+                        (i as u32, if i + 1 == frames { FLAG_END } else { 0 }, enc.encode_vec(&f).unwrap())
+                    })
+                    .collect();
+                let (_, pcm, _) = play(&packets, &[], frames as u64 + 10);
+                // (a DC offset is a legitimate first frame of a spurt; after the encoder settles, nothing is left of it)
+                let loud = pcm.chunks_exact(FRAME_SAMPLES).enumerate().skip(6).filter(|(_, c)| c.iter().any(|v| v.abs() > 0.01)).map(|(i, _)| i).collect::<Vec<_>>();
+                assert!(loud.is_empty(), "{name}, dtx {dtx}: loud frames {loud:?}");
+            }
+        }
+    }
+
+    /// Speech, a pause longer than DTX waits for, speech again (a talker who holds the key): both halves are heard, the pause is silent.
+    #[test]
+    fn speech_after_a_pause_with_the_key_held_is_heard_without_a_burst() {
+        for dtx in [false, true] {
+            let mut enc = VoiceEncoder::new(24_000).unwrap();
+            enc.set_dtx(dtx);
+            let sig = synth::voice(0, 20 * FRAME_SAMPLES, 1.0);
+            let mut frames: Vec<Vec<f32>> = sig.chunks_exact(FRAME_SAMPLES).map(|c| c.to_vec()).collect();
+            frames.extend((0..40).map(|_| vec![0.0; FRAME_SAMPLES]));
+            frames.extend(sig.chunks_exact(FRAME_SAMPLES).map(|c| c.to_vec()));
+            let n = frames.len();
+            let packets: Vec<(u32, u8, Vec<u8>)> = frames.iter().enumerate().map(|(i, f)| (i as u32, if i + 1 == n { FLAG_END } else { 0 }, enc.encode_vec(f).unwrap())).collect();
+            let (_, pcm, _) = play(&packets, &[], n as u64 + 10);
+            let rms = |a: usize, b: usize| rms_db(&pcm[a * FRAME_SAMPLES..b * FRAME_SAMPLES]);
+            assert!(pcm.iter().all(|v| v.abs() < 0.99), "dtx {dtx}: full scale output");
+            assert!(rms(8, 20) > -30.0, "dtx {dtx}: first half {}", rms(8, 20));
+            assert!(rms(26, 56) < -60.0, "dtx {dtx}: the pause {}", rms(26, 56));
+            assert!(rms(68, 80) > -30.0, "dtx {dtx}: second half {}", rms(68, 80));
+        }
     }
 
     #[test]
