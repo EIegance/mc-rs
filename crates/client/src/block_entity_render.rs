@@ -85,6 +85,11 @@ struct Drawn {
     /// PERF-3: every block entity of the chunk map in the loop's order (chunks by position, then by position), before the block test; made
     /// for `sig`.
     cands: Vec<(i32, i32, i32)>,
+    /// C3: the block-entity columns of `cands` (the chunk, the range of `cands` it owns, whether a beacon is in it), in `cands` order.
+    cols: Vec<Col>,
+    /// C3: the chunk map (its address) `sig` was just made for by [`Drawn::fill_near`]: the spawner pass of the same frame does not walk the
+    /// map again (`render_all` clears it, so it never outlives a frame).
+    sig_fresh: Option<usize>,
     /// PERF-3: the spawners among them, sorted by position (what `spawners_to_display` goes through).
     spawners: Vec<Pos>,
     sig: Option<Sig>,
@@ -92,7 +97,27 @@ struct Drawn {
     spawner_sig: Option<Sig>,
 }
 
+/// C3: the block entities of one chunk column in `Drawn::cands`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Col {
+    key: (i32, i32),
+    start: usize,
+    end: usize,
+    /// A beacon (view distance 256 instead of 64) is among them.
+    beacon: bool,
+}
+
+/// C3: the list `update_chest_shapes` made for this frame's camera, handed to `render_all` (the two ran the same scan twice a frame).
+struct Prepared {
+    map: usize,
+    cam: (f64, f64, f64),
+    factor: f64,
+    has_sky: bool,
+    out: Vec<(i32, i32, i32)>,
+}
+
 thread_local! {
+    static PREPARED: RefCell<Option<Prepared>> = const { RefCell::new(None) };
     static DRAWN: std::cell::RefCell<Drawn> = std::cell::RefCell::new(Drawn::default());
 }
 
@@ -153,7 +178,8 @@ impl Drawn {
         DRAWN.with(|d| *d.borrow_mut() = self);
     }
 
-    /// The block entities the tile entity loop goes through into `self.out`.
+    /// The block entities the tile entity loop goes through into `self.out` (the whole list: what the tests compare).
+    #[cfg(test)]
     fn fill(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) {
         if !cache_enabled() {
             self.sig = None;
@@ -173,6 +199,10 @@ impl Drawn {
 
     /// PERF-3: makes `cands` and `spawners` current for `chunks` (when the stamps changed, or in the check, always compared with a scan).
     fn refresh(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>) {
+        // (C3: `fill_near` of this frame just made `sig` for this map)
+        if self.sig_fresh.take() == Some(chunks as *const _ as usize) && self.sig.is_some() && !list_check() {
+            return;
+        }
         let sig = Sig::of(chunks);
         if self.sig == Some(sig) {
             if list_check() {
@@ -194,13 +224,70 @@ impl Drawn {
         self.keys.extend(chunks.iter().filter(|(_, c)| !c.block_entities.is_empty()).map(|(&k, _)| k));
         self.keys.sort();
         self.cands.clear();
+        self.cols.clear();
         for &k in &self.keys {
             let c = &chunks[&k];
             self.list.clear();
             self.list.extend(c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)));
             self.list.sort();
+            let start = self.cands.len();
             self.cands.extend(self.list.iter().copied());
+            let beacon = c.block_entities.iter().any(|(_, e)| matches!(e, BlockEntity::Beacon { .. }));
+            self.cols.push(Col { key: k, start, end: self.cands.len(), beacon });
         }
+    }
+
+    /// C3: the block entities the tile entity loop goes through that can be within the view distance of `cam` (`factor` scales it) into
+    /// `self.out`: the loop's order, a column further than the farthest view distance of its block entities (64 blocks, a beacon 256) is not
+    /// looked at, so the block test and the entity lookup run for the nearby ones only. A superset of what the loop draws: it still tests
+    /// each one's distance itself.
+    fn fill_near(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool, cam: (f64, f64, f64), factor: f64) {
+        self.sig_fresh = None;
+        if !cache_enabled() {
+            self.sig = None;
+            self.fill_scan(chunks, has_sky);
+            return;
+        }
+        self.refresh(chunks);
+        self.sig_fresh = Some(chunks as *const _ as usize);
+        let view = ChunkMapView::new(chunks, has_sky);
+        self.out.clear();
+        for col in &self.cols {
+            if column_beyond(col, cam, factor) {
+                continue;
+            }
+            self.out.extend(self.cands[col.start..col.end].iter().copied().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+        }
+        if list_check() {
+            let mut fresh = Drawn::default();
+            fresh.fill_scan(chunks, has_sky);
+            let in_range = |&&(x, y, z): &&(i32, i32, i32)| {
+                let e = chunks.get(&(x >> 4, z >> 4)).and_then(|c| c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }));
+                let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
+                e.is_some_and(|e| crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, factor))
+            };
+            let a: Vec<_> = self.out.iter().filter(in_range).collect();
+            let b: Vec<_> = fresh.out.iter().filter(in_range).collect();
+            assert_eq!(a, b, "C3: the nearby block-entity list lost one that is in range");
+        }
+    }
+
+    /// C3: [`Drawn::fill_near`], or the list `update_chest_shapes` made a moment ago for the same map and camera.
+    fn prepare(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool, cam: (f64, f64, f64), factor: f64) {
+        let map = chunks as *const _ as usize;
+        let kept = PREPARED.with(|p| p.borrow_mut().take());
+        if let Some(p) = kept {
+            if p.map == map && p.cam == cam && p.factor == factor && p.has_sky == has_sky && cache_enabled() {
+                self.out = p.out;
+                if list_check() {
+                    let mut fresh = Drawn::default();
+                    fresh.fill_near(chunks, has_sky, cam, factor);
+                    assert_eq!(self.out, fresh.out, "C3: the list handed from update_chest_shapes differs from a fresh one");
+                }
+                return;
+            }
+        }
+        self.fill_near(chunks, has_sky, cam, factor);
     }
 
     /// The block entities the tile entity loop goes through into `self.out`, the whole scan (`draw_lists` off, and the check).
@@ -220,12 +307,27 @@ impl Drawn {
     }
 }
 
+/// C3: whether no block entity of the column can be within the view distance of `cam` (the column's nearest point on the ground plane
+/// against 64 blocks, 256 with a beacon in it; `factor` scales both).
+fn column_beyond(col: &Col, cam: (f64, f64, f64), factor: f64) -> bool {
+    let (x0, z0) = (col.key.0 as f64 * 16.0, col.key.1 as f64 * 16.0);
+    let dx = (x0 - cam.0).max(cam.0 - (x0 + 16.0)).max(0.0);
+    let dz = (z0 - cam.2).max(cam.2 - (z0 + 16.0)).max(0.0);
+    let limit = if col.beacon { 65536.0 } else { 4096.0 } * factor * factor;
+    dx * dx + dz * dz >= limit
+}
+
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     let mut drawn = Drawn::take();
-    drawn.fill(v.chunks, v.has_sky);
+    drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor());
+    drawn.sig_fresh = None;
+    // C3: the frame's counts: hidden ones skipped (not drawn at all), hidden ones drawn dry, the rest drawn whole
+    let (mut n_skipped, mut n_dry, mut n_drawn) = (0u64, 0u64, 0u64);
+    // the last block entity skipped after the last one drawn: the light state a drawn one would have left is set after the loop
+    let mut owed: Option<(i32, i32, i32)> = None;
     for &(x, y, z) in &drawn.out {
         let Some(e) = v.entity(x, y, z) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
@@ -235,22 +337,30 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         if !has_renderer(e) {
             continue;
         }
-        let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
-        // (GFXFIX-3: the dynamic lights at the block's centre; the identity while there are none)
-        let light = crate::dyn_lights::raise(light, [x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5]);
-        render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
-        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        // behind drawn terrain: skipped when its renderer leaves nothing behind, else drawn without its model parts (`entity_model::with_dry`)
+        let verdict = v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z)));
+        if verdict == crate::occlusion::Verdict::Skip {
+            n_skipped += 1;
+            owed = Some((x, y, z));
+            // (`SignRenderer` leaves the current normal)
+            if matches!(e, BlockEntity::Sign { .. }) {
+                unsafe { gl::Normal3f(0.0, 0.0, -sign_text_scale()) };
+            }
+            continue;
+        }
+        owed = None;
+        set_light(v, (x, y, z));
         let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
-        // behind drawn terrain: drawn without its model parts (`entity_model::with_dry`)
-        if v.occlusion.is_some_and(|q| q.hides_block_entity(e, (x, y, z))) {
+        if verdict == crate::occlusion::Verdict::Dry {
+            n_dry += 1;
             crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
             continue;
         }
+        n_drawn += 1;
         if crate::occlusion_audit::enabled() && crate::occlusion::block_entity_eligible(e) {
             let reset = || {
                 crate::entity_render::audit_reset();
-                render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
-                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                set_light(v, (x, y, z));
             };
             reset();
             crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
@@ -262,7 +372,22 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         }
         render(ctx, v, e, (x, y, z), (dx, dy, dz));
     }
+    if let Some(pos) = owed {
+        set_light(v, pos);
+    }
+    crate::frame_log::count("#be_drawn", n_drawn);
+    crate::frame_log::count("#be_dry", n_dry);
+    crate::frame_log::count("#be_skipped", n_skipped);
     drawn.give_back();
+}
+
+/// The lightmap coordinates and colour a block entity's renderer starts from: `World.getLightColor(x, y, z, 0)` at its block.
+fn set_light(v: &View, (x, y, z): (i32, i32, i32)) {
+    let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
+    // (GFXFIX-3: the dynamic lights at the block's centre; the identity while there are none)
+    let light = crate::dyn_lights::raise(light, [x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5]);
+    render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
 
 /// A scene's `chestlid=<ticks>:<viewers>`: each chest and ender chest has `viewers` viewers and its lid after `ticks` ticks of
@@ -313,7 +438,9 @@ pub fn pin_chest_lids(chunks: &mut mc_core::pos_hash::ChunkMap<Chunk>, ticks: i3
 pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) {
     let chunks = w.chunk_map();
     let mut drawn = Drawn::take();
-    drawn.fill(chunks, w.has_sky_light);
+    let factor = crate::entity_cull::factor();
+    let (map, has_sky) = (chunks as *const _ as usize, w.has_sky_light);
+    drawn.fill_near(chunks, has_sky, cam, factor);
     let Drawn { out, chests, .. } = &mut drawn;
     chests.clear();
     chests.extend(
@@ -324,11 +451,15 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
     for &(x, y, z) in drawn.chests.iter() {
         let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
         // (every one of them is a chest: the default 4096)
-        let factor = crate::entity_cull::factor();
         if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 * factor * factor {
             continue;
         }
         w.chest_update_shape(x, y, z);
+    }
+    // C3: `render_all` of this frame takes the list (a chest's shape change moves no block and no block entity)
+    if cache_enabled() {
+        let out = std::mem::take(&mut drawn.out);
+        PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { map, cam, factor, has_sky, out }));
     }
     drawn.give_back();
 }
@@ -626,6 +757,11 @@ fn render_sign(ctx: &mut Ctx, v: &View, lines: &[mc_jvm::JString; 4], pos: (i32,
     render_sign_model(ctx, id, meta, lines, -1, d);
 }
 
+/// `SignRenderer`'s text scale `0.016666668F * (2 / 3)`; the current normal it leaves is `(0, 0, -scale)`.
+fn sign_text_scale() -> f32 {
+    0.016666668f32 * 0.6666667f32
+}
+
 /// `Block.STANDING_SIGN`.
 pub(crate) const STANDING_SIGN: i32 = 63;
 
@@ -677,7 +813,7 @@ pub(crate) fn render_sign_model(ctx: &mut Ctx, id: i32, meta: i32, lines: &[mc_j
     }
     board.render(0.0625);
     pole.render(0.0625);
-    let var18 = 0.016666668f32 * var10;
+    let var18 = sign_text_scale();
     unsafe {
         gl::PopMatrix();
         gl::Translatef(0.0, 0.5 * var10, 0.07 * var10);
@@ -1572,6 +1708,179 @@ mod list_cache_tests {
             assert_eq!(cached.spawners, spawners, "step {step}");
         }
         assert!(hits > 500, "a lot of steps change nothing the list sees: {hits}");
+    }
+
+    /// The block entities of `out` that are within their view distance of `cam`, which is what `render_all` draws.
+    fn in_range(chunks: &ChunkMap<Chunk>, out: &[(i32, i32, i32)], cam: (f64, f64, f64), factor: f64) -> Vec<(i32, i32, i32)> {
+        out.iter()
+            .copied()
+            .filter(|&(x, y, z)| {
+                let e = chunks.get(&(x >> 4, z >> 4)).and_then(|c| c.block_entities.get(&BlockPos { x: x & 15, y, z: z & 15 }));
+                let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
+                e.is_some_and(|e| crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, factor))
+            })
+            .collect()
+    }
+
+    /// C3: the nearby list (the index's columns in range) holds every block entity the loop would draw, in the loop's order, through random
+    /// chunk loads / unloads and block-entity and block changes (the index follows the stamps like the cached list), with beacons far away.
+    #[test]
+    fn the_nearby_list_keeps_every_block_entity_in_range_through_random_changes() {
+        let mut rng = Lcg(0xC3C3);
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        let mut near = Drawn::default();
+        let ids = [54, 130, 63, 144, 138, 116];
+        let mut dropped = 0;
+        for step in 0..1500 {
+            let (cx, cz) = (rng.next(21) - 10, rng.next(21) - 10);
+            match rng.next(6) {
+                0 => {
+                    chunks.entry((cx, cz)).or_insert_with(|| Chunk::empty(cx, cz));
+                }
+                1 => {
+                    chunks.remove(&(cx, cz));
+                }
+                2 | 3 => {
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let id = ids[rng.next(ids.len() as u32) as usize];
+                        let (lx, y, lz) = (rng.next(16), 60 + rng.next(4), rng.next(16));
+                        put(c, lx, y, lz, id);
+                        c.add_block_entity(BlockEntity::create(id).unwrap(), cx * 16 + lx, y, cz * 16 + lz).unwrap();
+                    }
+                }
+                4 => {
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let keys = c.block_entities.key_list();
+                        if !keys.is_empty() {
+                            let k = keys[rng.next(keys.len() as u32) as usize];
+                            c.block_entities.remove(&k);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(c) = chunks.get_mut(&(cx, cz)) {
+                        let keys = c.block_entities.key_list();
+                        if !keys.is_empty() {
+                            let k = keys[rng.next(keys.len() as u32) as usize];
+                            put(c, k.x, k.y, k.z, if rng.next(2) == 0 { 0 } else { 54 });
+                        }
+                    }
+                }
+            }
+            let cam = (rng.next(400) as f64 - 200.0 + 0.37, 64.0, rng.next(400) as f64 - 200.0 - 0.81);
+            let factor = [1.0, 0.5, 2.0][rng.next(3) as usize];
+            near.fill_near(&chunks, true, cam, factor);
+            let all = fresh(&chunks);
+            assert_eq!(in_range(&chunks, &near.out, cam, factor), in_range(&chunks, &all, cam, factor), "step {step}");
+            // what is left out is out of range, and what is kept keeps the loop's order
+            let mut rest = all.iter();
+            assert!(near.out.iter().all(|p| rest.any(|q| q == p)), "step {step}: the order");
+            dropped += all.len() - near.out.len();
+        }
+        assert!(dropped > 1000, "the columns out of range were dropped: {dropped}");
+    }
+
+    #[test]
+    fn the_list_update_chest_shapes_made_is_used_once_for_the_same_map_and_camera() {
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        chunks.insert((0, 0), Chunk::empty(0, 0));
+        {
+            let c = chunks.get_mut(&(0, 0)).unwrap();
+            put(c, 3, 64, 3, 54);
+            c.add_block_entity(BlockEntity::create(54).unwrap(), 3, 64, 3).unwrap();
+        }
+        let cam = (1.0, 64.0, 1.0);
+        let prepared = |chunks: &ChunkMap<Chunk>, cam, out| Prepared { map: chunks as *const _ as usize, cam, factor: 1.0, has_sky: true, out };
+        // (a marker list no scan would make shows which path ran)
+        let marker = vec![(9, 9, 9)];
+        PREPARED.with(|p| *p.borrow_mut() = Some(prepared(&chunks, cam, marker.clone())));
+        let mut d = Drawn::default();
+        d.prepare(&chunks, true, cam, 1.0);
+        assert!(d.out == marker || !cache_enabled());
+        assert!(PREPARED.with(|p| p.borrow().is_none()), "taken once");
+        // another camera, another map: scanned
+        PREPARED.with(|p| *p.borrow_mut() = Some(prepared(&chunks, (5.0, 64.0, 1.0), marker.clone())));
+        d.prepare(&chunks, true, cam, 1.0);
+        assert_eq!(d.out, vec![(3, 64, 3)]);
+        let other: ChunkMap<Chunk> = Default::default();
+        PREPARED.with(|p| *p.borrow_mut() = Some(prepared(&other, cam, marker)));
+        d.prepare(&chunks, true, cam, 1.0);
+        assert_eq!(d.out, vec![(3, 64, 3)]);
+        // a camera far from the only column: nothing to look at
+        d.prepare(&chunks, true, (500.0, 64.0, 500.0), 1.0);
+        assert!(d.out.is_empty() || !cache_enabled());
+    }
+
+    #[test]
+    fn a_column_is_beyond_when_its_nearest_point_is_past_the_view_distance() {
+        let col = |beacon| Col { key: (0, 0), start: 0, end: 0, beacon };
+        // the camera inside the column, and 63.9 / 64 blocks off its edge
+        assert!(!column_beyond(&col(false), (8.0, 64.0, 8.0), 1.0));
+        assert!(!column_beyond(&col(false), (16.0 + 63.9, 64.0, 8.0), 1.0));
+        assert!(column_beyond(&col(false), (16.0 + 64.0, 64.0, 8.0), 1.0));
+        assert!(column_beyond(&col(false), (-64.0, 64.0, 8.0), 1.0));
+        assert!(!column_beyond(&col(false), (-63.9, 64.0, 8.0), 1.0));
+        // diagonal: the corner distance counts
+        assert!(column_beyond(&col(false), (16.0 + 46.0, 64.0, 16.0 + 46.0), 1.0));
+        assert!(!column_beyond(&col(false), (16.0 + 45.0, 64.0, 16.0 + 45.0), 1.0));
+        // a beacon sees 256, the factor scales it
+        assert!(!column_beyond(&col(true), (16.0 + 255.0, 64.0, 8.0), 1.0));
+        assert!(column_beyond(&col(true), (16.0 + 256.0, 64.0, 8.0), 1.0));
+        assert!(!column_beyond(&col(false), (16.0 + 127.0, 64.0, 8.0), 2.0));
+    }
+
+    /// C3's micro-bench (`cargo test --release -p client c3_bench -- --ignored --nocapture`): the CPU of the per-frame block-entity list work on a
+    /// 41 x 41 column map with 6 block entities a column (chests, signs; 300 or so within 64 blocks), before (two full fills, three signature
+    /// walks, the loop's lookups over the whole list) and after (one signature walk, one nearby list, the lookups over it).
+    #[test]
+    #[ignore]
+    fn c3_bench() {
+        let mut rng = Lcg(0xB3);
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        for cx in -20..=20 {
+            for cz in -20..=20 {
+                let mut c = Chunk::empty(cx, cz);
+                for _ in 0..6 {
+                    let (lx, y, lz) = (rng.next(16), 60 + rng.next(4), rng.next(16));
+                    let id = [54, 63, 130][rng.next(3) as usize];
+                    put(&mut c, lx, y, lz, id);
+                    c.add_block_entity(BlockEntity::create(id).unwrap(), cx * 16 + lx, y, cz * 16 + lz).unwrap();
+                }
+                chunks.insert((cx, cz), c);
+            }
+        }
+        let cam = (3.3, 64.0, 5.1);
+        let lookups = |out: &[(i32, i32, i32)]| {
+            let mut n = 0usize;
+            for &(x, y, z) in out {
+                let Some(e) = chunks.get(&(x >> 4, z >> 4)).and_then(|c| c.block_entities.get(&BlockPos { x: x & 15, y, z: z & 15 })) else { continue };
+                let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
+                n += crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, 1.0) as usize;
+            }
+            n
+        };
+        let frames = 300;
+        let mut old = Drawn::default();
+        let t = std::time::Instant::now();
+        let mut in_range = 0;
+        for _ in 0..frames {
+            old.fill(&chunks, true);
+            old.refresh(&chunks);
+            old.fill(&chunks, true);
+            in_range = lookups(&old.out);
+        }
+        let before = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        let mut new = Drawn::default();
+        let t = std::time::Instant::now();
+        let mut in_range_new = 0;
+        for _ in 0..frames {
+            new.fill_near(&chunks, true, cam, 1.0);
+            new.refresh(&chunks);
+            in_range_new = lookups(&new.out);
+        }
+        let after = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        assert_eq!(in_range, in_range_new);
+        println!("C3 list work per frame: before {before:.3} ms, after {after:.3} ms ({} of {} block entities in range, {} listed)", in_range, old.out.len(), new.out.len());
     }
 
     #[test]

@@ -360,6 +360,9 @@ pub struct Query<'a> {
     /// PERF-ENT-FARM: entities judged for a skip this frame, and skipped (not drawn at all).
     pub skip_tested: Cell<u32>,
     pub skipped: Cell<u32>,
+    /// C3: block entities proven hidden this frame, and of those the ones skipped (not drawn at all, see [`Query::block_entity_verdict`]).
+    pub be_hidden: Cell<u32>,
+    pub be_skipped: Cell<u32>,
     /// PERF-ENT-FARM: the frame's skip-safe entities grouped by the section of their bounds' centre ([`Query::group_entities`]): one proof of
     /// the union of a crowded section's bounds answers for all of them (a farm: one line of sight instead of hundreds).
     groups: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), Group>>,
@@ -396,6 +399,8 @@ impl<'a> Query<'a> {
             graph_culled: Cell::new(0),
             skip_tested: Cell::new(0),
             skipped: Cell::new(0),
+            be_hidden: Cell::new(0),
+            be_skipped: Cell::new(0),
             groups: Default::default(),
         }
     }
@@ -747,6 +752,21 @@ impl<'a> Query<'a> {
         let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
         self.hidden_object([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
     }
+
+    /// C3: what the frame does with the block entity at `pos`: [`Verdict::Dry`] when it is certainly hidden ([`Query::hides_block_entity`]),
+    /// and [`Verdict::Skip`] instead when its renderer also leaves nothing a later draw reads ([`block_entity_skip_safe`], the
+    /// entity skip's switch); else drawn.
+    pub fn block_entity_verdict(&self, e: &mc_core::block_entity::BlockEntity, pos: (i32, i32, i32)) -> Verdict {
+        if !self.hides_block_entity(e, pos) {
+            return Verdict::Draw;
+        }
+        self.be_hidden.set(self.be_hidden.get() + 1);
+        if block_entity_skip_safe(e) && skip_active() {
+            self.be_skipped.set(self.be_skipped.get() + 1);
+            return Verdict::Skip;
+        }
+        Verdict::Dry
+    }
 }
 
 /// `MC_OCC_FORCE_DRY=1` (a debugging aid for the dry sink, `MC_GFX_DIFF=vk_dry_entities_sink`): every entity and block entity the culling can judge
@@ -768,8 +788,9 @@ impl Drop for Query<'_> {
         CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
         GRAPH_TESTED.fetch_add(self.graph_tested.get() as u64, Ordering::Relaxed);
         GRAPH_CULLED.fetch_add(self.graph_culled.get() as u64, Ordering::Relaxed);
-        SKIP_TESTED.fetch_add(self.skip_tested.get() as u64, Ordering::Relaxed);
-        SKIPPED.fetch_add(self.skipped.get() as u64, Ordering::Relaxed);
+        // (C3: the hidden block entities count as judged, the skipped ones as skipped, for the differential test's report)
+        SKIP_TESTED.fetch_add((self.skip_tested.get() + self.be_hidden.get()) as u64, Ordering::Relaxed);
+        SKIPPED.fetch_add((self.skipped.get() + self.be_skipped.get()) as u64, Ordering::Relaxed);
     }
 }
 
@@ -877,6 +898,15 @@ pub fn skip_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]
         }
     }
     Some(r)
+}
+
+/// C3: the block entities whose renderer, run dry, leaves nothing a later draw reads, so a hidden one is not drawn at all: chests and
+/// ender chests (every GL change is undone before the renderer returns; the lid shape is `update_chest_shapes`' state, which runs
+/// for all of them) and signs (the one thing left is the current normal, which the caller sets). Not the skull: its renderer leaves
+/// culling off and alpha test on.
+pub fn block_entity_skip_safe(e: &mc_core::block_entity::BlockEntity) -> bool {
+    use mc_core::block_entity::BlockEntity as B;
+    matches!(e, B::Chest(_) | B::EnderChest(_) | B::Sign { .. })
 }
 
 /// The block entities whose model parts are tested: chests, ender chests, signs and skulls.
@@ -1033,6 +1063,41 @@ mod tests {
         // a block entity C1 does not judge keeps drawing
         let q = Query::new(&src, eye).with_rules(false, true);
         assert!(!q.hides_block_entity(&BlockEntity::DaylightDetector, (40, 8, 8)));
+    }
+
+    /// C3: a hidden chest, ender chest or sign is skipped, a hidden skull (its renderer leaves GL state) is dried, a visible one is drawn.
+    #[test]
+    fn a_hidden_block_entity_is_skipped_only_when_its_renderer_leaves_nothing() {
+        use mc_core::block_entity::BlockEntity;
+        let eye = [8.0, 8.0, 8.0];
+        let src = Walked(Grid::new(), vec![(0, 0, 0)]);
+        let chest = BlockEntity::Chest(Default::default());
+        let ender = BlockEntity::EnderChest(Default::default());
+        let sign = BlockEntity::create(63).unwrap();
+        let skull = BlockEntity::create(144).unwrap();
+        let beacon = BlockEntity::Beacon { levels: 0, primary: 0, secondary: 0, active: true, inventory: None, custom_name: None };
+        set_skip_suspended(false);
+        let q = Query::new(&src, eye).with_rules(false, true);
+        let far = (40, 8, 8);
+        // the drawn set is the old path's: Draw exactly when `hides_block_entity` says no
+        for (e, pos) in [(&chest, far), (&ender, far), (&sign, far), (&skull, far), (&beacon, far), (&chest, (8, 8, 8)), (&sign, (8, 8, 8)), (&skull, (8, 8, 8))] {
+            assert_eq!(q.block_entity_verdict(e, pos) == Verdict::Draw, !q.hides_block_entity(e, pos));
+        }
+        assert_eq!(q.block_entity_verdict(&chest, (8, 8, 8)), Verdict::Draw);
+        assert_eq!(q.block_entity_verdict(&beacon, far), Verdict::Draw, "a beacon is never judged");
+        assert_eq!(q.block_entity_verdict(&skull, far), Verdict::Dry);
+        if skip_active() {
+            assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Skip);
+            assert_eq!(q.block_entity_verdict(&ender, far), Verdict::Skip);
+            assert_eq!(q.block_entity_verdict(&sign, far), Verdict::Skip);
+            assert_eq!((q.be_hidden.get(), q.be_skipped.get()), (5, 3));
+            // held back (the differential test): dried instead
+            set_skip_suspended(true);
+            assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Dry);
+            set_skip_suspended(false);
+        } else {
+            assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Dry);
+        }
     }
 
     struct Grid(HashMap<(i32, i32, i32), Box<FaceMasks>>);
