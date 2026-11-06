@@ -100,8 +100,20 @@ pub struct NetItem {
     pub nbt: Option<NamedCompound>,
 }
 
+/// What lets a parsed packet cross a thread and come back as its own type (`Box<dyn Packet>` -> `Box<T>`): the client's reader parses a
+/// packet on its thread and the game takes the typed value out on the main thread, without reading the bytes again.
+pub trait PacketAny: std::any::Any + Send {
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send>;
+}
+
+impl<T: std::any::Any + Send> PacketAny for T {
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
+    }
+}
+
 /// A packet. `read` fills `self` from the bytes after the id; `write` is the inverse; `size` is `getSize()`.
-pub trait Packet {
+pub trait Packet: PacketAny {
     fn id(&self) -> u8;
     fn read(&mut self, r: &mut In) -> Result<(), NetError>;
     fn write(&self, w: &mut Out) -> Result<(), NetError>;

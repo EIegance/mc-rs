@@ -6,25 +6,44 @@
 use super::chunk_decode::{ChunkDecoder, Env, Ticket};
 use mc_net::{In, NetError, Out, Packet};
 use mc_server::integrated::MemoryPipe;
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
 pub use mc_net::cfb8::Cfb8;
 
-/// A packet as received: the id, then its body (`parse` reads it again into the concrete type).
-#[derive(Clone)]
-pub struct Raw(pub Vec<u8>);
+/// A packet as received: the id, then its body (`parse` gives the concrete type). With the decoder thread (C5) the packet comes already parsed
+/// into its type, and `parse` hands that out; the bytes are read again only for a packet made from bytes (`new`).
+pub struct Raw {
+    id: u8,
+    /// The packet's bytes, id first; empty for a packet the decoder made a type of (the type is then all there is, and it is taken out once).
+    bytes: Vec<u8>,
+    typed: Cell<Option<Box<dyn std::any::Any + Send>>>,
+}
 
 impl Raw {
-    pub fn id(&self) -> u8 {
-        self.0[0]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self { id: bytes[0], bytes, typed: Cell::new(None) }
     }
-    /// The concrete packet; the bytes were parsed once already by the registry's type.
+    /// A packet with the type the decoder already made of its bytes.
+    fn typed(id: u8, packet: Box<dyn std::any::Any + Send>) -> Self {
+        Self { id, bytes: Vec::new(), typed: Cell::new(Some(packet)) }
+    }
+    pub fn id(&self) -> u8 {
+        self.id
+    }
+    /// The concrete packet: the decoder's (taken out once: every packet is applied by one arm that asks once), or read from the bytes.
     pub fn parse<T: Packet + Default>(&self) -> T {
+        if let Some(b) = self.typed.take() {
+            return *b.downcast::<T>().unwrap_or_else(|_| panic!("packet {} asked for as {}", self.id, std::any::type_name::<T>()));
+        }
+        assert!(!self.bytes.is_empty(), "packet {} was taken out already", self.id);
         let mut p = T::default();
-        p.read(&mut In::new(&self.0[1..])).expect("a packet that parsed once parses again");
+        p.read(&mut In::new(&self.bytes[1..])).expect("a packet that parsed once parses again");
         p
     }
 }
@@ -78,12 +97,15 @@ enum Transport {
 
 pub struct Connection {
     transport: Transport,
-    rbuf: Vec<u8>,
-    /// The start of what is unread in `rbuf` (a packet taken out moves this, not the whole buffer: the buffer can hold megabytes of chunks).
-    rpos: usize,
+    /// The bytes read go to the decoder (a thread, or inline); its packets come back in `ready`, in order.
+    decode: Decode,
+    /// Jobs given to the decoder whose batch is not taken yet.
+    pending: usize,
+    /// Batches to drop when they come back (after `fail`).
+    skip: usize,
+    ready: VecDeque<Parsed>,
     wbuf: Vec<u8>,
     enc: Option<Cfb8>,
-    dec: Option<Cfb8>,
     /// The secret the key exchange made: the receive side turns on when the server's reply arrives.
     pub secret: Option<[u8; 16]>,
     /// The connection ended (the reason); no more packets come.
@@ -97,20 +119,42 @@ impl Connection {
     /// `new Socket(InetAddress.getByName(address), port)`, then non-blocking. The errors are the ones `ConnectScreen` tells apart:
     /// `UnknownHostException` and `ConnectException` (whose message the screen shows).
     pub fn open(host: &str, port: u16) -> Result<Self, OpenError> {
+        Self::open_with(host, port, DecodeMode::from_settings())
+    }
+
+    /// [`Connection::open`] with the decoding mode chosen.
+    pub fn open_with(host: &str, port: u16, mode: DecodeMode) -> Result<Self, OpenError> {
         let addrs = ipv4_first((host, port).to_socket_addrs().map_err(|_| OpenError::UnknownHost)?.collect());
         let stream = connect_first(&addrs, Duration::from_secs(10))?;
         stream.set_nonblocking(true).map_err(OpenError::Failed)?;
         let _ = stream.set_nodelay(true);
-        Ok(Self::with(Transport::Tcp(stream)))
+        Ok(Self::with(Transport::Tcp(stream), mode))
     }
 
     /// The client's end of an integrated server's pipe (`new LocalConnection(...)`): packets cross whole and in the clear.
     pub fn memory(pipe: MemoryPipe) -> Self {
-        Self::with(Transport::Memory(pipe))
+        Self::with(Transport::Memory(pipe), DecodeMode::from_settings())
     }
 
-    fn with(transport: Transport) -> Self {
-        Self { transport, rbuf: Vec::new(), rpos: 0, wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
+    /// [`Connection::memory`] with the decoding mode chosen (the tests compare the two).
+    pub fn memory_with(pipe: MemoryPipe, mode: DecodeMode) -> Self {
+        Self::with(Transport::Memory(pipe), mode)
+    }
+
+    fn with(transport: Transport, mode: DecodeMode) -> Self {
+        Self {
+            transport,
+            decode: Decode::new(mode),
+            pending: 0,
+            skip: 0,
+            ready: VecDeque::new(),
+            wbuf: Vec::new(),
+            enc: None,
+            secret: None,
+            closed: None,
+            sent: 0,
+            received: 0,
+        }
     }
 
     /// The address of the server (VOICE: its voice socket has the game port's number on the same host). The integrated server's pipe is this machine.
@@ -169,6 +213,7 @@ impl Connection {
     pub fn encrypt_from_now(&mut self, secret: &[u8; 16]) {
         self.enc = Some(Cfb8::new(secret));
         self.secret = Some(*secret);
+        self.submit(Job::Secret(*secret));
     }
 
     /// Writes what the socket takes (the pipe takes everything).
@@ -231,6 +276,7 @@ impl Connection {
         }
     }
 
+    /// Reads what the socket (or the pipe) has and hands it to the decoder; nothing is parsed here.
     fn fill(&mut self) {
         let stream = match &mut self.transport {
             Transport::Tcp(stream) => stream,
@@ -240,12 +286,19 @@ impl Connection {
                 }
                 // (the end is read before the queue: what the server sent before it ended is all in the queue by then)
                 let gone = pipe.server_closed() || pipe.is_finished();
-                for chunk in pipe.recv_all() {
-                    self.received += chunk.len() as u64;
-                    self.rbuf.extend_from_slice(&chunk);
+                let mut chunks = pipe.recv_all();
+                let got = match chunks.len() {
+                    0 => None,
+                    1 => chunks.pop(),
+                    _ => Some(chunks.concat()),
+                };
+                if let Some(bytes) = got {
+                    self.received += bytes.len() as u64;
+                    self.submit(Job::Bytes(bytes));
                 }
                 if gone {
                     // a server that ended with an error (a failed open, a crash) says why; else `LocalConnection`'s close
+                    let Transport::Memory(pipe) = &self.transport else { return };
                     self.closed = Some(match pipe.error() {
                         Some(message) if pipe.crashed() => format!("{SERVER_CRASH}{message}"),
                         Some(message) => format!("{SERVER_ERROR}{message}"),
@@ -256,48 +309,281 @@ impl Connection {
             }
         };
         let mut buf = [0u8; 16384];
-        while self.closed.is_none() {
+        let mut got: Vec<u8> = Vec::new();
+        let mut closed = None;
+        while closed.is_none() && self.closed.is_none() {
             match stream.read(&mut buf) {
-                Ok(0) => {
-                    self.closed = Some("End of stream".into());
-                }
+                Ok(0) => closed = Some("End of stream".to_string()),
                 Ok(n) => {
                     self.received += n as u64;
-                    let mut chunk = buf[..n].to_vec();
-                    if let Some(d) = &mut self.dec {
-                        d.decrypt(&mut chunk);
-                    }
-                    self.rbuf.extend_from_slice(&chunk);
+                    got.extend_from_slice(&buf[..n]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => {
-                    self.closed = Some(e.to_string());
-                }
+                Err(e) => closed = Some(e.to_string()),
             }
+        }
+        if !got.is_empty() {
+            self.submit(Job::Bytes(got));
+        }
+        if closed.is_some() {
+            self.closed = closed;
         }
     }
 
-    /// Answers the keep-alives that are in the socket now, at once (the frame loop calls this between the game's ticks: a keep-alive
-    /// read at a tick is answered up to a tick late, which the server's ping counts). The other packets wait for `next_packet`.
+    /// Gives the decoder a job (on its thread, or at once when the decoding is inline).
+    fn submit(&mut self, job: Job) {
+        self.pending += 1;
+        match &mut self.decode {
+            Decode::Thread { tx, .. } => {
+                if tx.send(job).is_err() {
+                    self.pending -= 1;
+                    self.closed.get_or_insert_with(|| "the packet decoder ended".to_string());
+                }
+            }
+            Decode::Inline { parser, out } => out.push_back(parser.run(job)),
+        }
+    }
+
+    /// Takes the decoder's finished batches (all of them when `wait`: the packets the connection has read up to now are then all in `ready`, as
+    /// they are when the reading and the parsing are one step). Keep-alives are answered here, at once.
+    fn absorb(&mut self, wait: bool) {
+        let mut answered = false;
+        while self.pending > 0 {
+            let batch = match &mut self.decode {
+                Decode::Thread { rx, .. } => {
+                    if wait {
+                        rx.recv().ok()
+                    } else {
+                        match rx.try_recv() {
+                            Ok(b) => Some(b),
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => None,
+                        }
+                    }
+                }
+                Decode::Inline { out, .. } => out.pop_front(),
+            };
+            let Some(batch) = batch else {
+                // (the decoder thread is gone: nothing more will come)
+                self.pending = 0;
+                self.closed.get_or_insert_with(|| "the packet decoder ended".to_string());
+                break;
+            };
+            self.pending -= 1;
+            if self.skip > 0 {
+                self.skip -= 1;
+                continue;
+            }
+            // (the flight recorder: the decode time, in the frame of the tick that takes the packets)
+            crate::flight::stage_add(crate::flight::Stage::NetDecode, batch.decode_us);
+            for item in batch.items {
+                match item {
+                    Parsed::Keepalive { id, dump } => {
+                        crate::flight::packet_dumped('<', 0, 5, dump);
+                        self.send(&mc_net::packets_gen::KeepAlive { timeMillis: id });
+                        answered = true;
+                    }
+                    other => self.ready.push_back(other),
+                }
+            }
+        }
+        if answered {
+            self.flush();
+        }
+    }
+
+    /// Answers the keep-alives that are in the socket now (the frame loop calls this between the game's ticks: a keep-alive read at a tick is
+    /// answered up to a tick late, which the server's ping counts). The bytes go to the decoder; the answers go out as its batches come back
+    /// (the next call at the latest). The other packets wait for `next_packet`.
     pub fn answer_keepalives(&mut self) {
         if self.closed.is_some() {
             return;
         }
         self.fill();
-        self.compact();
-        let ids = mc_net::take_keepalives(&mut self.rbuf);
-        for id in ids.iter() {
-            self.send(&mc_net::packets_gen::KeepAlive { timeMillis: *id });
-        }
-        if !ids.is_empty() {
-            self.flush();
-        }
+        self.absorb(false);
     }
 
     /// The connection ends with `reason` and what is unread is dropped (a packet that does not read).
     pub fn fail(&mut self, reason: String) {
         self.closed = Some(reason);
-        self.discard();
+        self.ready.clear();
+        self.submit(Job::Discard);
+        // (what the decoder still hands back is dropped)
+        self.skip = self.pending;
+    }
+
+    /// Nothing is left of what was read: every packet was taken out. (A closed connection reports its end only then.)
+    pub fn drained(&self) -> bool {
+        self.ready.is_empty() && self.pending == 0
+    }
+
+    /// The next complete packet (reads the socket first). `Err`: a malformed packet (the connection is then closed).
+    pub fn next_packet(&mut self) -> Option<Raw> {
+        match self.next_item(None) {
+            Some(Item::Raw(raw)) => Some(raw),
+            _ => None,
+        }
+    }
+
+    /// [`Connection::next_packet`] for the game: with a `decoder`, a chunk packet (51, 56) is cut out by its header and handed to the decoder
+    /// thread with the `Env` of the world it will be applied to (it is not inflated here); every other packet is read as before.
+    pub fn next_item(&mut self, decoder: Option<(&mut ChunkDecoder, Env)>) -> Option<Item> {
+        self.flush();
+        if self.ready.is_empty() {
+            crate::frame_log::span("net_fill", || self.fill());
+            self.absorb(true);
+        }
+        match self.ready.pop_front()? {
+            Parsed::Packet { raw, size, dump } => {
+                crate::flight::packet_dumped('<', raw.id(), size, dump);
+                Some(Item::Raw(raw))
+            }
+            Parsed::Chunk { id, body, size } => {
+                // (the flight recorder lists a chunk packet as "(not decoded)")
+                crate::flight::packet_dumped('<', id, size, None);
+                match decoder {
+                    Some((decoder, env)) => crate::frame_log::span("net_parse_chunk", || {
+                        let columns = if id == 56 { u16::from_be_bytes([body[0], body[1]]) as usize } else { 1 };
+                        Some(Item::Chunk { id, columns, ticket: decoder.submit(id, body, env) })
+                    }),
+                    None => {
+                        let mut bytes = Vec::with_capacity(1 + body.len());
+                        bytes.push(id);
+                        bytes.extend_from_slice(&body);
+                        Some(Item::Raw(Raw::new(bytes)))
+                    }
+                }
+            }
+            Parsed::Error(e) => {
+                self.closed = Some(e);
+                self.ready.clear();
+                None
+            }
+            Parsed::Keepalive { .. } => None,
+        }
+    }
+}
+
+/// How the bytes read become packets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeMode {
+    /// On a thread of its own: the typed packets come back, the game only applies them.
+    Thread,
+    /// On the thread that reads, packets kept as bytes and read again where they are applied (before C5).
+    Inline,
+}
+
+impl DecodeMode {
+    /// The setting `net_decode_thread`.
+    pub fn from_settings() -> Self {
+        if crate::ext_options::current().net_decode_thread {
+            Self::Thread
+        } else {
+            Self::Inline
+        }
+    }
+}
+
+/// Where the decoding runs.
+enum Decode {
+    Thread { tx: mpsc::Sender<Job>, rx: mpsc::Receiver<Batch> },
+    Inline { parser: Parser, out: VecDeque<Batch> },
+}
+
+impl Decode {
+    fn new(mode: DecodeMode) -> Self {
+        match mode {
+            DecodeMode::Inline => Decode::Inline { parser: Parser::new(false), out: VecDeque::new() },
+            DecodeMode::Thread => {
+                let (tx, jobs) = mpsc::channel::<Job>();
+                let (done, rx) = mpsc::channel::<Batch>();
+                let spawned = std::thread::Builder::new().name("net-decode".into()).spawn(move || {
+                    let mut parser = Parser::new(true);
+                    while let Ok(job) = jobs.recv() {
+                        if done.send(parser.run(job)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                match spawned {
+                    Ok(_) => Decode::Thread { tx, rx },
+                    Err(_) => Decode::new(DecodeMode::Inline),
+                }
+            }
+        }
+    }
+}
+
+/// What the connection gives the decoder.
+enum Job {
+    /// Bytes as they were read (still encrypted when the key exchange is through).
+    Bytes(Vec<u8>),
+    /// The key exchange's secret: the bytes after the server's empty `ClientReply` are encrypted with it.
+    Secret([u8; 16]),
+    /// The connection failed: what is unread is dropped.
+    Discard,
+}
+
+/// What the decoder makes of a job.
+struct Batch {
+    items: Vec<Parsed>,
+    /// Microseconds the job took.
+    decode_us: u64,
+}
+
+enum Parsed {
+    /// A packet, read: `size` its bytes with the id, `dump` its field dump when the flight recorder lists it.
+    Packet { raw: Raw, size: usize, dump: Option<String> },
+    /// Packet 51 or 56, cut out by its header (not inflated).
+    Chunk { id: u8, body: Vec<u8>, size: usize },
+    Keepalive { id: i32, dump: Option<String> },
+    /// A packet that does not read: the connection ends with this reason, after the packets before it.
+    Error(String),
+}
+
+/// The framing, decryption and parse of the bytes read: `Connection::next_item` of before, as a state machine that takes jobs.
+struct Parser {
+    rbuf: Vec<u8>,
+    /// The start of what is unread in `rbuf` (a packet taken out moves this, not the whole buffer: the buffer can hold megabytes of chunks).
+    rpos: usize,
+    dec: Option<Cfb8>,
+    secret: Option<[u8; 16]>,
+    /// A packet did not read, or the connection failed: no more is parsed.
+    dead: bool,
+    /// Keep the parsed packet with its bytes (the game then takes it without reading them again).
+    typed: bool,
+}
+
+impl Parser {
+    fn new(typed: bool) -> Self {
+        Self { rbuf: Vec::new(), rpos: 0, dec: None, secret: None, dead: false, typed }
+    }
+
+    fn run(&mut self, job: Job) -> Batch {
+        let t = std::time::Instant::now();
+        let mut items = Vec::new();
+        match job {
+            Job::Bytes(mut bytes) => {
+                if !self.dead {
+                    if let Some(d) = &mut self.dec {
+                        d.decrypt(&mut bytes);
+                    }
+                    if self.rpos >= self.rbuf.len() {
+                        self.discard();
+                        self.rbuf = bytes;
+                    } else {
+                        self.rbuf.extend_from_slice(&bytes);
+                    }
+                    self.parse(&mut items);
+                }
+            }
+            Job::Secret(s) => self.secret = Some(s),
+            Job::Discard => {
+                self.discard();
+                self.dead = true;
+            }
+        }
+        Batch { items, decode_us: t.elapsed().as_micros() as u64 }
     }
 
     /// Drops everything unread.
@@ -306,7 +592,7 @@ impl Connection {
         self.rpos = 0;
     }
 
-    /// Takes the consumed start off the buffer (done where the unread bytes must start at 0: the keep-alive walk, the switch to encryption).
+    /// Takes the consumed start off the buffer (done where the unread bytes must start at 0: the switch to encryption).
     fn compact(&mut self) {
         if self.rpos > 0 {
             self.rbuf.drain(..self.rpos);
@@ -324,76 +610,70 @@ impl Connection {
         }
     }
 
-    /// The next complete packet (reads the socket first). `Err`: a malformed packet (the connection is then closed).
-    pub fn next_packet(&mut self) -> Option<Raw> {
-        match self.next_item(None) {
-            Some(Item::Raw(raw)) => Some(raw),
-            _ => None,
-        }
+    fn fail(&mut self, items: &mut Vec<Parsed>, why: String) {
+        items.push(Parsed::Error(why));
+        self.discard();
+        self.dead = true;
     }
 
-    /// [`Connection::next_packet`] for the game: with a `decoder`, a chunk packet (51, 56) is cut out by its header and handed to the decoder
-    /// thread with the `Env` of the world it will be applied to (it is not inflated here); every other packet is read as before.
-    pub fn next_item(&mut self, decoder: Option<(&mut ChunkDecoder, Env)>) -> Option<Item> {
-        self.flush();
-        crate::frame_log::span("net_fill", || self.fill());
-        if self.rpos >= self.rbuf.len() {
-            return None;
-        }
-        let id = self.rbuf[self.rpos];
-        if let (Some((decoder, env)), 51 | 56) = (decoder, id) {
-            return crate::frame_log::span("net_parse_chunk", || {
+    /// Every complete packet in the buffer, in order.
+    fn parse(&mut self, items: &mut Vec<Parsed>) {
+        while !self.dead && self.rpos < self.rbuf.len() {
+            let id = self.rbuf[self.rpos];
+            if id == 51 || id == 56 {
                 match mc_net::packets::chunk_packet_len(id, &self.rbuf[self.rpos + 1..]) {
-                    Ok(None) => None,
+                    Ok(None) => break,
                     Err(e) => {
-                        self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
-                        self.discard();
-                        None
+                        self.fail(items, format!("Protocol error in packet {id}: {e:?}"));
+                        break;
                     }
                     Ok(Some(len)) => {
                         let at = self.rpos + 1;
                         let body = self.rbuf[at..at + len].to_vec();
                         self.consume(1 + len);
-                        // (the flight recorder lists a chunk packet as "(not decoded)")
-                        crate::flight::packet('<', id, 1 + len, String::new);
-                        let columns = if id == 56 { u16::from_be_bytes([body[0], body[1]]) as usize } else { 1 };
-                        Some(Item::Chunk { id, columns, ticket: decoder.submit(id, body, env) })
+                        items.push(Parsed::Chunk { id, body, size: 1 + len });
+                        continue;
                     }
                 }
-            });
-        }
-        let Some(mut p) = mc_net::create(id) else {
-            self.closed = Some(format!("Bad packet id {id}"));
-            self.discard();
-            return None;
-        };
-        let mut r = In::new(&self.rbuf[self.rpos + 1..]);
-        // (`MC_FRAME_LOG`: the parse of a chunk packet - inflate, the split into columns - apart from every other packet's)
-        let parsed = crate::frame_log::span(if id == 51 || id == 56 { "net_parse_chunk" } else { "net_parse_other" }, || p.read(&mut r));
-        match parsed {
-            Err(NetError::Eof) => return None,
-            Err(e) => {
-                self.closed = Some(format!("Protocol error in packet {id}: {e:?}"));
-                self.discard();
-                return None;
             }
-            Ok(()) => {}
-        }
-        let used = self.rbuf.len() - self.rpos - r.remaining();
-        let raw: Vec<u8> = self.rbuf[self.rpos..self.rpos + used].to_vec();
-        self.consume(used);
-        // (the flight recorder: what came in, with the packet's own field dump)
-        crate::flight::packet('<', id, raw.len(), || p.dump());
-        // the server's empty `ClientReply` is the last clear packet: what follows (already read in the clear) is decrypted
-        if id == 252 {
-            if let Some(s) = self.secret {
-                let mut d = Cfb8::new(&s);
-                self.compact();
-                d.decrypt(&mut self.rbuf);
-                self.dec = Some(d);
+            let Some(mut p) = mc_net::create(id) else {
+                self.fail(items, format!("Bad packet id {id}"));
+                break;
+            };
+            let mut r = In::new(&self.rbuf[self.rpos + 1..]);
+            match p.read(&mut r) {
+                Err(NetError::Eof) => break,
+                Err(e) => {
+                    self.fail(items, format!("Protocol error in packet {id}: {e:?}"));
+                    break;
+                }
+                Ok(()) => {}
+            }
+            let used = self.rbuf.len() - self.rpos - r.remaining();
+            let dump = crate::flight::wants_summary(id, used).then(|| p.dump());
+            if id == 0 {
+                let b = &self.rbuf[self.rpos + 1..self.rpos + 5];
+                items.push(Parsed::Keepalive { id: i32::from_be_bytes([b[0], b[1], b[2], b[3]]), dump });
+                self.consume(used);
+                continue;
+            }
+            let raw = if self.typed {
+                Raw::typed(id, p.into_any())
+            } else {
+                Raw::new(self.rbuf[self.rpos..self.rpos + used].to_vec())
+            };
+            self.consume(used);
+            items.push(Parsed::Packet { raw, size: used, dump });
+            // the server's empty `ClientReply` is the last clear packet: what follows (already read in the clear) is decrypted
+            if id == 252 {
+                if let Some(s) = self.secret {
+                    let mut d = Cfb8::new(&s);
+                    self.compact();
+                    d.decrypt(&mut self.rbuf);
+                    self.dec = Some(d);
+                }
             }
         }
-        Some(Item::Raw(Raw(raw)))
     }
 }
 

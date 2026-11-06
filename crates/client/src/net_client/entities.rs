@@ -477,6 +477,9 @@ pub struct Entities {
     pub own_box: Option<mc_core::entity::Aabb>,
     /// What the local player's own click made (`world.addParticle` in `interact`): shown by the next tick.
     pub(super) pending_particles: Vec<ClientParticle>,
+    /// C5: the two lists `tick` builds every tick (the collision boxes, the ids in order), kept between ticks so the tick allocates neither.
+    tick_boxes: Vec<(u64, mc_core::entity::Aabb)>,
+    tick_ids: Vec<i32>,
     /// The place of the next entity added to `World.entities` ([`RemoteEntity::seq`]).
     next_seq: u64,
     /// The local player's place in `World.entities`: `Minecraft.setWorld` adds it to the new world before any entity comes (0),
@@ -498,7 +501,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), next_seq: 1, own_seq: 0 }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
     }
 
     /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
@@ -1329,18 +1332,33 @@ impl Entities {
 
     /// `World.updateEntities` of a client: every entity that does not ride ticks (`tickEntity`), and an entity that carries a rider ticks
     /// it right after itself (`rideTick`: its own tick, then the vehicle puts it where it sits).
+    /// (tests) The ids the last tick walked, and the ids of the collision boxes it gathered.
+    #[cfg(test)]
+    pub(super) fn tick_ids_for_test(&self) -> Vec<i32> {
+        self.tick_ids.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn tick_box_ids_for_test(&self) -> Vec<i32> {
+        self.tick_boxes.iter().map(|b| b.0 as i32).collect()
+    }
+
     pub fn tick(&mut self, world: &mut World) -> Vec<ClientParticle> {
         // what an arrow can run into: the boxes of the entities that `hasCollision()`
-        let boxes: Vec<(u64, mc_core::entity::Aabb)> = self
-            .map
-            .values()
-            .filter(|r| matches!(r.entity, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) | Entity::Boat(_) | Entity::Minecart(_)))
-            .map(|r| (r.entity.base().id, r.entity.base().shape))
-            .chain(self.own_id.zip(self.own_box).map(|(id, b)| (id as u64, b)))
-            .collect();
+        let mut boxes = std::mem::take(&mut self.tick_boxes);
+        boxes.clear();
+        boxes.extend(
+            self.map
+                .values()
+                .filter(|r| matches!(r.entity, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) | Entity::Boat(_) | Entity::Minecart(_)))
+                .map(|r| (r.entity.base().id, r.entity.base().shape))
+                .chain(self.own_id.zip(self.own_box).map(|(id, b)| (id as u64, b))),
+        );
         let mut particles = std::mem::take(&mut self.pending_particles);
-        let ids: Vec<i32> = self.map.keys().copied().collect();
-        for id in ids {
+        let mut ids = std::mem::take(&mut self.tick_ids);
+        ids.clear();
+        ids.extend(self.map.keys().copied());
+        for &id in &ids {
             // (a rider is ticked by its vehicle; a ride that is over - the vehicle gone or not carrying it - is cleared)
             let Some(vehicle) = self.map.get(&id).map(|r| r.entity.base().vehicle) else { continue };
             if let Some(v) = vehicle {
@@ -1373,6 +1391,8 @@ impl Entities {
                 self.remove(id);
             }
         }
+        self.tick_boxes = boxes;
+        self.tick_ids = ids;
         particles
     }
 
