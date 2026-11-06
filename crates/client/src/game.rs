@@ -478,6 +478,8 @@ pub struct Game {
     vignette_brightness: Cell<f32>,
     /// HUD-FADE: the idle timers of the hotbar, the status bars and the crosshair (`hud_fade.rs`).
     hud_fade: RefCell<crate::hud_fade::Fade>,
+    /// C10 (`hud_cache.rs`): the recorded command streams of the HUD's segments.
+    hud_cache: RefCell<crate::hud_cache::Cache>,
     /// `options.hideGui` (a scene capture): no HUD, no block outline.
     pub hide_gui: bool,
     /// `options.perspective` (F5): 0 first person, 1 behind the player, 2 in front of it (D214).
@@ -678,6 +680,25 @@ fn opaque_gui() {
     }
 }
 
+/// What `Game::hud_keys` reads of the frame's HUD.
+struct HudInputs<'a> {
+    width: i32,
+    height: i32,
+    ticks: i32,
+    selected: i32,
+    survival: bool,
+    armor: i32,
+    bars: Bars,
+    alphas: [f32; 3],
+    no_bars: bool,
+    no_crosshair: bool,
+    hotbar: &'a [Option<ItemStack>; 9],
+    pops: [i32; 9],
+    partial: f32,
+    boss: Option<f32>,
+    hardcore: bool,
+}
+
 fn living_health(e: &Entity) -> Option<(f32, f32)> {
     match e {
         Entity::PathMob(m) => Some((m.living.health, m.living.max_health)),
@@ -852,6 +873,7 @@ impl Game {
             player: Rc::new(RefCell::new(SandboxPlayer::new())),
             vignette_brightness: Cell::new(1.0),
             hud_fade: RefCell::new(crate::hud_fade::Fade::default()),
+            hud_cache: RefCell::new(crate::hud_cache::Cache::default()),
             hide_gui: false,
             perspective: 0,
             camera_offset: Cell::new((0.0, 0.0, 0.0)),
@@ -4844,6 +4866,55 @@ impl Game {
         crate::hud_fade::Fingerprints { hotbar: hotbar.get(), status: status.get(), crosshair: crosshair.get() }
     }
 
+    /// C10: the keys of the HUD's cached segments (`hud_cache.rs`): every input the segment's commands are made from. `None` for a segment that
+    /// animates every frame (the hotbar of a glinting stack).
+    fn hud_keys(&self, h: &HudInputs) -> [Option<crate::hud_cache::Key>; 3] {
+        use crate::hud_cache::Key;
+        let b = &h.bars;
+        // 0: the hotbar, crosshair, boss bar and status bars
+        let mut k1 = Key::new();
+        k1.i(h.width).i(h.height).i(h.selected).b(h.survival).i(h.armor).f(h.alphas[0]).f(h.alphas[1]).f(h.alphas[2]).b(h.no_bars).b(h.no_crosshair).b(h.hardcore);
+        k1.i(b.health).i(b.prev_health).b(b.blink).f(b.max_health).f(b.absorption).i(b.food).f(b.saturation).i(b.breath);
+        k1.b(b.regeneration).b(b.poison).b(b.wither).b(b.hunger);
+        // (the tick counter seeds the low-health and hunger shakes and picks the regeneration heart: nothing else in the bars reads it)
+        let ticks_read = b.health <= 4 || b.regeneration || b.saturation <= 0.0;
+        k1.i(if ticks_read { h.ticks } else { 0 });
+        k1.b(self.air_bubbles_shown(b.breath));
+        match self.own_vehicle() {
+            None => k1.u(0),
+            Some(v) => match self.entity_by_id(v).and_then(living_health) {
+                Some((hp, max)) => k1.u(1).i(hp.ceil() as i32).f(max),
+                None => k1.u(2),
+            },
+        };
+        match h.boss {
+            Some(x) => k1.u(1).f(x).s(crate::entity_render::boss_bar_name()),
+            None => k1.u(0),
+        };
+        // 1: the items (the glint reads the clock every frame: no key)
+        let glint = h.hotbar.iter().flatten().any(crate::item_render::has_enchantment_glint);
+        let k2 = (!glint).then(|| {
+            let mut k = Key::new();
+            k.i(h.width).i(h.height).f(h.alphas[0]);
+            for (slot, pop) in h.hotbar.iter().zip(h.pops) {
+                k.stack(slot).i(pop);
+                if pop > 0 {
+                    k.f(h.partial);
+                }
+            }
+            k
+        });
+        // 2: the experience bar and level, or the horse's jump bar
+        let mut k3 = Key::new();
+        k3.i(h.width).i(h.height).f(h.alphas[1]).b(h.no_bars).b(h.survival);
+        match self.riding_jump_progress() {
+            Some(size) => k3.u(1).i((size * 183.0) as i32),
+            None => k3.u(0),
+        };
+        k3.i((b.xp_progress * 183.0) as i32).i(b.xp_level);
+        [Some(k1), k2, Some(k3)]
+    }
+
     /// `GameGui.render`'s overlay message: faded over its last 20 ticks (`(cooldown - tickDelta) * 255 / 20`), white or, when tinted,
     /// `Color.HSBtoRGB(cooldown / 50, 0.7, 0.6)`, drawn without a shadow 68 above the bottom, centred.
     fn render_overlay_message(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
@@ -4920,6 +4991,11 @@ impl Game {
         };
         let hotbar: [Option<ItemStack>; 9] = if no_bars { std::array::from_fn(|_| None) } else { hotbar };
         let pops: [i32; 9] = std::array::from_fn(|i| p.inv.pop[i]);
+        // (C10: `MC_HUD_CACHE_CHECK=script` drives the inputs through a fixed script, a debugging aid)
+        let (mut selected, mut ticks, mut bars, mut hotbar, mut pops) = (selected, ticks, bars, hotbar, pops);
+        if crate::hud_cache::script() {
+            crate::hud_cache::script_frame(&mut selected, &mut bars, &mut hotbar, &mut pops, &mut ticks);
+        }
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
         let tool = if let Some(h) = self.scene_hud_state.as_ref() {
@@ -4963,158 +5039,173 @@ impl Game {
             self.render_portal_overlay(ctx, portal, width, height);
         }
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-        ctx.bind("textures/gui/widgets.png");
         let offset = -90.0;
-        if !no_bars && !hud_fade::is_invisible(hotbar_alpha) {
-            if hotbar_alpha < 1.0 {
-                unsafe { gl::Color4f(1.0, 1.0, 1.0, hotbar_alpha) };
-            }
-            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, height - 22, 0, 0, 182, 22);
-            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
-            if hotbar_alpha < 1.0 {
-                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-            }
-        }
-        ctx.bind("textures/gui/icons.png");
-        unsafe {
-            gl::Enable(gl::BLEND);
-            gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR);
-        }
-        if !no_crosshair && !hud_fade::is_invisible(cross_alpha) {
-            // (HUD-FADE: the crosshair inverts the picture under it; its colour scaled by the alpha blends it in, the alpha test keeps its shape)
-            if cross_alpha < 1.0 {
-                unsafe { gl::Color4f(cross_alpha, cross_alpha, cross_alpha, 1.0) };
-            }
-            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
-            if cross_alpha < 1.0 {
-                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-            }
-        }
-        unsafe { gl::Disable(gl::BLEND) };
-        // `renderBossBars`: the health bar of the dragon seen in the last 100 frames
-        if let Some(health) = crate::entity_render::boss_bar_tick().filter(|_| !no_bars) {
-            ctx.bind("textures/gui/icons.png");
-            let (bw, bx, by) = (182, width / 2 - 91, 12);
-            let filled = (health * (bw + 1) as f32) as i32;
-            gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
-            gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
-            if filled > 0 {
-                gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 79, filled, 5);
-            }
-            let name = ctx.lang.translate(crate::entity_render::boss_bar_name());
-            let x = width / 2 - ctx.font.width(&name) / 2;
-            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, by - 10, 16777215);
-            unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-            ctx.bind("textures/gui/icons.png");
-        }
-        if survival && !no_bars && !hud_fade::is_invisible(bars_alpha) {
-            if bars_alpha < 1.0 {
-                translucent_gui(bars_alpha);
-            }
-            self.render_status_bars(ctx, width, height, offset, armor, ticks, bars);
-            if bars_alpha < 1.0 {
-                opaque_gui();
-            }
-        }
-        unsafe {
-            gl::Disable(gl::BLEND);
-            gl::Enable(RESCALE_NORMAL);
-        }
-        lighting::turn_on_gui();
-        let mut items = ItemRenderer::default();
-        // (HUD-FADE: a hotbar drawn with an alpha: the items take it through `item_render::set_gui_alpha`)
+        // C10 (`hud_cache.rs`): the hotbar, crosshair, boss bar and status bars are one cached segment, the items another, the experience bar a third
+        // (`boss_bar_tick` counts its timer down on every call: made here, once a frame, and its result is part of the key)
+        let boss = crate::entity_render::boss_bar_tick().filter(|_| !no_bars);
         let hotbar_fades = hotbar_alpha < 1.0;
         let items_hidden = hud_fade::is_invisible(hotbar_alpha);
-        if hotbar_fades {
-            item_render::set_gui_alpha(hotbar_alpha);
-        }
-        for (i, slot) in hotbar.iter().enumerate() {
-            if items_hidden {
-                break;
+        let keys = if crate::ext_options::hud_cache() {
+            self.hud_keys(&HudInputs { width, height, ticks, selected, survival, armor, bars, alphas, no_bars, no_crosshair, hotbar: &hotbar, pops, partial, boss, hardcore: ctx.world_hardcore })
+        } else {
+            [None, None, None]
+        };
+        let [key1, key2, key3] = keys;
+        crate::hud_cache::run(&self.hud_cache, 0, key1, || {
+            ctx.bind("textures/gui/widgets.png");
+            if !no_bars && !hud_fade::is_invisible(hotbar_alpha) {
+                if hotbar_alpha < 1.0 {
+                    unsafe { gl::Color4f(1.0, 1.0, 1.0, hotbar_alpha) };
+                }
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, height - 22, 0, 0, 182, 22);
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
+                if hotbar_alpha < 1.0 {
+                    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                }
             }
-            let x = width / 2 - 90 + i as i32 * 20 + 2;
-            let y = height - 16 - 3;
-            // renderInventorySlot(slot, x, y, tickDelta)
-            if let Some(stack) = slot {
-                let pop = pops[i] as f32 - partial;
-                if pop > 0.0 {
-                    let f = 1.0 + pop / 5.0;
-                    unsafe {
-                        gl::PushMatrix();
-                        gl::Translatef((x + 8) as f32, (y + 12) as f32, 0.0);
-                        gl::Scalef(1.0 / f, (f + 1.0) / 2.0, 1.0);
-                        gl::Translatef(-(x + 8) as f32, -(y + 12) as f32, 0.0);
-                    }
-                }
-                if hotbar_fades {
-                    translucent_state();
-                }
-                items.render_gui_item_with_glint(ctx, Some(stack), x, y);
-                if pop > 0.0 {
-                    unsafe { gl::PopMatrix() };
-                }
-                if hotbar_fades {
-                    // (the enchantment glint leaves the blending off)
-                    translucent_state();
-                }
-                items.render_gui_item_decoration(ctx, Some(stack), x, y, None);
-            }
-        }
-        if hotbar_fades {
-            item_render::set_gui_alpha(1.0);
+            ctx.bind("textures/gui/icons.png");
             unsafe {
-                gl::Enable(gl::ALPHA_TEST);
-                gl::Disable(gl::BLEND);
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR);
             }
-        }
-        lighting::turn_off();
-        unsafe {
-            gl::Disable(RESCALE_NORMAL);
-            gl::Color4f(1.0, 1.0, 1.0, 1.0);
-        }
+            if !no_crosshair && !hud_fade::is_invisible(cross_alpha) {
+                // (HUD-FADE: the crosshair inverts the picture under it; its colour scaled by the alpha blends it in, the alpha test keeps its shape)
+                if cross_alpha < 1.0 {
+                    unsafe { gl::Color4f(cross_alpha, cross_alpha, cross_alpha, 1.0) };
+                }
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
+                if cross_alpha < 1.0 {
+                    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                }
+            }
+            unsafe { gl::Disable(gl::BLEND) };
+            // `renderBossBars`: the health bar of the dragon seen in the last 100 frames
+            if let Some(health) = boss {
+                ctx.bind("textures/gui/icons.png");
+                let (bw, bx, by) = (182, width / 2 - 91, 12);
+                let filled = (health * (bw + 1) as f32) as i32;
+                gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
+                gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
+                if filled > 0 {
+                    gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 79, filled, 5);
+                }
+                let name = ctx.lang.translate(crate::entity_render::boss_bar_name());
+                let x = width / 2 - ctx.font.width(&name) / 2;
+                ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, by - 10, 16777215);
+                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                ctx.bind("textures/gui/icons.png");
+            }
+            if survival && !no_bars && !hud_fade::is_invisible(bars_alpha) {
+                if bars_alpha < 1.0 {
+                    translucent_gui(bars_alpha);
+                }
+                self.render_status_bars(ctx, width, height, offset, armor, ticks, bars);
+                if bars_alpha < 1.0 {
+                    opaque_gui();
+                }
+            }
+        });
+        crate::hud_cache::run(&self.hud_cache, 1, key2, || {
+            unsafe {
+                gl::Disable(gl::BLEND);
+                gl::Enable(RESCALE_NORMAL);
+            }
+            lighting::turn_on_gui();
+            let mut items = ItemRenderer::default();
+            // (HUD-FADE: a hotbar drawn with an alpha: the items take it through `item_render::set_gui_alpha`)
+            if hotbar_fades {
+                item_render::set_gui_alpha(hotbar_alpha);
+            }
+            for (i, slot) in hotbar.iter().enumerate() {
+                if items_hidden {
+                    break;
+                }
+                let x = width / 2 - 90 + i as i32 * 20 + 2;
+                let y = height - 16 - 3;
+                // renderInventorySlot(slot, x, y, tickDelta)
+                if let Some(stack) = slot {
+                    let pop = pops[i] as f32 - partial;
+                    if pop > 0.0 {
+                        let f = 1.0 + pop / 5.0;
+                        unsafe {
+                            gl::PushMatrix();
+                            gl::Translatef((x + 8) as f32, (y + 12) as f32, 0.0);
+                            gl::Scalef(1.0 / f, (f + 1.0) / 2.0, 1.0);
+                            gl::Translatef(-(x + 8) as f32, -(y + 12) as f32, 0.0);
+                        }
+                    }
+                    if hotbar_fades {
+                        translucent_state();
+                    }
+                    items.render_gui_item_with_glint(ctx, Some(stack), x, y);
+                    if pop > 0.0 {
+                        unsafe { gl::PopMatrix() };
+                    }
+                    if hotbar_fades {
+                        // (the enchantment glint leaves the blending off)
+                        translucent_state();
+                    }
+                    items.render_gui_item_decoration(ctx, Some(stack), x, y, None);
+                }
+            }
+            if hotbar_fades {
+                item_render::set_gui_alpha(1.0);
+                unsafe {
+                    gl::Enable(gl::ALPHA_TEST);
+                    gl::Disable(gl::BLEND);
+                }
+            }
+            lighting::turn_off();
+            unsafe {
+                gl::Disable(RESCALE_NORMAL);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+        });
         self.render_sleep_fade(ctx, width, height);
         // `GameGui.render` (P7-9): `glColor4f(1, 1, 1, 1)` after the sleep fade's `fill`, which leaves its black-blue colour current;
         // the experience bar's textured quads take the current colour (they were black for a moment after waking)
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-        // (HUD-FADE: the experience bar and its level, or the jump bar, with the status bars' alpha)
-        let xp_fades = bars_alpha < 1.0 && !no_bars && !hud_fade::is_invisible(bars_alpha);
-        if xp_fades {
-            translucent_gui(bars_alpha);
-        }
-        if no_bars || hud_fade::is_invisible(bars_alpha) {
-            // (EXT-ZOOM2: no experience or jump bar)
-        } else if let Some(size) = self.riding_jump_progress() {
-            // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
-            ctx.bind("textures/gui/icons.png");
-            let y = height - 32 + 3;
-            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 84, 182, 5);
-            let charge = (size * 183.0) as i32;
-            if charge > 0 {
-                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 89, charge, 5);
+        crate::hud_cache::run(&self.hud_cache, 2, key3, || {
+            // (HUD-FADE: the experience bar and its level, or the jump bar, with the status bars' alpha)
+            let xp_fades = bars_alpha < 1.0 && !no_bars && !hud_fade::is_invisible(bars_alpha);
+            if xp_fades {
+                translucent_gui(bars_alpha);
             }
-        } else if survival {
-            // the experience bar (getNextLevelExperience() is always > 0) and the level
-            ctx.bind("textures/gui/icons.png");
-            let y = height - 32 + 3;
-            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 64, 182, 5);
-            let progress = (bars.xp_progress * 183.0) as i32;
-            if progress > 0 {
-                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 69, progress, 5);
-            }
-            if bars.xp_level > 0 {
-                let text = bars.xp_level.to_string();
-                let x = (width - ctx.font.width(&text)) / 2;
-                let y = height - 31 - 4;
-                let tint = if xp_fades { hud_fade::alpha_byte(bars_alpha) << 24 } else { 0 };
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x + dx, y + dy, tint, false);
+            if no_bars || hud_fade::is_invisible(bars_alpha) {
+                // (EXT-ZOOM2: no experience or jump bar)
+            } else if let Some(size) = self.riding_jump_progress() {
+                // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
+                ctx.bind("textures/gui/icons.png");
+                let y = height - 32 + 3;
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 84, 182, 5);
+                let charge = (size * 183.0) as i32;
+                if charge > 0 {
+                    gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 89, charge, 5);
                 }
-                ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x, y, 8453920 | tint, false);
+            } else if survival {
+                // the experience bar (getNextLevelExperience() is always > 0) and the level
+                ctx.bind("textures/gui/icons.png");
+                let y = height - 32 + 3;
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 64, 182, 5);
+                let progress = (bars.xp_progress * 183.0) as i32;
+                if progress > 0 {
+                    gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 69, progress, 5);
+                }
+                if bars.xp_level > 0 {
+                    let text = bars.xp_level.to_string();
+                    let x = (width - ctx.font.width(&text)) / 2;
+                    let y = height - 31 - 4;
+                    let tint = if xp_fades { hud_fade::alpha_byte(bars_alpha) << 24 } else { 0 };
+                    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x + dx, y + dy, tint, false);
+                    }
+                    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x, y, 8453920 | tint, false);
+                }
             }
-        }
-        if xp_fades {
-            opaque_gui();
-        }
+            if xp_fades {
+                opaque_gui();
+            }
+        });
         if ctx.options.held_item_tooltips && !no_bars {
             if let Some((name, timer)) = tool {
                 let x = (width - ctx.font.width(&name)) / 2;

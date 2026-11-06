@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 52] = [
+pub const KEYS: [&str; 53] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -66,6 +66,7 @@ pub const KEYS: [&str; 52] = [
     "chunk_prep_thread",
     "mesh_inline_cap",
     "chunk_apply_cap",
+    "hud_cache",
     "far_chunks",
     "announce_achievements",
     "stats_survival_only",
@@ -163,6 +164,9 @@ pub struct ExtOptions {
     /// Chunk Apply Cap (`chunk_apply_cap`, not vanilla, default on): at most a few dozen received chunks go into the world per frame (on top of the
     /// time budget), so a teleport's burst is spread over frames instead of one long one. The same chunks in the same order. Live.
     pub chunk_apply_cap: bool,
+    /// HUD Cache (C10, `hud_cache`, not vanilla, default on): the hotbar, crosshair, status bars, items and experience bar are recorded as the
+    /// emulator thread's commands once and queued again byte for byte while what they read is unchanged (`hud_cache.rs`). The same picture. Live.
+    pub hud_cache: bool,
     /// Far Chunks (SRV-RD, `far_chunks`, default on): a server (or the single-player server) with a far ring sends the saved chunks past its view
     /// distance, up to this client's render distance; they are drawn, never simulated. Off lists no channel and the single-player server runs no ring.
     pub far_chunks: bool,
@@ -260,6 +264,7 @@ impl Default for ExtOptions {
             chunk_prep_thread: true,
             mesh_inline_cap: true,
             chunk_apply_cap: true,
+            hud_cache: true,
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
@@ -336,6 +341,7 @@ impl ExtOptions {
             "chunk_prep_thread" => on_off(self.chunk_prep_thread),
             "mesh_inline_cap" => on_off(self.mesh_inline_cap),
             "chunk_apply_cap" => on_off(self.chunk_apply_cap),
+            "hud_cache" => on_off(self.hud_cache),
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
@@ -406,6 +412,7 @@ impl ExtOptions {
             "chunk_prep_thread" => parse_bool(value).map(|v| self.chunk_prep_thread = v).is_some(),
             "mesh_inline_cap" => parse_bool(value).map(|v| self.mesh_inline_cap = v).is_some(),
             "chunk_apply_cap" => parse_bool(value).map(|v| self.chunk_apply_cap = v).is_some(),
+            "hud_cache" => parse_bool(value).map(|v| self.hud_cache = v).is_some(),
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
@@ -579,6 +586,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     if let Some(on) = env("MC_CHUNK_APPLY_CAP").and_then(|e| parse_bool(&e)) {
         o.chunk_apply_cap = on;
     }
+    if let Some(on) = env("MC_HUD_CACHE").and_then(|e| parse_bool(&e)) {
+        o.hud_cache = on;
+    }
     if let Some(e) = env("MC_FAR_CHUNKS") {
         o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
@@ -676,6 +686,11 @@ pub fn mesh_inline_cap() -> bool {
 /// Chunk Apply Cap (`chunk_apply_cap`): the chunks put into the world in one frame are capped in number as well as in time.
 pub fn chunk_apply_cap() -> bool {
     current().chunk_apply_cap
+}
+
+/// HUD Cache (`hud_cache`): the HUD's command stream is replayed while its inputs are unchanged.
+pub fn hud_cache() -> bool {
+    current().hud_cache
 }
 
 /// Survival Pick Block (`survival_pick_block`): the middle click in survival and adventure brings the picked item from the main inventory.
@@ -891,6 +906,7 @@ mod tests {
             chunk_prep_thread: false,
             mesh_inline_cap: false,
             chunk_apply_cap: false,
+            hud_cache: false,
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
@@ -1199,6 +1215,7 @@ taau_sharpness=30");
             want.chunk_prep_thread = true;
             want.mesh_inline_cap = true;
             want.chunk_apply_cap = true;
+            want.hud_cache = true;
             want.survival_pick_block = true;
             // (nor `directional_music`: off unless the file says so)
             want.directional_music = false;

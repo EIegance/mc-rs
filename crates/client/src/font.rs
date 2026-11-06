@@ -123,6 +123,7 @@ impl TextRenderer {
     /// reloads the sheet and the unicode pages; the colour table, `unicode`, the random and the drawing state stay). The glyph sizes
     /// are read into the array that is there (`InputStream.read(glyphSizes)`): a shorter file leaves the old tail.
     pub fn reload(&mut self, res: &mut Resources) -> Result<(), String> {
+        crate::hud_cache::invalidate();
         let image = Image::decode_png(&res.get(&self.path)?)?;
         self.font.delete();
         self.font = Texture::upload(&image);
@@ -240,11 +241,13 @@ impl TextRenderer {
     /// `setUnicode(unicode)`: every character is drawn from the unicode glyph pages (a language with characters above 255 asks for it).
     pub fn set_unicode(&mut self, unicode: bool) {
         self.unicode = unicode;
+        crate::hud_cache::invalidate();
     }
 
     /// `setBidirectional(bidirectional)`.
     pub fn set_bidirectional(&mut self, bidirectional: bool) {
         self.bidirectional = bidirectional;
+        crate::hud_cache::invalidate();
     }
 
     /// `isBidirectional()`.

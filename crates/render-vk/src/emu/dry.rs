@@ -827,6 +827,8 @@ impl Emu {
         if !sink.finish() {
             return;
         }
+        // (C10: a hidden entity's run is not part of a stream that can be queued twice)
+        self.stream_taint();
         // (one writer: the game's thread)
         RUNS.store(RUNS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         if self.profiling {

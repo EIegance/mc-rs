@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 271 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 274 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -85,6 +85,8 @@ Every key of the settings registry: 271 rows on 8 pages, in registry order, one 
 | `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
 | `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
 | `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
+| `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
+| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
@@ -105,6 +107,7 @@ Every key of the settings registry: 271 rows on 8 pages, in registry order, one 
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
 | **Optimisations** | | | | | | | |
 | `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
+| `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |

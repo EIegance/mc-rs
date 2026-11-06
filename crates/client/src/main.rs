@@ -103,6 +103,7 @@ mod gui;
 mod hotkeys;
 mod chunk_fade;
 mod shine;
+mod hud_cache;
 mod hud_fade;
 mod hud_scene;
 mod inv_sort;
@@ -738,6 +739,7 @@ impl Ctx {
     /// `LanguageManager.setLanguage` + resource reload: en_US, overlaid with the language's file when the jar has
     /// it (1.6.4 ships only en_US in the jar; the others come from the launcher's asset index).
     pub fn set_language(&mut self, code: &str) {
+        hud_cache::invalidate();
         self.options.language = code.to_string();
         self.lang = self.read_lang(code);
         // `textRenderer.setUnicode(languageManager.isUnicode())` and `setBidirectional(languageManager.isBidirectional())` (the start of the game and the
@@ -778,6 +780,7 @@ impl Ctx {
     /// colour maps. The world renderer's reload (`worldRenderer.reload()`) and the colour maps the open world draws with are the
     /// app's: it sees `resources_reloaded`.
     pub fn reload_resources(&mut self) {
+        hud_cache::invalidate();
         self.res.set_selected(self.packs.selected_path());
         let mut names = vec!["Default".to_string()];
         names.extend(self.res.pack_paths().iter().rev().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())));

@@ -391,6 +391,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CHUNK_APPLY_CAP"])
         .hint("A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("hud_cache", Optimisations, "HUD Cache", "on", Live)
+        .env(&["MC_HUD_CACHE"])
+        .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
