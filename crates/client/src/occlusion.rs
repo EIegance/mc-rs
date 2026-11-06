@@ -788,8 +788,9 @@ impl Drop for Query<'_> {
         CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
         GRAPH_TESTED.fetch_add(self.graph_tested.get() as u64, Ordering::Relaxed);
         GRAPH_CULLED.fetch_add(self.graph_culled.get() as u64, Ordering::Relaxed);
-        SKIP_TESTED.fetch_add(self.skip_tested.get() as u64, Ordering::Relaxed);
-        SKIPPED.fetch_add(self.skipped.get() as u64, Ordering::Relaxed);
+        // (C3: the hidden block entities count as judged, the skipped ones as skipped, for the differential test's report)
+        SKIP_TESTED.fetch_add((self.skip_tested.get() + self.be_hidden.get()) as u64, Ordering::Relaxed);
+        SKIPPED.fetch_add((self.skipped.get() + self.be_skipped.get()) as u64, Ordering::Relaxed);
     }
 }
 

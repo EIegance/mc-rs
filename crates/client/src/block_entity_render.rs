@@ -438,7 +438,8 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
     let chunks = w.chunk_map();
     let mut drawn = Drawn::take();
     let factor = crate::entity_cull::factor();
-    drawn.fill_near(chunks, w.has_sky_light, cam, factor);
+    let (map, has_sky) = (chunks as *const _ as usize, w.has_sky_light);
+    drawn.fill_near(chunks, has_sky, cam, factor);
     let Drawn { out, chests, .. } = &mut drawn;
     chests.clear();
     chests.extend(
@@ -457,7 +458,7 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
     // C3: `render_all` of this frame takes the list (a chest's shape change moves no block and no block entity)
     if cache_enabled() {
         let out = std::mem::take(&mut drawn.out);
-        PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { map: chunks as *const _ as usize, cam, factor, has_sky: w.has_sky_light, out }));
+        PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { map, cam, factor, has_sky, out }));
     }
     drawn.give_back();
 }
