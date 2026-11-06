@@ -703,8 +703,8 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_INSTANT_TRAVEL"])
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen.")
         .at(U::Gameplay, "Travel"),
-    tog("portal_death_screen", QualityOfLife, "Respawn In Portals", "on", Live)
-        .hint("Dying standing in a nether portal keeps the death screen up so Respawn works; off is vanilla, where the portal closes the screen every tick and the button never comes on.")
+    tog("portal_death_screen", Hud, "Respawn In Portals", "on", Live)
+        .hint("Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on.")
         .at(U::Gameplay, "Travel"),
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick.")
