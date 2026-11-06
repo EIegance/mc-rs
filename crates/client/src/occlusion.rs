@@ -688,6 +688,14 @@ impl<'a> Query<'a> {
             }
         }
         if !self.hides_entity(e, partial) {
+            // C4: a hanging entity has no model parts to judge: its own bounds are proven (the graph's walk and the section's group were
+            // asked above)
+            if let (Some(b), mc_core::entity::Entity::Hanging(_), true) = (sb, e, self.ray) {
+                if self.proof(b) {
+                    self.skipped.set(self.skipped.get() + 1);
+                    return Verdict::Skip;
+                }
+            }
             return Verdict::Draw;
         }
         if let Some(b) = sb {
