@@ -440,7 +440,7 @@ mod tests {
             assert!(slot_pos(i).1 + 17 <= top, "slot {i}");
         }
         // the Paint button, the title field's backdrop and the status line (8 px tall at 136) end above the label
-        assert!(114 + 18 <= top && 136 + 8 <= top);
+        assert!(136 + 8 <= top);
         const { assert!(HEIGHT <= 240) };
     }
 

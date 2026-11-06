@@ -157,8 +157,14 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             {
                 // (the hotbar and the inventory's first row hold one written disc of each pattern, to see the item drawn)
                 let mut p = player.borrow_mut();
+                // (`discs=<A>:<B>` gives every disc the same two dyes; `records=1` adds the twelve vanilla records in the inventory's lower rows to compare)
+                let dyes = spec.keys.get("discs").and_then(|r| r.split_once(':')).and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?)));
                 for i in 0..mc_core::custom_art::tag::DISC_PATTERNS {
-                    let look = mc_core::custom_art::tag::DiscLook::new(i as i32, (1 + 3 * i as i32) % 16, (15 - 2 * i as i32).rem_euclid(16));
+                    let (a, b) = dyes.unwrap_or(((1 + 3 * i as i32) % 16, (15 - 2 * i as i32).rem_euclid(16)));
+                    let look = mc_core::custom_art::tag::DiscLook::new(i as i32, a, b);
+                    if spec.keys.get("records").is_some_and(|v| v == "1") {
+                        p.inv.items[18 + i as usize] = Some(mc_core::item::ItemStack::new(2256 + i as i32, 1, 0));
+                    }
                     let tag = mc_core::custom_art::tag::DiscTag { hash: "0".repeat(64), title: format!("Disc {i}"), author: "Oracle".into(), seconds: 60, signal: 1, look };
                     p.inv.items[i as usize] = Some(tag.to_stack());
                 }

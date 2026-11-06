@@ -625,7 +625,7 @@ impl Atlas {
         Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size, crate::ctm::CtmLevel::Off, &generated)
     }
 
-    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[(String, usize, Vec<u32>)]) -> Atlas {
+    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[crate::disc_texture::GeneratedSprite]) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
         for name in names {
             let Some(l) = load_sprite(res, dir, name) else { continue };

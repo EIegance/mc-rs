@@ -56,8 +56,11 @@ fn piece(ctx: &mut Ctx, z: f64, (x, y, dw, dh): (i32, i32, i32, i32), (u, v, sw,
     ctx.tess.end();
 }
 
+/// A rectangle `(x, y, width, height)`.
+pub type Rect = (i32, i32, i32, i32);
+
 /// The panel's pieces as `(destination, source)` rectangles for a panel `width` x `height` (the destination relative to the panel's corner).
-pub fn pieces(width: i32, height: i32) -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+pub fn pieces(width: i32, height: i32) -> Vec<(Rect, Rect)> {
     let top = height - STRIP;
     let off = inventory_offset(width);
     let mut v = vec![

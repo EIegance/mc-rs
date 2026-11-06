@@ -236,3 +236,15 @@ Order: A1 -> A2 -> A3 -> A4 (paintings playable end to end), then A5 -> A6, then
 8. Downsample: "closest to the way Minecraft paintings do it" - vanilla paintings are 16 px per block pixel art: downsample to 16 px per block with a box filter (area average), no dithering, alpha flattened; offer nearest and palette+dither as options.
 9. A player who walks up to a playing custom disc joins in at the current position (mid-song).
 10. Custom Art (`ca_enabled`) on by default.
+
+## User answers (2026-11-06): the look of a Custom Disc and the screens' inventory
+- **DISC-LOOK-VANILLA.** "I specifically want the discs to just look like the vanilla discs but you can select the patterns (based off the existing ones) then just
+  select different colors" / "when I say color I only mean changing the color of the middle colored pixels of the vanilla discs". A Custom Disc is the vanilla
+  record sprite, pixel-identical outside the label. The pattern is the label design of one of the twelve vanilla records (13, cat, blocks, chirp, far, mall,
+  mellohi, stal, strad, ward, 11, wait), taken at runtime from the loaded `record_<name>` textures (`client/src/disc_texture.rs`); colours A and B recolour only
+  the label's coloured middle pixels, keeping its shading. The five invented patterns of LATHE-COLORS are gone. The tag has `LookV` 2 with `Pattern` (0..12, the
+  order above), `ColorA`, `ColorB`; a disc without `LookV` is an old one: its colours stay, its label is "13" (see `docs/decisions/pending/disc-look-vanilla.md`).
+- **ART-UI-VANILLA.** "I like what you've done with the easel and lathe UI but the inventory and hot bar section needs to match and look the same as the
+  inventory and hot bar of the vanilla game." The Easel and the Disc Lathe draw their panel from vanilla's `generic_54.png` (rounded corners, bevels, slot
+  frames of the player's inventory and hotbar, 18 px spacing, the 4 px hotbar gap, the "Inventory" label at vanilla's place and colour);
+  `container_screens/art_panel.rs`. Their top parts (canvas, pickers) are as before; both panels are now 240 tall (vanilla's 96 rows below a 144 row top part).

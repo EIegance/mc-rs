@@ -271,8 +271,11 @@ pub fn composite(look: DiscLook) -> [u32; 256] {
     out
 }
 
-/// The twelve records (a missing or broken one is the stand-in) and every layer sprite for the items atlas made from them: `(name, side, ARGB)`.
-fn build(recs: Vec<Option<Record>>) -> (Vec<Record>, Vec<(String, usize, Vec<u32>)>) {
+/// A generated sprite for the items atlas: its name, its side and its ARGB pixels.
+pub type GeneratedSprite = (String, usize, Vec<u32>);
+
+/// The twelve records (a missing or broken one is the stand-in) and every layer sprite for the items atlas made from them.
+fn build(recs: Vec<Option<Record>>) -> (Vec<Record>, Vec<GeneratedSprite>) {
     let recs: Vec<Record> = recs.into_iter().enumerate().map(|(p, r)| r.filter(|r| r.size > 0 && r.px.len() == r.size * r.size).unwrap_or_else(|| standin(p as u8))).collect();
     let n = names();
     let mut out = Vec::with_capacity(DISC_PATTERNS as usize * 17);
@@ -287,7 +290,7 @@ fn build(recs: Vec<Option<Record>>) -> (Vec<Record>, Vec<(String, usize, Vec<u32
 }
 
 /// [`build`], and the records are kept for [`composite`].
-pub fn sprites_from(recs: Vec<Option<Record>>) -> Vec<(String, usize, Vec<u32>)> {
+pub fn sprites_from(recs: Vec<Option<Record>>) -> Vec<GeneratedSprite> {
     let (recs, out) = build(recs);
     *RECORDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(recs));
     out
@@ -299,7 +302,7 @@ fn dye(i: usize) -> u32 {
 }
 
 /// The sprites for the atlas: the twelve `record_<name>` textures of the loaded resources (a missing one is a stand-in).
-pub fn sprites(res: &mut crate::resources::Resources) -> Vec<(String, usize, Vec<u32>)> {
+pub fn sprites(res: &mut crate::resources::Resources) -> Vec<GeneratedSprite> {
     let recs = (0..DISC_PATTERNS)
         .map(|p| {
             let l = crate::atlas::load_sprite(res, "items", &record_sprite(p))?;
@@ -408,9 +411,9 @@ mod tests {
         let full = composite_full(&rec, look);
         let l = analyse(16, &rec.px);
         let (red, white) = (0xFFB3_312Cu32, 0xFFF0_F0F0u32);
-        for i in 0..256 {
+        for (i, c) in full.iter().enumerate() {
             if l.cell[i] == Cell::Vinyl {
-                assert_eq!(full[i], rec.px[i], "pixel {i} outside the label is the record's");
+                assert_eq!(*c, rec.px[i], "pixel {i} outside the label is the record's");
             }
         }
         // the yellow (darker) ring is A, the white one B (white dye 0xf0f0f0: the shade-1 pixels are exactly the dye)
@@ -429,8 +432,8 @@ mod tests {
         assert_eq!(a.len(), 256);
         assert_eq!(b.iter().filter(|c| **c != 0).count(), l.cell.iter().filter(|c| **c == Cell::B).count());
         // layer 0 is the record outside the label and has no transparent hole where the record has none
-        for i in 0..256 {
-            assert_eq!(a[i] >> 24, rec.px[i] >> 24, "alpha of {i}");
+        for (i, c) in a.iter().enumerate() {
+            assert_eq!(c >> 24, rec.px[i] >> 24, "alpha of {i}");
         }
         // layer 1 shows no vinyl
         assert!((0..256).all(|i| l.cell[i] == Cell::B || b[i] == 0));
