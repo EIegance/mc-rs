@@ -224,6 +224,7 @@ impl Net {
 
     /// `WriteDisc` from player `idx`: the Disc Lathe of its open window `window` writes the stored disc `hash`. Refused (a `Result` with the reason, nothing
     /// changed) unless the window is that lathe, the hash is a live disc in the store, the input holds a disc and the output is empty.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn disc_lathe_write(&mut self, world: &mut World, idx: usize, window: u8, hash: Hash, signal: u8, look: custom_art::tag::DiscLook, title: &str) {
         let conn = self.players[idx].conn;
         if !self.art.enabled() || !self.art.is_registered(conn) {
