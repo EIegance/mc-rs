@@ -439,8 +439,8 @@ fn render_clear(src: &Image, target: (u32, u32), src_rect: Rect, dest: (u32, u32
                     }
                     let at = (((y0 + j) * sw as usize) + x0 + i) * 4;
                     let a = src.rgba[at + 3] as f64 * w;
-                    for k in 0..3 {
-                        sum[k] += src.rgba[at + k] as f64 * a;
+                    for (s, c) in sum.iter_mut().zip(&src.rgba[at..at + 3]) {
+                        *s += *c as f64 * a;
                     }
                     alpha += a;
                 }
