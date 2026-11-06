@@ -73,9 +73,21 @@ pub(crate) fn last_nonzero(col: &[u8]) -> Option<usize> {
     col[..end].iter().rposition(|&b| b != 0)
 }
 
+/// SRV-FARM: ids of sections (one per `Section::new` / `clone`), so a section is told apart from every other one that ever lived.
+static SECTION_UIDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_section_uid() -> u64 {
+    SECTION_UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `WorldChunkSection`: 16x16x16 blocks.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Section {
+    /// Not vanilla (SRV-FARM, the path search memo): `(uid, writes)` is the content stamp of the block ids and metadata. `uid` is
+    /// unique to this section object (also among clones); `writes` counts every `set_block` / `set_metadata` / recount on it. Equal
+    /// stamps of the same section mean no block id or metadata changed in between (the light arrays do not count).
+    uid: u64,
+    writes: u64,
     offset_y: i32,
     non_air: i32,
     /// PERF-6: blocks of a liquid material (water, lava; ids 8..=11) in the section, kept next to `non_air` at every
@@ -91,9 +103,35 @@ pub struct Section {
     pub sky_light: Option<Vec<u8>>,
 }
 
+impl Clone for Section {
+    fn clone(&self) -> Self {
+        Self {
+            uid: next_section_uid(),
+            writes: 0,
+            offset_y: self.offset_y,
+            non_air: self.non_air,
+            liquid: self.liquid,
+            random_ticking: self.random_ticking,
+            blocks: self.blocks.clone(),
+            add: self.add.clone(),
+            data: self.data.clone(),
+            block_light: self.block_light.clone(),
+            sky_light: self.sky_light.clone(),
+        }
+    }
+}
+
 impl Section {
+    /// SRV-FARM: the content stamp of the block ids and metadata (see the field). Stable while nothing writes them.
+    #[inline]
+    pub fn content_stamp(&self) -> (u64, u64) {
+        (self.uid, self.writes)
+    }
+
     pub fn new(offset_y: i32, has_sky_light: bool) -> Self {
         Self {
+            uid: next_section_uid(),
+            writes: 0,
             offset_y,
             non_air: 0,
             liquid: 0,
@@ -178,6 +216,7 @@ impl Section {
     /// `setBlock`, including its random-ticking counter bookkeeping.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
         assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");
+        self.writes += 1;
         let old = self.get_block(x, y, z);
         let ticks = block::ticks_randomly;
         self.liquid += is_liquid_id(id) as i32 - is_liquid_id(old) as i32;
@@ -225,6 +264,7 @@ impl Section {
     }
 
     pub fn set_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32) {
+        self.writes += 1;
         nibble_set(&mut self.data, x, y, z, metadata);
     }
 
@@ -241,6 +281,7 @@ impl Section {
     /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
     fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
+        self.writes += 1;
         self.non_air = 0;
         self.liquid = 0;
         self.random_ticking = 0;

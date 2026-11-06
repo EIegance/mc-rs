@@ -132,14 +132,14 @@ impl World {
     fn ref_valid_node(&mut self, e: &EntityBase, s: &mut RefSearch, x: i32, mut y: i32, z: i32, bounds: (i32, i32, i32), up: i32, safe_fall: i32) -> Option<usize> {
         let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors);
         let mut n = None;
-        let t = self.blocking_type_raw(e, flags, x, y, z, bounds);
+        let t = self.blocking_type_raw(e, flags, x, y, z, bounds, &mut false);
         if t == 2 {
             return Some(s.node(x, y, z));
         }
         if t == 1 {
             n = Some(s.node(x, y, z));
         }
-        if n.is_none() && up > 0 && t != -3 && t != -4 && self.blocking_type_raw(e, flags, x, y + up, z, bounds) == 1 {
+        if n.is_none() && up > 0 && t != -3 && t != -4 && self.blocking_type_raw(e, flags, x, y + up, z, bounds, &mut false) == 1 {
             n = Some(s.node(x, y + up, z));
             y += up;
         }
@@ -147,7 +147,7 @@ impl World {
             let mut fallen = 0;
             let mut below = 0;
             while y > 0 {
-                below = self.blocking_type_raw(e, flags, x, y - 1, z, bounds);
+                below = self.blocking_type_raw(e, flags, x, y - 1, z, bounds, &mut false);
                 if s.can_float && below == -1 {
                     return None;
                 }
@@ -250,7 +250,7 @@ impl World {
             // getNeighbors: +z, -x, +x, -z
             let (x, y, z) = (s.nodes[cur].x, s.nodes[cur].y, s.nodes[cur].z);
             let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors);
-            let up = if self.blocking_type_raw(e, flags, x, y + 1, z, bounds) == 1 { 1 } else { 0 };
+            let up = if self.blocking_type_raw(e, flags, x, y + 1, z, bounds, &mut false) == 1 { 1 } else { 0 };
             let cands = [
                 self.ref_valid_node(e, s, x, y, z + 1, bounds, up, safe_fall),
                 self.ref_valid_node(e, s, x - 1, y, z, bounds, up, safe_fall),

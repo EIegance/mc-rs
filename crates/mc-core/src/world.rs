@@ -782,6 +782,8 @@ pub struct World {
     pub vec3_pool: Vec3Pool,
     /// The path search's buffers and memo, kept between searches (SERVER_PERF SP12; taken out around `find_path`).
     path_search: Option<Box<ai::Search>>,
+    /// SRV-FARM: finished path searches, reused while their inputs and the sections they read are unchanged (`world/ai/path_memo.rs`).
+    pub path_memo: ai::PathMemo,
     /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
     pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
@@ -1202,6 +1204,7 @@ impl World {
             explosion_drop_all_next: false,
             vec3_pool: Vec3Pool::default(),
             path_search: None,
+            path_memo: Default::default(),
             mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),

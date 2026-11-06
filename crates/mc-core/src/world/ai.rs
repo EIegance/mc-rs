@@ -12,6 +12,10 @@ use super::*;
 use crate::entity::{EntityBase, LivingBase};
 use crate::math_helper::{floor_d, sqrt_f, wrap_degrees_f};
 
+mod path_memo;
+pub use path_memo::PathMemo;
+use path_memo::{MemoKey, Probe};
+
 /// A path: node positions, the current index and the length (`Path`; `truncate(i - 1)` can make it -1).
 #[derive(Debug, PartialEq)]
 pub struct Path {
@@ -361,6 +365,11 @@ pub(super) struct Search {
     dense_nodes: bool,
     /// tests: run without the memo
     use_memo: bool,
+    /// SRV-FARM (`path_memo`): this search records the sections it reads (`deps`) and whether it read the entity's own state
+    rec: bool,
+    impure: bool,
+    deps: Vec<(i32, i32, u8)>,
+    last_dep: (i32, i32, u8),
     /// tests: the nodes popped, in order
     #[cfg(test)]
     trace: Vec<(i32, i32, i32)>,
@@ -382,6 +391,10 @@ impl Default for Search {
             memo: BlockMemo::new(),
             dense_nodes: false,
             use_memo: true,
+            rec: false,
+            impure: false,
+            deps: Vec::new(),
+            last_dep: (i32::MIN, 0, 0),
             #[cfg(test)]
             trace: Vec::new(),
             #[cfg(test)]
@@ -413,6 +426,10 @@ impl Search {
         self.can_walk_through_doors = can_walk_through_doors;
         self.memo.active = false;
         self.dense_nodes = false;
+        self.rec = false;
+        self.impure = false;
+        self.deps.clear();
+        self.last_dep = (i32::MIN, 0, 0);
         #[cfg(test)]
         self.trace.clear();
     }
@@ -637,7 +654,19 @@ impl World {
     /// search makes it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pathfinder_blocking_type(&mut self, e: &EntityBase, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) -> i32 {
-        self.blocking_type_raw(e, (can_float, can_open_doors, can_walk_through_doors), x, y, z, bounds)
+        self.blocking_type_raw(e, (can_float, can_open_doors, can_walk_through_doors), x, y, z, bounds, &mut false)
+    }
+
+    /// One evaluation of `getBlockingType` inside a search (a memo miss): records the sections it reads when the search is recorded.
+    #[inline]
+    fn eval_cell(&mut self, e: &EntityBase, s: &mut Search, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+        if s.rec {
+            s.note_reads(x, y, z, bounds);
+        }
+        let mut impure = false;
+        let t = self.blocking_type_raw(e, flags, x, y, z, bounds, &mut impure);
+        s.impure |= impure;
+        t
     }
 
     /// `getBlockingType` inside a search: answered from the search's memo when it has the cell.
@@ -645,7 +674,7 @@ impl World {
     fn blocking_type(&mut self, e: &EntityBase, s: &mut Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
         let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors);
         if !s.memo.active {
-            return self.blocking_type_raw(e, flags, x, y, z, bounds);
+            return self.eval_cell(e, s, flags, x, y, z, bounds);
         }
         let chunks = self.chunks.map().len();
         if chunks != s.memo.chunks {
@@ -653,14 +682,14 @@ impl World {
             s.memo.chunks = chunks;
         }
         let Some((b, o)) = s.memo.slot(x, y, z) else {
-            return self.blocking_type_raw(e, flags, x, y, z, bounds);
+            return self.eval_cell(e, s, flags, x, y, z, bounds);
         };
         let m = s.memo.bands[b].cells[o];
         if m != UNSET {
-            debug_assert_eq!(m as i32, self.blocking_type_raw(e, flags, x, y, z, bounds), "memoised blocking type at {x} {y} {z}");
+            debug_assert_eq!(m as i32, self.blocking_type_raw(e, flags, x, y, z, bounds, &mut false), "memoised blocking type at {x} {y} {z}");
             return m as i32;
         }
-        let t = self.blocking_type_raw(e, flags, x, y, z, bounds);
+        let t = self.eval_cell(e, s, flags, x, y, z, bounds);
         // (the evaluation can load a chunk, which drops the memo; the cell is then re-made)
         if self.chunks.map().len() != s.memo.chunks {
             s.clear_memo();
@@ -673,7 +702,8 @@ impl World {
 
     /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
     /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
-    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+    /// `impure` is set when the answer read the entity's own cell (rails) or state (`is_in_lava`), which a stored path search cannot reuse.
+    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32), impure: &mut bool) -> i32 {
         let (can_float, can_open_doors, can_walk_through_doors) = flags;
         let mut wet = false;
         for bx in x..x + bounds.0 {
@@ -703,6 +733,7 @@ impl World {
                     let b = block::by_id(id).expect("registered");
                     let rt = b.render_type;
                     if rt == 9 {
+                        *impure = true;
                         let (ex, ey, ez) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
                         let r0 = self.get_block(ex, ey, ez);
                         let r1 = self.get_block(ex, ey - 1, ez);
@@ -721,6 +752,7 @@ impl World {
                         if b.material != Material::Lava {
                             return 0;
                         }
+                        *impure = true;
                         if !self.is_in_lava(e) {
                             return -2;
                         }
@@ -836,29 +868,60 @@ impl World {
             }
         }
         let (tx, ty, tz) = target;
-        let mut s = self.path_search.take().unwrap_or_default();
-        s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors, (self.bounds.min_y, self.bounds.max_y));
-        let saved_float = s.can_float;
-        let start_y = if nav.can_swim && in_water {
+        let rows = (self.bounds.min_y, self.bounds.max_y);
+        let in_water_start = nav.can_swim && in_water;
+        let start_y = if in_water_start {
             let mut y = e.shape.min_y as i32;
             let mut id = self.get_block(floor_d(e.x), y, floor_d(e.z));
             while id == 8 || id == 9 {
                 y += 1;
                 id = self.get_block(floor_d(e.x), y, floor_d(e.z));
             }
-            s.can_float = false;
             y
         } else {
             floor_d(e.shape.min_y + 0.5)
         };
-        let start = s.node(floor_d(e.shape.min_x), start_y, floor_d(e.shape.min_z));
+        let start_cell = (floor_d(e.shape.min_x), start_y, floor_d(e.shape.min_z));
         let half = (e.width / 2.0f32) as f64;
-        let target = s.node(floor_d(tx - half), floor_d(ty), floor_d(tz - half));
+        let target_cell = (floor_d(tx - half), floor_d(ty), floor_d(tz - half));
         let bounds = (
             crate::math_helper::floor_f(e.width + 1.0f32),
             crate::math_helper::floor_f(e.height + 1.0f32),
             crate::math_helper::floor_f(e.width + 1.0f32),
         );
+        // SRV-FARM: the result is a function of this key and the blocks read (`path_memo`); the chunk loads above are made either way
+        let key = MemoKey {
+            start: start_cell,
+            target: target_cell,
+            bounds,
+            flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2,
+            range: range.to_bits(),
+            safe_fall,
+        };
+        let mut record = None;
+        let mut hit = None;
+        if self.path_memo.enabled && rows == (0, 256) {
+            match self.path_memo_probe(&key) {
+                Probe::Hit(p) => {
+                    if !self.path_memo.verify {
+                        return p;
+                    }
+                    hit = Some(p);
+                }
+                Probe::Record(h) => record = Some(h),
+                Probe::Skip => {}
+            }
+        }
+        let chunks_before = self.chunks.map().len();
+        let mut s = self.path_search.take().unwrap_or_default();
+        s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors, rows);
+        s.rec = record.is_some();
+        let saved_float = s.can_float;
+        if in_water_start {
+            s.can_float = false;
+        }
+        let start = s.node(start_cell.0, start_cell.1, start_cell.2);
+        let target = s.node(target_cell.0, target_cell.1, target_cell.2);
         if s.use_memo {
             // every node but the start is within `range` of the target; the window reaches one more block each way
             // (the neighbour cells) and the bounds' reads are inside the evaluation, not memoised
@@ -868,7 +931,13 @@ impl World {
         }
         let path = self.build_path(e, &mut s, start, target, bounds, range, safe_fall);
         s.can_float = saved_float;
+        if let Some(h) = record {
+            self.path_memo_store(h, &key, &mut s, chunks_before, &path);
+        }
         self.path_search = Some(s);
+        if let Some(expected) = hit {
+            assert_eq!(expected, path, "SRV-FARM: a memoised path differs from a fresh search ({key:?})");
+        }
         path
     }
 
@@ -1373,5 +1442,7 @@ impl World {
 mod path_ref;
 #[cfg(test)]
 mod sp12_tests;
+#[cfg(test)]
+mod path_memo_tests;
 #[cfg(test)]
 mod wg_d3_tests;
