@@ -1526,6 +1526,17 @@ impl Menu<'_> {
             self.move_item_from_slot(slot, &mut st, 9, 45, false)
         } else if let Some(a) = armor_slot(orig.id).filter(|&a| self.get(5 + a).is_none()) {
             self.move_item_from_slot(slot, &mut st, 5 + a, 6 + a, false)
+        } else if craft && self.menu.kind == MenuKind::Player && (9..45).contains(&slot) {
+            // `craft_shift_into_grid` in the player's own menu: the 2x2 grid (slots 1..5) first, then the vanilla move (an armour piece for a free armour
+            // slot was taken by the branch above, so it keeps priority)
+            let in_grid = self.move_item_from_slot(slot, &mut st, 1, 5, false);
+            if in_grid && st.size == 0 {
+                true
+            } else if slot < 36 {
+                self.move_item_from_slot(slot, &mut st, 36, 45, false) || in_grid
+            } else {
+                self.move_item_from_slot(slot, &mut st, 9, 36, false) || in_grid
+            }
         } else if (9..36).contains(&slot) {
             self.move_item_from_slot(slot, &mut st, 36, 45, false)
         } else if (36..45).contains(&slot) {

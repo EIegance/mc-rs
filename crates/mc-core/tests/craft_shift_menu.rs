@@ -126,11 +126,68 @@ fn grid_and_player_menu_shift_clicks_are_unchanged() {
     assert!(menu.grid[0].is_none());
     assert_eq!(inv.items[9].as_ref().map(|s| s.size), Some(5));
 
-    // the player's own menu has the 2x2 grid only: the button makes no difference there (vanilla, from main to hotbar)
-    let mut inv = PlayerInventory::default();
-    let mut menu = PlayerMenu::new(MenuKind::Player);
+    // the player's own menu with the vanilla button: main to hotbar, the 2x2 grid untouched
+    let (mut inv, mut menu) = player();
     inv.items[9] = stack(STONE, 3);
-    shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
+    shift(&mut inv, &mut menu, 9, 0);
     assert_eq!(inv.items[0].as_ref().map(|s| s.size), Some(3));
     assert!(menu.grid.iter().all(|g| g.is_none()));
+}
+
+fn player() -> (PlayerInventory, PlayerMenu) {
+    (PlayerInventory::default(), PlayerMenu::new(MenuKind::Player))
+}
+
+#[test]
+fn the_player_menu_grid_button_fills_the_2x2_grid_first() {
+    // an empty grid takes the whole stack in slot 1; the hotbar stays empty
+    let (mut inv, mut menu) = player();
+    inv.items[9] = stack(STONE, 16);
+    shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
+    assert_eq!(menu.grid[0].as_ref().map(|s| (s.id, s.size)), Some((STONE, 16)));
+    assert!(inv.items[9].is_none() && inv.items[0].is_none());
+
+    // merges into the matching stack; the rest (over 64) goes the vanilla way (main -> hotbar)
+    let (mut inv, mut menu) = player();
+    menu.grid[0] = stack(STONE, 60);
+    inv.items[9] = stack(STONE, 10);
+    shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
+    assert_eq!(size_of(&menu.grid[0]), 64);
+    assert_eq!(inv.items[0].as_ref().map(|s| s.size), Some(6), "what did not fit goes to the hotbar");
+
+    // a hotbar stack (slot 36) fills the grid too; a full grid sends the stack to the main inventory (vanilla)
+    let (mut inv, mut menu) = player();
+    inv.items[0] = stack(STONE, 2);
+    shift(&mut inv, &mut menu, 36, CRAFT_SHIFT_BUTTON);
+    assert_eq!(size_of(&menu.grid[0]), 2);
+    let (mut inv, mut menu) = player();
+    for i in 0..4 {
+        menu.grid[i] = stack(GRASS, 1);
+    }
+    inv.items[0] = stack(STONE, 2);
+    shift(&mut inv, &mut menu, 36, CRAFT_SHIFT_BUTTON);
+    assert_eq!(inv.items[9].as_ref().map(|s| s.size), Some(2), "grid full: vanilla move");
+    assert!(inv.items[0].is_none());
+}
+
+#[test]
+fn in_the_player_menu_armour_keeps_priority_and_the_grid_and_armour_slots_stay_vanilla() {
+    // an iron helmet (306) goes to the free helmet slot, not the grid
+    let (mut inv, mut menu) = player();
+    inv.items[9] = stack(306, 1);
+    shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
+    assert!(menu.grid.iter().all(|g| g.is_none()), "the grid is not used");
+    assert!(inv.armor[3].is_some(), "the helmet slot got it");
+
+    // with the helmet slot taken, a second helmet goes to the grid
+    inv.items[9] = stack(306, 1);
+    shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
+    assert_eq!(menu.grid[0].as_ref().map(|s| s.id), Some(306));
+
+    // a grid stack and an armour slot shift-click out to the inventory (vanilla), with the button too
+    let (mut inv, mut menu) = player();
+    menu.grid[0] = stack(STONE, 5);
+    shift(&mut inv, &mut menu, 1, CRAFT_SHIFT_BUTTON);
+    assert!(menu.grid[0].is_none());
+    assert_eq!(inv.items[9].as_ref().map(|s| s.size), Some(5));
 }
