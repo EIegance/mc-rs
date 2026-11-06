@@ -77,14 +77,17 @@ fn count_sent(server: &mut Server, idx: usize, id: i32) -> usize {
 fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
     let mut server = server();
     let idx = server.login("alice");
-    for _ in 0..5 {
-        server.tick();
-    }
+    // (the client's first packet confirms the teleport the server made: login, arrival in the Nether)
+    let settle = |server: &mut Server| {
+        for _ in 0..5 {
+            let (_, _, x, y, z, _, _) = player_info(server, idx);
+            client_tick(server, idx, (x, y, z));
+        }
+    };
+    settle(&mut server);
     if start_dim != 0 {
         server.with_net_in(0, |net, world| net.change_dimension(world, idx, start_dim));
-        for _ in 0..5 {
-            server.tick();
-        }
+        settle(&mut server);
     }
     stand_in_portal(&mut server, idx, block);
     let (_, _, x, y, z, _, _) = player_info(&mut server, idx);
