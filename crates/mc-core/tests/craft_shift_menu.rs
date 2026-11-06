@@ -147,13 +147,14 @@ fn the_player_menu_grid_button_fills_the_2x2_grid_first() {
     assert_eq!(menu.grid[0].as_ref().map(|s| (s.id, s.size)), Some((STONE, 16)));
     assert!(inv.items[9].is_none() && inv.items[0].is_none());
 
-    // merges into the matching stack; the rest (over 64) goes the vanilla way (main -> hotbar)
+    // merges into the matching stack; the rest (over 64) takes the next free grid slot
     let (mut inv, mut menu) = player();
     menu.grid[0] = stack(STONE, 60);
     inv.items[9] = stack(STONE, 10);
     shift(&mut inv, &mut menu, 9, CRAFT_SHIFT_BUTTON);
     assert_eq!(size_of(&menu.grid[0]), 64);
-    assert_eq!(inv.items[0].as_ref().map(|s| s.size), Some(6), "what did not fit goes to the hotbar");
+    assert_eq!(size_of(&menu.grid[1]), 6, "the rest takes the next free grid slot");
+    assert!(inv.items[9].is_none() && inv.items[0].is_none());
 
     // a hotbar stack (slot 36) fills the grid too; a full grid sends the stack to the main inventory (vanilla)
     let (mut inv, mut menu) = player();
