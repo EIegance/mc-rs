@@ -180,6 +180,41 @@ mod tests {
         }
     }
 
+    /// `portal_death_screen`: the dead player's portal step is skipped (`portal_step_applies`), so the portal time falls by 0.05 a tick
+    /// to 0 (the overlay fades) and no screen is closed (the death screen stays and its buttons come on); alive, nothing changes.
+    #[test]
+    fn a_dead_player_in_a_portal_fades_the_overlay_and_closes_no_screen() {
+        use crate::portal_death::portal_step_applies;
+        let mut w = plateau();
+        w.is_multiplayer = true;
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        settle(&mut w, &mut b, &mut walk, 3);
+        // alive: the portal time climbs
+        for _ in 0..40 {
+            b.base.in_portal = true;
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+            walk.portal_close_screen = false;
+        }
+        assert!(walk.portal_time > 0.4);
+        // dead, still touching the portal block each tick
+        for _ in 0..40 {
+            b.base.in_portal = true;
+            if !portal_step_applies(true, true) {
+                b.base.in_portal = false;
+            }
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+            assert!(!walk.portal_close_screen, "the death screen is not closed");
+        }
+        assert_eq!(walk.portal_time, 0.0, "the overlay has faded");
+        // the switch off (vanilla): the step runs, the screen is closed each tick and the time climbs again
+        b.base.in_portal = true;
+        assert!(portal_step_applies(true, false));
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert!(walk.portal_close_screen);
+        assert!(walk.portal_time > 0.0);
+    }
+
     /// `InputClientPlayerEntity.mobTick`'s portal step: `portalTime` rises by 0.0125 a tick inside a portal (the trigger sound once, at 0,
     /// its pitch the player's next float; the open screen closed each tick), is capped at 1, and falls by 0.05 outside; `lastPortalTime` is
     /// the value before the tick; the camera swirl and the overlay's alpha follow from it.

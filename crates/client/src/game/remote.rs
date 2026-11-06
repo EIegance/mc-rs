@@ -1856,6 +1856,10 @@ impl Game {
         super::third_person::pose_before(b);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
+            // (`portal_death_screen`: a dead player is not in the portal for the portal step - it closes no screen, the overlay fades)
+            if !crate::portal_death::portal_step_applies(b.living.health <= 0.0, crate::ext_options::portal_death_screen()) {
+                b.base.in_portal = false;
+            }
             walk.tick(w, b, &keys);
             // the item in use: `PlayerEntity.tick` (in the walk tick above) counted its timer down and made the bites' sounds
             // (a world that `isMultiplayer` never finishes it); the use state follows the body (P7-3: this was ticked twice)
@@ -1890,7 +1894,7 @@ impl Game {
         if let Some(pitch) = self.walk.portal_trigger.take() {
             crate::sound::with(|e| e.play_gui("portal.trigger", 1.0, pitch));
         }
-        if std::mem::take(&mut self.walk.portal_close_screen) && crate::portal_death::portal_closes_screen(b.living.health <= 0.0, crate::ext_options::portal_death_screen()) {
+        if std::mem::take(&mut self.walk.portal_close_screen) {
             r.close_screen = true;
         }
         // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the

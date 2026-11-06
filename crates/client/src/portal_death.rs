@@ -8,9 +8,10 @@
 //! `mc-server`'s `portal_death_tests`.) With the switch on the portal step leaves the screen of a dead player alone, so the death screen
 //! stays and its buttons come on.
 
-/// Whether the portal step closes the open screen this tick: always in vanilla; with the switch on not while the player is dead (the
-/// open screen is the death screen).
-pub fn portal_closes_screen(dead: bool, portal_death_screen: bool) -> bool {
+/// Whether the portal step (`inPortal`: the timer, the trigger sound, the open screen closed) runs for the body this tick: always in
+/// vanilla; with the switch on not while the player is dead. The portal time then falls by 0.05 a tick (the overlay fades) and the
+/// death screen is left open. (The overlay is drawn in `render_hud`, before the open screen: under it, as in vanilla.)
+pub fn portal_step_applies(dead: bool, portal_death_screen: bool) -> bool {
     !(dead && portal_death_screen)
 }
 
@@ -20,14 +21,14 @@ mod tests {
 
     #[test]
     fn a_living_player_in_a_portal_still_closes_screens() {
-        assert!(portal_closes_screen(false, true));
-        assert!(portal_closes_screen(false, false));
+        assert!(portal_step_applies(false, true));
+        assert!(portal_step_applies(false, false));
     }
 
     #[test]
     fn a_dead_player_keeps_the_death_screen_only_with_the_switch_on() {
-        assert!(!portal_closes_screen(true, true));
-        assert!(portal_closes_screen(true, false), "off is vanilla: the screen is closed (and opened again as a new one)");
+        assert!(!portal_step_applies(true, true));
+        assert!(portal_step_applies(true, false), "off is vanilla: the screen is closed (and opened again as a new one)");
     }
 
     /// The vanilla loop: the death screen is closed and re-opened each tick, so its tick counter starts over and the buttons never come on;
@@ -39,7 +40,7 @@ mod tests {
             let mut active = false;
             for _ in 0..60 {
                 // (the client tick: the portal step closes the screen, the next `openScreen(null)` makes a new one)
-                if portal_closes_screen(true, on) {
+                if portal_step_applies(true, on) {
                     ticks_since_death = 0;
                 }
                 ticks_since_death += 1;
