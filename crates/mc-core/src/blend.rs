@@ -227,11 +227,23 @@ fn decode_side_file(rx: i32, rz: i32, bytes: &[u8]) -> HashMap<u16, Option<Arc<B
 
 // --- reading old chunks ----------------------------------------------------------------------------------------------------
 
-/// A region file opened for reading only (a write fails like a full disk, which `RegionFile` swallows).
+/// A region file opened for reading only (a write fails like a full disk, which `RegionFile` swallows). Reads come from an 8 KiB window of the file:
+/// the region header is read as 2048 four-byte ints, and a seek and a read system call for each (the far ring and the LOD import open the file for
+/// every chunk) took tens of milliseconds per open on Windows.
 pub(crate) struct DiskFile {
-    pub(crate) file: std::fs::File,
-    pub(crate) len: u64,
-    pub(crate) pos: u64,
+    file: std::fs::File,
+    len: u64,
+    pos: u64,
+    window: Vec<u8>,
+    window_at: u64,
+}
+
+impl DiskFile {
+    const WINDOW: usize = 8192;
+
+    pub(crate) fn new(file: std::fs::File, len: u64) -> Self {
+        Self { file, len, pos: 0, window: Vec::new(), window_at: 0 }
+    }
 }
 
 impl RandomAccess for DiskFile {
@@ -259,11 +271,39 @@ impl RandomAccess for DiskFile {
         if self.pos >= self.len {
             return Ok(-1);
         }
-        self.file.seek(SeekFrom::Start(self.pos)).map_err(|_| IoError)?;
-        let n = self.file.read(buf).map_err(|_| IoError)?;
-        if n == 0 {
-            return Ok(-1);
+        let inside = self.pos >= self.window_at && self.pos < self.window_at + self.window.len() as u64;
+        if !inside {
+            self.file.seek(SeekFrom::Start(self.pos)).map_err(|_| IoError)?;
+            // (a request longer than the window is read straight into the caller's buffer)
+            if buf.len() >= Self::WINDOW {
+                let n = self.file.read(buf).map_err(|_| IoError)?;
+                if n == 0 {
+                    return Ok(-1);
+                }
+                self.pos += n as u64;
+                return Ok(n as i32);
+            }
+            self.window.resize(Self::WINDOW.min((self.len - self.pos) as usize), 0);
+            let mut got = 0;
+            while got < self.window.len() {
+                match self.file.read(&mut self.window[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(_) => {
+                        self.window.clear();
+                        return Err(IoError);
+                    }
+                }
+            }
+            self.window.truncate(got);
+            self.window_at = self.pos;
+            if got == 0 {
+                return Ok(-1);
+            }
         }
+        let off = (self.pos - self.window_at) as usize;
+        let n = buf.len().min(self.window.len() - off);
+        buf[..n].copy_from_slice(&self.window[off..off + n]);
         self.pos += n as u64;
         Ok(n as i32)
     }
@@ -278,7 +318,7 @@ pub fn read_chunk_from_disk(world_dir: &Path, cx: i32, cz: i32) -> Option<Chunk>
     if len < 8192 {
         return None;
     }
-    let mut region = RegionFile::open(DiskFile { file, len, pos: 0 }, Box::new(|| 0)).ok()?;
+    let mut region = RegionFile::open(DiskFile::new(file, len), Box::new(|| 0)).ok()?;
     let root = region.chunk_stream(cx & 31, cz & 31)?.read_nbt().ok()?.compound;
     Chunk::load_nbt_view_only(&root, cx, cz, true).ok().flatten()
 }
