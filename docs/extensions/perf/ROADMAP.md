@@ -166,12 +166,13 @@ slice per frame, so every id / section is still checked within a few frames. **W
 time; the user's 12.00 record had `chunk_audit` Light. **Lossless.** The picture and behaviour do not depend on them; only a
 fault is caught a few frames later (that latency is the decision). **Measure.** gen_bench RD 32 render-thread busy.
 
-### C10 - HUD command stream cache (M)
+### C10 - HUD command stream cache (M) - DONE on branch worktree-agent-a3d666a982496b9fe (setting `hud_cache`, default on; decisions: `docs/decisions/pending/hud-cache.md`)
 **What.** Record the in-game HUD's emulator stream (hotbar, health / food / armour / air, XP bar, crosshair) with a key of
 every input it reads (slots + counts + damage, vitals, XP, the window size, the options, the flicker / regen tick state);
 replay the bytes when the key is unchanged, re-record otherwise. Chat and F3 stay live. **Why.** `gui` is 0.19-0.2 ms in
 every frame (5 % of the user's frame, more on slow CPUs). **Lossless.** Byte-identical stream by construction; a check mode
 re-records and compares each frame. **Measure.** Flight `gui`; HUD look scenes.
+**Result.** The cache records the emulator thread's queue entries (not GL calls) of three HUD segments and queues the same words again; HUD scene A/B (1280x720, full survival HUD, 3 rounds interleaved): main-thread `gui` span 0.016-0.017 ms -> 0.003 ms (cpu main 0.196 / 0.192 -> 0.181 / 0.186 ms). The gen_bench flight world has an almost empty HUD (`gui` 0.003 ms either way, RD 12 and 32), so the 0.19 ms of the user records is not the cacheable part: chat, F3, the held-item name, the overlay message and waits stay live. `tools/scripts/hud_cache_check.py` (+ `--script`) is the lossless check; screenshots with the cache off and on are byte-identical.
 
 ### S1 - Per-connection writer thread (M)
 **What.** SP7 as briefed in `SERVER_PERF.md` 0.4: the CFB8 encryption and socket write per connection on a writer thread;
@@ -202,6 +203,14 @@ identity draw (D161); oracle suite is the gate. **Measure.** perfbench, oracle.
 **What.** `Box<Particle>` in a `VecDeque` -> a typed slab per particle kind (or one enum vector) updated in the same order.
 **Why.** Fire fields: ~80 ns a particle, compute-bound (PERF-GEN-3); low in the user's records (7 us), so ranked last.
 **Lossless.** Same update order, same Random draws. **Measure.** `part_storm`, the fx bench of PERF-GEN-3.
+
+### S6 - SRV-FARM: stuck mobs (done, branch worktree-agent-a2bc7948ca7a42ddf)
+**What.** A cross-tick path search memo keyed on (start, target, box, flags, range, fall) and validated by per-section content
+stamps (`Section::content_stamp`), so mobs sealed in rooms stop re-running the same flood. Lossless: the digest of the probe's
+packet stream, Random seed and entity counts is equal with the memo on and off in every scene. **Measured** (probe scenes `farm`,
+`sealed`, `hall`, `--no-path-memo` for the A/B): sealed hall of 100 mobs 2.23 -> 1.30 ms/tick; a crammed 3x3 with 120 mobs is not
+path-bound (push-away 12.5 %, find_path ~1 %); busy scenes unchanged. Details and the "dormant mobs" estimate (SPX, not built):
+`docs/decisions/pending/srv-farm.md`.
 
 ## Decisions for the user
 - **C6**: a proto2 entity-movement batch packet (our client and server only; older own clients keep v1).

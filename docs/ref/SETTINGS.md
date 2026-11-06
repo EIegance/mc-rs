@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 269 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 274 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -49,6 +49,11 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |
 | `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
 | `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
+| **Shine** | | | | | | | |
+| `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
+| `shine_glow` | Glow Strength | `100` | 0..100% step 5 | `MC_GFX_SHINE_GLOW` | Live | No cost | How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting. |
+| `shine_tint` | Coloured Light | `off` | on / off | `MC_GFX_SHINE_TINT` | Live | Low cost | Block light takes the colour of its source: warm torches, orange lava, red redstone, purple portals. |
+| `shine_bloom` | Glow Bloom | `off` | on / off | `MC_GFX_SHINE_BLOOM` | Live | Medium cost | A soft halo around the glowing pixels only. |
 | **Details** | | | | | | | |
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
@@ -102,6 +107,7 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
 | **Optimisations** | | | | | | | |
 | `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
+| `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |

@@ -551,6 +551,8 @@ fn set_entity_light(e: &Entity, v: &View) -> i32 {
     if let Entity::XpOrb(_) = e {
         // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
         let block = ((level & 0xFF) + 120).min(240);
+        // SHINE (shine_emissive, not vanilla): the orb glows in the dark; 0 per cent is the line above
+        let block = crate::shine::glow_block_light(block, crate::shine::glow());
         level = block | (level >> 16 & 0xFF) << 16;
     }
     if is_on_fire(e) {

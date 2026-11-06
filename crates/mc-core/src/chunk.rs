@@ -73,9 +73,21 @@ pub(crate) fn last_nonzero(col: &[u8]) -> Option<usize> {
     col[..end].iter().rposition(|&b| b != 0)
 }
 
+/// SRV-FARM: ids of sections (one per `Section::new` / `clone`), so a section is told apart from every other one that ever lived.
+static SECTION_UIDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_section_uid() -> u64 {
+    SECTION_UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `WorldChunkSection`: 16x16x16 blocks.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Section {
+    /// Not vanilla (SRV-FARM, the path search memo): `(uid, writes)` is the content stamp of the block ids and metadata. `uid` is
+    /// unique to this section object (also among clones); `writes` counts every `set_block` / `set_metadata` / recount on it. Equal
+    /// stamps of the same section mean no block id or metadata changed in between (the light arrays do not count).
+    uid: u64,
+    writes: u64,
     offset_y: i32,
     non_air: i32,
     /// PERF-6: blocks of a liquid material (water, lava; ids 8..=11) in the section, kept next to `non_air` at every
@@ -91,9 +103,35 @@ pub struct Section {
     pub sky_light: Option<Vec<u8>>,
 }
 
+impl Clone for Section {
+    fn clone(&self) -> Self {
+        Self {
+            uid: next_section_uid(),
+            writes: 0,
+            offset_y: self.offset_y,
+            non_air: self.non_air,
+            liquid: self.liquid,
+            random_ticking: self.random_ticking,
+            blocks: self.blocks.clone(),
+            add: self.add.clone(),
+            data: self.data.clone(),
+            block_light: self.block_light.clone(),
+            sky_light: self.sky_light.clone(),
+        }
+    }
+}
+
 impl Section {
+    /// SRV-FARM: the content stamp of the block ids and metadata (see the field). Stable while nothing writes them.
+    #[inline]
+    pub fn content_stamp(&self) -> (u64, u64) {
+        (self.uid, self.writes)
+    }
+
     pub fn new(offset_y: i32, has_sky_light: bool) -> Self {
         Self {
+            uid: next_section_uid(),
+            writes: 0,
             offset_y,
             non_air: 0,
             liquid: 0,
@@ -178,6 +216,7 @@ impl Section {
     /// `setBlock`, including its random-ticking counter bookkeeping.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
         assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");
+        self.writes += 1;
         let old = self.get_block(x, y, z);
         let ticks = block::ticks_randomly;
         self.liquid += is_liquid_id(id) as i32 - is_liquid_id(old) as i32;
@@ -225,6 +264,7 @@ impl Section {
     }
 
     pub fn set_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32) {
+        self.writes += 1;
         nibble_set(&mut self.data, x, y, z, metadata);
     }
 
@@ -235,12 +275,20 @@ impl Section {
     /// `validateBlockCounters` for a section filled from outside (the client's chunk packets): the block counters are
     /// recounted; ids without a block are erased as vanilla does.
     pub fn recount_blocks(&mut self) {
-        let _ = self.validate_block_counters();
+        let _ = self.validate_block_counters(false);
+    }
+
+    /// [`Self::recount_blocks`] for a client that was sent the section by a server: every id the game has a block for is kept, the stonecutter included,
+    /// whatever `bp_ext::blocks::set_keep_on_load` says. The server has already decided what exists; a client that has not yet heard the server's
+    /// announcement (`MCRS|Ext` comes after the first chunks of a join) must not erase its stonecutters (they stayed invisible until a block update).
+    pub fn recount_blocks_from_server(&mut self) {
+        let _ = self.validate_block_counters(true);
     }
 
     /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
-    fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
+    fn validate_block_counters(&mut self, from_server: bool) -> Result<(), ChunkError> {
+        self.writes += 1;
         self.non_air = 0;
         self.liquid = 0;
         self.random_ticking = 0;
@@ -249,7 +297,7 @@ impl Section {
                 for z in 0..16 {
                     let id = self.try_get_block(x, y, z)?;
                     if id > 0 {
-                        match block::by_id(id).filter(|_| crate::bp_ext::blocks::survives_load(id)) {
+                        match block::by_id(id).filter(|_| from_server || crate::bp_ext::blocks::survives_load(id)) {
                             None => {
                                 self.blocks[(y << 8 | z << 4 | x) as usize] = 0;
                                 if let Some(add) = &mut self.add {
@@ -1708,7 +1756,7 @@ pub(crate) fn read_section(s: &mut NbtCompound, has_sky_light: bool) -> Result<(
     if has_sky_light {
         sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
     }
-    sec.validate_block_counters()?;
+    sec.validate_block_counters(false)?;
     Ok((y, sec))
 }
 
@@ -1826,6 +1874,24 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// STONECUTTER-INVISIBLE (user 2026-11-06): a section a server sent keeps its stonecutters whatever the process-wide keep switch says (a client
+    /// has not heard the server's `MCRS|Ext` yet while its first chunks arrive); an id without any block is erased as always.
+    #[test]
+    fn a_section_from_a_server_keeps_the_stonecutter_without_the_keep_switch() {
+        let fill = || {
+            let mut s = Section::new(0, true);
+            s.blocks[0] = 1;
+            s.blocks[1] = crate::bp_ext::blocks::STONECUTTER as u8;
+            s.blocks[2] = 201;
+            s.blocks[3] = 250;
+            s
+        };
+        let mut s = fill();
+        s.recount_blocks_from_server();
+        assert_eq!(s.blocks[..4], [1, 200, 201, 0], "the stonecutter and stained glass stay, id 250 has no block");
+        assert_eq!(s.non_air_block_count(), 3);
+    }
 
     /// Entities are not ported: refusing is better than silently writing something vanilla would not (D24).
     #[test]

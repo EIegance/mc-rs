@@ -1191,6 +1191,11 @@ fn light_level_with(p: &Particle, tick: f32, default: impl FnOnce() -> i32) -> i
         }
         Kind::LargeExplosion { .. } => 61680,
         Kind::FireworkSpark { .. } => 15_728_880,
+        // SHINE (shine_emissive, not vanilla): the sparks of powered redstone dust glow in the dark
+        Kind::Redstone { .. } if crate::shine::glow() > 0 => {
+            let var3 = default();
+            crate::shine::glow_block_light(var3 & 0xFF, crate::shine::glow()) | (var3 & 0xFF0000)
+        }
         _ => default(),
     }
 }

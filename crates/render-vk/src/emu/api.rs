@@ -254,6 +254,7 @@ impl GlApi for Emu {
         width: types::GLsizei,
         height: types::GLsizei,
     ) {
+        self.stream_taint();
         self.call(move |i| i.c_copy_tex_sub_image2d(target, level, xoffset, yoffset, x, y, width, height));
     }
 
@@ -265,12 +266,14 @@ impl GlApi for Emu {
     }
 
     unsafe fn DeleteLists(&self, list: types::GLuint, range: types::GLsizei) {
+        self.note_resource();
         self.call(move |i| i.c_delete_lists(list, range));
     }
 
     unsafe fn DeleteTextures(&self, n: types::GLsizei, textures: *const types::GLuint) {
         // SAFETY: GL's contract: `textures` has `n` names
         let names = unsafe { read(textures, n.max(0) as usize) }.to_vec();
+        self.note_resource();
         self.call(move |i| i.c_delete_textures(&names));
     }
 
@@ -320,6 +323,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn EndList(&self) {
+        self.note_resource();
         self.call(move |i| i.c_end_list());
         dry::set_list_open(false);
     }
@@ -357,6 +361,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn GenLists(&self, range: types::GLsizei) -> types::GLuint {
+        self.note_resource();
         self.get(|i| i.c_gen_lists(range))
     }
 
@@ -373,6 +378,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn GenTextures(&self, n: types::GLsizei, textures: *mut types::GLuint) {
+        self.note_resource();
         let names = self.get(|i| i.c_gen_textures(n));
         // SAFETY: GL's contract: `textures` has room for `n` names
         unsafe { write_out(textures, names.len(), names.iter().copied()) };
@@ -534,6 +540,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn NewList(&self, list: types::GLuint, mode: types::GLenum) {
+        self.note_resource();
         self.call(move |i| i.c_new_list(list, mode));
         dry::set_list_open(true);
     }
@@ -701,6 +708,8 @@ impl GlApi for Emu {
         type_: types::GLenum,
         pixels: *const c_void,
     ) {
+        // (C10: an upload is not part of a stream that can be queued twice)
+        self.stream_taint();
         // (threaded: the pixels are copied into the queue, no sync point; EMU-RT)
         if let Some(len) = self.queued_upload_len(width, height, format, type_, pixels) {
             // SAFETY: GL's contract: `pixels` is the described image, `len` bytes under the unpack state

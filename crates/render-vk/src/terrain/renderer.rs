@@ -65,6 +65,8 @@ const INITIAL_INDEX_QUADS: u32 = 16384;
 const UPLOAD_BUDGET: u64 = 64 << 20;
 const LIGHTMAP_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const ATLAS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+/// SHINE: the emissive mask of the atlas, one byte per texel.
+const MASK_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
 /// What the terrain did, for the F3 screen and the tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -389,6 +391,12 @@ struct Inner {
     pending: Vec<Pending>,
     atlas: Option<AtlasState>,
     atlas_generation: u64,
+    /// SHINE: the atlas' emissive mask (an R8 image of the atlas' size with its own mip levels; always there: a 1 x 1 mask of zeros until the client sends one).
+    emis: Option<AtlasState>,
+    emis_generation: u64,
+    emis_sampler: vk::Sampler,
+    /// SHINE: the glow in per cent (0 = off: the shader does not read the mask and its output is what it was without it).
+    glow: u8,
     lightmap: Target,
     light_pixels: [u32; 256],
     light_uploaded: Option<[u32; 256]>,
@@ -725,6 +733,17 @@ impl Terrain {
     /// The blocks atlas, whole (RGBA, row 0 at the top): a new stitch.
     pub fn set_atlas(&self, width: u32, height: u32, rgba: Vec<u8>) {
         self.lock().set_atlas(width, height, rgba);
+    }
+
+    /// SHINE: the emissive mask of the blocks atlas (`levels[0]` the base, R8, `width x height`, then the box-filtered levels): which texels stay bright in the
+    /// dark. Sent with every atlas; the shader reads it only while [`Terrain::set_glow`] is above 0.
+    pub fn set_emissive_mask(&self, width: u32, height: u32, levels: Vec<Vec<u8>>) {
+        self.lock().set_emissive_mask(width, height, levels);
+    }
+
+    /// SHINE: the glow in per cent: how far a texel of the emissive mask leaves the lightmap (100 = fully lit, 0 = off: the terrain is drawn as it was without Shine).
+    pub fn set_glow(&self, percent: u8) {
+        self.lock().glow = percent.min(100);
     }
 
     /// A rectangle of the atlas changed (an animated sprite's next frame).
@@ -1065,6 +1084,39 @@ impl Terrain {
     }
 }
 
+/// Stages the pending bytes of an atlas-like image (the blocks atlas, the emissive mask) in the frame's staging buffer and lists its copies.
+fn stage_atlas(a: &mut AtlasState, mapped: &mut [u8], cursor: &mut u64, image_copies: &mut Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool, u32)>) {
+    let mut regs = Vec::new();
+    let layers = |level: u32| vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level).layer_count(1);
+    // (the base level whole, then the levels whole: a new image gets all of them in its first upload)
+    let wholes = a.full.take().into_iter().map(|f| (0u32, f)).chain(a.full_mips.iter_mut().enumerate().filter_map(|(i, f)| f.take().map(|f| (i as u32 + 1, f))));
+    for (level, full) in wholes {
+        mapped[*cursor as usize..*cursor as usize + full.len()].copy_from_slice(&full);
+        regs.push(
+            vk::BufferImageCopy::default()
+                .buffer_offset(*cursor)
+                .image_subresource(layers(level))
+                .image_extent(vk::Extent3D { width: (a.extent.0 >> level).max(1), height: (a.extent.1 >> level).max(1), depth: 1 }),
+        );
+        *cursor += align16(full.len() as u64);
+    }
+    for r in a.regions.drain(..) {
+        mapped[*cursor as usize..*cursor as usize + r.rgba.len()].copy_from_slice(&r.rgba);
+        regs.push(
+            vk::BufferImageCopy::default()
+                .buffer_offset(*cursor)
+                .image_subresource(layers(r.level))
+                .image_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
+                .image_extent(vk::Extent3D { width: r.w, height: r.h, depth: 1 }),
+        );
+        *cursor += align16(r.rgba.len() as u64);
+    }
+    if !regs.is_empty() {
+        image_copies.push((a.target.image, regs, a.ready, a.mips + 1));
+        a.ready = true;
+    }
+}
+
 impl Inner {
     fn new(dev: Arc<Device>, filter: TerrainFilter) -> Result<Inner, VkError> {
         let d = dev.raw();
@@ -1082,12 +1134,28 @@ impl Inner {
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
         let (atlas_sampler, anisotropy) = make_atlas_sampler(&dev, filter)?;
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
+        // SHINE: the mask: nearest up close (the texel's edge is the pixel art's), linear between the levels, clamped
+        let emis_sampler = {
+            let info = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::NEAREST)
+                .min_filter(vk::Filter::LINEAR)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .max_lod(vk::LOD_CLAMP_NONE);
+            unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?
+        };
         let mut me = Inner {
             book: Book::new(),
             phys: HashMap::new(),
             pending: Vec::new(),
             atlas: None,
             atlas_generation: 0,
+            emis: None,
+            emis_generation: 0,
+            emis_sampler,
+            glow: 0,
             lightmap: Target::null(),
             light_pixels: [0; 256],
             light_uploaded: None,
@@ -1187,6 +1255,7 @@ impl Inner {
             vk::ImageAspectFlags::COLOR,
             "terrain lightmap",
         )?;
+        self.set_emissive_mask(1, 1, vec![vec![0u8]]);
         let words = crate::shaders::terrain_spirv();
         self.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ctx("vkCreateShaderModule")?;
         self.init_set_layouts()
@@ -1198,6 +1267,7 @@ impl Inner {
         let d = dev.raw();
         let atlas_s = [self.atlas_sampler];
         let light_s = [self.light_sampler];
+        let emis_s = [self.emis_sampler];
         let bindings = [
             vk::DescriptorSetLayoutBinding::default().binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default().binding(1).descriptor_type(vk::DescriptorType::SAMPLER).stage_flags(vk::ShaderStageFlags::FRAGMENT).immutable_samplers(&atlas_s),
@@ -1211,13 +1281,16 @@ impl Inner {
                 .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
             vk::DescriptorSetLayoutBinding::default().binding(7).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
+            // SHINE: the emissive mask and its sampler
+            vk::DescriptorSetLayoutBinding::default().binding(8).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default().binding(9).descriptor_type(vk::DescriptorType::SAMPLER).stage_flags(vk::ShaderStageFlags::FRAGMENT).immutable_samplers(&emis_s),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
         self.pipeline_layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts), None) }.ctx("vkCreatePipelineLayout")?;
         let sizes = [
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(16),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(16),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(24),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(24),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(32),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(8),
         ];
@@ -1506,6 +1579,53 @@ impl Inner {
             regions: Vec::new(),
             ready: false,
             generation: self.atlas_generation,
+        });
+    }
+
+    /// SHINE: the emissive mask, `levels[0]` the base (R8, `width x height`), then `(width >> k) x (height >> k)` for level `k` (at least 1 x 1 each).
+    fn set_emissive_mask(&mut self, width: u32, height: u32, mut levels: Vec<Vec<u8>>) {
+        assert!(!levels.is_empty() && levels.len() < 32, "a mask has a base level and at most 31 below");
+        for (k, l) in levels.iter().enumerate() {
+            assert_eq!(l.len() as u64, u64::from((width >> k).max(1)) * u64::from((height >> k).max(1)), "level {k} of the mask is R8, half the size of the one above");
+        }
+        let base = levels.remove(0);
+        let count = levels.len() as u32;
+        if let Some(a) = self.emis.as_mut() {
+            if a.extent == (width, height) && a.mips == count {
+                a.full = Some(base);
+                a.full_mips = levels.into_iter().map(Some).collect();
+                a.regions.clear();
+                return;
+            }
+        }
+        let target = match self.dev.create_target_mips(
+            vk::Extent2D { width, height },
+            MASK_FORMAT,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            vk::ImageAspectFlags::COLOR,
+            "terrain emissive mask",
+            count + 1,
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[render-vk] terrain: no emissive mask image: {e}");
+                return;
+            }
+        };
+        if let Some(old) = self.emis.take() {
+            self.retire(Retired::Target(old.target));
+        }
+        self.emis_generation += 1;
+        self.emis = Some(AtlasState {
+            target,
+            extent: (width, height),
+            full: Some(base),
+            mips: count,
+            tiles: pass::AtlasTiles::default(),
+            full_mips: levels.into_iter().map(Some).collect(),
+            regions: Vec::new(),
+            ready: false,
+            generation: self.emis_generation,
         });
     }
 
@@ -2006,6 +2126,7 @@ impl Inner {
             .as_ref()
             .map_or(0, |a| a.full.iter().chain(a.full_mips.iter().flatten()).map(|f| align16(f.len() as u64)).sum());
         let atlas_regions: u64 = self.atlas.as_ref().map_or(0, |a| a.regions.iter().map(|r| align16(r.rgba.len() as u64)).sum());
+        let atlas_full = atlas_full + self.emis.as_ref().map_or(0, |a| a.full.iter().chain(a.full_mips.iter().flatten()).map(|f| align16(f.len() as u64)).sum::<u64>());
         let light_dirty = self.light_uploaded != Some(self.light_pixels);
         let index_grow = self.max_quads > self.index_quads;
         let new_index_quads = if index_grow { self.max_quads.max(self.index_quads * 2).max(INITIAL_INDEX_QUADS) } else { self.index_quads };
@@ -2075,35 +2196,10 @@ impl Inner {
                 }
             }
             if let Some(a) = self.atlas.as_mut() {
-                let mut regs = Vec::new();
-                let layers = |level: u32| vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level).layer_count(1);
-                // (the base level whole, then the levels whole: a new image gets all of them in its first upload)
-                let wholes = a.full.take().into_iter().map(|f| (0u32, f)).chain(a.full_mips.iter_mut().enumerate().filter_map(|(i, f)| f.take().map(|f| (i as u32 + 1, f))));
-                for (level, full) in wholes {
-                    mapped[cursor as usize..cursor as usize + full.len()].copy_from_slice(&full);
-                    regs.push(
-                        vk::BufferImageCopy::default()
-                            .buffer_offset(cursor)
-                            .image_subresource(layers(level))
-                            .image_extent(vk::Extent3D { width: (a.extent.0 >> level).max(1), height: (a.extent.1 >> level).max(1), depth: 1 }),
-                    );
-                    cursor += align16(full.len() as u64);
-                }
-                for r in a.regions.drain(..) {
-                    mapped[cursor as usize..cursor as usize + r.rgba.len()].copy_from_slice(&r.rgba);
-                    regs.push(
-                        vk::BufferImageCopy::default()
-                            .buffer_offset(cursor)
-                            .image_subresource(layers(r.level))
-                            .image_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
-                            .image_extent(vk::Extent3D { width: r.w, height: r.h, depth: 1 }),
-                    );
-                    cursor += align16(r.rgba.len() as u64);
-                }
-                if !regs.is_empty() {
-                    image_copies.push((a.target.image, regs, a.ready, a.mips + 1));
-                    a.ready = true;
-                }
+                stage_atlas(a, mapped, &mut cursor, &mut image_copies);
+            }
+            if let Some(a) = self.emis.as_mut() {
+                stage_atlas(a, mapped, &mut cursor, &mut image_copies);
             }
             if light_dirty {
                 mapped[cursor as usize..cursor as usize + 1024].copy_from_slice(&pass::lightmap_rgba(&self.light_pixels));
@@ -2317,6 +2413,8 @@ impl Inner {
         let uniform_info = [vk::DescriptorBufferInfo::default().buffer(uniforms.buffer).range(pass::UNIFORM_SIZE as u64)];
         let pal_info = [vk::DescriptorBufferInfo::default().buffer(self.pal.buffer).range(vk::WHOLE_SIZE)];
         let Some(mask) = res.dyn_mask.as_ref() else { return };
+        let Some(emis) = self.emis.as_ref() else { return };
+        let emis_info = [vk::DescriptorImageInfo::default().image_view(emis.target.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let mask_info = [vk::DescriptorBufferInfo::default().buffer(mask.buffer).range(vk::WHOLE_SIZE)];
         let writes = [
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&atlas_info),
@@ -2325,6 +2423,7 @@ impl Inner {
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(5).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&uniform_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(6).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&pal_info),
             vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(7).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&mask_info),
+            vk::WriteDescriptorSet::default().dst_set(res.set).dst_binding(8).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&emis_info),
         ];
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
@@ -2748,7 +2847,7 @@ impl Inner {
         if self.passes.len() <= from {
             return Ok(());
         }
-        let ready = self.atlas.as_ref().is_some_and(|a| a.ready) && self.light_ready;
+        let ready = self.atlas.as_ref().is_some_and(|a| a.ready) && self.emis.as_ref().is_some_and(|a| a.ready) && self.light_ready;
         if !ready {
             return Ok(());
         }
@@ -2763,6 +2862,7 @@ impl Inner {
             // the atlas' mip lanes (F5): the tile edge and the levels the image has (0 = a plain atlas: the shader reads level 0 as before)
             let no_tiles = pass::AtlasTiles::default();
             let clock = self.fade_hold.map_or_else(|| self.started.elapsed().as_secs_f32(), pass::hold_clock);
+            let emis_levels = self.emis.as_ref().map_or(1, |a| a.mips + 1);
             let (mip_tiles, mip_levels) = self.atlas.as_ref().filter(|a| a.mips > 0).map_or((&no_tiles, 0), |a| (&a.tiles, a.mips + 1));
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
@@ -2774,6 +2874,7 @@ impl Inner {
                 if let Some(l) = self.dyn_lights.as_deref() {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
+                pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);
@@ -3196,6 +3297,9 @@ impl Drop for Inner {
         if let Some(mut a) = self.atlas.take() {
             dev.destroy_target(&mut a.target);
         }
+        if let Some(mut a) = self.emis.take() {
+            dev.destroy_target(&mut a.target);
+        }
         dev.destroy_target(&mut self.lightmap);
         unsafe {
             let d = dev.raw();
@@ -3216,6 +3320,7 @@ impl Drop for Inner {
             }
             d.destroy_sampler(self.atlas_sampler, None);
             d.destroy_sampler(self.light_sampler, None);
+            d.destroy_sampler(self.emis_sampler, None);
         }
     }
 }

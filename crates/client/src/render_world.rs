@@ -857,6 +857,7 @@ impl WorldRenderer {
             return;
         }
         self.sink.atlas_opaque(atlas.width as u32, atlas.height as u32, &crate::occlusion::opaque_rects(atlas));
+        self.sink.atlas_emissive(&crate::shine::emissive_mask(atlas));
         self.sprite_mips.clear();
         let levels = atlas.mip_level_cap(self.sink.mip_levels());
         if levels > 0 {
@@ -3758,6 +3759,117 @@ mod tests {
             if round == 59 {
                 assert!(scan(&r, 0).len() > 100 && scan(&r, 1).len() > 100, "the test draws something");
             }
+        }
+    }
+
+    /// What a compile made, for comparing two of them (the vertex count and bytes of each layer).
+    fn mesh_signature(c: &Option<CompiledChunk>) -> Vec<Option<(usize, Vec<u8>)>> {
+        match c {
+            None => Vec::new(),
+            Some(c) => c.layers.iter().map(|l| l.as_ref().map(|b| (b.vertex_count as usize, format!("{:?}", b.data).into_bytes()))).collect(),
+        }
+    }
+
+    fn vertices(c: &Option<CompiledChunk>) -> usize {
+        c.as_ref().map_or(0, |c| c.layers.iter().flatten().map(|l| l.vertex_count as usize).sum())
+    }
+
+    /// STONECUTTER-INVISIBLE (user 2026-11-06): every block id the game adds to 1.6.4's (the stonecutter, stained glass and its pane, the observer, the wither
+    /// rose, the inverted detector, the easel and the disc lathe) draws where it is exposed, in every state a section can be meshed in: at the corners of a
+    /// chunk and of a section, with the neighbouring chunks loaded or not, whatever backports are switched on (a block a world has keeps drawing with its
+    /// switch off).
+    #[test]
+    fn every_non_vanilla_block_draws_where_it_is_exposed_whatever_is_loaded_and_switched_on() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let flat = mc_core::server::start_flat(42, "", true);
+        let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
+        let mut full = flat.world.chunk_map().clone();
+        full.retain(|k, _| (k.0 - spawn.0).abs() <= 1 && (k.1 - spawn.1).abs() <= 1);
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233];
+        // (x, y, z) in the chunk: the middle, the corners of the chunk, the top and the bottom cell of a section
+        let spots = [(8, 5, 8), (0, 5, 0), (15, 5, 15), (15, 15, 0), (8, 16, 8), (0, 31, 15)];
+        for neighbours in [true, false] {
+            let mut chunks = full.clone();
+            if !neighbours {
+                chunks.retain(|k, _| *k == spawn);
+            }
+            for (name, set) in [("none", mc_backports::Backports::none()), ("all", mc_backports::Backports::all())] {
+                for &id in &ids {
+                    for meta in [0, 3, 11] {
+                        for &(x, y, z) in &spots {
+                            let sy = y >> 4;
+                            let compile = |with: bool| {
+                                let mut chunks = chunks.clone();
+                                let c = chunks.get_mut(&spawn).expect("the spawn column");
+                                for i in 0..=sy as usize {
+                                    if c.sections[i].is_none() {
+                                        c.sections[i] = Some(Box::new(mc_core::chunk::Section::new((i as i32) * 16, true)));
+                                    }
+                                }
+                                if with {
+                                    let sec = c.sections[sy as usize].as_mut().unwrap();
+                                    sec.set_block(x, y & 15, z, id);
+                                    sec.set_metadata(x, y & 15, z, meta);
+                                }
+                                mc_core::bp_ext::render::scoped(set, || compile_chunk(&chunks, &atlas, &colors, true, 2, true, (spawn.0, sy, spawn.1)))
+                            };
+                            let (without, with) = (vertices(&compile(false)), vertices(&compile(true)));
+                            assert!(with > without, "block {id}:{meta} at ({x}, {y}, {z}), backports {name}, neighbours {neighbours}: {without} -> {with} vertices");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same sections meshed from the same data are the same mesh, however the chunks came in: a world of the new blocks at random places, its
+    /// chunks loaded in several orders with a mesh made after each arrival (the mesher keeps pools and per-thread caches), against one mesh of the whole.
+    #[test]
+    fn sections_with_the_new_blocks_mesh_the_same_whatever_the_load_order() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let flat = mc_core::server::start_flat(42, "", true);
+        let mut full = flat.world.chunk_map().clone();
+        let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
+        let mut rng = Lcg(0x5eed_0200);
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 1, 20, 9, 5];
+        let mut keys: Vec<(i32, i32)> = full.keys().copied().filter(|&(x, z)| (x - spawn.0).abs() <= 1 && (z - spawn.1).abs() <= 1).collect();
+        keys.sort_unstable();
+        for k in &keys {
+            let c = full.get_mut(k).unwrap();
+            if c.sections[0].is_none() {
+                c.sections[0] = Some(Box::new(mc_core::chunk::Section::new(0, true)));
+            }
+            let sec = c.sections[0].as_mut().unwrap();
+            for _ in 0..60 {
+                let (x, y, z) = (rng.below(16), 4 + rng.below(10), rng.below(16));
+                sec.set_block(x, y, z, ids[rng.below(ids.len() as u32) as usize]);
+                sec.set_metadata(x, y, z, rng.below(16));
+            }
+        }
+        let on = mc_backports::Backports::all();
+        let compile = |chunks: &mc_core::pos_hash::ChunkMap<Chunk>, key: (i32, i32, i32)| mc_core::bp_ext::render::scoped(on, || compile_chunk(chunks, &atlas, &colors, true, 2, true, key));
+        let key = (spawn.0, 0, spawn.1);
+        let whole = compile(&full, key);
+        assert!(vertices(&whole) > 0);
+        assert_eq!(mesh_signature(&compile(&full, key)), mesh_signature(&whole), "a second mesh of the same data");
+        for round in 0..6 {
+            let mut order = keys.clone();
+            for i in (1..order.len()).rev() {
+                order.swap(i, rng.below(i as u32 + 1) as usize);
+            }
+            let mut loaded = mc_core::pos_hash::ChunkMap::<Chunk>::default();
+            for k in order {
+                loaded.insert(k, full[&k].clone());
+                // (a mesh of the section so far: with some neighbours missing)
+                let _ = compile(&loaded, key);
+            }
+            assert_eq!(mesh_signature(&compile(&loaded, key)), mesh_signature(&whole), "round {round}");
         }
     }
 }

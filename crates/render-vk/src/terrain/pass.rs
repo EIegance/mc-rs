@@ -213,6 +213,16 @@ pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam
     }
 }
 
+/// SHINE: the glow lanes of the pass block, `dyn_count.y` (the glow in per cent, 0 = off: the shader leaves the lightmap alone and does not read the mask) and
+/// `dyn_count.z` (the emissive mask's levels, at least 1). `dyn_count.x` stays the dynamic lights' count.
+pub fn set_glow_lanes(block: &mut [u8], percent: u8, mask_levels: u32) {
+    if percent == 0 {
+        return;
+    }
+    block[UNIFORM_OFF_DYN + 4..UNIFORM_OFF_DYN + 8].copy_from_slice(&u32::from(percent.min(100)).to_le_bytes());
+    block[UNIFORM_OFF_DYN + 8..UNIFORM_OFF_DYN + 12].copy_from_slice(&mask_levels.max(1).to_le_bytes());
+}
+
 /// Where the fade lanes are (FADE-IN): `aa.y` (the fade time in seconds, 0 = off), `aa.z` (the terrain clock now) and `aa.w` (1 for the blended
 /// translucent colour pass, whose alpha is scaled by the fade; 0 for the passes whose fragments are dithered away).
 pub const UNIFORM_OFF_FADE: usize = UNIFORM_OFF_AA + 4;
@@ -628,6 +638,37 @@ mod tests {
         assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
         assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
         assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512);
+    }
+
+    #[test]
+    fn the_glow_lanes_sit_beside_the_light_count_and_off_leaves_the_block_alone() {
+        use crate::terrain::{DynLight, DynLights};
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam: (1.0, 2.0, 3.0),
+            proj: perspective(70.0, 1.0, 0.05, 128.0),
+            model_view: IDENTITY,
+            fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let plain = uniform_bytes(&p);
+        let mut b = plain;
+        set_glow_lanes(&mut b, 0, 5);
+        assert_eq!(b, plain, "glow 0 is off: the block is what it was without Shine");
+        set_glow_lanes(&mut b, 60, 5);
+        fn u(b: &[u8], at: usize) -> u32 {
+            u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+        }
+        assert_eq!((u(&b, UNIFORM_OFF_DYN), u(&b, UNIFORM_OFF_DYN + 4), u(&b, UNIFORM_OFF_DYN + 8), u(&b, UNIFORM_OFF_DYN + 12)), (0, 60, 5, 0), "y = the glow, z = the mask's levels, x stays the lights' count");
+        assert_eq!(&b[..UNIFORM_OFF_DYN], &plain[..UNIFORM_OFF_DYN]);
+        assert_eq!(&b[UNIFORM_OFF_DYN + 16..], &plain[UNIFORM_OFF_DYN + 16..], "nothing after the lane changes");
+        // the lights' count and the glow live together
+        set_dyn_lights(&mut b, &DynLights::new(&[DynLight::point([1.5, 2.0, 3.0], 14.0)]), p.cam);
+        assert_eq!((u(&b, UNIFORM_OFF_DYN), u(&b, UNIFORM_OFF_DYN + 4)), (1, 60));
+        set_glow_lanes(&mut b, 200, 0);
+        assert_eq!((u(&b, UNIFORM_OFF_DYN + 4), u(&b, UNIFORM_OFF_DYN + 8)), (100, 1), "at most 100 per cent, at least one level");
     }
 
     #[test]

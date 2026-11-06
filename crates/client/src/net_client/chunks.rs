@@ -74,7 +74,7 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
     for i in 0..16 {
         if sections & (1 << i) != 0 {
             if let Some(s) = chunk.sections[i].as_mut() {
-                s.recount_blocks();
+                s.recount_blocks_from_server();
             }
         }
     }
@@ -563,6 +563,25 @@ mod tests {
         same(server.chunk(1, 0).unwrap(), client.chunk(1, 0).unwrap());
         // the height map is the top of the opaque blocks
         assert_eq!(client.chunk(1, 0).unwrap().height_map[0], 61);
+    }
+
+    /// STONECUTTER-INVISIBLE (user 2026-11-06): the first chunks of a join arrive before the server's `MCRS|Ext` announcement (which sets the process-wide
+    /// keep switch of the stonecutter), and the client must not erase the stonecutters in them: they stayed invisible (and not solid) until a block
+    /// update. Nothing in this test binary sets the switch.
+    #[test]
+    fn a_chunk_packet_keeps_the_backport_blocks_before_the_server_announced_its_backports() {
+        let mut server = server_world();
+        {
+            let sec = server.chunk_mut(0, 0).unwrap().sections[3].as_mut().expect("section 3 of the stone column");
+            sec.set_block(3, 13, 4, 200);
+            sec.set_block(4, 13, 4, 201);
+            sec.set_block(5, 13, 4, 203);
+        }
+        let mut client = World::new(true);
+        apply_chunk(&mut client, &chunk_packet(&server, 0, 0, true, 65535)).unwrap();
+        let c = client.chunk(0, 0).unwrap();
+        assert_eq!([3, 4, 5].map(|x| c.get_block(x, 61, 4)), [200, 201, 203]);
+        assert!(!mc_core::bp_ext::blocks::survives_load(200), "(the switch is off here)");
     }
 
     #[test]

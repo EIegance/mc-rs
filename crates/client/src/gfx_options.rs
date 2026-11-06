@@ -291,6 +291,8 @@ pub struct GfxOptions {
     pub clouds_far: crate::clouds_far::CloudsFar,
     /// The `chunk_fade_*` keys (FADE-IN, not vanilla; `chunk_fade.rs`; only the Vulkan renderer's native terrain reads them): off by default.
     pub chunk_fade: crate::chunk_fade::FadeOptions,
+    /// The `shine_*` keys (SHINE, not vanilla; `shine.rs`): emissive glow, coloured light and bloom, off by default.
+    pub shine: crate::shine::ShineOptions,
 }
 
 impl Default for GfxOptions {
@@ -362,6 +364,7 @@ impl Default for GfxOptions {
             hud: crate::hud_fade::HudOptions::default(),
             clouds_far: crate::clouds_far::CloudsFar::default(),
             chunk_fade: crate::chunk_fade::FadeOptions::default(),
+            shine: crate::shine::ShineOptions::default(),
         }
     }
 }
@@ -584,6 +587,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.hud = crate::hud_fade::resolve(&value, warnings);
     o.clouds_far = crate::clouds_far::resolve(&value, warnings);
     o.chunk_fade = crate::chunk_fade::resolve(&value, warnings);
+    o.shine = crate::shine::resolve(&value, warnings);
     o
 }
 
@@ -701,6 +705,7 @@ fn apply_live(o: &GfxOptions) {
     crate::biome_blend::set_radius(o.biome_blend);
     crate::dyn_lights::set_mode(o.dynamic_lights);
     crate::dyn_lights::set_strength(o.dynamic_lights_strength);
+    crate::shine::set_live(&o.shine);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
     CHUNK_AUDIT_LIVE.store(o.chunk_audit as u8, Ordering::Relaxed);
@@ -1457,6 +1462,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(crate::clouds_far::KEYS.iter().map(|k| k.to_string()));
     v.extend(crate::chunk_fade::KEYS.iter().map(|k| k.to_string()));
+    v.extend(crate::shine::KEYS.iter().map(|k| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v.push("antialiasing".to_string());
@@ -1593,6 +1599,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     }
     v.extend(crate::clouds_far::entries(&o.clouds_far));
     v.extend(crate::chunk_fade::entries(&o.chunk_fade));
+    v.extend(crate::shine::entries(&o.shine));
     v.push(("fog_mode".into(), o.fog.mode.key().into()));
     v.push(("fog_start".into(), o.fog.start.key().into()));
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
