@@ -450,7 +450,7 @@ impl Threaded {
             eprintln!("[render-vk]   {n:9}  {f}:{l}");
         }
         let mut w: Vec<_> = t.waits.iter().collect();
-        w.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        w.sort_by_key(|a| std::cmp::Reverse(a.1 .1));
         eprintln!("[render-vk] emu_thread waits by place (whole run; waits, total ms, longest ms):");
         for ((f, l), (n, tot, max)) in w.iter().take(30) {
             eprintln!("[render-vk]   {n:9} {:9.1} {:8.1}  {f}:{l}", *tot as f64 / 1e6, *max as f64 / 1e6);
