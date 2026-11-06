@@ -744,6 +744,17 @@ pub struct WorldRenderer {
     reset_recycled: bool,
     /// The sections of the slots `sort_chunks` recycled since the last `take_recycled` (with `reset_recycled`).
     recycled: Vec<(i32, i32, i32)>,
+    /// C7 (`toroidal_window`): the origins `sort_chunks` last gave the window's columns and rows.
+    torus: Torus,
+}
+
+/// C7: the window is a torus: slot `(x, y, z)` holds the column whose chunk x is `x` modulo the window's width (and z likewise), so the origin of a
+/// slot is `(xs[x], sy * 16, zs[z])`. Moving the camera changes the origin of only the columns / rows that enter at one edge; keeping the last
+/// origins of the axes lets `sort_chunks` visit just those slots instead of the whole window (`sort_chunks_scan` is the full scan).
+#[derive(Default)]
+struct Torus {
+    xs: Vec<i32>,
+    zs: Vec<i32>,
 }
 
 /// The window key of a render distance in chunks (VK-RD, the Vulkan renderer's `render_distance`): [`WINDOW_CUSTOM`] plus the chunks. The keys
@@ -811,6 +822,7 @@ impl WorldRenderer {
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
+            torus: Torus::default(),
         };
         r.feed_atlas(atlas, Some(anim));
         // (WG-D6: a sink that outlives a world is told this one's rows, vanilla's until the game says otherwise)
@@ -874,6 +886,11 @@ impl WorldRenderer {
         self.window_sorted = false;
         self.walk.epoch += 1;
         self.recycled.clear();
+        // (the slots' first origins: slot `(x, y, z)` at `(x * 16, y * 16, z * 16)`)
+        self.torus.xs.clear();
+        self.torus.xs.extend((0..self.count_x).map(|x| x * 16));
+        self.torus.zs.clear();
+        self.torus.zs.extend((0..self.count_z).map(|z| z * 16));
     }
 
     /// WG-D6: the sections of a column the window holds (`min_sy` and how many): the world's bounds (vanilla 0 and 16). A change starts the window
@@ -1296,45 +1313,111 @@ impl WorldRenderer {
         self.atlas.0
     }
 
+    /// The origin of the window's column (or row) `i` of `n` when the window starts at block `c0`: the multiple of 16 of the torus' copy that lies
+    /// within half a window of `c0`.
+    #[inline]
+    fn window_origin(i: i32, n: i32, c0: i32) -> i32 {
+        let span = n * 16;
+        let half = span / 2;
+        let o = i * 16;
+        let mut d = o + half - c0;
+        if d < 0 {
+            d -= span - 1;
+        }
+        d /= span;
+        o - d * span
+    }
+
+    /// The slot `i` is given the origin `origin` (it held another one): the walks were made for the old section, the slot is blank in a live
+    /// world until its new section is compiled (`setOrigin`: `reset()` and `markDirty()`), else it shows what the port has for the new position.
+    #[inline]
+    fn move_slot(&mut self, i: usize, origin: (i32, i32, i32)) {
+        self.slots[i].origin = origin;
+        // (SOD-6: the walks were made for the slots' old sections)
+        self.walk.epoch += 1;
+        if self.reset_recycled {
+            // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
+            let key = (origin.0 >> 4, origin.1 >> 4, origin.2 >> 4);
+            self.replace(key, None);
+            self.recycled.push(key);
+        } else {
+            self.refresh_slot(i);
+        }
+    }
+
     /// `sortChunks(cameraX, cameraY, cameraZ)`: where the slots go, round the camera.
+    ///
+    /// C7 (`toroidal_window`): the window is a torus, so only the columns and rows that came in at an edge get another origin; those are found from
+    /// the axes' origins of the last sort and visited in the order the full scan visits them (x, then z, then y). Off: the scan of every slot.
     fn sort_chunks(&mut self, cx: i32, cy: i32, cz: i32) {
+        if !crate::ext_options::toroidal_window() || self.torus.xs.len() != self.count_x as usize || self.torus.zs.len() != self.count_z as usize {
+            return self.sort_chunks_scan(cx, cy, cz);
+        }
+        self.sort_chunks_torus(cx, cz);
+    }
+
+    /// The toroidal `sort_chunks` (the window's axes' origins must be those of the last sort: `Torus`).
+    fn sort_chunks_torus(&mut self, cx: i32, cz: i32) {
+        self.window_sorted = true;
+        let (x0, z0) = (cx - 8, cz - 8);
+        let mut torus = std::mem::take(&mut self.torus);
+        let mut new_x = Vec::with_capacity(torus.xs.len());
+        let mut new_z = Vec::with_capacity(torus.zs.len());
+        new_x.extend((0..self.count_x).map(|x| Self::window_origin(x, self.count_x, x0)));
+        new_z.extend((0..self.count_z).map(|z| Self::window_origin(z, self.count_z, z0)));
+        let moved_z: Vec<i32> = (0..self.count_z).filter(|&z| new_z[z as usize] != torus.zs[z as usize]).collect();
+        let mut moved = 0u64;
+        for x in 0..self.count_x {
+            let ox = new_x[x as usize];
+            let all_z = ox != torus.xs[x as usize];
+            if !all_z && moved_z.is_empty() {
+                continue;
+            }
+            for z in 0..self.count_z {
+                if !all_z && moved_z.binary_search(&z).is_err() {
+                    continue;
+                }
+                let oz = new_z[z as usize];
+                for y in 0..self.sy_count {
+                    let i = ((z * self.sy_count + y) * self.count_x + x) as usize;
+                    self.move_slot(i, (ox, (self.sy_min + y) * 16, oz));
+                    moved += 1;
+                }
+            }
+        }
+        torus.xs = new_x;
+        torus.zs = new_z;
+        self.torus = torus;
+        crate::frame_log::count("#sort_moved", moved);
+    }
+
+    /// `sortChunks` as the port had it: every slot of the window is compared with where it goes (also what a window that is not made for the torus
+    /// uses, and the tests' reference for `sort_chunks`).
+    fn sort_chunks_scan(&mut self, cx: i32, cy: i32, cz: i32) {
         let _ = cy;
         self.window_sorted = true;
         let (x0, z0) = (cx - 8, cz - 8);
-        let span = self.count_x * 16;
-        let half = span / 2;
-        let wrap = |i: i32, c: i32| -> i32 {
-            let o = i * 16;
-            let mut d = o + half - c;
-            if d < 0 {
-                d -= span - 1;
-            }
-            d /= span;
-            o - d * span
-        };
+        let mut moved = 0u64;
         for x in 0..self.count_x {
-            let ox = wrap(x, x0);
+            let ox = Self::window_origin(x, self.count_x, x0);
             for z in 0..self.count_z {
-                let oz = wrap(z, z0);
+                let oz = Self::window_origin(z, self.count_z, z0);
                 for y in 0..self.sy_count {
                     let sy = self.sy_min + y;
                     let i = ((z * self.sy_count + y) * self.count_x + x) as usize;
                     if self.slots[i].origin != (ox, sy * 16, oz) {
-                        self.slots[i].origin = (ox, sy * 16, oz);
-                        // (SOD-6: the walks were made for the slots' old sections)
-                        self.walk.epoch += 1;
-                        if self.reset_recycled {
-                            // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
-                            let key = (ox >> 4, sy, oz >> 4);
-                            self.replace(key, None);
-                            self.recycled.push(key);
-                        } else {
-                            self.refresh_slot(i);
-                        }
+                        self.move_slot(i, (ox, sy * 16, oz));
+                        moved += 1;
                     }
                 }
             }
         }
+        // (the axes' origins for the next toroidal sort)
+        self.torus.xs.clear();
+        self.torus.xs.extend((0..self.count_x).map(|x| Self::window_origin(x, self.count_x, x0)));
+        self.torus.zs.clear();
+        self.torus.zs.extend((0..self.count_z).map(|z| Self::window_origin(z, self.count_z, z0)));
+        crate::frame_log::count("#sort_moved", moved);
     }
 
     /// `Arrays.sort(sortedChunks, new DistanceChunkSorter(camera))` (a stable merge sort).
@@ -2509,6 +2592,7 @@ mod tests {
             walk: GraphRun::default(),
             reset_recycled: false,
             recycled: Vec::new(),
+            torus: Torus::default(),
         };
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)
@@ -2979,6 +3063,159 @@ mod tests {
         ev.sort();
         assert_eq!(ev, vec!["Remove((5, 1, 5), [3, 4])", "Remove((6, 1, 5), [0, 4])"]);
         assert!(r.sections.is_empty());
+    }
+
+    /// C7's tests: a small generator (the walks are the same on every run).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: u32) -> i32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as u32 % n) as i32
+        }
+    }
+
+    /// Sections with a list in the keys round the origin (a third of them, or all), in both the renderers' maps and slots.
+    fn compiled_round_origin(r: &mut WorldRenderer, reach: i32, third: bool) {
+        let mut n = 1;
+        for x in -reach..reach {
+            for z in -reach..reach {
+                for y in 0..16 {
+                    if !third || (x * 31 + z * 17 + y * 7).rem_euclid(3) == 0 {
+                        n += 1;
+                        r.sections.insert((x, y, z), SectionHandle([n, 0]));
+                    }
+                }
+            }
+        }
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+    }
+
+    /// Two windows are the same: every slot's origin and lists, the epoch of the walks, the recycled sections, the held sections.
+    fn same_window(a: &WorldRenderer, b: &WorldRenderer, what: &str) {
+        assert_eq!(a.slots.len(), b.slots.len(), "{what}");
+        for (i, (x, y)) in a.slots.iter().zip(&b.slots).enumerate() {
+            assert_eq!(x.origin, y.origin, "{what}: the origin of slot {i}");
+            assert_eq!(x.lists, y.lists, "{what}: the lists of slot {i}");
+        }
+        assert_eq!(a.walk.epoch, b.walk.epoch, "{what}: the epoch");
+        assert_eq!(a.recycled, b.recycled, "{what}: the recycled sections, in order");
+        assert_eq!(a.window_sorted, b.window_sorted, "{what}");
+        let keys = |r: &WorldRenderer| {
+            let mut k: Vec<_> = r.sections.keys().copied().collect();
+            k.sort_unstable();
+            k
+        };
+        assert_eq!(keys(a), keys(b), "{what}: the held sections");
+    }
+
+    /// C7 `toroidal_window`: over random walks (steps, teleports, a new render distance now and then) the window that only moves the entering columns
+    /// has the origins, lists, recycled sections (in order) and draw order of the one that scans every slot, with and without blanking.
+    #[test]
+    fn the_toroidal_window_moves_the_slots_as_the_scan_does() {
+        for (view, live, third) in [(0, false, true), (0, true, true), (WINDOW_CUSTOM + 5, true, false), (WINDOW_CUSTOM + 12, false, true), (1, true, true)] {
+            let mut a = headless_with(view, Box::<Takes>::default());
+            let mut b = headless_with(view, Box::<Takes>::default());
+            for r in [&mut a, &mut b] {
+                r.set_reset_recycled(live);
+                compiled_round_origin(r, 40, third);
+            }
+            let mut rng = Lcg(0x5eed ^ view as u64);
+            let (mut cx, mut cz) = (8, 8);
+            for step in 0..90 {
+                match rng.below(14) {
+                    0 => {
+                        cx = rng.below(60000) - 30000;
+                        cz = rng.below(60000) - 30000;
+                    }
+                    1 => {
+                        let v = [0, 1, 2, WINDOW_CUSTOM + 3, WINDOW_CUSTOM + 9, view][rng.below(6) as usize];
+                        a.reload(v);
+                        b.reload(v);
+                    }
+                    2 => {
+                        // a column of new meshes arrives (a section list is made for a key)
+                        let key = (rng.below(80) - 40, rng.below(16), rng.below(80) - 40);
+                        for r in [&mut a, &mut b] {
+                            r.sections.insert(key, SectionHandle([9999, 0]));
+                            r.replace_slot_of(key);
+                        }
+                    }
+                    3 => {}
+                    _ => {
+                        cx += rng.below(41) - 20;
+                        cz += rng.below(41) - 20;
+                    }
+                }
+                a.sort_chunks_torus(cx, cz);
+                b.sort_chunks_scan(cx, 70, cz);
+                same_window(&a, &b, &format!("view {view} live {live} step {step} camera ({cx}, {cz})"));
+                let cam = (cx as f64 + 0.5, 70.0, cz as f64 + 0.25);
+                a.sort_by_distance(cam);
+                b.sort_by_distance(cam);
+                assert_eq!(a.sorted, b.sorted, "view {view} step {step}: the draw order");
+                a.recycled.clear();
+                b.recycled.clear();
+            }
+        }
+    }
+
+    /// C7: the same through `sort_chunks` itself (the setting's dispatch), and a window whose slots were not made for the torus (a stale axis) falls
+    /// back to the scan and ends up right.
+    #[test]
+    fn sort_chunks_falls_back_to_the_scan_when_the_axes_do_not_fit() {
+        let mut a = headless_with(0, Box::<Takes>::default());
+        let mut b = headless_with(0, Box::<Takes>::default());
+        a.torus.xs.pop();
+        for (cx, cz) in [(8, 8), (30, -4), (-500, 7000)] {
+            a.sort_chunks(cx, 70, cz);
+            b.sort_chunks_scan(cx, 70, cz);
+            same_window(&a, &b, &format!("camera ({cx}, {cz})"));
+            assert_eq!(a.torus.xs.len(), a.count_x as usize);
+        }
+    }
+
+    /// C7 bench (`cargo test --release -- --ignored --nocapture sort_chunks_bench`): the main thread's ms for `sort_chunks` while the camera walks
+    /// 16 blocks a step at render distance 32, every section of the window compiled, scan vs torus, blanking as in a live world.
+    #[test]
+    #[ignore]
+    fn sort_chunks_bench() {
+        for view in [WINDOW_CUSTOM + 16, WINDOW_CUSTOM + 32] {
+            let mut ms = [0f64; 2];
+            let mut worst = [0f64; 2];
+            for (k, torus) in [false, true].into_iter().enumerate() {
+                let mut r = headless_with(view, Box::<Takes>::default());
+                r.set_reset_recycled(true);
+                compiled_round_origin(&mut r, 60, false);
+                r.sort_chunks_scan(8, 70, 8);
+                r.take_recycled();
+                let steps = 200;
+                for s in 0..steps {
+                    let cx = 8 + 16 * (s + 1);
+                    let t = std::time::Instant::now();
+                    if torus {
+                        r.sort_chunks_torus(cx, 8);
+                    } else {
+                        r.sort_chunks_scan(cx, 70, 8);
+                    }
+                    let d = t.elapsed().as_secs_f64() * 1000.0;
+                    ms[k] += d;
+                    worst[k] = worst[k].max(d);
+                    r.take_recycled();
+                    // (a window that has its sections: the camera's new row is compiled by the time the next step comes)
+                    for z in -60..60 {
+                        for y in 0..16 {
+                            let key = (cx + view - WINDOW_CUSTOM, y, z);
+                            r.sections.insert(key, SectionHandle([1, 0]));
+                        }
+                    }
+                }
+                ms[k] /= steps as f64;
+            }
+            eprintln!("sort_chunks bench, window {} wide ({} slots): scan {:.3} ms (max {:.3}), torus {:.3} ms (max {:.3}) per 16 blocks", 2 * (view - WINDOW_CUSTOM) + 1, (2 * (view - WINDOW_CUSTOM) + 1).pow(2) * 16, ms[0], worst[0], ms[1], worst[1]);
+        }
     }
 
     #[test]

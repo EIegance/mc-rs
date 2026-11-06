@@ -6,6 +6,7 @@
 //! builds the column again the old way when the world no longer matches (a respawn packet in between) or the build failed.
 
 use super::chunks::update_chunk;
+use crate::client_light::LightChunk;
 use mc_core::chunk::Chunk;
 use mc_net::packets::{WorldChunk, WorldChunks};
 use mc_net::{In, NetError, Packet};
@@ -27,7 +28,8 @@ pub enum Decoded {
     /// Packet 51: inflated; the main thread applies it with `apply_chunk` (partial updates and unloads need the chunk that is in the world).
     One(Box<WorldChunk>),
     /// Packet 56: inflated and split; `built[i]` is the new `Chunk` of column `i` (`None`: not built, the main thread does that column the old way).
-    Bulk { p: Box<WorldChunks>, built: Vec<Option<Chunk>>, env: Env },
+    /// `lit[i]`: the client relight's first light of column `i`, made when the overlay was on and `chunk_prep_thread` too (else `None`).
+    Bulk { p: Box<WorldChunks>, built: Vec<Option<Chunk>>, lit: Vec<Option<LightChunk>>, env: Env },
 }
 
 enum State {
@@ -180,7 +182,9 @@ pub fn decode(id: u8, body: &[u8], env: Env) -> Result<Decoded, NetError> {
             let mut p = WorldChunks::default();
             p.read(&mut r)?;
             let built = build(&p, env);
-            Ok(Decoded::Bulk { p: Box::new(p), built, env })
+            let prep = crate::ext_options::chunk_prep_thread();
+            let lit = built.iter().map(|c| c.as_ref().filter(|_| prep).and_then(|c| crate::client_light::prepare_chunk(c, env.has_sky))).collect();
+            Ok(Decoded::Bulk { p: Box::new(p), built, lit, env })
         }
         _ => Err(NetError::Io),
     }

@@ -47,7 +47,7 @@ struct ChunkSlot {
 /// A decoded chunk packet; a bulk packet goes into the world a column at a time (`next`).
 enum Ready {
     One(Box<WorldChunk>),
-    Bulk { p: Box<WorldChunks>, built: Vec<Option<mc_core::chunk::Chunk>>, env: Env, next: usize },
+    Bulk { p: Box<WorldChunks>, built: Vec<Option<mc_core::chunk::Chunk>>, lit: Vec<Option<crate::client_light::LightChunk>>, env: Env, next: usize },
 }
 
 /// What the login packet said.
@@ -1107,7 +1107,7 @@ impl Remote {
                     return true;
                 }
                 Poll::Ready(Ok(Decoded::One(p))) => slot.ready = Some(Ready::One(p)),
-                Poll::Ready(Ok(Decoded::Bulk { p, built, env })) => slot.ready = Some(Ready::Bulk { p, built, env, next: 0 }),
+                Poll::Ready(Ok(Decoded::Bulk { p, built, lit, env })) => slot.ready = Some(Ready::Bulk { p, built, lit, env, next: 0 }),
             }
         }
         match slot.ready.as_mut() {
@@ -1121,7 +1121,7 @@ impl Remote {
                 self.queued_columns = self.queued_columns.saturating_sub(slot.columns);
                 true
             }
-            Some(Ready::Bulk { p, built, env, next }) => {
+            Some(Ready::Bulk { p, built, lit, env, next }) => {
                 let n = match chunks::bulk_len(p) {
                     Ok(n) => n,
                     Err(e) => {
@@ -1138,7 +1138,8 @@ impl Remote {
                     *next += 1;
                     self.queued_columns = self.queued_columns.saturating_sub(1);
                     let column = built.get_mut(i).and_then(Option::take);
-                    match chunks::insert_column(world, p, i, column, *env) {
+                    let light = lit.get_mut(i).and_then(Option::take);
+                    match chunks::insert_column_lit(world, p, i, column, light, *env) {
                         Ok(chunks::ChunkEvent::Loaded(x, z)) => {
                             self.chunks_loaded += 1;
                             self.far.loaded((x, z));

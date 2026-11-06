@@ -231,6 +231,10 @@ pub enum Stage {
     NetApply,
     NetDecode,
     ChunkPump,
+    /// C7: inside `ChunkPump`, the time the chunk packets took to go into the world (`net_apply_chunk`); inside `World`, the window's re-target for the
+    /// camera's new position (`sort_chunks`, `toroidal_window`).
+    ChunkApply,
+    Sort,
     World,
     Cull,
     Terrain,
@@ -283,7 +287,7 @@ pub enum Stage {
 pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
-    ["ticks", "net", "net_app", "net_dec", "pump", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
+    ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
      "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
@@ -304,6 +308,8 @@ pub fn stage_of(name: &str) -> Option<Stage> {
         "net_tick" => Stage::NetTick,
         "net_apply" => Stage::NetApply,
         "chunk_pump" => Stage::ChunkPump,
+        "net_apply_chunk" => Stage::ChunkApply,
+        "sort_chunks" => Stage::Sort,
         "world" => Stage::World,
         "cull" => Stage::Cull,
         "terrain" => Stage::Terrain,
