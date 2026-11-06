@@ -1,0 +1,118 @@
+# C4: item frames and paintings on both faces of wall A (x 4..43, z 10..13) and on its two ends, with items of every renderer kind (empty, 3D
+# block, sprite, rotated, a filled map): the south face is in view, the north face and the far ends hide behind the wall (Rust-only, on occl's world)
+golden=occl_chests
+rustonly=1
+world=occl
+seed=1
+x=24.5
+y=5.62
+z=7.0
+yaw=0
+pitch=3
+time=6000
+weather=clear
+wait=200
+e1=itemframe 5 4 10 dir=2
+e2=itemframe 5 6 13 dir=0 id=47 rot=2
+e3=itemframe 5 7 10 dir=2 id=298
+e4=itemframe 5 4 13 dir=0 id=5
+e5=itemframe 7 4 10 dir=2 id=1
+e6=itemframe 7 6 13 dir=0 id=262 rot=3
+e7=itemframe 7 7 10 dir=2 id=358
+e8=itemframe 7 4 13 dir=0 id=345 rot=1
+e9=itemframe 9 4 10 dir=2 id=276 rot=1
+e10=itemframe 9 6 13 dir=0 id=298
+e11=itemframe 9 7 10 dir=2 id=5
+e12=itemframe 9 4 13 dir=0 id=4
+e13=itemframe 11 4 10 dir=2 id=47 rot=2
+e14=itemframe 11 6 13 dir=0 id=358
+e15=itemframe 11 7 10 dir=2 id=345 rot=1
+e16=itemframe 11 4 13 dir=0
+e17=itemframe 13 4 10 dir=2 id=262 rot=3
+e18=itemframe 13 6 13 dir=0 id=5
+e19=itemframe 13 7 10 dir=2 id=4
+e20=itemframe 13 4 13 dir=0 id=1
+e21=itemframe 15 4 10 dir=2 id=298
+e22=itemframe 15 6 13 dir=0 id=345 rot=1
+e23=itemframe 15 7 10 dir=2
+e24=itemframe 15 4 13 dir=0 id=276 rot=1
+e25=itemframe 17 4 10 dir=2 id=358
+e26=itemframe 17 6 13 dir=0 id=4
+e27=itemframe 17 7 10 dir=2 id=1
+e28=itemframe 17 4 13 dir=0 id=47 rot=2
+e29=itemframe 19 4 10 dir=2 id=5
+e30=itemframe 19 6 13 dir=0
+e31=itemframe 19 7 10 dir=2 id=276 rot=1
+e32=itemframe 19 4 13 dir=0 id=262 rot=3
+e33=itemframe 21 4 10 dir=2 id=345 rot=1
+e34=itemframe 21 6 13 dir=0 id=1
+e35=itemframe 21 7 10 dir=2 id=47 rot=2
+e36=itemframe 21 4 13 dir=0 id=298
+e37=itemframe 23 4 10 dir=2 id=4
+e38=itemframe 23 6 13 dir=0 id=276 rot=1
+e39=itemframe 23 7 10 dir=2 id=262 rot=3
+e40=itemframe 23 4 13 dir=0 id=358
+e41=itemframe 25 4 10 dir=2
+e42=itemframe 25 6 13 dir=0 id=47 rot=2
+e43=itemframe 25 7 10 dir=2 id=298
+e44=itemframe 25 4 13 dir=0 id=5
+e45=itemframe 27 4 10 dir=2 id=1
+e46=itemframe 27 6 13 dir=0 id=262 rot=3
+e47=itemframe 27 7 10 dir=2 id=358
+e48=itemframe 27 4 13 dir=0 id=345 rot=1
+e49=itemframe 29 4 10 dir=2 id=276 rot=1
+e50=itemframe 29 6 13 dir=0 id=298
+e51=itemframe 29 7 10 dir=2 id=5
+e52=itemframe 29 4 13 dir=0 id=4
+e53=itemframe 31 4 10 dir=2 id=47 rot=2
+e54=itemframe 31 6 13 dir=0 id=358
+e55=itemframe 31 7 10 dir=2 id=345 rot=1
+e56=itemframe 31 4 13 dir=0
+e57=itemframe 33 4 10 dir=2 id=262 rot=3
+e58=itemframe 33 6 13 dir=0 id=5
+e59=itemframe 33 7 10 dir=2 id=4
+e60=itemframe 33 4 13 dir=0 id=1
+e61=itemframe 35 4 10 dir=2 id=298
+e62=itemframe 35 6 13 dir=0 id=345 rot=1
+e63=itemframe 35 7 10 dir=2
+e64=itemframe 35 4 13 dir=0 id=276 rot=1
+e65=itemframe 37 4 10 dir=2 id=358
+e66=itemframe 37 6 13 dir=0 id=4
+e67=itemframe 37 7 10 dir=2 id=1
+e68=itemframe 37 4 13 dir=0 id=47 rot=2
+e69=itemframe 39 4 10 dir=2 id=5
+e70=itemframe 39 6 13 dir=0
+e71=itemframe 39 7 10 dir=2 id=276 rot=1
+e72=itemframe 39 4 13 dir=0 id=262 rot=3
+e73=itemframe 41 4 10 dir=2 id=345 rot=1
+e74=itemframe 41 6 13 dir=0 id=1
+e75=itemframe 41 7 10 dir=2 id=47 rot=2
+e76=itemframe 41 4 13 dir=0 id=298
+e77=painting 6 5 10 dir=2 motive=Kebab
+e78=painting 7 5 13 dir=0 motive=Kebab
+e79=painting 9 5 10 dir=2 motive=Aztec
+e80=painting 10 5 13 dir=0 motive=Aztec
+e81=painting 12 5 10 dir=2 motive=Alban
+e82=painting 13 5 13 dir=0 motive=Alban
+e83=painting 15 5 10 dir=2 motive=Aztec2
+e84=painting 16 5 13 dir=0 motive=Aztec2
+e85=painting 18 5 10 dir=2 motive=Bomb
+e86=painting 19 5 13 dir=0 motive=Bomb
+e87=painting 21 5 10 dir=2 motive=Plant
+e88=painting 22 5 13 dir=0 motive=Plant
+e89=painting 24 5 10 dir=2 motive=Wasteland
+e90=painting 25 5 13 dir=0 motive=Wasteland
+e91=painting 27 5 10 dir=2 motive=Pool
+e92=painting 28 5 13 dir=0 motive=Pool
+e93=painting 30 5 10 dir=2 motive=Courbet
+e94=painting 31 5 13 dir=0 motive=Courbet
+e95=painting 33 5 10 dir=2 motive=Sea
+e96=painting 34 5 13 dir=0 motive=Sea
+e97=painting 36 5 10 dir=2 motive=Sunset
+e98=painting 37 5 13 dir=0 motive=Sunset
+e99=painting 39 5 10 dir=2 motive=Creebet
+e100=painting 40 5 13 dir=0 motive=Creebet
+e101=itemframe 4 4 11 dir=1 id=1
+e102=itemframe 43 4 12 dir=3 id=276
+e103=itemframe 4 6 11 dir=1 id=1
+e104=itemframe 43 6 12 dir=3 id=276
