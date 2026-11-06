@@ -867,9 +867,46 @@ pub fn skip_safe(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
             (&m.base, &m.living)
         }
         Entity::Bat(m) => (&m.base, &m.living),
+        // C4: item frames and paintings (nothing on fire, no shadow, no name: only the model draws)
+        Entity::Hanging(h) => return !h.base.removed && !crate::entity_render::is_on_fire(e) && hanging_skip_safe(&h.kind),
         _ => return false,
     };
     !b.removed && b.rider.is_none() && b.vehicle.is_none() && !l.leashed && l.custom_name.is_empty() && l.stuck_arrows == 0 && target != Some(b.id)
+}
+
+/// C4: whether the renderer of a hanging entity, run dry, leaves nothing a later draw reads. A painting's (and a custom painting's) only
+/// binds its texture and restores `GL_RESCALE_NORMAL`; an item frame's frame boxes likewise. The item in it is checked: a filled map (its
+/// renderer draws the map sheet and decorations), anything with the enchantment glint (it leaves the glint's blend function and texture
+/// matrix) and the translucent blocks (blend state) keep their draw, as does the lead knot (it leaves face culling off).
+fn hanging_skip_safe(kind: &mc_core::entity::HangingKind) -> bool {
+    use mc_core::entity::HangingKind as H;
+    match kind {
+        H::Painting { .. } | H::CustomPainting { .. } => true,
+        H::ItemFrame { item: None, .. } => true,
+        H::ItemFrame { item: Some(s), .. } => s.id != 358 && crate::backport_blocks::item_render_pass(s.id) == 0 && !crate::item_render::has_enchantment_glint(s),
+        H::LeashKnot => false,
+    }
+}
+
+/// C4: the bounds of everything a hanging entity's renderer draws. A painting is drawn inside its box (the sections of its motive, one
+/// sixteenth thick); an item frame inside the block cell it hangs in (the boards and the sprite, the 3D block, the map) plus the
+/// item's depth. Both are the entity's box and the cell round its position, inflated by 0.6 for the item (a block item is scaled
+/// 1.25 * 0.25 and sits 0.45 from the cell's middle; a sprite is 0.51 wide, a map sheet 0.55; the box's middle is the cell's middle).
+fn hanging_bounds(h: &mc_core::entity::HangingEntity) -> Option<[f64; 6]> {
+    if h.base.removed {
+        return None;
+    }
+    let (b, s) = (&h.base, &h.base.shape);
+    let m = 0.6;
+    let r = [
+        s.min_x.min(b.x).min(b.prev_x) - m,
+        s.min_y.min(b.y).min(b.prev_y) - m,
+        s.min_z.min(b.z).min(b.prev_z) - m,
+        s.max_x.max(b.x).max(b.prev_x) + m,
+        s.max_y.max(b.y).max(b.prev_y) + m,
+        s.max_z.max(b.z).max(b.prev_z) + m,
+    ];
+    r.iter().all(|v| v.is_finite()).then_some(r)
 }
 
 /// The section of a box's centre (None for a box that is not finite).
@@ -885,6 +922,9 @@ fn group_key(b: [f64; 6]) -> Option<(i32, i32, i32)> {
 /// of the blocks under it that `render_shadow` darkens: the cells within the shadow's size round the interpolated position, from the floor
 /// of `y + height / 2 - size` up). The fire is inside the model's bounds.
 pub fn skip_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]> {
+    if let mc_core::entity::Entity::Hanging(h) = e {
+        return hanging_bounds(h);
+    }
     let mut r = entity_bounds(e, partial)?;
     let (size, _) = crate::entity_render::shadow_of(e);
     if size > 0.0 {
@@ -1451,6 +1491,78 @@ mod tests {
         // held back (the differential test): never skipped, dried instead
         set_skip_suspended(true);
         assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&zombie, 0.5, None), Verdict::Dry);
+        set_skip_suspended(false);
+    }
+
+    /// C4: item frames and paintings are skipped when hidden, except those whose item's renderer leaves state behind.
+    #[test]
+    fn hanging_entities_are_skip_safe_unless_their_item_leaves_state_behind() {
+        for line in [
+            "painting 10 64 10 dir=2 motive=Kebab",
+            "painting 10 64 10 dir=1 motive=Fighters",
+            "itemframe 10 64 10 dir=2",
+            "itemframe 10 64 10 dir=3 id=1",
+            "itemframe 10 64 10 dir=0 id=276 rot=1",
+            "itemframe 10 64 10 dir=2 id=47 rot=2",
+            "itemframe 10 64 10 dir=2 id=262 rot=3",
+        ] {
+            assert!(skip_safe(&entity(line), None), "{line} may be skipped");
+            assert!(entity_bounds(&entity(line), 0.5).is_none(), "{line} is never drawn dry");
+        }
+        // a filled map, the translucent glass, an enchanted item: drawn
+        for line in ["itemframe 10 64 10 dir=2 id=358", "itemframe 10 64 10 dir=2 id=201", "itemframe 10 64 10 dir=2 id=322"] {
+            assert!(!skip_safe(&entity(line), None), "{line} is never skipped");
+        }
+        let mut burning = entity("itemframe 10 64 10 dir=2");
+        if let mc_core::entity::Entity::Hanging(h) = &mut burning {
+            h.base.on_fire_timer = 40;
+        }
+        assert!(!skip_safe(&burning, None));
+        let mut gone = entity("painting 10 64 10 dir=2 motive=Kebab");
+        if let mc_core::entity::Entity::Hanging(h) = &mut gone {
+            h.base.removed = true;
+        }
+        assert!(!skip_safe(&gone, None) && skip_bounds(&gone, 0.5).is_none());
+    }
+
+    /// C4: the bounds hold the entity's box and the cell the frame hangs in (the frame cell's middle is where the renderer's origin is).
+    #[test]
+    fn the_hanging_bounds_hold_the_box_and_the_cell_of_a_frame() {
+        for dir in 0..4 {
+            for line in [format!("itemframe 10 64 10 dir={dir} id=1"), format!("painting 10 64 10 dir={dir} motive=Kebab"), format!("painting 10 64 10 dir={dir} motive=Skeleton")] {
+                let e = entity(&line);
+                let b = skip_bounds(&e, 0.5).expect("bounds");
+                let s = e.base().shape;
+                assert!(b[0] <= s.min_x && b[1] <= s.min_y && b[2] <= s.min_z && b[3] >= s.max_x && b[4] >= s.max_y && b[5] >= s.max_z, "{line}: {b:?} holds {s:?}");
+                if let mc_core::entity::Entity::Hanging(h) = &e {
+                    if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }) {
+                        // the cell the frame is drawn in (`ItemFrameRenderer`): the block it hangs on moved one step out; the bounds hold it
+                        let (dx, dz) = ([0, -1, 0, 1][(h.dir & 3) as usize], [1, 0, -1, 0][(h.dir & 3) as usize]);
+                        let (cx, cy, cz) = ((h.block_x + dx) as f64 + 0.5, h.block_y as f64 + 0.5, (h.block_z + dz) as f64 + 0.5);
+                        assert!(b[0] <= cx - 0.45 && b[3] >= cx + 0.45 && b[1] <= cy - 0.45 && b[4] >= cy + 0.45 && b[2] <= cz - 0.45 && b[5] >= cz + 0.45, "{line}: {b:?} holds the cell {cx} {cy} {cz}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_hanging_entity_is_skipped_and_never_drawn_dry() {
+        let eye = [8.0, 80.0, 8.0];
+        set_skip_suspended(false);
+        let frame = entity("itemframe 40 64 8 dir=2 id=1");
+        let mut g = Grid::new();
+        g.floor(70, -40..80, -40..60);
+        if skip_active() {
+            assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&frame, 0.5, None), Verdict::Skip);
+            // a map in the frame keeps its draw
+            let map = entity("itemframe 40 64 8 dir=2 id=358");
+            assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&map, 0.5, None), Verdict::Draw);
+        }
+        // in the open: drawn whole; held back by the differential test: drawn whole (a frame has no dry draw)
+        assert_eq!(Query::new(&Grid::new(), eye).with_rules(true, false).verdict(&frame, 0.5, None), Verdict::Draw);
+        set_skip_suspended(true);
+        assert_eq!(Query::new(&g, eye).with_rules(true, false).verdict(&frame, 0.5, None), Verdict::Draw);
         set_skip_suspended(false);
     }
 
