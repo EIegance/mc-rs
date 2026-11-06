@@ -141,7 +141,8 @@ fn deep_cave_output_is_frozen() {
     if std::env::var("DEEP_CAVE_BLESS").is_ok() {
         panic!("BLESS TABLE:\n{table}");
     }
-    assert_eq!(table.trim(), DATA.trim(), "deep cave output changed; the table now is:\n{table}");
+    // (a Windows checkout may give the data file CRLF line ends)
+    assert_eq!(table.trim(), DATA.replace("\r\n", "\n").trim(), "deep cave output changed; the table now is:\n{table}");
 }
 
 /// `column` and `cell_tags` share one carve per chunk when a config asks for band biomes; the bytes are the ones each makes alone, in any order.
