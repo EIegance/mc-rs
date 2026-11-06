@@ -107,6 +107,15 @@ fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
     let travelled = dead.0 != start_dim;
     assert_eq!(travelled, expect_travel, "the dead player's dimension: {dead:?}");
     assert!(dead.1 <= 0.0, "dead: {dead:?}");
+    if travelled {
+        // the client made a new (living) player on the Respawn packet: the server tells it the health 0 again, so the death screen comes back
+        let sent = &server.net().players[idx].sent;
+        let last_respawn = sent.iter().rposition(|s| s.id == 9).expect("the world change was sent");
+        let zero_health = sent[last_respawn..].iter().any(|s| {
+            s.id == 8 && s.bytes.as_ref().is_some_and(|b| b.len() >= 4 && f32::from_be_bytes([b[0], b[1], b[2], b[3]]) <= 0.0)
+        });
+        assert!(zero_health, "health 0 follows the respawn packet of the world change");
+    }
     let responses_before = count_sent(&mut server, idx, 9);
     let t = server.net().ticks + 1;
     server.queue_incoming(idx, t, vec![205, 1]);
