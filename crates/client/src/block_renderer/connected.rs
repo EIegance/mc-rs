@@ -446,6 +446,61 @@ mod tests {
         assert!(fl.iter().any(|a| fl.iter().filter(|c| c.0 == a.0 && (c.1 - a.1).abs() < 1e-6).count() > 1), "vanilla panes are planes");
     }
 
+    /// PANE-TOP-SEAM: the top (and bottom) strip of a pane, a bar or a post has the same edges as the walls under it: the walls reach up to the strip's
+    /// height, and every corner of a strip lies on the top edge of a wall (the post: it is a vertex of two walls), so no gap shows between them.
+    #[test]
+    fn the_top_strip_of_a_lone_pane_meets_its_walls_exactly() {
+        let none = mc_backports::Backports::none();
+        let post = none.with(mc_backports::Feature::PanePost, true);
+        // (id, switches): the glass pane, the iron bars and the stained pane as posts, and the stained pane's cross with the post switch off
+        for (id, b) in [(102, post), (101, post), (202, post), (202, none)] {
+            let w = world_of(&[((0, 0, 0), id, 5)]);
+            let qs = quads_of(&w, id, b);
+            let flats: Vec<_> = qs.iter().map(flat).collect();
+            let strips: Vec<usize> = (0..qs.len()).filter(|&i| flats[i].0 == 1).collect();
+            let walls: Vec<usize> = (0..qs.len()).filter(|&i| flats[i].0 != 1).collect();
+            assert!(!walls.is_empty() && strips.len() >= 2, "id {id}: walls and strips");
+            for (name, up) in [("top", true), ("bottom", false)] {
+                let ys: Vec<f64> = strips.iter().map(|&i| flats[i].1).filter(|&y| (y > 0.5) == up).collect();
+                assert!(!ys.is_empty(), "id {id}: a {name} strip");
+                let want = if up { ys.iter().cloned().fold(f64::MIN, f64::max) } else { ys.iter().cloned().fold(f64::MAX, f64::min) };
+                // all the strips of a side are at one height ...
+                assert!(ys.iter().all(|&y| y == want), "id {id}: {name} strips at {ys:?}");
+                // ... which is the height the walls reach
+                let reach = |i: usize| qs[i].iter().map(|v| v[1]).fold(if up { f64::MIN } else { f64::MAX }, |a, y| if up { a.max(y) } else { a.min(y) });
+                for &i in &walls {
+                    assert_eq!(reach(i), want, "id {id}: a wall reaches {} but the {name} strip is at {want}", reach(i));
+                }
+                // every corner of a strip is on the edge of a wall at that height (for the post: the same vertex)
+                for &i in strips.iter().filter(|&&i| (flats[i].1 > 0.5) == up) {
+                    for c in &qs[i] {
+                        let on_edge = walls.iter().any(|&j| {
+                            let top: Vec<&[f64; 3]> = qs[j].iter().filter(|v| v[1] == want).collect();
+                            top.len() == 2 && {
+                                let (a, e) = (top[0], top[1]);
+                                let (dx, dz) = (e[0] - a[0], e[2] - a[2]);
+                                let t = ((c[0] - a[0]) * dx + (c[2] - a[2]) * dz) / (dx * dx + dz * dz);
+                                let (px, pz) = (a[0] + t * dx, a[2] + t * dz);
+                                (0.0..=1.0).contains(&t) && (px - c[0]).abs() < 1e-9 && (pz - c[2]).abs() < 1e-9
+                            }
+                        });
+                        assert!(on_edge, "id {id}: the {name} strip's corner {c:?} is not on a wall's edge");
+                        if b == post && id != 202 || (b == post && id == 202) {
+                            let shared = walls.iter().filter(|&&j| qs[j].iter().any(|v| v == c)).count();
+                            assert!(shared >= 2, "id {id}: the post's corner {c:?} is a vertex of {shared} walls");
+                        }
+                    }
+                }
+            }
+        }
+        // with a pane above (which hides the strip) the walls end at the block's top
+        let w = world_of(&[((0, 0, 0), 102, 0), ((0, 1, 0), 102, 0)]);
+        let qs = quads_of(&w, 102, post);
+        assert!(qs.iter().map(flat).all(|f| f.0 != 1 || f.1 < 0.5), "no top strip against the pane above");
+        let top = qs.iter().flat_map(|q| q.iter().map(|v| v[1])).fold(f64::MIN, f64::max);
+        assert_eq!(top, 1.0);
+    }
+
     #[test]
     fn stained_glass_hides_its_face_against_the_same_colour_only() {
         let none = mc_backports::Backports::none();

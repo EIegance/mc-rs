@@ -8,6 +8,8 @@ use std::borrow::Cow;
 
 /// `GameRenderer.anaglyphEnabled`: the port has no anaglyph rendering, so it is a constant false.
 const ANAGLYPH: bool = false;
+/// `bp_pane_post`: how far the post's top and bottom strips lie beyond the block (the walls reach up to them).
+pub(super) const POST_STRIP_LIFT: f64 = 0.005;
 
 impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// The tint split as the tesselators read it: `(tint >> 16 & 0xFF) / 255.0F` ...
@@ -809,7 +811,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let (sv0, sv1) = (var64.v_min() as f64, var64.v_max() as f64);
             let (tv0, tv1) = (var65.get_v(7.0) as f64, var65.get_v(9.0) as f64);
             let (x0, x1, z0, z1) = (var46, var48, var50, var52);
-            let (top, bottom) = (yd + 1.0, yd);
+            // The top and bottom strips sit 0.005 beyond the block (the block above or below may be a pane with a strip there). The sides run up to
+            // them, so the strip's edges are the sides' edges (shared vertices, no seam; the sides' texture is not stretched by it).
+            let (top, bottom) = (yd + 1.0 + if var58 { POST_STRIP_LIFT } else { 0.0 }, yd - if var59 { POST_STRIP_LIFT } else { 0.0 });
             // south (+z), north (-z), east (+x), west (-x); each quad faces out
             self.tess.vertex_uv(x0, top, z1, su0, sv0);
             self.tess.vertex_uv(x0, bottom, z1, su0, sv1);
@@ -828,18 +832,16 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tess.vertex_uv(x0, bottom, z1, su1, sv1);
             self.tess.vertex_uv(x0, top, z1, su1, sv0);
             if var58 {
-                let y = top + 0.005;
-                self.tess.vertex_uv(x1, y, z1, var26, tv1);
-                self.tess.vertex_uv(x1, y, z0, var26, tv0);
-                self.tess.vertex_uv(x0, y, z0, var24, tv0);
-                self.tess.vertex_uv(x0, y, z1, var24, tv1);
+                self.tess.vertex_uv(x1, top, z1, var26, tv1);
+                self.tess.vertex_uv(x1, top, z0, var26, tv0);
+                self.tess.vertex_uv(x0, top, z0, var24, tv0);
+                self.tess.vertex_uv(x0, top, z1, var24, tv1);
             }
             if var59 {
-                let y = bottom - 0.005;
-                self.tess.vertex_uv(x0, y, z1, var24, tv1);
-                self.tess.vertex_uv(x0, y, z0, var24, tv0);
-                self.tess.vertex_uv(x1, y, z0, var26, tv0);
-                self.tess.vertex_uv(x1, y, z1, var26, tv1);
+                self.tess.vertex_uv(x0, bottom, z1, var24, tv1);
+                self.tess.vertex_uv(x0, bottom, z0, var24, tv0);
+                self.tess.vertex_uv(x1, bottom, z0, var26, tv0);
+                self.tess.vertex_uv(x1, bottom, z1, var26, tv1);
             }
             return true;
         }
