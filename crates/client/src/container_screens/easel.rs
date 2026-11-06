@@ -3,6 +3,10 @@
 //! is five buttons that cycle through the choices (size, detail, crop / fit / stretch, the look, the canvas colour) and "Choose Image..." (the system's file
 //! picker; the picture is read and rendered on a worker thread, `crate::custom_painting`); under them the title field, the Painting and dye slots, "Paint"
 //! (enabled with a painting rendered, the materials in and the output empty; a creative player needs no materials) and the written painting's slot.
+//!
+//! **Crop mode** (EASEL-SHAPES; the "Crop" shape, the default): a drag on the preview pans the picture under the painting's window, the mouse wheel over it zooms
+//! around the cursor, and the preview follows (`custom_painting::view_changed`). **Transparent canvas**: the Canvas button's third choice; the preview then has no
+//! frame and a checkerboard behind the cutout picture.
 
 use crate::container::ContainerState;
 use crate::custom_painting;
@@ -61,6 +65,58 @@ pub struct State {
     hint: Option<String>,
     /// The texture key of the preview last drawn (the one before it is dropped).
     shown: Option<String>,
+    /// The window's corner (the buttons and the preview are placed from it).
+    origin: (i32, i32),
+    /// A drag of the picture in the preview is running: the cursor's position at the last frame.
+    drag: Option<(i32, i32)>,
+}
+
+/// The canvas choices, in the Canvas button's order.
+const CANVASES: [Background; 3] = [Background::White, Background::Black, Background::Clear];
+
+fn canvas_name(b: Background) -> &'static str {
+    match b {
+        Background::White => "White",
+        Background::Black => "Black",
+        Background::Clear => "Clear",
+    }
+}
+
+/// The picture's box in the preview (x, y, width, height from the window's corner): as large as fits the preview area, in the painting's shape, centred.
+pub fn picture_box(iw: i32, ih: i32) -> (i32, i32, i32, i32) {
+    let (bx, by, bw, bh) = PREVIEW;
+    let scale = (bw as f32 / iw.max(1) as f32).min(bh as f32 / ih.max(1) as f32);
+    let (dw, dh) = (((iw as f32 * scale) as i32).max(1), ((ih as f32 * scale) as i32).max(1));
+    (bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh)
+}
+
+/// Whether the point (from the window's corner) is in the preview area, where the wheel zooms.
+pub fn in_preview(rx: i32, ry: i32) -> bool {
+    rx >= PREVIEW.0 && rx < PREVIEW.0 + PREVIEW.2 && ry >= PREVIEW.1 && ry < PREVIEW.1 + PREVIEW.3
+}
+
+/// A drag of the cursor by `dx` / `dy` GUI pixels over a picture box of `bw` x `bh`, as the fractions of the picture the crop pans by.
+pub fn drag_fractions(dx: i32, dy: i32, bw: i32, bh: i32) -> (f64, f64) {
+    (dx as f64 / bw.max(1) as f64, dy as f64 / bh.max(1) as f64)
+}
+
+/// The zoom of one wheel event (120 per notch, positive = away from the player = in): 12 % a notch.
+pub fn wheel_factor(delta: i32) -> f64 {
+    1.12f64.powf(delta as f64 / 120.0)
+}
+
+/// Draws a checkerboard of 4 pixel squares in the box (behind a transparent painting).
+fn checkerboard(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32) {
+    crate::gui::fill(&mut ctx.tess, x, y, x + w, y + h, 0xFFB8B8B8u32 as i32);
+    let mut cy = 0;
+    while cy < h {
+        let mut cx = if (cy / 4) % 2 == 0 { 4 } else { 0 };
+        while cx < w {
+            crate::gui::fill(&mut ctx.tess, x + cx, y + cy, x + (cx + 4).min(w), y + (cy + 4).min(h), 0xFF8E8E8Eu32 as i32);
+            cx += 8;
+        }
+        cy += 4;
+    }
 }
 
 fn cycle<T: Copy + PartialEq>(list: &[T], now: T) -> T {
@@ -100,6 +156,8 @@ impl State {
             titled_from,
             hint: None,
             shown,
+            origin: (x, y),
+            drag: None,
         }
     }
 
@@ -142,7 +200,7 @@ impl State {
         });
         let look = LOOKS.iter().find(|(f, p, _)| *f == opts.filter && *p == opts.palette).map_or(LOOKS[0].2, |l| l.2);
         self.look.message = format!("Look: {look}");
-        self.canvas.message = format!("Canvas: {}", if opts.background == Background::White { "White" } else { "Black" });
+        self.canvas.message = format!("Canvas: {}", canvas_name(opts.background));
         if !file.is_empty() && file != self.titled_from {
             let suggested = crate::custom_disc::title_of(&self.titled_from);
             if self.field.text().is_empty() || self.field.text() == suggested {
@@ -195,7 +253,13 @@ impl State {
             });
             changed = true;
         } else if self.canvas.mouse_clicked(ctx, mouse_x, mouse_y) {
-            custom_painting::easel(|e| e.opts.background = cycle(&[Background::White, Background::Black], e.opts.background));
+            custom_painting::easel(|e| {
+                e.opts.background = cycle(&CANVASES, e.opts.background);
+                // (the zoom-out below the picture is only for a transparent canvas)
+                if let Some(f) = e.crop_frame() {
+                    e.opts.view = f.clamp(e.opts.view);
+                }
+            });
             changed = true;
         }
         if changed {
@@ -203,8 +267,43 @@ impl State {
             custom_painting::changed();
             return true;
         }
+        // a press on the picture in the preview starts a drag (the Crop shape only)
+        if let Some((bx, by, bw, bh)) = custom_painting::easel(|e| e.crop_frame().and(e.rendered.as_ref()).map(|(i, _)| picture_box(i.width as i32, i.height as i32))) {
+            let (rx, ry) = (mouse_x - self.origin.0, mouse_y - self.origin.1);
+            if rx >= bx && rx < bx + bw && ry >= by && ry < by + bh {
+                self.drag = Some((mouse_x, mouse_y));
+                return true;
+            }
+        }
         self.field.mouse_clicked(ctx, mouse_x, mouse_y, 0);
         false
+    }
+
+    /// Each frame: the wheel over the preview zooms around the cursor; a drag that started on the picture pans it (the picture follows the cursor).
+    pub fn drive(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
+        let wheel = std::mem::take(&mut ctx.wheel);
+        if !ctx.mouse_down {
+            self.drag = None;
+        }
+        let Some((iw, ih)) = custom_painting::easel(|e| e.rendered.as_ref().map(|(i, _)| (i.width as i32, i.height as i32))) else {
+            self.drag = None;
+            return;
+        };
+        let (bx, by, bw, bh) = picture_box(iw, ih);
+        let (rx, ry) = (mouse_x - self.origin.0, mouse_y - self.origin.1);
+        if in_preview(rx, ry) {
+            let (u, v) = ((rx - bx) as f64 / bw as f64, (ry - by) as f64 / bh as f64);
+            for d in wheel {
+                custom_painting::zoom_view(wheel_factor(d), u, v);
+            }
+        }
+        if let Some((lx, ly)) = self.drag {
+            if (lx, ly) != (mouse_x, mouse_y) {
+                let (du, dv) = drag_fractions(mouse_x - lx, mouse_y - ly, bw, bh);
+                custom_painting::pan_view(du, dv);
+                self.drag = Some((mouse_x, mouse_y));
+            }
+        }
     }
 
     pub fn render_buttons(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
@@ -240,15 +339,21 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, _player: &SharedPla
     fill(ctx, bx - 1, by - 1, bx + bw + 1, by + bh + 1, 0xFF373737);
     fill(ctx, bx, by, bx + bw, by + bh, 0xFF8B8B8B);
     if let Some(key) = custom_painting::preview_key() {
-        let (iw, ih) = custom_painting::easel(|e| e.rendered.as_ref().map_or((1, 1), |(i, _)| (i.width as i32, i.height as i32)));
-        let scale = (bw as f32 / iw as f32).min(bh as f32 / ih as f32);
-        let (dw, dh) = (((iw as f32 * scale) as i32).max(1), ((ih as f32 * scale) as i32).max(1));
-        let (dx, dy) = (bx + (bw - dw) / 2, by + (bh - dh) / 2);
-        // (the painting's frame: a dark rim round the picture)
-        fill(ctx, dx - 1, dy - 1, dx + dw + 1, dy + dh + 1, 0xFF3B2A14);
+        let ((iw, ih), clear) = custom_painting::easel(|e| (e.rendered.as_ref().map_or((1, 1), |(i, _)| (i.width as i32, i.height as i32)), e.rendered_clear));
+        let (rx, ry, dw, dh) = picture_box(iw, ih);
+        let (dx, dy) = (x + rx, y + ry);
+        if clear {
+            // (a transparent painting: no frame, a checkerboard shows through the cutout)
+            checkerboard(ctx, dx, dy, dw, dh);
+        } else {
+            // (the painting's frame: a dark rim round the picture)
+            fill(ctx, dx - 1, dy - 1, dx + dw + 1, dy + dh + 1, 0xFF3B2A14);
+        }
         unsafe {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
             gl::Enable(gl::TEXTURE_2D);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         }
         ctx.bind(&key);
         let z = st.draw_offset as f64;
@@ -258,6 +363,7 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, _player: &SharedPla
         ctx.tess.vertex_uv((dx + dw) as f64, dy as f64, z, 1.0, 0.0);
         ctx.tess.vertex_uv(dx as f64, dy as f64, z, 0.0, 0.0);
         ctx.tess.end();
+        unsafe { gl::Disable(gl::BLEND) };
     }
     // the title field's backdrop
     fill(ctx, x + 8, y + 94, x + 192, y + 109, 0xFFA0A0A0);
@@ -289,4 +395,66 @@ pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>) {
         text.pop();
     }
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, 8, 138, color, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_box_is_the_painting_shape_centred_in_the_preview() {
+        let (px, py, pw, ph) = PREVIEW;
+        // a wide picture fills the width, a tall one the height, a square one the smaller side
+        let (x, y, w, h) = picture_box(64, 16);
+        assert_eq!((x, w), (px, pw));
+        assert_eq!(h, pw / 4);
+        assert_eq!(y, py + (ph - h) / 2);
+        let (x, y, w, h) = picture_box(16, 64);
+        assert_eq!((y, h), (py, ph));
+        assert_eq!(w, ph / 4);
+        assert_eq!(x, px + (pw - w) / 2);
+        let (_, _, w, h) = picture_box(48, 48);
+        assert_eq!((w, h), (ph, ph));
+        // every size of the Easel fits inside the preview area and is never empty
+        for (bw, bh) in SIZES {
+            for px_per_block in [16, 32, 64] {
+                let (x, y, w, h) = picture_box(bw * px_per_block, bh * px_per_block);
+                assert!(w >= 1 && h >= 1 && x >= PREVIEW.0 && y >= PREVIEW.1 && x + w <= PREVIEW.0 + PREVIEW.2 && y + h <= PREVIEW.1 + PREVIEW.3, "{bw}x{bh}");
+            }
+        }
+        // nonsense sizes do not divide by zero
+        assert!(picture_box(0, 0).2 >= 1);
+    }
+
+    #[test]
+    fn a_drag_is_a_fraction_of_the_picture_and_the_wheel_is_twelve_percent_a_notch() {
+        assert_eq!(drag_fractions(20, -10, 40, 20), (0.5, -0.5));
+        assert_eq!(drag_fractions(5, 5, 0, 0), (5.0, 5.0), "no division by zero");
+        assert!((wheel_factor(120) - 1.12).abs() < 1e-12 && (wheel_factor(-120) - 1.0 / 1.12).abs() < 1e-12 && wheel_factor(0) == 1.0);
+        assert!((wheel_factor(240) - 1.12 * 1.12).abs() < 1e-12);
+        assert!(in_preview(PREVIEW.0, PREVIEW.1) && !in_preview(PREVIEW.0 - 1, PREVIEW.1) && !in_preview(PREVIEW.0 + PREVIEW.2, PREVIEW.1));
+    }
+
+    #[test]
+    fn the_canvas_button_cycles_white_black_clear() {
+        let mut b = Background::White;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(canvas_name(b));
+            b = cycle(&CANVASES, b);
+        }
+        assert_eq!(seen, ["White", "Black", "Clear", "White"]);
+    }
+
+    #[test]
+    fn every_size_the_easel_offers_is_one_the_server_and_the_tag_allow() {
+        assert!(SIZES.len() >= 11 && SIZES.contains(&(3, 3)) && SIZES.contains(&(1, 3)) && SIZES.contains(&(3, 1)));
+        assert!(SIZES.iter().all(|&(w, h)| custom_art::size_allowed(w, h)));
+        // the size button walks the whole list and wraps
+        let mut s = SIZES[0];
+        for _ in 0..SIZES.len() {
+            s = cycle(&SIZES, s);
+        }
+        assert_eq!(s, SIZES[0]);
+    }
 }

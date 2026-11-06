@@ -1616,6 +1616,7 @@ impl Net {
                         facing: h.dir.clamp(0, 3) as u8,
                         w: art.w as u8,
                         h: art.h as u8,
+                        clear: art.clear,
                         hash: mc_net::art_channel::unhex(&art.hash).unwrap_or([0; 32]),
                     });
                     let data = msg.encode().expect("a custom painting message encodes");

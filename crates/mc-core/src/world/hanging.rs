@@ -239,7 +239,7 @@ impl World {
         h.block_z = z;
         h.kind = HangingKind::CustomPainting { art };
         h.set_direction(dir);
-        if !self.hanging_can_survive_among(&h, None, others) {
+        if !self.hanging_can_survive_among(&h, None, others) || self.hanging_overlaps(&h, others) {
             return true;
         }
         if !self.is_multiplayer {
@@ -247,6 +247,24 @@ impl World {
         }
         stack.size -= 1;
         true
+    }
+
+    /// CUSTOM-ART (EASEL-SHAPES): whether another hanging entity (a painting, a frame, a Custom Painting; in the world or among a client's `others`) covers any of the
+    /// wall area `h` would. 1.6.4's own overlap test (`canSurvive`) never fires for two hangings on the same wall - the thin axis of their boxes is inverted
+    /// (min above max), so `intersectsWith` is always false - and vanilla paintings may overlap; a Custom Painting, which can be 3 x 3 or a cutout laid over
+    /// another, is refused instead, by the same boxes turned the right way round. The vanilla placement path does not call this.
+    fn hanging_overlaps(&self, h: &HangingEntity, others: &[Aabb]) -> bool {
+        let proper = |b: &Aabb| Aabb {
+            min_x: b.min_x.min(b.max_x),
+            min_y: b.min_y.min(b.max_y),
+            min_z: b.min_z.min(b.max_z),
+            max_x: b.min_x.max(b.max_x),
+            max_y: b.min_y.max(b.max_y),
+            max_z: b.min_z.max(b.max_z),
+        };
+        let mine = proper(&h.base.shape);
+        let in_world = self.entity_map.values().any(|e| matches!(e, Entity::Hanging(o) if !matches!(o.kind, HangingKind::LeashKnot) && proper(&o.base.shape).intersects(&mine)));
+        in_world || others.iter().any(|o| proper(o).intersects(&mine))
     }
 
     /// The box of a hanging entity (tests).

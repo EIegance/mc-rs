@@ -843,7 +843,7 @@ impl Entities {
 
     /// CUSTOM-ART: `AddCustomPainting` - a Custom Painting of `w` x `h` blocks of the picture `hash` on the block, facing 0..=3. False for a size or facing that is not allowed.
     pub fn add_custom_painting(&mut self, p: &mc_net::art_channel::AddPainting) -> bool {
-        let art = mc_core::custom_art::tag::PaintingTag { hash: mc_net::art_channel::hex(&p.hash), w: p.w as i32, h: p.h as i32, title: String::new(), author: String::new() };
+        let art = mc_core::custom_art::tag::PaintingTag { hash: mc_net::art_channel::hex(&p.hash), w: p.w as i32, h: p.h as i32, title: String::new(), author: String::new(), clear: p.clear };
         if !mc_core::custom_art::size_allowed(art.w, art.h) || p.facing > 3 {
             return false;
         }

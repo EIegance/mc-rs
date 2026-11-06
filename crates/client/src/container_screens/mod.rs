@@ -522,6 +522,10 @@ impl Screen for ContainerScreen {
             }
             self.cutter.drag(mouse_y - self.st.y, n);
         }
+        if let Some(e) = self.easel.as_mut() {
+            // (the Easel: the wheel zooms and a held press on the preview pans the crop)
+            e.drive(ctx, mouse_x, mouse_y);
+        }
         render_background(ctx, self.st.width, self.st.height);
         self.render_container(ctx, mouse_x, mouse_y, delta);
     }

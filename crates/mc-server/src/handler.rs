@@ -662,8 +662,8 @@ impl Net {
                     if let Some(Ok(mc_net::art_channel::ToServer::WriteDisc { window, hash, signal, look, title })) = p.data.as_deref().map(mc_net::art_channel::ToServer::decode) {
                         return self.disc_lathe_write(world, idx, window, hash, signal, look, &title);
                     }
-                    if let Some(Ok(mc_net::art_channel::ToServer::WritePainting { window, hash, w, h, title })) = p.data.as_deref().map(mc_net::art_channel::ToServer::decode) {
-                        return self.easel_write(world, idx, window, hash, (w, h), &title);
+                    if let Some(Ok(mc_net::art_channel::ToServer::WritePainting { window, hash, w, h, clear, title })) = p.data.as_deref().map(mc_net::art_channel::ToServer::decode) {
+                        return self.easel_write(world, idx, window, hash, (w, h), clear, &title);
                     }
                     return self.art_message(idx, p.data.as_deref());
                 }

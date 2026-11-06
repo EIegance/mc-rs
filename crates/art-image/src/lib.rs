@@ -4,8 +4,8 @@
 //!
 //! Steps (user answer 8, 2026-11-03: "closest to the way Minecraft paintings do it" - a vanilla painting is 16 pixels per block):
 //! 1. **decode** with size limits ([`decode`]; EXIF orientation applied);
-//! 2. **flatten** the alpha over the canvas colour ([`Background`]; the result is opaque);
-//! 3. **shape**: [`Fit::Fill`] crops the middle of the picture to the painting's aspect (the default), [`Fit::Letterbox`] keeps the whole picture and fills the
+//! 2. **flatten** the alpha over the canvas colour ([`Background`]; the result is opaque), or on a [`Background::Clear`] canvas keep it as a cutout;
+//! 3. **shape**: [`Fit::Fill`] crops the picture to the painting's aspect (the default; the middle, or the part the crop mode's [`View`] pans and zooms to), [`Fit::Letterbox`] keeps the whole picture and fills the
 //!    bars with the canvas colour, [`Fit::Stretch`] distorts it to fit;
 //! 4. **downsample** to `px` pixels per block: [`Filter::Box`] is the area average (every source pixel counts by the part of it under the target pixel; the
 //!    default), [`Filter::Nearest`] takes the source pixel under the middle of the target pixel (crisp for pixel art);
@@ -116,19 +116,26 @@ pub enum Background {
     #[default]
     White,
     Black,
+    /// No canvas (EASEL-SHAPES): the picture keeps its alpha as a cutout (a pixel is wholly there or wholly gone, [`CLEAR_ALPHA`]) and the parts the picture
+    /// does not cover are transparent. Such a painting hangs with no frame and no back.
+    Clear,
 }
 
 impl Background {
     fn rgb(self) -> [u8; 3] {
         match self {
-            Background::White => [255, 255, 255],
+            Background::White | Background::Clear => [255, 255, 255],
             Background::Black => [0, 0, 0],
         }
     }
 }
 
+/// The alpha (of 255, after the area average) from which a pixel of a transparent painting is kept; below it the pixel is gone. A cutout has no half
+/// transparent pixels, which keeps the painting's edge crisp and lets the renderer use a plain alpha test.
+pub const CLEAR_ALPHA: f64 = 127.5;
+
 /// Everything the Easel's screen chooses besides the size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub fit: Fit,
     pub filter: Filter,
@@ -136,11 +143,111 @@ pub struct Options {
     pub background: Background,
     /// Pixels per block, 16 by default (a vanilla painting's).
     pub px: u32,
+    /// Which part of the picture [`Fit::Fill`] shows (the crop mode's pan and zoom).
+    pub view: View,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { fit: Fit::Fill, filter: Filter::Box, palette: Palette::Off, background: Background::White, px: 16 }
+        Options { fit: Fit::Fill, filter: Filter::Box, palette: Palette::Off, background: Background::White, px: 16, view: View::default() }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- crop: pan and zoom
+
+/// The most the crop zooms in (the part shown is 1/8 of the width and height of the full crop).
+pub const ZOOM_MAX: f64 = 8.0;
+/// The least it zooms out on a transparent canvas (the picture then fills a quarter of the painting's width and height at least).
+pub const ZOOM_MIN_CLEAR: f64 = 0.25;
+
+/// The crop mode's window on the picture (what [`Fit::Fill`] shows). `zoom` 1 is the largest part of the picture with the painting's shape; more zoom shows
+/// a smaller part. `pan_x` / `pan_y` (0..=1) place the window inside the picture: 0 against the left / top edge, 1 against the right / bottom, 0.5 in the
+/// middle (the default, which is exactly the old centred crop). The window never leaves the picture, so it needs no clamping elsewhere; only on a
+/// transparent canvas may it be larger than the picture (zoom below 1), and then the picture stays centred in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub zoom: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { zoom: 1.0, pan_x: 0.5, pan_y: 0.5 }
+    }
+}
+
+/// A rectangle in source pixels: x, y, width, height.
+pub type Rect = (f64, f64, f64, f64);
+
+/// The picture (`sw` x `sh` pixels) and the painting's shape (`tw` x `th`, any unit) the crop maths works in; `outside` is whether the window may be larger
+/// than the picture (a transparent canvas).
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub sw: u32,
+    pub sh: u32,
+    pub tw: u32,
+    pub th: u32,
+    pub outside: bool,
+}
+
+impl Frame {
+    /// The size of the window at zoom 1: the part of the picture with the painting's aspect (the whole height when the picture is wider, else the whole width).
+    fn base(&self) -> (f64, f64) {
+        // compare sw / sh with tw / th by cross-multiplying
+        let wide = self.sw as u64 * self.th as u64 > self.sh as u64 * self.tw as u64;
+        if wide {
+            (self.sh as f64 * self.tw as f64 / self.th as f64, self.sh as f64)
+        } else {
+            (self.sw as f64, self.sw as f64 * self.th as f64 / self.tw as f64)
+        }
+    }
+
+    fn zoom_range(&self) -> (f64, f64) {
+        (if self.outside { ZOOM_MIN_CLEAR } else { 1.0 }, ZOOM_MAX)
+    }
+
+    /// The view with a zoom in range and the pans in 0..=1 (a NaN becomes the default).
+    pub fn clamp(&self, v: View) -> View {
+        let (lo, hi) = self.zoom_range();
+        let fix = |x: f64, d: f64| if x.is_finite() { x } else { d };
+        View { zoom: fix(v.zoom, 1.0).clamp(lo, hi), pan_x: fix(v.pan_x, 0.5).clamp(0.0, 1.0), pan_y: fix(v.pan_y, 0.5).clamp(0.0, 1.0) }
+    }
+
+    /// The window of `view` in source pixels. Inside the picture unless `outside` and the window is larger than the picture (then centred on it, on that axis).
+    pub fn rect(&self, view: View) -> Rect {
+        let v = self.clamp(view);
+        let (bw, bh) = self.base();
+        let (rw, rh) = (bw / v.zoom, bh / v.zoom);
+        let at = |len: f64, rl: f64, pan: f64| if rl >= len { (len - rl) * 0.5 } else { (len - rl) * pan };
+        (at(self.sw as f64, rw, v.pan_x), at(self.sh as f64, rh, v.pan_y), rw, rh)
+    }
+
+    /// The view whose window has this origin and size (the inverse of [`Frame::rect`], clamped).
+    fn view_of(&self, zoom: f64, x: f64, y: f64, rw: f64, rh: f64) -> View {
+        let pan = |origin: f64, len: f64, rl: f64| if len - rl > 1e-9 { origin / (len - rl) } else { 0.5 };
+        self.clamp(View { zoom, pan_x: pan(x, self.sw as f64, rw), pan_y: pan(y, self.sh as f64, rh) })
+    }
+
+    /// Dragging the picture: the cursor moved by `du` / `dv` (fractions of the preview's width / height, right and down positive) and the picture follows it.
+    pub fn panned(&self, view: View, du: f64, dv: f64) -> View {
+        let v = self.clamp(view);
+        let (x, y, rw, rh) = self.rect(v);
+        self.view_of(v.zoom, x - du * rw, y - dv * rh, rw, rh)
+    }
+
+    /// The wheel: the zoom times `factor`, around the point `(u, v)` of the preview (fractions of its width / height; 0..=1): the part of the picture under
+    /// the cursor stays under it, as far as the picture's edges allow.
+    pub fn zoomed(&self, view: View, factor: f64, u: f64, v: f64) -> View {
+        let old = self.clamp(view);
+        let (x, y, rw, rh) = self.rect(old);
+        let (u, v) = (if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.5 }, if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
+        let zoom = self.clamp(View { zoom: old.zoom * factor, ..old }).zoom;
+        let (bw, bh) = self.base();
+        let (nw, nh) = (bw / zoom, bh / zoom);
+        // the source point under the cursor, and the window that keeps it there
+        let (px, py) = (x + u * rw, y + v * rh);
+        self.view_of(zoom, px - u * nw, py - v * nh, nw, nh)
     }
 }
 
@@ -186,7 +293,8 @@ pub fn load_file(path: &Path) -> Result<Image, Error> {
 
 // ---------------------------------------------------------------------------------------------------------------- render
 
-/// The painting of `blocks` (width, height) made from `src`: an opaque image of `w * px` x `h * px` pixels.
+/// The painting of `blocks` (width, height) made from `src`: an image of `w * px` x `h * px` pixels, opaque, except on a [`Background::Clear`] canvas where
+/// every pixel is either fully opaque or fully transparent (RGB 0).
 pub fn render(src: &Image, blocks: (u32, u32), opts: &Options) -> Result<Image, Error> {
     if src.width == 0 || src.height == 0 || src.rgba.len() as u64 != src.width as u64 * src.height as u64 * 4 {
         return Err(Error::Empty);
@@ -196,41 +304,40 @@ pub fn render(src: &Image, blocks: (u32, u32), opts: &Options) -> Result<Image, 
         return Err(Error::BadSize);
     }
     let (tw, th) = (bw * opts.px, bh * opts.px);
+    let clear = opts.background == Background::Clear;
+    let (sw, sh) = (src.width, src.height);
+    let (src_rect, dest) = plan(opts, (sw, sh), (tw, th), clear);
+    if clear {
+        return render_clear(src, (tw, th), src_rect, dest, opts);
+    }
     let bg = opts.background.rgb();
     let flat = flatten(src, bg);
     let mut out: Vec<u8> = Vec::with_capacity((tw * th * 3) as usize);
     for _ in 0..tw * th {
         out.extend_from_slice(&bg);
     }
-    let (sw, sh) = (src.width, src.height);
-    let full = (0.0, 0.0, sw as f64, sh as f64);
-    match opts.fit {
-        Fit::Stretch => resample(&flat, sw, sh, full, &mut out, tw, (0, 0, tw, th), opts.filter),
-        Fit::Fill => {
-            // the part of the picture with the painting's aspect, in the middle: compare sw / sh with tw / th by cross-multiplying
-            let wide = sw as u64 * th as u64 > sh as u64 * tw as u64;
-            let rect = if wide {
-                let cw = sh as f64 * tw as f64 / th as f64;
-                ((sw as f64 - cw) / 2.0, 0.0, cw, sh as f64)
-            } else {
-                let ch = sw as f64 * th as f64 / tw as f64;
-                (0.0, (sh as f64 - ch) / 2.0, sw as f64, ch)
-            };
-            resample(&flat, sw, sh, rect, &mut out, tw, (0, 0, tw, th), opts.filter)
-        }
-        Fit::Letterbox => {
-            let scale = (tw as f64 / sw as f64).min(th as f64 / sh as f64);
-            let ow = ((sw as f64 * scale).round() as u32).clamp(1, tw);
-            let oh = ((sh as f64 * scale).round() as u32).clamp(1, th);
-            resample(&flat, sw, sh, full, &mut out, tw, ((tw - ow) / 2, (th - oh) / 2, ow, oh), opts.filter)
-        }
-    }
+    resample(&flat, sw, sh, src_rect, &mut out, tw, dest, opts.filter);
     quantise(&mut out, tw, th, opts.palette);
     let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
     for p in out.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
     }
     Image::new(tw, th, rgba).ok_or(Error::BadSize)
+}
+
+/// Where the picture goes: the part of the source (x, y, w, h in source pixels) and the target rectangle (x, y, w, h in target pixels) it fills.
+fn plan(opts: &Options, source: (u32, u32), target: (u32, u32), outside: bool) -> (Rect, (u32, u32, u32, u32)) {
+    let ((sw, sh), (tw, th)) = (source, target);
+    match opts.fit {
+        Fit::Stretch => ((0.0, 0.0, sw as f64, sh as f64), (0, 0, tw, th)),
+        Fit::Fill => (Frame { sw, sh, tw, th, outside }.rect(opts.view), (0, 0, tw, th)),
+        Fit::Letterbox => {
+            let scale = (tw as f64 / sw as f64).min(th as f64 / sh as f64);
+            let ow = ((sw as f64 * scale).round() as u32).clamp(1, tw);
+            let oh = ((sh as f64 * scale).round() as u32).clamp(1, th);
+            ((0.0, 0.0, sw as f64, sh as f64), ((tw - ow) / 2, (th - oh) / 2, ow, oh))
+        }
+    }
 }
 
 /// The picture over the canvas colour, RGB only: `c * a + bg * (255 - a)` rounded.
@@ -245,35 +352,39 @@ fn flatten(src: &Image, bg: [u8; 3]) -> Vec<u8> {
     out
 }
 
+/// The source columns / rows under each of `n` target columns / rows, with their weights (the overlap length): `(first index, weights)`. `origin` and `scale`
+/// are in source pixels; a target pixel wholly outside `0..limit` gets weights of 0.
+fn axis_weights(filter: Filter, origin: f64, scale: f64, n: u32, limit: u32) -> Vec<(usize, Vec<f64>)> {
+    (0..n)
+        .map(|d| {
+            let (a, b) = (origin + d as f64 * scale, origin + (d + 1) as f64 * scale);
+            match filter {
+                Filter::Nearest => {
+                    let mid = (a + b) / 2.0;
+                    let i = (mid.floor().max(0.0) as usize).min(limit as usize - 1);
+                    // (a middle outside the picture is nothing; inside, the pixel)
+                    (i, vec![if mid >= 0.0 && mid < limit as f64 { 1.0 } else { 0.0 }])
+                }
+                Filter::Box => {
+                    let first = (a.floor().max(0.0) as usize).min(limit as usize - 1);
+                    let last = ((b.ceil().max(1.0) as usize) - 1).min(limit as usize - 1).max(first);
+                    let weights = (first..=last).map(|i| ((b.min(i as f64 + 1.0)) - a.max(i as f64)).max(0.0)).collect();
+                    (first, weights)
+                }
+            }
+        })
+        .collect()
+}
+
 /// Fills `dest` (x, y, width, height inside the `tw`-wide RGB buffer `out`) from the part `src_rect` (x, y, width, height, in source pixels) of the `sw` x
 /// `sh` RGB picture `src`.
 #[allow(clippy::too_many_arguments)]
-fn resample(src: &[u8], sw: u32, sh: u32, src_rect: (f64, f64, f64, f64), out: &mut [u8], tw: u32, dest: (u32, u32, u32, u32), filter: Filter) {
+fn resample(src: &[u8], sw: u32, sh: u32, src_rect: Rect, out: &mut [u8], tw: u32, dest: (u32, u32, u32, u32), filter: Filter) {
     let (cx, cy, cw, ch) = src_rect;
     let (dx0, dy0, dw, dh) = dest;
     let (scale_x, scale_y) = (cw / dw as f64, ch / dh as f64);
-    // the source columns / rows under each target column / row, with their weights (the overlap length)
-    let axis = |origin: f64, scale: f64, n: u32, limit: u32| -> Vec<(usize, Vec<f64>)> {
-        (0..n)
-            .map(|d| {
-                let (a, b) = (origin + d as f64 * scale, origin + (d + 1) as f64 * scale);
-                match filter {
-                    Filter::Nearest => {
-                        let i = (((a + b) / 2.0).floor().max(0.0) as usize).min(limit as usize - 1);
-                        (i, vec![1.0])
-                    }
-                    Filter::Box => {
-                        let first = (a.floor().max(0.0) as usize).min(limit as usize - 1);
-                        let last = ((b.ceil().max(1.0) as usize) - 1).min(limit as usize - 1).max(first);
-                        let weights = (first..=last).map(|i| ((b.min(i as f64 + 1.0)) - a.max(i as f64)).max(0.0)).collect();
-                        (first, weights)
-                    }
-                }
-            })
-            .collect()
-    };
-    let cols = axis(cx, scale_x, dw, sw);
-    let rows = axis(cy, scale_y, dh, sh);
+    let cols = axis_weights(filter, cx, scale_x, dw, sw);
+    let rows = axis_weights(filter, cy, scale_y, dh, sh);
     for (ry, (y0, wy)) in rows.iter().enumerate() {
         for (rx, (x0, wx)) in cols.iter().enumerate() {
             let mut sum = [0.0f64; 3];
@@ -299,6 +410,56 @@ fn resample(src: &[u8], sw: u32, sh: u32, src_rect: (f64, f64, f64, f64), out: &
             }
         }
     }
+}
+
+/// The transparent canvas: the colour of a target pixel is the average of the source pixels under it weighted by their alpha (so a clear pixel next to a
+/// coloured one does not darken it), its alpha the covered, opaque share of the area (parts of the target the picture does not reach count as clear); the
+/// pixel is then kept (alpha 255) or gone (all 0) by [`CLEAR_ALPHA`]. The map palette, if asked for, limits the kept colours.
+fn render_clear(src: &Image, target: (u32, u32), src_rect: Rect, dest: (u32, u32, u32, u32), opts: &Options) -> Result<Image, Error> {
+    let (tw, th) = target;
+    let (sw, sh) = (src.width, src.height);
+    let (cx, cy, cw, ch) = src_rect;
+    let (dx0, dy0, dw, dh) = dest;
+    let (scale_x, scale_y) = (cw / dw as f64, ch / dh as f64);
+    let cols = axis_weights(opts.filter, cx, scale_x, dw, sw);
+    let rows = axis_weights(opts.filter, cy, scale_y, dh, sh);
+    // the whole footprint of one target pixel, in source pixels (nearest takes one pixel whole)
+    let footprint = if opts.filter == Filter::Nearest { 1.0 } else { scale_x * scale_y };
+    let mut rgb = vec![0u8; (tw * th * 3) as usize];
+    let mut keep = vec![false; (tw * th) as usize];
+    for (ry, (y0, wy)) in rows.iter().enumerate() {
+        for (rx, (x0, wx)) in cols.iter().enumerate() {
+            let mut sum = [0.0f64; 3];
+            let mut alpha = 0.0f64;
+            for (j, &vy) in wy.iter().enumerate() {
+                for (i, &vx) in wx.iter().enumerate() {
+                    let w = vx * vy;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let at = (((y0 + j) * sw as usize) + x0 + i) * 4;
+                    let a = src.rgba[at + 3] as f64 * w;
+                    for (s, c) in sum.iter_mut().zip(&src.rgba[at..at + 3]) {
+                        *s += *c as f64 * a;
+                    }
+                    alpha += a;
+                }
+            }
+            let cell = (dy0 as usize + ry) * tw as usize + dx0 as usize + rx;
+            if alpha > 0.0 && alpha / footprint >= CLEAR_ALPHA {
+                for k in 0..3 {
+                    rgb[cell * 3 + k] = (sum[k] / alpha + 0.5).floor().clamp(0.0, 255.0) as u8;
+                }
+                keep[cell] = true;
+            }
+        }
+    }
+    quantise(&mut rgb, tw, th, opts.palette);
+    let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+    for (p, k) in rgb.as_chunks::<3>().0.iter().zip(&keep) {
+        rgba.extend_from_slice(&if *k { [p[0], p[1], p[2], 255] } else { [0, 0, 0, 0] });
+    }
+    Image::new(tw, th, rgba).ok_or(Error::BadSize)
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the map palette

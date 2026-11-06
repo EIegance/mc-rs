@@ -60,7 +60,12 @@ fn a_chosen_picture_is_rendered_uploaded_and_written() {
     let _g = turn();
     new_connection();
     easel_opened();
-    easel(|e| e.hello = Some(hello()));
+    // (the Easel keeps its size and look between openings, and the tests share it: start from the defaults)
+    easel(|e| {
+        e.hello = Some(hello());
+        e.size = (2, 1);
+        e.opts = Options::default();
+    });
     let dir = tmp("flow");
     let file = dir.join("photo.png");
     std::fs::write(&file, mc_art_image::encode_png(&picture(60, 40))).unwrap();
@@ -98,13 +103,13 @@ fn a_chosen_picture_is_rendered_uploaded_and_written() {
         on_event(&mut art, &ev, &mut out);
     }
     assert_eq!(out.len(), 1, "the write is asked for");
-    assert_eq!(ToServer::decode(&out[0]), Ok(ToServer::WritePainting { window: 13, hash, w: 4, h: 3, title: "My Sunset".into() }));
+    assert_eq!(ToServer::decode(&out[0]), Ok(ToServer::WritePainting { window: 13, hash, w: 4, h: 3, clear: false, title: "My Sunset".into() }));
     assert!(matches!(easel(|e| e.status.clone()), Status::Writing(_)));
     // the output slot shows our painting: done; a stranger's does not count
-    let other = mc_core::custom_art::tag::PaintingTag { hash: "ab".repeat(32), w: 4, h: 3, title: String::new(), author: String::new() };
+    let other = mc_core::custom_art::tag::PaintingTag { hash: "ab".repeat(32), w: 4, h: 3, title: String::new(), author: String::new(), clear: false };
     easel_output(Some(&other.to_stack()));
     assert!(matches!(easel(|e| e.status.clone()), Status::Writing(_)));
-    let ours = mc_core::custom_art::tag::PaintingTag { hash: ch::hex(&hash), w: 4, h: 3, title: "My Sunset".into(), author: "me".into() };
+    let ours = mc_core::custom_art::tag::PaintingTag { hash: ch::hex(&hash), w: 4, h: 3, title: "My Sunset".into(), author: "me".into(), clear: false };
     easel_output(Some(&ours.to_stack()));
     assert_eq!(easel(|e| e.status.clone()), Status::Done);
     easel_opened();
@@ -241,4 +246,170 @@ fn a_picture_on_a_wall_is_asked_for_downloaded_decoded_and_bound() {
     new_connection();
     assert!(texture_key(&hex).is_none(), "a new connection forgets the pictures");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- EASEL-SHAPES
+
+/// A picture whose left half is a red/green gradient and whose right half is clear.
+fn half_clear(w: u32, h: u32) -> ArtImage {
+    let mut v = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            v.extend_from_slice(&if x < w / 2 { [200, (y * 255 / h) as u8, 30, 255] } else { [10, 200, 10, 0] });
+        }
+    }
+    ArtImage::new(w, h, v).unwrap()
+}
+
+#[test]
+fn a_transparent_canvas_renders_a_cutout_and_the_write_carries_the_flag() {
+    let _g = turn();
+    new_connection();
+    easel_opened();
+    easel(|e| {
+        e.hello = Some(hello());
+        e.size = (3, 3);
+        e.opts = Options { background: Background::Clear, ..Options::default() };
+    });
+    let dir = tmp("clear");
+    let file = dir.join("ghost.png");
+    std::fs::write(&file, mc_art_image::encode_png(&half_clear(90, 90))).unwrap();
+    load_path(&file, fresh_job());
+    let (status, clear, dims) = easel(|e| (e.status.clone(), e.rendered_clear, e.rendered.as_ref().map(|(i, _)| (i.width, i.height))));
+    assert_eq!((status, clear, dims), (Status::Ready, true, Some((48, 48))), "3 x 3 blocks at 16 pixels");
+    let img = easel(|e| e.rendered.as_ref().unwrap().0.clone());
+    assert_eq!(img.pixel(2, 20)[3], 255, "the left half is there");
+    assert_eq!(img.pixel(45, 20), [0, 0, 0, 0], "the right half is gone");
+    assert!(img.rgba.chunks(4).all(|p| p[3] == 0 || p[3] == 255), "a cutout: no half transparent pixel");
+    // the preview image the screen draws is the same cutout
+    let shown = texture_image(preview_key().unwrap().strip_prefix("ca:").unwrap()).expect("the preview");
+    assert_eq!(shown.rgba, img.rgba);
+    // an opaque canvas flattens the same picture: no alpha left, and the flag is off
+    easel(|e| e.opts.background = Background::White);
+    changed();
+    wait_until("the opaque render", || easel(|e| e.status == Status::Ready && !e.rendered_clear));
+    assert!(easel(|e| e.rendered.as_ref().unwrap().0.rgba.chunks(4).all(|p| p[3] == 255)));
+    // Paint with a transparent canvas: the Begin is a normal 3 x 3 painting, the WritePainting says "transparent"
+    easel(|e| e.opts.background = Background::Clear);
+    changed();
+    wait_until("the cutout again", || easel(|e| e.status == Status::Ready && e.rendered_clear));
+    assert!(request_write(13, "Ghost"));
+    let mut art = client(&dir);
+    pump(&mut art);
+    let hash = easel(|e| e.hash).expect("the upload started");
+    art.poll();
+    art.on_message(&ToClient::Result { hash, code: Code::Ok, offset: 0 }.encode().unwrap()).unwrap();
+    let mut out = Vec::new();
+    for ev in art.take_events() {
+        on_event(&mut art, &ev, &mut out);
+    }
+    assert_eq!(ToServer::decode(&out[0]), Ok(ToServer::WritePainting { window: 13, hash, w: 3, h: 3, clear: true, title: "Ghost".into() }));
+}
+
+#[test]
+fn dragging_and_zooming_the_crop_re_renders_the_preview_and_stays_inside_the_picture() {
+    let _g = turn();
+    new_connection();
+    easel_opened();
+    easel(|e| {
+        e.hello = Some(hello());
+        e.size = (1, 1);
+        e.opts = Options::default();
+    });
+    let dir = tmp("crop");
+    let file = dir.join("wide.png");
+    // 120 x 40: red on the left third, green in the middle, blue on the right: a 1 x 1 crop shows 40 x 40 of it
+    let mut v = Vec::new();
+    for _y in 0..40 {
+        for x in 0..120u32 {
+            let px = if x < 40 { [250, 0, 0, 255] } else if x < 80 { [0, 250, 0, 255] } else { [0, 0, 250, 255] };
+            v.extend_from_slice(&px);
+        }
+    }
+    std::fs::write(&file, mc_art_image::encode_png(&ArtImage::new(120, 40, v).unwrap())).unwrap();
+    load_path(&file, fresh_job());
+    let mid = |e: &Easel| e.rendered.as_ref().unwrap().0.pixel(8, 8);
+    assert_eq!(easel(|e| mid(e)), [0, 250, 0, 255], "the middle third at first");
+    assert_eq!(easel(|e| e.opts.view), View::default());
+    let first_key = preview_key();
+
+    // drag the picture to the right by a whole preview width: the window moves left to the red third
+    assert!(pan_view(1.0, 0.0));
+    wait_until("the pan render", || easel(|e| !e.rendering && mid(e) == [250, 0, 0, 255]));
+    assert_ne!(preview_key(), first_key, "the preview follows");
+    // more of the same is held at the picture's edge: nothing changes, no render
+    assert!(!pan_view(5.0, 0.0), "already at the left edge");
+    assert_eq!(easel(|e| e.opts.view.pan_x), 0.0);
+    // the other way past the right edge
+    assert!(pan_view(-10.0, 0.0));
+    wait_until("the far pan", || easel(|e| !e.rendering && mid(e) == [0, 0, 250, 255]));
+    assert_eq!(easel(|e| e.opts.view.pan_x), 1.0);
+    // dragging up and down does nothing (the window is as tall as the picture)
+    assert!(!pan_view(0.0, 0.5));
+
+    // zoom in around the left edge of the preview: 8x is the most, and the window keeps the point under the cursor
+    for _ in 0..40 {
+        zoom_view(1.12, 0.0, 0.5);
+    }
+    wait_until("the zoom render", || easel(|e| !e.rendering));
+    assert_eq!(easel(|e| e.opts.view.zoom), mc_art_image::ZOOM_MAX);
+    let (x, _, w, _) = crop_fractions().expect("a picture");
+    assert!((w - 1.0 / 3.0 / mc_art_image::ZOOM_MAX).abs() < 1e-9, "the window is 1/8 of the full crop's width: {w}");
+    assert!(x + w <= 1.0 + 1e-9 && x >= 0.0, "inside the picture");
+    // zooming out never goes below the whole crop on an opaque canvas
+    for _ in 0..80 {
+        zoom_view(1.0 / 1.12, 0.5, 0.5);
+    }
+    wait_until("the zoom-out render", || easel(|e| !e.rendering));
+    assert_eq!(easel(|e| e.opts.view.zoom), 1.0);
+
+    // the other shapes have no crop: pan and zoom do nothing
+    easel(|e| e.opts.fit = Fit::Stretch);
+    assert!(!pan_view(0.3, 0.0) && !zoom_view(2.0, 0.5, 0.5) && crop_fractions().is_none());
+    easel(|e| e.opts.fit = Fit::Fill);
+    // a new picture starts with the whole crop again
+    assert!(zoom_view(2.0, 0.5, 0.5));
+    wait_until("the render", || easel(|e| !e.rendering));
+    load_path(&file, fresh_job());
+    assert_eq!(easel(|e| e.opts.view), View::default());
+    // and with no picture there is nothing to pan
+    easel_opened();
+    assert!(!pan_view(0.1, 0.1) && !zoom_view(2.0, 0.5, 0.5) && crop_fractions().is_none());
+}
+
+#[test]
+fn zooming_out_below_the_picture_is_for_a_transparent_canvas_only() {
+    let _g = turn();
+    new_connection();
+    easel_opened();
+    easel(|e| {
+        e.hello = Some(hello());
+        e.size = (2, 2);
+        e.opts = Options { background: Background::Clear, ..Options::default() };
+    });
+    let dir = tmp("outside");
+    let file = dir.join("sq.png");
+    std::fs::write(&file, mc_art_image::encode_png(&picture(64, 64))).unwrap();
+    load_path(&file, fresh_job());
+    assert!(zoom_view(0.5, 0.5, 0.5));
+    wait_until("the zoomed-out render", || easel(|e| !e.rendering && e.opts.view.zoom == 0.5));
+    let img = easel(|e| e.rendered.as_ref().unwrap().0.clone());
+    assert_eq!((img.pixel(0, 0), img.pixel(31, 31)[3], img.pixel(16, 16)[3]), ([0, 0, 0, 0], 0, 255), "the picture sits in the middle, the rest is clear");
+    // back to an opaque canvas: the view is held to the picture (what the Canvas button does)
+    easel(|e| {
+        e.opts.background = Background::White;
+        e.opts.view = e.crop_frame().unwrap().clamp(e.opts.view);
+    });
+    assert_eq!(easel(|e| e.opts.view.zoom), 1.0);
+}
+
+#[test]
+fn a_transparent_painting_draws_no_frame_and_no_blank_back() {
+    use crate::entity_render::{painting_parts, PaintingParts};
+    // opaque: the frame always; the blank back as the front while the picture is not here; the picture once it is
+    assert_eq!(painting_parts(false, false), PaintingParts { frame: true, blank_front: true, picture: false });
+    assert_eq!(painting_parts(false, true), PaintingParts { frame: true, blank_front: false, picture: true });
+    // transparent: nothing but the picture - no sides, no back tile, not even the blank front while it downloads
+    assert_eq!(painting_parts(true, false), PaintingParts { frame: false, blank_front: false, picture: false });
+    assert_eq!(painting_parts(true, true), PaintingParts { frame: false, blank_front: false, picture: true });
 }

@@ -10,7 +10,7 @@
 //!
 //! All of it is process-wide (one connection, one Easel screen at a time); a new connection resets it ([`new_connection`]).
 
-use mc_art_image::{Background, Filter, Fit, Image as ArtImage, Options, Palette};
+use mc_art_image::{Background, Filter, Fit, Frame, Image as ArtImage, Options, Palette, View};
 use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta};
 use mc_net::art_client::{ArtClient, ArtEvent};
 use render_gl::Image as GlImage;
@@ -53,6 +53,8 @@ pub struct Easel {
     pub opts: Options,
     /// The painting as it will be stored: pixels and PNG.
     pub rendered: Option<(Arc<ArtImage>, Arc<Vec<u8>>)>,
+    /// Whether `rendered` is a transparent painting (the canvas choice at the time of the render; the preview draws no frame and a checkerboard behind it).
+    pub rendered_clear: bool,
     /// The hash of the PNG once it is being uploaded.
     pub hash: Option<Hash>,
     /// The write the player asked for: (window id, title).
@@ -62,6 +64,9 @@ pub struct Easel {
     /// The preview's number (it changes with every render, so the texture key does).
     pub serial: u64,
     pub hello: Option<Hello>,
+    /// A crop-mode render (pan / zoom) runs on a worker; a change that came meanwhile asks it for one more round with the newest options.
+    rendering: bool,
+    again: bool,
 }
 
 impl Easel {
@@ -71,19 +76,28 @@ impl Easel {
             file_name: String::new(),
             source: None,
             size: (2, 1),
-            opts: Options { fit: Fit::Fill, filter: Filter::Box, palette: Palette::Off, background: Background::White, px: 16 },
+            opts: Options { fit: Fit::Fill, filter: Filter::Box, palette: Palette::Off, background: Background::White, px: 16, view: View { zoom: 1.0, pan_x: 0.5, pan_y: 0.5 } },
             rendered: None,
+            rendered_clear: false,
             hash: None,
             write: None,
             job: 0,
             serial: 0,
             hello: None,
+            rendering: false,
+            again: false,
         }
     }
 
     /// The most pixels per block the server allows (16 before a `Hello`).
     pub fn max_px(&self) -> u32 {
         self.hello.filter(|h| h.enabled).map_or(16, |h| (h.max_px as u32).clamp(16, 64))
+    }
+
+    /// The crop mode's frame (the picture against the painting's shape), if a picture is loaded and the shape mode is "Crop" - the only one the pan and zoom act on.
+    pub fn crop_frame(&self) -> Option<Frame> {
+        let src = self.source.as_ref()?;
+        (self.opts.fit == Fit::Fill).then_some(Frame { sw: src.width, sh: src.height, tw: self.size.0 as u32, th: self.size.1 as u32, outside: self.opts.background == Background::Clear })
     }
 
     /// Whether a file can be chosen now.
@@ -122,14 +136,46 @@ pub fn easel<R>(f: impl FnOnce(&mut Easel) -> R) -> R {
 /// A write that the server did not answer with a painting in the output for this long is a refusal (the materials are missing, the output was full).
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The visual scenes' set-up (`--menu` with `menu=easel`): the picture `path` loaded and rendered now (synchronously) at `size` blocks on `background`, with the
+/// crop `view`; the Easel screen that opens next starts from it. False when the file cannot be read.
+pub fn scene_open(path: &Path, size: (i32, i32), background: Background, view: View) -> bool {
+    easel_opened();
+    easel(|e| {
+        e.size = size;
+        e.opts = Options { background, ..Options::default() };
+    });
+    let job = easel(|e| {
+        e.job += 1;
+        e.job
+    });
+    load_path(path, job);
+    // (the view after the load, which starts every picture from the whole crop)
+    let todo = easel(|e| {
+        e.opts.view = e.crop_frame().map_or(e.opts.view, |f| f.clamp(view));
+        e.source.clone().map(|src| (src, e.size, e.opts))
+    });
+    let Some((src, size, opts)) = todo else { return false };
+    let r = render_png(&src, size, &opts);
+    let preview = easel(|e| apply_render(e, r));
+    set_preview(preview);
+    HOLD_NEXT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+static HOLD_NEXT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The Easel's screen opened: a fresh start (the size and look chosen last time, and the server's limits, are kept).
 pub fn easel_opened() {
+    if HOLD_NEXT_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     easel(|e| {
         let (hello, size, opts, job, serial) = (e.hello, e.size, e.opts, e.job + 1, e.serial + 1);
         *e = Easel::new();
         e.hello = hello;
         e.size = size;
         e.opts = opts;
+        e.opts.view = View::default();
         e.job = job;
         e.serial = serial;
         e.opts.px = e.opts.px.min(e.max_px());
@@ -174,7 +220,11 @@ pub fn load_path(path: &Path, job: u64) {
     });
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let loaded = mc_art_image::load_file(path);
-    let (size, opts) = easel(|e| (e.size, e.opts));
+    // (a new picture starts with the whole crop: no pan, no zoom)
+    let (size, opts) = easel(|e| {
+        e.opts.view = View::default();
+        (e.size, e.opts)
+    });
     let result = loaded.map(|img| {
         let img = Arc::new(img);
         let r = render_png(&img, size, &opts);
@@ -184,13 +234,14 @@ pub fn load_path(path: &Path, job: u64) {
 }
 
 /// Renders and encodes (blocks, options): the painting and its PNG.
-fn render_png(src: &ArtImage, size: (i32, i32), opts: &Options) -> Result<(ArtImage, Vec<u8>), mc_art_image::Error> {
+fn render_png(src: &ArtImage, size: (i32, i32), opts: &Options) -> Rendered {
     let img = mc_art_image::render(src, (size.0 as u32, size.1 as u32), opts)?;
     let png = mc_art_image::encode_png(&img);
-    Ok((img, png))
+    Ok((img, png, opts.background == Background::Clear))
 }
 
-type Rendered = Result<(ArtImage, Vec<u8>), mc_art_image::Error>;
+/// A render: the painting, its PNG, and whether it is a transparent one.
+type Rendered = Result<(ArtImage, Vec<u8>, bool), mc_art_image::Error>;
 
 fn finish(job: u64, name: String, result: Result<(Arc<ArtImage>, Rendered), mc_art_image::Error>) {
     let preview = easel(|e| {
@@ -227,11 +278,12 @@ fn apply_render(e: &mut Easel, rendered: Rendered) -> Option<Arc<ArtImage>> {
             e.status = Status::Error(err.to_string());
             None
         }
-        Ok((img, png)) => {
+        Ok((img, png, clear)) => {
             let limit = e.hello.filter(|h| h.enabled).map_or(u32::MAX, |h| h.max_painting_bytes);
             let img = Arc::new(img);
             let too_big = png.len() as u64 > limit as u64;
             e.rendered = Some((img.clone(), Arc::new(png)));
+            e.rendered_clear = clear;
             e.status = if too_big { Status::Error("Too big for this server: use less detail".into()) } else { Status::Ready };
             e.serial += 1;
             Some(img)
@@ -264,6 +316,84 @@ pub fn changed() {
             set_preview(Some(p));
         }
     });
+}
+
+/// The crop mode's pan or zoom changed the view: the picture is rendered again on a worker thread. Unlike [`changed`] it keeps the status and the picture shown, and
+/// asks one running render for another round instead of starting more (a drag fires this every frame; a render of a big picture takes longer than a frame).
+pub fn view_changed() {
+    let todo = easel(|e| {
+        let src = e.source.clone()?;
+        if matches!(e.status, Status::Uploading(..) | Status::Writing(_) | Status::Picking | Status::Working) {
+            return None;
+        }
+        if e.rendering {
+            e.again = true;
+            return None;
+        }
+        e.rendering = true;
+        Some((src, e.job))
+    });
+    let Some((src, job)) = todo else { return };
+    std::thread::spawn(move || loop {
+        let (size, opts) = easel(|e| (e.size, e.opts));
+        let r = render_png(&src, size, &opts);
+        let (preview, again) = easel(|e| {
+            if e.job != job {
+                // (a new file or a full re-render took over)
+                e.rendering = false;
+                e.again = false;
+                return (None, false);
+            }
+            e.hash = None;
+            let p = apply_render(e, r);
+            let again = std::mem::take(&mut e.again);
+            e.rendering = again;
+            (p, again)
+        });
+        if let Some(p) = preview {
+            set_preview(Some(p));
+        }
+        if !again {
+            break;
+        }
+    });
+}
+
+/// A drag on the preview: the picture follows the cursor, which moved by `du` / `dv` of the preview's width / height. False when there is nothing to pan.
+pub fn pan_view(du: f64, dv: f64) -> bool {
+    let moved = easel(|e| {
+        let f = e.crop_frame()?;
+        let v = f.panned(e.opts.view, du, dv);
+        (v != e.opts.view).then(|| e.opts.view = v)
+    });
+    if moved.is_some() {
+        view_changed();
+    }
+    moved.is_some()
+}
+
+/// A wheel turn over the preview at `(u, v)` (fractions of its width / height): zoom by `factor` (above 1: in) around that point.
+pub fn zoom_view(factor: f64, u: f64, v: f64) -> bool {
+    let moved = easel(|e| {
+        let f = e.crop_frame()?;
+        let z = f.zoomed(e.opts.view, factor, u, v);
+        (z != e.opts.view).then(|| e.opts.view = z)
+    });
+    if moved.is_some() {
+        view_changed();
+    }
+    moved.is_some()
+}
+
+/// The window the crop shows, as fractions of the picture (x, y, width, height); `None` without a picture (tests).
+#[cfg(test)]
+pub fn crop_fractions() -> Option<(f64, f64, f64, f64)> {
+    easel(|e| {
+        let f = e.crop_frame()?;
+        let (x, y, w, h) = f.rect(e.opts.view);
+        let (sw, sh) = (f.sw as f64, f.sh as f64);
+        Some((x / sw, y / sh, w / sw, h / sh))
+    })
 }
 
 /// "Paint": the painting goes to the server, then into the output of the easel of window `window`. False when there is nothing to write.
@@ -416,6 +546,20 @@ pub fn texture_image(rest: &str) -> Option<Arc<GlImage>> {
     })
 }
 
+/// The visual scenes' custom painting (`e<N>=custompainting`): the picture file `path` made into a painting of `size` blocks (a transparent canvas if `clear`) and
+/// put straight into the pictures as if it had been downloaded. Its (made-up) hash, 64 hex digits; `None` when the file cannot be read.
+pub fn scene_picture(path: &Path, size: (i32, i32), clear: bool) -> Option<String> {
+    let src = mc_art_image::load_file(path).ok()?;
+    let opts = Options { background: if clear { Background::Clear } else { Background::White }, ..Options::default() };
+    let img = mc_art_image::render(&src, (size.0 as u32, size.1 as u32), &opts).ok()?;
+    let mut hash: Hash = [0; 32];
+    for (i, b) in path.to_string_lossy().bytes().chain(size.0.to_le_bytes()).chain(size.1.to_le_bytes()).enumerate() {
+        hash[i % 32] = hash[i % 32].wrapping_mul(31).wrapping_add(b).wrapping_add(i as u8);
+    }
+    pictures(|p| p.by_hash.insert(hash, Art::Ready(Arc::new(to_gl(&img)))));
+    Some(ch::hex(&hash))
+}
+
 /// A new connection: no pictures, and the Easel forgets the old server.
 pub fn new_connection() {
     pictures(|p| p.by_hash.clear());
@@ -441,7 +585,7 @@ pub fn on_event(art: &mut ArtClient, ev: &ArtEvent, out: &mut Vec<Vec<u8>>) {
             }
             let Some((window, title)) = e.write.clone() else { return };
             if *code == Code::Ok {
-                if let Some(p) = art.write_painting(window, *hash, e.size.0 as u8, e.size.1 as u8, &title) {
+                if let Some(p) = art.write_painting(window, *hash, e.size.0 as u8, e.size.1 as u8, e.opts.background == Background::Clear, &title) {
                     out.push(p);
                 }
                 e.status = Status::Writing(Instant::now());

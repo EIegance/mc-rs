@@ -189,7 +189,7 @@ fn wall(w: &mut World) {
 }
 
 fn art(w: i32, h: i32) -> PaintingTag {
-    PaintingTag { hash: HASH.into(), w, h, title: "Sunset".into(), author: "Steve".into() }
+    PaintingTag { hash: HASH.into(), w, h, title: "Sunset".into(), author: "Steve".into(), clear: false }
 }
 
 fn hangers(w: &World) -> Vec<crate::entity::HangingEntity> {
@@ -208,7 +208,7 @@ fn painting_stack(t: &PaintingTag, n: i32) -> ItemStack {
 fn a_custom_painting_hangs_exactly_its_art_on_a_wall_and_uses_one_item() {
     let (mut w, mut p) = plateau();
     wall(&mut w);
-    for (size, click, face) in [((2, 1), (12, 66, 12), 3), ((1, 1), (10, 65, 12), 3), ((3, 2), (12, 67, 12), 3), ((4, 3), (12, 67, 12), 3), ((4, 4), (12, 67, 12), 3)] {
+    for (size, click, face) in [((2, 1), (12, 66, 12), 3), ((1, 1), (10, 65, 12), 3), ((3, 2), (12, 67, 12), 3), ((4, 3), (12, 67, 12), 3), ((4, 4), (12, 67, 12), 3), ((3, 1), (12, 66, 12), 3), ((1, 3), (12, 67, 12), 3), ((3, 3), (12, 67, 12), 3)] {
         w.entity_map.clear();
         let t = art(size.0, size.1);
         let mut stack = painting_stack(&t, 3);
@@ -223,6 +223,63 @@ fn a_custom_painting_hangs_exactly_its_art_on_a_wall_and_uses_one_item() {
         assert_eq!((h[0].width_px(), h[0].height_px(), h[0].dir), (size.0 * 16, size.1 * 16, 0), "{size:?}: the entity is the art's size");
         assert_eq!((h[0].block_x, h[0].block_y, h[0].block_z), click);
     }
+}
+
+/// EASEL-SHAPES: the odd sizes hang centred on the clicked block (a block each side), with a wall behind every block and no other hanging entity in the way.
+#[test]
+fn the_odd_sizes_hang_centred_and_follow_the_vanilla_wall_and_overlap_rules() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    for (size, click) in [((3, 1), (12, 66, 12)), ((1, 3), (12, 67, 12)), ((3, 3), (12, 67, 12))] {
+        w.entity_map.clear();
+        let mut stack = painting_stack(&art(size.0, size.1), 1);
+        assert!(w.block_item_use_on(&mut p, &mut stack, click.0, click.1, click.2, 3, 0.5, 0.5, 1.0));
+        let h = hangers(&w);
+        assert_eq!((stack.size, h.len()), (0, 1), "{size:?}");
+        // centred on the clicked block: the entity's middle is the block's middle across and up
+        assert!((h[0].base.x - 12.5).abs() < 1e-6 && (h[0].base.y - (click.1 as f64 + 0.5)).abs() < 1e-6, "{size:?}: {} {}", h[0].base.x, h[0].base.y);
+        let b = World::hanging_shape(&h[0]);
+        assert!((b.max_x - b.min_x - (size.0 as f64 - 0.0625)).abs() < 1e-5 && (b.max_y - b.min_y - (size.1 as f64 - 0.0625)).abs() < 1e-5, "{size:?}: the box is the art's size less the vanilla margin");
+    }
+    // a hole in the wall behind any one block of a 3 x 3 refuses it (every one of the nine blocks, in turn)
+    for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+        let (mut w, mut p) = plateau();
+        wall(&mut w);
+        w.set_block_with_metadata(12 + dx, 67 + dy, 12, 0, 0, 3);
+        let mut stack = painting_stack(&art(3, 3), 1);
+        assert!(w.block_item_use_on(&mut p, &mut stack, 12, 67, 12, 3, 0.5, 0.5, 1.0));
+        assert_eq!((stack.size, hangers(&w).len()), (1, 0), "no wall behind ({dx}, {dy})");
+    }
+    // the wall's edge: x 8..=16, so a 3 wide painting centred on 16 (or 8) is refused and one centred on 15 (or 9) hangs
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    for (cx, ok) in [(16, false), (8, false), (15, true), (9, true)] {
+        let mut stack = painting_stack(&art(3, 1), 1);
+        w.entity_map.clear();
+        w.block_item_use_on(&mut p, &mut stack, cx, 66, 12, 3, 0.5, 0.5, 1.0);
+        assert_eq!(hangers(&w).len(), usize::from(ok), "centred on {cx}");
+    }
+    // the top of the wall (y 64..=70): 3 tall centred on 70 is refused, on 69 hangs
+    for (cy, ok) in [(70, false), (69, true), (64, false), (65, true)] {
+        let mut stack = painting_stack(&art(1, 3), 1);
+        w.entity_map.clear();
+        w.block_item_use_on(&mut p, &mut stack, 12, cy, 12, 3, 0.5, 0.5, 1.0);
+        assert_eq!(hangers(&w).len(), usize::from(ok), "centred on y {cy}");
+    }
+    // another hanging entity in the way refuses (a 3 x 3, then anything touching its area), but one next to it is fine. (1.6.4's own overlap test never fires
+    // for two hangings on a wall, its boxes being inverted on the thin axis; a Custom Painting uses the boxes the right way round.)
+    w.entity_map.clear();
+    let mut first = painting_stack(&art(3, 3), 1);
+    assert!(w.block_item_use_on(&mut p, &mut first, 11, 67, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!(hangers(&w).len(), 1);
+    for (size, click) in [((1, 1), (11, 67, 12)), ((1, 1), (12, 68, 12)), ((3, 1), (13, 66, 12)), ((1, 3), (12, 67, 12)), ((3, 3), (13, 67, 12))] {
+        let mut stack = painting_stack(&art(size.0, size.1), 1);
+        w.block_item_use_on(&mut p, &mut stack, click.0, click.1, click.2, 3, 0.5, 0.5, 1.0);
+        assert_eq!((stack.size, hangers(&w).len()), (1, 1), "{size:?} at {click:?} overlaps the first");
+    }
+    let mut beside = painting_stack(&art(3, 3), 1);
+    assert!(w.block_item_use_on(&mut p, &mut beside, 14, 67, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!((beside.size, hangers(&w).len()), (0, 2), "a 3 x 3 right next to the first hangs");
 }
 
 #[test]
@@ -324,4 +381,34 @@ fn the_easel_and_the_lathe_can_be_aimed_at_clicked_and_broken_without_a_panic() 
         assert_eq!(dropped(&w), [(id, 1, 0)]);
         assert!(w.ray_trace((12.5, 66.0, 12.5), (12.5, 63.0, 12.5)).is_some_and(|h| h.y == 63), "the stone under it is hit now");
     }
+}
+
+/// A client world keeps the hanging entities the server told about outside its table (`others`); a Custom Painting is refused over any of them too, and over a
+/// vanilla item frame, while the vanilla painting path is left as it was.
+#[test]
+fn a_custom_painting_is_refused_over_a_frame_and_a_boxed_other() {
+    let (mut w, mut p) = plateau();
+    wall(&mut w);
+    // an item frame on the wall
+    let mut frame = crate::entity::HangingEntity::bare(false, 1);
+    (frame.block_x, frame.block_y, frame.block_z) = (13, 66, 12);
+    frame.set_direction(0);
+    assert!(matches!(frame.kind, HangingKind::ItemFrame { .. }));
+    let frame_box = World::hanging_shape(&frame);
+    w.add_entity(Entity::Hanging(frame));
+    let mut stack = painting_stack(&art(3, 3), 1);
+    assert!(w.block_item_use_on(&mut p, &mut stack, 12, 67, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!((stack.size, hangers(&w).len()), (1, 1), "the frame is in the 3 x 3's area");
+    // a 1 x 1 beside the frame hangs
+    let mut beside = painting_stack(&art(1, 1), 1);
+    assert!(w.block_item_use_on(&mut p, &mut beside, 14, 66, 12, 3, 0.5, 0.5, 1.0));
+    assert_eq!(hangers(&w).len(), 2);
+    // the same through `others` (a client world whose table does not hold the frame)
+    let (mut w2, mut p2) = plateau();
+    wall(&mut w2);
+    let mut stack = painting_stack(&art(1, 1), 1);
+    assert!(w2.decoration_item_use_on_among(&mut p2, &mut stack, 13, 66, 12, 3, &[frame_box]));
+    assert_eq!(stack.size, 1, "refused: a hanging entity of the server is there");
+    assert!(w2.decoration_item_use_on_among(&mut p2, &mut stack, 14, 66, 12, 3, &[frame_box]));
+    assert_eq!(stack.size, 0, "next to it is fine");
 }
