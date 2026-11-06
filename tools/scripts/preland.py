@@ -575,6 +575,9 @@ def read_text(path):
 
 
 def main(argv):
+    # log tails can hold any bytes (mojibake player names of the login tests): a cp1252 console must not crash the run
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vm", default="auto", help="auto (the VM with room per job) or a VM name for every job")
     ap.add_argument("--base", default="main")
