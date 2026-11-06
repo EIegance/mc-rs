@@ -18,13 +18,16 @@ use mc_worldgen_config::{Context, ENGINE_VERSION};
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::BufReader;
+use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a refused connection is drained before its socket is dropped (see [`close_refused`]).
+const REFUSAL_DRAIN: Duration = Duration::from_secs(1);
 
 /// Connections at once (the app, plus a second window or a script).
 pub const MAX_CLIENTS: usize = 4;
@@ -427,8 +430,12 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, tx: Sender<Job>) {
                 if shared.clients.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
                     shared.clients.fetch_sub(1, Ordering::SeqCst);
                     shared.refused.fetch_add(1, Ordering::SeqCst);
-                    let mut s = stream;
-                    let _ = write_message(&mut s, &json!({"ok": false, "code": "too_many_clients", "error": "too many admin connections"}), &[]);
+                    // its own thread: the drain may take a while, and the accept loop must keep going
+                    let _ = std::thread::Builder::new().name("worldgen-admin-refuse".into()).spawn(move || {
+                        let mut s = stream;
+                        let _ = write_message(&mut s, &json!({"ok": false, "code": "too_many_clients", "error": "too many admin connections"}), &[]);
+                        close_refused(&mut s);
+                    });
                     continue;
                 }
                 if let Ok(clone) = stream.try_clone() {
@@ -458,6 +465,27 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, id: &Value, code: &str, messa
         }
     }
     let _ = write_message(stream, &body, &[]);
+    close_refused(stream);
+}
+
+/// Ends a refused connection so the client reads the refusal. Dropping the socket with the client's bytes (its hello)
+/// still unread makes Windows send an RST, which can throw the refusal away on the client side ("io" error). So: flush,
+/// send our FIN, then read and discard what the client still sends until it closes or [`REFUSAL_DRAIN`] has passed.
+fn close_refused(stream: &mut TcpStream) {
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + REFUSAL_DRAIN;
+    let mut sink = [0u8; 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
 }
 
 fn serve_connection(mut stream: TcpStream, shared: &Shared, tx: &Sender<Job>) {
