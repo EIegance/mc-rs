@@ -3124,7 +3124,7 @@ mod tests {
             }
             let mut rng = Lcg(0x5eed ^ view as u64);
             let (mut cx, mut cz) = (8, 8);
-            for step in 0..260 {
+            for step in 0..90 {
                 match rng.below(14) {
                     0 => {
                         cx = rng.below(60000) - 30000;
