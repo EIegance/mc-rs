@@ -217,7 +217,7 @@ pub fn script_frame(selected: &mut i32, bars: &mut crate::survival::Bars, hotbar
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = guard.get_or_insert_with(|| ScriptState { selected: *selected, bars: *bars, hotbar: hotbar.clone(), pops: *pops });
     let phase = f / 4;
-    if f % 4 == 0 && phase > 0 {
+    if f.is_multiple_of(4) && phase > 0 {
         let mut x = phase.wrapping_add(seed << 32).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xdead_beef;
         let mut next = |n: u32| {
             x ^= x << 13;
