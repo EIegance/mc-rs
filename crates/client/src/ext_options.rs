@@ -41,9 +41,10 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 45] = [
+pub const KEYS: [&str; 46] = [
     "ctrl_sprint",
     "instant_travel",
+    "portal_death_screen",
     "survival_pick_block",
     "bed_chat_history",
     "craft_shift_into_grid",
@@ -99,6 +100,10 @@ pub struct ExtOptions {
     /// Survival Pick Block (`survival_pick_block`, not vanilla, default on): the middle click in survival and adventure brings a block's item
     /// from the main inventory into the hotbar (`pick_block.rs`). Off is vanilla's pick (only a hotbar stack is selected). Applies live.
     pub survival_pick_block: bool,
+    /// A player that dies standing in a nether portal keeps the death screen (`portal_death_screen`, not vanilla, default on). Off is vanilla:
+    /// the portal step closes the open screen every tick, the death screen opens again at once as a new one, and its buttons (on after 20
+    /// ticks) never come on. Read in the portal step (`portal_death_screen()`).
+    pub portal_death_screen: bool,
     /// Lines sent from the chat in bed join the sent history, so Up brings them back (`bed_chat_history`, not vanilla, default on). Off is
     /// vanilla's `SleepingChatScreen`, which forgets them. Read at each send (`bed_chat_history()`).
     pub bed_chat_history: bool,
@@ -209,6 +214,7 @@ impl Default for ExtOptions {
             ctrl_sprint: false,
             instant_travel: true,
             survival_pick_block: true,
+            portal_death_screen: true,
             bed_chat_history: true,
             craft_shift_into_grid: true,
             stats_per_world: false,
@@ -278,6 +284,7 @@ impl ExtOptions {
             "ctrl_sprint" => on_off(self.ctrl_sprint),
             "instant_travel" => on_off(self.instant_travel),
             "survival_pick_block" => on_off(self.survival_pick_block),
+            "portal_death_screen" => on_off(self.portal_death_screen),
             "bed_chat_history" => on_off(self.bed_chat_history),
             "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
             "stats_per_world" => on_off(self.stats_per_world),
@@ -331,6 +338,7 @@ impl ExtOptions {
             "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
             "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
             "survival_pick_block" => parse_bool(value).map(|v| self.survival_pick_block = v).is_some(),
+            "portal_death_screen" => parse_bool(value).map(|v| self.portal_death_screen = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
             "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
@@ -598,6 +606,11 @@ pub fn survival_pick_block() -> bool {
     current().survival_pick_block
 }
 
+/// A player that dies in a nether portal keeps the death screen (`portal_death_screen`; off is vanilla: the portal closes it every tick).
+pub fn portal_death_screen() -> bool {
+    current().portal_death_screen
+}
+
 /// Sent-history lines from the bed chat are kept (`bed_chat_history`; off is vanilla's forgetting).
 pub fn bed_chat_history() -> bool {
     current().bed_chat_history
@@ -773,6 +786,7 @@ mod tests {
         ExtOptions {
             ctrl_sprint: true,
             instant_travel: false,
+            portal_death_screen: false,
             survival_pick_block: false,
             bed_chat_history: false,
             craft_shift_into_grid: false,
@@ -1093,6 +1107,8 @@ taau_sharpness=30");
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.survival_pick_block = true;
+            // (nor does `portal_death_screen`: no launcher flag, and the file above does not list it)
+            want.portal_death_screen = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
             want.craft_shift_into_grid = true;

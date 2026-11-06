@@ -81,6 +81,7 @@ mod custom_painting;
 mod creative;
 mod credits;
 mod death;
+mod portal_death;
 mod entity_model;
 mod entity_sink;
 mod gui_sink;

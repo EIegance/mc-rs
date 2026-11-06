@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 262 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 263 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -173,6 +173,7 @@ Every key of the settings registry: 262 rows on 8 pages, in registry order, one 
 | `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
+| `portal_death_screen` | Respawn In Portals | `on` | on / off | - | Live | - | Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on. |
 | **Enchanting** | | | | | | | |
 | `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties. |
 | `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer). |
