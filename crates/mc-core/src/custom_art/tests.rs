@@ -1,7 +1,7 @@
 //! CUSTOM-ART A1: ids, tables, recipes, NBT, comparator signal, strip (the world-level cases are `world/ca_tests.rs`).
 
 use super::strip::{painting_drop, strip_block, strip_slots, strip_stack, Stripped};
-use super::tag::{clean_text, tooltip_lines, valid_hash, DiscTag, PaintingTag, TEXT_MAX};
+use super::tag::{item_name, clean_text, tooltip_lines, valid_hash, DiscTag, PaintingTag, TEXT_MAX};
 use super::*;
 use crate::nbt::{Nbt, NbtCompound};
 
@@ -290,8 +290,12 @@ fn hostile_or_broken_tags_read_as_none_and_never_panic() {
 #[test]
 fn the_tooltips_name_the_art() {
     assert_eq!(tooltip_lines(&painting().to_stack()), ["Sunset", "by Steve", "3 x 2"]);
-    assert_eq!(tooltip_lines(&disc().to_stack()), ["Song", "by Alex", "3:35"]);
+    assert_eq!(tooltip_lines(&disc().to_stack()), ["by Alex", "3:35"]);
     assert_eq!(tooltip_lines(&DiscTag { seconds: 360, title: String::new(), author: String::new(), ..disc() }.to_stack()), ["6:00"]);
+    assert_eq!(item_name(&disc().to_stack()).as_deref(), Some("Song"), "DISC-NAME: the item is named after the track");
+    assert_eq!(item_name(&DiscTag { title: String::new(), ..disc() }.to_stack()), None, "an untitled disc keeps the item's name");
+    assert_eq!(item_name(&painting().to_stack()), None);
+    assert_eq!(item_name(&ItemStack::new(CUSTOM_DISC, 1, 0)), None, "a disc without a tag");
     assert!(tooltip_lines(&ItemStack::new(CUSTOM_PAINTING, 1, 0)).is_empty(), "a stack without art has no lines");
     assert!(tooltip_lines(&ItemStack::new(BLANK_DISC, 1, 0)).is_empty() && tooltip_lines(&ItemStack::new(1, 1, 0)).is_empty());
 }

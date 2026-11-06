@@ -150,7 +150,13 @@ impl DiscTag {
     }
 }
 
-/// The extra tooltip lines of an art stack, after its name: a painting shows its title, author and size, a disc its title, author and length.
+/// DISC-NAME: the item name a stack's art gives it: a Custom Disc with a title is named after the track. `None` for anything else (the item's own name).
+pub fn item_name(stack: &ItemStack) -> Option<String> {
+    let t = DiscTag::from_stack(stack)?;
+    (!t.title.is_empty()).then_some(t.title)
+}
+
+/// The extra tooltip lines of an art stack, after its name: a painting shows its title, author and size, a disc its author and length (its title is its name).
 pub fn tooltip_lines(stack: &ItemStack) -> Vec<String> {
     fn add(out: &mut Vec<String>, title: &str, author: &str) {
         if !title.is_empty() {
@@ -170,7 +176,8 @@ pub fn tooltip_lines(stack: &ItemStack) -> Vec<String> {
         }
         super::CUSTOM_DISC => {
             if let Some(t) = DiscTag::from_stack(stack) {
-                add(&mut out, &t.title, &t.author);
+                // (the title is the item's name, see `item_name`; an untitled disc keeps "Custom Disc")
+                add(&mut out, "", &t.author);
                 out.push(format!("{}:{:02}", t.seconds / 60, t.seconds % 60));
             }
         }
