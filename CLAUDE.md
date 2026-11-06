@@ -36,6 +36,7 @@ grep them.
 Commit after each logical unit, conventional messages (`feat:`, `fix:`, `docs:` ...).
 
 ## Working
-Keep going item after item; work around blockers (bind test servers to 127.0.0.1). Heavy jobs run on the VMs
-(`tools/scripts/remote.py`, AWS + Oracle), not on the user's PC. Commands: `docs/ref/COMMANDS.md`. Python is always
+Keep going item after item; work around blockers (bind test servers to 127.0.0.1). Heavy jobs run on the user's PC
+for now (user 2026-11-06, the cloud VMs are gone): `preland.py --quick --local`, `land.py --local`, local cargo is fine; no
+`remote.py` / VM jobs until a new build service is set up. Commands: `docs/ref/COMMANDS.md`. Python is always
 `python -I`; the game runs on `tools/jdk/zulu8`.
