@@ -234,6 +234,17 @@ SERVER_PROPERTIES = {
 }
 
 
+
+def javac(opts, srcs):
+    """javac with the source list in an @argfile: the probe sources overflow Windows' 32k command line (WinError 206)."""
+    BUILD.mkdir(parents=True, exist_ok=True)
+    argfile = BUILD / f"javac-srcs-{os.getpid()}.txt"
+    argfile.write_text("\n".join('"' + Path(f).as_posix() + '"' for f in srcs), encoding="utf-8")
+    try:
+        subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", *opts, f"@{argfile}"], check=True)
+    finally:
+        argfile.unlink(missing_ok=True)
+
 def log(msg):
     print(f"[oracle] {msg}", flush=True)
 
@@ -293,8 +304,7 @@ def compile_probe():
     nested_tiny()
     libs = [str(p) for p in s.library_jars()]
     srcs = [str(p) for p in [*SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
-                    "-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes), *srcs], check=True)
+    javac(["-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes)], srcs)
     probe = BUILD / "probe-official.jar"
     remap_to_official(classes, [str(NAMED), *libs], probe)
     return os.pathsep.join([str(probe), str(s.GAME / "client.jar"), *libs])
@@ -310,8 +320,7 @@ def compile_server_probe():
     nested_tiny()
     # (the integrated probe needs the client jar: `compile_client_world_probe` compiles it, with the rest)
     srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")] if p.name != "IntegratedProbe.java"]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-cp", str(SERVER_NAMED),
-                    "-d", str(classes), *srcs], check=True)
+    javac(["-cp", str(SERVER_NAMED), "-d", str(classes)], srcs)
     probe = out / "probe-official.jar"
     remap_to_official(classes, [str(SERVER_NAMED)], probe)
     return os.pathsep.join([str(probe), str(s.GAME / "server.jar")])
@@ -330,8 +339,7 @@ def compile_client_world_probe():
     nested_tiny()
     libs = [str(p) for p in s.library_jars()]
     srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
-                    "-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes), *srcs], check=True)
+    javac(["-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes)], srcs)
     probe = out / "probe-official.jar"
     remap_to_official(classes, [str(NAMED), *libs], probe)
     return os.pathsep.join([str(probe), str(s.GAME / "client.jar"), *libs])
@@ -352,7 +360,7 @@ def compile_boot():
     s.clear_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     srcs = [str(p) for p in BOOT_SRC.rglob("*.java")]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-d", str(out), *srcs], check=True)
+    javac(["-d", str(out)], srcs)
     _BOOT.append(out)
     return out
 
@@ -369,7 +377,7 @@ def compile_boot_uuid():
     s.clear_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     srcs = [str(p) for p in (ORACLE / "java" / "boot-uuid").rglob("*.java")]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-d", str(out), *srcs], check=True)
+    javac(["-d", str(out)], srcs)
     _BOOT_UUID.append(out)
     return out
 
