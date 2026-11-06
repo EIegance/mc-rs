@@ -392,7 +392,22 @@ def run_local(p, crates, profiles, tag):
     rc = run_low(local_test_cmd(p, crates, profiles), log, {**os.environ, "MCR_NO_HEAVY_LOCK": "1"})
     text = read_text(log)
     names = failed_lines(text)
-    detail = "ok" if rc == 0 else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}")
+    retried = ""
+    # a failure whose tests are all on the known-flaky list is run once more, alone, on this PC (as the VM runs do): passing then is RETRIED
+    failed = fg.failed_names(text) if rc != 0 else []
+    flaky = fg.load_flaky_file(ROOT) if failed else []
+    if failed and all(fg.flaky_reason(flaky, n) for n in failed):
+        again_log = REPORTS / f"preland-{tag}-local-rerun.log"
+        run_low([*local_test_cmd(p, crates, profiles), *[x for n in sorted(set(failed)) for x in ("-k", n)]], again_log, {**os.environ, "MCR_NO_HEAVY_LOCK": "1"})
+        got = {}
+        for full, ok in fg.run_results(read_text(again_log)):
+            got[full] = got.get(full, True) and ok
+        for n in sorted(set(failed)):
+            print(f"[preland] RETRIED: {n} failed in the run and passed alone (known flaky: {fg.flaky_reason(flaky, n)})" if got.get(n)
+                  else f"[preland] {n} fails alone too (known flaky: {fg.flaky_reason(flaky, n)})", flush=True)
+        if all(got.get(n) for n in set(failed)):
+            rc, retried = 0, f" ({len(set(failed))} known-flaky test(s) RETRIED and passed alone)"
+    detail = ("ok" + retried) if rc == 0 else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}")
     gold = missing_goldens(text) if rc != 0 else []
     if gold:
         detail += (f" [{len(gold)} golden file(s) are missing on this PC ({', '.join(gold[:3])}{', ...' if len(gold) > 3 else ''}); "
