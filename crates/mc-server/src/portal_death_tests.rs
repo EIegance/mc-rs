@@ -61,7 +61,7 @@ fn count_sent(server: &mut Server, idx: usize, id: i32) -> usize {
 }
 
 /// Dies in the portal in `start_dim`, waits `wait` ticks dead, asks to respawn.
-fn scenario(start_dim: i32, block: i32, wait: usize) {
+fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
     let mut server = server();
     let idx = server.login("alice");
     for _ in 0..5 {
@@ -78,14 +78,16 @@ fn scenario(start_dim: i32, block: i32, wait: usize) {
         server.tick();
     }
     let before = player_info(&mut server, idx);
-    eprintln!("in the portal: {before:?}");
+    assert!(before.5 || block == 119, "the player stands in the nether portal: {before:?}");
     let t = server.net().ticks + 1;
     assert!(server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
     for _ in 0..wait {
         server.tick();
     }
     let dead = player_info(&mut server, idx);
-    eprintln!("dead: {dead:?}");
+    // (vanilla: the portal's timer or touch still changes a dead player's dimension; the player is then in limbo there)
+    let travelled = dead.0 != start_dim;
+    assert_eq!(travelled, expect_travel, "the dead player's dimension: {dead:?}");
     assert!(dead.1 <= 0.0, "dead: {dead:?}");
     let responses_before = count_sent(&mut server, idx, 9);
     let t = server.net().ticks + 1;
@@ -105,30 +107,30 @@ fn scenario(start_dim: i32, block: i32, wait: usize) {
 
 #[test]
 fn nether_portal_overworld_respawn_at_once() {
-    scenario(0, 90, 5);
+    scenario(0, 90, 5, false);
 }
 
 #[test]
 fn nether_portal_overworld_respawn_after_the_timer() {
-    scenario(0, 90, 120);
+    scenario(0, 90, 120, true);
 }
 
 #[test]
 fn nether_portal_nether_respawn_at_once() {
-    scenario(-1, 90, 5);
+    scenario(-1, 90, 5, false);
 }
 
 #[test]
 fn nether_portal_nether_respawn_after_the_timer() {
-    scenario(-1, 90, 120);
+    scenario(-1, 90, 120, true);
 }
 
 #[test]
 fn end_portal_respawn_at_once() {
-    scenario(0, 119, 5);
+    scenario(0, 119, 5, true);
 }
 
 #[test]
 fn end_portal_respawn_later() {
-    scenario(0, 119, 120);
+    scenario(0, 119, 120, true);
 }
