@@ -323,6 +323,46 @@ fn a_custom_disc_plays_for_players_near_and_one_who_arrives_later_joins_mid_song
 }
 
 #[test]
+fn a_player_who_leaves_the_range_and_returns_rejoins_mid_song() {
+    let t = Tmp::new("return");
+    let mut server = server(Some(&t));
+    let a = join(&mut server, "walker");
+    register(&mut server, a);
+    let (x, y, z) = feet(&mut server, a);
+    let at = (x + 2, y, z);
+    place(&mut server, at, 84);
+    insert(&mut server, at, 60);
+    server.tick();
+    // away: beyond the leave range it is told the disc stopped (its client drops the stream)
+    for _ in 0..40 {
+        server.tick();
+    }
+    let fa = sent(&mut server, a);
+    let tick = server.net().ticks + 1;
+    server.teleport_player_at(a, tick, x as f64 + 100.5, y as f64, z as f64 + 0.5, 0.0, 0.0);
+    for _ in 0..12 {
+        server.tick();
+    }
+    let stop = ToClient::StopDisc { x: at.0, y: at.1, z: at.2 };
+    assert!(art_msgs(&since(&mut server, a, fa)).contains(&stop), "told it stopped for it");
+    assert_eq!(server.net().discs.playing.len(), 1, "the disc itself goes on");
+    // 5 s later it comes back: told again, from the current position
+    for _ in 0..100 {
+        server.tick();
+    }
+    let fa = sent(&mut server, a);
+    let tick = server.net().ticks + 1;
+    server.teleport_player_at(a, tick, x as f64 + 0.5, y as f64, z as f64 + 3.5, 0.0, 0.0);
+    for _ in 0..12 {
+        server.tick();
+    }
+    let got = art_msgs(&since(&mut server, a, fa));
+    let plays: Vec<_> = got.iter().filter_map(|m| if let ToClient::PlayDisc(p) = m { Some(p.clone()) } else { None }).collect();
+    assert_eq!(plays.len(), 1, "{got:?}");
+    assert!((7000..=8500).contains(&plays[0].at_ms), "rejoins mid-song: {} ms", plays[0].at_ms);
+}
+
+#[test]
 fn a_disc_that_ended_is_not_joined_and_a_vanilla_record_or_custom_art_off_sends_nothing() {
     let t = Tmp::new("ended");
     let mut server = server(Some(&t));

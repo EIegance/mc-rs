@@ -284,6 +284,8 @@ pub struct Start {
     pub file: PathBuf,
     pub pos: (i32, i32, i32),
     pub at: f64,
+    /// The song's length in seconds.
+    pub seconds: f64,
     pub title: String,
 }
 
@@ -317,7 +319,7 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
         }
         ArtEvent::Ready { hash, kind: Kind::Disc } => {
             if let Some(s) = ready(art.cache().dir(), hash) {
-                crate::sound::with(|e| e.play_custom_record(&s.file, s.pos.0 as f32, s.pos.1 as f32, s.pos.2 as f32, s.at, &s.title));
+                crate::sound::with(|e| e.play_custom_record(&s.file, s.pos.0 as f32, s.pos.1 as f32, s.pos.2 as f32, s.at, s.seconds, &s.title));
             }
         }
         ArtEvent::StopDisc { x, y, z } => {
@@ -340,7 +342,7 @@ pub fn ready(cache_dir: &Path, hash: Hash) -> Option<Start> {
         let (p, when) = pb.pending.take_if(|(p, _)| p.hash == hash)?;
         let at = start_at(&p, when.elapsed())?;
         pb.current = Some((p.x, p.y, p.z));
-        Some(Start { file: disc_path(cache_dir, &hash), pos: (p.x, p.y, p.z), at, title: p.title })
+        Some(Start { file: disc_path(cache_dir, &hash), pos: (p.x, p.y, p.z), at, seconds: p.seconds as f64, title: p.title })
     })
 }
 

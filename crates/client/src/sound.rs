@@ -258,6 +258,28 @@ pub struct SoundEngine {
     loop_cat: BTreeMap<i32, Category>,
     /// The `MinecartSoundInstance` of each minecart the client has, by network id.
     pub carts: BTreeMap<i32, MinecartSound>,
+    /// CUSTOM-ART: the Custom Disc that plays (or would, if its level were not 0): kept so that it can start again, at its current position, when the level
+    /// comes back.
+    custom: Option<CustomRec>,
+}
+
+/// A Custom Disc in a jukebox, as the engine remembers it.
+struct CustomRec {
+    file: String,
+    pos: [f32; 3],
+    /// Seconds into the song when `since` was taken.
+    start: f64,
+    since: std::time::Instant,
+    /// The song's length.
+    seconds: f64,
+}
+
+impl CustomRec {
+    /// Where in the song it is now; `None` once it is over.
+    fn offset(&self) -> Option<f64> {
+        let t = self.start + self.since.elapsed().as_secs_f64();
+        (t < self.seconds + 1.0).then_some(t)
+    }
 }
 
 /// `paulscode` clamps a source's pitch to this range.
@@ -322,6 +344,7 @@ impl SoundEngine {
             loop_started: BTreeMap::new(),
             loop_cat: BTreeMap::new(),
             carts: BTreeMap::new(),
+            custom: None,
         }
     }
 
@@ -391,6 +414,17 @@ impl SoundEngine {
     /// `volumeChanged()`: the music slider moved. The records get the slider's value too (paulscode's `streaming` source, a quirk of the
     /// original), times the Jukebox and Master levels.
     pub fn volume_changed(&mut self) {
+        if self.custom.is_some() {
+            // a Custom Disc is a record of ours, not paulscode's `streaming` source: the Music slider moves the music only
+            if self.music_volume == 0.0 {
+                self.out.stop(Kind::Music);
+            } else {
+                let g = self.music_gain();
+                self.out.set_gain(Kind::Music, g);
+            }
+            self.custom_refresh();
+            return;
+        }
         let record = self.music_volume * self.mix.gain(Category::Jukebox);
         if self.music_volume == 0.0 {
             self.out.stop(Kind::Music);
@@ -406,6 +440,41 @@ impl SoundEngine {
         let music = self.music_gain();
         let record = 0.5 * self.sound_volume * self.mix.gain(Category::Jukebox);
         self.set_stream_gains(music, record);
+        self.custom_refresh();
+    }
+
+    /// The gain of a Custom Disc: half the Sound slider times the Jukebox and Master levels (never the Music slider).
+    fn custom_gain(&self) -> f32 {
+        0.5 * self.sound_volume * self.mix.gain(Category::Jukebox)
+    }
+
+    /// The Custom Disc follows its level: audible and not playing (it was stopped at 0, or its stream is gone) it starts again at its current position;
+    /// playing, it takes the gain; at 0 it stops but is remembered; over, it is forgotten.
+    pub fn custom_refresh(&mut self) {
+        let Some(rec) = self.custom.as_ref() else { return };
+        let gain = self.custom_gain();
+        if gain == 0.0 {
+            self.out.stop(Kind::Record);
+            return;
+        }
+        if self.out.playing(Kind::Record) {
+            self.out.set_gain(Kind::Record, gain);
+            return;
+        }
+        let Some(at) = rec.offset() else {
+            self.custom = None;
+            return;
+        };
+        if self.out.playing(Kind::Music) {
+            self.out.stop(Kind::Music);
+        }
+        let (file, pos) = (rec.file.clone(), rec.pos);
+        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some((pos, 64.0)), start: at });
+    }
+
+    /// Whether a Custom Disc is remembered (it plays, or waits for its level to come back).
+    pub fn custom_active(&self) -> bool {
+        self.custom.is_some()
     }
 
     fn set_stream_gains(&mut self, music: f32, record: f32) {
@@ -662,24 +731,22 @@ impl SoundEngine {
     /// CUSTOM-ART (A6): a Custom Disc in a jukebox, as `playRecord` plays a record (the one record stream, the gain of the Jukebox level, the falloff to
     /// 64 blocks, "Now playing: <title>"), from `file` (a verified file of the art cache, an absolute path) and `start` seconds into it (a player who arrives
     /// mid-song). [`SoundEngine::play_record`] with `None` stops it, as any record.
-    pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, title: &str) {
+    pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, seconds: f64, title: &str) {
         self.trace('R', "custom", [x, y, z], 0.0, 1.0, "");
         if self.out.playing(Kind::Record) {
             self.out.stop(Kind::Record);
         }
-        if self.sound_volume == 0.0 {
-            return;
-        }
-        let cat = self.mix.gain(Category::Jukebox);
-        if cat == 0.0 {
+        let file = file.to_string_lossy().to_string();
+        // (remembered even when silent now: the level may come back while the song goes on)
+        self.custom = Some(CustomRec { file: file.clone(), pos: [x, y, z], start: start.max(0.0), since: std::time::Instant::now(), seconds });
+        let gain = self.custom_gain();
+        if gain == 0.0 {
             return;
         }
         if self.out.playing(Kind::Music) {
             self.out.stop(Kind::Music);
         }
         self.overlay = Some(format!("Now playing: {}", if title.is_empty() { "Custom Disc" } else { title }));
-        let gain = 0.5 * self.sound_volume * cat;
-        let file = file.to_string_lossy().to_string();
         self.record("custom_disc", &file, gain, 1.0, Some([x, y, z]));
         self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
     }
@@ -687,6 +754,7 @@ impl SoundEngine {
     /// `playRecord(id, x, y, z)`: a jukebox (`None` stops it).
     pub fn play_record(&mut self, id: Option<&str>, x: f32, y: f32, z: f32) {
         self.trace('R', id.unwrap_or("null"), [x, y, z], 0.0, 1.0, "");
+        self.custom = None;
         if self.sound_volume == 0.0 && id.is_some() {
             return;
         }
@@ -1009,12 +1077,15 @@ pub fn set_volumes(sound: f32, music: f32, mix: Mix) {
         e.sound_volume = sound;
         let music_changed = e.music_volume != music;
         let mix_changed = e.mix != mix;
+        let sound_changed = e.sound_volume != sound;
         e.music_volume = music;
         e.mix = mix;
         if music_changed {
             e.volume_changed();
         } else if mix_changed {
             e.mix_changed();
+        } else if sound_changed {
+            e.custom_refresh();
         }
     });
 }
@@ -1427,6 +1498,95 @@ mod tests {
         e.music_volume = 0.4;
         e.volume_changed();
         assert_eq!(seen.lock().unwrap().gains.last().copied(), Some((Kind::Record, 0.4)));
+    }
+
+    fn custom_engine() -> (SoundEngine, std::sync::Arc<std::sync::Mutex<Spied>>) {
+        let (mut e, seen) = spy_engine(&[]);
+        e.sound_volume = 0.8;
+        e.play_custom_record(Path::new("cache/x.ogg"), 1.0, 2.0, 3.0, 10.0, 120.0, "Song");
+        (e, seen)
+    }
+
+    #[test]
+    fn a_custom_disc_ignores_the_music_slider() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = custom_engine();
+        assert_eq!(seen.lock().unwrap().voices[0].gain, 0.5 * 0.8, "Sound slider, not Music");
+        assert_eq!(seen.lock().unwrap().voices[0].kind, Kind::Record);
+        e.music_volume = 0.3;
+        e.volume_changed();
+        assert!(seen.lock().unwrap().gains.iter().all(|g| g.0 != Kind::Record || g.1 == 0.5 * 0.8), "the Music slider did not set the disc's gain");
+        e.music_volume = 0.0;
+        e.volume_changed();
+        assert!(!seen.lock().unwrap().stopped.contains(&Kind::Record), "Music 0 % does not stop it");
+        assert!(e.out.playing(Kind::Record));
+        // the Music level of the mixer does not touch it either; Jukebox does
+        e.mix = mix(&[(Music, 0)]);
+        e.mix_changed();
+        assert!(e.out.playing(Kind::Record));
+        e.mix = mix(&[(Jukebox, 50)]);
+        e.mix_changed();
+        assert_eq!(seen.lock().unwrap().gains.last().copied(), Some((Kind::Record, 0.5 * 0.8 * 0.5)));
+        // a vanilla record keeps its quirk (the Music slider's value)
+        let (mut v, vseen) = spy_engine(&["records/cat.ogg"]);
+        v.play_record(Some("cat"), 0.0, 0.0, 0.0);
+        v.music_volume = 0.4;
+        v.volume_changed();
+        assert_eq!(vseen.lock().unwrap().gains.last().copied(), Some((Kind::Record, 0.4)));
+    }
+
+    #[test]
+    fn a_custom_disc_is_audible_again_at_its_position_when_the_volume_comes_back() {
+        use crate::sound_category::Category::*;
+        for level in [Jukebox, Master] {
+            let (mut e, seen) = custom_engine();
+            e.mix = mix(&[(level, 0)]);
+            e.mix_changed();
+            assert!(seen.lock().unwrap().stopped.contains(&Kind::Record) && !e.out.playing(Kind::Record));
+            assert!(e.custom_active(), "remembered while silent");
+            // five seconds pass at 0 %
+            e.custom.as_mut().unwrap().since = std::time::Instant::now() - std::time::Duration::from_secs(5);
+            e.mix = Mix::default();
+            e.mix_changed();
+            assert!(e.out.playing(Kind::Record));
+            let v = seen.lock().unwrap().voices.last().cloned().unwrap();
+            assert_eq!((v.kind, v.gain, v.spatial), (Kind::Record, 0.4, Some(([1.0, 2.0, 3.0], 64.0))));
+            assert!(v.start >= 15.0 && v.start < 16.0, "10 s + 5 s: {}", v.start);
+        }
+        // the Sound slider to 0 and back, through set_volumes' path
+        let (mut e, _seen) = custom_engine();
+        e.sound_volume = 0.0;
+        e.custom_refresh();
+        assert!(!e.out.playing(Kind::Record));
+        e.sound_volume = 0.8;
+        e.custom_refresh();
+        assert!(e.out.playing(Kind::Record));
+    }
+
+    #[test]
+    fn a_custom_disc_started_while_muted_starts_when_unmuted_and_a_finished_or_stopped_one_never_does() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(&[]);
+        e.sound_volume = 0.8;
+        e.mix = mix(&[(Jukebox, 0)]);
+        e.play_custom_record(Path::new("cache/x.ogg"), 1.0, 2.0, 3.0, 0.0, 60.0, "Song");
+        assert!(seen.lock().unwrap().voices.is_empty() && e.overlay.is_none());
+        e.mix = Mix::default();
+        e.mix_changed();
+        assert!(e.out.playing(Kind::Record));
+        // over while it was muted: forgotten
+        e.mix = mix(&[(Jukebox, 0)]);
+        e.mix_changed();
+        e.custom.as_mut().unwrap().since = std::time::Instant::now() - std::time::Duration::from_secs(100);
+        e.mix = Mix::default();
+        e.mix_changed();
+        assert!(!e.out.playing(Kind::Record) && !e.custom_active());
+        // stopped (any record event, StopDisc, a world change): never comes back
+        e.play_custom_record(Path::new("cache/x.ogg"), 1.0, 2.0, 3.0, 0.0, 60.0, "Song");
+        e.play_record(None, 1.0, 2.0, 3.0);
+        assert!(!e.custom_active() && !e.out.playing(Kind::Record));
+        e.mix_changed();
+        assert!(!e.out.playing(Kind::Record));
     }
 
     #[test]
