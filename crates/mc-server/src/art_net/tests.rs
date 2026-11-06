@@ -372,7 +372,7 @@ fn bad_declarations_and_hostile_chunks_are_refused_without_a_panic() {
         (begin(&|b| b.total = 0), Code::Invalid),
         (begin(&|b| b.total = 2 << 20), Code::TooBig),
         (begin(&|b| b.meta = Meta::Painting { w: 5, h: 5, px: 16 }), Code::Invalid),
-        (begin(&|b| b.meta = Meta::Painting { w: 3, h: 3, px: 16 }), Code::Invalid),
+        (begin(&|b| b.meta = Meta::Painting { w: 2, h: 3, px: 16 }), Code::Invalid),
         (begin(&|b| b.meta = Meta::Painting { w: 1, h: 1, px: 8 }), Code::Invalid),
         (begin(&|b| b.meta = Meta::Painting { w: 1, h: 1, px: 128 }), Code::Invalid),
         (begin(&|b| b.meta = Meta::Painting { w: 0, h: 0, px: 16 }), Code::Invalid),
