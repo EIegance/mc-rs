@@ -47,6 +47,9 @@ pub const CTL_CURSORS: usize = 2 * KEYS;
 pub const CTL_TOTALS: usize = 3 * KEYS;
 /// Stats: sections tested (non-empty in the layer), sections that passed, quads drawn (after the face culling), quads of the passed sections (before it).
 pub const CTL_STATS: usize = CTL_TOTALS + MAX_LAYER_ARENAS;
+/// LOD-G1: the `VkDrawIndirectCommand` of the candidates' boxes (36 vertices, the instance count is counted by `cs_cull`) and the one of the retest boxes.
+pub const CTL_CAND_BOXES: usize = CTL_STATS + 4;
+pub const CTL_RETEST_BOXES: usize = CTL_STATS + 8;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
@@ -57,8 +60,18 @@ pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
 /// The first table word of the face offsets (faces 1..5).
 pub const FACE_WORD: usize = 8;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
-pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * 3 + 16 * MAX_LAYER_ARENAS;
-pub const CULL_UNIFORM_STRIDE: u64 = 512;
+pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * 3 + 16 * MAX_LAYER_ARENAS + 16 + 64 + 16;
+pub const CULL_UNIFORM_STRIDE: u64 = 1024;
+/// Blocks a candidate's box is grown by on every side, so the box raster (another matrix chain than the draws') never decides on a rounding (LOD-G1).
+pub const HIZ_EXPAND: f32 = 1.0;
+/// The share of the screen above which a box is not rastered but its section drawn first (LOD-G1). The raster's cost is the boxes' area, so this is small: on the
+/// generated hilly world at 80 chunks and 1080p (RTX 4060 Ti) the opaque pass took 1.00 / 0.68 / 0.54 ms at 0.25 / 0.05 / 0.01 against about 0.75 ms without the
+/// test; below 0.004 too many sections are drawn first to hide much. `MC_LOD_HIZ_SHARE` overrides it.
+pub const HIZ_SCREEN_SHARE: f32 = 0.01;
+/// Frames between two retests of the sections drawn first (they lose their flag; the raster of their boxes against the final depth gives it back).
+pub const HIZ_RETEST_EVERY: u64 = 8;
+/// A camera that moved this far (blocks) between two passes counts as a cut: the frame is drawn without the occlusion test.
+pub const HIZ_CUT_BLOCKS: f64 = 48.0;
 const _: () = assert!(CULL_UNIFORM_BYTES as u64 <= CULL_UNIFORM_STRIDE);
 /// Blocks beyond a plane before a box counts as outside (the CPU octree's margin).
 pub const MARGIN: f32 = 0.25;
@@ -160,6 +173,42 @@ pub struct CullPass {
     pub segs: [[u32; 2]; MAX_LAYER_ARENAS],
     /// Draw only the faces that can face the camera (LOD-G6); off: every face of a visible section (the picture is the same, only slower).
     pub face_cull: bool,
+    /// The occlusion test of the opaque layer (LOD-G1); `phase` 0 is off.
+    pub hiz: HizPass,
+}
+
+/// LOD-G1: what `cs_cull` and the box raster need for the two-phase occlusion test. Phase 1 draws the sections seen last time (and those whose box the raster
+/// cannot judge) and lists the others as candidates; the candidates' boxes are rastered against the depth that is then in the frame (the real terrain and
+/// phase 1's sections); phase 2 draws the candidates with a passing fragment. Whatever the flags say, the picture is the one without the test: a box that
+/// fails everywhere lies wholly behind drawn surfaces, so every fragment of its section would fail the depth test.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct HizPass {
+    /// 0 off, 1 the first phase, 2 the second.
+    pub phase: u32,
+    /// A retest frame: the sections drawn first lose their flag and their boxes are rastered against the final depth.
+    pub retest: bool,
+    /// A cut: every section is drawn first (the frame is the one without the test, and a retest).
+    pub cut: bool,
+    /// The box raster draws the retest boxes (the uniform block of the second phase serves it).
+    pub retest_boxes: bool,
+    /// The share of the screen above which a box is not rastered but its section drawn first.
+    pub share: f32,
+    /// Projection * model-view with the reverse-Z depth (`lod.wgsl` `place`), camera-relative, column major.
+    pub clip: [f32; 16],
+}
+
+/// `lod.wgsl`'s clip space from the GL matrices: `proj * model_view` with the depth row `(w - z) / 2`.
+pub fn reverse_z_clip(proj: &[f32; 16], mv: &[f32; 16]) -> [f32; 16] {
+    let mut m = [0f64; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            m[c * 4 + r] = (0..4).map(|k| proj[k * 4 + r] as f64 * mv[c * 4 + k] as f64).sum();
+        }
+    }
+    for c in 0..4 {
+        m[c * 4 + 2] = 0.5 * (m[c * 4 + 3] - m[c * 4 + 2]);
+    }
+    m.map(|v| v as f32)
 }
 
 /// What the hierarchy walk needs besides the camera (the view sets it with each plan).
@@ -226,6 +275,16 @@ impl CullPass {
             put(s[1]);
             put(0);
             put(0);
+        }
+        let h = &self.hiz;
+        for v in [h.phase, u32::from(h.retest), u32::from(h.cut), u32::from(h.retest_boxes)] {
+            put(v);
+        }
+        for v in h.clip {
+            put(v.to_bits());
+        }
+        for v in [HIZ_EXPAND, h.share, 0.0, 0.0] {
+            put(v.to_bits());
         }
         debug_assert_eq!(at, CULL_UNIFORM_BYTES);
         b
@@ -567,7 +626,7 @@ mod tests {
     fn pass(layer: u32) -> CullPass {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let planes = [[s, 0.0, s, 0.0], [-s, 0.0, s, 0.0], [0.0, s, s, 0.0], [0.0, -s, s, 0.0], [0.0, 0.0, 1.0, -0.05], [0.0, 0.0, -1.0, 4000.0]];
-        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true }
+        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: HizPass::default() }
     }
 
     fn entry(x: i64, y: i64, z: i64, level: u8, solid: Part, water: Part) -> [u32; ENTRY_WORDS] {
@@ -591,14 +650,54 @@ mod tests {
     }
 
     #[test]
+    fn the_clip_matrix_is_the_vertex_shaders_reverse_z_chain() {
+        // GL projection (fov 70, aspect 4/3, near 0.05, far 4000) and a model-view that turns by 30 degrees about y
+        let (n, f) = (0.05f32, 4000.0f32);
+        let fl = 1.0 / (35f32.to_radians()).tan();
+        let mut proj = [0f32; 16];
+        proj[0] = fl / (4.0 / 3.0);
+        proj[5] = fl;
+        proj[10] = (f + n) / (n - f);
+        proj[11] = -1.0;
+        proj[14] = 2.0 * f * n / (n - f);
+        let (sn, cs) = 30f32.to_radians().sin_cos();
+        let mut mv = [0f32; 16];
+        mv[0] = cs;
+        mv[2] = -sn;
+        mv[5] = 1.0;
+        mv[8] = sn;
+        mv[10] = cs;
+        mv[15] = 1.0;
+        let clip = reverse_z_clip(&proj, &mv);
+        for p in [[0.0f32, 0.0, -10.0], [5.0, 2.0, -100.0], [-30.0, 7.0, -900.0]] {
+            let apply = |m: &[f32; 16], v: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|k| m[k * 4 + r] * v[k]).sum()) };
+            // lod.wgsl `place`: eye = mv * rel, cl = proj * eye, z = (w - z) / 2
+            let eye = apply(&mv, [p[0], p[1], p[2], 1.0]);
+            let cl = apply(&proj, eye);
+            let want = [cl[0], cl[1], (cl[3] - cl[2]) * 0.5, cl[3]];
+            let got = apply(&clip, [p[0], p[1], p[2], 1.0]);
+            for i in 0..4 {
+                assert!((got[i] - want[i]).abs() <= 1e-3 * want[i].abs().max(1.0), "{p:?} component {i}: {} against {}", got[i], want[i]);
+            }
+            assert!(got[2] / got[3] > 0.0 && got[2] / got[3] < 1.0, "inside the reverse-Z range");
+        }
+    }
+
+    #[test]
     fn the_uniform_block_is_the_size_the_shader_declares() {
         let mut p = pass(0);
         p.slots = 9;
         p.arenas = 3;
         p.segs[1] = [5, 7];
+        p.hiz = HizPass { phase: 2, retest: true, cut: false, retest_boxes: true, share: 0.02, clip: std::array::from_fn(|i| i as f32) };
         let b = p.to_bytes();
-        assert_eq!(b.len(), 464);
+        assert_eq!(b.len(), 560);
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        // LOD-G1: after the 29 vectors of the block above: hiz, the clip matrix, the box growth and share
+        assert_eq!([w(116), w(117), w(118), w(119)], [2, 1, 0, 1]);
+        assert_eq!(f32::from_bits(w(120 + 5)), 5.0);
+        assert_eq!(f32::from_bits(w(136)), HIZ_EXPAND);
+        assert_eq!(f32::from_bits(w(137)), 0.02);
         assert_eq!(f32::from_bits(w(0)), p.planes[0][0]);
         assert_eq!(w(32), 9, "misc.x = slots");
         assert_eq!(w(34), BINS);
@@ -753,6 +852,7 @@ mod tests {
             select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max },
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: true,
+            hiz: HizPass::default(),
         }
     }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use super::{DrawParams, LodRenderer, LodStats};
+use super::{DrawParams, LodRenderer, LodStats, Scope};
 use crate::device::{Device, Target};
 use crate::error::VkError;
 use crate::headless::Frame;
@@ -25,6 +25,12 @@ pub struct LodReplay {
     depth: Target,
     extent: vk::Extent2D,
     serial: u64,
+    /// GPU milliseconds a frame took in the last `bench` / `render` (timestamps around the submission's frames); None where the queue has none.
+    gpu_ms: Option<f64>,
+    /// The same frame split: the selection compute of both layers, the opaque layer's draws (with the occlusion test's phases), the water's draws.
+    gpu_split: Option<[f64; 3]>,
+    /// The depth the frame starts with (reverse-Z; 0 is the far plane). A value above 0 stands for terrain drawn before the pass: whatever lies behind it fails the depth test.
+    clear_depth: f32,
 }
 
 fn barrier(image: vk::Image, range: vk::ImageSubresourceRange, old: vk::ImageLayout, new: vk::ImageLayout, src: vk::AccessFlags, dst: vk::AccessFlags) -> vk::ImageMemoryBarrier<'static> {
@@ -50,7 +56,22 @@ impl LodReplay {
             "lod replay colour",
         )?;
         let depth = device.create_target(extent, crate::frame::DEPTH_FORMAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageAspectFlags::DEPTH, "lod replay depth")?;
-        Ok(LodReplay { device: device.clone(), lod: LodRenderer::new(device)?, atlas: None, generation: 0, color, depth, extent, serial: 0 })
+        Ok(LodReplay { device: device.clone(), lod: LodRenderer::new(device)?, atlas: None, generation: 0, color, depth, extent, serial: 0, gpu_ms: None, gpu_split: None, clear_depth: 0.0 })
+    }
+
+    /// The GPU time of one frame (both layers) in the last run, from timestamps; None where the queue has none.
+    pub fn gpu_ms(&self) -> Option<f64> {
+        self.gpu_ms
+    }
+
+    /// The last run's GPU milliseconds per frame split in (selection compute, opaque draws, water draws).
+    pub fn gpu_split(&self) -> Option<[f64; 3]> {
+        self.gpu_split
+    }
+
+    /// Starts every frame with this depth in the buffer (a wall of terrain in front of the camera, for the occlusion tests).
+    pub fn set_clear_depth(&mut self, depth: f32) {
+        self.clear_depth = depth;
     }
 
     pub fn extent(&self) -> (u32, u32) {
@@ -92,9 +113,12 @@ impl LodReplay {
         let dev = self.device.clone();
         let lod = &self.lod;
         let mut serial = self.serial;
+        let clear_depth = self.clear_depth;
         let mut stats = [LodStats::default(); 2];
         let mut failed = None;
         let mut cpu = Vec::with_capacity(frames);
+        let valid = dev.timestamp_valid_bits() > 0;
+        let pool = if valid { unsafe { dev.raw().create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(1 + 3 * frames as u32), None) }.ok() } else { None };
         let wall = std::time::Instant::now();
         one_time_submit(&dev, |cmd| unsafe {
             let d = dev.raw();
@@ -122,34 +146,56 @@ impl LodReplay {
                 .image_view(depth_view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: clear_depth, stencil: 0 } });
             let rendering = vk::RenderingInfo::default()
                 .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
                 .layer_count(1)
                 .color_attachments(&color_att)
                 .depth_attachment(&depth_att);
-            for _ in 0..frames {
+            // (the scope reopened for the second phase of the opaque pass keeps what the first half drew)
+            let color_keep = [color_att[0].load_op(vk::AttachmentLoadOp::LOAD)];
+            let depth_keep = depth_att.load_op(vk::AttachmentLoadOp::LOAD);
+            let reopened = vk::RenderingInfo::default()
+                .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
+                .layer_count(1)
+                .color_attachments(&color_keep)
+                .depth_attachment(&depth_keep);
+            let end = || dev.cmd_end_rendering(cmd);
+            let resume = || dev.cmd_begin_rendering(cmd, &reopened);
+            let scope = Scope { end: &end, resume: &resume };
+            if let Some(pool) = pool {
+                d.cmd_reset_query_pool(cmd, pool, 0, 1 + 3 * frames as u32);
+                d.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
+            }
+            for frame in 0..frames {
                 serial += 1;
                 // (the selection compute passes come first, outside the rendering scope, as the frame's upload command buffer runs them)
                 let t = std::time::Instant::now();
                 for layer in 0..2 {
                     let mut q = p.clone();
                     q.layer = layer;
-                    if let Err(e) = lod.prepare(cmd, 0, serial, &q) {
+                    if let Err(e) = lod.prepare(cmd, 0, serial, &q, true) {
                         failed = Some(e);
                     }
                 }
                 let prep = t.elapsed();
+                let stamp = |k: u32| {
+                    if let Some(pool) = pool {
+                        d.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 1 + 3 * frame as u32 + k);
+                    }
+                };
+                stamp(0);
                 dev.cmd_begin_rendering(cmd, &rendering);
                 let t = std::time::Instant::now();
                 for (layer, st) in stats.iter_mut().enumerate() {
                     let mut q = p.clone();
                     q.layer = layer;
-                    match lod.record(cmd, 0, serial, extent, REPLAY_FORMAT, vk::SampleCountFlags::TYPE_1, &q, atlas) {
+                    match lod.record(cmd, 0, serial, extent, REPLAY_FORMAT, vk::SampleCountFlags::TYPE_1, &q, atlas, Some(&scope)) {
                         Ok(s) => *st = s,
                         Err(e) => failed = Some(e),
                     }
+                    stamp(1 + layer as u32);
                 }
                 cpu.push((t.elapsed() + prep).as_secs_f64() * 1000.0);
                 dev.cmd_end_rendering(cmd);
@@ -177,6 +223,24 @@ impl LodReplay {
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[], &[to_host], &[]);
         })?;
         let wall_ms = wall.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        self.gpu_ms = None;
+        self.gpu_split = None;
+        if let Some(pool) = pool {
+            let mut ts = vec![0u64; 1 + 3 * frames];
+            let ok = unsafe { dev.raw().get_query_pool_results(pool, 0, &mut ts, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT) };
+            if ok.is_ok() && ts.windows(2).all(|w| w[1] >= w[0]) {
+                let ms = f64::from(dev.timestamp_period_ns()) / 1e6 / frames as f64;
+                self.gpu_ms = Some((ts[ts.len() - 1] - ts[0]) as f64 * ms);
+                let mut split = [0.0; 3];
+                for f in 0..frames {
+                    for (k, part) in split.iter_mut().enumerate() {
+                        *part += (ts[1 + 3 * f + k] - ts[3 * f + k]) as f64 * ms;
+                    }
+                }
+                self.gpu_split = Some(split);
+            }
+            unsafe { dev.raw().destroy_query_pool(pool, None) };
+        }
         self.serial = serial;
         if let Some(e) = failed {
             return Err(e);
