@@ -1520,7 +1520,7 @@ mod tests {
             assert!(entity_bounds(&entity(line), 0.5).is_none(), "{line} is never drawn dry");
         }
         // a filled map, the translucent glass, an enchanted item: drawn
-        for line in ["itemframe 10 64 10 dir=2 id=358", "itemframe 10 64 10 dir=2 id=201", "itemframe 10 64 10 dir=2 id=322"] {
+        for line in ["itemframe 10 64 10 dir=2 id=358", "itemframe 10 64 10 dir=2 id=201", "itemframe 10 64 10 dir=2 id=322 dmg=1"] {
             assert!(!skip_safe(&entity(line), None), "{line} is never skipped");
         }
         let mut burning = entity("itemframe 10 64 10 dir=2");
@@ -1535,7 +1535,8 @@ mod tests {
         assert!(!skip_safe(&gone, None) && skip_bounds(&gone, 0.5).is_none());
     }
 
-    /// C4: the bounds hold the entity's box and the cell the frame hangs in (the frame cell's middle is where the renderer's origin is).
+    /// C4: the bounds hold the entity's box and what a frame draws: the cell's width and height round its middle (the renderer's origin), and in
+    /// depth the wall plane out to 0.35 (the boards are a sixteenth thick, the item sits 0.05 off the wall and is at most 0.3 deep).
     #[test]
     fn the_hanging_bounds_hold_the_box_and_the_cell_of_a_frame() {
         for dir in 0..4 {
@@ -1546,10 +1547,16 @@ mod tests {
                 assert!(b[0] <= s.min_x && b[1] <= s.min_y && b[2] <= s.min_z && b[3] >= s.max_x && b[4] >= s.max_y && b[5] >= s.max_z, "{line}: {b:?} holds {s:?}");
                 if let mc_core::entity::Entity::Hanging(h) = &e {
                     if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }) {
-                        // the cell the frame is drawn in (`ItemFrameRenderer`): the block it hangs on moved one step out; the bounds hold it
+                        // the cell the frame is drawn in (`ItemFrameRenderer`): the block it hangs on moved one step out
                         let (dx, dz) = ([0, -1, 0, 1][(h.dir & 3) as usize], [1, 0, -1, 0][(h.dir & 3) as usize]);
-                        let (cx, cy, cz) = ((h.block_x + dx) as f64 + 0.5, h.block_y as f64 + 0.5, (h.block_z + dz) as f64 + 0.5);
-                        assert!(b[0] <= cx - 0.45 && b[3] >= cx + 0.45 && b[1] <= cy - 0.45 && b[4] >= cy + 0.45 && b[2] <= cz - 0.45 && b[5] >= cz + 0.45, "{line}: {b:?} holds the cell {cx} {cy} {cz}");
+                        let c = [(h.block_x + dx) as f64 + 0.5, h.block_y as f64 + 0.5, (h.block_z + dz) as f64 + 0.5];
+                        // the axis the frame stands on, and the wall's plane on it (half a block from the cell's middle, towards the block)
+                        let (axis, sign) = if dx != 0 { (0, dx as f64) } else { (2, dz as f64) };
+                        let wall = c[axis] - sign * 0.5;
+                        for a in 0..3 {
+                            let (lo, hi) = if a == axis { (wall.min(wall + sign * 0.35), wall.max(wall + sign * 0.35)) } else { (c[a] - 0.45, c[a] + 0.45) };
+                            assert!(b[a] <= lo && b[a + 3] >= hi, "{line}: {b:?} holds [{lo}, {hi}] on axis {a}");
+                        }
                     }
                 }
             }
