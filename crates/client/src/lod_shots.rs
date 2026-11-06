@@ -155,7 +155,8 @@ fn save(dir: &std::path::Path, name: &str, f: &render_vk::Frame) {
 }
 
 fn device() -> Option<Arc<Device>> {
-    let instance = Arc::new(render_vk::Instance::new(true).ok()?);
+    // (validation where the layer exists; the PC has none)
+    let instance = Arc::new(render_vk::Instance::new(true).or_else(|_| render_vk::Instance::new(false)).ok()?);
     Device::new(instance, None).ok()
 }
 
