@@ -178,7 +178,8 @@ impl Drawn {
         DRAWN.with(|d| *d.borrow_mut() = self);
     }
 
-    /// The block entities the tile entity loop goes through into `self.out`.
+    /// The block entities the tile entity loop goes through into `self.out` (the whole list: what the tests compare).
+    #[cfg(test)]
     fn fill(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) {
         if !cache_enabled() {
             self.sig = None;
