@@ -354,11 +354,11 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, state: Option<&Stat
         fill(ctx, bx - 2, by - 2, bx + 34, by + 34, 0xFF373737);
         fill(ctx, bx - 1, by - 1, bx + 33, by + 33, 0xFF8B8B8B);
         draw_disc(ctx, bx, by, 2, &s.picture);
-        for row in 0..2 {
+        for (row, row_y) in ROW_Y.iter().enumerate() {
             let chosen = if row == 0 { s.look.color_a } else { s.look.color_b };
             for dye in 0..16u8 {
                 let sx = x + SWATCH_X + dye as i32 * 11;
-                let sy = y + ROW_Y[row];
+                let sy = y + row_y;
                 if dye == chosen {
                     fill(ctx, sx - 1, sy - 1, sx + 11, sy + 12, 0xFFFFFFFF);
                     fill(ctx, sx, sy, sx + 10, sy + 11, 0xFF000000);
@@ -456,9 +456,9 @@ mod tests {
         assert_eq!(pattern_at(8 + 21, CELL_Y + 10), None, "the gap between cells");
         assert_eq!(pattern_at(8 + 5 * 23, CELL_Y + 10), None);
         assert_eq!(pattern_at(10, CELL_Y - 1), None);
-        for row in 0..2 {
+        for (row, row_y) in ROW_Y.iter().enumerate() {
             for dye in 0..16u8 {
-                assert_eq!(swatch_at(SWATCH_X + dye as i32 * 11 + 5, ROW_Y[row] + 5), Some((row, dye)));
+                assert_eq!(swatch_at(SWATCH_X + dye as i32 * 11 + 5, row_y + 5), Some((row, dye)));
             }
         }
         assert_eq!(swatch_at(SWATCH_X + 16 * 11, ROW_Y[0] + 5), None);
@@ -475,7 +475,7 @@ mod tests {
         }
         // the inventory starts below the colour rows, and the panel is no taller than the shortest GUI (240)
         assert!(slot_pos(2).1 >= ROW_Y[1] + 11 + 3);
-        assert!(HEIGHT <= 240);
+        const { assert!(HEIGHT <= 240) };
         // the waveform and the builder do not overlap
         assert!(WAVE.1 + WAVE.3 < TEXT_Y && TEXT_Y + 8 < CELL_Y);
         assert!(PREVIEW_AT.0 > SWATCH_X + 16 * 11 && PREVIEW_AT.0 + 32 < WIDTH - 3, "the preview is right of the colour rows");
