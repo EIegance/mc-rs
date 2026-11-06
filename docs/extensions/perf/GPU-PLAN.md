@@ -251,6 +251,10 @@ proposed default is **on** (`identical-perf-default-on`); the user confirms.
 `docs/decisions/pending/gp2-be1-native-chests.md`. `preland.py --quick --local`.
 
 ## 5. Decisions for the user
+**Answered 2026-11-06:** D1 = the clock-locked RTX proxy for now (no iGPU machine); D2 = `lod_ring` off until the user
+accepts the seam shots, then decide its default and Auto N; D3 = yes, build the visually lossless items, each a switch
+default off, decided from frame-compares and screenshots; D4 = no per-player simulation distance.
+
 - **D1** A machine with a weak iGPU for the gates (a laptop, a friend's PC), or the clock-locked RTX proxy (GPU-bound, but not UMA bandwidth).
 - **D2** Defaults: `lod_ring` off (as `lod`), `be_fast_path` on (byte-identical), Auto N off until the seam shots are accepted.
 - **D3** The "visually lossless" tier (BE-3 resident block-entity instances, E-2 entity pose on the GPU): sub-pixel vertex differences, no
