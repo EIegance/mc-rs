@@ -11,6 +11,8 @@ use crate::item::ItemStack;
 fn rig(target: i32, meta: i32, n: i32) -> World {
     let mut w = World::new(true);
     w.empty_for_missing = true;
+    w.log_sounds = true;
+    w.seed_unpinned(7);
     w.chunks.insert((0, 0), crate::chunk::Chunk::empty(0, 0));
     w.set_block_with_metadata(1, 63, 1, 60, 7, 0);
     w.set_block_with_metadata(1, 64, 1, target, meta, 0);
