@@ -37,7 +37,7 @@ impl FarReader {
         if len < 8192 {
             return None;
         }
-        RegionFile::open(DiskFile { file, len, pos: 0 }, Box::new(|| 0)).ok()
+        RegionFile::open(DiskFile::new(file, len), Box::new(|| 0)).ok()
     }
 
     /// The time the file says chunk (cx, cz) was saved, if it has the chunk (a cheap look at the header).

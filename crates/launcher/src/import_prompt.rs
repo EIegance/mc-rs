@@ -39,7 +39,7 @@ pub struct RealMachine;
 
 impl Machine for RealMachine {
     fn fixed_drives(&self) -> Vec<PathBuf> {
-        fixed_drive_roots()
+        import::with_usual_drives(&fixed_drive_roots())
     }
 
     fn home(&self) -> Option<PathBuf> {

@@ -122,8 +122,9 @@ mod tests {
     fn the_offered_folders_are_appdata_program_files_and_the_other_drives() {
         let t = tempfile::tempdir().unwrap();
         let mut os = FakeOs::new(t.path());
-        // (the fake's local app data is a temp path, so its "system drive" is unknown: name one)
+        // (the fake's local app data is a temp path: on a Windows PC that is on C: and C: would not be offered again as a root; give it no drive)
         os.drives = drives();
+        os.local_app_data = PathBuf::from("/appdata");
         let l = locations(&os, &os.drives);
         assert!(l[0].recommended && !l[0].admin && l[0].path.ends_with(NAME));
         assert!(l[1].admin && l[1].path.to_string_lossy().contains("Program Files"));

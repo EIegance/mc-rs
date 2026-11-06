@@ -266,6 +266,7 @@ mod tests {
         assert_eq!(take(), Totals::default());
 
         set_enabled(true);
+        let started = std::time::Instant::now();
         {
             let _outer = scope(Stage::Populate);
             std::thread::sleep(Duration::from_millis(2));
@@ -279,6 +280,7 @@ mod tests {
             sw.switch(Stage::Ores);
             std::thread::sleep(Duration::from_millis(5));
         }
+        let elapsed = started.elapsed().as_nanos() as u64;
         set_enabled(false);
         let t = take();
         let n = |s: Stage| t.nanos[s as usize];
@@ -288,8 +290,10 @@ mod tests {
         assert_eq!(t.under[Stage::Populate as usize][Stage::Light as usize], 1);
         assert_eq!(t.under[Stage::Populate as usize][Stage::Trees as usize], 1);
         assert_eq!(t.under[Stage::Trees as usize][Stage::Ores as usize], 0);
-        // the outer stage was charged only its own ~4 ms, not the 30 ms of the nested one
-        assert!(n(Stage::Populate) >= 4_000_000 && n(Stage::Populate) < 25_000_000, "{}", n(Stage::Populate));
+        // the outer stage was charged only its own sleeps, not the 30 ms of the nested one. Exclusive means the four stages together never exceed the wall
+        // time of the run (an inclusive outer would add the nested time again); a slow or coarse clock (Windows sleeps, a loaded machine) only lengthens both
+        let sum = n(Stage::Populate) + n(Stage::Light) + n(Stage::Trees) + n(Stage::Ores);
+        assert!(n(Stage::Populate) >= 4_000_000 && sum <= elapsed, "populate {} sum {sum} elapsed {elapsed}", n(Stage::Populate));
         assert!(n(Stage::Trees) >= 5_000_000 && n(Stage::Ores) >= 5_000_000);
         // taking resets
         assert_eq!(take(), Totals::default());

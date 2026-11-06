@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use crate::install::testkit::*;
     use crate::install::{install, Options, Source};
-    use crate::os::{FakeOs, Scope};
+    use crate::os::FakeOs;
     use std::sync::atomic::AtomicBool;
 
     fn installed(t: &Path, os: &FakeOs, name: &str) -> PathBuf {
@@ -275,7 +275,7 @@ mod tests {
         assert!(!r.complete && !r.failed.is_empty());
         assert!(!os.registry.borrow().is_empty(), "the entry stays");
         assert!(dir.join(INSTALL_INFO).exists());
-        assert_eq!(read_info(&dir).unwrap().scope, Scope::User);
+        assert_eq!(read_info(&dir).unwrap().scope, crate::os::Scope::User);
         let r = uninstall(&os, &dir, false).unwrap();
         assert!(r.complete, "{r:?}");
     }

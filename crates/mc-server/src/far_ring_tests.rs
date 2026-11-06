@@ -57,6 +57,17 @@ struct Stage {
     server: Server,
     idx: usize,
     center: (i32, i32),
+    /// The brake test lets the brake follow the ticks it is given; every other test runs unbraked.
+    keep_brake: bool,
+}
+
+/// One server tick. The brake follows the real time of a tick (mean over 20 above 38 ms pulls the ring in), so on a PC busy with other tests the ring
+/// would shrink and these tests would see a different ring; the brake is reset after each tick unless the test is about it.
+fn tick(s: &mut Stage) {
+    s.server.tick();
+    if !s.keep_brake {
+        s.server.net().far_brake = Default::default();
+    }
 }
 
 /// A server on the saved world in `dir`, view `VIEW`, one player; `max` = `max-lod-render-distance`, `rd` = the client's render distance.
@@ -78,7 +89,7 @@ fn stage(dir: &Path, max: i32, rd: i32, register: bool) -> Stage {
         mc_core::entity::Entity::Player(p) => (p.base.x, p.base.z),
         _ => unreachable!(),
     };
-    Stage { server, idx, center: ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4) }
+    Stage { server, idx, center: ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4), keep_brake: false }
 }
 
 /// What the client was sent, in order.
@@ -132,14 +143,14 @@ fn loaded_keys(s: &Stage) -> HashSet<(i32, i32)> {
 fn assert_ring_loaded_nothing(dir: &Path, s: &mut Stage, rd: i32) {
     let ticks = s.server.net().ticks + 40;
     while s.server.net().ticks < ticks {
-        s.server.tick();
+        tick(s);
         std::thread::sleep(Duration::from_millis(1));
     }
     let on = loaded_keys(s);
     let mut off = stage(dir, 0, rd, true);
     assert_eq!(off.center, s.center, "the same world puts the player in the same chunk");
     while off.server.net().ticks < ticks {
-        off.server.tick();
+        tick(&mut off);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(off.server.net().far_stats.reads, 0);
@@ -156,7 +167,7 @@ fn sent_len(s: &mut Stage) -> usize {
 fn tick_until(s: &mut Stage, secs: u64, mut done: impl FnMut(&mut Stage) -> bool) -> bool {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
-        s.server.tick();
+        tick(s);
         if done(s) {
             return true;
         }
@@ -259,7 +270,7 @@ fn off_is_vanilla_no_marker_no_read_no_extra_chunk() {
     for (max, rd, register) in [(0, 20, true), (12, 20, false), (12, 0, true)] {
         let mut s = stage(&tmp.0, max, rd, register);
         for _ in 0..200 {
-            s.server.tick();
+            tick(&mut s);
             std::thread::sleep(Duration::from_millis(1));
         }
         let list = got(&mut s, 0);
@@ -282,6 +293,7 @@ fn the_ring_is_pulled_in_while_ticks_run_long_and_lets_out_after() {
     let tmp = Temp::new("brake");
     save_world(&tmp.0, 12);
     let mut s = stage(&tmp.0, 10, 10, true);
+    s.keep_brake = true;
     // the real view first
     assert!(tick_until(&mut s, 60, |s| s.server.net().players[s.idx].pending_chunks.is_empty()));
     for _ in 0..120 {
@@ -290,7 +302,7 @@ fn the_ring_is_pulled_in_while_ticks_run_long_and_lets_out_after() {
     assert_eq!(s.server.net().far_brake.level(), fr::Brake::MAX_LEVEL);
     let reads_before = s.server.net().far_stats.reads;
     for _ in 0..15 {
-        s.server.tick();
+        tick(&mut s);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(s.server.net().far_stats.reads, reads_before, "fully braked: nothing is asked for");
@@ -413,7 +425,7 @@ fn a_dimension_change_forgets_the_ring_and_drops_late_reads() {
     let mark = sent_len(&mut s);
     s.server.net().players[s.idx].far.client_rd = 0;
     for _ in 0..30 {
-        s.server.tick();
+        tick(&mut s);
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(s.server.net().far_stats.sent, before, "nothing from the old epoch is sent");

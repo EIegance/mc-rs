@@ -38,6 +38,8 @@ struct Replay {
     cur: String,
     /// Milliseconds a pump sleeps (`slow`).
     pace: u64,
+    /// Polls of the listener so far.
+    polls: u64,
 }
 
 fn units(s: &str) -> Token {
@@ -62,13 +64,23 @@ impl Replay {
     }
 
     fn pump(&mut self) {
+        self.polls += 1;
         self.listener.poll(&mut self.run.server);
         std::thread::sleep(Duration::from_millis(self.pace));
+    }
+
+    /// Whether a wait that began at `polls_at` with deadline `end` is over. The login timeout of the server counts 600 polls, not time, and the
+    /// bot's waits are milliseconds: where a 1 ms sleep takes 15 ms (Windows) or the PC is busy, the time runs out before the polls are made. So a
+    /// wait lasts until the time is up and `MIN_POLLS` polls were made.
+    fn expired(&self, end: Instant, polls_at: u64) -> bool {
+        const MIN_POLLS: u64 = 700;
+        Instant::now() > end && self.polls - polls_at >= MIN_POLLS
     }
 
     /// Waits (polling the listener) until `n` bytes are buffered past `pos`, the stream ends or `ms` pass.
     fn need(&mut self, n: usize, ms: u64) -> bool {
         let end = Instant::now() + Duration::from_millis(ms);
+        let polls_at = self.polls;
         loop {
             {
                 let b = self.cur_bot();
@@ -91,7 +103,7 @@ impl Replay {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(_) => b.eof = true,
             }
-            if Instant::now() > end {
+            if self.expired(end, polls_at) {
                 let b = self.cur_bot();
                 return b.buf.len() >= b.pos + n;
             }
@@ -229,7 +241,8 @@ impl Replay {
     /// `LoginBot.expectEof`.
     fn expect_eof(&mut self, ms: u64) -> Vec<Token> {
         let end = Instant::now() + Duration::from_millis(ms);
-        while !self.cur_bot().eof && Instant::now() < end {
+        let polls_at = self.polls;
+        while !self.cur_bot().eof && !self.expired(end, polls_at) {
             self.pump();
             let b = self.cur_bot_mut();
             let mut tmp = [0u8; 4096];
@@ -246,8 +259,9 @@ impl Replay {
     /// `LoginBot.expectDisconnectIn`: reads until the stream ends; whether a disconnect packet with `reason` was among the bytes.
     fn expect_disconnect_in(&mut self, reason: &str, ms: u64) -> Vec<Token> {
         let end = Instant::now() + Duration::from_millis(ms);
+        let polls_at = self.polls;
         let mut all = self.cur_bot().buf.clone();
-        while !self.cur_bot().eof && Instant::now() < end {
+        while !self.cur_bot().eof && !self.expired(end, polls_at) {
             self.pump();
             let b = self.cur_bot_mut();
             let mut tmp = [0u8; 8192];
@@ -329,7 +343,7 @@ fn replay_golden(golden: &str) {
     // (the probe ticks the listener by hand: every poll is a tick of the login handlers)
     listener.count_every_poll = true;
     let port = listener_port(&listener);
-    let mut rp = Replay { run, listener, port, bots: Default::default(), cur: String::new(), pace: 1 };
+    let mut rp = Replay { run, listener, port, bots: Default::default(), cur: String::new(), pace: 1, polls: 0 };
 
     let mut last_act = true;
     let mut checked = 0;
