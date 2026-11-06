@@ -392,7 +392,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     tog("hud_cache", Optimisations, "HUD Cache", "on", Live)
         .env(&["MC_HUD_CACHE"])
-        .hint("The hotbar, health, food and experience bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
+        .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
