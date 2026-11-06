@@ -473,6 +473,7 @@ impl SoundEngine {
     }
 
     /// Whether a Custom Disc is remembered (it plays, or waits for its level to come back).
+    #[cfg(test)]
     pub fn custom_active(&self) -> bool {
         self.custom.is_some()
     }
@@ -731,6 +732,7 @@ impl SoundEngine {
     /// CUSTOM-ART (A6): a Custom Disc in a jukebox, as `playRecord` plays a record (the one record stream, the gain of the Jukebox level, the falloff to
     /// 64 blocks, "Now playing: <title>"), from `file` (a verified file of the art cache, an absolute path) and `start` seconds into it (a player who arrives
     /// mid-song). [`SoundEngine::play_record`] with `None` stops it, as any record.
+    #[allow(clippy::too_many_arguments)]
     pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, seconds: f64, title: &str) {
         self.trace('R', "custom", [x, y, z], 0.0, 1.0, "");
         if self.out.playing(Kind::Record) {
