@@ -92,11 +92,14 @@ fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
     stand_in_portal(&mut server, idx, block);
     let (_, _, x, y, z, _, _) = player_info(&mut server, idx);
     let at = (x, y, z);
-    for _ in 0..3 {
-        client_tick(&mut server, idx, at);
+    // (an end portal sends the player away at the first touch: it dies in the very tick it steps in, before that first move)
+    if block != 119 {
+        for _ in 0..3 {
+            client_tick(&mut server, idx, at);
+        }
+        let before = player_info(&mut server, idx);
+        assert!(before.5, "the player stands in the nether portal: {before:?}");
     }
-    let before = player_info(&mut server, idx);
-    assert!(before.5 || block == 119, "the player stands in the nether portal: {before:?}");
     let t = server.net().ticks + 1;
     assert!(server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
     for _ in 0..wait {
