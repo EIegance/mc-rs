@@ -209,6 +209,18 @@ pub fn apply_column(world: &mut World, p: &WorldChunks, i: usize) -> Result<Chun
 /// Column `i` of a bulk packet whose `Chunk` the decoder thread built (`built`, for the world `env` described): when the world does not have the
 /// column and still is that world, the finished chunk goes in - the state is the one `apply_column` makes - else the column is done the old way.
 pub fn insert_column(world: &mut World, p: &WorldChunks, i: usize, built: Option<Chunk>, env: super::chunk_decode::Env) -> Result<ChunkEvent, String> {
+    insert_column_lit(world, p, i, built, None, env)
+}
+
+/// [`insert_column`] with the column's first client light (`lit`), made by the decoder thread for the chunk it built.
+pub fn insert_column_lit(
+    world: &mut World,
+    p: &WorldChunks,
+    i: usize,
+    built: Option<Chunk>,
+    lit: Option<crate::client_light::LightChunk>,
+    env: super::chunk_decode::Env,
+) -> Result<ChunkEvent, String> {
     let Some(mut chunk) = built else { return apply_column(world, p, i) };
     let (cx, cz) = (chunk.x, chunk.z);
     let now = super::chunk_decode::Env { has_sky: world.has_sky_light, bounds: world.bounds() };
@@ -222,7 +234,7 @@ pub fn insert_column(world: &mut World, p: &WorldChunks, i: usize, built: Option
     }
     world.insert_chunk(chunk);
     crate::frame_log::count("#chunks_in", 1);
-    crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded(world, cx, cz));
+    crate::frame_log::span("chunk_light", || crate::client_light::on_chunk_loaded_with(world, cx, cz, lit));
     Ok(ChunkEvent::Loaded(cx, cz))
 }
 

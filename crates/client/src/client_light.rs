@@ -80,7 +80,7 @@ fn column_height(c: &Chunk, lx: i32, lz: i32) -> u16 {
 impl LightChunk {
     /// A chunk's overlay before any light flows: sky light 15 from each column's height up (none in a dimension without sky),
     /// nothing else.
-    fn new(c: &Chunk, has_sky: bool) -> Self {
+    pub(crate) fn new(c: &Chunk, has_sky: bool) -> Self {
         let mut heights = [0u16; 256];
         for lz in 0..16 {
             for lx in 0..16 {
@@ -270,6 +270,11 @@ impl LightMap {
 
     /// A chunk arrived (or was sent again): `blocks` holds it. Returns the sections whose light changed (the chunk's own included).
     pub fn chunk_loaded(&mut self, blocks: &ChunkMap<Chunk>, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
+        self.chunk_loaded_with(blocks, cx, cz, None)
+    }
+
+    /// [`Self::chunk_loaded`] with the chunk's first light (`LightChunk::new` of its blocks, made on the decoder thread: C7 `chunk_prep_thread`).
+    pub fn chunk_loaded_with(&mut self, blocks: &ChunkMap<Chunk>, cx: i32, cz: i32, prepared: Option<LightChunk>) -> Vec<(i32, i32, i32)> {
         let Some(c) = blocks.get(&(cx, cz)) else { return Vec::new() };
         // WG-D6: the overlay covers the core band only; a chunk with bands is drawn with the light the server sent (readers find no entry)
         if c.ext.is_some() {
@@ -285,7 +290,16 @@ impl LightMap {
             r.run(&mut g);
             touched = g.touched;
         }
-        self.chunks.insert((cx, cz), LightChunk::new(c, self.has_sky));
+        let first = match prepared {
+            // (the revision is the one this thread would have drawn: a number no overlay chunk has had)
+            Some(mut l) => {
+                l.rev = fresh_rev();
+                crate::frame_log::count("#chunk_prelit", 1);
+                l
+            }
+            None => LightChunk::new(c, self.has_sky),
+        };
+        self.chunks.insert((cx, cz), first);
         let mut r = Relighter::new();
         let mut g = Grid { blocks, map: self, touched };
         r.chunk_loaded(&mut g, cx, cz);
@@ -417,7 +431,7 @@ thread_local! {
 }
 
 /// Test builds: sets this thread's option (see `OPTION_HERE`).
-#[cfg(all(test, feature = "perf-layer"))]
+#[cfg(test)]
 pub(crate) fn set_option_here(on: Option<bool>) {
     OPTION_HERE.with(|c| c.set(on));
 }
@@ -549,11 +563,22 @@ fn blocks_at(chunks: &ChunkMap<Chunk>, x: i32, y: i32, z: i32) -> Option<i32> {
 
 /// Chunk (cx, cz) was written into the world (a chunk packet).
 pub fn on_chunk_loaded(world: &mut World, cx: i32, cz: i32) {
+    on_chunk_loaded_with(world, cx, cz, None);
+}
+
+/// [`on_chunk_loaded`] with the chunk's first light made beforehand (`prepare_chunk`, on the decoder thread).
+pub fn on_chunk_loaded_with(world: &mut World, cx: i32, cz: i32, prepared: Option<LightChunk>) {
     if !enabled() {
         return;
     }
-    let dirty = with_map(world, |m| m.chunk_loaded(world.chunk_map(), cx, cz));
+    let dirty = with_map(world, |m| m.chunk_loaded_with(world.chunk_map(), cx, cz, prepared));
     mark(world, dirty);
+}
+
+/// The first light of a new chunk, when the overlay is on and would make it (`None`: the option is off, or a chunk with bands has no overlay). A pure
+/// function of the chunk's blocks and the sky: the decoder thread makes it while the chunk is built.
+pub fn prepare_chunk(c: &Chunk, has_sky: bool) -> Option<LightChunk> {
+    (enabled() && c.ext.is_none()).then(|| LightChunk::new(c, has_sky))
 }
 
 /// Chunk (cx, cz) was removed from the world.

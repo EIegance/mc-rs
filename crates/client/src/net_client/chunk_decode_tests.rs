@@ -113,7 +113,7 @@ fn old_and_new(has_sky: bool, dimension: i32, bounds: Option<WorldBounds>, build
     let env_now = Env { has_sky: new.has_sky_light, bounds: new.bounds() };
     let old_events = apply_chunks(&mut old, &p).expect("the old way");
     let body = wire(&p)[1..].to_vec();
-    let Ok(Decoded::Bulk { p: q, mut built, env }) = decode(56, &body, build_for.unwrap_or(env_now)) else { panic!("a bulk packet") };
+    let Ok(Decoded::Bulk { p: q, mut built, env, .. }) = decode(56, &body, build_for.unwrap_or(env_now)) else { panic!("a bulk packet") };
     let mut events = Vec::new();
     for (i, column) in built.iter_mut().enumerate() {
         events.push(insert_column(&mut new, &q, i, column.take(), env).expect("a column"));
@@ -170,7 +170,7 @@ fn a_column_the_world_has_already_is_rewritten_in_place() {
     apply_chunks(&mut old, &p).unwrap();
     let body = wire(&p)[1..].to_vec();
     let env = Env { has_sky: true, bounds: WorldBounds::VANILLA };
-    let Ok(Decoded::Bulk { p: q, mut built, env }) = decode(56, &body, env) else { panic!("a bulk packet") };
+    let Ok(Decoded::Bulk { p: q, mut built, env, .. }) = decode(56, &body, env) else { panic!("a bulk packet") };
     for (i, column) in built.iter_mut().enumerate() {
         insert_column(&mut new, &q, i, column.take(), env).unwrap();
     }
@@ -357,4 +357,44 @@ fn a_bulk_packet_whose_data_does_not_inflate_ends_the_connection() {
     let ev = remote.tick(&mut world);
     assert!(world.chunk(0, 0).is_none());
     assert!(ev.iter().any(|e| matches!(e, Event::Disconnected(_))), "the connection ended");
+}
+
+/// C7 (`chunk_prep_thread`): the client relight's first light of a column, made by the decoder, is the one the main thread makes when the chunk goes in:
+/// the overlay holds the same light and heights everywhere, and the same sections are marked.
+#[test]
+fn the_first_light_the_decoder_makes_is_the_one_the_main_thread_makes() {
+    use super::chunks::insert_column_lit;
+    use crate::client_light;
+    for has_sky in [true, false] {
+        client_light::set_option_here(Some(true));
+        client_light::reset(has_sky);
+        let src = source(has_sky);
+        let p = bulk(&src, &COLS);
+        let mut old = client(has_sky, 0);
+        apply_chunks(&mut old, &p).expect("the old way");
+        let a = client_light::window(0, 0, 0, 15).expect("an overlay");
+        client_light::reset(has_sky);
+        let mut new = client(has_sky, 0);
+        let env_now = Env { has_sky, bounds: new.bounds() };
+        let body = wire(&p)[1..].to_vec();
+        let Ok(Decoded::Bulk { p: q, mut built, mut lit, env }) = decode(56, &body, env_now) else { panic!("a bulk packet") };
+        assert!(lit.iter().all(Option::is_some), "the decoder made the light of every column");
+        for (i, column) in built.iter_mut().enumerate() {
+            insert_column_lit(&mut new, &q, i, column.take(), lit[i].take(), env).expect("a column");
+        }
+        let b = client_light::window(0, 0, 0, 15).expect("an overlay");
+        for x in -16..48 {
+            for z in -16..48 {
+                for y in 0..256 {
+                    assert_eq!(a.cell(x, y, z), b.cell(x, y, z), "light at {x} {y} {z} (sky {has_sky})");
+                }
+            }
+        }
+        assert_eq!(old.light_dirty, new.light_dirty, "the same sections are marked for the light");
+        // the overlay off: nothing is prepared, and the chunks still go in
+        client_light::set_option_here(Some(false));
+        let Ok(Decoded::Bulk { lit, .. }) = decode(56, &body, env_now) else { panic!("a bulk packet") };
+        assert!(lit.iter().all(Option::is_none));
+        client_light::set_option_here(None);
+    }
 }

@@ -374,6 +374,14 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_NET_DECODE_THREAD"])
         .hint("Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
+    tog("toroidal_window", Performance, "Toroidal Window", "on", Live)
+        .env(&["MC_TOROIDAL_WINDOW"])
+        .hint("Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running.")
+        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("chunk_prep_thread", Performance, "Chunk Prep Thread", "on", NextWorld)
+        .env(&["MC_CHUNK_PREP_THREAD"])
+        .hint("What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive.")
+        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")

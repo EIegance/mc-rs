@@ -41,7 +41,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 47] = [
+pub const KEYS: [&str; 49] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -62,6 +62,8 @@ pub const KEYS: [&str; 47] = [
     "chunk_send_rate",
     "local_chunks_raw",
     "net_decode_thread",
+    "toroidal_window",
+    "chunk_prep_thread",
     "far_chunks",
     "announce_achievements",
     "stats_survival_only",
@@ -147,6 +149,12 @@ pub struct ExtOptions {
     /// C5 (`net_decode_thread`, not vanilla, default on): the packets of the server are parsed on a thread of their own and the game only applies them
     /// (same packets, same order, same tick). Read when the connection opens. Off parses them on the main thread, twice, as before.
     pub net_decode_thread: bool,
+    /// C7 (`toroidal_window`, not vanilla, default on): moving the camera gives only the window's entering columns and rows another origin (the
+    /// slots are indexed by chunk coordinates modulo the window), instead of the scan of every slot. The same slots, the same order. Live.
+    pub toroidal_window: bool,
+    /// C7 (`chunk_prep_thread`, not vanilla, default on): what is a pure function of a chunk's bytes (the client relight's first light of the column)
+    /// is made on the decoder thread; the game only puts the finished chunk in. Read when the connection opens. Off makes it where the chunk goes in.
+    pub chunk_prep_thread: bool,
     /// Far Chunks (SRV-RD, `far_chunks`, default on): a server (or the single-player server) with a far ring sends the saved chunks past its view
     /// distance, up to this client's render distance; they are drawn, never simulated. Off lists no channel and the single-player server runs no ring.
     pub far_chunks: bool,
@@ -240,6 +248,8 @@ impl Default for ExtOptions {
             chunk_send_rate: 0,
             local_chunks_raw: true,
             net_decode_thread: true,
+            toroidal_window: true,
+            chunk_prep_thread: true,
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
@@ -312,6 +322,8 @@ impl ExtOptions {
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "local_chunks_raw" => on_off(self.local_chunks_raw),
             "net_decode_thread" => on_off(self.net_decode_thread),
+            "toroidal_window" => on_off(self.toroidal_window),
+            "chunk_prep_thread" => on_off(self.chunk_prep_thread),
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
@@ -378,6 +390,8 @@ impl ExtOptions {
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
             "net_decode_thread" => parse_bool(value).map(|v| self.net_decode_thread = v).is_some(),
+            "toroidal_window" => parse_bool(value).map(|v| self.toroidal_window = v).is_some(),
+            "chunk_prep_thread" => parse_bool(value).map(|v| self.chunk_prep_thread = v).is_some(),
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
@@ -539,6 +553,12 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     if let Some(on) = env("MC_NET_DECODE_THREAD").and_then(|e| parse_bool(&e)) {
         o.net_decode_thread = on;
     }
+    if let Some(on) = env("MC_TOROIDAL_WINDOW").and_then(|e| parse_bool(&e)) {
+        o.toroidal_window = on;
+    }
+    if let Some(on) = env("MC_CHUNK_PREP_THREAD").and_then(|e| parse_bool(&e)) {
+        o.chunk_prep_thread = on;
+    }
     if let Some(e) = env("MC_FAR_CHUNKS") {
         o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
@@ -616,6 +636,16 @@ pub fn current() -> ExtOptions {
 /// The options this run started with (what waits for a restart or the next world is measured against them).
 pub fn start() -> ExtOptions {
     with_state(|s| s.start)
+}
+
+/// C7 Toroidal Window (`toroidal_window`): the render window re-targets only the entering columns when the camera moves.
+pub fn toroidal_window() -> bool {
+    current().toroidal_window
+}
+
+/// C7 Chunk Prep Thread (`chunk_prep_thread`): the pure part of a chunk's light is made on the decoder thread.
+pub fn chunk_prep_thread() -> bool {
+    current().chunk_prep_thread
 }
 
 /// Survival Pick Block (`survival_pick_block`): the middle click in survival and adventure brings the picked item from the main inventory.
@@ -827,6 +857,8 @@ mod tests {
             chunk_send_rate: 20,
             local_chunks_raw: false,
             net_decode_thread: false,
+            toroidal_window: false,
+            chunk_prep_thread: false,
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
@@ -1131,6 +1163,8 @@ taau_sharpness=30");
             want.item_model_fix = true;
             want.local_chunks_raw = true;
             want.net_decode_thread = true;
+            want.toroidal_window = true;
+            want.chunk_prep_thread = true;
             want.survival_pick_block = true;
             // (nor `directional_music`: off unless the file says so)
             want.directional_music = false;
