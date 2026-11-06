@@ -463,6 +463,41 @@ mod tests {
         assert_eq!(crate::backport_blocks::render(20).map(|r| r.render_layer), Some(0), "glass keeps pass 0");
     }
 
+    /// Every face of a lone glass block is laid out as `ctm_face_axes` says: the texture's left edge (u_min) is on the `left` side and its top (v_min)
+    /// on the `up` side, so a tile's LEFT / RIGHT / UP / DOWN bits land on the right edges of the face (no border left on the joined side).
+    #[test]
+    fn every_glass_face_runs_its_texture_the_way_the_connected_tile_assumes() {
+        let (a, c) = (atlas(CtmLevel::Glass), colors());
+        let w = Cells([((0, 0, 0), 20)].into_iter().collect());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        assert!(r.tesselate_in_world(20, 0, 0, 0));
+        let data = r.tess.take().data;
+        let s = a.sprite("glass");
+        assert_eq!(data.len() / 8, 24);
+        for (qi, q) in data.chunks(32).enumerate() {
+            let vs: Vec<([f64; 3], f32, f32)> = q.chunks(8).map(|v| ([f32::from_bits(v[0]) as f64, f32::from_bits(v[1]) as f64, f32::from_bits(v[2]) as f64], f32::from_bits(v[3]), f32::from_bits(v[4]))).collect();
+            // the face: the axis the quad is flat on and which side of the block
+            let axis = (0..3).find(|&k| vs.iter().all(|v| (v.0[k] - vs[0].0[k]).abs() < 1e-6)).unwrap();
+            let face = match (axis, vs[0].0[axis] > 0.5) {
+                (1, false) => 0,
+                (1, true) => 1,
+                (2, false) => 2,
+                (2, true) => 3,
+                (0, false) => 4,
+                _ => 5,
+            };
+            let (left, up) = BlockRenderer::<Cells>::ctm_face_axes(face);
+            let dot = |v: &[f64; 3], d: (i32, i32, i32)| (v[0] - 0.5) * d.0 as f64 + (v[1] - 0.5) * d.1 as f64 + (v[2] - 0.5) * d.2 as f64;
+            for v in &vs {
+                // u_min is on the left edge, u_max on the right; v_min is the top
+                assert_eq!(dot(&v.0, left) > 0.0, (v.1 - s.u_min()).abs() < 1e-6, "quad {qi} (face {face}): u runs the wrong way");
+                assert!((v.1 - s.u_min()).abs() < 1e-6 || (v.1 - s.u_max()).abs() < 1e-6);
+                assert_eq!(dot(&v.0, up) > 0.0, (v.2 - s.v_min()).abs() < 1e-6, "quad {qi} (face {face}): v runs the wrong way");
+            }
+        }
+    }
+
     /// An atlas with `glass`, the red and blue stained glass sprites and their tiles, as stitched with `level` and `bp_stained_glass` on.
     fn stained_atlas(level: CtmLevel) -> Atlas {
         let mut names = vec!["glass".to_string(), "bp_glass_red".to_string(), "bp_glass_blue".to_string()];
