@@ -114,7 +114,7 @@ fn scenario(start_dim: i32, block: i32, wait: usize, expect_travel: bool) {
         let zero_health = sent[last_respawn..].iter().any(|s| {
             s.id == 8 && s.bytes.as_ref().is_some_and(|b| b.len() >= 4 && f32::from_be_bytes([b[0], b[1], b[2], b[3]]) <= 0.0)
         });
-        assert!(zero_health, "health 0 follows the respawn packet of the world change: {:?}", sent[last_respawn..].iter().map(|s| s.id).collect::<Vec<_>>());
+        assert!(zero_health, "health 0 follows the respawn packet of the world change: {:?}", sent[last_respawn..].iter().filter(|s| s.id == 8).map(|s| s.bytes.clone()).collect::<Vec<_>>());
     }
     let responses_before = count_sent(&mut server, idx, 9);
     let t = server.net().ticks + 1;
