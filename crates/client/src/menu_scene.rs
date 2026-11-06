@@ -155,10 +155,10 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             open.menu.client = true;
             open.menu.grid[0] = Some(mc_core::item::ItemStack::new(mc_core::custom_art::BLANK_DISC, 1, 0));
             {
-                // (the hotbar holds one written disc of each pattern, to see the item drawn)
+                // (the hotbar and the inventory's first row hold one written disc of each pattern, to see the item drawn)
                 let mut p = player.borrow_mut();
                 for i in 0..mc_core::custom_art::tag::DISC_PATTERNS {
-                    let look = mc_core::custom_art::tag::DiscLook::new(i as i32, 1 + 3 * i as i32, 15 - 2 * i as i32);
+                    let look = mc_core::custom_art::tag::DiscLook::new(i as i32, (1 + 3 * i as i32) % 16, (15 - 2 * i as i32).rem_euclid(16));
                     let tag = mc_core::custom_art::tag::DiscTag { hash: "0".repeat(64), title: format!("Disc {i}"), author: "Oracle".into(), seconds: 60, signal: 1, look };
                     p.inv.items[i as usize] = Some(tag.to_stack());
                 }

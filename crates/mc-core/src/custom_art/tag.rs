@@ -3,7 +3,9 @@
 //! - Custom Painting: `Hash` (string, the sha256 of the stored PNG, 64 lowercase hex digits), `W`, `H` (ints, blocks), `Title`, `Author`, `Clear` (int 1 for a transparent
 //!   painting, absent otherwise).
 //! - Custom Disc: `Hash` (the Ogg), `Title`, `Author`, `Seconds` (int), `Signal` (int, 1..=15, the jukebox's comparator output), and its look
-//!   (LATHE-COLORS): `Pattern` (int, 0..[`DISC_PATTERNS`]), `ColorA`, `ColorB` (ints, dye damage values 0..=15); a disc without them has the default look.
+//!   (DISC-LOOK-VANILLA): `LookV` (int, [`LOOK_VERSION`]), `Pattern` (int, 0..[`DISC_PATTERNS`]: the label design of one of the twelve vanilla records, in
+//!   [`DISC_PATTERN_NAMES`] order), `ColorA`, `ColorB` (ints, dye damage values 0..=15). A disc without them has the default look. A disc from before
+//!   `LookV` (LATHE-COLORS: five invented patterns) keeps its colours and gets the default label ([`OLD_LOOK_PATTERN`]).
 //!
 //! Everything that came from a player is cleaned on the way in (`Title`, `Author`: no control or `§` characters, 32 characters at most), and a tag that
 //! fails its checks reads as `None` (the item is then an empty canvas / silent disc), never as a panic.
@@ -22,8 +24,14 @@ pub const SIGNAL_MIN: i32 = 1;
 pub const SIGNAL_MAX: i32 = 15;
 pub const SIGNAL_DEFAULT: i32 = 1;
 
-/// The disc patterns the Disc Lathe offers (`client::disc_texture` draws them): label, rings, grooves, halves, stripe.
-pub const DISC_PATTERNS: u8 = 5;
+/// The disc patterns the Disc Lathe offers: the label designs of the twelve vanilla records (`client::disc_texture` takes them from the `record_<name>` textures).
+pub const DISC_PATTERNS: u8 = 12;
+/// The patterns' names: the vanilla records' texture names, in the order of the record ids (2256..=2267).
+pub const DISC_PATTERN_NAMES: [&str; DISC_PATTERNS as usize] = ["13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait"];
+/// The version of the look in the tag (`LookV`). Version 1 (no key) had five invented patterns; its pattern numbers mean nothing now.
+pub const LOOK_VERSION: i32 = 2;
+/// The label a disc of the old look version gets (record "13", the first design).
+pub const OLD_LOOK_PATTERN: u8 = 0;
 /// The dye colours of a disc, by dye damage value (`ItemDye.dyeColors`: 0 ink black .. 15 bone meal white), as 0xRRGGBB.
 pub const DYE_RGB: [u32; 16] = [
     0x1e1b1b, 0xb3312c, 0x3b511a, 0x51301a, 0x253192, 0x7b2fbe, 0x287697, 0xababab, 0x434343, 0xd88198, 0x41cd34, 0xdecf2a, 0x6689d3, 0xc354cd, 0xeb8844, 0xf0f0f0,
@@ -173,6 +181,7 @@ impl DiscTag {
         c.put("Seconds", Nbt::Int(self.seconds));
         c.put("Signal", Nbt::Int(self.signal));
         let look = self.look.clamped();
+        c.put("LookV", Nbt::Int(LOOK_VERSION));
         c.put("Pattern", Nbt::Int(look.pattern as i32));
         c.put("ColorA", Nbt::Int(look.color_a as i32));
         c.put("ColorB", Nbt::Int(look.color_b as i32));
@@ -188,7 +197,9 @@ impl DiscTag {
         }
         let signal = c.get_int("Signal").unwrap_or(SIGNAL_DEFAULT).clamp(SIGNAL_MIN, SIGNAL_MAX);
         let d = DiscLook::default();
-        let look = DiscLook::new(c.get_int("Pattern").unwrap_or(d.pattern as i32), c.get_int("ColorA").unwrap_or(d.color_a as i32), c.get_int("ColorB").unwrap_or(d.color_b as i32));
+        // (a disc of the first look version has no `LookV`: its pattern number is one of the five old ones, which are gone)
+        let pattern = if c.get_int("LookV").is_some_and(|v| v >= LOOK_VERSION) { c.get_int("Pattern").unwrap_or(d.pattern as i32) } else { OLD_LOOK_PATTERN as i32 };
+        let look = DiscLook::new(pattern, c.get_int("ColorA").unwrap_or(d.color_a as i32), c.get_int("ColorB").unwrap_or(d.color_b as i32));
         Some(Self { hash, title: text(c, "Title"), author: text(c, "Author"), seconds, signal, look })
     }
 

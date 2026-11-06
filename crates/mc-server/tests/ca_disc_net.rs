@@ -202,6 +202,8 @@ fn the_disc_lathe_writes_a_blank_disc_into_a_custom_disc() {
     let tag = DiscTag::from_stack(&out).expect("its tag");
     assert_eq!(tag, DiscTag { hash: ch::hex(&HASH), title: "Night cSong".into(), author: "lathe".into(), seconds: 3, signal: 5, look: LOOK });
     assert_eq!(custom_art::jukebox_signal(&out), 5);
+    // (DISC-LOOK-VANILLA: the look is stored with its version, so a later look change can tell this disc from the older five-pattern ones)
+    assert_eq!(out.nbt.as_ref().and_then(|t| t.get_compound(custom_art::tag::KEY)).and_then(|c| c.get_int("LookV")), Some(custom_art::tag::LOOK_VERSION));
     assert!(since(&mut server, idx, from).iter().any(|(id, _)| *id == 103), "the output slot is sent");
     // another blank disc in (the rest back); the output is full: refused
     click(&mut server, idx, 29);

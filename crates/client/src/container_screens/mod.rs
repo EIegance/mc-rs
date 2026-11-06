@@ -5,6 +5,7 @@
 //! constructor), background and labels.
 
 pub mod anvil;
+pub mod art_panel;
 pub mod beacon;
 pub mod brewing_stand;
 pub mod chest;

@@ -92,15 +92,15 @@ static LATHE_GUI: ItemGui = block_item!(DISC_LATHE, "jukebox_top", "tile.ca.disc
 static PAINTING_GUI: ItemGui = flat_item!(CUSTOM_PAINTING, "painting", 0xb0d8ffu32, 15, 64, "item.ca.customPainting.name");
 static BLANK_GUI: ItemGui = flat_item!(BLANK_DISC, "record_13", 0x606060u32, 15, 64, "item.ca.blankDisc.name");
 
-/// LATHE-COLORS: the Custom Disc's entry for a look: two layers (`disc_texture`: the pattern's vinyl and A regions, then its B regions) tinted by the two dyes.
-/// Built once per (pattern, A, B) (at most 5 x 16 x 16 entries).
+/// DISC-LOOK-VANILLA: the Custom Disc's entry for a look: two layers (`disc_texture`: the vanilla record with its label in colour A, untinted; then the label's
+/// B group) the second tinted by dye B. Built once per (pattern, A, B) (at most 12 x 16 x 16 entries).
 pub fn disc_gui_for(look: DiscLook) -> &'static ItemGui {
     static CACHE: OnceLock<Mutex<HashMap<DiscLook, &'static ItemGui>>> = OnceLock::new();
     let look = look.clamped();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     cache.entry(look).or_insert_with(|| {
-        let (a, b) = look.rgb();
-        let [la, lb] = crate::disc_texture::SPRITES[look.pattern as usize];
+        let (_, b) = look.rgb();
+        let [la, lb] = crate::disc_texture::sprite_names(look);
         Box::leak(Box::new(ItemGui {
             id: CUSTOM_DISC,
             meta: 0,
@@ -111,7 +111,7 @@ pub fn disc_gui_for(look: DiscLook) -> &'static ItemGui {
             is_3d: false,
             layered: true,
             sprite: [Some(la), Some(lb)],
-            tint: [a as i32, b as i32],
+            tint: [0xFFFFFF, b as i32],
             max_size: 1,
             max_damage: 0,
             tooltip: &["\u{e000}item.ca.customDisc.name\u{e001}\u{e004}"],
@@ -233,15 +233,15 @@ mod tests {
             assert_eq!(g.max_size, mc_core::item::by_id(id).unwrap().max_stack_size, "{id}");
         }
         assert!(block_gui(EASEL).is_some() && block_gui(DISC_LATHE).is_some() && block_gui(CUSTOM_DISC).is_none());
-        // a Custom Disc stack takes the look of its tag: layered, the pattern's two sprites, the two dye colours as tints
+        // a Custom Disc stack takes the look of its tag: layered, the pattern's two sprites; layer 0 (the record with colour A baked in) is not tinted, layer 1 by dye B
         let look = DiscLook { pattern: 3, color_a: 1, color_b: 14 };
         let stack = DiscTag { hash: "0".repeat(64), title: String::new(), author: String::new(), seconds: 10, signal: 1, look }.to_stack();
         let g = disc_gui(&stack);
         assert!(g.layered && g.atlas == 1 && !g.is_3d);
-        assert_eq!(g.sprite, [Some("ca_disc_3_a"), Some("ca_disc_3_b")]);
-        assert_eq!(g.tint, [0xb3312c, 0xeb8844]);
+        assert_eq!(g.sprite, [Some("ca_disc_3_a1"), Some("ca_disc_3_b")]);
+        assert_eq!(g.tint, [0xFFFFFF, 0xeb8844]);
         assert!(std::ptr::eq(g, disc_gui_for(look)), "built once");
-        assert_eq!(disc_gui(&mc_core::item::ItemStack::new(CUSTOM_DISC, 1, 0)).sprite[0], Some("ca_disc_0_a"), "no tag: the default look");
+        assert_eq!(disc_gui(&mc_core::item::ItemStack::new(CUSTOM_DISC, 1, 0)).sprite[0], Some("ca_disc_0_a12"), "no tag: the default look");
         assert!(item_gui(2403).is_none() && lang_default("tile.ca.nothing.name").is_none());
     }
 
