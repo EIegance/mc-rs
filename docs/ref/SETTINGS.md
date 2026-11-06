@@ -81,7 +81,7 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
 | `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
 | `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
-| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) is put into the world over several frames instead of one; the same chunks in the same order. |
+| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |

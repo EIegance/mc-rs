@@ -388,7 +388,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     tog("chunk_apply_cap", Optimisations, "Chunk Apply Cap", "on", Live)
         .env(&["MC_CHUNK_APPLY_CAP"])
-        .hint("A burst of received chunks (a teleport) is put into the world over several frames instead of one; the same chunks in the same order.")
+        .hint("A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
