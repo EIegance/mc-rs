@@ -298,6 +298,80 @@ mod tests {
         assert!(v.iter().all(|&p| p == 0x80112233), "all joined: the tint everywhere");
     }
 
+    /// A tile of distinct pixels (every pixel tells where it came from), `w` x `w`.
+    fn noisy(w: usize) -> Vec<u32> {
+        (0..w * w).map(|i| 0x8000_0000 | ((i as u32).wrapping_mul(2654435761u32) >> 8)).collect()
+    }
+
+    fn mirror_x(t: &[u32], w: usize) -> Vec<u32> {
+        (0..w * w).map(|i| t[(i / w) * w + (w - 1 - i % w)]).collect()
+    }
+
+    fn mirror_y(t: &[u32], w: usize) -> Vec<u32> {
+        (0..w * w).map(|i| t[(w - 1 - i / w) * w + i % w]).collect()
+    }
+
+    /// The key seen in a mirror: left and right (or up and down) swap, and so do the corners.
+    fn mirror_key(k: u8, horizontal: bool) -> u8 {
+        let bit = |b: u8| k & b != 0;
+        let (l, r, u, d, ul, ur, dl, dr) = (bit(LEFT), bit(RIGHT), bit(UP), bit(DOWN), bit(DOT_UL), bit(DOT_UR), bit(DOT_DL), bit(DOT_DR));
+        let f = |on: bool, b: u8| if on { b } else { 0 };
+        if horizontal {
+            f(r, LEFT) | f(l, RIGHT) | f(u, UP) | f(d, DOWN) | f(ur, DOT_UL) | f(ul, DOT_UR) | f(dr, DOT_DL) | f(dl, DOT_DR)
+        } else {
+            f(l, LEFT) | f(r, RIGHT) | f(d, UP) | f(u, DOWN) | f(dl, DOT_UL) | f(dr, DOT_UR) | f(ul, DOT_DL) | f(ur, DOT_DR)
+        }
+    }
+
+    /// The tiles have no preferred side: the tile of the mirror image is the mirror image of the tile, for all 47 keys, plain and filled, on a
+    /// 16 and a 32 pixel tile (a border that is one pixel wider on the right than on the left shows as a mismatch here).
+    #[test]
+    fn the_tiles_are_symmetric_left_to_right_and_top_to_bottom() {
+        for w in [16usize, 32] {
+            let t = noisy(w);
+            let (tx, ty) = (mirror_x(&t, w), mirror_y(&t, w));
+            for k in valid_keys() {
+                for fill in [false, true] {
+                    let make = |src: &[u32], k: u8| if fill { make_variant_filled(src, w as i32, k) } else { make_variant(src, w as i32, k) };
+                    assert_eq!(make(&tx, mirror_key(k, true)), mirror_x(&make(&t, k), w), "w {w} key {k:02x} fill {fill}: left / right");
+                    assert_eq!(make(&ty, mirror_key(k, false)), mirror_y(&make(&t, k), w), "w {w} key {k:02x} fill {fill}: top / bottom");
+                }
+            }
+        }
+    }
+
+    /// A joined side keeps none of the sprite's border pixels (the border ring is `w / 16` pixels), whatever the tile.
+    #[test]
+    fn a_joined_side_has_no_border_pixel_left_but_the_corner_dots() {
+        for w in [16usize, 32, 64] {
+            let b = w / 16;
+            let t = noisy(w);
+            for k in valid_keys() {
+                for fill in [false, true] {
+                    let v = if fill { make_variant_filled(&t, w as i32, k) } else { make_variant(&t, w as i32, k) };
+                    for y in 0..w {
+                        for x in 0..w {
+                            let corner = (x < b || x >= w - b) && (y < b || y >= w - b);
+                            let on_joined = (x < b && k & LEFT != 0) || (x >= w - b && k & RIGHT != 0) || (y < b && k & UP != 0) || (y >= w - b && k & DOWN != 0);
+                            if on_joined && !corner {
+                                // (a joined edge pixel is transparent, or the tint taken from the pixel beside it inside the ring)
+                                if fill {
+                                    assert_ne!(v[y * w + x], t[y * w + x], "w {w} key {k:02x}: ({x}, {y}) kept its border");
+                                } else {
+                                    assert_eq!(v[y * w + x], 0, "w {w} key {k:02x}: ({x}, {y}) kept its border");
+                                }
+                            }
+                            // the pixels inside the ring are never touched
+                            if (b..w - b).contains(&x) && (b..w - b).contains(&y) {
+                                assert_eq!(v[y * w + x], t[y * w + x]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_the_stained_glass_colours_are_filled_tints() {
         assert!(is_filled("bp_glass_blue") && is_filled("bp_glass_light_blue"));

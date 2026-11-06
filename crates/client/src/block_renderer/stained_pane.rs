@@ -12,6 +12,8 @@ const LO: f64 = 7.0 / 16.0;
 const HI: f64 = 9.0 / 16.0;
 /// The columns / rows of the pane's footprint: the arm on one side, the post, the arm on the other.
 const CUTS: [f64; 4] = [0.0, LO, HI, 1.0];
+/// How far the top and bottom strips lie beyond the block, as in 1.6.4 (the block above or below may be a pane with a face there).
+pub(super) const STRIP_LIFT: f64 = 0.01;
 
 impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// The pane at (x, y, z) with its arms `[north, south, west, east]`. `top` / `bottom`: the strips on the pane's top and bottom are drawn.
@@ -29,6 +31,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         filled[2][1] = e;
         let (xd, yd, zd) = (x as f64, y as f64, z as f64);
         let (ytop, ybot) = (yd + 1.0, yd);
+        // (the strips lie `STRIP_LIFT` beyond the block; the walls reach up to them, so a strip's edges are the walls' edges: no seam between the top and the sides)
+        let (wtop, wbot) = (if top { ytop + STRIP_LIFT } else { ytop }, if bottom { ybot - STRIP_LIFT } else { ybot });
         let lerp = |t: &PaneTile, k: f64| t.0 + (t.2 - t.0) * k;
         // walls facing south (+z) at z = 9/16 and north (-z) at z = 7/16: the columns whose cell has no cell beside it in that direction, in runs
         for (face_south, tile) in [(true, &tiles[0]), (false, &tiles[1])] {
@@ -38,17 +42,17 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 let zz = zd + if face_south { HI } else { LO };
                 if face_south {
                     let (ul, ur) = (lerp(tile, xl), lerp(tile, xr));
-                    self.tess.vertex_uv(xd + xl, ytop, zz, ul, tile.3);
-                    self.tess.vertex_uv(xd + xl, ybot, zz, ul, tile.4);
-                    self.tess.vertex_uv(xd + xr, ybot, zz, ur, tile.4);
-                    self.tess.vertex_uv(xd + xr, ytop, zz, ur, tile.3);
+                    self.tess.vertex_uv(xd + xl, wtop, zz, ul, tile.3);
+                    self.tess.vertex_uv(xd + xl, wbot, zz, ul, tile.4);
+                    self.tess.vertex_uv(xd + xr, wbot, zz, ur, tile.4);
+                    self.tess.vertex_uv(xd + xr, wtop, zz, ur, tile.3);
                 } else {
                     // (seen from the north the texture runs from east to west)
                     let (ul, ur) = (lerp(tile, 1.0 - xl), lerp(tile, 1.0 - xr));
-                    self.tess.vertex_uv(xd + xr, ytop, zz, ur, tile.3);
-                    self.tess.vertex_uv(xd + xr, ybot, zz, ur, tile.4);
-                    self.tess.vertex_uv(xd + xl, ybot, zz, ul, tile.4);
-                    self.tess.vertex_uv(xd + xl, ytop, zz, ul, tile.3);
+                    self.tess.vertex_uv(xd + xr, wtop, zz, ur, tile.3);
+                    self.tess.vertex_uv(xd + xr, wbot, zz, ur, tile.4);
+                    self.tess.vertex_uv(xd + xl, wbot, zz, ul, tile.4);
+                    self.tess.vertex_uv(xd + xl, wtop, zz, ul, tile.3);
                 }
             }
         }
@@ -61,16 +65,16 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 if face_east {
                     // (seen from the east the texture runs from south to north)
                     let (ul, ur) = (lerp(tile, 1.0 - zl), lerp(tile, 1.0 - zr));
-                    self.tess.vertex_uv(xx, ytop, zd + zr, ur, tile.3);
-                    self.tess.vertex_uv(xx, ybot, zd + zr, ur, tile.4);
-                    self.tess.vertex_uv(xx, ybot, zd + zl, ul, tile.4);
-                    self.tess.vertex_uv(xx, ytop, zd + zl, ul, tile.3);
+                    self.tess.vertex_uv(xx, wtop, zd + zr, ur, tile.3);
+                    self.tess.vertex_uv(xx, wbot, zd + zr, ur, tile.4);
+                    self.tess.vertex_uv(xx, wbot, zd + zl, ul, tile.4);
+                    self.tess.vertex_uv(xx, wtop, zd + zl, ul, tile.3);
                 } else {
                     let (ul, ur) = (lerp(tile, zl), lerp(tile, zr));
-                    self.tess.vertex_uv(xx, ytop, zd + zl, ul, tile.3);
-                    self.tess.vertex_uv(xx, ybot, zd + zl, ul, tile.4);
-                    self.tess.vertex_uv(xx, ybot, zd + zr, ur, tile.4);
-                    self.tess.vertex_uv(xx, ytop, zd + zr, ur, tile.3);
+                    self.tess.vertex_uv(xx, wtop, zd + zl, ul, tile.3);
+                    self.tess.vertex_uv(xx, wbot, zd + zl, ul, tile.4);
+                    self.tess.vertex_uv(xx, wbot, zd + zr, ur, tile.4);
+                    self.tess.vertex_uv(xx, wtop, zd + zr, ur, tile.3);
                 }
             }
         }
@@ -86,14 +90,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 let u = |wx: f64, wz: f64| strip.get_u(if along_z { (wx - xd) * 16.0 } else { (wz - zd) * 16.0 }) as f64;
                 let v = |wx: f64, wz: f64| strip.get_v(if along_z { (wz - zd) * 16.0 } else { (wx - xd) * 16.0 }) as f64;
                 if top {
-                    let yy = ytop + 0.01;
+                    let yy = ytop + STRIP_LIFT;
                     self.tess.vertex_uv(x0, yy, z1, u(x0, z1), v(x0, z1));
                     self.tess.vertex_uv(x1, yy, z1, u(x1, z1), v(x1, z1));
                     self.tess.vertex_uv(x1, yy, z0, u(x1, z0), v(x1, z0));
                     self.tess.vertex_uv(x0, yy, z0, u(x0, z0), v(x0, z0));
                 }
                 if bottom {
-                    let yy = ybot - 0.01;
+                    let yy = ybot - STRIP_LIFT;
                     self.tess.vertex_uv(x0, yy, z0, u(x0, z0), v(x0, z0));
                     self.tess.vertex_uv(x1, yy, z0, u(x1, z0), v(x1, z0));
                     self.tess.vertex_uv(x1, yy, z1, u(x1, z1), v(x1, z1));
