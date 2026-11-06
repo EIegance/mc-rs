@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 pub const LOAD_QUIET: Duration = Duration::from_secs(3);
 /// A chunk with a block change is voxelized again after this much quiet (a build or a fight is not re-ingested block by block).
 pub const EDIT_QUIET: Duration = Duration::from_secs(5);
+/// GP-1 R1: with the full detail ring on, a chunk beyond N - 2 is voxelized again this soon after a block or light change (the distant terrain draws it
+/// from there; the changes of the chunks inside stay at [`EDIT_QUIET`]).
+pub const RING_EDIT_QUIET: Duration = Duration::from_millis(500);
 /// Snapshots the frame thread may copy in one tick (about 10 microseconds each).
 pub const SNAPSHOTS_PER_TICK: usize = 4;
 /// The player moved this many chunks from where the save import was planned: plan it again.
@@ -112,6 +115,9 @@ pub struct LodClient {
     planned: Option<(i32, i32)>,
     distance: i32,
     cache_mb: u32,
+    /// GP-1 R1: N (chunks) of the full detail ring while it is on, and the player's chunk of the last tick.
+    ring: Option<i32>,
+    center: (i32, i32),
     /// Snapshots handed to the workers (the debug line).
     pub submitted: u64,
     /// L3: the drawing side (the view that picks and meshes sections, and the renderer's pass); None without the Vulkan terrain.
@@ -141,6 +147,8 @@ impl LodClient {
                 planned: None,
                 distance: distance_chunks as i32,
                 cache_mb,
+                ring: None,
+                center: (0, 0),
                 submitted: 0,
             }),
             Err(e) => {
@@ -168,6 +176,26 @@ impl LodClient {
         }
     }
 
+    /// GP-1 R1: the full detail ring's N (`None`: off). Changes of the chunks beyond N - 2 are voxelized again within [`RING_EDIT_QUIET`].
+    pub fn set_ring(&mut self, n: Option<i32>) {
+        self.ring = n;
+    }
+
+    /// How long a change in chunk (cx, cz) waits before its snapshot.
+    fn edit_quiet(&self, cx: i32, cz: i32) -> Duration {
+        match self.ring {
+            Some(n) if (cx - self.center.0).abs().max((cz - self.center.1).abs()) > n - 2 => RING_EDIT_QUIET,
+            _ => EDIT_QUIET,
+        }
+    }
+
+    /// The light of a block's neighbourhood changed (with the ring on, the chunk's distant terrain follows; without it light changes are not noted).
+    pub fn light_changed(&mut self, x: i32, z: i32, now: Instant) {
+        if self.ring.is_some() {
+            self.chunk_changed(x >> 4, z >> 4, now);
+        }
+    }
+
     /// A chunk packet put chunk (cx, cz) in the world.
     pub fn chunk_loaded(&mut self, cx: i32, cz: i32, now: Instant) {
         if let Some(i) = &self.ingest {
@@ -178,7 +206,8 @@ impl LodClient {
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
     pub fn chunk_changed(&mut self, cx: i32, cz: i32, now: Instant) {
-        self.pending.touch((cx, cz), now + EDIT_QUIET);
+        let quiet = self.edit_quiet(cx, cz);
+        self.pending.touch((cx, cz), now + quiet);
     }
 
     /// A block change at block column (x, z).
@@ -204,6 +233,7 @@ impl LodClient {
     /// Once a tick: snapshots of the chunks that are due go to the workers, the mip rebuild is checked, and the save import is planned when the
     /// player has moved. `center` is the player's chunk.
     pub fn tick(&mut self, world: &World, center: (i32, i32), now: Instant) {
+        self.center = center;
         let Some(ingest) = self.ingest.as_ref() else { return };
         ingest.tick_flush();
         // (the drawing side reads the notes; without it they must not pile up)
@@ -322,6 +352,34 @@ mod tests {
         d.forget((2, 2));
         d.forget((7, 7));
         assert!(d.take_due(t0() + Duration::from_secs(60), 10, (0, 0)).is_empty());
+    }
+
+    #[test]
+    fn with_the_ring_a_far_change_is_voxelized_within_half_a_second_and_a_near_one_waits() {
+        let game = tempfile::tempdir().unwrap();
+        let save = game.path().join("saves").join("w");
+        std::fs::create_dir_all(&save).unwrap();
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: save };
+        let world = world_with(&[(0, 0), (20, 0)]);
+        let mut lod = LodClient::start(&site, 0, true, 80, 256).unwrap();
+        let now = t0();
+        lod.tick(&world, (0, 0), now);
+        // without the ring both wait EDIT_QUIET
+        lod.block_changed(20 * 16, 0, now);
+        assert!(lod.pending.take_due(now + Duration::from_millis(600), 10, (0, 0)).is_empty());
+        lod.pending.forget((20, 0));
+        // with it (N 8: chunks past 6 count as far): the far one is due at 0.5 s, the near one still waits 5 s
+        lod.set_ring(Some(8));
+        lod.block_changed(20 * 16, 0, now);
+        lod.light_changed(0, 0, now);
+        lod.light_changed(3 * 16, 0, now);
+        assert_eq!(lod.pending.take_due(now + Duration::from_millis(600), 10, (0, 0)), vec![(20, 0)]);
+        assert!(lod.pending.take_due(now + Duration::from_secs(4), 10, (0, 0)).is_empty(), "inside N - 2 the quiet time is the old one");
+        assert_eq!(lod.pending.take_due(now + Duration::from_secs(6), 10, (0, 0)).len(), 2);
+        // a light change without the ring is not noted at all
+        lod.set_ring(None);
+        lod.light_changed(20 * 16, 0, now);
+        assert_eq!(lod.waiting(), 0);
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod lod_client;
 mod lod_draw;
 #[cfg(feature = "vulkan")]
 mod lod_render;
+mod lod_ring;
 #[cfg(all(test, feature = "vulkan"))]
 mod lod_shots;
 #[cfg(feature = "vulkan")]
@@ -3013,6 +3014,20 @@ impl App {
         let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
         frame_log::count("#gpu_us", gpu_us);
         flight::stage_add(flight::Stage::Gpu, gpu_us);
+        #[cfg(feature = "vulkan")]
+        {
+            if self.vk.is_some() && render_vk::emu::gpass::enabled() {
+                // (GP-0: the passes' GPU time, to the flight recorder and the frame log; read back a few frames after their frame, so compare averages
+                // with `gpu`)
+                let g = render_vk::emu::gpass::take();
+                let stages = [flight::Stage::GTerrain, flight::Stage::GLod, flight::Stage::GWater, flight::Stage::GEnt, flight::Stage::GPart];
+                const LOG: [&str; 5] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part"];
+                for ((st, us), name) in stages.into_iter().zip(g).zip(LOG) {
+                    flight::stage_add(st, us);
+                    frame_log::count(name, us);
+                }
+            }
+        }
         let limiter_at = std::time::Instant::now();
         self.limiter_wait_before_present(pace);
         flight::stage_add(flight::Stage::Limiter, limiter_at.elapsed().as_micros() as u64);

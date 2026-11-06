@@ -126,6 +126,20 @@ mod real {
         mask: Vec<u32>,
         last_tick: Option<Instant>,
         pub meshed_columns: usize,
+        /// GP-1 R1: the full detail ring as last published, and what it was made from (made again only when one of them changes).
+        ring: Option<Arc<crate::lod_ring::Ring>>,
+        ring_key: Option<RingKey>,
+        /// The cover mask last sent (the ring changes it every tick it moves; an equal one is not sent again).
+        sent_mask: Option<([i32; 2], Vec<u32>)>,
+    }
+
+    /// What a published ring was made from.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct RingKey {
+        n: i32,
+        player: (i32, i32),
+        window: (i32, i32, i32, i32),
+        ready_gen: u64,
     }
 
     /// What one tick gives the view.
@@ -139,6 +153,8 @@ mod real {
         pub served_radius: i32,
         /// The columns the renderer's window holds, `(x0, x1, z0, z1)` inclusive.
         pub window: Option<(i32, i32, i32, i32)>,
+        /// GP-1 R1: N (chunks) of the full detail ring; None with the ring off (the exact path of before).
+        pub ring_chunks: Option<i32>,
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
         pub colors: &'a Arc<crate::render_world::Colormaps>,
@@ -169,6 +185,9 @@ mod real {
                 mask: lod::new_mask(),
                 last_tick: None,
                 meshed_columns: 0,
+                ring: None,
+                ring_key: None,
+                sent_mask: None,
             })
         }
 
@@ -185,12 +204,17 @@ mod real {
             self.age = self.age.wrapping_add(1);
             self.tables(a);
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
-            let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover: cover_rect(a.window, player, a.served_radius) };
+            let cover = match a.ring_chunks {
+                Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),
+                None => cover_rect(a.window, player, a.served_radius),
+            };
+            let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
-            if self.age % MASK_EVERY == 1 {
+            let shown = self.view.stats().resident >= MIN_RESIDENT;
+            let ring_changed = self.ring_tick(a, player, shown);
+            if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
                 self.cover(a, player);
             }
-            let shown = self.view.stats().resident >= MIN_RESIDENT;
             let blocks = if shown { (p.max_distance as u32).max(16) } else { 0 };
             ACTIVE.store(blocks, Ordering::Relaxed);
             if blocks > 0 {
@@ -228,22 +252,64 @@ mod real {
             }
         }
 
-        /// The chunk columns the exact renderer has meshed, as the mask the pass discards LOD fragments by.
+        /// GP-1 R1: makes the full detail ring's snapshot again when what it depends on changed (N, the player's column, the window, a node that became
+        /// ready or stopped being so) and publishes it (`lod_ring::publish`; None with the ring off or nothing drawn yet). Returns whether the published
+        /// ring changed.
+        fn ring_tick(&mut self, a: &DrawArgs<'_>, player: (i32, i32), shown: bool) -> bool {
+            let want = match (a.ring_chunks, a.window) {
+                (Some(n), Some(window)) if shown => Some(RingKey { n, player, window, ready_gen: self.view.ready_generation() }),
+                _ => None,
+            };
+            if want == self.ring_key {
+                return false;
+            }
+            self.ring_key = want;
+            let ring = want.map(|k| {
+                let mut r = crate::lod_ring::Ring::new(k.n, k.player, k.window);
+                let (x0, x1, z0, z1) = k.window;
+                for cz in z0..=z1 {
+                    for cx in x0..=x1 {
+                        // (inside N the real terrain draws whatever the distant terrain has)
+                        if r.distance(cx, cz) > k.n && self.view.column_ready(cx, cz) {
+                            r.set_ready(cx, cz);
+                        }
+                    }
+                }
+                Arc::new(r)
+            });
+            if ring == self.ring {
+                return false;
+            }
+            let (was, now) = (self.ring.is_some(), ring.is_some());
+            self.ring = ring.clone();
+            crate::lod_ring::publish(ring);
+            if was != now {
+                let l = self.renderer.clone();
+                in_stream(move || l.set_ring(now));
+            }
+            true
+        }
+
+        /// The chunk columns the exact renderer draws, as the mask the pass discards LOD fragments by (with the ring: the meshed columns it does not leave
+        /// to the distant terrain).
         fn cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) {
             let window = [player.0 - lod::MASK_EDGE as i32 / 2, player.1 - lod::MASK_EDGE as i32 / 2];
             self.mask.iter_mut().for_each(|w| *w = 0);
             let mut n = 0;
             if let Some((x0, x1, z0, z1)) = a.window {
-                for cz in z0.max(window[1])..=z1.min(window[1] + lod::MASK_EDGE as i32 - 1) {
-                    for cx in x0.max(window[0])..=x1.min(window[0] + lod::MASK_EDGE as i32 - 1) {
-                        if (a.meshed)(cx, cz) {
-                            lod::mask_set(&mut self.mask, window, cx, cz);
-                            n += 1;
-                        }
-                    }
-                }
+                let clipped = (x0.max(window[0]), x1.min(window[0] + lod::MASK_EDGE as i32 - 1), z0.max(window[1]), z1.min(window[1] + lod::MASK_EDGE as i32 - 1));
+                let mask = &mut self.mask;
+                crate::lod_ring::cover_columns(self.ring.as_deref(), clipped, a.meshed, |cx, cz| {
+                    lod::mask_set(mask, window, cx, cz);
+                    n += 1;
+                });
             }
             self.meshed_columns = n;
+            // (the ring moves the mask every tick: an equal one is not sent again; without it the mask goes out as it always did)
+            if self.ring.is_some() && self.sent_mask.as_ref().is_some_and(|(w, m)| *w == window && *m == self.mask) {
+                return;
+            }
+            self.sent_mask = Some((window, self.mask.clone()));
             let (l, mask) = (self.renderer.clone(), self.mask.clone());
             in_stream(move || l.set_cover(window, &mask));
         }
@@ -251,6 +317,9 @@ mod real {
 
     impl Drop for LodDraw {
         fn drop(&mut self) {
+            crate::lod_ring::publish(None);
+            let r = self.renderer.clone();
+            in_stream(move || r.set_ring(false));
             ACTIVE.store(0, Ordering::Relaxed);
             FOG_EASE.store(0, Ordering::Relaxed);
             let l = self.renderer.clone();

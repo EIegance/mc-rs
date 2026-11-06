@@ -17,7 +17,7 @@ struct Frame {
     // the same floored position as integers (the indirect path forms a section's offset in integers) and the camera's fraction
     cami: vec4<i32>,
     camf: vec4<f32>,
-    // the cover window: the lowest chunk x and z, the edge in chunks
+    // the cover window: the lowest chunk x and z, the edge in chunks, the ring flag
     win: vec4<i32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
@@ -107,6 +107,13 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     }
     p[au] = p[au] + cu * w;
     p[av] = p[av] + cv * h;
+    // GP-1 R1: with the full detail ring on (win.w), a still water surface (mc-lod mesh.rs FLAG_WATER_TOP, level 0 only) lies 1/9 of a block below the top of
+    // its block, as vanilla's fluid renderer has it: the top face, and the top edge of the side faces
+    if (frame.win.w != 0 && (q.x & 0x10000000u) != 0u) {
+        if (face == 1u || (face >= 2u && cv > 0.5)) {
+            p[1] = p[1] - 0.11111111;
+        }
+    }
     let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;
     let eye = frame.mv * vec4<f32>(rel, 1.0);
     let cl = frame.proj * eye;

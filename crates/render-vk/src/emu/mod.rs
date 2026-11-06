@@ -26,6 +26,7 @@ pub mod dry;
 pub mod flat;
 pub mod fsr;
 pub mod glenum;
+pub mod gpass;
 pub mod gpu;
 pub mod gui;
 pub mod lighting;
@@ -400,6 +401,8 @@ impl std::fmt::Debug for ScopeCtl<'_> {
 trait ScopeOps: std::fmt::Debug {
     fn end(&self);
     fn resume(&self);
+    /// GP-0: a timestamp of `pass` on the frame's command buffer.
+    fn stamp(&self, pass: gpass::Pass, begin: bool);
 }
 
 impl ScopeOps for ScopeCtl<'_> {
@@ -409,6 +412,11 @@ impl ScopeOps for ScopeCtl<'_> {
 
     fn resume(&self) {
         self.frame.borrow_mut().begin_rendering(self.device, true);
+    }
+
+    fn stamp(&self, pass: gpass::Pass, begin: bool) {
+        let f = self.frame.borrow();
+        gpass::stamp(self.device, f.ctx.cmd, f.ctx.upload_cmd, f.ctx.serial, pass, begin);
     }
 }
 
@@ -423,6 +431,13 @@ impl NativeFrame<'_> {
     /// dynamic state again.
     pub fn resume_scope(&self) {
         self.scope.resume();
+    }
+
+    /// GP-0: writes the begin (`begin`) or the end timestamp of `pass` here (the flight recorder's `g_*` columns, [`gpass::take`]); nothing while it is off.
+    pub fn stamp(&self, pass: gpass::Pass, begin: bool) {
+        if gpass::enabled() {
+            self.scope.stamp(pass, begin);
+        }
     }
 }
 

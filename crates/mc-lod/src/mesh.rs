@@ -5,7 +5,7 @@
 //! tiles it once per block over the merged rectangle.
 //!
 //! ```text
-//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..32 (0)
+//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..32 (bit 28: [`FLAG_WATER_TOP`], else 0)
 //! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (0 for an untinted face)
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
@@ -30,6 +30,13 @@ pub const FACE_EAST: u8 = 5;
 
 /// A packed quad (see the module docs).
 pub type Quad = [u32; 2];
+
+/// GP-1 R1 (flag, word 0 bit 28): the quad is a face of a still water surface voxel (level 0, nothing above it): the vertex shader lowers its top edge
+/// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`), so the water
+/// does not stand a ninth of a block too high against the real chunks.
+pub const FLAG_WATER_TOP: u32 = 1 << 28;
+/// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
+pub const WATER_DROP: f32 = 1.0 / 9.0;
 
 /// The axes of a face's rectangle: (axis along `w`, axis along `h`, normal axis); 0 = x, 1 = y, 2 = z.
 pub const fn face_axes(face: u8) -> (usize, usize, usize) {
@@ -134,7 +141,8 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
     if s.is_all_air() {
         return out;
     }
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, and bit 33 marks water)
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face)
+    let level0 = s.key.level() == 0;
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -161,7 +169,11 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
                     }
                     let st = voxel::state(a);
                     let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
-                    *cell = 1 << 32 | (table.is_water(a) as u64) << 33 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
+                    let water = table.is_water(a);
+                    // (level 0 only: a coarser voxel is many blocks high and its surface is a mip's guess; the block above, if it is in a section that is
+                    // not there, counts as open)
+                    let top = water && level0 && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
+                    *cell = 1 << 32 | (water as u64) << 33 | (top as u64) << 34 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
             }
@@ -205,7 +217,10 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
             p[au] = u as u32;
             p[av] = v as u32;
             p[an] = slice as u32;
-            let q = pack_quad(p[0], p[1], p[2], w as u32, h as u32, face, c as u16, (c >> 16) as u8, (c >> 24) as u8);
+            let mut q = pack_quad(p[0], p[1], p[2], w as u32, h as u32, face, c as u16, (c >> 16) as u8, (c >> 24) as u8);
+            if c >> 34 & 1 == 1 {
+                q[0] |= FLAG_WATER_TOP;
+            }
             if c >> 33 & 1 == 1 {
                 out.water.push(q);
             } else {
@@ -280,6 +295,9 @@ mod tests {
         let q = pack_quad(31, 0, 17, 32, 1, 5, 0xABCD, 0xF3, 200);
         assert_eq!(unpack_quad(q), (31, 0, 17, 32, 1, 5, 0xABCD, 0xF3, 200));
         assert_eq!(q[0] >> 28, 0, "the spare bits stay clear");
+        // the water flag does not disturb the fields
+        let f = [q[0] | FLAG_WATER_TOP, q[1]];
+        assert_eq!(unpack_quad(f), unpack_quad(q));
     }
 
     #[test]
@@ -366,6 +384,29 @@ mod tests {
         // the stone floor keeps its whole top (water is see-through)
         let up: Vec<_> = decoded(&m.solid).into_iter().filter(|q| q.5 == FACE_UP && q.1 == 0).collect();
         assert_eq!(up, vec![(0, 0, 0, 32, 32, FACE_UP)], "the floor shows through the water");
+    }
+
+    #[test]
+    fn a_still_water_surface_is_flagged_so_the_shader_can_lower_it_to_vanillas_height() {
+        // a pool two blocks deep on a stone floor: only the top voxel row has the surface flag, on its top and its sides
+        let s = section(|x, y, z| match (x, y, z) {
+            (_, 0, _) => v(STONE),
+            (0..=3, 1..=2, 0..=1) => v(WATER),
+            _ => 0,
+        });
+        let m = mesh(&s);
+        let flagged: Vec<_> = m.water.iter().filter(|q| q[0] & FLAG_WATER_TOP != 0).map(|&q| unpack_quad(q)).collect();
+        let plain: Vec<_> = m.water.iter().filter(|q| q[0] & FLAG_WATER_TOP == 0).map(|&q| unpack_quad(q)).collect();
+        assert!(flagged.iter().any(|q| q.5 == FACE_UP && (q.0, q.1, q.2) == (0, 2, 0)), "the top of the surface");
+        assert!(flagged.iter().all(|q| q.1 == 2), "only the voxel row with air above");
+        assert_eq!(flagged.len(), 5, "top and four sides of the upper row");
+        assert!(plain.iter().all(|q| q.1 == 1 && q.5 != FACE_UP), "the lower row's sides keep the full block (water stands above them)");
+        assert_eq!(plain.len(), 4);
+        // a coarser level has no flag (its voxels are not blocks)
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        vox[voxel::index(1, 1, 1)] = v(WATER);
+        let coarse = Section::from_voxels(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1, vox, &table());
+        assert!(mesh(&coarse).water.iter().all(|q| q[0] & FLAG_WATER_TOP == 0));
     }
 
     #[test]

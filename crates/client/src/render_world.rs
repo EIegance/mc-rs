@@ -710,6 +710,9 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
+    #[cfg(test)]
+    ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
     /// The camera, fog and lightmap of the pass, for a sink that wants them (`set_view`).
     view: Option<ViewState>,
     /// The colour mask of the water's depth pass is off (`set_depth_only`).
@@ -811,6 +814,8 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            #[cfg(test)]
+            ring_test: None,
             view: None,
             depth_only: false,
             view_distance: -1,
@@ -1260,6 +1265,16 @@ impl WorldRenderer {
         keys.len()
     }
 
+    /// GP-1 R1: frees the real meshes of the sections of the columns `frees` names (the full detail ring: the distant terrain draws them) and returns
+    /// their keys, for the mesh queue to mark again when the ring lets go.
+    pub fn free_columns(&mut self, frees: &dyn Fn(i32, i32) -> bool) -> Vec<(i32, i32, i32)> {
+        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| frees(k.0, k.2)).collect();
+        for &k in &keys {
+            self.replace(k, None);
+        }
+        keys
+    }
+
     /// Slice M1 (`MC_MEMSTAT`): the compiled sections and the display lists they hold.
     pub fn mem_counts(&self) -> [usize; 2] {
         [self.sections.len(), self.sections.values().map(|l| l.0.iter().filter(|&&n| n != 0).count()).sum()]
@@ -1686,6 +1701,11 @@ impl WorldRenderer {
         let bits = std::mem::take(&mut self.vis.ready) && self.vis.stamp.is_some_and(|s| s.1 == self.walk.epoch);
         let check = bits && list_check();
         let fast = bits && !check;
+        // GP-1 R1 (`lod_ring`): with the full detail ring on, the columns the distant terrain draws are left out (None otherwise: the vanilla list)
+        #[cfg(test)]
+        let ring = self.ring_test.clone().or_else(crate::lod_ring::current);
+        #[cfg(not(test))]
+        let ring = crate::lod_ring::current();
         for &s in order {
             if fast && self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
                 continue;
@@ -1696,6 +1716,9 @@ impl WorldRenderer {
                 continue;
             }
             let o = slot.origin;
+            if ring.as_ref().is_some_and(|r| r.lod_only(o.0 >> 4, o.2 >> 4)) {
+                continue;
+            }
             // (`renderChunks`: `!layerEmpty[layer] && visible`; the flag is `cullChunks`')
             if !fast {
                 let seen = visible((o.0 >> 4, o.1 >> 4, o.2 >> 4));
@@ -2613,6 +2636,8 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            #[cfg(test)]
+            ring_test: None,
             view: None,
             depth_only: false,
             view_distance: -1,
@@ -2784,6 +2809,59 @@ mod tests {
         // a pass with nothing to draw still reaches the sink (the atlas is bound)
         assert_eq!(r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| false), 0);
         assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
+    }
+
+    #[test]
+    fn the_ring_leaves_out_the_ready_columns_past_n_and_free_columns_drops_their_meshes() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        // sections in columns 0, 1, 3 (x), the window holds them
+        for (n, key) in [(0, 4, 0), (1, 4, 0), (3, 4, 0), (3, 5, 0)].into_iter().enumerate() {
+            r.sections.insert(key, SectionHandle([7 + n as u32, 0]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let cam = (8.0, 70.0, 8.0);
+        let handles = |rec: &Rec| match rec.0.borrow().last() {
+            Some(Ev::Draw(_, v)) => v.iter().map(|d| d.1 .0 >> 4).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        rec.0.borrow_mut().clear();
+        assert_eq!(r.render_pass(cam, cam, 0, 0, &|_| true), 4);
+        // N 1 round the player's column (0, 0): column 3 is past it; ready: left out, both its sections
+        let mut ring = crate::lod_ring::Ring::new(1, (0, 0), (-4, 4, -4, 4));
+        r.ring_test = Some(std::sync::Arc::new(ring.clone()));
+        rec.0.borrow_mut().clear();
+        assert_eq!(r.render_pass(cam, cam, 0, 0, &|_| true), 4, "no column is ready yet: the real terrain draws everything");
+        ring.set_ready(3, 0);
+        ring.set_ready(1, 0);
+        r.ring_test = Some(std::sync::Arc::new(ring.clone()));
+        rec.0.borrow_mut().clear();
+        assert_eq!(r.render_pass(cam, cam, 0, 0, &|_| true), 2, "column 3 (two sections) is the distant terrain's; column 1 is within N");
+        assert_eq!(handles(&rec), vec![0, 1], "columns 0 and 1");
+        // the translucent layer follows the same rule
+        r.sections.insert((3, 6, 0), SectionHandle([0, 40]));
+        r.sections.insert((1, 6, 0), SectionHandle([0, 41]));
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        rec.0.borrow_mut().clear();
+        assert_eq!(r.render_pass(cam, cam, 0, 1, &|_| true), 1);
+        assert_eq!(handles(&rec), vec![1]);
+        // freeing: the sections of the columns `frees` names go, with their handles, and are reported
+        r.sections.insert((5, 4, 0), SectionHandle([50, 0]));
+        let mut far = crate::lod_ring::Ring::new(0, (0, 0), (-8, 8, -8, 8));
+        far.set_ready(3, 0);
+        far.set_ready(5, 0);
+        rec.0.borrow_mut().clear();
+        let freed = r.free_columns(&|x, z| far.frees(x, z));
+        assert_eq!(freed, vec![(5, 4, 0)], "past N + 3 = 3 and ready: column 5 only (column 3 is at the margin)");
+        assert_eq!(rec.0.borrow().as_slice(), &[Ev::Remove((5, 4, 0), [50, 0])]);
+        assert!(!r.sections.contains_key(&(5, 4, 0)) && r.sections.contains_key(&(3, 4, 0)));
+        assert!(r.free_columns(&|_, _| false).is_empty());
     }
 
     /// PERF-GEN-3: a pass that skips the slots by the bitmap of `prepare_visibility` draws what the pass that asks `visible` of every section draws

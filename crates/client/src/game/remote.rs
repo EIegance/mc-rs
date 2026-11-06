@@ -1405,6 +1405,12 @@ impl Game {
         let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
             let now = std::time::Instant::now();
+            // (GP-1 R1: the full detail ring's N, for the ingest's quiet times; the drawing side below takes it from the same words)
+            let ring_n = {
+                let p = crate::lod_cfg::params();
+                (p.ring && cfg!(feature = "vulkan")).then_some(p.ring_chunks as i32)
+            };
+            l.set_ring(ring_n);
             l.tick(w, center, now);
             // (L3: the distant terrain is picked, meshed on workers and handed to the renderer's pass; this thread does hash-map bookkeeping)
             #[cfg(feature = "vulkan")]
@@ -1419,6 +1425,7 @@ impl Game {
                     quality_px: p.quality.pixels() as f64,
                     served_radius: self.served_radius,
                     window: renderer.window_chunks(),
+                    ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
                     atlas: &self.atlas,
                     colors: &self.colors,

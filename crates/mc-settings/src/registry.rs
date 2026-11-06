@@ -708,6 +708,17 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    // GP-1 R1 (docs/extensions/perf/GPU-PLAN.md): real chunk meshes out to N chunks, the distant terrain's finest level beyond (default off until the seam is accepted)
+    tog("lod_ring", DistantTerrain, "Full Detail Ring", "off", Live)
+        .vk()
+        .needs("lod")
+        .hint("Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    slider("lod_ring_chunks", DistantTerrain, "Full Detail Distance", 2, 32, 1, "", "8", Live)
+        .vk()
+        .needs("lod_ring")
+        .hint("How many chunks around you are drawn as full chunks; the distant terrain starts there.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
         .vk()
         .needs("lod")
