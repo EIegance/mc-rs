@@ -143,9 +143,13 @@ fn grid(server: &mut Server, idx: usize, slot: usize) -> Option<ItemStack> {
 }
 
 fn write(server: &mut Server, idx: usize, hash: [u8; 32], size: (u8, u8), title: &str) -> Vec<ToClient> {
+    write_clear(server, idx, hash, size, false, title)
+}
+
+fn write_clear(server: &mut Server, idx: usize, hash: [u8; 32], size: (u8, u8), clear: bool, title: &str) -> Vec<ToClient> {
     let window = server.net().players[idx].open_id as u8;
     let from = sent(server, idx);
-    payload(server, idx, ch::CHANNEL, ToServer::WritePainting { window, hash, w: size.0, h: size.1, title: title.into() }.encode().unwrap());
+    payload(server, idx, ch::CHANNEL, ToServer::WritePainting { window, hash, w: size.0, h: size.1, clear, title: title.into() }.encode().unwrap());
     art_msgs(&since(server, idx, from))
 }
 
@@ -190,7 +194,7 @@ fn the_easel_writes_a_stored_picture_into_a_custom_painting_and_charges_a_painti
     assert_eq!(r, vec![ToClient::Result { hash: HASH, code: Code::Invalid, offset: 0 }]);
     store_painting(&mut server, HASH, 2, 1, State::Live);
     let window = server.net().players[idx].open_id as u8;
-    payload(&mut server, idx, ch::CHANNEL, ToServer::WritePainting { window: window.wrapping_add(1), hash: HASH, w: 2, h: 1, title: "x".into() }.encode().unwrap());
+    payload(&mut server, idx, ch::CHANNEL, ToServer::WritePainting { window: window.wrapping_add(1), hash: HASH, w: 2, h: 1, clear: false, title: "x".into() }.encode().unwrap());
     assert!(grid(&mut server, idx, 2).is_none());
     // the Painting (menu slot 30) and the dye (31) go into their slots
     click(&mut server, idx, 30);
@@ -211,7 +215,7 @@ fn the_easel_writes_a_stored_picture_into_a_custom_painting_and_charges_a_painti
     assert_eq!(grid(&mut server, idx, 1).map(|s| s.size), Some(1));
     let out = grid(&mut server, idx, 2).expect("the written painting");
     assert_eq!(out.id, CUSTOM_PAINTING);
-    assert_eq!(PaintingTag::from_stack(&out), Some(PaintingTag { hash: ch::hex(&HASH), w: 2, h: 1, title: "Sunset cover".into(), author: "painter".into() }));
+    assert_eq!(PaintingTag::from_stack(&out), Some(PaintingTag { hash: ch::hex(&HASH), w: 2, h: 1, title: "Sunset cover".into(), author: "painter".into(), clear: false }));
     assert!(since(&mut server, idx, from).iter().any(|(id, _)| *id == 103), "the output slot is sent");
     // the output is full: refused, nothing used
     let r = write(&mut server, idx, HASH, (2, 1), "");
@@ -276,7 +280,7 @@ fn a_player_who_did_not_register_or_a_server_without_custom_art_writes_nothing()
     server.tick();
     store_painting(&mut server, HASH, 1, 1, State::Live);
     let window = server.net().players[idx].open_id as u8;
-    payload(&mut server, idx, ch::CHANNEL, ToServer::WritePainting { window, hash: HASH, w: 1, h: 1, title: String::new() }.encode().unwrap());
+    payload(&mut server, idx, ch::CHANNEL, ToServer::WritePainting { window, hash: HASH, w: 1, h: 1, clear: false, title: String::new() }.encode().unwrap());
     assert!(grid(&mut server, idx, 2).is_none());
 }
 
@@ -329,7 +333,7 @@ fn a_custom_painting_on_a_wall_is_told_to_the_players_near_with_its_art_and_brea
     let (x, y, z) = feet(&mut server, a);
     let z0 = z + 4;
     wall(&mut server, x, y, z0);
-    let art = PaintingTag { hash: ch::hex(&HASH), w: 3, h: 2, title: "Sunset".into(), author: "me".into() };
+    let art = PaintingTag { hash: ch::hex(&HASH), w: 3, h: 2, title: "Sunset".into(), author: "me".into(), clear: false };
     let from = sent(&mut server, a);
     // the Custom Painting is used on the wall's face towards the player (north face, 2), like a click
     let tick = server.net().ticks + 1;
@@ -375,4 +379,43 @@ fn a_custom_painting_on_a_wall_is_told_to_the_players_near_with_its_art_and_brea
 
 fn art_of(t: &PaintingTag) -> PaintingTag {
     t.clone()
+}
+
+/// EASEL-SHAPES: the new sizes and the transparent flag go through the write, the Custom Painting item, the world and the spawn message.
+#[test]
+fn a_transparent_three_by_three_goes_from_the_easel_to_the_wall_and_the_clients_with_its_flag() {
+    let t = Tmp::new("clear");
+    let mut server = server(Some(&t));
+    let a = join(&mut server, "maker");
+    register(&mut server, a);
+    easel_open(&mut server, a, 0, 0, true);
+    store_painting(&mut server, HASH, 3, 3, State::Live);
+    // a size that is allowed and stored, with the flag; and the flag defaults to opaque
+    let r = write_clear(&mut server, a, HASH, (3, 3), true, "Ghost");
+    assert!(r.is_empty(), "{r:?}");
+    let out = grid(&mut server, a, 2).expect("the written painting");
+    let tag = PaintingTag::from_stack(&out).expect("a tag");
+    assert_eq!((tag.w, tag.h, tag.clear, tag.title.as_str()), (3, 3, true, "Ghost"));
+    // the stack hangs on a wall: 3 x 3 centred on the clicked block
+    let (x, y, z) = feet(&mut server, a);
+    let z0 = z + 4;
+    wall(&mut server, x, y, z0);
+    let from = sent(&mut server, a);
+    let tick = server.net().ticks + 1;
+    let eid = server.net().players[a].eid;
+    let mut placed = None;
+    server.world_edit_at(tick, |w| {
+        placed = Some(mc_server::handler::with_player(w, eid, |w, p| {
+            let mut stack = out.clone();
+            let ok = w.block_item_use_on(p, &mut stack, x, y + 3, z0, 2, 0.5, 0.5, 0.0);
+            (ok, stack.size)
+        }));
+    });
+    assert_eq!(placed, Some((true, 0)), "placed, the item used");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let adds: Vec<AddPainting> = art_msgs(&since(&mut server, a, from)).into_iter().filter_map(|m| if let ToClient::AddCustomPainting(p) = m { Some(p) } else { None }).collect();
+    assert_eq!(adds.len(), 1, "{adds:?}");
+    assert_eq!((adds[0].w, adds[0].h, adds[0].clear), (3, 3, true), "the spawn message carries the size and the flag");
 }

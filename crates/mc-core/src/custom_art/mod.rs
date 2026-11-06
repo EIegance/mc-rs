@@ -51,8 +51,8 @@ const JUKEBOX: i32 = 84;
 const RECORD_13: i32 = 2256;
 
 /// The painting sizes in blocks `(width, height)` the Easel offers (user answer 2): all of 1.6.4's (read from `entity::MOTIVES`: 1x1, 2x1, 1x2, 2x2, 4x2,
-/// 4x3, 4x4) plus 3x2, by area.
-pub const SIZES: [(i32, i32); 8] = [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (4, 2), (4, 3), (4, 4)];
+/// 4x3, 4x4) plus 3x2, and (EASEL-SHAPES, user 2026-11-06) 3x1, 1x3 and 3x3, by area. Odd sizes hang centred on the clicked block, like every hanging entity.
+pub const SIZES: [(i32, i32); 11] = [(1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (2, 2), (3, 2), (4, 2), (3, 3), (4, 3), (4, 4)];
 
 /// Whether a painting of `w` x `h` blocks is one of [`SIZES`].
 pub fn size_allowed(w: i32, h: i32) -> bool {

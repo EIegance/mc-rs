@@ -334,9 +334,9 @@ impl ArtClient {
     }
 
     /// The Easel's request to write the stored painting `hash` of `w` x `h` blocks (sent after the upload ended `Ok`); `None` without a server with Custom Art on.
-    pub fn write_painting(&self, window: u8, hash: Hash, w: u8, h: u8, title: &str) -> Option<Vec<u8>> {
+    pub fn write_painting(&self, window: u8, hash: Hash, w: u8, h: u8, clear: bool, title: &str) -> Option<Vec<u8>> {
         self.hello.filter(|h| h.enabled)?;
-        ToServer::WritePainting { window, hash, w, h, title: clean_title(title) }.encode().ok()
+        ToServer::WritePainting { window, hash, w, h, clear, title: clean_title(title) }.encode().ok()
     }
 
     /// Gives up the running upload (the server keeps what it received for a while; starting the same file again continues it).

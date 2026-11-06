@@ -8,7 +8,7 @@ use crate::nbt::{Nbt, NbtCompound};
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn painting() -> PaintingTag {
-    PaintingTag { hash: HASH.into(), w: 3, h: 2, title: "Sunset".into(), author: "Steve".into() }
+    PaintingTag { hash: HASH.into(), w: 3, h: 2, title: "Sunset".into(), author: "Steve".into(), clear: false }
 }
 
 fn disc() -> DiscTag {
@@ -82,22 +82,22 @@ fn the_names_are_english_and_the_display_name_lookup_finds_them() {
 }
 
 #[test]
-fn the_painting_sizes_are_all_of_vanillas_plus_three_by_two() {
+fn the_painting_sizes_are_all_of_vanillas_plus_three_by_two_and_the_odd_ones() {
     let mut vanilla: Vec<(i32, i32)> = crate::entity::MOTIVES.iter().map(|m| (m.1 / 16, m.2 / 16)).collect();
     vanilla.sort();
     vanilla.dedup();
     assert_eq!(vanilla, [(1, 1), (1, 2), (2, 1), (2, 2), (4, 2), (4, 3), (4, 4)], "1.6.4's sizes in blocks");
     let mut want = vanilla.clone();
-    want.push((3, 2));
+    want.extend([(3, 2), (3, 1), (1, 3), (3, 3)]);
     want.sort();
     let mut got = SIZES.to_vec();
     got.sort();
     assert_eq!(got, want);
     assert!(SIZES.windows(2).all(|w| w[0].0 * w[0].1 <= w[1].0 * w[1].1), "by area");
-    assert!(size_allowed(3, 2) && !size_allowed(2, 3) && !size_allowed(3, 3) && !size_allowed(5, 5) && !size_allowed(0, 0) && !size_allowed(-1, 1));
+    assert!(size_allowed(3, 2) && !size_allowed(2, 3) && size_allowed(3, 3) && size_allowed(3, 1) && size_allowed(1, 3) && !size_allowed(4, 1) && !size_allowed(1, 4) && !size_allowed(5, 5) && !size_allowed(0, 0) && !size_allowed(-1, 1));
     // 1 or 2 dye of any kind
     assert!(SIZES.iter().all(|&(w, h)| (1..=2).contains(&dye_cost(w, h))));
-    assert_eq!((dye_cost(1, 1), dye_cost(2, 2), dye_cost(3, 2), dye_cost(4, 4)), (1, 1, 2, 2));
+    assert_eq!((dye_cost(1, 1), dye_cost(2, 2), dye_cost(3, 1), dye_cost(1, 3), dye_cost(3, 2), dye_cost(3, 3), dye_cost(4, 4)), (1, 1, 1, 1, 2, 2, 2));
 }
 
 #[test]
@@ -446,7 +446,7 @@ fn canvas(painting: i32, dye: i32) -> Vec<Option<ItemStack>> {
 #[test]
 fn the_easel_uses_one_painting_and_the_dye_the_size_costs() {
     // 1 dye up to 4 blocks of area, 2 above
-    for ((w, h), cost) in [((1, 1), 1), ((2, 1), 1), ((2, 2), 1), ((3, 2), 2), ((4, 2), 2), ((4, 3), 2), ((4, 4), 2)] {
+    for ((w, h), cost) in [((1, 1), 1), ((2, 1), 1), ((2, 2), 1), ((3, 1), 1), ((1, 3), 1), ((3, 3), 2), ((3, 2), 2), ((4, 2), 2), ((4, 3), 2), ((4, 4), 2)] {
         assert_eq!(dye_cost(w, h), cost, "{w}x{h}");
         let tag = PaintingTag { w, h, ..painting() };
         let mut g = canvas(2, 5);
@@ -573,4 +573,32 @@ fn a_discs_look_round_trips_through_the_tag_and_is_clamped() {
     assert_eq!(DiscTag::from_nbt(&raw).unwrap().look, DiscLook::default(), "a disc from before the look");
     assert_eq!(DiscLook { pattern: 200, color_a: 200, color_b: 3 }.clamped(), DiscLook { pattern: tag::DISC_PATTERNS - 1, color_a: 15, color_b: 3 });
     assert_eq!(DiscLook::new(1, 0, 15).rgb(), (0x1e1b1b, 0xf0f0f0));
+}
+
+#[test]
+fn the_transparent_flag_is_stored_only_when_set_and_survives_the_stack_and_the_save() {
+    // an opaque painting writes no flag at all (its tag is what older worlds hold)
+    assert!(painting().to_nbt().get_int("Clear").is_none());
+    assert!(!PaintingTag::from_nbt(&painting().to_nbt()).unwrap().clear);
+    let clear = PaintingTag { clear: true, ..painting() };
+    assert_eq!(clear.to_nbt().get_int("Clear"), Some(1));
+    let s = clear.to_stack();
+    assert_eq!(PaintingTag::from_stack(&s), Some(clear.clone()));
+    // through the save format
+    let mut saved = NbtCompound::new();
+    s.write_nbt(&mut saved);
+    let loaded = crate::chunk::read_item_stack_pub(&saved).unwrap().unwrap();
+    assert_eq!(PaintingTag::from_stack(&loaded), Some(clear.clone()));
+    // a transparent painting and an opaque one of the same picture are different art
+    assert_ne!(PaintingTag::from_stack(&clear.to_stack()), PaintingTag::from_stack(&painting().to_stack()));
+    // a flag of the wrong type or 0 reads as opaque, never as a failure
+    let mut raw = painting().to_nbt();
+    raw.put("Clear", Nbt::String(mc_jvm::JString::from("yes")));
+    assert!(!PaintingTag::from_nbt(&raw).unwrap().clear);
+    raw.put("Clear", Nbt::Int(0));
+    assert!(!PaintingTag::from_nbt(&raw).unwrap().clear);
+    // the Easel writes it into the output
+    let mut g = canvas(1, 1);
+    assert_eq!(easel_write(&mut g, &PaintingTag { clear: true, ..painting_of(1, 3) }, false), Ok(()));
+    assert!(PaintingTag::from_stack(g[2].as_ref().unwrap()).unwrap().clear);
 }

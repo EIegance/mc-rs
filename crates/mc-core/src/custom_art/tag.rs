@@ -1,6 +1,7 @@
 //! The NBT of the art items (the plan's section 2 and 8): a stack's tag holds one compound `CustomArt`.
 //!
-//! - Custom Painting: `Hash` (string, the sha256 of the stored PNG, 64 lowercase hex digits), `W`, `H` (ints, blocks), `Title`, `Author`.
+//! - Custom Painting: `Hash` (string, the sha256 of the stored PNG, 64 lowercase hex digits), `W`, `H` (ints, blocks), `Title`, `Author`, `Clear` (int 1 for a transparent
+//!   painting, absent otherwise).
 //! - Custom Disc: `Hash` (the Ogg), `Title`, `Author`, `Seconds` (int), `Signal` (int, 1..=15, the jukebox's comparator output), and its look
 //!   (LATHE-COLORS): `Pattern` (int, 0..[`DISC_PATTERNS`]), `ColorA`, `ColorB` (ints, dye damage values 0..=15); a disc without them has the default look.
 //!
@@ -102,6 +103,8 @@ pub struct PaintingTag {
     pub h: i32,
     pub title: String,
     pub author: String,
+    /// A transparent painting (EASEL-SHAPES): its PNG keeps an alpha channel (cut out at one bit), it hangs with no frame and no back, only the picture.
+    pub clear: bool,
 }
 
 impl PaintingTag {
@@ -113,6 +116,10 @@ impl PaintingTag {
         c.put("H", Nbt::Int(self.h));
         put_str(&mut c, "Title", &self.title);
         put_str(&mut c, "Author", &self.author);
+        if self.clear {
+            // (only written when set: a painting without it is the opaque kind every older world has)
+            c.put("Clear", Nbt::Int(1));
+        }
         c
     }
 
@@ -123,7 +130,7 @@ impl PaintingTag {
         if !valid_hash(&hash) || !size_allowed(w, h) {
             return None;
         }
-        Some(Self { hash, w, h, title: text(c, "Title"), author: text(c, "Author") })
+        Some(Self { hash, w, h, title: text(c, "Title"), author: text(c, "Author"), clear: c.get_int("Clear").is_some_and(|v| v != 0) })
     }
 
     /// The art of a Custom Painting stack (`None` for another item or a missing or bad tag).

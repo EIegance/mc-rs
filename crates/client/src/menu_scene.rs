@@ -166,6 +166,29 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             }
             Box::new(crate::container_screens::ContainerScreen::new(player))
         }
+        // CUSTOM-ART (EASEL-SHAPES): the Easel with `picture=<file>` chosen, `size=3x3`, `canvas=white|black|clear`, `zoom=<f>` and `pan=<x>:<y>` (0..1) of the crop
+        "easel" => {
+            let picture = spec.keys.get("picture").map_or("", |s| s.as_str());
+            let size = spec.keys.get("size").and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.trim().parse::<i32>().ok()?, b.trim().parse::<i32>().ok()?))).unwrap_or((2, 1));
+            let background = match spec.keys.get("canvas").map_or("white", |s| s.as_str()) {
+                "black" => mc_art_image::Background::Black,
+                "clear" => mc_art_image::Background::Clear,
+                _ => mc_art_image::Background::White,
+            };
+            let zoom = spec.keys.get("zoom").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(1.0);
+            let (pan_x, pan_y) = spec.keys.get("pan").and_then(|r| r.split_once(':')).and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))).unwrap_or((0.5, 0.5));
+            let view = mc_art_image::View { zoom, pan_x, pan_y };
+            if !crate::custom_painting::scene_open(std::path::Path::new(picture), size, background, view) {
+                crate::fatal(&format!("--menu: easel: cannot read picture={picture}"));
+            }
+            let player: crate::player::SharedPlayer = std::rc::Rc::new(std::cell::RefCell::new(crate::player::SandboxPlayer::new()));
+            let mut open = crate::player::OpenContainer::new(mc_core::menu::MenuKind::Easel(0, 0, 0), "Easel");
+            open.menu.client = true;
+            open.menu.grid[0] = Some(mc_core::item::ItemStack::new(mc_core::custom_art::PAINTING_ITEM, 3, 0));
+            open.menu.grid[1] = Some(mc_core::item::ItemStack::new(mc_core::custom_art::DYE_ITEM, 5, 4));
+            player.borrow_mut().open = Some(open);
+            Box::new(crate::container_screens::ContainerScreen::new(player))
+        }
         other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
     }
 }

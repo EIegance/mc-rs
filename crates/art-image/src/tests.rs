@@ -22,7 +22,7 @@ fn opts(fit: Fit, filter: Filter, px: u32) -> Options {
 #[test]
 fn every_size_comes_out_at_exactly_blocks_times_pixels_as_a_png_that_reads_back() {
     let src = make(37, 23, |x, y| [(x * 7) as u8, (y * 11) as u8, (x + y) as u8, 255]);
-    for (w, h) in [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (4, 2), (4, 3), (4, 4)] {
+    for (w, h) in mc_core_sizes() {
         for px in PX_CHOICES {
             for fit in [Fit::Fill, Fit::Letterbox, Fit::Stretch] {
                 let out = render(&src, (w, h), &opts(fit, Filter::Box, px)).unwrap();
@@ -198,4 +198,196 @@ fn hostile_files_are_refused_without_a_panic() {
     }
     assert!(decode_canonical(&ok[..ok.len() / 2]).is_none());
     assert!(matches!(load_file(Path::new("no/such/file.png")), Err(Error::Io(_))));
+}
+
+fn mc_core_sizes() -> [(u32, u32); 11] {
+    [(1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (2, 2), (3, 2), (4, 2), (3, 3), (4, 3), (4, 4)]
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the transparent canvas (EASEL-SHAPES)
+
+fn clear_opts(fit: Fit, filter: Filter, px: u32) -> Options {
+    Options { fit, filter, px, background: Background::Clear, ..Options::default() }
+}
+
+fn alpha_set(img: &Image) -> std::collections::BTreeSet<u8> {
+    img.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
+}
+
+#[test]
+fn a_transparent_canvas_keeps_the_pictures_alpha_as_a_cutout() {
+    // 8 x 8: the left half red and opaque, the right half clear (with a colour in its hidden RGB), a faint column of 30 % alpha at x = 4
+    let src = make(8, 8, |x, _| match x {
+        0..=3 => [255, 0, 0, 255],
+        4 => [0, 0, 255, 76],
+        _ => [0, 255, 0, 0],
+    });
+    for filter in [Filter::Box, Filter::Nearest] {
+        let out = render(&src, (1, 1), &clear_opts(Fit::Stretch, filter, 8)).unwrap();
+        assert_eq!((out.width, out.height), (8, 8));
+        assert_eq!(alpha_set(&out).into_iter().collect::<Vec<_>>(), [0, 255], "{filter:?}: only wholly there or wholly gone");
+        for y in 0..8 {
+            assert_eq!(out.pixel(0, y), [255, 0, 0, 255]);
+            assert_eq!(out.pixel(3, y), [255, 0, 0, 255]);
+            assert_eq!(out.pixel(4, y), [0, 0, 0, 0], "30 % is under the threshold: gone, with RGB 0");
+            assert_eq!(out.pixel(7, y), [0, 0, 0, 0], "clear stays clear and loses its hidden colour");
+        }
+    }
+    // the colour of a kept pixel is not dragged towards a clear neighbour (the average is weighted by alpha): 2 source px per target px, one red opaque, one clear green
+    let edge = make(2, 1, |x, _| if x == 0 { [200, 0, 0, 255] } else { [0, 255, 0, 0] });
+    let out = render(&edge, (1, 1), &Options { fit: Fit::Stretch, px: 1, background: Background::Clear, ..Options::default() }).unwrap();
+    assert_eq!(out.pixel(0, 0), [200, 0, 0, 255], "50 % covered counts as there, with the opaque colour only");
+    // a half transparent source over the threshold is wholly there
+    let mostly = solid(4, 4, [10, 20, 30, 200]);
+    assert_eq!(render(&mostly, (1, 1), &clear_opts(Fit::Fill, Filter::Box, 4)).unwrap().pixel(1, 1), [10, 20, 30, 255]);
+}
+
+#[test]
+fn a_transparent_canvas_leaves_letterbox_bars_and_uncovered_parts_clear() {
+    // 4 x 2 opaque into 4 x 4: bars above and below are clear, not white
+    let src = solid(4, 2, [9, 9, 9, 255]);
+    let lb = render(&src, (1, 1), &clear_opts(Fit::Letterbox, Filter::Box, 4)).unwrap();
+    assert_eq!((lb.pixel(0, 0), lb.pixel(3, 3)), ([0, 0, 0, 0], [0, 0, 0, 0]));
+    assert_eq!((lb.pixel(0, 1), lb.pixel(3, 2)), ([9, 9, 9, 255], [9, 9, 9, 255]));
+    // the opaque canvas of the same render is white there
+    let white = render(&src, (1, 1), &opts(Fit::Letterbox, Filter::Box, 4)).unwrap();
+    assert_eq!(white.pixel(0, 0), [255, 255, 255, 255]);
+    // zoomed out on a transparent canvas the picture shrinks into the middle of the painting
+    let out = render(&solid(8, 8, [1, 2, 3, 255]), (1, 1), &Options { px: 8, background: Background::Clear, view: View { zoom: 0.5, ..View::default() }, ..Options::default() }).unwrap();
+    assert_eq!((out.pixel(0, 0), out.pixel(7, 7), out.pixel(7, 0)), ([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]));
+    assert_eq!((out.pixel(2, 2), out.pixel(5, 5), out.pixel(2, 5)), ([1, 2, 3, 255], [1, 2, 3, 255], [1, 2, 3, 255]));
+    assert_eq!(out.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count(), 16, "the middle 4 x 4");
+    // and the same zoom on an opaque canvas is held at 1 (the window never leaves the picture)
+    let held = render(&solid(8, 8, [1, 2, 3, 255]), (1, 1), &Options { px: 8, view: View { zoom: 0.5, ..View::default() }, ..Options::default() }).unwrap();
+    assert!(alpha_set(&held) == std::collections::BTreeSet::from([255u8]) && held.pixel(0, 0) == [1, 2, 3, 255]);
+}
+
+#[test]
+fn every_size_works_on_a_transparent_canvas_and_a_png_keeps_the_alpha() {
+    let src = make(37, 23, |x, y| [(x * 7) as u8, (y * 11) as u8, 5, if (x / 5 + y / 5) % 2 == 0 { 255 } else { 0 }]);
+    for (w, h) in mc_core_sizes() {
+        for fit in [Fit::Fill, Fit::Letterbox, Fit::Stretch] {
+            let out = render(&src, (w, h), &clear_opts(fit, Filter::Box, 16)).unwrap();
+            assert_eq!((out.width, out.height), (w * 16, h * 16));
+            assert!(out.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255 || *p == [0, 0, 0, 0]), "{w}x{h} {fit:?}");
+            assert_eq!(decode_canonical(&encode_png(&out)).as_ref(), Some(&out), "alpha survives the canonical PNG");
+        }
+    }
+    // the map palette limits the kept colours and leaves the gone ones gone
+    let o = Options { palette: Palette::MapDither, background: Background::Clear, ..Options::default() };
+    let out = render(&src, (2, 2), &o).unwrap();
+    let pal = map_palette();
+    assert!(out.rgba.as_chunks::<4>().0.iter().all(|p| (p[3] == 0 && p[..3] == [0, 0, 0]) || pal.contains(&[p[0], p[1], p[2]])));
+    // the same picture and options give the same bytes
+    let a = encode_png(&render(&src, (3, 3), &clear_opts(Fit::Fill, Filter::Box, 32)).unwrap());
+    assert_eq!(a, encode_png(&render(&src, (3, 3), &clear_opts(Fit::Fill, Filter::Box, 32)).unwrap()));
+}
+
+// ---------------------------------------------------------------------------------------------------------------- crop: pan and zoom
+
+fn frame(sw: u32, sh: u32, tw: u32, th: u32, outside: bool) -> Frame {
+    Frame { sw, sh, tw, th, outside }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn the_default_view_is_the_old_centred_crop() {
+    // wide picture, square painting: the middle square; tall picture: the middle square
+    assert_eq!(frame(400, 200, 16, 16, false).rect(View::default()), (100.0, 0.0, 200.0, 200.0));
+    assert_eq!(frame(200, 600, 16, 16, false).rect(View::default()), (0.0, 200.0, 200.0, 200.0));
+    // a 3 x 2 painting out of a square picture
+    let (x, y, w, h) = frame(300, 300, 48, 32, false).rect(View::default());
+    assert!(near(x, 0.0) && near(w, 300.0) && near(h, 200.0) && near(y, 50.0));
+}
+
+#[test]
+fn panning_follows_the_cursor_and_stops_at_the_pictures_edges() {
+    let f = frame(400, 200, 16, 16, false); // window 200 x 200 in a 400 x 200 picture: free along x only
+    let v = View::default();
+    // dragging the cursor a quarter of the preview to the right moves the picture with it: the window moves left by 50 px
+    let right = f.panned(v, 0.25, 0.0);
+    assert!(near(f.rect(right).0, 50.0), "{:?}", f.rect(right));
+    // dragging up/down changes nothing (the window is as tall as the picture)
+    assert_eq!(f.rect(f.panned(v, 0.0, 0.9)).1, 0.0);
+    // far past the edge: held at the edge, never outside the picture
+    for du in [1.0, 5.0, -1.0, -50.0] {
+        let (x, _, w, _) = f.rect(f.panned(v, du, 0.0));
+        assert!(x >= 0.0 && x + w <= 400.0 + 1e-9, "du {du}: x {x}");
+    }
+    assert!(near(f.rect(f.panned(v, 50.0, 0.0)).0, 0.0) && near(f.rect(f.panned(v, -50.0, 0.0)).0, 200.0));
+    // two small drags are one drag of the sum while inside the picture
+    let a = f.panned(f.panned(v, 0.1, 0.0), 0.1, 0.0);
+    assert!(near(f.rect(a).0, 100.0 - 40.0), "{:?}", f.rect(a));
+    // bad numbers do not poison the view
+    let nan = f.panned(v, f64::NAN, f64::INFINITY);
+    assert!(f.rect(nan).0.is_finite() && f.rect(nan).1.is_finite());
+}
+
+#[test]
+fn the_wheel_zooms_around_the_cursor_and_is_clamped() {
+    let f = frame(400, 400, 16, 16, false);
+    let v = View::default();
+    // zooming in 2x about the middle: the window halves, centred
+    let z = f.zoomed(v, 2.0, 0.5, 0.5);
+    let (x, y, w, h) = f.rect(z);
+    assert!(near(w, 200.0) && near(h, 200.0) && near(x, 100.0) && near(y, 100.0));
+    // about the top left corner of the preview: the window keeps its corner (clamped to the picture), the point under the cursor stays put
+    let z = f.zoomed(v, 2.0, 0.0, 0.0);
+    let (x, y, w, _) = f.rect(z);
+    assert!(near(x, 0.0) && near(y, 0.0) && near(w, 200.0));
+    // about an inner point: the source point under the cursor is the same before and after
+    let start = f.zoomed(v, 4.0, 0.5, 0.5); // window 100 x 100 at (150, 150)
+    let (x0, y0, w0, h0) = f.rect(start);
+    let (u, vv) = (0.3, 0.8);
+    let (px, py) = (x0 + u * w0, y0 + vv * h0);
+    let out = f.zoomed(start, 1.5, u, vv);
+    let (x1, y1, w1, h1) = f.rect(out);
+    assert!(near(w1, w0 / 1.5) && near(h1, h0 / 1.5));
+    assert!(near(x1 + u * w1, px) && near(y1 + vv * h1, py), "the point under the cursor stays under it");
+    // zooming out undoes it
+    let back = f.zoomed(out, 1.0 / 1.5, u, vv);
+    let (x2, y2, w2, _) = f.rect(back);
+    assert!(near(x2, x0) && near(y2, y0) && near(w2, w0));
+    // the limits: never below 1 on an opaque canvas, never above ZOOM_MAX, however many notches
+    let mut t = v;
+    for _ in 0..200 {
+        t = f.zoomed(t, 1.1, 0.7, 0.2);
+    }
+    assert!(near(t.zoom, ZOOM_MAX));
+    for _ in 0..400 {
+        t = f.zoomed(t, 0.9, 0.7, 0.2);
+    }
+    assert!(near(t.zoom, 1.0), "{t:?}");
+    let (x, y, w, h) = f.rect(t);
+    assert!(near(x, 0.0) && near(y, 0.0) && near(w, 400.0) && near(h, 400.0), "fully zoomed out the window is the whole fill crop");
+    // a transparent canvas zooms out to a quarter
+    let c = frame(400, 400, 16, 16, true);
+    let mut t = v;
+    for _ in 0..200 {
+        t = c.zoomed(t, 0.9, 0.5, 0.5);
+    }
+    assert!(near(t.zoom, ZOOM_MIN_CLEAR));
+    let (x, _, w, _) = c.rect(t);
+    assert!(near(w, 1600.0) && near(x, -600.0), "the picture sits in the middle of a window four times as large");
+    // the window always stays inside the picture on an opaque canvas, for every zoom and pan
+    for zoom in [1.0, 1.3, 2.0, 7.9, 100.0, -3.0, f64::NAN] {
+        for pan in [-1.0, 0.0, 0.37, 1.0, 9.0] {
+            let (x, y, w, h) = f.rect(View { zoom, pan_x: pan, pan_y: pan });
+            assert!(x >= -1e-9 && y >= -1e-9 && x + w <= 400.0 + 1e-9 && y + h <= 400.0 + 1e-9, "{zoom} {pan}");
+        }
+    }
+}
+
+#[test]
+fn the_view_decides_what_the_painting_shows() {
+    // 4 x 1 picture: red green blue white; a 1 x 1 painting at 1 px shows a 1 x 1 window of it (nearest: the pixel under the window's middle)
+    let src = make(4, 1, |x, _| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]][x as usize]);
+    let at = |view: View| render(&src, (1, 1), &Options { px: 1, filter: Filter::Nearest, view, ..Options::default() }).unwrap().pixel(0, 0);
+    assert_eq!(at(View::default()), [0, 0, 255, 255], "window 1.5..2.5, middle 2.0");
+    assert_eq!(at(View { zoom: 1.0, pan_x: 0.0, pan_y: 0.5 }), [255, 0, 0, 255], "window 0..1");
+    assert_eq!(at(View { zoom: 1.0, pan_x: 1.0, pan_y: 0.5 }), [255, 255, 255, 255], "window 3..4");
+    assert_eq!(at(View { zoom: 2.0, pan_x: 0.0, pan_y: 0.5 }), [255, 0, 0, 255], "window 0..0.5");
 }

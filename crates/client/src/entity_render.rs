@@ -3261,6 +3261,19 @@ fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: us
     }
 }
 
+/// What a Custom Painting draws: the frame (sides and back tile), the blank back tile as the front while the picture is on its way, and the picture itself.
+/// A transparent painting (EASEL-SHAPES) draws no frame and no blank back, only the picture once it is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PaintingParts {
+    pub frame: bool,
+    pub blank_front: bool,
+    pub picture: bool,
+}
+
+pub(crate) fn painting_parts(clear: bool, picture_ready: bool) -> PaintingParts {
+    PaintingParts { frame: !clear, blank_front: !clear && !picture_ready, picture: picture_ready }
+}
+
 /// CUSTOM-ART: a Custom Painting (`HangingKind::CustomPainting`). The frame - the sides and the back, and the front too while the picture is not here yet - is
 /// the vanilla sheet's, laid out exactly as `render_painting` does; the front is the picture itself, one texture over the whole painting (so any size is one
 /// image, 16 pixels per block by default), nearest filtering like every painting.
@@ -3281,7 +3294,11 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
         let s = 0.0625f32;
         gl::Scalef(s, s, s);
         gl::Color3f(bright, bright, bright);
-        for var21 in 0..width / 16 {
+        // (a transparent painting has no frame, no sides and no back: only its picture, cut out by the alpha test of the batch - alpha is 0 or 255, nearest filtering;
+        // until the picture is here there is nothing to draw)
+        let parts = painting_parts(art.clear, picture.is_some());
+        let frame_cells = if parts.frame { width / 16 } else { 0 };
+        for var21 in 0..frame_cells {
             for var22 in 0..height / 16 {
                 let var23 = var6 + ((var21 + 1) * 16) as f32;
                 let var24 = var6 + (var21 * 16) as f32;
@@ -3289,7 +3306,7 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
                 let var26 = var7 + (var22 * 16) as f32;
                 tb_begin();
                 let vert = |x: f32, y: f32, z: f32, tu: f32, tw: f32| tv(x, y, z, tu, tw);
-                if picture.is_none() {
+                if parts.blank_front {
                     // (the picture is on its way: the blank back of the sheet's frame tile)
                     tb_normal(0.0, 0.0, -1.0);
                     vert(var23, var26, -var8, var9, var11);

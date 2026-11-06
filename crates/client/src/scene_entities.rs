@@ -207,6 +207,19 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
             h.set_direction(s.i("dir", 2));
             Entity::Hanging(h)
         }
+        // CUSTOM-ART (EASEL-SHAPES; x y z: the wall block like a painting's; `picture=<file>`, `w` / `h` blocks, `clear=1` for a transparent one)
+        "custompainting" => {
+            let (w, h) = (s.i("w", 3), s.i("h", 3));
+            let clear = s.b("clear");
+            let picture = s.kv.get("picture").map_or("", |m| m.as_str());
+            let hash = crate::custom_painting::scene_picture(std::path::Path::new(picture), (w, h), clear).unwrap_or_else(|| panic!("custompainting picture {picture}"));
+            let art = mc_core::custom_art::tag::PaintingTag { hash, w, h, title: String::new(), author: String::new(), clear };
+            let mut e = mc_core::entity::HangingEntity::bare(true, 0);
+            e.kind = mc_core::entity::HangingKind::CustomPainting { art };
+            (e.block_x, e.block_y, e.block_z) = (x as i32, y as i32, z as i32);
+            e.set_direction(s.i("dir", 2));
+            Entity::Hanging(e)
+        }
         // (x y z: the wall block; `dir` default 2, `id` / `dmg` the item shown, `rot` its rotation)
         "itemframe" => {
             let mut h = mc_core::entity::HangingEntity::bare(false, 0);
