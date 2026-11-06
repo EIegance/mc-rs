@@ -107,6 +107,8 @@ pub struct LodStats {
     pub resident_quads: u64,
     pub arenas: u32,
     pub dropped_uploads: u64,
+    /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
+    pub quads_all: u64,
 }
 
 struct Arena {
@@ -130,6 +132,8 @@ struct Sec {
     /// The slot in the section table.
     slot: u32,
     parts: [Part; 2],
+    /// Where the faces 1..5 start in the solid quads (they are stored sorted by face).
+    faces: [u32; 5],
 }
 
 impl Sec {
@@ -142,7 +146,7 @@ impl Sec {
 #[derive(Clone, Default)]
 struct Plan {
     serial: u64,
-    /// (arena, first command, commands) of the arenas that have sections.
+    /// (arena, first command, room for commands) of the arenas that have sections.
     parts: Vec<(u32, u32, u32)>,
 }
 
@@ -173,6 +177,8 @@ struct Inner {
     gpu: Option<gpu::Gpu>,
     /// Whether the GPU-driven pass is used (the CPU path otherwise).
     gpu_on: bool,
+    /// Face culling of the opaque layer (LOD-G6; off only for A/B tests and `MC_LOD_NO_FACECULL=1`).
+    face_cull: bool,
     /// The section table as the CPU keeps it, the slots changed since the last copy to the GPU, free and unused slots.
     shadow: Vec<[u32; ENTRY_WORDS]>,
     dirty: Vec<u32>,
@@ -197,6 +203,9 @@ struct DrawItem {
     arena: u32,
     first: u32,
     count: u32,
+    /// The ranges of quads to draw (offsets from `first`; LOD-G6) and how many there are.
+    runs: [[u32; 2]; 3],
+    n: u32,
     /// The push constants: the section's corner relative to the camera, blocks per voxel, layer, level.
     pc: [u32; 8],
 }
@@ -319,6 +328,7 @@ impl LodRenderer {
             dropped: 0,
             order: Vec::new(),
             gpu_on: gpu.is_some(),
+            face_cull: std::env::var("MC_LOD_NO_FACECULL").map_or(true, |v| v != "1"),
             gpu,
             shadow: Vec::new(),
             dirty: Vec::new(),
@@ -411,6 +421,11 @@ impl LodRenderer {
         g.gpu_on = on && g.gpu.is_some();
     }
 
+    /// Switches the face culling of the opaque layer (LOD-G6; on by default). The picture is the same either way; off draws every face of a visible section.
+    pub fn set_face_culling(&self, on: bool) {
+        self.lock().face_cull = on;
+    }
+
     /// Tests: the control words and commands of the last finished pass of `(slot, layer)` are kept in host memory from now on.
     pub fn set_gpu_readback(&self, on: bool) -> Result<(), VkError> {
         match self.lock().gpu.as_mut() {
@@ -441,11 +456,12 @@ impl LodRenderer {
             return;
         }
         if let (true, Some(gpu)) = (g.gpu_on, g.gpu.as_ref()) {
-            let (tested, visible, quads) = gpu.read_stats(slot, layer);
+            let (tested, visible, quads, quads_all) = gpu.read_stats(slot, layer);
             stats.sections = tested;
             stats.drawn = visible;
             stats.culled = tested.saturating_sub(visible);
             stats.quads = quads as u64;
+            stats.quads_all = quads_all as u64;
         }
     }
 
@@ -616,6 +632,8 @@ impl Inner {
         if solid.is_empty() && water.is_empty() {
             return true;
         }
+        // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
+        let (solid, faces) = cull::face_layout(solid);
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
@@ -640,7 +658,7 @@ impl Inner {
             self.dropped += 1;
             return false;
         };
-        for (l, (part, quads)) in [(sp, solid), (wp, water)].into_iter().enumerate() {
+        for (l, (part, quads)) in [(sp, &solid[..]), (wp, water)].into_iter().enumerate() {
             if part.count == 0 {
                 continue;
             }
@@ -664,8 +682,8 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        self.set_entry(slot, cull::pack_entry(origin, level, sp, wp, born));
-        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp] });
+        self.set_entry(slot, cull::pack_entry(origin, level, sp, wp, born, faces));
+        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces });
         true
     }
 
@@ -851,10 +869,11 @@ impl Inner {
             max_distance: p.max_distance as f32,
             select: self.select,
             segs,
+            face_cull: self.face_cull,
         };
         self.plans[frame_slot][layer] = Plan {
             serial,
-            parts: live.iter().enumerate().take(MAX_LAYER_ARENAS).filter(|(_, &n)| n > 0).map(|(a, &n)| (a as u32, segs[a][0], n)).collect(),
+            parts: live.iter().enumerate().take(MAX_LAYER_ARENAS).filter(|(_, &n)| n > 0).map(|(a, _)| (a as u32, segs[a][0], segs[a][1])).collect(),
         };
         if let Some(g) = self.gpu.as_mut() {
             g.record(cmd, frame_slot, layer, &copies, &node_copies, &cull_pass)?;
@@ -899,11 +918,12 @@ impl Inner {
             let frame_slot = slot % FRAME_SLOTS;
             let plan = self.plans[frame_slot][layer].clone();
             let g = self.gpu.as_ref().expect("the GPU path");
-            let (tested, visible, quads) = g.read_stats(frame_slot, layer);
+            let (tested, visible, quads, quads_all) = g.read_stats(frame_slot, layer);
             stats.sections = tested;
             stats.drawn = visible;
             stats.culled = tested.saturating_sub(visible);
             stats.quads = quads as u64;
+            stats.quads_all = quads_all as u64;
             if plan.serial != serial || plan.parts.is_empty() {
                 return Ok(stats);
             }
@@ -931,6 +951,7 @@ impl Inner {
             max_distance: p.max_distance as f32,
             select: self.select,
             segs: [[0; 2]; MAX_LAYER_ARENAS],
+            face_cull: self.face_cull,
         };
         let max2 = p.max_distance * p.max_distance;
         let mut order = std::mem::take(&mut self.order);
@@ -957,8 +978,20 @@ impl Inner {
                 continue;
             }
             let rel = [(s.origin[0] as f64 - p.cam.0) as f32, (s.origin[1] as f64 - p.cam.1) as f32, (s.origin[2] as f64 - p.cam.2) as f32];
+            // (LOD-G6, the same rule as the GPU's: the faces that can face the camera; the water is drawn two-sided)
+            let (runs, n) = if layer == 0 {
+                let fmin = [min[0] as f32, min[1] as f32, min[2] as f32];
+                let fmax = [max[0] as f32, max[1] as f32, max[2] as f32];
+                cull::face_runs(&s.faces, part.count, if self.face_cull { cull::face_mask(fmin, fmax) } else { 63 })
+            } else {
+                ([[0, part.count], [0, 0], [0, 0]], 1)
+            };
+            if n == 0 {
+                stats.culled += 1;
+                continue;
+            }
             let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, 0, 0];
-            order.push(DrawItem { d2, key, arena: part.arena, first: part.first, count: part.count, pc });
+            order.push(DrawItem { d2, key, arena: part.arena, first: part.first, count: part.count, runs, n: n as u32, pc });
         }
         if layer == 0 {
             order.sort_by(|a, b| a.d2.total_cmp(&b.d2).then(a.key.cmp(&b.key)));
@@ -979,9 +1012,14 @@ impl Inner {
                     pc[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pc);
-                d.cmd_draw(cmd, 6, it.count, 0, it.first);
+                let mut drawn = 0;
+                for run in &it.runs[..it.n as usize] {
+                    d.cmd_draw(cmd, 6, run[1], 0, it.first + run[0]);
+                    drawn += run[1];
+                }
                 stats.drawn += 1;
-                stats.quads += it.count as u64;
+                stats.quads += drawn as u64;
+                stats.quads_all += it.count as u64;
             }
         }
         self.order = order;

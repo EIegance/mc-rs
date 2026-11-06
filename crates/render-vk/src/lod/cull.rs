@@ -1,15 +1,24 @@
 //! LOD slice L4: the data of the GPU-driven pass (`shaders/lod_cull.wgsl`) and its reference in Rust.
 //!
-//! **Section table.** One 8-word entry per resident section (the GPU copy is kept by CPU-staged copies in the frame's upload command buffer, never
-//! written under a frame in flight): `[x, y, z, meta, solid_first, solid_count, water_first, water_count]` with the origin in blocks (`i32`) and
-//! `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | birth stamp (12..32). The quads of a layer live in the arenas of that layer;
-//! `first` is the index of the section's first quad in its arena.
+//! **Section table.** One 16-word entry per resident section (the GPU copy is kept by CPU-staged copies in the frame's upload command buffer, never
+//! written under a frame in flight): `[x, y, z, meta, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]` with the origin in
+//! blocks (`i32`) and `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | birth stamp (12..32). The quads of a layer live in the arenas
+//! of that layer; `first` is the index of the section's first quad in its arena. **LOD-G6:** the solid quads of a section are stored sorted by face (the mesher
+//! emits them that way; `upload` checks and sorts otherwise) and `f1..f5` are the offsets (from `solid_first`) where the faces 1..5 (+Y, -Z, +Z, -X, +X) start
+//! (face 0, -Y, starts at 0; face 5 ends at `solid_count`). The water layer is drawn two-sided and stays one range.
 //!
 //! **A pass** (one per layer a frame, compute, outside the rendering scope): `cs_cull` tests every table slot against the frustum and the range and
 //! counts the survivors per key (`arena * BINS + distance bin`, the bin reversed for the water so it is drawn far to near); `cs_scan` turns the counts
 //! into start offsets inside each arena's segment of the command buffer; `cs_scatter` writes one `VkDrawIndirectCommand` per survivor at its place.
 //! A section is one command: 6 vertices, one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
 //! the table from it), `firstInstance = first`. The draw is one `vkCmdDrawIndirectCount` per arena over the arena's segment.
+//!
+//! **Face culling (LOD-G6).** The opaque pass is back-face culled by the hardware, so a face direction whose plane the camera is behind can never show. `cs_cull`
+//! keeps only the faces that can face the camera ([`face_mask`]: the face towards +axis when the camera is beyond the section's min plane of that axis, towards
+//! -axis when it is before the max plane; inside the slab both) and a section becomes one command per run of memory-contiguous visible faces ([`face_runs`], at most
+//! three: `firstVertex = slot * 16`, `instanceCount` = the run's quads, `firstInstance = first + run start`). The picture does not change; the vertex shader runs for
+//! about half the quads. A section whose visible faces are all empty is dropped. So `firstVertex` is `slot * 16` now (16 words an entry) and an arena's segment of the
+//! command buffer has room for three commands a section.
 //!
 //! **Level selection on the GPU (the hierarchy).** The client keeps a pyramid resident (a node's ancestors up to the top level stay while the node is wanted)
 //! and tells the renderer which column nodes are *ready* (all their sections resident): [`NodeSet`], a hash set the GPU probes. `cs_cull` then walks the
@@ -24,7 +33,7 @@
 /// Table slots: the most sections resident at once (a section beyond is not uploaded).
 pub const MAX_SECTIONS: usize = 32768;
 /// Words of a table entry.
-pub const ENTRY_WORDS: usize = 8;
+pub const ENTRY_WORDS: usize = 16;
 pub const ENTRY_BYTES: usize = ENTRY_WORDS * 4;
 /// Distance bins of the ordering inside an arena (64 over the range: a bin is `range / 64` blocks, 20 at 80 chunks).
 pub const BINS: u32 = 64;
@@ -36,11 +45,17 @@ pub const CTL_COUNTS: usize = 0;
 pub const CTL_OFFSETS: usize = KEYS;
 pub const CTL_CURSORS: usize = 2 * KEYS;
 pub const CTL_TOTALS: usize = 3 * KEYS;
-/// Stats: sections tested (non-empty in the layer), sections that passed, quads that passed.
+/// Stats: sections tested (non-empty in the layer), sections that passed, quads drawn (after the face culling), quads of the passed sections (before it).
 pub const CTL_STATS: usize = CTL_TOTALS + MAX_LAYER_ARENAS;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
+/// Commands a section can need: runs of contiguous visible faces among six faces are at most three.
+pub const CMDS_PER_SECTION: usize = 3;
+/// Commands the command buffer holds.
+pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
+/// The first table word of the face offsets (faces 1..5).
+pub const FACE_WORD: usize = 8;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
 pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * 3 + 16 * MAX_LAYER_ARENAS;
 pub const CULL_UNIFORM_STRIDE: u64 = 512;
@@ -60,11 +75,65 @@ pub struct Part {
     pub count: u32,
 }
 
-/// The entry of a section.
-pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u32) -> [u32; ENTRY_WORDS] {
+/// The entry of a section; `faces` are the offsets of the faces 1..5 inside the solid part ([`face_layout`]).
+pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u32, faces: [u32; 5]) -> [u32; ENTRY_WORDS] {
     debug_assert!(level < 16 && solid.arena < 16 && water.arena < 16);
     let meta = level as u32 | (solid.arena & 15) << 4 | (water.arena & 15) << 8 | (born & ((1 << BORN_BITS) - 1)) << 12;
-    [origin[0] as i32 as u32, origin[1] as i32 as u32, origin[2] as i32 as u32, meta, solid.first, solid.count, water.first, water.count]
+    let mut e = [0u32; ENTRY_WORDS];
+    e[..8].copy_from_slice(&[origin[0] as i32 as u32, origin[1] as i32 as u32, origin[2] as i32 as u32, meta, solid.first, solid.count, water.first, water.count]);
+    e[FACE_WORD..FACE_WORD + 5].copy_from_slice(&faces);
+    e
+}
+
+/// The face of a packed quad (`mc_lod::mesh`: bits 25..28 of word 0).
+pub fn quad_face(q: [u32; 2]) -> usize {
+    ((q[0] >> 25) & 7) as usize
+}
+
+/// Faces of a section's solid quads sorted (a stable sort when they are not already) and the offsets where the faces 1..5 start.
+pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 5]) {
+    let sorted = quads.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1]));
+    let quads: std::borrow::Cow<'_, [[u32; 2]]> = if sorted {
+        std::borrow::Cow::Borrowed(quads)
+    } else {
+        let mut v = quads.to_vec();
+        v.sort_by_key(|&q| quad_face(q));
+        std::borrow::Cow::Owned(v)
+    };
+    let mut starts = [0u32; 5];
+    // (face f + 1 starts after the quads of the faces up to f)
+    for (f, st) in starts.iter_mut().enumerate() {
+        *st = quads.partition_point(|&q| quad_face(q) <= f) as u32;
+    }
+    (quads, starts)
+}
+
+/// Bit `f` is set when the faces of direction `f` (0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X) of a section can face the camera. `min` / `max` are the section's corners
+/// relative to the camera. The face towards +axis lies on a plane at or beyond the min plane (the first voxel's far side), so it shows only when the camera is
+/// beyond the min plane; the face towards -axis lies at or before the max plane, so it shows only when the camera is before it. Inside the slab both can show.
+pub fn face_mask(min: [f32; 3], max: [f32; 3]) -> u32 {
+    u32::from(max[1] > 0.0) | u32::from(min[1] < 0.0) << 1 | u32::from(max[2] > 0.0) << 2 | u32::from(min[2] < 0.0) << 3 | u32::from(max[0] > 0.0) << 4 | u32::from(min[0] < 0.0) << 5
+}
+
+/// The `(start, length)` ranges of quads (inside the section's solid part) to draw for the faces of `mask`: empty faces are skipped and faces whose ranges touch
+/// are one range. At most three (no more than three runs of faces fit among six); also the number of ranges.
+pub fn face_runs(starts: &[u32; 5], count: u32, mask: u32) -> ([[u32; 2]; CMDS_PER_SECTION], usize) {
+    let mut out = [[0u32; 2]; CMDS_PER_SECTION];
+    let mut n = 0;
+    for f in 0..6usize {
+        let a = if f == 0 { 0 } else { starts[f - 1] };
+        let b = if f == 5 { count } else { starts[f] };
+        if (mask >> f) & 1 == 0 || b <= a {
+            continue;
+        }
+        if n > 0 && out[n - 1][0] + out[n - 1][1] == a {
+            out[n - 1][1] += b - a;
+        } else {
+            out[n] = [a, b - a];
+            n += 1;
+        }
+    }
+    (out, n)
 }
 
 /// The side of a section of `level` in blocks.
@@ -89,6 +158,8 @@ pub struct CullPass {
     pub select: Selection,
     /// Per arena: the first command of its segment and the segment's room.
     pub segs: [[u32; 2]; MAX_LAYER_ARENAS],
+    /// Draw only the faces that can face the camera (LOD-G6); off: every face of a visible section (the picture is the same, only slower).
+    pub face_cull: bool,
 }
 
 /// What the hierarchy walk needs besides the camera (the view sets it with each plan).
@@ -144,7 +215,7 @@ impl CullPass {
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, 0.0, 0.0] {
             put(v.to_bits());
         }
-        for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), 0] {
+        for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), u32::from(self.face_cull)] {
             put(v);
         }
         for v in sel.cover.unwrap_or([0; 4]) {
@@ -372,8 +443,20 @@ impl CullPass {
     }
 }
 
+/// What `cs_cull` keeps of one slot: the key, the ranges of quads to draw (one command each) and the quads of the whole layer part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keep {
+    pub key: u32,
+    pub runs: Vec<[u32; 2]>,
+    pub all_quads: u32,
+}
+
 /// The key of a section the pass keeps (`arena * BINS + bin`), or `None`: what `cs_cull` does for one slot, in Rust (the device test compares them).
 pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> Option<u32> {
+    reference_slot(e, p, nodes).map(|k| k.key)
+}
+
+pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> Option<Keep> {
     let (count, arena) = if p.layer == 0 { (e[5], (e[3] >> 4) & 15) } else { (e[7], (e[3] >> 8) & 15) };
     if count == 0 {
         return None;
@@ -397,6 +480,16 @@ pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> O
             return None;
         }
     }
+    // (the water is drawn two-sided and stays one range)
+    let runs: Vec<[u32; 2]> = if p.layer == 0 {
+        let (r, n) = face_runs(&[e[8], e[9], e[10], e[11], e[12]], count, if p.face_cull { face_mask(min, max) } else { 63 });
+        r[..n].to_vec()
+    } else {
+        vec![[0, count]]
+    };
+    if runs.is_empty() {
+        return None;
+    }
     if p.select.enabled && !p.keeps_node(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level)) {
         return None;
     }
@@ -404,19 +497,26 @@ pub fn reference_key(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> O
     if p.layer == 1 {
         bin = BINS - 1 - bin;
     }
-    Some(arena.min(MAX_LAYER_ARENAS as u32 - 1) * BINS + bin)
+    Some(Keep { key: arena.min(MAX_LAYER_ARENAS as u32 - 1) * BINS + bin, runs, all_quads: count })
 }
+
+/// A reference survivor: (key, slot, first quad, runs).
+pub type RefSection = (u32, u32, u32, Vec<[u32; 2]>);
 
 /// What the three passes leave: per arena the commands in the order of the buffer (the bins ascending; inside a bin the order is the GPU's, here the
 /// slot's), the survivors and their quads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reference {
     pub keys: Vec<Option<u32>>,
+    /// Commands per key (a section with several runs counts each).
     pub counts: Vec<u32>,
-    pub per_arena: Vec<Vec<[u32; 4]>>,
+    /// Per arena: (key, slot, first quad, runs), sorted.
+    pub per_arena: Vec<Vec<RefSection>>,
     pub tested: u32,
     pub visible: u32,
+    /// Quads drawn (after the face culling) and quads of the sections that passed (before it).
     pub quads: u32,
+    pub all_quads: u32,
 }
 
 pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) -> Reference {
@@ -426,15 +526,15 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) ->
         if count > 0 {
             r.tested += 1;
         }
-        let k = reference_key(e, p, nodes);
-        r.keys.push(k);
-        if let Some(k) = k {
-            r.counts[k as usize] += 1;
+        let keep = reference_slot(e, p, nodes);
+        r.keys.push(keep.as_ref().map(|k| k.key));
+        if let Some(k) = keep {
+            r.counts[k.key as usize] += k.runs.len() as u32;
             r.visible += 1;
-            r.quads += count;
+            r.quads += k.runs.iter().map(|x| x[1]).sum::<u32>();
+            r.all_quads += k.all_quads;
             let first = if p.layer == 0 { e[4] } else { e[6] };
-            let a = (k / BINS) as usize;
-            r.per_arena[a].push([k, slot as u32, count, first]);
+            r.per_arena[(k.key / BINS) as usize].push((k.key, slot as u32, first, k.runs));
         }
     }
     for a in &mut r.per_arena {
@@ -445,16 +545,16 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) ->
 
 /// The commands of an arena as the buffer holds them (`[vertexCount, instanceCount, firstVertex, firstInstance]`), in the reference order.
 pub fn reference_commands(r: &Reference, arena: usize) -> Vec<[u32; 4]> {
-    r.per_arena[arena].iter().map(|&[_, slot, count, first]| [6, count, slot * 8, first]).collect()
+    r.per_arena[arena].iter().flat_map(|(_, slot, first, runs)| runs.iter().map(move |run| [6, run[1], slot * ENTRY_WORDS as u32, first + run[0]])).collect()
 }
 
-/// The segments of a layer's arenas: the command buffer room of arena `i` is its live sections' count, one after another.
+/// The segments of a layer's arenas: the command buffer room of arena `i` is [`CMDS_PER_SECTION`] commands for each live section, one after another.
 pub fn segments(live: &[u32]) -> [[u32; 2]; MAX_LAYER_ARENAS] {
     let mut segs = [[0u32; 2]; MAX_LAYER_ARENAS];
     let mut base = 0u32;
     for (i, &n) in live.iter().take(MAX_LAYER_ARENAS).enumerate() {
-        segs[i] = [base, n];
-        base += n;
+        segs[i] = [base, n * CMDS_PER_SECTION as u32];
+        base += n * CMDS_PER_SECTION as u32;
     }
     segs
 }
@@ -467,26 +567,27 @@ mod tests {
     fn pass(layer: u32) -> CullPass {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let planes = [[s, 0.0, s, 0.0], [-s, 0.0, s, 0.0], [0.0, s, s, 0.0], [0.0, -s, s, 0.0], [0.0, 0.0, 1.0, -0.05], [0.0, 0.0, -1.0, 4000.0]];
-        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS] }
+        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true }
     }
 
     fn entry(x: i64, y: i64, z: i64, level: u8, solid: Part, water: Part) -> [u32; ENTRY_WORDS] {
-        pack_entry([x, y, z], level, solid, water, 0)
+        pack_entry([x, y, z], level, solid, water, 0, [0, 0, solid.count, solid.count, solid.count])
     }
 
     const P: fn(u32, u32, u32) -> Part = |arena, first, count| Part { arena, first, count };
 
     #[test]
     fn an_entry_packs_level_arenas_and_birth() {
-        let e = pack_entry([-64, 5, 96], 3, P(2, 10, 7), P(1, 20, 4), 123);
+        let e = pack_entry([-64, 5, 96], 3, P(2, 10, 7), P(1, 20, 4), 123, [1, 2, 3, 4, 5]);
         assert_eq!(e[0] as i32, -64);
         assert_eq!(e[3] & 15, 3);
         assert_eq!((e[3] >> 4) & 15, 2);
         assert_eq!((e[3] >> 8) & 15, 1);
         assert_eq!(e[3] >> 12, 123);
-        assert_eq!(&e[4..], &[10, 7, 20, 4]);
+        assert_eq!(&e[4..8], &[10, 7, 20, 4]);
+        assert_eq!(&e[8..13], &[1, 2, 3, 4, 5], "the face offsets");
         // the stamp is cut to its bits
-        assert_eq!(pack_entry([0; 3], 0, P(0, 0, 0), P(0, 0, 0), u32::MAX)[3] >> 12, (1 << BORN_BITS) - 1);
+        assert_eq!(pack_entry([0; 3], 0, P(0, 0, 0), P(0, 0, 0), u32::MAX, [0; 5])[3] >> 12, (1 << BORN_BITS) - 1);
     }
 
     #[test]
@@ -540,12 +641,12 @@ mod tests {
         let mut p = pass(0);
         p.slots = 3;
         let solid = reference_commands(&reference(&table, &p, &NodeSet::default()), 0);
-        assert_eq!(solid.iter().map(|c| c[2] / 8).collect::<Vec<_>>(), vec![1, 2, 0], "near to far");
+        assert_eq!(solid.iter().map(|c| c[2] / 16).collect::<Vec<_>>(), vec![1, 2, 0], "near to far");
         let mut w = pass(1);
         w.slots = 3;
         let water = reference_commands(&reference(&table, &w, &NodeSet::default()), 0);
-        assert_eq!(water.iter().map(|c| c[2] / 8).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
-        assert_eq!(solid[0], [6, 2, 8, 0]);
+        assert_eq!(water.iter().map(|c| c[2] / 16).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
+        assert_eq!(solid[0], [6, 2, 16, 0]);
     }
 
     #[test]
@@ -651,6 +752,7 @@ mod tests {
             max_distance: 1e9,
             select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max },
             segs: [[0; 2]; MAX_LAYER_ARENAS],
+            face_cull: true,
         }
     }
 
@@ -781,9 +883,10 @@ mod tests {
     #[test]
     fn segments_follow_the_live_counts() {
         let s = segments(&[3, 0, 5]);
-        assert_eq!(s[0], [0, 3]);
-        assert_eq!(s[1], [3, 0]);
-        assert_eq!(s[2], [3, 5]);
+        // (room for three commands a section)
+        assert_eq!(s[0], [0, 9]);
+        assert_eq!(s[1], [9, 0]);
+        assert_eq!(s[2], [9, 15]);
         assert_eq!(s[3], [0, 0]);
     }
 
@@ -796,5 +899,117 @@ mod tests {
         p.slots = 1;
         let table = vec![entry(1_000_000 - 16, 60, 3_000_000 + 10, 0, P(0, 0, 3), P(0, 0, 0))];
         assert!(reference(&table, &p, &NodeSet::default()).keys[0].is_some());
+    }
+
+    /// A packed quad of face `f` (the other fields are the caller's `tag`).
+    fn quad(f: u32, tag: u32) -> [u32; 2] {
+        [tag & 0x1FF_FFFF | f << 25, tag]
+    }
+
+    #[test]
+    fn the_quads_are_split_into_face_ranges_and_sorted_when_they_are_not() {
+        // already sorted: borrowed as they are, offsets of the faces 1..5 (face 0: 2 quads, face 1: none, face 2: 1, face 3: 3, face 4: none, face 5: 1)
+        let q: Vec<[u32; 2]> = [0, 0, 2, 3, 3, 3, 5].iter().enumerate().map(|(i, &f)| quad(f, i as u32)).collect();
+        let (out, starts) = face_layout(&q);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(starts, [2, 2, 3, 6, 6]);
+        // shuffled: stable by face
+        let mut mixed = q.clone();
+        mixed.reverse();
+        let (out, s2) = face_layout(&mixed);
+        assert_eq!(s2, starts);
+        assert!(out.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1])));
+        let tags_of = |f: usize| out.iter().filter(|&&x| quad_face(x) == f).map(|x| x[1]).collect::<Vec<_>>();
+        assert_eq!(tags_of(3), vec![5, 4, 3], "the stable sort keeps the order inside a face");
+        // nothing, and a single face
+        assert_eq!(face_layout(&[]).1, [0; 5]);
+        assert_eq!(face_layout(&[quad(5, 0), quad(5, 1)]).1, [0, 0, 0, 0, 0]);
+        assert_eq!(face_layout(&[quad(0, 0), quad(0, 1)]).1, [2, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn a_face_shows_only_when_the_camera_is_on_its_side_of_the_section() {
+        // the section is the box 10..42 on every axis, the camera relative: min = box - cam
+        let bx = |cam: [f32; 3]| face_mask([10.0 - cam[0], 10.0 - cam[1], 10.0 - cam[2]], [42.0 - cam[0], 42.0 - cam[1], 42.0 - cam[2]]);
+        const DOWN: u32 = 1;
+        const UP: u32 = 2;
+        const NORTH: u32 = 4;
+        const SOUTH: u32 = 8;
+        const WEST: u32 = 16;
+        const EAST: u32 = 32;
+        // outside on every axis: three faces
+        assert_eq!(bx([0.0, 0.0, 0.0]), DOWN | NORTH | WEST, "before the box on all axes: the -Y, -Z and -X faces");
+        assert_eq!(bx([100.0, 100.0, 100.0]), UP | SOUTH | EAST, "beyond the box: +Y, +Z, +X");
+        // each axis alone
+        assert_eq!(bx([0.0, 20.0, 20.0]) & (WEST | EAST), WEST);
+        assert_eq!(bx([100.0, 20.0, 20.0]) & (WEST | EAST), EAST);
+        assert_eq!(bx([20.0, 0.0, 20.0]) & (DOWN | UP), DOWN);
+        assert_eq!(bx([20.0, 100.0, 20.0]) & (DOWN | UP), UP);
+        assert_eq!(bx([20.0, 20.0, 0.0]) & (NORTH | SOUTH), NORTH);
+        assert_eq!(bx([20.0, 20.0, 100.0]) & (NORTH | SOUTH), SOUTH);
+        // inside the slab of an axis: both faces of it
+        assert_eq!(bx([20.0, 0.0, 0.0]) & (WEST | EAST), WEST | EAST);
+        assert_eq!(bx([0.0, 20.0, 0.0]) & (DOWN | UP), DOWN | UP);
+        assert_eq!(bx([0.0, 0.0, 20.0]) & (NORTH | SOUTH), NORTH | SOUTH);
+        // inside the box: all six
+        assert_eq!(bx([20.0, 20.0, 20.0]), 63);
+        // on a plane: the + faces need the camera strictly beyond the min plane, the - faces strictly before the max plane
+        assert_eq!(bx([10.0, 100.0, 100.0]) & (WEST | EAST), WEST);
+        assert_eq!(bx([42.0, 100.0, 100.0]) & (WEST | EAST), EAST);
+    }
+
+    #[test]
+    fn contiguous_visible_faces_are_one_range_empty_faces_are_skipped_and_there_are_at_most_three() {
+        // faces: -Y 4 quads, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (offsets of the faces 1..5: 4, 4, 6, 9, 9)
+        let starts = [4, 4, 6, 9, 9];
+        let count = 14;
+        let r = |mask: u32| {
+            let (v, n) = face_runs(&starts, count, mask);
+            v[..n].to_vec()
+        };
+        assert_eq!(r(0), Vec::<[u32; 2]>::new());
+        assert_eq!(r(63), vec![[0, 14]], "everything is one range");
+        assert_eq!(r(1), vec![[0, 4]]);
+        assert_eq!(r(2), Vec::<[u32; 2]>::new(), "+Y is empty");
+        assert_eq!(r(1 | 4), vec![[0, 6]], "-Y and -Z touch because +Y between them is empty");
+        assert_eq!(r(1 | 8), vec![[0, 4], [6, 3]]);
+        assert_eq!(r(1 | 8 | 32), vec![[0, 4], [6, 8]], "-X is empty, so +Z and +X touch");
+        assert_eq!(r(8 | 16 | 32), vec![[6, 8]]);
+        assert_eq!(r(1 | 4 | 32), vec![[0, 6], [9, 5]], "-Y/-Z touch, +X apart");
+        // the most separated sets
+        let dense = [1, 2, 3, 4, 5];
+        for mask in 0..64u32 {
+            let (v, n) = face_runs(&dense, 6, mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:06b}: {n} runs");
+            let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
+            assert_eq!(drawn, mask.count_ones(), "one quad per face, mask {mask:06b}");
+        }
+    }
+
+    #[test]
+    fn the_reference_draws_only_the_faces_that_face_the_camera_and_drops_a_section_with_none() {
+        // 6 faces of 10 quads each; the camera at the origin looks along +z at a box 100 ahead
+        let quads = 60;
+        let e = pack_entry([-16, -16, 100], 0, P(0, 40, quads), P(0, 0, 0), 0, [10, 20, 30, 40, 50]);
+        let mut p = pass(0);
+        p.slots = 1;
+        // (the camera is inside the box's x and y slabs: -Y/+Y/-X/+X all show; z: before the box -> -Z only, +Z is hidden)
+        let k = reference_slot(&e, &p, &NodeSet::default()).expect("drawn");
+        // faces -Y +Y -Z are quads [0,30), -X +X are [40,60); the +Z face [30,40) is hidden
+        assert_eq!(k.runs, vec![[0, 30], [40, 20]]);
+        assert_eq!(k.all_quads, 60);
+        let r = reference(&[e], &p, &NodeSet::default());
+        assert_eq!((r.quads, r.all_quads, r.visible), (50, 60, 1));
+        assert_eq!(r.counts.iter().sum::<u32>(), 2, "two commands");
+        let cmds = reference_commands(&r, 0);
+        assert_eq!(cmds, vec![[6, 30, 0, 40], [6, 20, 0, 80]], "(firstInstance = the part's first quad + the range's start)");
+        // a section with only +Z quads seen from the front: nothing visible, not kept
+        let back = pack_entry([-16, 0, 100], 0, P(0, 0, 6), P(0, 0, 0), 0, [0, 0, 0, 6, 6]);
+        assert!(reference_slot(&back, &p, &NodeSet::default()).is_none(), "its only face looks away");
+        // the water is one range whatever the camera sees
+        let water = pack_entry([-16, 0, 100], 0, P(0, 0, 0), P(0, 5, 9), 0, [0; 5]);
+        let mut w = pass(1);
+        w.slots = 1;
+        assert_eq!(reference_slot(&water, &w, &NodeSet::default()).unwrap().runs, vec![[0, 9]]);
     }
 }
