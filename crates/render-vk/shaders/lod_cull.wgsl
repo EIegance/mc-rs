@@ -1,9 +1,12 @@
 // LOD slice L4: the GPU-driven selection of the distant terrain (lod/cull.rs describes the data; `reference_key` is this file's maths in Rust).
 // Three dispatches a layer and frame:
-//   cs_cull    one invocation per table slot: tests the section against the range and the frustum, counts it under key = arena * 64 + distance bin
+//   cs_cull    one invocation per table slot: tests the section against the range and the frustum, picks the faces that can face the camera (LOD-G6),
+//              counts its commands under key = arena * 64 + distance bin
 //   cs_scan    one invocation: exclusive prefix of the counts inside each arena's segment of the command buffer, the arena totals (the draw counts)
-//   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommand at its place
-// The table entry: [x, y, z, mw, solid_first, solid_count, water_first, water_count]; mw = level | solid arena << 4 | water arena << 8 | birth << 12.
+//   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommands (one per run of visible faces, up to three) at their place
+// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]; mw = level | solid arena << 4 |
+// water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0).
+// binof[slot] = NONE, or key | face mask << 16.
 
 struct CullU {
     // inward, normalised, camera-relative: inside when dot(n, p) + d >= 0
@@ -16,7 +19,7 @@ struct CullU {
     range: vec4<f32>,
     // the level selection: x = quality / focal, y = the plan's range
     sel: vec4<f32>,
-    // x = selection enabled, y = top level, z = the plan has a cover
+    // x = selection enabled, y = top level, z = the plan has a cover, w = face culling (LOD-G6)
     selu: vec4<u32>,
     // the plan's cover, blocks x0 z0 x1 z1
     cover: vec4<i32>,
@@ -43,6 +46,7 @@ const STATS: u32 = 3088u;
 const MARGIN: f32 = 0.25;
 const NODE_MASK: u32 = 32767u;
 const MAX_PROBES: u32 = 512u;
+const ENTRY: u32 = 16u;
 
 fn node_hash(level: u32, x: i32, z: i32) -> u32 {
     var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (level * 0xC2B2AE3Du);
@@ -146,13 +150,70 @@ fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
     return ok;
 }
 
+// Bit f is set when the faces of direction f (0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X) can face the camera (cull.rs `face_mask`).
+fn face_mask(lo: vec3<f32>, hi: vec3<f32>) -> u32 {
+    var m = 0u;
+    if (hi.y > 0.0) { m |= 1u; }
+    if (lo.y < 0.0) { m |= 2u; }
+    if (hi.z > 0.0) { m |= 4u; }
+    if (lo.z < 0.0) { m |= 8u; }
+    if (hi.x > 0.0) { m |= 16u; }
+    if (lo.x < 0.0) { m |= 32u; }
+    return m;
+}
+
+// Where the face f of the entry at word h starts in its solid quads (f = 6: the end).
+fn face_start(h: u32, f: u32, count: u32) -> u32 {
+    if (f == 0u) {
+        return 0u;
+    }
+    if (f >= 6u) {
+        return count;
+    }
+    return table[h + 7u + f];
+}
+
+struct Runs {
+    // runs of memory-contiguous visible faces (cull.rs `face_runs`), the quads they draw, and the run `want`'s first quad and length
+    n: u32,
+    total: u32,
+    start: u32,
+    len: u32,
+}
+
+fn runs_of(h: u32, mask: u32, count: u32, want: u32) -> Runs {
+    var r = Runs(0u, 0u, 0u, 0u);
+    var rs = 0u;
+    var re = 0u;
+    for (var f = 0u; f < 6u; f++) {
+        let a = face_start(h, f, count);
+        let b = face_start(h, f + 1u, count);
+        if (((mask >> f) & 1u) == 0u || b <= a) {
+            continue;
+        }
+        if (r.n > 0u && re == a) {
+            re = b;
+        } else {
+            r.n += 1u;
+            rs = a;
+            re = b;
+        }
+        r.total += b - a;
+        if (r.n - 1u == want) {
+            r.start = rs;
+            r.len = re - rs;
+        }
+    }
+    return r;
+}
+
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.misc.x) {
         return;
     }
-    let h = i * 8u;
+    let h = i * ENTRY;
     let mw = table[h + 3u];
     var count = table[h + 5u];
     var arena = (mw >> 4u) & 15u;
@@ -185,6 +246,19 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
     }
+    // the faces that can face the camera (the water is drawn two-sided: one range)
+    var mask = 63u;
+    var runs = Runs(1u, count, 0u, count);
+    if (u.misc.y == 0u) {
+        if (u.selu.w != 0u) {
+            mask = face_mask(lo, hi);
+        }
+        runs = runs_of(h, mask, count, 0u);
+        if (runs.n == 0u) {
+            binof[i] = NONE;
+            return;
+        }
+    }
     if (u.selu.x != 0u && !keeps_node(mw & 15u, origin.x >> (5u + (mw & 15u)), origin.z >> (5u + (mw & 15u)))) {
         binof[i] = NONE;
         return;
@@ -194,10 +268,11 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         bin = BINS - 1u - bin;
     }
     let key = min(arena, ARENAS - 1u) * BINS + bin;
-    binof[i] = key;
-    atomicAdd(&ctl[key], 1u);
+    binof[i] = key | (mask << 16u);
+    atomicAdd(&ctl[key], runs.n);
     atomicAdd(&ctl[STATS + 1u], 1u);
-    atomicAdd(&ctl[STATS + 2u], count);
+    atomicAdd(&ctl[STATS + 2u], runs.total);
+    atomicAdd(&ctl[STATS + 3u], count);
 }
 
 @compute @workgroup_size(1)
@@ -219,26 +294,45 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.misc.x) {
         return;
     }
-    let key = binof[i];
-    if (key == NONE) {
+    let raw = binof[i];
+    if (raw == NONE) {
         return;
     }
+    let key = raw & 0xFFFFu;
+    let mask = raw >> 16u;
     let a = key / BINS;
-    let local = atomicAdd(&ctl[CURSORS + key], 1u);
-    let pos = atomicLoad(&ctl[OFFSETS + key]) + local;
-    if (pos >= u.segs[a].x + u.segs[a].y) {
-        return;
-    }
-    let h = i * 8u;
+    let h = i * ENTRY;
     var first = table[h + 4u];
     var count = table[h + 5u];
     if (u.misc.y != 0u) {
         first = table[h + 6u];
         count = table[h + 7u];
     }
-    let w = pos * 4u;
-    cmds[w] = 6u;
-    cmds[w + 1u] = count;
-    cmds[w + 2u] = i * 8u;
-    cmds[w + 3u] = first;
+    if (u.misc.y != 0u) {
+        // (the water: the one range, whatever the table's face words hold)
+        let local = atomicAdd(&ctl[CURSORS + key], 1u);
+        let pos = atomicLoad(&ctl[OFFSETS + key]) + local;
+        if (pos < u.segs[a].x + u.segs[a].y) {
+            let w = pos * 4u;
+            cmds[w] = 6u;
+            cmds[w + 1u] = count;
+            cmds[w + 2u] = h;
+            cmds[w + 3u] = first;
+        }
+        return;
+    }
+    let n = runs_of(h, mask, count, 0u).n;
+    let local = atomicAdd(&ctl[CURSORS + key], n);
+    let pos0 = atomicLoad(&ctl[OFFSETS + key]) + local;
+    for (var k = 0u; k < 3u; k++) {
+        let r = runs_of(h, mask, count, k);
+        let pos = pos0 + k;
+        if (k < r.n && pos < u.segs[a].x + u.segs[a].y) {
+            let w = pos * 4u;
+            cmds[w] = 6u;
+            cmds[w + 1u] = r.len;
+            cmds[w + 2u] = h;
+            cmds[w + 3u] = first + r.start;
+        }
+    }
 }

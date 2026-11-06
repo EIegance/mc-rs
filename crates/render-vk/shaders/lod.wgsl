@@ -40,7 +40,7 @@ struct Pc {
 // per (biome * 8 + kind): 0x00RRGGBB
 @group(0) @binding(3) var<storage, read> tints: array<u32>;
 @group(0) @binding(4) var atlas: texture_2d<f32>;
-// the section table of the indirect path (lod/cull.rs): [x, y, z, meta, ...] eight words a slot
+// the section table of the indirect path (lod/cull.rs): [x, y, z, meta, ...] sixteen words a slot
 @group(0) @binding(5) var<storage, read> sections: array<u32>;
 
 var<immediate> pc: Pc;
@@ -59,15 +59,15 @@ fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     return place(vi, q, pc.origin.xyz, pc.origin.w);
 }
 
-// The indirect path: `firstVertex` of the draw is the section's table slot * 8, so the vertex index is slot * 8 + the corner (0..5).
+// The indirect path: `firstVertex` of the draw is the section's table slot * 16 (16 words an entry), so the vertex index is slot * 16 + the corner (0..5).
 @vertex
 fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
-    let slot = vi >> 3u;
-    let h = slot * 8u;
+    let slot = vi >> 4u;
+    let h = slot * 16u;
     let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
     let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
     let scale = f32(1u << (sections[h + 3u] & 15u));
-    return place(vi & 7u, q, origin, scale);
+    return place(vi & 15u, q, origin, scale);
 }
 
 fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {

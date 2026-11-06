@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use super::cull::{self, CullPass, CTL_STATS, CTL_WORDS, CULL_UNIFORM_BYTES, CULL_UNIFORM_STRIDE, ENTRY_BYTES, MAX_SECTIONS, NODE_CAP};
+use super::cull::{self, CullPass, CTL_STATS, CTL_WORDS, CULL_UNIFORM_BYTES, CULL_UNIFORM_STRIDE, ENTRY_BYTES, MAX_COMMANDS, MAX_SECTIONS, NODE_CAP};
 use crate::device::Device;
 use crate::error::{VkCtx, VkError};
 use crate::particles::tex::HostBuffer;
@@ -24,7 +24,7 @@ struct PassRes {
     ctl: Buf,
     cmds: Buf,
     set: vk::DescriptorSet,
-    /// The pass' stats (tested, visible, quads), copied after the dispatches.
+    /// The pass' stats (tested, visible, quads drawn, quads before the face culling), copied after the dispatches.
     stats: HostBuffer,
     /// The whole control buffer and the command buffer (tests only, [`Gpu::set_readback`]).
     full: Option<HostBuffer>,
@@ -143,7 +143,7 @@ impl Gpu {
                     return Err(e);
                 }
             };
-            let cmds = Buf::new(&self.device, "lod commands", MAX_SECTIONS as u64 * cull::CMD_BYTES, usage, MemoryLocation::GpuOnly);
+            let cmds = Buf::new(&self.device, "lod commands", MAX_COMMANDS as u64 * cull::CMD_BYTES, usage, MemoryLocation::GpuOnly);
             let cmds = match cmds {
                 Ok(c) => c,
                 Err(e) => {
@@ -183,7 +183,7 @@ impl Gpu {
         self.full_readback = on;
         for p in &mut self.passes {
             p.full = if on {
-                Some(HostBuffer::new(&self.device, (CTL_WORDS * 4) as u64 + MAX_SECTIONS as u64 * cull::CMD_BYTES, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "lod pass readback")?)
+                Some(HostBuffer::new(&self.device, (CTL_WORDS * 4) as u64 + MAX_COMMANDS as u64 * cull::CMD_BYTES, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "lod pass readback")?)
             } else {
                 None
             };
@@ -207,25 +207,25 @@ impl Gpu {
         (p.cmds.buffer, p.ctl.buffer)
     }
 
-    /// The pass's stats as of the last copy that finished: (tested, visible, quads).
-    pub fn read_stats(&self, slot: usize, layer: usize) -> (u32, u32, u32) {
+    /// The pass's stats as of the last copy that finished: (tested, visible, quads drawn, quads of the visible sections before the face culling).
+    pub fn read_stats(&self, slot: usize, layer: usize) -> (u32, u32, u32, u32) {
         let p = &self.passes[(slot % SLOTS) * 2 + layer];
-        match p.stats.read(12) {
+        match p.stats.read(16) {
             Ok(b) => {
                 let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-                (w(0), w(1), w(2))
+                (w(0), w(1), w(2), w(3))
             }
-            Err(_) => (0, 0, 0),
+            Err(_) => (0, 0, 0, 0),
         }
     }
 
     /// The control words and the commands of the last finished pass `(slot, layer)` (only with [`Gpu::set_readback`]).
     pub fn read_full(&self, slot: usize, layer: usize) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
         let p = &self.passes[(slot % SLOTS) * 2 + layer];
-        let b = p.full.as_ref()?.read(CTL_WORDS * 4 + MAX_SECTIONS * 16).ok()?;
+        let b = p.full.as_ref()?.read(CTL_WORDS * 4 + MAX_COMMANDS * 16).ok()?;
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         let ctl = (0..CTL_WORDS).map(w).collect();
-        let cmds = (0..MAX_SECTIONS).map(|c| [w(CTL_WORDS + c * 4), w(CTL_WORDS + c * 4 + 1), w(CTL_WORDS + c * 4 + 2), w(CTL_WORDS + c * 4 + 3)]).collect();
+        let cmds = (0..MAX_COMMANDS).map(|c| [w(CTL_WORDS + c * 4), w(CTL_WORDS + c * 4 + 1), w(CTL_WORDS + c * 4 + 2), w(CTL_WORDS + c * 4 + 3)]).collect();
         Some((ctl, cmds))
     }
 
@@ -291,10 +291,10 @@ impl Gpu {
                 &[],
                 &[],
             );
-            d.cmd_copy_buffer(cmd, p.ctl.buffer, p.stats.buffer, &[vk::BufferCopy { src_offset: (CTL_STATS * 4) as u64, dst_offset: 0, size: 12 }]);
+            d.cmd_copy_buffer(cmd, p.ctl.buffer, p.stats.buffer, &[vk::BufferCopy { src_offset: (CTL_STATS * 4) as u64, dst_offset: 0, size: 16 }]);
             if let Some(full) = &p.full {
                 d.cmd_copy_buffer(cmd, p.ctl.buffer, full.buffer, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: (CTL_WORDS * 4) as u64 }]);
-                d.cmd_copy_buffer(cmd, p.cmds.buffer, full.buffer, &[vk::BufferCopy { src_offset: 0, dst_offset: (CTL_WORDS * 4) as u64, size: MAX_SECTIONS as u64 * cull::CMD_BYTES }]);
+                d.cmd_copy_buffer(cmd, p.cmds.buffer, full.buffer, &[vk::BufferCopy { src_offset: 0, dst_offset: (CTL_WORDS * 4) as u64, size: MAX_COMMANDS as u64 * cull::CMD_BYTES }]);
             }
             let to_host = mem_barrier(vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::HOST_READ);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[to_host], &[], &[]);
