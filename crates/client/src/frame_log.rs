@@ -23,6 +23,8 @@ struct Log {
 
 thread_local! {
     static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
+    /// The flight recorder's clock at the last lap (or the world span's start).
+    static FLIGHT_LAP: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(windows)]
@@ -104,6 +106,9 @@ pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let tag = render_gl::emu_tag::enter_span(name);
     // (PERF-FLIGHT-1104: the flight recorder keeps the wall-clock time of the main stages of every frame, with or without the log)
     let stage = if crate::flight::enabled() { crate::flight::stage_of(name) } else { None };
+    if stage == Some(crate::flight::Stage::World) {
+        FLIGHT_LAP.set(Some(std::time::Instant::now()));
+    }
     let r = match stage {
         Some(stage) => {
             let t0 = std::time::Instant::now();
@@ -159,6 +164,15 @@ fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
 /// stretch of code without wrapping it in closures (Q19). Nothing when the log is off.
 pub fn lap(name: &'static str) {
     let _untracked = crate::alloc_count::untracked();
+    // (PERF-ENT-FARM: the recorder's world sub-stages, wall-clock since the lap before or the world's start; one clock read per lap)
+    if crate::flight::enabled() {
+        let now = std::time::Instant::now();
+        if let Some(t) = FLIGHT_LAP.replace(Some(now)) {
+            if let Some(stage) = crate::flight::lap_stage(name) {
+                crate::flight::stage_add(stage, now.duration_since(t).as_micros() as u64);
+            }
+        }
+    }
     if name != "cpu_other" {
         crate::gpu_marks::mark(name);
     }

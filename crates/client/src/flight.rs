@@ -154,6 +154,8 @@ pub struct EntityDraw {
     pub body_yaw: f32,
     /// The packed light level the lightmap coordinates were set from.
     pub level: i32,
+    /// Drawn dry: its model parts were proven hidden behind terrain (the occlusion culling), so only the rest of its renderer ran.
+    pub dry: bool,
 }
 
 impl EntityDraw {
@@ -163,8 +165,20 @@ impl EntityDraw {
         let (u, v) = (self.level % 65536, self.level / 65536);
         let _ = write!(
             out,
-            "f{frame} #{order} id={} net={} {} at {:.3},{:.3},{:.3} rel {:.2},{:.2},{:.2} yaw {:.1} bodyyaw {:.1} light {} (sky {sky} block {block}) lightmap ({u},{v})",
-            self.id, self.net, self.label, self.pos.0, self.pos.1, self.pos.2, self.rel.0, self.rel.1, self.rel.2, self.yaw, self.body_yaw, self.level
+            "f{frame} #{order} id={} net={} {} at {:.3},{:.3},{:.3} rel {:.2},{:.2},{:.2} yaw {:.1} bodyyaw {:.1} light {} (sky {sky} block {block}) lightmap ({u},{v}){}",
+            self.id,
+            self.net,
+            self.label,
+            self.pos.0,
+            self.pos.1,
+            self.pos.2,
+            self.rel.0,
+            self.rel.1,
+            self.rel.2,
+            self.yaw,
+            self.body_yaw,
+            self.level,
+            if self.dry { " dry" } else { "" }
         );
     }
 }
@@ -218,6 +232,23 @@ pub enum Stage {
     Terrain,
     Entities,
     Particles,
+    /// PERF-ENT-FARM: the rest of `World`, from the frame log's laps (`frame_log::lap`; together with the four above they are the whole world):
+    /// the set-up (camera, lightmap, fog colour), the sky, the chunk update (and the pick), the clouds, the terrain's preparation (fog, section
+    /// graph camera, dynamic lights), the block entities, the translucent terrain, the outline and cracks, the weather, the hand.
+    WSetup,
+    WSky,
+    WUpdate,
+    WClouds,
+    WPrep,
+    WBlockEnt,
+    WWater,
+    WOutline,
+    WWeather,
+    WHand,
+    /// Entities (counts): drawn whole, drawn dry (their model parts proven hidden), skipped before any work (every section they touch hidden).
+    EntWet,
+    EntDry,
+    EntSkip,
     Gui,
     /// The buffer swap: with the render thread, queueing the frame's end and waiting until the frame before it is on the screen.
     Swap,
@@ -245,7 +276,8 @@ pub enum Stage {
 pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
-    ["ticks", "net", "pump", "world", "cull", "terrain", "entities", "particles", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
+    ["ticks", "net", "pump", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -275,15 +307,42 @@ pub fn stage_of(name: &str) -> Option<Stage> {
     })
 }
 
+/// The world sub-stage the time up to a `frame_log` lap of this name belongs to (the time since the lap before it).
+#[inline]
+pub fn lap_stage(name: &str) -> Option<Stage> {
+    Some(match name {
+        "l_pre" | "l_pre2" | "l_env" | "l_lmcalc" | "l_lightmap" | "l_clear" | "l_camera" => Stage::WSetup,
+        "l_sky" | "l_sky_late" => Stage::WSky,
+        // (the cull and terrain spans are their own stages; the laps that close them add only what is around them)
+        "l_cull" | "l_terrain0" | "l_terrain" | "l_entities" | "l_particles" => return None,
+        "l_update" | "l_count" => Stage::WUpdate,
+        "l_clouds" | "l_clouds2" => Stage::WClouds,
+        "l_prep" => Stage::WPrep,
+        "l_blockent" => Stage::WBlockEnt,
+        "l_water" => Stage::WWater,
+        "l_outline" => Stage::WOutline,
+        "l_weather" => Stage::WWeather,
+        "l_hand" => Stage::WHand,
+        _ => return None,
+    })
+}
+
 /// One frame of the record: when it ended, its work (start to end with the limiter's sleep taken out), the whole time, the time since the
 /// previous frame's start, and the stages.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct FrameRec {
     ms: u32,
     work: u32,
     total: u32,
     period: u32,
     st: [u32; STAGES],
+}
+
+// (by hand: an array of more than 32 has no derived `Default`)
+impl Default for FrameRec {
+    fn default() -> Self {
+        Self { ms: 0, work: 0, total: 0, period: 0, st: [0; STAGES] }
+    }
 }
 
 struct Flight {
@@ -661,7 +720,7 @@ fn write_stages(out: &mut String, recs: &[FrameRec]) {
         return;
     }
     let _ = writeln!(out, "work = start of the frame to after the swap minus the limiter's sleeps; total = with them; gap = from the previous frame's start to this one's");
-    let _ = writeln!(out, "main thread: ticks (net inside), pump, world (cull, terrain, entities, particles inside), gui, swap; emu_wait = the part of those spent");
+    let _ = writeln!(out, "main thread: ticks (net inside), pump, world (cull, terrain, entities, particles, w_* inside), gui, swap; emu_wait = the part of those spent");
     let _ = writeln!(out, "waiting for the render thread at sync points; rt_* = the render thread / renderer in the frames taken (busy, fence wait = the GPU is behind,");
     let _ = writeln!(out, "acquire, submit, present); gpu = GPU time of the frames that finished (0: no timestamps); body = the frame up to the swap");
     let col = |name: &str, get: &dyn Fn(&FrameRec) -> u32| {
@@ -896,6 +955,10 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::Gpu as usize], "gpu");
         assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
         assert_eq!(stage_of("mesh_upload"), None);
+        assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));
+        assert_eq!(lap_stage("l_terrain"), None);
+        assert_eq!(STAGE_NAMES[Stage::WHand as usize], "w_hand");
+        assert_eq!(STAGE_NAMES[Stage::EntSkip as usize], "ent_skip");
         ENABLED.store(false, Ordering::Relaxed);
     }
 
@@ -911,7 +974,7 @@ mod tests {
     #[test]
     fn entity_draws_are_kept_compact_and_the_gl_state_only_in_the_capture_frame() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let draw = |id: u64| EntityDraw { id, net: 7, label: Label::player("Steve"), pos: (1.5, 64.0, -2.25), rel: (0.5, -1.0, 3.0), yaw: 90.0, body_yaw: 45.0, level: 15728880 };
+        let draw = |id: u64| EntityDraw { id, net: 7, label: Label::player("Steve"), pos: (1.5, 64.0, -2.25), rel: (0.5, -1.0, 3.0), yaw: 90.0, body_yaw: 45.0, level: 15728880, dry: id == 2 };
         init(Path::new("flight-test-unused"));
         assert!(enabled());
         // an ordinary frame: no GL state wanted, the line comes without it
@@ -933,7 +996,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("id=1 net=7 Player(Steve) at 1.500,64.000,-2.250 rel 0.50,-1.00,3.00 yaw 90.0 bodyyaw 45.0 light 15728880 (sky 15 block 15) lightmap (240,240)"), "{}", lines[0]);
         assert!(!lines[0].contains("| gl"));
-        assert!(lines[1].ends_with("| gl lighting 1"), "{}", lines[1]);
+        assert!(lines[1].ends_with("lightmap (240,240) dry | gl lighting 1"), "{}", lines[1]);
         ENABLED.store(false, Ordering::Relaxed);
     }
 }
