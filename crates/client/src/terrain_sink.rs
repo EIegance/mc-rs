@@ -155,6 +155,9 @@ pub trait TerrainSink {
     /// The sprites of the atlas that are fully opaque in every animation frame (`[x, y, width, height]` in texels; SOD-10: the quads inside them are solid and need
     /// no alpha test), with the atlas' size. Sent with every atlas the sink gets, before the sections made from it. Only for a sink that `wants_view`.
     fn atlas_opaque(&mut self, _width: u32, _height: u32, _rects: &[[i32; 4]]) {}
+    /// SHINE: the emissive mask of the atlas (one byte per texel, the texels that glow in the dark, with its mip chain), sent with every atlas the sink gets. Only the
+    /// native Vulkan sink reads it.
+    fn atlas_emissive(&mut self, _mask: &crate::shine::EmissiveMask) {}
     /// GFXFIX-3: the dynamic lights of the passes that follow (empty: none). Only the native Vulkan sink lights the terrain with them.
     fn set_dyn_lights(&mut self, _lights: &[crate::dyn_lights::Source]) {}
     /// The converter the meshing workers run on their results, if the sink has one.

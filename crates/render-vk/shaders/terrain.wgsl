@@ -64,6 +64,10 @@ const CONE_COS_INNER: f32 = 0.9816272;
 @group(0) @binding(6) var<storage, read> palette: array<f32>;
 // GFXFIX-3: per section-table slot the lights whose sphere touches the section (bit i = light i); read only when `dyn_count.x` is not 0
 @group(0) @binding(7) var<storage, read> dyn_mask: array<u32>;
+// SHINE: the atlas' emissive mask, one byte per texel with its mip levels: the texels that stay bright in the dark. Read only while `pass_u.dyn_count.y` (the glow in
+// per cent) is not 0; the shader's output is then exactly what it was without it.
+@group(0) @binding(8) var emis_tex: texture_2d<f32>;
+@group(0) @binding(9) var emis_sampler: sampler;
 
 struct VertexIn {
     @builtin(instance_index) section: u32,
@@ -414,11 +418,26 @@ fn atlas_color(uv: vec2<f32>, cutout: bool) -> vec4<f32> {
     return atlas_color_g(uv, dpdx(uv), dpdy(uv), cutout);
 }
 
+// SHINE: the lightmap colour with the emissive texels raised towards full light: `lm` blended to white by the mask at the texel, scaled by the glow. The mask's level
+// follows the screen size of the texel (the same footprint the atlas is read at), so a speck of glow does not flicker at a distance. The caller is in uniform
+// control flow (the glow is a pass constant).
+fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(emis_tex, 0));
+    let foot = max(length(gx * size), length(gy * size));
+    let top = f32(max(pass_u.dyn_count.z, 1u) - 1u);
+    let lod = clamp(log2(max(foot, 1.0)), 0.0, min(top, 3.0));
+    let m = textureSampleLevel(emis_tex, emis_sampler, uv, lod).r * (f32(pass_u.dyn_count.y) * 0.01);
+    return vec4<f32>(mix(lm.rgb, vec3<f32>(1.0), m), lm.a);
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
-    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    if pass_u.dyn_count.y != 0u {
+        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+    }
     let c = t * f.color * lm;
     if (c.a <= pass_u.misc.x) {
         discard;
@@ -466,7 +485,10 @@ fn fs_ms(f: VertexOut) -> MsOut {
     let gx = dpdx(f.uv);
     let gy = dpdy(f.uv);
     let t = atlas_color_g(f.uv, gx, gy, true);
-    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    if pass_u.dyn_count.y != 0u {
+        lm = glowed(lm, f.uv, gx, gy);
+    }
     let c = t * f.color * lm;
     let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
     let ref_a = pass_u.misc.x;
@@ -514,7 +536,10 @@ fn fs_ms(f: VertexOut) -> MsOut {
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, false);
-    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    if pass_u.dyn_count.y != 0u {
+        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+    }
     return shade(f, t * f.color * lm);
 }
 
@@ -523,7 +548,10 @@ fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, false);
-    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    if pass_u.dyn_count.y != 0u {
+        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+    }
     if fade_cut(f.fade, f.clip.xy) {
         discard;
     }

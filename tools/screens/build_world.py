@@ -715,6 +715,34 @@ def world_ents_torch():
     return w
 
 
+def world_shine():
+    """SHINE (emissive glow): a dark stone hall x 1..39, z 0..6 (interior y 4..6, sealed: no sky light), seen along x. Powered redstone wire (power 15 down to 1),
+    powered repeaters and comparators, powered rails and redstone ore in the dark half (nothing there gives light), a redstone torch, then lava, a lit furnace,
+    a jack o'lantern and glowstone at the far end."""
+    w = World()
+    w.fill(0, 4, -1, 40, 8, 7, 1)
+    w.fill(1, 4, 0, 39, 7, 6, 0)
+    # the dark half: wire along z 1, repeaters and comparators along z 3, rails along z 5
+    for n in range(14):
+        w.set(2 + n, 4, 1, 55, 15 - n)
+    for n in range(6):
+        w.set(3 + n * 2, 4, 3, 94, n % 4 | (n % 4) << 2)
+    w.set(15, 4, 3, 150, 1)
+    w.set(17, 4, 3, 150, 1)
+    for n in range(8):
+        w.set(2 + n, 4, 5, 27, 8)
+    w.set(22, 4, 5, 73)
+    w.set(24, 4, 5, 73)
+    w.set(24, 4, 3, 76, 5)
+    w.set(28, 4, 1, 76, 5)
+    # the far end: light of its own
+    w.fill(34, 3, 1, 36, 3, 3, 11)
+    w.set(38, 4, 1, 62, 5)
+    w.set(38, 4, 3, 91, 4)
+    w.set(38, 4, 5, 89)
+    return w
+
+
 def world_slabs():
     """VK-S (slab_shading_fix): half blocks in corners. (1) a closed room x 10..16, z 10..16 (interior y 4..6) whose ceiling is a layer of
     top half wooden slabs (y 7) under stone, walls cobblestone, one torch; (2) a floor of bottom half slabs in the open (x 24..29,
@@ -1295,6 +1323,7 @@ WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 WORLDS["ents_shade"] = (world_ents_shade, (16, 4, 8))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 WORLDS["slabs"] = (world_slabs, (13, 4, 13))
+WORLDS["shine"] = (world_shine, (1, 4, 3))
 WORLDS["stairs"] = (world_stairs, (16, 4, 6))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))

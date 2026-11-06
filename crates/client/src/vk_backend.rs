@@ -353,6 +353,12 @@ mod real {
         t.set_fade_hold(std::env::var("MC_GFX_CHUNK_FADE_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()));
     }
 
+    /// `shine_emissive` / `shine_glow` (SHINE) to the terrain: the share of the glowing texels' brightness that leaves the lightmap (0 = none, the shader is then
+    /// the one it always was).
+    fn apply_glow(t: &Arc<Terrain>, o: crate::shine::ShineOptions) {
+        t.set_glow(o.strength());
+    }
+
     fn set_solid_split_of(t: &Arc<Terrain>, on: bool) {
         t.set_solid_split(on);
         SOLID_SPLIT_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -615,6 +621,7 @@ mod real {
             terrain.set_watertight(paths.vk_watertight_seams);
             // `chunk_fade_*` (FADE-IN): new sections fade in out of the fog
             apply_fade(&terrain, paths.chunk_fade);
+            apply_glow(&terrain, paths.shine);
             // `vk_gpu_translucent` (SOD-7): the blended pass in the game's order on the GPU (the environment variable of the bench tools wins)
             if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
                 terrain.set_gpu_translucent(paths.vk_gpu_translucent);
@@ -791,6 +798,11 @@ mod real {
                     apply_fade(&t, now.chunk_fade);
                 }
             }
+            if now.shine != was.shine {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    apply_glow(&t, now.shine);
+                }
+            }
             if now.vk_vertex_palette != was.vk_vertex_palette {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     set_vertex_palette(&t, now.vk_vertex_palette);
@@ -894,6 +906,7 @@ mod real {
                     }
                     terrain.set_watertight(now.vk_watertight_seams);
                     apply_fade(&terrain, now.chunk_fade);
+                    apply_glow(&terrain, now.shine);
                     if std::env::var_os("MC_VK_TERRAIN_FRONT_TO_BACK").is_none() {
                         terrain.set_front_to_back(now.vk_opaque_front_to_back);
                     }

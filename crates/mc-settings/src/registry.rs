@@ -36,6 +36,7 @@ pub static PAGES: &[Page] = &[
     page(Details, "Details", Some(Video), "Details..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(DistantTerrain, "Distant Terrain", None, "Distant Terrain..."),
+    page(Shine, "Shine", None, "Shine..."),
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
     page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),
@@ -709,6 +710,27 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
         .at(U::Performance, "Chunk Loading").cost(C::NoCost),
+    // ---- Shine (docs/extensions/shine/PLAN.md): emissive glow, coloured light and masked bloom; slice 1 is the glow ----
+    tog("shine_emissive", Shine, "Emissive Glow", "off", Live)
+        .env(&["MC_GFX_SHINE_EMISSIVE"])
+        .hint("Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan.")
+        .at(U::Graphics, "Shine").cost(C::LowCost),
+    slider("shine_glow", Shine, "Glow Strength", 0, 100, 5, "%", "100", Live)
+        .needs("shine_emissive")
+        .env(&["MC_GFX_SHINE_GLOW"])
+        .hint("How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting.")
+        .at(U::Graphics, "Shine").cost(C::NoCost),
+    // (not built yet: in the file only, no screen shows them)
+    tog("shine_tint", Shine, "Coloured Light", "off", Live)
+        .shown(Shown::FileOnly)
+        .env(&["MC_GFX_SHINE_TINT"])
+        .hint("Block light takes the colour of its source: warm torches, orange lava, red redstone, purple portals.")
+        .at(U::Graphics, "Shine").cost(C::LowCost),
+    tog("shine_bloom", Shine, "Glow Bloom", "off", Live)
+        .shown(Shown::FileOnly)
+        .env(&["MC_GFX_SHINE_BLOOM"])
+        .hint("A soft halo around the glowing pixels only.")
+        .at(U::Graphics, "Shine").cost(C::MediumCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .env(&["MC_CTRL_SPRINT"])
