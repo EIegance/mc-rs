@@ -46,3 +46,4 @@ upscaler=nearest
 taau_sharpness=35
 upscale_sharpness=45
 item_model_fix=off
+directional_music=on

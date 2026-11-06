@@ -79,6 +79,9 @@ struct State {
     /// The output before the streams were mixed in, and the last sample of the voice signal alone (the step counters of [`MixerStats`]).
     stream_before: Vec<f32>,
     last_voice: [f32; 2],
+    /// DIRECTIONAL-MUSIC: the record stream is positioned in 3D (a stereo record is mixed down to mono and panned by its direction); off, a
+    /// stereo record plays as it is, with the distance gain only (OpenAL does not position a stereo buffer).
+    directional_records: bool,
 }
 
 /// The shared mixer: the audio callback and the game thread both reach it.
@@ -110,6 +113,26 @@ pub fn pan_gains(rel: [f32; 3], at: [f32; 3], up: [f32; 3]) -> (f32, f32) {
     // OpenAL Soft pans a mono source with a constant-power law: straight ahead each side gets 1/sqrt(2), a source at the side
     // of the head gets 1 on that side and 0 on the other (a sqrt(2) on top made every positioned sound 3 dB too loud)
     (a.cos(), a.sin())
+}
+
+/// The left and right gain of a voice. No place: its gain on both sides. Placed: the linear distance gain times its gain, and the constant-power pan
+/// of its direction; a stereo buffer is not positioned (OpenAL), unless `position_stereo` (DIRECTIONAL-MUSIC: the caller mixes it down to mono).
+pub fn voice_gains(spatial: Option<([f32; 3], f32)>, gain: f32, channels: usize, position_stereo: bool, l: &Listener) -> (f32, f32) {
+    match spatial {
+        Some((p, range)) => {
+            let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
+            let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+            let a = attenuation(d, range) * gain;
+            // OpenAL does not position a stereo buffer: it plays as it is, with the source's gain
+            if channels >= 2 && !position_stereo {
+                (a, a)
+            } else {
+                let (pl, pr) = pan_gains(rel, l.at, l.up);
+                (a * pl, a * pr)
+            }
+        }
+        None => (gain, gain),
+    }
 }
 
 /// VOICE: a streaming source. The voice thread pushes decoded 48 kHz mono speech into `ring`; the output callback pulls it (silence on an
@@ -166,7 +189,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2] }), rate, stats: Default::default() })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate, stats: Default::default() })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -432,26 +455,15 @@ impl Mixer {
         let l = st.listener;
         let dev = self.rate as f64;
         let loops_paused = st.loops_paused;
+        let directional = st.directional_records;
         let max_move = 1.0 / (RAMP_SECONDS * self.rate as f32).max(1.0);
         st.voices.retain_mut(|v| {
             if v.key.is_some() && loops_paused {
                 return true;
             }
-            let (gl, gr) = match v.spatial {
-                Some((p, range)) => {
-                    let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
-                    let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
-                    let a = attenuation(d, range) * v.gain;
-                    // OpenAL does not position a stereo buffer: it plays as it is, with the source's gain
-                    if v.data.channels >= 2 {
-                        (a, a)
-                    } else {
-                        let (pl, pr) = pan_gains(rel, l.at, l.up);
-                        (a * pl, a * pr)
-                    }
-                }
-                None => (v.gain, v.gain),
-            };
+            // (DIRECTIONAL-MUSIC: a placed stereo record is one mono source at the jukebox)
+            let downmix = directional && v.kind == Kind::Record && v.spatial.is_some() && v.data.channels >= 2;
+            let (gl, gr) = voice_gains(v.spatial, v.gain, v.data.channels, downmix, &l);
             let (gl, gr) = if v.stopping { (0.0, 0.0) } else { (gl, gr) };
             if v.fresh {
                 v.cur = (gl, gr);
@@ -483,6 +495,12 @@ impl Mixer {
                     let r0 = at(i, 1);
                     let r1 = at(i + 1, 1);
                     (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
+                };
+                let (sl, sr) = if downmix {
+                    let m = 0.5 * (sl + sr);
+                    (m, m)
+                } else {
+                    (sl, sr)
                 };
                 f[0] += sl * v.cur.0;
                 f[1] += sr * v.cur.1;
@@ -715,6 +733,10 @@ impl Output for MixerOutput {
         self.mixer.state.lock().unwrap().listener = l;
     }
 
+    fn set_directional_records(&mut self, on: bool) {
+        self.mixer.state.lock().unwrap().directional_records = on;
+    }
+
     fn sfx_voices(&self) -> usize {
         self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
     }
@@ -815,6 +837,98 @@ mod tests {
         let mut out = vec![0.0f32; 2 * 10];
         m.fill(&mut out);
         assert!((out[0] - 0.25).abs() < 1.0e-3 && out[1].abs() < 1.0e-6, "left only, at half gain: {} {}", out[0], out[1]);
+    }
+
+    fn facing_north() -> Listener {
+        Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] }
+    }
+
+    /// DIRECTIONAL-MUSIC: a stereo record is panned by the side of the jukebox, falls off linearly to 64 blocks, and off it is the plain distance gain.
+    #[test]
+    fn a_directional_record_pans_by_direction_and_falls_off_to_64_blocks() {
+        let l = facing_north();
+        let at = |p: [f32; 3], dir: bool| voice_gains(Some((p, 64.0)), 1.0, 2, dir, &l);
+        // right, left (listener faces -z: +x is right)
+        let (gl, gr) = at([16.0, 0.0, 0.0], true);
+        assert!((gr - 0.75).abs() < 1.0e-4 && gl.abs() < 1.0e-4, "{gl} {gr}");
+        let (gl, gr) = at([-16.0, 0.0, 0.0], true);
+        assert!((gl - 0.75).abs() < 1.0e-4 && gr.abs() < 1.0e-4, "{gl} {gr}");
+        // ahead: centred, constant power; straight behind: centred too (the pan law has no front/back)
+        let (gl, gr) = at([0.0, 0.0, -32.0], true);
+        assert!((gl - gr).abs() < 1.0e-5 && (gl - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-5, "{gl} {gr}");
+        let (bl, br) = at([0.0, 0.0, 32.0], true);
+        assert!((bl - gl).abs() < 1.0e-5 && (br - gr).abs() < 1.0e-5);
+        // behind and to the left is on the left
+        let (gl, gr) = at([-10.0, 0.0, 10.0], true);
+        assert!(gl > gr, "{gl} {gr}");
+        // falloff: linear to nothing at 64, nothing beyond; the power follows the distance gain
+        for (d, g) in [(1.0f32, 0.984375f32), (16.0, 0.75), (32.0, 0.5), (48.0, 0.25), (64.0, 0.0), (100.0, 0.0)] {
+            let (gl, gr) = at([0.0, 0.0, -d], true);
+            let power = (gl * gl + gr * gr).sqrt();
+            assert!((power - g).abs() < 1.0e-3, "d {d}: {power} vs {g}");
+        }
+        // a listener turned around swaps the sides: facing +z the east is on the left
+        let back = Listener { at: [0.0, 0.0, 1.0], ..l };
+        let (gl, gr) = voice_gains(Some(([16.0, 0.0, 0.0], 64.0)), 1.0, 2, true, &back);
+        assert!(gl > gr, "{gl} {gr}");
+        // the listener's own place counts: standing at the jukebox is centred at full gain
+        let near = Listener { pos: [16.0, 0.0, 0.0], ..l };
+        let (gl, gr) = voice_gains(Some(([16.0, 0.0, 0.0], 64.0)), 1.0, 2, true, &near);
+        assert!((gl - gr).abs() < 1.0e-6 && gl > 0.0, "{gl} {gr}");
+    }
+
+    /// Off: a stereo record has the distance gain on both sides and no pan (today's behaviour), a mono one is panned either way, no place is flat.
+    #[test]
+    fn without_directional_music_a_stereo_record_is_unchanged() {
+        let l = facing_north();
+        assert_eq!(voice_gains(Some(([16.0, 0.0, 0.0], 64.0)), 0.5, 2, false, &l), (0.375, 0.375));
+        assert_eq!(voice_gains(None, 0.4, 2, true, &l), (0.4, 0.4));
+        let (gl, gr) = voice_gains(Some(([16.0, 0.0, 0.0], 64.0)), 0.5, 1, false, &l);
+        assert_eq!((gl, gr), voice_gains(Some(([16.0, 0.0, 0.0], 64.0)), 0.5, 1, true, &l));
+        assert!(gr > gl);
+    }
+
+    /// The mixer applies it to the record stream only, live: the same voice, the same place, mixed down and panned when the flag turns on and back to the plain
+    /// stereo when it turns off, without the voice restarting.
+    #[test]
+    fn the_mixer_pans_a_placed_stereo_record_only_while_directional_music_is_on() {
+        let mut o = output();
+        o.mixer.state.lock().unwrap().listener = facing_north();
+        // left channel loud, right silent: plain stereo keeps it on the left
+        let rec = Arc::new(Decoded { rate: 48000, channels: 2, data: (0..2 * 48000).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
+        o.mixer.add(Kind::Record, rec, 1.0, 1.0, Some(([16.0, 0.0, 0.0], 64.0)));
+        let block = |o: &MixerOutput| {
+            let mut out = vec![0.0f32; 2 * 4];
+            o.mixer.fill(&mut out);
+            (out[6], out[7])
+        };
+        let (l0, r0) = block(&o);
+        // (not positioned: 0.5 sample * 0.75 gain on the left, nothing on the right)
+        assert!((l0 - 0.5 * 0.75).abs() < 1.0e-3 && r0.abs() < 1.0e-6, "{l0} {r0}");
+        o.set_directional_records(true);
+        let before = o.mixer.state.lock().unwrap().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
+        // (let the gain ramp settle: 20 ms)
+        let mut out = vec![0.0f32; 2 * 2000];
+        o.mixer.fill(&mut out);
+        let (l1, r1) = block(&o);
+        // mono 0.25, the jukebox hard right at 0.75: right only
+        assert!(l1.abs() < 1.0e-3 && (r1 - 0.25 * 0.75).abs() < 1.0e-3, "the record moved to the right: {l1} {r1}");
+        // the same voice (nothing restarted), the place kept
+        let after = o.mixer.state.lock().unwrap().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
+        assert_eq!(before, after);
+        assert_eq!(after, vec![(Kind::Record, Some(([16.0, 0.0, 0.0], 64.0)))]);
+        o.set_directional_records(false);
+        let mut out = vec![0.0f32; 2 * 2000];
+        o.mixer.fill(&mut out);
+        let (l2, r2) = block(&o);
+        assert!((l2 - l0).abs() < 1.0e-3 && r2.abs() < 1.0e-3, "back to the plain stereo: {l2} {r2}");
+        // a sound effect is never touched by it
+        o.set_directional_records(true);
+        let sfx = Arc::new(Decoded { rate: 48000, channels: 2, data: (0..2 * 48000).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
+        o.mixer.state.lock().unwrap().voices.clear();
+        o.mixer.add(Kind::Sfx, sfx, 1.0, 1.0, Some(([16.0, 0.0, 0.0], 64.0)));
+        let (l3, r3) = block(&o);
+        assert!((l3 - 0.5 * 0.75).abs() < 1.0e-3 && r3.abs() < 1.0e-6, "{l3} {r3}");
     }
 
     #[test]

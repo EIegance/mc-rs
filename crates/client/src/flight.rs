@@ -253,6 +253,9 @@ pub enum Stage {
     EntWet,
     EntDry,
     EntSkip,
+    /// C4: item frames and paintings, drawn and skipped (counts; the entity counts above hold them too).
+    HangDrawn,
+    HangSkipped,
     Gui,
     /// The buffer swap: with the render thread, queueing the frame's end and waiting until the frame before it is on the screen.
     Swap,
@@ -281,7 +284,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -984,6 +987,7 @@ mod tests {
         assert_eq!(lap_stage("l_terrain"), None);
         assert_eq!(STAGE_NAMES[Stage::WHand as usize], "w_hand");
         assert_eq!(STAGE_NAMES[Stage::EntSkip as usize], "ent_skip");
+        assert_eq!(STAGE_NAMES[Stage::HangSkipped as usize], "hang_skipped");
         ENABLED.store(false, Ordering::Relaxed);
     }
 

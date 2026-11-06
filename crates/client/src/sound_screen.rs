@@ -63,7 +63,7 @@ impl SoundScreen {
         for (i, &s) in self.rows.iter().enumerate() {
             let b = self.base.button(ROW_ID + i as i32);
             b.message = model::text(s, self.env, &self.values);
-            if !b.dragging {
+            if b.slider.is_some() && !b.dragging {
                 b.slider = Some(model::slider_pos(s, self.env, &self.values));
             }
         }
@@ -88,6 +88,18 @@ impl SoundScreen {
         self.refresh();
     }
 
+    /// A click on row `i`: a slider takes the knob, a toggle flips (and is written at once, as a slider let go is).
+    fn row_clicked(&mut self, ctx: &mut Ctx, i: usize) {
+        let s = self.rows[i];
+        if model::is_slider(s) {
+            self.slider_moved(ctx, i);
+        } else if let Some((t, edit)) = model::click(s, self.env, &self.values) {
+            settings_screens::apply(ctx, &[(t, edit)], self.env);
+            ctx.options.save();
+            self.refresh();
+        }
+    }
+
     /// The sliders being dragged follow the pointer (before they draw, so their text is the new value's).
     fn drive_sliders(&mut self, ctx: &mut Ctx, mouse_x: i32) {
         for i in 0..self.rows.len() {
@@ -107,7 +119,8 @@ impl Screen for SoundScreen {
         self.rows = model::ui_rows(UiPage::Sounds, self.env);
         for i in 0..self.rows.len() {
             let (x, y, w) = place(width, i);
-            let mut b = Button::slider(ROW_ID + i as i32, x, y, "", 0.0);
+            // (a row that is not a slider is a plain button: DIRECTIONAL-MUSIC's toggle)
+            let mut b = if model::is_slider(self.rows[i]) { Button::slider(ROW_ID + i as i32, x, y, "", 0.0) } else { Button::sized(ROW_ID + i as i32, x, y, w, 20, "") };
             b.width = w;
             self.base.buttons.push(b);
         }
@@ -145,7 +158,7 @@ impl Screen for SoundScreen {
                     ctx.options.save();
                     return Action::Open(Box::new(crate::voice::screen::VoiceScreen::new()));
                 }
-                id if id >= ROW_ID => self.slider_moved(ctx, (id - ROW_ID) as usize),
+                id if id >= ROW_ID => self.row_clicked(ctx, (id - ROW_ID) as usize),
                 _ => {}
             }
         }
