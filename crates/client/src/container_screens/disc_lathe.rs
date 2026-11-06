@@ -1,15 +1,16 @@
-//! CUSTOM-ART: the Disc Lathe's screen (window type 14, `MenuKind::DiscLathe`). Its own vanilla-style panel (the grey bevelled panel, the recessed slot frames, the
-//! vanilla buttons, text field and font; no texture file), top to bottom:
+//! CUSTOM-ART: the Disc Lathe's screen (window type 14, `MenuKind::DiscLathe`). Its own vanilla-style panel (the vanilla container texture, the recessed slot
+//! frames, the vanilla buttons, text field and font; ART-UI-VANILLA: the player's inventory and hotbar are vanilla's own, `super::art_panel`), top to bottom:
 //!
 //! - the disc to write on at (9, 17), the title field between, the written disc at the right;
 //! - "Choose...", "Preview" and "Write" (y 38): the system's file picker (the file is read on a worker thread, `crate::custom_disc`), the chosen range played
 //!   locally, and the write (the range is cut on this PC, converted and uploaded);
 //! - the waveform of the file (y 58): the selected range lit, the rest dim; the two handles are dragged (or a click moves the nearer one); the range never
 //!   exceeds the server's longest disc (`mc_disc_audio::move_start` / `move_end`); under it one text line (the range and its length, or what the lathe is doing);
-//! - the disc colour builder (y 105): five patterns (derived from the vanilla record textures, `crate::disc_texture`), a preview of the disc, and the two
-//!   colours A and B from the sixteen dyes; the Custom Disc item is drawn with them everywhere.
+//! - the disc colour builder (y 96): the twelve vanilla record labels as small discs (`crate::disc_texture`, each drawn in the chosen colours, the chosen one
+//!   framed in white), and the two colours A and B from the sixteen dyes; the Custom Disc item is drawn with them everywhere.
 //!
-//! The panel is 256 x 240: the 240 is the shortest GUI height the game ever scales to (vanilla's largest panel, the double chest, is 222).
+//! The panel is 256 x 240: the 240 is the shortest GUI height the game ever scales to (vanilla's largest panel, the double chest, is 222). The top 144 rows are
+//! the lathe's, the bottom 96 vanilla's inventory part.
 
 use crate::container::ContainerState;
 use crate::custom_disc;
@@ -29,7 +30,7 @@ const WRITE: i32 = 2;
 const PREVIEW: i32 = 3;
 
 /// The waveform box (outer, with its border) and the part inside it that maps to time.
-pub const WAVE: (i32, i32, i32, i32) = (8, 58, 240, 32);
+pub const WAVE: (i32, i32, i32, i32) = (8, 58, 240, 24);
 const WAVE_X: i32 = WAVE.0 + 1;
 const WAVE_W: i32 = WAVE.2 - 2;
 
@@ -38,30 +39,25 @@ pub fn slot_pos(i: usize) -> (i32, i32) {
     match i {
         0 => (9, 17),
         1 => (WIDTH - 25, 17),
-        _ => {
-            let k = (i - 2) as i32;
-            if k < 27 {
-                (48 + k % 9 * 18, HEIGHT - 82 + k / 9 * 18)
-            } else {
-                (48 + (k - 27) * 18, HEIGHT - 24)
-            }
-        }
+        _ => super::art_panel::player_slot(WIDTH, HEIGHT, (i - 2) as i32),
     }
 }
 
-/// The pattern cells: 20 x 20 at x = 8 + 23 i, y = 105; the big preview at (212, 105), 32 x 32.
-const CELL_Y: i32 = 105;
-const PREVIEW_AT: (i32, i32) = (212, 105);
-/// The colour rows: swatches 10 x 11 at x = 20 + 11 i, rows at y = 129 (A) and 143 (B).
+/// The pattern cells: 18 x 18 (the 16 x 16 disc in a 1 px frame) at x = 8 + 19 i, y = 96.
+const CELL_Y: i32 = 96;
+const CELL: i32 = 18;
+const CELL_PITCH: i32 = 19;
+/// The colour rows: swatches 10 x 11 at x = 20 + 11 i, rows at y = 118 (A) and 131 (B); the pattern's name right of them.
 const SWATCH_X: i32 = 20;
-const ROW_Y: [i32; 2] = [129, 143];
+const ROW_Y: [i32; 2] = [118, 131];
+const NAME_AT: (i32, i32) = (204, 121);
 /// The text line under the waveform.
-const TEXT_Y: i32 = 93;
+const TEXT_Y: i32 = 86;
 
 /// The pattern cell under the panel point `(x, y)`.
 pub fn pattern_at(x: i32, y: i32) -> Option<u8> {
-    let i = (x - 8).div_euclid(23);
-    ((0..DISC_PATTERNS as i32).contains(&i) && (x - 8).rem_euclid(23) < 20 && (CELL_Y..CELL_Y + 20).contains(&y)).then_some(i as u8)
+    let i = (x - 8).div_euclid(CELL_PITCH);
+    ((0..DISC_PATTERNS as i32).contains(&i) && (x - 8).rem_euclid(CELL_PITCH) < CELL && (CELL_Y..CELL_Y + CELL).contains(&y)).then_some(i as u8)
 }
 
 /// The colour swatch under the panel point `(x, y)`: (row 0 = A / 1 = B, dye 0..=15).
@@ -119,8 +115,6 @@ pub struct State {
     /// The waveform's columns and the file (its `source_id`) they were made for.
     cols: Vec<f32>,
     cols_for: u64,
-    /// The disc's finished picture for the builder's preview (made when the look changes).
-    picture: [u32; 256],
 }
 
 impl State {
@@ -149,7 +143,6 @@ impl State {
             drag: None,
             cols: Vec::new(),
             cols_for: 0,
-            picture: disc_texture::composite(look),
         }
     }
 
@@ -177,7 +170,6 @@ impl State {
             self.cols = custom_disc::lathe(|l| l.source.as_ref().map(|s| s.wave.columns(0.0, s.wave.length, WAVE_W as usize)).unwrap_or_default());
             self.cols_for = source_id;
         }
-        self.picture = disc_texture::composite(self.look);
     }
 
     /// A left click: the buttons (true when one took it), the waveform, the builder, then the field.
@@ -300,13 +292,8 @@ fn draw_disc(ctx: &mut Ctx, x: i32, y: i32, scale: i32, px: &[u32; 256]) {
 /// The panel, the slots, the title field's backdrop, the waveform, the colour builder.
 pub fn render_background(ctx: &mut Ctx, st: &ContainerState, state: Option<&State>) {
     let (x, y) = (st.x, st.y);
-    fill(ctx, x, y, x + WIDTH, y + HEIGHT, 0xFF000000);
-    fill(ctx, x + 1, y + 1, x + WIDTH - 1, y + HEIGHT - 1, 0xFFC6C6C6);
-    fill(ctx, x + 1, y + 1, x + WIDTH - 2, y + 3, 0xFFFFFFFF);
-    fill(ctx, x + 1, y + 1, x + 3, y + HEIGHT - 2, 0xFFFFFFFF);
-    fill(ctx, x + 2, y + HEIGHT - 3, x + WIDTH - 1, y + HEIGHT - 1, 0xFF555555);
-    fill(ctx, x + WIDTH - 3, y + 2, x + WIDTH - 1, y + HEIGHT - 1, 0xFF555555);
-    for i in 0..2 + 36 {
+    super::art_panel::render_panel(ctx, st, WIDTH, HEIGHT);
+    for i in 0..2 {
         let (sx, sy) = slot_pos(i);
         slot_frame(ctx, x + sx, y + sy);
     }
@@ -340,20 +327,16 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, state: Option<&Stat
             fill(ctx, px - 3, wy + wh - 4, px + 3, wy + wh, 0xFFFFFF55);
         }
     }
-    // the colour builder: the pattern cells, the preview, the two rows of dyes
+    // the colour builder: the twelve labels (each disc in the chosen colours), the two rows of dyes
     if let Some(s) = state {
         for p in 0..DISC_PATTERNS {
-            let cx = x + 8 + p as i32 * 23;
+            let cx = x + 8 + p as i32 * CELL_PITCH;
             let selected = s.look.pattern == p;
-            fill(ctx, cx - 1, y + CELL_Y - 1, cx + 21, y + CELL_Y + 21, if selected { 0xFFFFFFFF } else { 0xFF373737 });
-            fill(ctx, cx, y + CELL_Y, cx + 20, y + CELL_Y + 20, 0xFF8B8B8B);
+            fill(ctx, cx, y + CELL_Y, cx + CELL, y + CELL_Y + CELL, if selected { 0xFFFFFFFF } else { 0xFF373737 });
+            fill(ctx, cx + 1, y + CELL_Y + 1, cx + CELL - 1, y + CELL_Y + CELL - 1, 0xFF8B8B8B);
             let px = disc_texture::composite(DiscLook { pattern: p, ..s.look });
-            draw_disc(ctx, cx + 2, y + CELL_Y + 2, 1, &px);
+            draw_disc(ctx, cx + 1, y + CELL_Y + 1, 1, &px);
         }
-        let (bx, by) = (x + PREVIEW_AT.0, y + PREVIEW_AT.1);
-        fill(ctx, bx - 2, by - 2, bx + 34, by + 34, 0xFF373737);
-        fill(ctx, bx - 1, by - 1, bx + 33, by + 33, 0xFF8B8B8B);
-        draw_disc(ctx, bx, by, 2, &s.picture);
         for (row, row_y) in ROW_Y.iter().enumerate() {
             let chosen = if row == 0 { s.look.color_a } else { s.look.color_b };
             for dye in 0..16u8 {
@@ -376,6 +359,7 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, state: Option<&Stat
 pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>, mouse_x: i32, mouse_y: i32) {
     unsafe { gl::Disable(gl::LIGHTING) };
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, title, 8, 5, 4210752, false);
+    super::art_panel::render_inventory_label(ctx, WIDTH, HEIGHT);
     if state.is_some_and(|s| s.field.text().is_empty() && !s.field.is_focused()) {
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, "Title", 37, 23, 0x707070, false);
     }
@@ -404,7 +388,7 @@ pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>, mouse_x:
     }
     if let Some(s) = state {
         let name = disc_texture::NAMES[s.look.pattern.min(DISC_PATTERNS - 1) as usize];
-        ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, 130, CELL_Y + 6, 4210752, false);
+        ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, NAME_AT.0, NAME_AT.1, 4210752, false);
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, "A", 9, ROW_Y[0] + 2, 4210752, false);
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, "B", 9, ROW_Y[1] + 2, 4210752, false);
     }
@@ -451,11 +435,17 @@ mod tests {
     #[test]
     fn the_builder_cells_and_swatches_are_found() {
         for p in 0..DISC_PATTERNS {
-            assert_eq!(pattern_at(8 + p as i32 * 23 + 10, CELL_Y + 10), Some(p));
+            assert_eq!(pattern_at(8 + p as i32 * CELL_PITCH + 9, CELL_Y + 9), Some(p));
+            assert_eq!(pattern_at(8 + p as i32 * CELL_PITCH, CELL_Y), Some(p), "the cell's corner");
+            assert_eq!(pattern_at(8 + p as i32 * CELL_PITCH + CELL - 1, CELL_Y + CELL - 1), Some(p), "the cell's far corner");
         }
-        assert_eq!(pattern_at(8 + 21, CELL_Y + 10), None, "the gap between cells");
-        assert_eq!(pattern_at(8 + 5 * 23, CELL_Y + 10), None);
+        assert_eq!(pattern_at(8 + CELL, CELL_Y + 9), None, "the gap between cells");
+        assert_eq!(pattern_at(8 + DISC_PATTERNS as i32 * CELL_PITCH, CELL_Y + 9), None, "right of the last");
+        assert_eq!(pattern_at(7, CELL_Y + 9), None, "left of the first");
         assert_eq!(pattern_at(10, CELL_Y - 1), None);
+        assert_eq!(pattern_at(10, CELL_Y + CELL), None);
+        // twelve cells fit the panel
+        const { assert!(8 + DISC_PATTERNS as i32 * CELL_PITCH <= WIDTH - 8) };
         for (row, row_y) in ROW_Y.iter().enumerate() {
             for dye in 0..16u8 {
                 assert_eq!(swatch_at(SWATCH_X + dye as i32 * 11 + 5, row_y + 5), Some((row, dye)));
@@ -473,11 +463,16 @@ mod tests {
             let (sx, sy) = slot_pos(i);
             assert!(sx >= 1 && sx + 16 <= WIDTH - 3 && sy >= 1 && sy + 16 <= HEIGHT - 3, "slot {i} at {sx},{sy}");
         }
-        // the inventory starts below the colour rows, and the panel is no taller than the shortest GUI (240)
-        assert!(slot_pos(2).1 >= ROW_Y[1] + 11 + 3);
+        // the inventory is vanilla's (centred, 18 apart, the hotbar 58 below), and the panel is no taller than the shortest GUI (240)
+        assert_eq!(slot_pos(2), (40 + 8, HEIGHT - 82));
+        assert_eq!(slot_pos(2 + 27), (40 + 8, HEIGHT - 24));
+        assert_eq!(slot_pos(2 + 9), (40 + 8, HEIGHT - 82 + 18));
         const { assert!(HEIGHT <= 240) };
+        // the lathe's own part ends above the "Inventory" label (the vanilla part's first rows)
+        let top = HEIGHT - super::super::art_panel::STRIP;
+        assert!(ROW_Y[1] + 12 <= top && CELL_Y + CELL < ROW_Y[0]);
         // the waveform and the builder do not overlap
         assert!(WAVE.1 + WAVE.3 < TEXT_Y && TEXT_Y + 8 < CELL_Y);
-        assert!(PREVIEW_AT.0 > SWATCH_X + 16 * 11 && PREVIEW_AT.0 + 32 < WIDTH - 3, "the preview is right of the colour rows");
+        assert!(NAME_AT.0 > SWATCH_X + 16 * 11 && NAME_AT.0 + 7 * 6 < WIDTH - 3, "the pattern's name is right of the colour rows");
     }
 }

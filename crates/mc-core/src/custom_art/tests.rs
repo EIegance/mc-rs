@@ -575,6 +575,36 @@ fn a_discs_look_round_trips_through_the_tag_and_is_clamped() {
     assert_eq!(DiscLook::new(1, 0, 15).rgb(), (0x1e1b1b, 0xf0f0f0));
 }
 
+/// DISC-LOOK-VANILLA: the twelve vanilla labels, the version key, and a disc of the old five-pattern look.
+#[test]
+fn the_look_is_versioned_and_an_old_disc_gets_the_default_label() {
+    assert_eq!(tag::DISC_PATTERNS as usize, tag::DISC_PATTERN_NAMES.len());
+    assert_eq!(&tag::DISC_PATTERN_NAMES[..3], &["13", "cat", "blocks"]);
+    assert_eq!(tag::DISC_PATTERN_NAMES[11], "wait");
+    // every pattern of the new look survives the tag
+    for p in 0..tag::DISC_PATTERNS {
+        let mut d = disc();
+        d.look.pattern = p;
+        let raw = d.to_stack().nbt.unwrap().get_compound(tag::KEY).unwrap().clone();
+        assert_eq!(raw.get_int("LookV"), Some(tag::LOOK_VERSION));
+        assert_eq!(DiscTag::from_nbt(&raw).unwrap().look.pattern, p);
+    }
+    // a disc written before `LookV` (patterns 0..5 of the invented set) keeps its colours and gets the default label, whatever its old number
+    for old in 0..5 {
+        let mut raw = disc().to_nbt();
+        raw.remove("LookV");
+        raw.put("Pattern", Nbt::Int(old));
+        let look = DiscTag::from_nbt(&raw).unwrap().look;
+        assert_eq!(look, DiscLook { pattern: tag::OLD_LOOK_PATTERN, color_a: 1, color_b: 14 }, "old pattern {old}");
+    }
+    // re-saving such a disc writes the new version
+    let mut raw = disc().to_nbt();
+    raw.remove("LookV");
+    let again = DiscTag::from_nbt(&raw).unwrap().to_nbt();
+    assert_eq!(again.get_int("LookV"), Some(tag::LOOK_VERSION));
+    assert_eq!(again.get_int("Pattern"), Some(0));
+}
+
 #[test]
 fn the_transparent_flag_is_stored_only_when_set_and_survives_the_stack_and_the_save() {
     // an opaque painting writes no flag at all (its tag is what older worlds hold)

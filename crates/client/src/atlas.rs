@@ -618,21 +618,24 @@ impl Atlas {
         Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size, crate::ctm::CtmLevel::Off, &[])
     }
 
-    /// [`Atlas::stitch_items`] for the game: with the generated layers of the Custom Disc's patterns (LATHE-COLORS, `disc_texture`) stitched in too.
+    /// [`Atlas::stitch_items`] for the game: with the generated layers of the Custom Disc's patterns (DISC-LOOK-VANILLA, `disc_texture`: the vanilla records
+    /// with a recoloured label) stitched in too.
     pub fn stitch_items_game(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
-        Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size, crate::ctm::CtmLevel::Off, &crate::disc_texture::sprites())
+        let generated = crate::disc_texture::sprites(res);
+        Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size, crate::ctm::CtmLevel::Off, &generated)
     }
 
-    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[(String, Vec<u32>)]) -> Atlas {
+    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[crate::disc_texture::GeneratedSprite]) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
         for name in names {
             let Some(l) = load_sprite(res, dir, name) else { continue };
             let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
             sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order, anim: l.anim, flip_h: false });
         }
-        // (generated 16 x 16 sprites: the Custom Disc's pattern layers)
-        for (name, px) in generated {
-            sprites.push(Sprite { name: name.clone(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![px.clone()], frame_order: Vec::new(), anim: None, flip_h: false });
+        // (generated sprites: the Custom Disc's pattern layers, as large as the record textures)
+        for (name, side, px) in generated {
+            let side = *side as i32;
+            sprites.push(Sprite { name: name.clone(), x: 0, y: 0, width: side, height: side, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![px.clone()], frame_order: Vec::new(), anim: None, flip_h: false });
         }
         // BP-6: the backports' sprites whose setting is on and whose file is there (the vanilla atlas is untouched otherwise)
         if dir == "blocks" {

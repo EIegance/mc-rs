@@ -1,4 +1,5 @@
-//! CUSTOM-ART: the Easel's screen (window type 13, `MenuKind::Easel`; placeholder look - plain panels drawn with fills - until the user's texture exists).
+//! CUSTOM-ART: the Easel's screen (window type 13, `MenuKind::Easel`; the top part is plain panels drawn with fills; the panel and the player's inventory and
+//! hotbar are vanilla's own, `super::art_panel`).
 //! The left is the live preview of the painting as it will be stored (the picture made to the chosen size, 16 pixels per block by default); the right
 //! is five buttons that cycle through the choices (size, detail, crop / fit / stretch, the look, the canvas colour) and "Choose Image..." (the system's file
 //! picker; the picture is read and rendered on a worker thread, `crate::custom_painting`); under them the title field, the Painting and dye slots, "Paint"
@@ -19,7 +20,8 @@ use mc_core::custom_art::{self, SIZES};
 use render_gl::gl;
 
 pub const WIDTH: i32 = 200;
-pub const HEIGHT: i32 = 226;
+/// (the top part is 144 tall, then vanilla's 96 rows of inventory)
+pub const HEIGHT: i32 = 240;
 
 const CHOOSE: i32 = 1;
 const PAINT: i32 = 2;
@@ -39,12 +41,7 @@ pub fn slot_pos(i: usize) -> (i32, i32) {
         1 => (31, 114),
         2 => (173, 114),
         _ => {
-            let k = (i - 3) as i32;
-            if k < 27 {
-                (12 + k % 9 * 18, 148 + k / 9 * 18)
-            } else {
-                (12 + (k - 27) * 18, 206)
-            }
+            super::art_panel::player_slot(WIDTH, HEIGHT, (i - 3) as i32)
         }
     }
 }
@@ -313,7 +310,7 @@ impl State {
     }
 }
 
-/// A recessed slot frame around the item origin (sx, sy).
+/// A recessed slot frame around the item origin (sx, sy), as vanilla's (the player's own slots come with the panel's texture).
 fn slot_frame(ctx: &mut Ctx, sx: i32, sy: i32) {
     crate::gui::fill(&mut ctx.tess, sx, sy, sx + 18, sy + 18, 0xFFFFFFFFu32 as i32);
     crate::gui::fill(&mut ctx.tess, sx - 1, sy - 1, sx + 17, sy + 17, 0xFF373737u32 as i32);
@@ -324,13 +321,8 @@ fn slot_frame(ctx: &mut Ctx, sx: i32, sy: i32) {
 pub fn render_background(ctx: &mut Ctx, st: &ContainerState, _player: &SharedPlayer) {
     let (x, y) = (st.x, st.y);
     let fill = |ctx: &mut Ctx, x1: i32, y1: i32, x2: i32, y2: i32, c: u32| crate::gui::fill(&mut ctx.tess, x1, y1, x2, y2, c as i32);
-    fill(ctx, x, y, x + WIDTH, y + HEIGHT, 0xFF000000);
-    fill(ctx, x + 1, y + 1, x + WIDTH - 1, y + HEIGHT - 1, 0xFFC6C6C6);
-    fill(ctx, x + 1, y + 1, x + WIDTH - 2, y + 3, 0xFFFFFFFF);
-    fill(ctx, x + 1, y + 1, x + 3, y + HEIGHT - 2, 0xFFFFFFFF);
-    fill(ctx, x + 2, y + HEIGHT - 3, x + WIDTH - 1, y + HEIGHT - 1, 0xFF555555);
-    fill(ctx, x + WIDTH - 3, y + 2, x + WIDTH - 1, y + HEIGHT - 1, 0xFF555555);
-    for i in 0..3 + 36 {
+    super::art_panel::render_panel(ctx, st, WIDTH, HEIGHT);
+    for i in 0..3 {
         let (sx, sy) = slot_pos(i);
         slot_frame(ctx, x + sx, y + sy);
     }
@@ -370,10 +362,11 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, _player: &SharedPla
     fill(ctx, x + 9, y + 95, x + 191, y + 108, 0xFF000000);
 }
 
-/// "Easel" at (8, 5), the empty preview's hint, the title field's hint and the status line at (8, 138): red for an error, cut to the width.
+/// "Easel" at (8, 5), the empty preview's hint, the title field's hint and the status line at (8, 136): red for an error, cut to the width; "Inventory" as vanilla's.
 pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>) {
     unsafe { gl::Disable(gl::LIGHTING) };
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, title, 8, 5, 4210752, false);
+    super::art_panel::render_inventory_label(ctx, WIDTH, HEIGHT);
     let (line, error, has_picture) = custom_painting::easel(|e| {
         let (l, er) = e.line();
         (l, er, e.rendered.is_some())
@@ -394,7 +387,7 @@ pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>) {
     while !text.is_empty() && ctx.font.width(&text) > 184 {
         text.pop();
     }
-    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, 8, 138, color, false);
+    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, 8, 136, color, false);
 }
 
 #[cfg(test)]
@@ -433,6 +426,22 @@ mod tests {
         assert!((wheel_factor(120) - 1.12).abs() < 1e-12 && (wheel_factor(-120) - 1.0 / 1.12).abs() < 1e-12 && wheel_factor(0) == 1.0);
         assert!((wheel_factor(240) - 1.12 * 1.12).abs() < 1e-12);
         assert!(in_preview(PREVIEW.0, PREVIEW.1) && !in_preview(PREVIEW.0 - 1, PREVIEW.1) && !in_preview(PREVIEW.0 + PREVIEW.2, PREVIEW.1));
+    }
+
+    /// The player's slots are vanilla's (shared with the Disc Lathe), the panel's top part is clear of the "Inventory" label, and nothing of the top part
+    /// reaches into vanilla's 96 rows.
+    #[test]
+    fn the_inventory_part_is_vanillas_and_the_top_part_ends_above_it() {
+        assert_eq!(slot_pos(3), (20, HEIGHT - 82));
+        assert_eq!(slot_pos(3 + 27), (20, HEIGHT - 24));
+        assert_eq!(slot_pos(3 + 27 + 8), (20 + 8 * 18, HEIGHT - 24));
+        let top = HEIGHT - super::super::art_panel::STRIP;
+        for i in 0..3 {
+            assert!(slot_pos(i).1 + 17 <= top, "slot {i}");
+        }
+        // the Paint button, the title field's backdrop and the status line (8 px tall at 136) end above the label
+        assert!(136 + 8 <= top);
+        const { assert!(HEIGHT <= 240) };
     }
 
     #[test]
