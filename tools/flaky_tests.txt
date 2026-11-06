@@ -8,5 +8,3 @@ mc-server/oracle_loginnet::the_login_over_a_socket_matches_the_originals  # 5 s 
 mc-server/oracle_loginnet::the_play_state_over_a_socket_matches_the_originals  # 5 s wait deadlines over real sockets, 2026-10-31
 mc-server/socket_forward::the_keepalive_ping_on_loopback_is_the_round_trip_not_a_tick  # ping under 15 ms, wall clock on a loaded VM, 2026-10-31
 mc-core/wg_tall_320::cost_of_a_tall_biome  # timing cost ratio; failed twice on a loaded Azure VM, passes alone, 2026-11-03
-mc-server/mc_server::far_ring_tests::a_smaller_render_distance_unloads_the_chunks_beyond_it  # 60 s wall deadline for ticking the unload; passes in 6 s alone, timed out in a full local run with 2700 tests in parallel, 2026-11-06
-mc-server/mc_server::far_ring_tests::a_saved_chunk_changed_on_disk_is_sent_again_and_a_demoted_one_is_not_looked_at  # the ring brake pulls the ring in when ticks run long, so corner chunks are sent again on a PC under full test load; passes alone, 2026-11-06
