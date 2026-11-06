@@ -340,6 +340,60 @@ impl Atlas {
     }
 }
 
+/// PERF C2: the mip regions of animated sprites' strip frames, each made once (on first use) and kept. [`Atlas::sprite_mips`] is a pure function of
+/// the sprite, one of its frames and the level count, so a frame change only hands the sink the stored regions: the same bytes as making them again.
+/// Dropped by [`SpriteMipCache::clear`] (the atlas was fed again: a resource-pack reload, a filter or mip-level change) and, as a second guard, an
+/// entry is made again when the frame's pixels no longer sit where it was made from (another atlas).
+#[derive(Default)]
+pub struct SpriteMipCache {
+    levels: u32,
+    /// `(sprite, strip frame)` to the identity (address, length) of the frame the regions were made from, and the regions.
+    entries: std::collections::HashMap<(usize, usize), (usize, usize, Vec<MipRegion>)>,
+    bytes: usize,
+}
+
+impl SpriteMipCache {
+    /// No more than this is kept (a texture pack with huge strips falls back to making the chain each time).
+    const MAX_BYTES: usize = 48 << 20;
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    /// The regions of sprite `i` at strip frame `frame` with `levels` levels, made on the first ask.
+    pub fn get_or_make<'a>(&'a mut self, atlas: &Atlas, i: usize, frame: usize, levels: u32, scratch: &'a mut Vec<MipRegion>) -> &'a [MipRegion] {
+        if levels != self.levels {
+            self.clear();
+            self.levels = levels;
+        }
+        let s = &atlas.sprites[i];
+        let pixels = &s.frames[frame];
+        let id = (pixels.as_ptr() as usize, pixels.len());
+        let fresh = matches!(self.entries.get(&(i, frame)), Some(e) if (e.0, e.1) == id);
+        if !fresh {
+            let regions = atlas.sprite_mips(s, pixels, levels);
+            let size: usize = regions.iter().map(|r| r.rgba.len()).sum();
+            if self.bytes + size > Self::MAX_BYTES {
+                *scratch = regions;
+                return scratch;
+            }
+            if let Some(old) = self.entries.remove(&(i, frame)) {
+                self.bytes -= old.2.iter().map(|r| r.rgba.len()).sum::<usize>();
+            }
+            self.bytes += size;
+            self.entries.insert((i, frame), (id.0, id.1, regions));
+        }
+        &self.entries[&(i, frame)].2
+    }
+
+    /// Number of stored `(sprite, frame)` chains.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +687,69 @@ mod tests {
         assert_eq!((regions[1].level, regions[1].x, regions[1].y, regions[1].w, regions[1].h), (1, 1, 1, 1, 1));
         assert_eq!(regions[1].rgba, vec![9, 9, 9, 255]);
         assert_eq!(regions[0].rgba.len(), 16);
+    }
+
+    /// PERF C2: the stored chain is the chain made again, byte for byte, for every frame of every sprite, at 16 and 32 px and at each level count.
+    #[test]
+    fn the_cached_chain_equals_the_fresh_chain_for_every_frame() {
+        for size in [16usize, 32] {
+            let frames = |seed: u32| -> Vec<Vec<u32>> {
+                (0..5u32)
+                    .map(|f| {
+                        (0..size * size)
+                            .map(|i| {
+                                let h = (i as u32 + 1).wrapping_mul(2654435761).wrapping_add(f * 40503 + seed);
+                                let a = if h >> 29 == 0 { 0 } else if h >> 29 == 1 { h >> 8 & 255 } else { 255 };
+                                argb(a, h & 255, h >> 8 & 255, h >> 16 & 255)
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            let mut sprites = Vec::new();
+            for (n, (x, y)) in [(0, 0), (size as i32, 0), (0, size as i32)].into_iter().enumerate() {
+                let mut sp = crate::atlas::Sprite::test_sprite(&format!("anim{n}"), x, y, size as i32);
+                sp.frames = frames(n as u32 * 77);
+                sprites.push(sp);
+            }
+            sprites.push(crate::atlas::Sprite::test_sprite("missingno", size as i32, size as i32, size as i32));
+            let atlas = Atlas::test_atlas(size as i32 * 2, size as i32 * 2, sprites);
+            let mut cache = SpriteMipCache::default();
+            let mut scratch = Vec::new();
+            for levels in [1u32, 4, 2] {
+                for round in 0..2 {
+                    for i in 0..3 {
+                        for f in 0..5 {
+                            let s = &atlas.sprites[i];
+                            let fresh = atlas.sprite_mips(s, &s.frames[f], levels);
+                            assert_eq!(cache.get_or_make(&atlas, i, f, levels, &mut scratch), fresh.as_slice(), "{size}px sprite {i} frame {f} levels {levels} round {round}");
+                        }
+                    }
+                }
+                assert_eq!(cache.len(), 15, "one chain per sprite frame");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cache_is_dropped_on_clear_and_when_the_atlas_is_another() {
+        let mk = |v: u32| {
+            let mut sp = crate::atlas::Sprite::test_sprite("a", 0, 0, 4);
+            sp.frames = vec![vec![argb(255, v, v, v); 16], vec![argb(255, v + 1, v, v); 16]];
+            Atlas::test_atlas(8, 8, vec![sp, crate::atlas::Sprite::test_sprite("missingno", 4, 4, 4)])
+        };
+        let (a, b) = (mk(10), mk(200));
+        let mut cache = SpriteMipCache::default();
+        let mut scratch = Vec::new();
+        assert_eq!(cache.get_or_make(&a, 0, 1, 1, &mut scratch)[0].rgba[0], 11);
+        assert_eq!(cache.len(), 1);
+        // (another atlas without a clear: the second guard makes the entry again)
+        assert_eq!(cache.get_or_make(&b, 0, 1, 1, &mut scratch)[0].rgba[0], 201);
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.get_or_make(&b, 0, 0, 1, &mut scratch)[0].rgba[0], 200);
+        // (a level change drops what was stored)
+        assert_eq!(cache.get_or_make(&b, 0, 0, 2, &mut scratch).len(), 3);
+        assert_eq!(cache.len(), 1);
     }
 }
