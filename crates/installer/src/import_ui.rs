@@ -28,7 +28,7 @@ impl ImportPanel {
     /// Starts the search for old installs (`install` itself is never offered).
     pub fn new(ctx: &egui::Context, drives: &[Drive], install: &Path) -> Self {
         let (tx, rx) = channel();
-        let roots = import::default_search_roots(&drives.iter().map(|d| d.root.clone()).collect::<Vec<_>>(), std::env::var_os("USERPROFILE").map(PathBuf::from).as_deref());
+        let roots = import::default_search_roots(&import::with_usual_drives(&drives.iter().map(|d| d.root.clone()).collect::<Vec<_>>()), std::env::var_os("USERPROFILE").map(PathBuf::from).as_deref());
         let exclude = vec![install.to_path_buf()];
         let ex = exclude.clone();
         let ctx = ctx.clone();

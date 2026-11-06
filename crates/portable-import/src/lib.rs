@@ -107,10 +107,9 @@ fn scan(dir: &Path, depth: usize, exclude: &[PathBuf], found: &mut Vec<PathBuf>,
     }
 }
 
-/// The usual places: every fixed drive root and the `U:\`/`D:\` roots (two levels deep), Downloads and Desktop (three), and the `dist` build
-/// folders of the project on each drive (four, where the zips get unpacked).
-pub fn default_search_roots(drive_roots: &[PathBuf], home: Option<&Path>) -> Vec<(PathBuf, usize)> {
-    let mut v: Vec<(PathBuf, usize)> = Vec::new();
+/// `drive_roots` plus the `U:\` and `D:\` roots when they exist (drives the fixed-drive query may not list). Kept apart from [`default_search_roots`]
+/// so a test with a fake machine never sees the real drives.
+pub fn with_usual_drives(drive_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut drives: Vec<PathBuf> = drive_roots.to_vec();
     for l in ["U:\\", "D:\\"] {
         let p = PathBuf::from(l);
@@ -118,7 +117,14 @@ pub fn default_search_roots(drive_roots: &[PathBuf], home: Option<&Path>) -> Vec
             drives.push(p);
         }
     }
-    for d in &drives {
+    drives
+}
+
+/// The usual places: every given drive root (two levels deep), Downloads and Desktop (three), and the `dist` build
+/// folders of the project on each drive (four, where the zips get unpacked).
+pub fn default_search_roots(drive_roots: &[PathBuf], home: Option<&Path>) -> Vec<(PathBuf, usize)> {
+    let mut v: Vec<(PathBuf, usize)> = Vec::new();
+    for d in drive_roots {
         v.push((d.clone(), 2));
         v.push((d.join("Minecraft Rewrite").join("dist"), 4));
     }
