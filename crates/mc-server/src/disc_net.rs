@@ -9,7 +9,7 @@
 //!   the item id. [`Net::disc_event`] sees every event 1005 the server sends: a Custom Disc's (id 2402) starts a [`Playing`] entry with its start tick and sends
 //!   `PlayDisc` (at 0 ms) to the registered players within 64 blocks; any other 1005 at that jukebox (data 0: ejected or broken) ends it and sends `StopDisc`
 //!   to everybody who was told it plays. [`Net::disc_join`] (every [`JOIN_EVERY`] ticks per player) sends `PlayDisc` with the time since the start to a player
-//!   who comes within 64 blocks (walks up, joins the server, comes back from another dimension): user answer 9, "joins in at the current position". An entry
+//!   who comes within 64 blocks (walks up, joins the server, comes back from another dimension, comes back after going beyond [`LEAVE_RANGE`], where it was sent `StopDisc`): user answer 9, "joins in at the current position". An entry
 //!   ends when the disc is over, or when the jukebox (in a loaded chunk) no longer holds that disc.
 //!
 //! **Off** (`ca-enabled=false`: no store): nothing here sends anything; a Custom Disc in a jukebox is silent, as in A1. Vanilla records are never touched.
@@ -29,6 +29,9 @@ use std::collections::{BTreeMap, HashSet};
 pub const JOIN_EVERY: i32 = 10;
 /// The range of the jukebox's sound and of world event 1005 (`sendToAllNear` 64).
 pub const RANGE: f64 = 64.0;
+/// A player told of a disc who goes farther than this from its jukebox is told it stopped (its client drops the stream), and told again with the current
+/// position when it comes back within [`RANGE`]. The margin keeps a player at the edge from being told over and over.
+pub const LEAVE_RANGE: f64 = RANGE + 16.0;
 /// Ticks an entry lives past the end of its disc (the clients' decode start-up).
 const GRACE_TICKS: i32 = 40;
 
@@ -79,9 +82,27 @@ fn player_pos(world: &World, eid: u64) -> Option<(f64, f64, f64)> {
     }
 }
 
-fn near(p: (f64, f64, f64), pos: (i32, i32, i32)) -> bool {
+/// What a check of a player's place does about one disc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscVisit {
+    /// Come within range and not told: send `PlayDisc` at the current position.
+    Join,
+    /// Told, and gone beyond [`LEAVE_RANGE`]: send `StopDisc` and forget it was told.
+    Leave,
+    Stay,
+}
+
+/// The decision for a player at `p` and a disc at `pos`, `told` when the player was sent `PlayDisc` and not `StopDisc` since.
+pub fn disc_visit(told: bool, p: (f64, f64, f64), pos: (i32, i32, i32)) -> DiscVisit {
     let (dx, dy, dz) = (pos.0 as f64 - p.0, pos.1 as f64 - p.1, pos.2 as f64 - p.2);
-    dx * dx + dy * dy + dz * dz < RANGE * RANGE
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if !told && d2 < RANGE * RANGE {
+        DiscVisit::Join
+    } else if told && d2 > LEAVE_RANGE * LEAVE_RANGE {
+        DiscVisit::Leave
+    } else {
+        DiscVisit::Stay
+    }
 }
 
 impl Net {
@@ -161,9 +182,16 @@ impl Net {
                 p.sent.remove(&conn);
                 continue;
             }
-            if !p.sent.contains(&conn) && near(pos, (k.1, k.2, k.3)) {
-                p.sent.insert(conn);
-                out.push(p.message((k.1, k.2, k.3), tick));
+            match disc_visit(p.sent.contains(&conn), pos, (k.1, k.2, k.3)) {
+                DiscVisit::Join => {
+                    p.sent.insert(conn);
+                    out.push(p.message((k.1, k.2, k.3), tick));
+                }
+                DiscVisit::Leave => {
+                    p.sent.remove(&conn);
+                    out.push(ToClient::StopDisc { x: k.1, y: k.2, z: k.3 });
+                }
+                DiscVisit::Stay => {}
             }
         }
         for m in out {
@@ -225,5 +253,23 @@ impl Net {
             return refuse(self, Code::Invalid);
         }
         self.menu_update_listeners(world, idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_player_is_told_on_entering_range_and_dropped_beyond_the_leave_range_and_told_again_on_return() {
+        let pos = (0, 64, 0);
+        let at = |d: f64| (d, 64.0, 0.0);
+        assert_eq!(disc_visit(false, at(70.0), pos), DiscVisit::Stay, "outside, not told");
+        assert_eq!(disc_visit(false, at(63.0), pos), DiscVisit::Join);
+        assert_eq!(disc_visit(true, at(63.0), pos), DiscVisit::Stay, "never twice");
+        assert_eq!(disc_visit(true, at(70.0), pos), DiscVisit::Stay, "the margin: the stream goes on silently");
+        assert_eq!(disc_visit(true, at(81.0), pos), DiscVisit::Leave);
+        assert_eq!(disc_visit(false, at(81.0), pos), DiscVisit::Stay, "gone and forgotten");
+        assert_eq!(disc_visit(false, at(60.0), pos), DiscVisit::Join, "back: told again");
     }
 }
