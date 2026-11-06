@@ -677,6 +677,8 @@ pub struct WorldRenderer {
     atlas_anim: i32,
     /// The mip levels below the base the sink's atlas was given (F5; 0 = none).
     mip_levels: u32,
+    /// PERF C2: the mip regions of the animated sprites' strip frames, made once (cleared when the atlas is fed again).
+    sprite_mips: crate::atlas_mip::SpriteMipCache,
     sections: HashMap<(i32, i32, i32), SectionHandle>,
     /// SOD-8: the animated sprites of the sections' layers (see `Slot::anim`).
     section_anim: HashMap<(i32, i32, i32), [u64; 2]>,
@@ -773,6 +775,7 @@ impl WorldRenderer {
             atlas: atlas.upload(anim),
             atlas_anim: anim,
             mip_levels: 0,
+            sprite_mips: Default::default(),
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             section_anim: HashMap::default(),
             tint_glass: Default::default(),
@@ -826,6 +829,7 @@ impl WorldRenderer {
             return;
         }
         self.sink.atlas_opaque(atlas.width as u32, atlas.height as u32, &crate::occlusion::opaque_rects(atlas));
+        self.sprite_mips.clear();
         let levels = atlas.mip_level_cap(self.sink.mip_levels());
         if levels > 0 {
             let mips = match anim {
@@ -1140,10 +1144,13 @@ impl WorldRenderer {
         for &(i, frame) in changed {
             let s = &atlas.sprites[i];
             if self.mip_levels > 0 {
-                // (the sprite's base and every level, the chain made again from the new frame)
-                for region in atlas.sprite_mips(s, &s.frames[frame], self.mip_levels) {
-                    self.sink.atlas_mip_region(&region);
-                }
+                // (the sprite's base and every level: the chain of this strip frame, made once and kept; PERF C2)
+                let (levels, mut scratch) = (self.mip_levels, Vec::new());
+                crate::frame_log::span("anim_mips", || {
+                    for region in self.sprite_mips.get_or_make(atlas, i, frame, levels, &mut scratch) {
+                        self.sink.atlas_mip_region(region);
+                    }
+                });
                 continue;
             }
             let mut rgba = Vec::with_capacity(s.frames[frame].len() * 4);
@@ -2466,6 +2473,7 @@ mod tests {
             atlas: Texture(0),
             atlas_anim: 0,
             mip_levels: 0,
+            sprite_mips: Default::default(),
             sections: HashMap::default(),
             section_anim: HashMap::default(),
             tint_glass: Default::default(),
@@ -3098,6 +3106,24 @@ mod tests {
             want.extend((1..=levels).map(|k| format!("mip level {k} {},0 {}x{}", 4 >> k, 4 >> k, 4 >> k)));
             assert_eq!(*seen.borrow(), want, "wanted {wanted}");
         }
+    }
+
+    /// PERF C2: a frame change after the first hands the sink the same regions; feeding the atlas again (a reload) drops the stored chains.
+    #[test]
+    fn the_stored_chains_are_dropped_when_the_atlas_is_fed_again() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut r = headless_with(0, Box::new(MipSink { levels: 2, seen: seen.clone() }));
+        let atlas = four_sprites();
+        r.feed_atlas(&atlas, Some(0));
+        seen.borrow_mut().clear();
+        r.atlas_sprites_changed(&atlas, &[(1, 0)]);
+        let first = seen.borrow().clone();
+        assert_eq!(r.sprite_mips.len(), 1);
+        seen.borrow_mut().clear();
+        r.atlas_sprites_changed(&atlas, &[(1, 0)]);
+        assert_eq!(*seen.borrow(), first, "the second change of the frame sends the stored regions");
+        r.feed_atlas(&atlas, Some(0));
+        assert_eq!(r.sprite_mips.len(), 0);
     }
 
     #[test]
