@@ -300,6 +300,42 @@ fn the_world_after_a_fill_is_the_same_whatever_the_frame_time() {
 }
 
 #[test]
+fn the_apply_cap_spreads_a_burst_over_frames_and_the_world_is_the_same() {
+    let src = source(true);
+    let cols: Vec<(i32, i32)> = COLS.to_vec();
+    let stream = {
+        let mut s = wire(&bulk(&src, &cols[..3]));
+        s.extend(wire(&bulk(&src, &cols[3..])));
+        s
+    };
+    let mut worlds = Vec::new();
+    for cap in [u32::MAX, 2, 1] {
+        let (pipe, mut remote) = playing();
+        let mut world = client(true, 0);
+        pipe.feed_client(stream.clone());
+        remote.set_chunk_cap(cap);
+        let mut events = Vec::new();
+        let mut per_frame = Vec::new();
+        for _ in 0..50 {
+            // (an unlimited time budget: only the cap stops a frame)
+            remote.begin_frame(Duration::MAX);
+            let ev = if per_frame.len() % 2 == 0 { remote.pump_chunks(&mut world) } else { remote.tick(&mut world) };
+            per_frame.push(loaded(&ev).len());
+            events.extend(ev);
+            if remote.queue.is_empty() {
+                break;
+            }
+        }
+        assert!(remote.queue.is_empty(), "everything is in (cap {cap})");
+        assert!(per_frame.iter().all(|&n| n as u32 <= cap), "at most {cap} columns a frame: {per_frame:?}");
+        assert_eq!(loaded(&events), cols, "in the order it came (cap {cap})");
+        worlds.push(world);
+    }
+    same_world(&worlds[0], &worlds[1], &COLS);
+    same_world(&worlds[0], &worlds[2], &COLS);
+}
+
+#[test]
 fn the_backlog_stops_the_read_and_nothing_is_lost() {
     let src = source(true);
     let (pipe, mut remote) = playing();

@@ -555,6 +555,8 @@ pub struct Game {
     /// PERF-STREAM: picks waiting for their mesh worker instead of being meshed on the frame thread (`mesh_defer.rs`).
     #[cfg(feature = "perf-layer")]
     deferred: crate::mesh_defer::Deferred,
+    /// `mesh_inline_cap`: the time this frame's `compile_dirty` has spent meshing waiting sections on this thread.
+    inline_spent: std::time::Duration,
     /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
     mesh_hashes: Option<MeshHashes>,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
@@ -885,6 +887,7 @@ impl Game {
             mesh_ahead: None,
             #[cfg(feature = "perf-layer")]
             deferred: Default::default(),
+            inline_spent: std::time::Duration::ZERO,
             mesh_hashes: None,
             sneaking: false,
             zoom: crate::zoom::ZoomState::default(),
@@ -2110,6 +2113,7 @@ impl Game {
         if (self.mesh.is_empty() && self.deferred_len() == 0) || self.world.is_none() {
             return;
         }
+        self.inline_spent = std::time::Duration::ZERO;
         // the performance layer (feature perf-layer): the picks of several `compileChunks` calls at once, compiled side
         // by side and uploaded in the calls' order (the picks do not depend on the compiles: `take_next` reads the dirty
         // list, the visibility and the distances). The time limit is checked after the group instead of after each call,
@@ -2403,10 +2407,16 @@ impl Game {
     /// they have waited too long or their job keeps coming back stale (meshed here then). `all`: every one now (a done job's mesh, else meshed here).
     #[cfg(feature = "perf-layer")]
     fn integrate_deferred(&mut self, all: bool, limit: Option<std::time::Instant>) {
+        use crate::mesh_ahead::JobState;
         use crate::mesh_defer::{step, Deferred, Step};
         if self.deferred.is_empty() {
             return;
         }
+        // `mesh_inline_cap`: the frame thread meshes about `INLINE_CAP` of waiting sections a frame (in pick order, the nearest first); past that a section
+        // keeps waiting for a worker (a lost job is made again), and the next frame's budget starts again. `all` (the scripts' screenshots) has none.
+        let cap = !all && crate::ext_options::mesh_inline_cap();
+        let spent = std::cell::Cell::new(self.inline_spent);
+        let mut capped = 0u64;
         // (a few at a time, then the clock: the uploads are what costs)
         const BATCH: usize = 4;
         let now = std::time::Instant::now();
@@ -2418,11 +2428,18 @@ impl Game {
             {
                 let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) else {
                     self.deferred.clear();
+                    self.inline_spent = spent.get();
                     return;
                 };
                 let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer(), opaque: self.renderer.opaque_map() };
                 let live = w.chunk_map();
-                let mesh_inline = |key| crate::frame_log::span("mesh_inline", || render_world::compile_chunk(live, &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key));
+                let mesh_inline = |key| {
+                    let t = std::time::Instant::now();
+                    let m = crate::frame_log::span("mesh_inline", || render_world::compile_chunk(live, &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, key));
+                    spent.set(spent.get() + t.elapsed());
+                    m
+                };
+                let over = || !crate::mesh_defer::inline_allowed(cap, spent.get());
                 for mut e in list.by_ref() {
                     let key = e.key;
                     // (its column left while it waited: the queue dropped the column's sections, so does this)
@@ -2443,12 +2460,26 @@ impl Game {
                             Some(m) => out.push((key, m)),
                             // (the copy was stale: the world changed under it without marking the section)
                             None if !all && Deferred::retry(&mut e) && crate::frame_log::span("defer_rush", || a.rush(key, live, &env)) => self.deferred.keep(e),
+                            None if over() => {
+                                capped += 1;
+                                if matches!(a.state(key), JobState::None) {
+                                    let _ = a.rush(key, live, &env);
+                                }
+                                self.deferred.keep(e);
+                            }
                             None => {
                                 inline += 1;
                                 out.push((key, mesh_inline(key)));
                             }
                         },
                         Step::Rush if Deferred::retry(&mut e) && crate::frame_log::span("defer_rush", || a.rush(key, live, &env)) => self.deferred.keep(e),
+                        Step::Rush | Step::Inline if over() => {
+                            capped += 1;
+                            if matches!(a.state(key), JobState::None) {
+                                let _ = a.rush(key, live, &env);
+                            }
+                            self.deferred.keep(e);
+                        }
                         Step::Rush | Step::Inline => {
                             a.withdraw(key);
                             inline += 1;
@@ -2473,7 +2504,9 @@ impl Game {
                 break;
             }
         }
+        self.inline_spent = spent.get();
         crate::frame_log::count("#defer_inline", inline);
+        crate::frame_log::count("#defer_capped", capped);
         crate::frame_log::count("#defer_waiting", waited);
     }
 

@@ -610,6 +610,22 @@ fn list_check() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_LIST_CHECK").is_some_and(|v| v != "0"))
 }
 
+/// Tests: the recycled slots take the full `replace` instead of `blank_slot` (the reference the fast path is compared with).
+#[cfg(test)]
+static BLANK_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+fn blank_slow() -> bool {
+    #[cfg(test)]
+    {
+        BLANK_SLOW.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// SOD-6: the walks of the section graph (`section_graph`): the one the frame uses, the worker that makes the next, and the changes since.
 #[derive(Default)]
 struct GraphRun {
@@ -937,8 +953,14 @@ impl WorldRenderer {
     fn refresh_slot(&mut self, i: usize) {
         let o = self.slots[i].origin;
         let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-        let old = self.slots[i].lists;
         let new = self.sections.get(&key).map_or([0; 2], |l| l.0);
+        self.refresh_slot_to(i, new, Some(key));
+    }
+
+    /// [`Renderer::refresh_slot`] with the section's lists given (`key`: where the animation and graph copies come from; `None`: the section has
+    /// no mesh at all, so the slot gets none of them and no map is asked).
+    fn refresh_slot_to(&mut self, i: usize, new: [u32; 2], key: Option<(i32, i32, i32)>) {
+        let old = self.slots[i].lists;
         self.slots[i].lists = new;
         if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
@@ -965,8 +987,16 @@ impl WorldRenderer {
                 }
             }
         }
-        self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
-        self.slots[i].graph = self.graph.get(&key).cloned().unwrap_or_default();
+        match key {
+            Some(key) => {
+                self.slots[i].anim = self.section_anim.get(&key).copied().unwrap_or([0; 2]);
+                self.slots[i].graph = self.graph.get(&key).cloned().unwrap_or_default();
+            }
+            None => {
+                self.slots[i].anim = [0; 2];
+                self.slots[i].graph = Default::default();
+            }
+        }
         if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
             self.anim_slots.list.push(i as u32);
         }
@@ -1338,11 +1368,29 @@ impl WorldRenderer {
         if self.reset_recycled {
             // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
             let key = (origin.0 >> 4, origin.1 >> 4, origin.2 >> 4);
-            self.replace(key, None);
+            if self.sections.contains_key(&key) || self.slot_of(key) != Some(i) || blank_slow() {
+                self.replace(key, None);
+            } else {
+                self.blank_slot(i);
+            }
             self.recycled.push(key);
         } else {
             self.refresh_slot(i);
         }
+    }
+
+    /// `replace(key, None)` for the slot `i` that has just been given `key`'s origin when no section of `key` has a mesh: every map the full
+    /// `replace` removes the key from (`occ`, `graph`, `sections`, `section_anim`, `tint_glass`, `tsort.entries`) holds a key only while `sections`
+    /// holds it, so nothing is there to remove, and the slot is blanked without the nine hash lookups (a camera jump moves every slot of the window:
+    /// 10 to 24 ms of them at a view distance of 24 to 32). The slot's lists, the layers' lists, the walks' bookkeeping end up as `replace` leaves them.
+    fn blank_slot(&mut self, i: usize) {
+        let had_vis = self.slots[i].lists[0] != 0 && self.slots[i].graph.vis.is_some();
+        self.refresh_slot_to(i, [0; 2], None);
+        // (`replace`: the slot's line of sight changed when it had a graph and has none now)
+        if had_vis {
+            self.walk.opened.push((self.walk.seq, i));
+        }
+        self.walk.seq += 1;
     }
 
     /// `sortChunks(cameraX, cameraY, cameraZ)`: where the slots go, round the camera.
@@ -3160,6 +3208,62 @@ mod tests {
                 b.recycled.clear();
             }
         }
+    }
+
+    /// A camera jump (and ordinary steps, teleports and meshes arriving in between) leaves every slot, its lists and graph copy, the walks' bookkeeping
+    /// (`epoch`, `seq`, `opened`) and the recycled sections as the full `replace` of each recycled slot leaves them: `blank_slot` is the same, quicker.
+    #[test]
+    fn a_blanked_slot_is_what_the_full_replace_leaves() {
+        let run = |slow: bool| {
+            BLANK_SLOW.store(slow, std::sync::atomic::Ordering::Relaxed);
+            let mut r = headless_with(WINDOW_CUSTOM + 5, Box::<Takes>::default());
+            r.set_reset_recycled(true);
+            compiled_round_origin(&mut r, 40, true);
+            let vis = || Some(std::sync::Arc::new(crate::section_graph::SectionVis::build(None)));
+            let mut rng = Lcg(0xb1a4);
+            let (mut cx, mut cz) = (8, 8);
+            let mut trace = Vec::new();
+            for step in 0..60 {
+                match rng.below(8) {
+                    0 => {
+                        cx = rng.below(60000) - 30000;
+                        cz = rng.below(60000) - 30000;
+                    }
+                    1 | 2 => {
+                        // meshes arrive, some with a line-of-sight graph
+                        for _ in 0..40 {
+                            let key = (cx.div_euclid(16) + rng.below(30) - 15, rng.below(16), cz.div_euclid(16) + rng.below(30) - 15);
+                            r.sections.insert(key, SectionHandle([7000 + step as u32, 0]));
+                            if rng.below(2) == 0 {
+                                r.graph.insert(key, crate::section_graph::Entry { vis: vis(), spill: 1 });
+                            }
+                            r.replace_slot_of(key);
+                        }
+                    }
+                    _ => {
+                        cx += rng.below(41) - 20;
+                        cz += rng.below(41) - 20;
+                    }
+                }
+                r.sort_chunks(cx, 70, cz);
+                let slots: Vec<_> = r.slots.iter().map(|s| (s.origin, s.lists, s.anim, s.graph.vis.is_some(), s.graph.spill)).collect();
+                trace.push((slots, r.walk.epoch, r.walk.seq, r.walk.opened.clone(), r.recycled.clone()));
+                r.recycled.clear();
+                // (the recycled sections are blank until compiled again: some come back at once)
+                for key in trace.last().unwrap().4.iter().step_by(7) {
+                    r.sections.insert(*key, SectionHandle([5, 5]));
+                    r.replace_slot_of(*key);
+                }
+            }
+            trace
+        };
+        let (fast, slow) = (run(false), run(true));
+        BLANK_SLOW.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(fast.len(), slow.len());
+        for (i, (f, s)) in fast.iter().zip(&slow).enumerate() {
+            assert!(f == s, "step {i}: the window differs between the fast blank and the full replace");
+        }
+        assert!(fast.iter().any(|t| !t.3.is_empty()), "the walks' `opened` list was exercised");
     }
 
     /// C7: the same through `sort_chunks` itself (the setting's dispatch), and a window whose slots were not made for the torus (a stale axis) falls

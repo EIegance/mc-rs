@@ -3032,7 +3032,7 @@ impl App {
         let logging = frame_log::enabled();
         // (PERF-FLIGHT-1104: the flight recorder reads the worker's and the renderer's figures every frame, a few atomics)
         let recording = flight::enabled();
-        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().filter(|_| logging || recording).and_then(|v| v.take_emu_stats()) {
+        if let Some((worker_us, wait_us, syncs, worker_cycles, worst, (pickup_us, lock_us, park_timeouts, sleep_us))) = self.vk.as_ref().filter(|_| logging || recording).and_then(|v| v.take_emu_stats()) {
             flight::stage_add(flight::Stage::RtBusy, worker_us);
             flight::stage_add(flight::Stage::EmuWait, wait_us);
             flight::stage_add(flight::Stage::EmuSyncs, syncs);
@@ -3041,6 +3041,16 @@ impl App {
             frame_log::count("#emu_syncs", syncs);
             // (the worker thread's CPU time, its spins included: cycles, shown as ms like the main thread's spans)
             frame_log::count("emu_worker_cpu", worker_cycles);
+            // (the longest single wait of the frame at a sync point, and the place that asked for it: a wait of 5 ms or more is named on stderr)
+            frame_log::count("#emu_wait_max_us", worst.0);
+            // (the longest a block waited for the worker to take it, the longest the worker waited for the emulator's lock: a descheduled worker, a held lock)
+            frame_log::count("#emu_pickup_us", pickup_us);
+            frame_log::count("#emu_lock_us", lock_us);
+            frame_log::count("#emu_park_to", park_timeouts);
+            frame_log::count("#emu_sleep_us", sleep_us);
+            if logging && worst.0 >= 5000 {
+                eprintln!("[hitch] bt {} main thread waited {:.1} ms for the emulator worker at {}:{}", bench::tick_index(), worst.0 as f64 / 1000.0, worst.1, worst.2);
+            }
         }
         // (the native terrain's recording cost and draw calls of the last frame that ended, SOD-7's bench)
         if let Some((record_us, calls, cmds)) = if logging { vk_backend::terrain_frame_figures() } else { None } {
@@ -3053,7 +3063,12 @@ impl App {
             frame_log::count("#translucent_ordered", ordered);
         }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
-        if let Some(t) = self.vk.as_ref().filter(|_| recording).map(|v| v.take_render_times()) {
+        if let Some(t) = self.vk.as_ref().filter(|_| recording || logging).map(|v| v.take_render_times()) {
+            // (the frame log's copy of the render thread's blocking calls: which one the 20-100 ms swap waits are)
+            frame_log::count("#rt_fence_us", t[0]);
+            frame_log::count("#rt_acquire_us", t[1]);
+            frame_log::count("#rt_submit_us", t[2]);
+            frame_log::count("#rt_present_us", t[3]);
             flight::stage_add(flight::Stage::RtFence, t[0]);
             flight::stage_add(flight::Stage::RtAcquire, t[1]);
             flight::stage_add(flight::Stage::RtSubmit, t[2]);

@@ -395,6 +395,9 @@ pub struct Remote {
     chunk_budget: Duration,
     chunk_spent: Duration,
     chunk_done: u32,
+    /// `chunk_apply_cap`: the most columns put in the world in one frame (u32::MAX: no cap), on top of the time budget: the time covers the insert
+    /// itself, not what the game does with each arrival (marking its sections, the light, the events), which is what a burst of hundreds costs.
+    chunk_max: u32,
     /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
     pub far: far::FarSet,
 }
@@ -518,6 +521,7 @@ impl Remote {
             chunk_budget: Duration::MAX,
             chunk_spent: Duration::ZERO,
             chunk_done: 0,
+            chunk_max: u32::MAX,
             far: Default::default(),
         }
     }
@@ -1045,6 +1049,11 @@ impl Remote {
         self.chunk_done = 0;
     }
 
+    /// `chunk_apply_cap`: at most `max` columns go into the world per frame from now on (`u32::MAX`: no cap).
+    pub fn set_chunk_cap(&mut self, max: u32) {
+        self.chunk_max = max.max(1);
+    }
+
     /// Between two ticks: the chunk packets at the head of the queue go into the world (the ones before the first packet of another kind; that one
     /// waits for the tick), as far as the frame's time allows. The events are the ones a tick would have returned.
     pub fn pump_chunks(&mut self, world: &mut World) -> Vec<Event> {
@@ -1089,7 +1098,7 @@ impl Remote {
 
     fn over_budget(&self) -> bool {
         // (one chunk a frame at least)
-        self.chunk_done > 0 && self.chunk_spent >= self.chunk_budget
+        self.chunk_done > 0 && (self.chunk_spent >= self.chunk_budget || self.chunk_done >= self.chunk_max)
     }
 
     fn apply_chunk_slot_inner(&mut self, slot: &mut ChunkSlot, world: &mut World, ev: &mut Vec<Event>) -> bool {

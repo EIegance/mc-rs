@@ -22,6 +22,9 @@ use mc_core::world::EntityEvent;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
+/// `chunk_apply_cap`: the most received columns put in the world per frame (a teleport's burst is spread over frames).
+const CHUNK_APPLY_CAP: u32 = 64;
+
 pub(super) struct RemoteGame {
     pub net: Box<Remote>,
     pub inter: Interaction,
@@ -1435,8 +1438,11 @@ impl Game {
     /// nothing moves behind it).
     pub fn begin_remote_frame(&mut self) {
         let budget = if self.downloading_screen { std::time::Duration::from_millis(8) } else { std::time::Duration::from_millis(1) };
+        // `chunk_apply_cap`: a burst of arrivals (a teleport: hundreds of columns at once) is put in over a few frames; the download screen takes all it can
+        let cap = if self.downloading_screen || !crate::ext_options::chunk_apply_cap() { u32::MAX } else { CHUNK_APPLY_CAP };
         if let Some(r) = self.remote.as_mut() {
             r.net.begin_frame(budget);
+            r.net.set_chunk_cap(cap);
         }
     }
 
