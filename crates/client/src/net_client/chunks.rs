@@ -208,6 +208,7 @@ pub fn apply_column(world: &mut World, p: &WorldChunks, i: usize) -> Result<Chun
 
 /// Column `i` of a bulk packet whose `Chunk` the decoder thread built (`built`, for the world `env` described): when the world does not have the
 /// column and still is that world, the finished chunk goes in - the state is the one `apply_column` makes - else the column is done the old way.
+#[cfg(test)]
 pub fn insert_column(world: &mut World, p: &WorldChunks, i: usize, built: Option<Chunk>, env: super::chunk_decode::Env) -> Result<ChunkEvent, String> {
     insert_column_lit(world, p, i, built, None, env)
 }
