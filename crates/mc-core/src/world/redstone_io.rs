@@ -508,6 +508,9 @@ impl World {
 
     /// `NoteBlockBlockEntity.playNote`: with air above, a block event (instrument from the material below).
     pub(super) fn note_play(&mut self, x: i32, y: i32, z: i32, note: i8) {
+        // `bp_observer`: tuned, punched or powered (rising edge), an observer watching the note block sees it, whether the note sounds or not
+        // (a block above stops the sound; the note lives in the block entity, so no block write happens). Free without observers.
+        self.observers_saw(x, y, z);
         if self.get_material(x, y + 1, z) != Material::Air {
             return;
         }

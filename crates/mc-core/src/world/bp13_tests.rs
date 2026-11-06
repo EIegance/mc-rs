@@ -343,3 +343,47 @@ fn a_stonecutter_is_placed_facing_the_player_in_four_directions() {
         assert_eq!((w.get_block(12, 64, 12), w.get_block_metadata(12, 64, 12)), (200, want), "yaw {yaw}");
     }
 }
+
+/// An observer at (12, 64, 12) watching east, a note block at (13, 64, 12) with `above` on top of it.
+fn observer_at_a_note_block(above: i32) -> (World, PlayerEntity) {
+    let (mut w, p) = plateau(on());
+    w.set_block_with_metadata(12, 64, 12, OBS, EAST, 3);
+    w.set_block_with_metadata(13, 64, 12, 25, 0, 3);
+    w.set_block_with_metadata(13, 65, 12, above, 0, 3);
+    for _ in 0..6 {
+        step(&mut w);
+    }
+    assert!(!powered(&mut w, 12, 64, 12), "settled");
+    (w, p)
+}
+
+/// Observers and note blocks: tuning (right-click), playing (left-click) and powering (rising edge) are seen by the observer even when a block above
+/// the note block stops the sound; the falling edge and a repeat of the same state are not.
+#[test]
+fn an_observer_sees_a_note_block_tuned_played_or_powered_even_with_a_block_above() {
+    for above in [0, 1] {
+        // tuned
+        let (mut w, _) = observer_at_a_note_block(above);
+        w.block_use(13, 64, 12, 0, 0.0, None);
+        assert_eq!(pulse(&mut w, (12, 64, 12), 5), ".##..", "tuned, above {above}");
+        // played
+        let (mut w, mut p) = observer_at_a_note_block(above);
+        w.player_start_mining(&mut p, 13, 64, 12);
+        assert_eq!(pulse(&mut w, (12, 64, 12), 5), ".##..", "played, above {above}");
+        // powered: a block of redstone next to it (rising edge), then removed (falling edge: nothing)
+        let (mut w, _) = observer_at_a_note_block(above);
+        w.set_block_with_metadata(13, 64, 13, 152, 0, 3);
+        assert_eq!(pulse(&mut w, (12, 64, 12), 5), ".##..", "powered, above {above}");
+        w.set_block_with_metadata(13, 64, 13, 0, 0, 3);
+        assert_eq!(pulse(&mut w, (12, 64, 12), 6), "......", "the falling edge is not seen, above {above}");
+    }
+}
+
+#[test]
+fn a_note_block_without_observers_schedules_nothing() {
+    let (mut w, mut p) = plateau(on());
+    w.set_block_with_metadata(13, 64, 12, 25, 0, 3);
+    w.block_use(13, 64, 12, 0, 0.0, None);
+    w.player_start_mining(&mut p, 13, 64, 12);
+    assert!(w.bp_observer_chunks.is_empty() && w.ticks.is_empty());
+}
