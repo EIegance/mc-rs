@@ -143,6 +143,29 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             let s = crate::screen::ConfirmChatLinkScreen::new(ctx, &spec.text(0).unwrap_or_else(|| "http://example.com/a".into()), 0, spec.keys.contains_key("trusted"));
             Box::new(s)
         }
+        // CUSTOM-ART (LATHE-UI): the Disc Lathe, `sound=<file>` chosen and `range=<start>:<end>` selected, a Blank Disc in its input
+        "disc_lathe" => {
+            let range = spec.keys.get("range").and_then(|r| r.split_once(':')).and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)));
+            let sound = spec.keys.get("sound").map_or("", |s| s.as_str());
+            if !crate::custom_disc::scene_open(std::path::Path::new(sound), range) {
+                crate::fatal(&format!("--menu: disc_lathe: cannot read sound={sound}"));
+            }
+            let player: crate::player::SharedPlayer = std::rc::Rc::new(std::cell::RefCell::new(crate::player::SandboxPlayer::new()));
+            let mut open = crate::player::OpenContainer::new(mc_core::menu::MenuKind::DiscLathe(0, 0, 0), "Disc Lathe");
+            open.menu.client = true;
+            open.menu.grid[0] = Some(mc_core::item::ItemStack::new(mc_core::custom_art::BLANK_DISC, 1, 0));
+            {
+                // (the hotbar holds one written disc of each pattern, to see the item drawn)
+                let mut p = player.borrow_mut();
+                for i in 0..mc_core::custom_art::tag::DISC_PATTERNS {
+                    let look = mc_core::custom_art::tag::DiscLook::new(i as i32, 1 + 3 * i as i32, 15 - 2 * i as i32);
+                    let tag = mc_core::custom_art::tag::DiscTag { hash: "0".repeat(64), title: format!("Disc {i}"), author: "Oracle".into(), seconds: 60, signal: 1, look };
+                    p.inv.items[i as usize] = Some(tag.to_stack());
+                }
+                p.open = Some(open);
+            }
+            Box::new(crate::container_screens::ContainerScreen::new(player))
+        }
         other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
     }
 }

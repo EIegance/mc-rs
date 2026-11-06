@@ -1,8 +1,9 @@
 //! CUSTOM-ART discs on the client (`docs/extensions/custom-art/PLAN.md` slices A5 / A6; not vanilla; the server's `ca-enabled`).
 //!
 //! - **The Disc Lathe** ([`Lathe`]): the screen (`container_screens::disc_lathe`) asks for a sound file ([`pick_file`]: the system's file picker on a worker
-//!   thread), which the pipeline of `mc_disc_audio` turns into a canonical Ogg Vorbis disc on that thread (the server's limits from its `Hello`). "Write"
-//!   ([`request_write`]) hands the disc to the connection: [`pump`] starts the `MCRS|Art` upload, and when the server says it is stored, sends `WriteDisc`; the
+//!   thread), whose waveform is read on that thread ([`load_path`]). The player drags a start and an end handle over the waveform (never more than the server's
+//!   longest disc, `Lathe::set_start` / `set_end`) and may [`toggle_preview`] the range locally. "Write" ([`request_write`]) cuts that range out of the file on this
+//!   PC, turns it into a canonical Ogg Vorbis disc (`mc_disc_audio::process_file_range`, the server's limits from its `Hello`) and hands it to the connection: [`pump`] starts the `MCRS|Art` upload, and when the server says it is stored, sends `WriteDisc`; the
 //!   server then puts the Custom Disc in the lathe's output slot.
 //! - **Playback** ([`on_event`]): the server's `PlayDisc` names the disc, the jukebox and how far into the song it is (a player who arrives mid-song joins
 //!   there). A disc not in the art cache is downloaded first (`ArtClient::want`); it starts when it is `Ready`, the time the download took skipped too.
@@ -11,7 +12,7 @@
 //! Both are process-wide (one connection, one lathe screen at a time); a new connection resets them ([`new_connection`]).
 
 use mc_core::custom_art::tag::DiscLook;
-use mc_disc_audio::{Disc, Options, Stage};
+use mc_disc_audio::{Disc, Options, Stage, Waveform};
 use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta, PlayDisc};
 use mc_net::art_client::{ArtClient, ArtEvent};
 use std::path::{Path, PathBuf};
@@ -27,9 +28,9 @@ pub enum Status {
     Idle,
     /// The file picker is open.
     Picking,
-    /// The pipeline runs.
+    /// The pipeline runs (reading the file for its waveform, or converting the chosen range).
     Working(Stage),
-    /// A disc is made; "Write" uploads it.
+    /// A file is chosen and its range selected; "Preview" and "Write" work from it.
     Ready,
     /// The upload runs: bytes sent, total.
     Uploading(u32, u32),
@@ -40,17 +41,41 @@ pub enum Status {
     Error(String),
 }
 
+/// A chosen file: where it is and its waveform.
+pub struct Source {
+    pub path: PathBuf,
+    pub wave: Waveform,
+}
+
+/// What to do when the disc of the chosen range has been made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Nothing,
+    Preview,
+}
+
 /// The lathe's state, shared by the screen, the worker thread and the connection.
 pub struct Lathe {
     pub status: Status,
     /// The chosen file's name (no folders).
     pub file_name: String,
+    /// The chosen file and its waveform (the screen draws it and drags the range).
+    pub source: Option<Source>,
+    /// Bumped by every new file: the screen redraws its waveform when it changes.
+    pub source_id: u64,
+    /// The selected part of the file, seconds (always valid: inside the file, at most the server's longest disc).
+    pub range: (f64, f64),
+    /// The disc made of `disc_range` of the file (cleared when the range moves).
     pub disc: Option<Disc>,
+    disc_range: (f64, f64),
+    after: After,
+    /// The local preview plays (or is about to).
+    pub preview: bool,
     /// The upload's hash, once it started.
     pub hash: Option<Hash>,
     /// The write the player asked for: (window id, comparator signal, look, title).
     write: Option<(u8, u8, DiscLook, String)>,
-    /// Bumped by every new file: a worker that finishes for an older one is ignored.
+    /// Bumped by every new file and every conversion: a worker that finishes for an older one is ignored.
     job: u64,
     /// The server's `Hello` (its limits).
     pub hello: Option<Hello>,
@@ -58,7 +83,21 @@ pub struct Lathe {
 
 impl Lathe {
     const fn new() -> Lathe {
-        Lathe { status: Status::Idle, file_name: String::new(), disc: None, hash: None, write: None, job: 0, hello: None }
+        Lathe {
+            status: Status::Idle,
+            file_name: String::new(),
+            source: None,
+            source_id: 0,
+            range: (0.0, 0.0),
+            disc: None,
+            disc_range: (0.0, 0.0),
+            after: After::Nothing,
+            preview: false,
+            hash: None,
+            write: None,
+            job: 0,
+            hello: None,
+        }
     }
 
     /// The pipeline's options from the server's limits (the plan's defaults before a `Hello`).
@@ -71,15 +110,59 @@ impl Lathe {
         o
     }
 
-    /// Whether a file can be chosen now.
+    /// The longest range, seconds.
+    pub fn max_secs(&self) -> f64 {
+        self.options().max_secs as f64
+    }
+
+    /// Whether a file can be chosen (and the range moved) now.
     pub fn can_pick(&self) -> bool {
         !matches!(self.status, Status::Picking | Status::Working(_) | Status::Uploading(..) | Status::Writing(_))
     }
 
+    /// The start handle was dragged to `t` seconds: the range follows within the file and the disc's length (the disc made for the old range is dropped).
+    pub fn set_start(&mut self, t: f64) {
+        if let Some(s) = self.source.as_ref().filter(|_| self.can_pick()) {
+            let r = mc_disc_audio::move_start(self.range, t, s.wave.length, self.max_secs());
+            self.set_range(r);
+        }
+    }
+
+    /// The end handle was dragged to `t` seconds.
+    pub fn set_end(&mut self, t: f64) {
+        if let Some(s) = self.source.as_ref().filter(|_| self.can_pick()) {
+            let r = mc_disc_audio::move_end(self.range, t, s.wave.length, self.max_secs());
+            self.set_range(r);
+        }
+    }
+
+    fn set_range(&mut self, r: (f64, f64)) {
+        if r == self.range {
+            return;
+        }
+        self.range = r;
+        self.disc = None;
+        self.hash = None;
+        self.stop_preview();
+        if matches!(self.status, Status::Error(_)) {
+            self.status = Status::Ready;
+        }
+    }
+
+    /// The disc made for the selected range, if there is one.
+    fn disc_ready(&self) -> bool {
+        self.disc.is_some() && self.disc_range == self.range
+    }
+
+    fn stop_preview(&mut self) {
+        if self.preview {
+            self.preview = false;
+            crate::sound::with(|e| e.stop_preview());
+        }
+    }
+
     /// The line the screen shows, and whether it is an error.
     pub fn line(&self) -> (String, bool) {
-        let disc = self.disc.as_ref();
-        let len = disc.map(|d| format!(" {}", mc_disc_audio::mmss(d.seconds))).unwrap_or_default();
         match &self.status {
             Status::Idle => ("Choose a sound file".into(), false),
             Status::Picking => ("Choosing a file...".into(), false),
@@ -87,10 +170,10 @@ impl Lathe {
             Status::Working(Stage::Resampling) => ("Resampling...".into(), false),
             Status::Working(Stage::Normalising) => ("Levelling...".into(), false),
             Status::Working(Stage::Encoding) => ("Encoding...".into(), false),
-            Status::Ready => (format!("{}{len}{}", self.file_name, if disc.is_some_and(|d| d.cut) { " (cut)" } else { "" }), false),
+            Status::Ready => (if self.preview { format!("Playing: {}", self.file_name) } else { self.file_name.clone() }, false),
             Status::Uploading(s, t) => (format!("Uploading {}%", if *t == 0 { 0 } else { (*s as u64 * 100 / *t as u64) as u32 }), false),
             Status::Writing(_) => ("Writing...".into(), false),
-            Status::Done => (format!("Written!{len}"), false),
+            Status::Done => (format!("Written! {}", mc_disc_audio::mmss_tenths(self.range.1 - self.range.0)), false),
             Status::Error(e) => (e.clone(), true),
         }
     }
@@ -106,18 +189,52 @@ pub fn lathe<R>(f: impl FnOnce(&mut Lathe) -> R) -> R {
 /// A write that the server did not answer with a disc in the output for this long is a refusal (the input was taken out, the output was full).
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// A scene (`ingui=disc_lathe`) chose its file before the screen opened: the opening keeps it.
+static HOLD_NEXT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The visual scenes' set-up: a lathe with `sound` chosen (its waveform read now) and, if given, the range `start..end` selected; the screen that opens next
+/// starts from it. False when the file cannot be read.
+pub fn scene_open(sound: &Path, range: Option<(f64, f64)>) -> bool {
+    lathe_opened();
+    let job = lathe(|l| {
+        l.job += 1;
+        l.job
+    });
+    load_path(sound, job);
+    let ok = lathe(|l| {
+        if let Some((a, b)) = range {
+            l.set_end(b);
+            l.set_start(a);
+        }
+        l.source.is_some()
+    });
+    HOLD_NEXT_OPEN.store(ok, std::sync::atomic::Ordering::SeqCst);
+    ok
+}
+
 /// The lathe's screen opened: a fresh start (the server's limits are kept).
 pub fn lathe_opened() {
+    if HOLD_NEXT_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     lathe(|l| {
+        l.stop_preview();
         let hello = l.hello;
-        let job = l.job + 1;
+        let (job, source_id) = (l.job + 1, l.source_id + 1);
         *l = Lathe::new();
         l.hello = hello;
         l.job = job;
+        l.source_id = source_id;
     });
 }
 
-/// "Choose File...": the system's file picker on a worker thread, then the pipeline on the same thread.
+/// The lathe's screen closed: a preview stops, its temporary file goes.
+pub fn lathe_closed() {
+    lathe(|l| l.stop_preview());
+    let _ = std::fs::remove_file(preview_path());
+}
+
+/// "Choose...": the system's file picker on a worker thread, then the waveform on the same thread.
 pub fn pick_file() {
     let job = lathe(|l| {
         if !l.can_pick() {
@@ -135,42 +252,134 @@ pub fn pick_file() {
             .add_filter("All files", &["*"])
             .pick_file();
         match file {
-            Some(path) => process_path(&path, job),
+            Some(path) => load_path(&path, job),
             None => lathe(|l| {
                 if l.job == job {
-                    l.status = if l.disc.is_some() { Status::Ready } else { Status::Idle };
+                    l.status = if l.source.is_some() { Status::Ready } else { Status::Idle };
                 }
             }),
         }
     });
 }
 
-/// The pipeline over a chosen file (on the caller's thread); the result goes to the lathe unless a newer file was chosen meanwhile.
-pub fn process_path(path: &Path, job: u64) {
-    let opts = lathe(|l| l.options());
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let r = mc_disc_audio::process_file(path, &opts, &mut |stage| {
-        lathe(|l| {
-            if l.job == job {
-                l.status = Status::Working(stage);
-            }
-        })
+/// Reads a chosen file's waveform (on the caller's thread); the result goes to the lathe unless a newer file was chosen meanwhile. The range starts at the
+/// beginning, as long as the server's longest disc allows.
+pub fn load_path(path: &Path, job: u64) {
+    lathe(|l| {
+        if l.job == job {
+            l.status = Status::Working(Stage::Decoding);
+        }
     });
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let r = mc_disc_audio::analyse_file(path);
     lathe(|l| {
         if l.job != job {
             return;
         }
+        l.stop_preview();
         l.file_name = name;
         l.hash = None;
+        l.disc = None;
+        l.write = None;
+        l.after = After::Nothing;
+        l.source_id += 1;
         match r {
-            Ok(d) => {
-                l.disc = Some(d);
+            Ok(wave) => {
+                l.range = mc_disc_audio::initial_range(wave.length, l.max_secs());
+                l.source = Some(Source { path: path.to_path_buf(), wave });
                 l.status = Status::Ready;
             }
             Err(e) => {
-                l.disc = None;
+                l.source = None;
+                l.range = (0.0, 0.0);
                 l.status = Status::Error(e.to_string());
             }
+        }
+    });
+}
+
+/// Converts the selected range on a worker thread (the pipeline of `mc_disc_audio`); `after` says what happens when it is done. Called with the lathe locked.
+fn start_make(l: &mut Lathe, after: After) {
+    let Some(src) = l.source.as_ref() else { return };
+    l.job += 1;
+    let (job, path, opts, range) = (l.job, src.path.clone(), l.options(), l.range);
+    l.after = after;
+    l.status = Status::Working(Stage::Decoding);
+    std::thread::spawn(move || {
+        let r = mc_disc_audio::process_file_range(&path, &opts, range, &mut |stage| {
+            lathe(|l| {
+                if l.job == job {
+                    l.status = Status::Working(stage);
+                }
+            })
+        });
+        lathe(|l| {
+            if l.job != job {
+                return;
+            }
+            match r {
+                Ok(d) => {
+                    l.disc = Some(d);
+                    l.disc_range = range;
+                    made(l);
+                }
+                Err(e) => {
+                    l.disc = None;
+                    l.write = None;
+                    l.after = After::Nothing;
+                    l.status = Status::Error(e.to_string());
+                }
+            }
+        });
+    });
+}
+
+/// The disc of the selected range exists: a waiting write goes on to the upload, a waiting preview plays.
+fn made(l: &mut Lathe) {
+    l.status = Status::Ready;
+    if l.write.is_some() {
+        l.status = Status::Uploading(0, l.disc.as_ref().map_or(0, |d| d.ogg.len() as u32));
+    }
+    if std::mem::replace(&mut l.after, After::Nothing) == After::Preview {
+        play_preview(l);
+    }
+}
+
+/// The preview's temporary file (the disc exactly as it would be written).
+fn preview_path() -> PathBuf {
+    std::env::temp_dir().join(format!("mcrs-disc-preview-{}.ogg", std::process::id()))
+}
+
+fn play_preview(l: &mut Lathe) {
+    let Some(d) = l.disc.as_ref() else { return };
+    let path = preview_path();
+    if std::fs::write(&path, &d.ogg).is_err() {
+        l.status = Status::Error("Cannot play the preview".into());
+        return;
+    }
+    l.preview = crate::sound::with(|e| e.play_preview(&path)).unwrap_or(false);
+}
+
+/// "Preview" / "Stop": plays the selected range locally, as it would be written (made first when it is not, then played), or stops it.
+pub fn toggle_preview() {
+    lathe(|l| {
+        if l.preview {
+            l.stop_preview();
+        } else if l.source.is_some() && l.can_pick() {
+            if l.disc_ready() {
+                play_preview(l);
+            } else {
+                start_make(l, After::Preview);
+            }
+        }
+    });
+}
+
+/// Each frame: a preview that has played to the end is over.
+pub fn preview_tick() {
+    lathe(|l| {
+        if l.preview && !crate::sound::with(|e| e.preview_playing()).unwrap_or(false) {
+            l.preview = false;
         }
     });
 }
@@ -181,15 +390,21 @@ pub fn title_of(file_name: &str) -> String {
     mc_core::custom_art::tag::clean_text(&stem)
 }
 
-/// "Write": the disc goes to the server, then into the output of the lathe of window `window`. False when there is no disc ready.
+/// "Write": the selected range becomes a disc (made now when it is not), goes to the server, then into the output of the lathe of window `window`. False
+/// when no file is chosen or the lathe is busy.
 pub fn request_write(window: u8, signal: u8, look: DiscLook, title: &str) -> bool {
     lathe(|l| {
-        if !matches!(l.status, Status::Ready | Status::Error(_)) || l.disc.is_none() {
+        if l.source.is_none() || !l.can_pick() {
             return false;
         }
+        l.stop_preview();
         l.write = Some((window, signal.clamp(1, 15), look.clamped(), mc_core::custom_art::tag::clean_text(title)));
         l.hash = None;
-        l.status = Status::Uploading(0, l.disc.as_ref().map_or(0, |d| d.ogg.len() as u32));
+        if l.disc_ready() {
+            l.status = Status::Uploading(0, l.disc.as_ref().map_or(0, |d| d.ogg.len() as u32));
+        } else {
+            start_make(l, After::Nothing);
+        }
         true
     })
 }
@@ -215,7 +430,7 @@ pub fn pump(art: &mut ArtClient) {
     lathe(|l| {
         let Some((_, signal, _, title)) = l.write.clone() else { return };
         if l.hash.is_none() {
-            let Some(d) = l.disc.as_ref() else { return };
+            let Some(d) = l.disc.as_ref().filter(|_| l.disc_range == l.range) else { return };
             let meta = Meta::Disc { seconds: d.seconds.min(u16::MAX as u32) as u16, signal };
             match art.start_upload(meta, &title, mc_core::custom_art::WINDOW_DISC_LATHE, d.ogg.clone()) {
                 Ok(h) => l.hash = Some(h),
@@ -425,9 +640,146 @@ mod tests {
             assert_eq!(l.line().0, "Uploading 25%");
             assert!(!l.can_pick());
         });
-        assert!(!request_write(1, 1, DiscLook::default(), "x"), "no disc");
+        assert!(!request_write(1, 1, DiscLook::default(), "x"), "no file");
         assert_eq!(title_of("My Song.final.mp3"), "My Song.final");
         assert_eq!(title_of("\u{a7}cRed.ogg"), "cRed");
+        lathe_opened();
+    }
+
+    /// A lathe with a file of `len` seconds chosen (no real file: the tests that make a disc use a path that does not exist).
+    fn with_file(len: f64) {
+        lathe(|l| {
+            l.source = Some(Source { path: PathBuf::from("mcrs-no-such-file.wav"), wave: Waveform { length: len, truncated: false, peaks: vec![0.5; (len * 100.0) as usize] } });
+            l.range = mc_disc_audio::initial_range(len, l.max_secs());
+            l.file_name = "song.wav".into();
+            l.status = Status::Ready;
+        });
+    }
+
+    fn fake_disc(l: &mut Lathe) {
+        l.disc = Some(Disc { ogg: vec![1, 2, 3], seconds: 5, length: 5.0, channels: 1, cut: false, gain_db: 0.0 });
+        l.disc_range = l.range;
+    }
+
+    #[test]
+    fn the_handles_move_the_range_within_the_file_and_the_longest_disc() {
+        let _g = turn();
+        lathe_opened();
+        with_file(1000.0);
+        lathe(|l| {
+            assert_eq!(l.range, (0.0, 360.0), "the server's longest disc (6 minutes by default)");
+            l.set_end(900.0);
+            assert_eq!(l.range, (0.0, 360.0), "the end cannot go past the disc length");
+            l.set_start(500.0);
+            assert_eq!(l.range, (359.0, 360.0), "the start stops a second before the end");
+            l.set_end(1000.0);
+            assert_eq!(l.range, (359.0, 719.0));
+            l.set_start(0.0);
+            assert_eq!(l.range, (359.0, 719.0), "the start cannot go further back than the disc is long");
+            l.set_end(5000.0);
+            assert!(l.range.1 <= 719.0 && l.range.1 - l.range.0 <= 360.0);
+            // a server with a shorter limit
+            l.hello = Some(Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 60, max_painting_bytes: 1, max_disc_bytes: 5000, quota_bytes: 1, used_bytes: 0, rate_kbps: 1 });
+            l.set_start(0.0);
+            l.set_end(1000.0);
+            assert!(l.range.1 - l.range.0 <= 60.0, "{:?}", l.range);
+            // a busy lathe keeps its range
+            let before = l.range;
+            l.status = Status::Uploading(1, 2);
+            l.set_end(before.0 + 10.0);
+            assert_eq!(l.range, before);
+        });
+        lathe_opened();
+    }
+
+    #[test]
+    fn moving_a_handle_drops_the_disc_made_for_the_old_range() {
+        let _g = turn();
+        lathe_opened();
+        with_file(100.0);
+        lathe(|l| {
+            fake_disc(l);
+            assert!(l.disc_ready());
+            l.set_end(l.range.1);
+            assert!(l.disc_ready(), "no move, nothing dropped");
+            l.set_end(50.0);
+            assert!(l.disc.is_none() && !l.disc_ready());
+            assert_eq!(l.range, (0.0, 50.0));
+            l.status = Status::Error("old".into());
+            l.set_end(60.0);
+            assert_eq!(l.status, Status::Ready, "a new range clears the old error");
+        });
+        lathe_opened();
+    }
+
+    #[test]
+    fn a_write_needs_a_file_uploads_a_ready_disc_and_makes_a_missing_one() {
+        let _g = turn();
+        lathe_opened();
+        assert!(!request_write(1, 1, DiscLook::default(), "x"), "no file chosen");
+        with_file(100.0);
+        // the disc of this range exists: the write goes straight to the upload
+        lathe(fake_disc);
+        assert!(request_write(3, 7, DiscLook { pattern: 2, color_a: 1, color_b: 2 }, "\u{a7}cTitle"));
+        lathe(|l| {
+            assert_eq!(l.status, Status::Uploading(0, 3));
+            assert_eq!(l.write, Some((3, 7, DiscLook { pattern: 2, color_a: 1, color_b: 2 }, "cTitle".to_string())));
+            assert!(!l.can_pick());
+        });
+        assert!(!request_write(3, 7, DiscLook::default(), "x"), "busy");
+        lathe_opened();
+        // no disc for the range: it is made first (this file does not exist: the error ends the write)
+        with_file(100.0);
+        assert!(request_write(1, 1, DiscLook::default(), "x"));
+        let t0 = Instant::now();
+        loop {
+            let (status, write) = lathe(|l| (l.status.clone(), l.write.clone()));
+            if let Status::Error(e) = status {
+                assert!(e.contains("cannot read the file"), "{e}");
+                assert!(write.is_none(), "a failed make ends the write");
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "the worker did not answer");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lathe_opened();
+    }
+
+    #[test]
+    fn a_made_disc_goes_on_to_the_upload_only_when_a_write_waits() {
+        let _g = turn();
+        lathe_opened();
+        with_file(100.0);
+        lathe(|l| {
+            fake_disc(l);
+            made(l);
+            assert_eq!(l.status, Status::Ready, "nothing waits: just ready");
+            l.write = Some((1, 1, DiscLook::default(), String::new()));
+            made(l);
+            assert_eq!(l.status, Status::Uploading(0, 3));
+            assert_eq!(l.line().0, "Uploading 0%");
+        });
+        lathe_opened();
+        assert!(lathe(|l| l.source.is_none() && l.disc.is_none() && l.write.is_none() && l.range == (0.0, 0.0)), "a fresh lathe has nothing");
+    }
+
+    #[test]
+    fn a_failed_file_is_an_error_and_a_good_one_selects_the_start() {
+        let _g = turn();
+        lathe_opened();
+        let job = lathe(|l| {
+            l.job += 1;
+            l.job
+        });
+        load_path(Path::new("mcrs-no-such-file.ogg"), job);
+        lathe(|l| {
+            assert!(matches!(l.status, Status::Error(_)) && l.source.is_none());
+            assert!(l.can_pick(), "another file may be chosen");
+        });
+        // a file from before (an older job) is ignored
+        let stale = job - 1;
+        load_path(Path::new("mcrs-no-such-file.ogg"), stale);
+        lathe(|l| assert!(l.source.is_none()));
         lathe_opened();
     }
 }
