@@ -370,6 +370,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+    tog("net_decode_thread", Performance, "Network Decode Thread", "on", NextWorld)
+        .env(&["MC_NET_DECODE_THREAD"])
+        .hint("Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")

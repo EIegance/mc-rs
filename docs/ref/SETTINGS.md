@@ -78,6 +78,7 @@ Every key of the settings registry: 264 rows on 8 pages, in registry order, one 
 | `fill_order` | Chunk Fill | `vanilla` | `vanilla` / `fast` | `MC_FILL_ORDER` | Next world | Saves time | Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you. |
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
 | `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
+| `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
