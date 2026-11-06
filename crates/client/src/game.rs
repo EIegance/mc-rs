@@ -4212,11 +4212,18 @@ impl Game {
         let frustum = Frustum::current();
         // the occlusion culling (not vanilla, invisible: `occlusion`): what the terrain pass drew in front of an entity hides it
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
+        // (C4: the frame's item frames and paintings, drawn and skipped: the flight recorder's `hang_drawn` / `hang_skipped`)
+        let (hang_drawn, hang_skipped) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
         let draw = |ctx: &mut Ctx, e: &Entity| {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
             // (PERF-ENT-FARM: hidden with its shadow, and a renderer that leaves nothing behind: not drawn at all, not even dry)
             let verdict = occlusion.as_ref().map_or(crate::occlusion::Verdict::Draw, |q| q.verdict(e, partial, view.target));
+            let hanging = matches!(e, Entity::Hanging(h) if !matches!(h.kind, mc_core::entity::HangingKind::LeashKnot));
+            if hanging {
+                let n = if verdict == crate::occlusion::Verdict::Skip { &hang_skipped } else { &hang_drawn };
+                n.set(n.get() + 1);
+            }
             if verdict == crate::occlusion::Verdict::Skip {
                 crate::flight::stage_add(crate::flight::Stage::EntSkip, 1);
                 return;
@@ -4387,6 +4394,10 @@ impl Game {
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
         }
+        crate::frame_log::count("#hang_drawn", hang_drawn.get() as u64);
+        crate::frame_log::count("#hang_skipped", hang_skipped.get() as u64);
+        crate::flight::stage_add(crate::flight::Stage::HangDrawn, hang_drawn.get() as u64);
+        crate::flight::stage_add(crate::flight::Stage::HangSkipped, hang_skipped.get() as u64);
         unsafe {
             if culling {
                 gl::Enable(gl::CULL_FACE);
