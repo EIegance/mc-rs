@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 269 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 270 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -102,6 +102,7 @@ Every key of the settings registry: 269 rows on 8 pages, in registry order, one 
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
 | **Optimisations** | | | | | | | |
 | `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
+| `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar, health, food and experience bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |

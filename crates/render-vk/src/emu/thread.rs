@@ -156,6 +156,79 @@ struct Shared {
 /// The GL thread's side: the block being written.
 struct Recorder {
     block: Option<Block>,
+    /// C10 (`hud_cache`): the entries written since [`Threaded::cap_begin`], copied as they are queued.
+    cap: Option<Capture>,
+}
+
+/// The entries of a stretch of the command stream, as the queue holds them (see [`StreamRec`]).
+struct Capture {
+    words: Vec<MaybeUninit<u64>>,
+    lens: Vec<u32>,
+    /// False once something in the stretch cannot be replayed (a sync point, an upload, a closure that owns memory ...).
+    clean: bool,
+}
+
+/// C10: a recorded stretch of the command stream: the queue entries (a thunk word, the closure's words, a payload) of the commands made
+/// between [`Emu::stream_begin`] and [`Emu::stream_end`], to be queued again byte for byte by [`Emu::stream_replay`]. Only stretches whose
+/// closures own nothing (no drop glue) and that held no sync point are kept, so queueing the same entry twice is queueing the same command
+/// twice: the worker runs it from its own copy of the words.
+pub struct StreamRec {
+    words: Vec<MaybeUninit<u64>>,
+    lens: Vec<u32>,
+}
+
+impl StreamRec {
+    /// The entries in it.
+    pub fn entries(&self) -> usize {
+        self.lens.len()
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
+    /// The first entry whose words differ from the other's, or None when they are the same stream (the check mode of `hud_cache`). The
+    /// words of a closure can hold padding, which no copy preserves; the comparison is over the entries' lengths and the words as written,
+    /// padding included, so a difference may be padding (the caller reports the entry).
+    pub fn describe(&self, other: &StreamRec, entry: usize) -> String {
+        let (mut a, mut b) = (0usize, 0usize);
+        for (la, lb) in self.lens.iter().zip(&other.lens).take(entry) {
+            a += *la as usize;
+            b += *lb as usize;
+        }
+        let n = self.lens.get(entry).copied().unwrap_or(0) as usize;
+        let n2 = other.lens.get(entry).copied().unwrap_or(0) as usize;
+        let show = |r: &StreamRec, at: usize, n: usize| -> String {
+            // SAFETY: words the queue wrote; a debugging print
+            let w = unsafe { std::slice::from_raw_parts(r.words.as_ptr().add(at) as *const u64, n.min(r.words.len() - at)) };
+            w.iter().map(|x| format!("{x:016x}")).collect::<Vec<_>>().join(" ")
+        };
+        format!("stored [{}] / now [{}]", show(self, a, n), show(other, b, n2))
+    }
+
+    pub fn first_difference(&self, other: &StreamRec) -> Option<usize> {
+        let (mut a, mut b) = (0usize, 0usize);
+        for (k, (la, lb)) in self.lens.iter().zip(&other.lens).enumerate() {
+            if la != lb {
+                return Some(k);
+            }
+            let n = *la as usize;
+            // SAFETY: both are words the queue wrote (a check mode: a padding word may differ and is reported)
+            let (wa, wb) = unsafe {
+                (
+                    std::slice::from_raw_parts(self.words.as_ptr().add(a) as *const u64, n),
+                    std::slice::from_raw_parts(other.words.as_ptr().add(b) as *const u64, n),
+                )
+            };
+            if wa != wb {
+                return Some(k);
+            }
+            a += n;
+            b += n;
+        }
+        (self.lens.len() != other.lens.len()).then_some(self.lens.len().min(other.lens.len()))
+    }
 }
 
 thread_local! {
@@ -269,7 +342,7 @@ impl Threaded {
         let s = Arc::clone(&shared);
         let worker = std::thread::Builder::new().name("emu-worker".into()).spawn(move || worker(&s, &inner)).expect("the emulator's worker thread");
         let trace = std::env::var("MC_EMU_SYNC_TRACE").is_ok_and(|v| v.trim() == "1").then(Default::default);
-        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None }), owner: AtomicUsize::new(0), worker: Some(worker), worker_cycles: AtomicU64::new(0), trace }
+        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None, cap: None }), owner: AtomicUsize::new(0), worker: Some(worker), worker_cycles: AtomicU64::new(0), trace }
     }
 
     /// Whether this thread is the one that queues (the first to ask becomes it).
@@ -287,12 +360,15 @@ impl Threaded {
     pub(super) fn push<F: FnOnce(&mut Inner) + Send + 'static>(&self, f: F) {
         const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
         debug_assert!(self.is_owner(), "a command queued from a thread that is not the emulator's GL thread");
-        let p = self.reserve(1 + len_words_of_bytes(std::mem::size_of::<F>()));
+        let words = 1 + len_words_of_bytes(std::mem::size_of::<F>());
+        let p = self.reserve(words);
+        self.zero_for_capture(p, words);
         // SAFETY: `reserve` gave room for the entry
         unsafe {
             std::ptr::write(p as *mut Thunk, thunk::<F> as Thunk);
             std::ptr::write(p.add(8) as *mut F, f);
         }
+        self.capture(p, words, std::mem::needs_drop::<F>());
     }
 
     /// Queues `f` with `payload` copied after it. Only on the owner thread.
@@ -301,13 +377,100 @@ impl Threaded {
         const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
         debug_assert!(self.is_owner(), "a command queued from a thread that is not the emulator's GL thread");
         let words = len_words_of_bytes(std::mem::size_of::<WithPayload<F>>());
-        let p = self.reserve(1 + words + len_words_of_bytes(payload.len()));
+        let total = 1 + words + len_words_of_bytes(payload.len());
+        let p = self.reserve(total);
+        self.zero_for_capture(p, total);
         // SAFETY: `reserve` gave room for the entry
         unsafe {
             std::ptr::write(p as *mut Thunk, thunk_with::<F> as Thunk);
             std::ptr::write(p.add(8) as *mut WithPayload<F>, WithPayload { len: payload.len(), f });
             std::ptr::copy_nonoverlapping(payload.as_ptr(), p.add(8 + words * 8), payload.len());
         }
+        self.capture(p, total, std::mem::needs_drop::<F>());
+    }
+
+    /// C10: while a capture is open the entry's room is zeroed before it is written, so the padding of a closure (which the compiler leaves
+    /// alone when it builds the closure in place) is the same in two recordings of the same commands.
+    #[inline(always)]
+    fn zero_for_capture(&self, p: *mut u8, words: usize) {
+        // SAFETY: only the owner thread gets here
+        if unsafe { &*self.rec.get() }.cap.is_some() {
+            // SAFETY: `reserve` gave `words` words at `p`
+            unsafe { std::ptr::write_bytes(p, 0, words * 8) };
+        }
+    }
+
+    /// C10: copies the entry just written at `p` (`words` words) into the capture, if one is open; an entry whose closure owns memory spoils it.
+    #[inline(always)]
+    fn capture(&self, p: *mut u8, words: usize, owns: bool) {
+        // SAFETY: only the owner thread gets here
+        let rec = unsafe { &mut *self.rec.get() };
+        if let Some(c) = rec.cap.as_mut() {
+            Self::capture_slow(c, p, words, owns);
+        }
+    }
+
+    #[cold]
+    fn capture_slow(c: &mut Capture, p: *mut u8, words: usize, owns: bool) {
+        if owns {
+            c.clean = false;
+            return;
+        }
+        // SAFETY: `p` holds the `words` words of the entry just written
+        let src = unsafe { std::slice::from_raw_parts(p as *const MaybeUninit<u64>, words) };
+        c.words.extend_from_slice(src);
+        c.lens.push(words as u32);
+    }
+
+    /// C10: opens a capture of the entries queued from now on (the owner thread; false when another is open or this is not the queue's thread).
+    pub(super) fn cap_begin(&self) -> bool {
+        if !self.is_owner() {
+            return false;
+        }
+        // SAFETY: only the owner thread gets here
+        let rec = unsafe { &mut *self.rec.get() };
+        if rec.cap.is_some() {
+            return false;
+        }
+        rec.cap = Some(Capture { words: Vec::new(), lens: Vec::new(), clean: true });
+        true
+    }
+
+    /// C10: spoils the open capture (a sync point, an upload, anything that cannot be queued twice). A no-op elsewhere.
+    #[inline]
+    pub(super) fn cap_taint(&self) {
+        if self.is_owner() {
+            // SAFETY: only the owner thread gets here
+            if let Some(c) = unsafe { &mut *self.rec.get() }.cap.as_mut() {
+                c.clean = false;
+            }
+        }
+    }
+
+    /// C10: closes the capture; None when it was spoiled (or none was open).
+    pub(super) fn cap_end(&self) -> Option<StreamRec> {
+        if !self.is_owner() {
+            return None;
+        }
+        // SAFETY: only the owner thread gets here
+        let c = unsafe { &mut *self.rec.get() }.cap.take()?;
+        c.clean.then_some(StreamRec { words: c.words, lens: c.lens })
+    }
+
+    /// C10: queues the entries of `r` again, in order (the owner thread).
+    pub(super) fn replay(&self, r: &StreamRec) -> bool {
+        if !self.is_owner() {
+            return false;
+        }
+        let mut at = 0usize;
+        for n in &r.lens {
+            let n = *n as usize;
+            let p = self.reserve(n);
+            // SAFETY: `reserve` gave room for `n` words; the source is the entry the queue wrote (run from this copy, once each time)
+            unsafe { std::ptr::copy_nonoverlapping(r.words.as_ptr().add(at) as *const u8, p, n * 8) };
+            at += n;
+        }
+        true
     }
 
     /// Room for an entry of `words` words in the block being written (handing a full one over): where to write it.
@@ -367,6 +530,7 @@ impl Threaded {
     /// counted as a wait at a sync point. Raises a panic of the worker's again.
     #[track_caller]
     pub(super) fn wait_for(&self, ready: impl Fn() -> bool) {
+        self.cap_taint();
         let s = &*self.shared;
         let want = s.submitted.load(Ordering::Relaxed);
         self.wait_until(std::panic::Location::caller(), || ready() || s.done.load(Ordering::Acquire) >= want);
@@ -426,6 +590,7 @@ impl Threaded {
     /// Hands over the block being written (the owner thread; a no-op elsewhere) and waits until the worker has run every block handed over.
     /// Raises a panic of the worker's again.
     pub(super) fn drain(&self, at: &'static std::panic::Location<'static>) {
+        self.cap_taint();
         let s = &*self.shared;
         if let Some(t) = &self.trace {
             *t.lock().unwrap_or_else(|e| e.into_inner()).syncs.entry((at.file(), at.line())).or_insert(0) += 1;
@@ -704,6 +869,68 @@ mod tests {
         let want = e.run_pure(|| 0, |i| *i.st.projection.top());
         let (mv, proj, empty, active) = threaded(g::PROJECTION);
         assert_eq!((mv, proj.0.map(f32::to_bits), empty, active), (crate::emu::matrix::Mat4::IDENTITY, want.0.map(f32::to_bits), true, false));
+    }
+
+    /// C10: a recorded stretch of the stream queued again runs the same commands in the same order (the epoch counts them), also with a
+    /// payload and across blocks; a stretch with a sync point, a closure that owns memory, or no worker is not kept.
+    #[test]
+    fn a_recorded_stretch_replays_and_a_spoiled_one_is_not_kept() {
+        let e = Emu::detached_with(true);
+        let run = |e: &Emu, n: u64| {
+            for k in 0..n {
+                if k % 5 == 0 {
+                    let small = k.to_le_bytes();
+                    e.post_with(|| 0, &small[..(k % 8) as usize], move |i, p| i.epoch += 100 + p.len() as u64);
+                } else {
+                    e.post(|| 0, move |i| i.epoch += k);
+                }
+            }
+        };
+        assert!(e.stream_begin());
+        assert!(!e.stream_begin(), "one recording at a time");
+        run(&e, 3000);
+        let rec = e.stream_end().expect("a clean stretch");
+        assert_eq!(rec.entries(), 3000);
+        let after_one = e.run_pure(|| 0, |i| i.epoch);
+        assert!(e.stream_replay(&rec));
+        assert!(e.stream_replay(&rec));
+        let after_three = e.run_pure(|| 0, |i| i.epoch);
+        assert_eq!(after_three - after_one, 2 * after_one, "each replay does what the recorded commands did");
+        // (the same stream recorded again is the same stream)
+        assert!(e.stream_begin());
+        run(&e, 3000);
+        let again = e.stream_end().expect("clean");
+        assert_eq!(rec.first_difference(&again), None);
+        assert!(e.stream_begin());
+        run(&e, 2999);
+        let shorter = e.stream_end().expect("clean");
+        assert!(rec.first_difference(&shorter).is_some());
+        // a sync point spoils it
+        assert!(e.stream_begin());
+        run(&e, 10);
+        e.run_pure(|| 0, |i| i.epoch);
+        assert!(e.stream_end().is_none());
+        // so does a closure that owns memory
+        assert!(e.stream_begin());
+        let owned = Arc::new(Mutex::new(0u64));
+        let o = Arc::clone(&owned);
+        e.post(|| 0, move |_| *o.lock().unwrap() += 1);
+        assert!(e.stream_end().is_none());
+        // and an explicit taint (an upload)
+        assert!(e.stream_begin());
+        e.post(|| 0, |_| ());
+        e.stream_taint();
+        assert!(e.stream_end().is_none());
+        // no recording open: nothing to end, taint is a no-op
+        assert!(e.stream_end().is_none());
+        e.stream_taint();
+        // no worker: nothing is recorded or replayed
+        let plain = Emu::detached_with(false);
+        if !plain.threaded() {
+            assert!(!plain.stream_begin());
+            assert!(plain.stream_end().is_none());
+            assert!(!plain.stream_replay(&rec));
+        }
     }
 
     /// A panic of a command on the worker comes back at the GL thread's next sync point.

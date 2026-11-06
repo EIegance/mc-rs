@@ -166,12 +166,13 @@ slice per frame, so every id / section is still checked within a few frames. **W
 time; the user's 12.00 record had `chunk_audit` Light. **Lossless.** The picture and behaviour do not depend on them; only a
 fault is caught a few frames later (that latency is the decision). **Measure.** gen_bench RD 32 render-thread busy.
 
-### C10 - HUD command stream cache (M)
+### C10 - HUD command stream cache (M) - DONE on branch worktree-agent-a3d666a982496b9fe (setting `hud_cache`, default on; decisions: `docs/decisions/pending/hud-cache.md`)
 **What.** Record the in-game HUD's emulator stream (hotbar, health / food / armour / air, XP bar, crosshair) with a key of
 every input it reads (slots + counts + damage, vitals, XP, the window size, the options, the flicker / regen tick state);
 replay the bytes when the key is unchanged, re-record otherwise. Chat and F3 stay live. **Why.** `gui` is 0.19-0.2 ms in
 every frame (5 % of the user's frame, more on slow CPUs). **Lossless.** Byte-identical stream by construction; a check mode
 re-records and compares each frame. **Measure.** Flight `gui`; HUD look scenes.
+**Result.** The cache records the emulator thread's queue entries (not GL calls) of three HUD segments and queues the same words again; HUD scene A/B (1280x720, full survival HUD, 3 rounds interleaved): main-thread `gui` span 0.016-0.017 ms -> 0.003 ms (cpu main 0.196 / 0.192 -> 0.181 / 0.186 ms). The gen_bench flight world has an almost empty HUD (`gui` 0.003 ms either way, RD 12 and 32), so the 0.19 ms of the user records is not the cacheable part: chat, F3, the held-item name, the overlay message and waits stay live. `tools/scripts/hud_cache_check.py` (+ `--script`) is the lossless check; screenshots with the cache off and on are byte-identical.
 
 ### S1 - Per-connection writer thread (M)
 **What.** SP7 as briefed in `SERVER_PERF.md` 0.4: the CFB8 encryption and socket write per connection on a writer thread;

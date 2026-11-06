@@ -442,6 +442,9 @@ pub struct Emu {
     unpack: [std::sync::atomic::AtomicI32; 2],
     /// Which emulator this is, for the game thread's buffers that belong to one (SOD-18: never reused, unlike an address).
     id: u64,
+    /// C10: counts the commands that make or free a texture or a display list; a recorded stretch of the stream names them by number, so it is
+    /// only good while this has not moved.
+    res_gen: std::sync::atomic::AtomicU64,
 }
 
 /// The numbers [`Emu::id`] hands out.
@@ -653,7 +656,7 @@ impl Emu {
                 if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
             );
         }
-        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) })
+        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), res_gen: Default::default() })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -671,7 +674,7 @@ impl Emu {
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
         let thread = new_thread(threaded, &inner);
-        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default(), id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), res_gen: Default::default() }
     }
 
     /// LIVE-GFX: another `gui_path` (`draws`) / `sky_path` (`lists`) while the game runs. It takes its place in the command stream like any
@@ -761,8 +764,49 @@ impl Emu {
         self.pipe().is_some()
     }
 
+    /// C10 (`hud_cache`): starts recording the commands this thread queues, until [`Emu::stream_end`]. False (nothing recorded) when the worker is
+    /// not running, this is not the queue's thread, or a recording is open already. The calls the dry sink or the model walk still hold are
+    /// queued first, so the recording starts at a clean point.
+    pub fn stream_begin(&self) -> bool {
+        self.dry_flush();
+        self.thread().is_some_and(|t| t.cap_begin())
+    }
+
+    /// C10: ends the recording [`Emu::stream_begin`] opened. None when it cannot be replayed: a sync point, a texture or display list made, freed
+    /// or uploaded, a closure that owns memory, or a native pass was in it.
+    pub fn stream_end(&self) -> Option<thread::StreamRec> {
+        self.dry_flush();
+        self.thread()?.cap_end()
+    }
+
+    /// C10: spoils the recording in progress (a command that cannot be queued twice). A no-op when there is none.
+    pub fn stream_taint(&self) {
+        if let Some(t) = self.thread() {
+            t.cap_taint();
+        }
+    }
+
+    /// C10: queues a recorded stretch of the stream again, byte for byte (the worker runs the same commands in the same order). False (nothing
+    /// queued) when the worker is not running.
+    pub fn stream_replay(&self, r: &thread::StreamRec) -> bool {
+        self.dry_flush();
+        self.thread().is_some_and(|t| t.replay(r))
+    }
+
+    /// C10: what a recording is valid for: this emulator, and the textures and display lists it has made or freed so far.
+    pub fn stream_generation(&self) -> (u64, u64) {
+        (self.id, self.res_gen.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// C10: a texture or a display list was made or freed (the GL thread's side of it).
+    pub(crate) fn note_resource(&self) {
+        self.res_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.stream_taint();
+    }
+
     /// Queues `f` for the worker (on the queue's thread), else runs it now under the lock after what was queued.
     fn push_or_run(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.stream_taint();
         self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push(f);
@@ -1014,6 +1058,7 @@ impl Emu {
 
     /// [`Emu::in_stream`] of a command that reads `payload` (copied into the queue when threaded).
     pub fn in_stream_with(&self, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        self.stream_taint();
         self.dry_flush();
         if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push_with(payload, f);

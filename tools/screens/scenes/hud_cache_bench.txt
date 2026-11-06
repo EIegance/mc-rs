@@ -1,0 +1,19 @@
+# C10 (hud_cache): a full survival HUD for the A/B of the HUD command stream cache (gen_bench.py --scenes hud_cache_bench --env MC_HUD_CACHE=0|1):
+# nine stacks (blocks, tools, food), armour, hearts, food, experience bar and level. Rust only; not compared with a golden.
+golden=gui_hud_full
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+anim=0
+vignette=1
+opt.fancyGraphics=false
+hudstate=hotbar:0/276/1/0;hotbar:1/4/64/0;hotbar:2/260/9/0;hotbar:3/257/1/60;hotbar:4/297/5/0;hotbar:5/1/32/0;hotbar:6/5/64/0;hotbar:7/320/12/0;hotbar:8/20/16/0;health:17;lasthealth:17;food:15;armor:310/311/312/313;xp:0.6/12;name:0
