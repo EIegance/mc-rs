@@ -8,6 +8,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static BITS: AtomicU64 = AtomicU64::new(0);
+/// Counts the changes of [`set`]: the client meshes its sections again when it differs from what it last saw (a server's announcement comes after
+/// the first chunks of a join; the sections meshed before it were drawn with the switches of no server).
+static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 thread_local! {
     /// A test's own set for its thread (the tests of one process run in parallel and must not see each other's).
@@ -16,7 +19,14 @@ thread_local! {
 
 /// Sets the process-wide set the mesher reads.
 pub fn set(b: Backports) {
-    BITS.store(b.bits(), Ordering::Relaxed);
+    if BITS.swap(b.bits(), Ordering::Relaxed) != b.bits() {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// How many times [`set`] changed the process-wide set.
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
 }
 
 /// The set in force for this thread: its scoped set, else the process-wide one.

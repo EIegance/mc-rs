@@ -11,7 +11,6 @@
 
 #![allow(dead_code)]
 
-use crate::block_render_table as table;
 use mc_core::chunk::Section;
 use std::sync::OnceLock;
 
@@ -49,7 +48,7 @@ fn classes() -> &'static [u8; 256] {
         let mut t = [OTHER; 256];
         t[0] = AIR;
         for (id, c) in t.iter_mut().enumerate().skip(1) {
-            if let Some(b) = table::by_id(id as i32) {
+            if let Some(b) = crate::backport_blocks::render(id as i32) {
                 *c = match b.render_type {
                     4 => FLUID,
                     // cross plants, crops, stems, vines; leaves (cubes that do not cull)

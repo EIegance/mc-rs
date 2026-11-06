@@ -275,12 +275,19 @@ impl Section {
     /// `validateBlockCounters` for a section filled from outside (the client's chunk packets): the block counters are
     /// recounted; ids without a block are erased as vanilla does.
     pub fn recount_blocks(&mut self) {
-        let _ = self.validate_block_counters();
+        let _ = self.validate_block_counters(false);
+    }
+
+    /// [`Self::recount_blocks`] for a client that was sent the section by a server: every id the game has a block for is kept, the stonecutter included,
+    /// whatever `bp_ext::blocks::set_keep_on_load` says. The server has already decided what exists; a client that has not yet heard the server's
+    /// announcement (`MCRS|Ext` comes after the first chunks of a join) must not erase its stonecutters (they stayed invisible until a block update).
+    pub fn recount_blocks_from_server(&mut self) {
+        let _ = self.validate_block_counters(true);
     }
 
     /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
-    fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
+    fn validate_block_counters(&mut self, from_server: bool) -> Result<(), ChunkError> {
         self.writes += 1;
         self.non_air = 0;
         self.liquid = 0;
@@ -290,7 +297,7 @@ impl Section {
                 for z in 0..16 {
                     let id = self.try_get_block(x, y, z)?;
                     if id > 0 {
-                        match block::by_id(id).filter(|_| crate::bp_ext::blocks::survives_load(id)) {
+                        match block::by_id(id).filter(|_| from_server || crate::bp_ext::blocks::survives_load(id)) {
                             None => {
                                 self.blocks[(y << 8 | z << 4 | x) as usize] = 0;
                                 if let Some(add) = &mut self.add {
@@ -1749,7 +1756,7 @@ pub(crate) fn read_section(s: &mut NbtCompound, has_sky_light: bool) -> Result<(
     if has_sky_light {
         sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
     }
-    sec.validate_block_counters()?;
+    sec.validate_block_counters(false)?;
     Ok((y, sec))
 }
 
@@ -1867,6 +1874,24 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// STONECUTTER-INVISIBLE (user 2026-11-06): a section a server sent keeps its stonecutters whatever the process-wide keep switch says (a client
+    /// has not heard the server's `MCRS|Ext` yet while its first chunks arrive); an id without any block is erased as always.
+    #[test]
+    fn a_section_from_a_server_keeps_the_stonecutter_without_the_keep_switch() {
+        let fill = || {
+            let mut s = Section::new(0, true);
+            s.blocks[0] = 1;
+            s.blocks[1] = crate::bp_ext::blocks::STONECUTTER as u8;
+            s.blocks[2] = 201;
+            s.blocks[3] = 250;
+            s
+        };
+        let mut s = fill();
+        s.recount_blocks_from_server();
+        assert_eq!(s.blocks[..4], [1, 200, 201, 0], "the stonecutter and stained glass stay, id 250 has no block");
+        assert_eq!(s.non_air_block_count(), 3);
+    }
 
     /// Entities are not ported: refusing is better than silently writing something vanilla would not (D24).
     #[test]
