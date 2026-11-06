@@ -9,15 +9,15 @@ fn put(c: &mut Chunk, x: i32, y: i32, z: i32, id: i32, md: i32) {
     s.set_metadata(x, y & 15, z, md);
 }
 
-struct Lcg(u64);
+pub(super) struct Lcg(pub u64);
 impl Lcg {
-    fn next(&mut self, n: u32) -> i32 {
+    pub(super) fn next(&mut self, n: u32) -> i32 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((self.0 >> 33) as u32 % n) as i32
     }
 }
 
-fn world(rng: &mut Lcg) -> World {
+pub(super) fn world(rng: &mut Lcg) -> World {
     let mut w = World::new(true);
     let kinds: [(i32, i32); 28] = [
         (1, 0), (9, 0), (8, 0), (11, 0), (64, 0), (64, 4), (64, 8), (96, 0), (66, 0), (85, 0), (107, 4), (139, 0), (20, 0), (70, 0),

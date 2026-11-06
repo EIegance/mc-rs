@@ -427,6 +427,7 @@ fn run() {
     let mut mobs = 0usize;
     let mut vulnerable = false;
     let mut no_parkour = false;
+    let mut no_path_memo = false;
     let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -443,6 +444,7 @@ fn run() {
             "--mobs" => mobs = args.next().unwrap().parse().unwrap(),
             "--vulnerable" => vulnerable = true,
             "--no-parkour" => no_parkour = true,
+            "--no-path-memo" => no_path_memo = true,
             "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
             p => phases.push(p.to_string()),
         }
@@ -458,7 +460,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -485,6 +487,7 @@ fn run() {
     let gen_note: Option<String> = None;
     results.push(Phase { name: "gen", cpu: c, wall: w, window: (0, 0), ticks: 0, tick_cpu: vec![], tick_ins: vec![], tick_cyc: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
+    server.world.path_memo.enabled = !no_path_memo;
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
     if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&eid) {
@@ -587,6 +590,7 @@ fn run() {
                     *kinds.entry(kind(e)).or_default() += 1;
                 }
                 p.notes.push(format!("kinds {kinds:?}"));
+                p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
                 if dmd_level.is_some() {
                     // DMD-8: how many mobs carry the extension's speed bonus at the end (the A/B's proof that it acted)
                     let boosted = server
@@ -608,6 +612,108 @@ fn run() {
                         p.notes.push(format!("dmd parkour: {} jump searches, {} leaps", d.parkour_searches, d.parkour_leaps));
                     }
                 }
+            }
+            "farm" | "sealed" | "hall" => {
+                // SRV-FARM: `farm` = `--mobs N` (default 120) zombies / skeletons / creepers crammed in a sealed 3 x 3 cell, `sealed` =
+                // one zombie in a sealed 7 x 7 room, `hall` = `--mobs N` (default 100) in a sealed 21 x 21 hall; all with a player
+                // outside who sees them through a slit at eye level that no mob can pass, high in the sky (night, no natural spawns,
+                // the player's health reset each tick so the mobs keep targeting it). 100 ticks of warm-up are not measured.
+                let n = match ph.as_str() {
+                    "farm" => if mobs > 0 { mobs } else { 120 },
+                    "hall" => if mobs > 0 { mobs } else { 100 },
+                    _ => 1,
+                };
+                let half: i32 = match ph.as_str() {
+                    "farm" => 1,
+                    "sealed" => 3,
+                    _ => 10,
+                };
+                let (cx, cz, by) = (spawn.0, spawn.2, (spawn.1 + 90).min(200));
+                let px0 = cx as f64 - (half + 1) as f64 - 4.5;
+                if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                    pl.abilities.creative_mode = false;
+                    pl.abilities.invulnerable = false;
+                }
+                server.world.day_time = 13800;
+                server.world.difficulty = 2;
+                server.world.spawn_animals = false;
+                server.world.spawn_monsters = false;
+                let tk = server.net().ticks + 1;
+                server.teleport_player_at(idx, tk, px0, by as f64, cz as f64 + 0.5, -90.0, 0.0);
+                let t = server.net().ticks + 1;
+                server.world_edit_at(t, |w| {
+                    for x in cx - half - 10..=cx + half + 3 {
+                        for z in cz - half - 4..=cz + half + 4 {
+                            w.set_block_with_metadata(x, by - 1, z, 1, 0, 3);
+                            for y in by..by + 3 {
+                                w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                            }
+                        }
+                    }
+                    let o = half + 1;
+                    for x in cx - o..=cx + o {
+                        for z in cz - o..=cz + o {
+                            let wall = (x - cx).abs() == o || (z - cz).abs() == o;
+                            for y in by..=by + 2 {
+                                let slit = x == cx - o && y == by + 1 && (z - cz).abs() <= half;
+                                if y == by + 2 || wall && !slit {
+                                    w.set_block_with_metadata(x, y, z, 1, 0, 3);
+                                }
+                            }
+                        }
+                    }
+                    for i in 0..n {
+                        let a = i as f64 * 2.399963;
+                        let r = if n == 1 { 0.0 } else { (half as f64 + 0.15) * ((i as f64 + 0.5) / n as f64).sqrt() };
+                        let (x, z) = (cx as f64 + 0.5 + r * a.cos(), cz as f64 + 0.5 + r * a.sin());
+                        let kind = match i % 4 {
+                            2 => mc_core::entity::MobKind::Skeleton,
+                            3 => mc_core::entity::MobKind::Creeper,
+                            _ => mc_core::entity::MobKind::Zombie,
+                        };
+                        let mut m = w.new_animal(kind, x, by as f64, z);
+                        mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, by as f64, z, 0.0, 0.0);
+                        let _ = w.add_entity(Entity::PathMob(m));
+                    }
+                });
+                let (px, py, pz, yaw, pitch) = (px0, by as f64, cz as f64 + 0.5, -90.0f32, 0.0f32);
+                let start = server.net().ticks;
+                for t in 1..=busy_ticks as i32 + 100 {
+                    server.queue_incoming(idx, start + t, move_packet(px, py, pz, yaw, pitch, true));
+                }
+                set_phase(0);
+                for k in 0..busy_ticks + 100 {
+                    if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                        pl.living.health = 20.0;
+                    }
+                    if k == 100 {
+                        quiesce(&mut server);
+                        set_phase(id);
+                    }
+                    let c = mark();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
+                    if let Err(e) = r {
+                        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        p.notes.push(format!("stopped at tick {k}: {msg}"));
+                        break;
+                    }
+                    net.drain(&mut server);
+                    if k >= 100 {
+                        p.rec(c);
+                        p.ticks += 1;
+                    }
+                }
+                let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+                let (mut targeted, mut inside) = (0, 0);
+                for e in server.world.entity_map.values() {
+                    *kinds.entry(kind(e)).or_default() += 1;
+                    if let Entity::PathMob(m) = e {
+                        targeted += m.mob.attack_target.is_some() as usize;
+                        inside += ((m.base.x - cx as f64 - 0.5).abs() < half as f64 + 1.0 && (m.base.z - cz as f64 - 0.5).abs() < half as f64 + 1.0) as usize;
+                    }
+                }
+                p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
+                p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {inside} inside the pen at the end"));
             }
             "crowd" => {
                 // PERF.md round 6: `--crowd N` creative players log in at the spawn and fly outwards, each along its
