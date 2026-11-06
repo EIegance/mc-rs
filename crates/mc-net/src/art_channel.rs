@@ -16,7 +16,7 @@
 //! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
 //! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
-//! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` (A5) |
+//! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][pattern u8][colour A u8][colour B u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` with its look (A5; the look is LATHE-COLORS, COMPAT 18: a pattern or colour out of range is clamped) |
 //! | server -> client | 6 `PlayDisc` | `[x i32][y i32][z i32][hash][seconds u16][at ms u32][title: u8 length + UTF-8]`: a Custom Disc plays in the jukebox at x y z, `at` ms after its start (a player who arrives mid-song joins there; A6) |
 //! | client -> server | 20 `WritePainting` | `[window u8][hash][w u8][h u8][title: u8 length + UTF-8]`: the Easel (open window `window`) writes the stored painting `hash` of w x h blocks (the dye and the Painting item are paid from its slots) |
 //! | server -> client | 8 `AddCustomPainting` | `[entity id i32][x i32][y i32][z i32][facing u8][w u8][h u8][hash]`: a Custom Painting hangs on the block x y z (the wall block it is on), facing 0..=3, w x h blocks (replaces packet 25 for these entities; the entity is removed by the ordinary packet 29) |
@@ -25,6 +25,7 @@
 //! `window` in `Begin` is the Easel / Disc Lathe window id (13 / 14) the upload belongs to; those windows come with the slices after A2, until then the server
 //! does not read it.
 
+use mc_core::custom_art::tag::DiscLook;
 use std::fmt;
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
@@ -234,8 +235,8 @@ pub enum ToServer {
     Begin(Begin),
     Chunk { hash: Hash, offset: u32, data: Vec<u8> },
     Want(Vec<(Hash, u32)>),
-    /// The Disc Lathe of open window `window` writes the stored disc `hash` with this comparator signal and title.
-    WriteDisc { window: u8, hash: Hash, signal: u8, title: String },
+    /// The Disc Lathe of open window `window` writes the stored disc `hash` with this comparator signal, look (pattern and two dye colours) and title.
+    WriteDisc { window: u8, hash: Hash, signal: u8, look: DiscLook, title: String },
     /// The Easel of open window `window` writes the stored painting `hash` of `w` x `h` blocks with this title.
     WritePainting { window: u8, hash: Hash, w: u8, h: u8, title: String },
 }
@@ -425,11 +426,14 @@ impl ToServer {
                 }
                 w.0
             }
-            ToServer::WriteDisc { window, hash, signal, title } => {
+            ToServer::WriteDisc { window, hash, signal, look, title } => {
                 let mut w = Writer::new(K_WRITE_DISC);
                 w.u8(*window);
                 w.bytes(hash);
                 w.u8(*signal);
+                w.u8(look.pattern);
+                w.u8(look.color_a);
+                w.u8(look.color_b);
                 put_title(&mut w, title)?;
                 w.0
             }
@@ -489,7 +493,8 @@ impl ToServer {
                 let window = r.u8()?;
                 let hash = r.hash()?;
                 let signal = r.u8()?;
-                ToServer::WriteDisc { window, hash, signal, title: get_title(&mut r)? }
+                let look = DiscLook::new(r.u8()? as i32, r.u8()? as i32, r.u8()? as i32);
+                ToServer::WriteDisc { window, hash, signal, look, title: get_title(&mut r)? }
             }
             K_WRITE_PAINTING => {
                 let window = r.u8()?;
@@ -678,8 +683,8 @@ mod tests {
             ToServer::Chunk { hash: h(4), offset: 0, data: Vec::new() },
             ToServer::Want(vec![(h(1), 0), (h(2), 29_999)]),
             ToServer::Want((0..MAX_WANT as u8).map(|i| (h(i), i as u32)).collect()),
-            ToServer::WriteDisc { window: 7, hash: h(9), signal: 15, title: "Song \u{e9}".into() },
-            ToServer::WriteDisc { window: 100, hash: h(9), signal: 1, title: String::new() },
+            ToServer::WriteDisc { window: 7, hash: h(9), signal: 15, look: DiscLook { pattern: 4, color_a: 0, color_b: 15 }, title: "Song \u{e9}".into() },
+            ToServer::WriteDisc { window: 100, hash: h(9), signal: 1, look: DiscLook::default(), title: String::new() },
             ToServer::WritePainting { window: 13, hash: h(3), w: 4, h: 3, title: "Sunset \u{e9}".into() },
         ];
         for m in all {
@@ -777,15 +782,21 @@ mod tests {
         bad_facing[2 + 16] = 4;
         assert_eq!(ToClient::decode(&bad_facing), Err(ArtError::Value), "a facing past 3");
         assert_eq!(ToServer::WritePainting { window: 1, hash: h(2), w: 1, h: 1, title: "x".repeat(MAX_TITLE_BYTES + 1) }.encode(), Err(ArtError::Text));
-        let write = ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, title: "ab".into() }.encode().unwrap();
+        let write = ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, look: DiscLook::default(), title: "ab".into() }.encode().unwrap();
         for cut in 0..write.len() {
             assert!(ToServer::decode(&write[..cut]).is_err());
         }
+        // the look is clamped on the way in: pattern 200, colours 99 / 16
+        let wild = ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, look: DiscLook { pattern: 200, color_a: 99, color_b: 16 }, title: "ab".into() }.encode().unwrap();
+        assert_eq!(
+            ToServer::decode(&wild),
+            Ok(ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, look: DiscLook { pattern: mc_core::custom_art::tag::DISC_PATTERNS - 1, color_a: 15, color_b: 15 }, title: "ab".into() })
+        );
         let mut bad = write.clone();
         let n = bad.len();
         bad[n - 1] = 0xff;
         assert_eq!(ToServer::decode(&bad), Err(ArtError::Text));
-        assert_eq!(ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, title: "x".repeat(MAX_TITLE_BYTES + 1) }.encode(), Err(ArtError::Text));
+        assert_eq!(ToServer::WriteDisc { window: 1, hash: h(2), signal: 3, look: DiscLook::default(), title: "x".repeat(MAX_TITLE_BYTES + 1) }.encode(), Err(ArtError::Text));
         let mut huge = play.clone();
         let t = huge.len() - 3;
         huge[t] = 200;

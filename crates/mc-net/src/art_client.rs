@@ -328,9 +328,9 @@ impl ArtClient {
     }
 
     /// The Disc Lathe's request to write the stored disc `hash` (sent after the upload ended `Ok`); `None` without a server with Custom Art on.
-    pub fn write_disc(&self, window: u8, hash: Hash, signal: u8, title: &str) -> Option<Vec<u8>> {
+    pub fn write_disc(&self, window: u8, hash: Hash, signal: u8, look: mc_core::custom_art::tag::DiscLook, title: &str) -> Option<Vec<u8>> {
         self.hello.filter(|h| h.enabled)?;
-        ToServer::WriteDisc { window, hash, signal, title: clean_title(title) }.encode().ok()
+        ToServer::WriteDisc { window, hash, signal, look, title: clean_title(title) }.encode().ok()
     }
 
     /// The Easel's request to write the stored painting `hash` of `w` x `h` blocks (sent after the upload ended `Ok`); `None` without a server with Custom Art on.

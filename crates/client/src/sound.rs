@@ -261,6 +261,8 @@ pub struct SoundEngine {
     /// CUSTOM-ART: the Custom Disc that plays (or would, if its level were not 0): kept so that it can start again, at its current position, when the level
     /// comes back.
     custom: Option<CustomRec>,
+    /// LATHE-UI: the Disc Lathe's preview plays on the record stream.
+    previewing: bool,
 }
 
 /// A Custom Disc in a jukebox, as the engine remembers it.
@@ -345,6 +347,7 @@ impl SoundEngine {
             loop_cat: BTreeMap::new(),
             carts: BTreeMap::new(),
             custom: None,
+            previewing: false,
         }
     }
 
@@ -735,6 +738,7 @@ impl SoundEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, seconds: f64, title: &str) {
         self.trace('R', "custom", [x, y, z], 0.0, 1.0, "");
+        self.previewing = false;
         if self.out.playing(Kind::Record) {
             self.out.stop(Kind::Record);
         }
@@ -753,10 +757,45 @@ impl SoundEngine {
         self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
     }
 
+    /// LATHE-UI: the Disc Lathe's preview of the chosen range, `file` an Ogg on disk: plays on the record stream (replacing a record), not positioned, at the gain
+    /// of a Custom Disc (half the Sound slider times the Jukebox and Master levels). False when nothing plays (that gain is 0).
+    pub fn play_preview(&mut self, file: &Path) -> bool {
+        self.stop_preview();
+        if self.out.playing(Kind::Record) {
+            self.out.stop(Kind::Record);
+        }
+        // (a jukebox disc that was playing is replaced for good)
+        self.custom = None;
+        let gain = self.custom_gain();
+        if gain == 0.0 {
+            return false;
+        }
+        if self.out.playing(Kind::Music) {
+            self.out.stop(Kind::Music);
+        }
+        self.out.play(NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0 });
+        self.previewing = true;
+        true
+    }
+
+    /// Stops the Disc Lathe's preview (no other record).
+    pub fn stop_preview(&mut self) {
+        if self.previewing {
+            self.previewing = false;
+            self.out.stop(Kind::Record);
+        }
+    }
+
+    /// Whether the Disc Lathe's preview still plays.
+    pub fn preview_playing(&self) -> bool {
+        self.previewing && self.out.playing(Kind::Record)
+    }
+
     /// `playRecord(id, x, y, z)`: a jukebox (`None` stops it).
     pub fn play_record(&mut self, id: Option<&str>, x: f32, y: f32, z: f32) {
         self.trace('R', id.unwrap_or("null"), [x, y, z], 0.0, 1.0, "");
         self.custom = None;
+        self.previewing = false;
         if self.sound_volume == 0.0 && id.is_some() {
             return;
         }

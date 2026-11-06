@@ -16,6 +16,11 @@ use mc_server::art_net::{ArtConfig, ArtState};
 use mc_server::art_store::{Row, State};
 use mc_server::Server;
 
+use mc_core::custom_art::tag::DiscLook;
+
+/// The look the tests write.
+const LOOK: DiscLook = DiscLook { pattern: 2, color_a: 14, color_b: 6 };
+
 struct Tmp(std::path::PathBuf);
 impl Tmp {
     fn new(tag: &str) -> Tmp {
@@ -146,7 +151,7 @@ fn grid(server: &mut Server, idx: usize, slot: usize) -> Option<ItemStack> {
 fn write(server: &mut Server, idx: usize, hash: [u8; 32], title: &str) -> Vec<ToClient> {
     let window = server.net().players[idx].open_id as u8;
     let from = sent(server, idx);
-    payload(server, idx, ch::CHANNEL, ToServer::WriteDisc { window, hash, signal: 5, title: title.into() }.encode().unwrap());
+    payload(server, idx, ch::CHANNEL, ToServer::WriteDisc { window, hash, signal: 5, look: LOOK, title: title.into() }.encode().unwrap());
     art_msgs(&since(server, idx, from))
 }
 
@@ -185,7 +190,7 @@ fn the_disc_lathe_writes_a_blank_disc_into_a_custom_disc() {
     store_disc(&mut server, HASH, State::Live);
     // a window that is not the open one: refused
     let window = server.net().players[idx].open_id as u8;
-    payload(&mut server, idx, ch::CHANNEL, ToServer::WriteDisc { window: window.wrapping_add(1), hash: HASH, signal: 5, title: "x".into() }.encode().unwrap());
+    payload(&mut server, idx, ch::CHANNEL, ToServer::WriteDisc { window: window.wrapping_add(1), hash: HASH, signal: 5, look: LOOK, title: "x".into() }.encode().unwrap());
     assert!(grid(&mut server, idx, 1).is_none());
     // the write: one blank disc used, the Custom Disc in the output with the title, the author, the store's length and the signal; the slot is sent
     let from = sent(&mut server, idx);
@@ -195,7 +200,7 @@ fn the_disc_lathe_writes_a_blank_disc_into_a_custom_disc() {
     let out = grid(&mut server, idx, 1).expect("the written disc");
     assert_eq!(out.id, CUSTOM_DISC);
     let tag = DiscTag::from_stack(&out).expect("its tag");
-    assert_eq!(tag, DiscTag { hash: ch::hex(&HASH), title: "Night cSong".into(), author: "lathe".into(), seconds: 3, signal: 5 });
+    assert_eq!(tag, DiscTag { hash: ch::hex(&HASH), title: "Night cSong".into(), author: "lathe".into(), seconds: 3, signal: 5, look: LOOK });
     assert_eq!(custom_art::jukebox_signal(&out), 5);
     assert!(since(&mut server, idx, from).iter().any(|(id, _)| *id == 103), "the output slot is sent");
     // another blank disc in (the rest back); the output is full: refused
@@ -252,7 +257,7 @@ fn a_player_who_did_not_register_or_a_server_without_custom_art_writes_nothing()
 fn insert(server: &mut Server, at: (i32, i32, i32), seconds: i32) {
     let tick = server.net().ticks + 1;
     server.world_edit_at(tick, |w| {
-        let st = DiscTag { hash: ch::hex(&HASH), title: "Night".into(), author: "a".into(), seconds, signal: 2 }.to_stack();
+        let st = DiscTag { hash: ch::hex(&HASH), title: "Night".into(), author: "a".into(), seconds, signal: 2, look: Default::default() }.to_stack();
         assert!(w.jukebox_insert(at.0, at.1, at.2, &st));
     });
 }

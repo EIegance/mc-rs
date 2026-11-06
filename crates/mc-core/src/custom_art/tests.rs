@@ -1,7 +1,7 @@
 //! CUSTOM-ART A1: ids, tables, recipes, NBT, comparator signal, strip (the world-level cases are `world/ca_tests.rs`).
 
 use super::strip::{painting_drop, strip_block, strip_slots, strip_stack, Stripped};
-use super::tag::{clean_text, tooltip_lines, valid_hash, DiscTag, PaintingTag, TEXT_MAX};
+use super::tag::{item_name, clean_text, DiscLook, tooltip_lines, valid_hash, DiscTag, PaintingTag, TEXT_MAX};
 use super::*;
 use crate::nbt::{Nbt, NbtCompound};
 
@@ -12,7 +12,7 @@ fn painting() -> PaintingTag {
 }
 
 fn disc() -> DiscTag {
-    DiscTag { hash: HASH.into(), title: "Song".into(), author: "Alex".into(), seconds: 215, signal: 7 }
+    DiscTag { hash: HASH.into(), title: "Song".into(), author: "Alex".into(), seconds: 215, signal: 7, look: DiscLook { pattern: 3, color_a: 1, color_b: 14 } }
 }
 
 fn grid(cells: &[Option<(i32, i32)>; 9]) -> Vec<Option<ItemStack>> {
@@ -290,8 +290,12 @@ fn hostile_or_broken_tags_read_as_none_and_never_panic() {
 #[test]
 fn the_tooltips_name_the_art() {
     assert_eq!(tooltip_lines(&painting().to_stack()), ["Sunset", "by Steve", "3 x 2"]);
-    assert_eq!(tooltip_lines(&disc().to_stack()), ["Song", "by Alex", "3:35"]);
+    assert_eq!(tooltip_lines(&disc().to_stack()), ["by Alex", "3:35"]);
     assert_eq!(tooltip_lines(&DiscTag { seconds: 360, title: String::new(), author: String::new(), ..disc() }.to_stack()), ["6:00"]);
+    assert_eq!(item_name(&disc().to_stack()).as_deref(), Some("Song"), "DISC-NAME: the item is named after the track");
+    assert_eq!(item_name(&DiscTag { title: String::new(), ..disc() }.to_stack()), None, "an untitled disc keeps the item's name");
+    assert_eq!(item_name(&painting().to_stack()), None);
+    assert_eq!(item_name(&ItemStack::new(CUSTOM_DISC, 1, 0)), None, "a disc without a tag");
     assert!(tooltip_lines(&ItemStack::new(CUSTOM_PAINTING, 1, 0)).is_empty(), "a stack without art has no lines");
     assert!(tooltip_lines(&ItemStack::new(BLANK_DISC, 1, 0)).is_empty() && tooltip_lines(&ItemStack::new(1, 1, 0)).is_empty());
 }
@@ -547,4 +551,26 @@ fn the_easel_menu_takes_a_painting_and_dye_only_and_gives_everything_back() {
     m.close();
     let dropped: Vec<i32> = m.events.iter().filter_map(|e| if let MenuEvent::Drop(s) = e { Some(s.id) } else { None }).collect();
     assert_eq!(dropped, vec![PAINTING_ITEM, DYE_ITEM, CUSTOM_PAINTING]);
+}
+
+#[test]
+fn a_discs_look_round_trips_through_the_tag_and_is_clamped() {
+    let s = disc().to_stack();
+    assert_eq!(DiscTag::from_stack(&s).unwrap().look, DiscLook { pattern: 3, color_a: 1, color_b: 14 });
+    let mut saved = NbtCompound::new();
+    s.write_nbt(&mut saved);
+    let loaded = crate::chunk::read_item_stack_pub(&saved).unwrap().unwrap();
+    assert_eq!(DiscTag::from_stack(&loaded).unwrap().look, disc().look);
+    // out of range reads as the last valid value, a missing look as the default
+    let mut raw = disc().to_nbt();
+    raw.put("Pattern", Nbt::Int(99));
+    raw.put("ColorA", Nbt::Int(-4));
+    raw.put("ColorB", Nbt::Int(16));
+    assert_eq!(DiscTag::from_nbt(&raw).unwrap().look, DiscLook { pattern: tag::DISC_PATTERNS - 1, color_a: 0, color_b: 15 });
+    for k in ["Pattern", "ColorA", "ColorB"] {
+        raw.remove(k);
+    }
+    assert_eq!(DiscTag::from_nbt(&raw).unwrap().look, DiscLook::default(), "a disc from before the look");
+    assert_eq!(DiscLook { pattern: 200, color_a: 200, color_b: 3 }.clamped(), DiscLook { pattern: tag::DISC_PATTERNS - 1, color_a: 15, color_b: 3 });
+    assert_eq!(DiscLook::new(1, 0, 15).rgb(), (0x1e1b1b, 0xf0f0f0));
 }

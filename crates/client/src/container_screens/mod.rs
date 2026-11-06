@@ -82,6 +82,7 @@ impl Kind {
         match self {
             Kind::Beacon => beacon::BACKGROUND_WIDTH,
             Kind::Easel => easel::WIDTH,
+            Kind::DiscLathe => disc_lathe::WIDTH,
             _ => 176,
         }
     }
@@ -93,6 +94,7 @@ impl Kind {
             Kind::Hopper => hopper::BACKGROUND_HEIGHT,
             Kind::Beacon => beacon::BACKGROUND_HEIGHT,
             Kind::Easel => easel::HEIGHT,
+            Kind::DiscLathe => disc_lathe::HEIGHT,
             _ => 166,
         }
     }
@@ -363,7 +365,7 @@ impl Container for ContainerScreen {
             Kind::Anvil => anvil::render_background(ctx, &self.st, &self.player),
             Kind::Beacon => beacon::render_background(ctx, &mut self.st),
             Kind::Stonecutter => stonecutter::render_background(ctx, &self.st, &self.player, &self.cutter, mouse_x, mouse_y),
-            Kind::DiscLathe => disc_lathe::render_background(ctx, &self.st, &self.player),
+            Kind::DiscLathe => disc_lathe::render_background(ctx, &self.st, self.lathe.as_ref()),
             Kind::Easel => easel::render_background(ctx, &self.st, &self.player),
         }
     }
@@ -457,7 +459,7 @@ impl Container for ContainerScreen {
             }
             Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
             Kind::Stonecutter => stonecutter::render_labels(ctx, &self.st, &title),
-            Kind::DiscLathe => disc_lathe::render_labels(ctx, &title),
+            Kind::DiscLathe => disc_lathe::render_labels(ctx, &title, self.lathe.as_ref(), mouse_x, mouse_y),
             Kind::Easel => easel::render_labels(ctx, &title, self.easel.as_ref()),
             Kind::Beacon => {
                 if let Some(b) = self.beacon.as_ref() {
@@ -606,11 +608,17 @@ impl Screen for ContainerScreen {
     }
 
     fn mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        if let Some(l) = self.lathe.as_mut() {
+            l.released();
+        }
         self.container_mouse_released(ctx, mouse_x, mouse_y, button);
         self.poll_listener(ctx);
     }
 
     fn mouse_dragged(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        if let Some(l) = self.lathe.as_mut() {
+            l.dragged(mouse_x);
+        }
         self.container_mouse_dragged(ctx, mouse_x, mouse_y, button);
     }
 
@@ -692,6 +700,9 @@ impl Screen for ContainerScreen {
 
     /// `removed()` after `player.closeMenu()`.
     fn removed(&mut self) {
+        if self.kind == Kind::DiscLathe {
+            crate::custom_disc::lathe_closed();
+        }
         self.player.borrow_mut().close_open_menu();
     }
 }

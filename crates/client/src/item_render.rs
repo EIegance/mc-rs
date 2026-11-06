@@ -82,6 +82,10 @@ pub fn has_enchantment_glint(stack: &ItemStack) -> bool {
 
 /// The GUI data of a stack: the exact entry, else the item at metadata 0 (stacks the table has never seen).
 pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
+    // a Custom Disc looks as its tag says (LATHE-COLORS)
+    if stack.id == mc_core::custom_art::CUSTOM_DISC {
+        return Some(crate::custom_art_blocks::disc_gui(stack));
+    }
     // a potion's name, tooltip, colour and glint follow from its damage value, whatever a brewing stand made of it
     if stack.id == 373 {
         return Some(crate::potion_gui::of(stack));
@@ -240,6 +244,10 @@ pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
     if let Some(name) = written_book_title(stack) {
         return name;
     }
+    // (DISC-NAME: a Custom Disc is named after its track)
+    if let Some(name) = mc_core::custom_art::tag::item_name(stack) {
+        return name;
+    }
     gui(stack).map_or_else(|| format!("item.{}", stack.id), |g| resolve(g.tooltip[0], lang))
 }
 
@@ -255,6 +263,10 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     }
     // (a written book is named after its title; its `addHoverText` line follows the name, before the enchantments)
     if let Some(name) = written_book_title(stack) {
+        lines[0] = name;
+    }
+    // (DISC-NAME)
+    if let Some(name) = mc_core::custom_art::tag::item_name(stack) {
         lines[0] = name;
     }
     if let Some(line) = written_book_author_line(stack, lang) {
@@ -1566,6 +1578,26 @@ mod tests {
         let mut named = owned(3);
         mc_core::anvil::set_name(&mut named, "Mine");
         assert_eq!(hover_name(&named, &lang), "Mine");
+    }
+
+    /// DISC-NAME: a Custom Disc is named after its track; the tooltip keeps the author and the length; an anvil name still wins; an untitled disc keeps its name.
+    #[test]
+    fn a_custom_disc_is_named_after_its_track() {
+        use mc_core::custom_art::tag::DiscTag;
+        let lang = Lang::load(b"item.ca.customDisc.name=Custom Disc\n");
+        let disc = |title: &str| DiscTag { hash: "0".repeat(64), title: title.into(), author: "Alex".into(), seconds: 215, signal: 3, look: Default::default() }.to_stack();
+        let s = disc("Night Drive");
+        assert_eq!(hover_name(&s, &lang), "Night Drive");
+        assert_eq!(tooltip(&s, false, &lang), vec!["Night Drive".to_string(), "by Alex".to_string(), "3:35".to_string()]);
+        assert_eq!(tooltip(&s, true, &lang)[0], format!("Night Drive (#{:04})", mc_core::custom_art::CUSTOM_DISC));
+        let mut named = disc("Night Drive");
+        mc_core::anvil::set_name(&mut named, "Mine");
+        assert_eq!(hover_name(&named, &lang), "Mine");
+        let plain = disc("");
+        assert_eq!(hover_name(&plain, &lang), "Custom Disc");
+        assert_eq!(tooltip(&plain, false, &lang), vec!["Custom Disc".to_string(), "by Alex".to_string(), "3:35".to_string()]);
+        // a disc without a tag, and a Blank Disc, keep the item's name
+        assert_eq!(hover_name(&ItemStack::new(mc_core::custom_art::CUSTOM_DISC, 1, 0), &lang), "Custom Disc");
     }
 
     #[test]

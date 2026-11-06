@@ -225,3 +225,106 @@ fn mm_ss() {
     assert_eq!(mmss(65), "1:05");
     assert_eq!(mmss(360), "6:00");
 }
+
+// ---------------------------------------------------------------------------------------------------------------- LATHE-UI: the waveform and the crop
+
+/// 10 s mono at 44.1 kHz: silence, a loud tone from 4 s to 6 s, silence.
+fn burst_wav() -> Vec<u8> {
+    let mut s = vec![0.0f32; 44_100 * 10];
+    for (i, v) in sine(44_100, 2.0, 440.0, 0.8).into_iter().enumerate() {
+        s[44_100 * 4 + i] = v;
+    }
+    wav(44_100, &[s])
+}
+
+#[test]
+fn the_waveform_shows_where_the_sound_is() {
+    let w = analyse_bytes(burst_wav(), Some("wav")).unwrap();
+    assert!((w.length - 10.0).abs() < 0.001 && !w.truncated);
+    assert_eq!(w.peaks.len(), 1000, "one peak per 10 ms");
+    // 10 columns of one second: only the 5th and 6th (4 s .. 6 s) are loud
+    let cols = w.columns(0.0, 10.0, 10);
+    for (i, c) in cols.iter().enumerate() {
+        if (4..6).contains(&i) {
+            assert!(*c > 0.7 && *c <= 0.81, "column {i}: {c}");
+        } else {
+            assert!(*c < 0.001, "column {i}: {c}");
+        }
+    }
+    // a zoomed stretch and a stretch past the end
+    assert!(w.columns(4.0, 6.0, 4).iter().all(|c| *c > 0.7));
+    assert!(w.columns(10.0, 20.0, 3).iter().all(|c| *c == 0.0));
+    assert!(w.columns(5.0, 5.0, 3).iter().all(|c| *c == 0.0) && w.columns(0.0, 1.0, 0).is_empty());
+    assert!(analyse_bytes(Vec::new(), Some("wav")).is_err() && analyse_bytes(b"not a sound".to_vec(), None).is_err());
+}
+
+#[test]
+fn a_range_of_a_file_becomes_a_disc_of_that_length_with_soft_edges() {
+    let mut stages = Vec::new();
+    let d = process_range(burst_wav(), Some("wav"), &quick(), (3.0, 7.0), &mut |s| stages.push(s)).unwrap();
+    assert_eq!(stages.len(), 4);
+    check_canonical(&d, 1, 4.0);
+    assert!(!d.cut);
+    // the part has the tone in its middle two seconds and silence round it
+    let (_, _, data) = decode_ogg(&d.ogg).unwrap();
+    let loud = |a: usize, b: usize| data[a * 44_100..b * 44_100].iter().map(|s| (*s as i32).abs()).max().unwrap();
+    assert!(loud(1, 3) > 3000 && loud(0, 1) < 300 && loud(3, 4) < 300, "{} {} {}", loud(1, 3), loud(0, 1), loud(3, 4));
+    // the tone cut off at 5 s: the end is faded (no click)
+    let early = process_range(burst_wav(), Some("wav"), &quick(), (0.0, 5.0), &mut |_| {}).unwrap();
+    check_canonical(&early, 1, 5.0);
+    let (_, _, e) = decode_ogg(&early.ogg).unwrap();
+    assert!(e[e.len() - 100..].iter().map(|s| (*s as i32).abs()).max().unwrap() < 3000, "faded at the cut");
+}
+
+#[test]
+fn a_range_longer_than_the_disc_is_cut_with_the_long_fade_and_one_past_the_end_is_clamped() {
+    let opts = Options { max_secs: 2, ..quick() };
+    let d = process_range(burst_wav(), Some("wav"), &opts, (3.0, 9.0), &mut |_| {}).unwrap();
+    assert!(d.cut);
+    check_canonical(&d, 1, 2.0);
+    // the end past the file: what is there
+    let tail = process_range(burst_wav(), Some("wav"), &quick(), (8.0, 99.0), &mut |_| {}).unwrap();
+    check_canonical(&tail, 1, 2.0);
+    assert!(!tail.cut);
+    // a start past the end of the sound still gives the last moment, never a panic
+    assert!(process_range(burst_wav(), Some("wav"), &quick(), (50.0, 60.0), &mut |_| {}).is_ok());
+    // the whole file as a range is the same as no range
+    let whole = process_range(burst_wav(), Some("wav"), &quick(), (0.0, 10.0), &mut |_| {}).unwrap();
+    let plain = process(burst_wav(), Some("wav"), &quick(), &mut |_| {}).unwrap();
+    assert_eq!((whole.seconds, whole.cut), (plain.seconds, plain.cut));
+}
+
+#[test]
+fn the_handles_stay_inside_the_file_and_the_range_fits_the_disc() {
+    let (len, max) = (200.0, 60.0);
+    assert_eq!(initial_range(200.0, 60.0), (0.0, 60.0));
+    assert_eq!(initial_range(30.0, 60.0), (0.0, 30.0));
+    // the start handle: not before 0, not closer than a second to the end, not further than the disc is long before it
+    let r = (10.0, 50.0);
+    assert_eq!(move_start(r, -5.0, len, max), (0.0, 50.0));
+    assert_eq!(move_start(r, 49.5, len, max), (49.0, 50.0));
+    assert_eq!(move_start(r, 70.0, len, max), (49.0, 50.0));
+    assert_eq!(move_start((90.0, 150.0), 20.0, len, max), (90.0, 150.0), "60 s before the end is the furthest");
+    assert_eq!(move_start((90.0, 150.0), 100.0, len, max), (100.0, 150.0));
+    // the end handle: at least a second after the start, not past the file, not more than the disc after the start
+    assert_eq!(move_end(r, 10.2, len, max), (10.0, 11.0));
+    assert_eq!(move_end(r, 500.0, len, max), (10.0, 70.0));
+    assert_eq!(move_end((150.0, 160.0), 500.0, len, max), (150.0, 200.0), "the file's end");
+    assert_eq!(move_end(r, 30.0, len, max), (10.0, 30.0));
+    // a file shorter than the minimum range: the whole file, no panic
+    assert_eq!(move_start((0.0, 0.4), 0.3, 0.4, max), (0.0, 0.4));
+    assert_eq!(move_end((0.0, 0.4), 9.0, 0.4, max), (0.0, 0.4));
+    // every move result fits
+    for t in [-10.0, 0.0, 33.3, 59.9, 120.0, 199.0, 400.0] {
+        for r in [(0.0, 60.0), (30.0, 31.0), (140.0, 200.0)] {
+            assert!(range_fits(move_start(r, t, len, max), len, max), "start {t} {r:?}");
+            assert!(range_fits(move_end(r, t, len, max), len, max), "end {t} {r:?}");
+        }
+    }
+    assert_eq!(clamp_range((-4.0, 500.0), len, max), (0.0, 60.0));
+    assert_eq!(clamp_range((190.0, 150.0), len, max), (190.0, 190.0));
+    assert!(range_fits((0.0, 60.0), len, max) && !range_fits((0.0, 60.5), len, max) && !range_fits((5.0, 5.0), len, max) && !range_fits((150.0, 201.0), len, max));
+    assert_eq!(mmss_tenths(0.0), "0:00.0");
+    assert_eq!(mmss_tenths(75.26), "1:15.3");
+    assert_eq!(mmss_tenths(-3.0), "0:00.0");
+}

@@ -77,6 +77,7 @@ mod connect;
 mod container;
 mod container_screens;
 mod custom_disc;
+mod disc_texture;
 mod custom_painting;
 mod creative;
 mod credits;
@@ -646,7 +647,7 @@ impl Ctx {
     pub fn bind_atlas_sprite(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
         let i = usize::from(atlas != 0);
         if self.atlases[i].is_none() {
-            let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items(&mut self.res, 16384) };
+            let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items_game(&mut self.res, 16384) };
             let mut img = a.first_frames_image();
             self.item_masks.retain(|k, _| k.0 != i);
             if i == 0 {
