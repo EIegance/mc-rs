@@ -387,11 +387,12 @@ pub struct Query<'a> {
     groups: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), Group>>,
     /// The section lookups of this frame (`Source::masks` is two hash lookups in the renderer, and a line of sight changes section every few planes):
     /// a direct-mapped table by section, valid for the query's life (the source is borrowed for it, so it cannot change).
-    mcache: Box<[Cell<MSlot<'a>>]>,
+    mcache: Box<[Cell<MSlot>]>,
 }
 
-/// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (`i32::MIN` in x: empty).
-type MSlot<'a> = ((i32, i32, i32), Option<&'a FaceMasks>);
+/// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
+/// reference: the table must not make `Query<'a>` invariant in `'a`; every pointer in it came from `Source::masks` of `Query::src`, which lives for `'a`.
+type MSlot = ((i32, i32, i32), *const FaceMasks);
 
 /// Entries of the section lookup table (a power of two).
 const MCACHE: usize = 512;
@@ -430,7 +431,7 @@ impl<'a> Query<'a> {
             be_hidden: Cell::new(0),
             be_skipped: Cell::new(0),
             groups: Default::default(),
-            mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), None))).collect(),
+            mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), std::ptr::null()))).collect(),
         }
     }
 
@@ -441,10 +442,11 @@ impl<'a> Query<'a> {
         let slot = &self.mcache[(h ^ h >> 15) as usize & (MCACHE - 1)];
         let (k, m) = slot.get();
         if k == key {
-            return m;
+            // SAFETY: stored below from `self.src.masks(..)`, a reference that is valid for `'a` (the source is borrowed for it)
+            return unsafe { m.as_ref() };
         }
         let m = self.src.masks(key.0, key.1, key.2);
-        slot.set((key, m));
+        slot.set((key, m.map_or(std::ptr::null(), |r| r as *const FaceMasks)));
         m
     }
 
