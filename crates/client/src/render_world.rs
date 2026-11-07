@@ -3139,7 +3139,7 @@ mod tests {
         assert!(r.sections.is_empty());
     }
 
-    /// `be_verdict_cache` trusts `mask_epoch`: whatever changes what `masks` answers - a section made or dropped, the window moved or made again,
+    /// `be_cheap_culling` trusts `mask_epoch`: whatever changes what `masks` answers - a section made or dropped, the window moved or made again,
     /// the world cleared - gives a number nobody had before; a frame that changes none of it keeps it.
     #[test]
     fn the_mask_epoch_moves_with_everything_the_section_lookup_reads() {

@@ -3268,12 +3268,12 @@ impl Game {
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             if let Some(w) = self.world.as_mut() {
-                crate::block_entity_render::be_prof_section(0, || crate::block_entity_render::update_chest_shapes(w, cam));
+                crate::block_entity_render::update_chest_shapes(w, cam);
             }
             // `MobSpawner.getDisplayEntity()`: the mobs the spawners show (made at the first draw)
-            let to_make = crate::block_entity_render::be_prof_section(1, || crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map())));
+            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()));
             if !to_make.is_empty() {
-                crate::block_entity_render::be_prof_section(2, || crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make));
+                crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make);
             }
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
             let chunks = match self.world.as_ref() {
@@ -3281,7 +3281,7 @@ impl Game {
                 None => &self.view_chunks,
             };
             crate::entity_render::begin();
-            let occlusion = crate::block_entity_render::be_prof_section(3, || self.occlusion_query(ctx, cam, &frustum));
+            let occlusion = self.occlusion_query(ctx, cam, &frustum);
             // `Camera.setup`: `gluUnProject` of the middle of the near plane (0.05 in front of the eye, which sits 0.1 in front of the origin)
             let (view_yaw, view_pitch) = self.view_angles();
             let (rp, ry) = (view_pitch * std::f32::consts::PI / 180.0, (view_yaw + 180.0) * std::f32::consts::PI / 180.0);
@@ -4496,9 +4496,9 @@ impl Game {
         }
         // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
-        // (`be_verdict_cache`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
-        let memo = crate::occlusion::be_memo_enabled() && crate::gfx_options::vulkan_running();
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_memo(memo))
+        // (`be_cheap_culling`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
+        let memo = crate::occlusion::be_cheap_enabled() && crate::gfx_options::vulkan_running();
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo))
     }
 
     /// A chunk of the live world, or of the viewed one.

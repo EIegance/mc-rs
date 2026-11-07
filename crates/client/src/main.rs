@@ -3882,6 +3882,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (vk_backend::sky_late_count(), vk_backend::sky_late_count()),
             exact: true,
         }),
+        // GP-2: `MC_GFX_DIFF=be_cheap_culling:2000:1` draws random cameras with every block entity's full line-of-sight proof and with the small budget and the kept
+        // verdicts (`MC_GFX_DIFF_SETTLE=1`: the second frame of an eye, which reads them); the counts are (verdicts, verdicts read from the memo)
+        "be_cheap_culling" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "block entity verdicts",
+            verb: "read from the memo",
+            set: occlusion::set_be_cheap,
+            counts: || (occlusion::BE_MEMO_HITS.load(Ordering::Relaxed) + occlusion::BE_MEMO_MISSES.load(Ordering::Relaxed), occlusion::BE_MEMO_HITS.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // PERF-RAIN: `MC_GFX_DIFF=vk_early_alpha:2000:1` draws random cameras with the alpha test after the lightmap lookup and before it (rain scenes); the counts are
         // (draws that carried the early test, the same)
         "vk_early_alpha" => Some(GfxToggle {
@@ -4051,7 +4062,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

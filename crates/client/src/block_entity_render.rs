@@ -320,34 +320,16 @@ fn column_beyond(col: &Col, cam: (f64, f64, f64), factor: f64) -> bool {
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
-    let before = crate::occlusion::prof_now();
-    be_prof_section(4, || render_all_inner(ctx, v));
-    if be_prof_on() {
-        let after = crate::occlusion::prof_now();
-        OCC_DELTA.with(|d| {
-            let mut d = d.borrow_mut();
-            for i in 0..6 {
-                d[i] += after[i] - before[i];
-            }
-        });
-    }
-}
-
-thread_local! {
-    static OCC_DELTA: RefCell<[u64; 6]> = const { RefCell::new([0; 6]) };
-}
-
-fn render_all_inner(ctx: &mut Ctx, v: &View) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     let mut drawn = Drawn::take();
-    be_prof_section(6, || drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor()));
+    drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor());
     drawn.sig_fresh = None;
     // C3: the frame's counts: hidden ones skipped (not drawn at all), hidden ones drawn dry, the rest drawn whole
     let (mut n_skipped, mut n_dry, mut n_drawn) = (0u64, 0u64, 0u64);
     // the last block entity skipped after the last one drawn: the light state a drawn one would have left is set after the loop
     let mut owed: Option<(i32, i32, i32)> = None;
     for &(x, y, z) in &drawn.out {
-        let Some(e) = be_prof_section(7, || v.entity(x, y, z)) else { continue };
+        let Some(e) = v.entity(x, y, z) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
         if !crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, crate::entity_cull::factor()) {
             continue;
@@ -356,17 +338,7 @@ fn render_all_inner(ctx: &mut Ctx, v: &View) {
             continue;
         }
         // behind drawn terrain: skipped when its renderer leaves nothing behind, else drawn without its model parts (`entity_model::with_dry`)
-        let vt = std::time::Instant::now();
         let verdict = v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z)));
-        if be_prof_on() {
-            let ns = vt.elapsed().as_nanos() as u64;
-            BE_SECT.with(|b| {
-                let mut b = b.borrow_mut();
-                let k = if verdict == crate::occlusion::Verdict::Draw { 5 } else { 8 };
-                b.0[k] += ns;
-                b.2[(k == 8) as usize] += 1;
-            });
-        }
         if verdict == crate::occlusion::Verdict::Skip {
             n_skipped += 1;
             owed = Some((x, y, z));
@@ -381,12 +353,10 @@ fn render_all_inner(ctx: &mut Ctx, v: &View) {
         let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
         if verdict == crate::occlusion::Verdict::Dry {
             n_dry += 1;
-            let _prof = BeProf::start(e, true);
             crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
             continue;
         }
         n_drawn += 1;
-        let _prof = BeProf::start(e, false);
         if crate::occlusion_audit::enabled() && crate::occlusion::block_entity_eligible(e) {
             let reset = || {
                 crate::entity_render::audit_reset();
@@ -405,105 +375,10 @@ fn render_all_inner(ctx: &mut Ctx, v: &View) {
     if let Some(pos) = owed {
         set_light(v, pos);
     }
-    be_prof_frame();
     crate::frame_log::count("#be_drawn", n_drawn);
     crate::frame_log::count("#be_dry", n_dry);
     crate::frame_log::count("#be_skipped", n_skipped);
     drawn.give_back();
-}
-
-/// `MC_BE_PROF=1`: per block entity type, the count and time of the draw calls (printed every 300 frames to stderr).
-struct BeProf(Option<(usize, std::time::Instant)>);
-
-thread_local! {
-    static BE_PROF: RefCell<([[(u64, u64); 2]; 9], u64)> = const { RefCell::new(([[(0, 0); 2]; 9], 0)) };
-}
-
-fn be_prof_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MC_BE_PROF").is_ok_and(|v| v == "1"))
-}
-
-thread_local! {
-    static BE_SECT: RefCell<([u64; 12], u64, [u64; 2])> = const { RefCell::new(([0; 12], 0, [0; 2])) };
-}
-
-/// `MC_BE_PROF=1`: runs `f` and adds its time to section `i` (0 update_chest_shapes, 1 spawner list, 2 spawner make, 3 occlusion query, 4 render_all).
-pub fn be_prof_section<R>(i: usize, f: impl FnOnce() -> R) -> R {
-    if !be_prof_on() {
-        return f();
-    }
-    let t = std::time::Instant::now();
-    let r = f();
-    let ns = t.elapsed().as_nanos() as u64;
-    BE_SECT.with(|s| s.borrow_mut().0[i] += ns);
-    r
-}
-
-const BE_NAMES: [&str; 9] = ["chest", "ender", "sign", "skull", "enchant", "spawner", "beacon", "endportal", "piston"];
-
-impl BeProf {
-    fn start(e: &BlockEntity, dry: bool) -> BeProf {
-        if !be_prof_on() {
-            return BeProf(None);
-        }
-        let i = match e {
-            BlockEntity::Chest(_) => 0,
-            BlockEntity::EnderChest(_) => 1,
-            BlockEntity::Sign { .. } => 2,
-            BlockEntity::Skull { .. } => 3,
-            BlockEntity::EnchantTable(_) => 4,
-            BlockEntity::MobSpawner(_) => 5,
-            BlockEntity::Beacon { .. } => 6,
-            BlockEntity::EndPortal => 7,
-            _ => 8,
-        };
-        BeProf(Some((i * 2 + dry as usize, std::time::Instant::now())))
-    }
-}
-
-impl Drop for BeProf {
-    fn drop(&mut self) {
-        if let Some((k, t)) = self.0 {
-            let ns = t.elapsed().as_nanos() as u64;
-            BE_PROF.with(|p| {
-                let mut p = p.borrow_mut();
-                let c = &mut p.0[k / 2][k % 2];
-                c.0 += 1;
-                c.1 += ns;
-            });
-        }
-    }
-}
-
-fn be_prof_frame() {
-    if !be_prof_on() {
-        return;
-    }
-    BE_PROF.with(|p| {
-        let mut p = p.borrow_mut();
-        p.1 += 1;
-        if p.1 % 300 == 0 {
-            let f = p.1 as f64;
-            let mut s = format!("BE_PROF frames {}:", p.1);
-            for (i, n) in BE_NAMES.iter().enumerate() {
-                let [d, y] = p.0[i];
-                if d.0 + y.0 > 0 {
-                    s += &format!(" | {n} draw {:.1}/f {:.2}us each, dry {:.1}/f {:.2}us each, {:.3} ms/f", d.0 as f64 / f, d.1 as f64 / d.0.max(1) as f64 / 1000.0, y.0 as f64 / f, y.1 as f64 / y.0.max(1) as f64 / 1000.0, (d.1 + y.1) as f64 / f / 1e6);
-                }
-            }
-            BE_SECT.with(|b| {
-                let mut b = b.borrow_mut();
-                s += &format!(" | SECT ms/f: chest_shapes {:.3} spawner_list {:.3} spawner_make {:.3} occl_query {:.3} render_all {:.3} verdict {:.3} prepare {:.3} entity_lookup {:.3}", b.0[0] as f64 / f / 1e6, b.0[1] as f64 / f / 1e6, b.0[2] as f64 / f / 1e6, b.0[3] as f64 / f / 1e6, b.0[4] as f64 / f / 1e6, b.0[5] as f64 / f / 1e6, b.0[6] as f64 / f / 1e6, b.0[7] as f64 / f / 1e6);
-                s += &format!(" | verdict draw {:.3} ms/f ({:.1}/f, {:.2} us each) skip {:.3} ms/f ({:.1}/f, {:.2} us each) | {}", b.0[5] as f64 / f / 1e6, b.2[0] as f64 / f, b.0[5] as f64 / b.2[0].max(1) as f64 / 1e3, b.0[8] as f64 / f / 1e6, b.2[1] as f64 / f, b.0[8] as f64 / b.2[1].max(1) as f64 / 1e3, crate::occlusion::prof_take(OCC_DELTA.with(|d| std::mem::take(&mut *d.borrow_mut())), f));
-                b.0 = [0; 12];
-                b.2 = [0; 2];
-            });
-            eprintln!("{s}");
-            p.0 = [[(0, 0); 2]; 9];
-            p.1 = 0;
-        }
-    });
 }
 
 /// The lightmap coordinates and colour a block entity's renderer starts from: `World.getLightColor(x, y, z, 0)` at its block.
