@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""
+cross_build.py - build the Windows programs of the personal build ON THE LINUX VM and fetch the .exe files back.
+
+The user's PC is for GPU work only (user 2026-11-06): no cargo runs there. package_personal.py's programs (client, launcher,
+mc_serve, server manager, World Studio, installer) are cross-compiled on the GCP VM `mcrs-build` for `x86_64-pc-windows-gnu`
+with mingw-w64 from apt (open source; no Microsoft SDK, no licence to accept: cargo-xwin is NOT used) in cargo's `dist`
+profile, with the features package_personal.py ships. The result lands in target/cross/<profile>/ on the PC, and
+`package_personal.py --cross --no-build` packs those.
+
+  python -I tools/scripts/cross_build.py [--vm gcp] [--rev REV] [--fast] [--keep-debug] [--no-sccache] [--no-icons] [--out DIR]
+
+What it does:
+  1. makes the commit to build (HEAD, or a temporary snapshot commit when the tree has uncommitted work; --rev picks another)
+     and syncs it to the VM (remote.sync, the same git bundle path as every VM job);
+  2. copies the user's icon art (.gib/icons: the user's own PNGs, no Mojang file) to ~/mcrs-icons on the VM, so the
+     executables get their icons (MCRS_ICON_DIR; --no-icons builds without);
+  3. one detached VM job: `cargo build --profile dist --target x86_64-pc-windows-gnu` with package_personal.build_cmd's
+     packages and features, strips the DWARF debug info (the MSVC build keeps it in a .pdb that is never shipped; --keep-debug
+     leaves it), checks that no executable imports a MinGW runtime DLL (only Windows system DLLs), writes SHA256SUMS;
+  4. fetches the executables and CROSS_BUILD.txt (commit, profile, features, sizes) to target/cross/<profile>/.
+
+Mojang files (client.jar, sounds) never go to the VM: the VM builds only our own source. Needs: the VM from docs/CLOUD.md
+(`sudo apt-get install mingw-w64`; `rustup target add x86_64-pc-windows-gnu` in ~/mc-rs's tools/rust: see ensure_toolchain).
+"""
+import argparse
+import hashlib
+import json
+import shlex
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import remote  # noqa: E402
+import worktree  # noqa: E402
+
+ROOT = worktree.ROOT
+TARGET = "x86_64-pc-windows-gnu"
+EXES = ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe", "mc-installer.exe")
+# the programs and features of the player build (package_personal.build_cmd's: one list, kept here so this script needs
+# nothing from the PC's toolchain; package_personal imports them)
+PACKAGES = ("client", "launcher", "mc-server", "server-manager", "world-studio", "installer")
+FEATURES = ("mc-server/perf-layer", "client/perf-layer", "client/vulkan", "mc-server/mimalloc", "client/mimalloc")
+# DLLs the programs must NOT import: the MinGW runtime (libgcc_s_seh-1, libstdc++-6, libwinpthread-1 ...). Every other import is a
+# Windows system DLL (kernel32, bcryptprimitives, msvcrt, api-ms-win-*): nothing to ship next to the .exe files.
+MINGW_DLL = r"^(lib.*|.*(gcc|stdc\+\+|pthread|mingw).*)\.dll$"
+
+
+def out_dir(profile):
+    """Where the fetched executables go on the PC (package_personal --cross reads them): target/cross/<profile>."""
+    return ROOT / "target" / "cross" / profile
+
+
+def cargo_args(profile):
+    """The cargo build arguments of the cross build (after `cargo build`)."""
+    a = ["--profile", profile, "--target", TARGET]
+    for p in PACKAGES:
+        a += ["-p", p]
+    return a + ["--features", ",".join(FEATURES)]
+
+
+def icon_dir():
+    """The icon art on the PC, like build-support/icon.rs finds it: <repo>/.gib/icons, else the main checkout's."""
+    for d in (ROOT / ".gib" / "icons", worktree.main_root() / ".gib" / "icons"):
+        if d.is_dir():
+            return d
+    return None
+
+
+def job_body(snap, profile, keep_debug, icons):
+    """The bash of the VM job (runs in the snapshot, `. tools/env.sh` done by remote.SNAP_PREP)."""
+    t = f"$HOME/mcwt/target-{snap}-cross"
+    out = f"$HOME/mcwt/cross-out-{snap}/{profile}"
+    cargs = " ".join(shlex.quote(x) for x in cargo_args(profile))
+    exes = " ".join(EXES)
+    strip = "" if keep_debug else f'  x86_64-w64-mingw32-strip --strip-debug "$out/$e"\n'
+    return f"""set -e
+# a missing mingw-w64 / rust-std is a set-up step (docs/CLOUD.md), done once per VM
+command -v x86_64-w64-mingw32-gcc >/dev/null || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q mingw-w64
+rustup target list --installed | grep -qx {TARGET} || rustup target add {TARGET}
+{'export MCRS_ICON_DIR="$HOME/mcrs-icons"' if icons else 'unset MCRS_ICON_DIR'}
+t="{t}"; out="{out}"
+t0=$(date +%s)
+cargo build {cargs} --target-dir "$t" 2>&1
+echo "[cross] cargo build: $(( $(date +%s) - t0 )) s"
+rm -rf "$out"; mkdir -p "$out"
+src="$t/{TARGET}/{profile}"
+for e in {exes}; do
+  cp "$src/$e" "$out/$e"
+{strip}done
+# the imports of every program: Windows system DLLs only
+bad=0
+for e in {exes}; do
+  dlls=$(x86_64-w64-mingw32-objdump -p "$out/$e" | sed -n 's/^\\s*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u)
+  echo "[cross] $e imports: $(echo $dlls | tr '\\n' ' ')"
+  for d in $dlls; do ! echo "$d" | grep -Eq '{MINGW_DLL}' || {{ echo "[cross] MINGW RUNTIME DLL: $d ($e)"; bad=1; }}; done
+done
+(cd "$out" && sha256sum {exes} > SHA256SUMS && ls -l {exes})
+[ $bad = 0 ] || {{ echo "[cross] FAILED: an executable imports a MinGW runtime DLL (link it statically)"; exit 1; }}
+echo "[cross] OK"
+"""
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def push_icons(vm):
+    """The user's icon PNGs (own art, never committed) to ~/mcrs-icons on the VM; False when the PC has none."""
+    d = icon_dir()
+    if d is None:
+        print("[cross] no .gib/icons on the PC: the executables get no icon")
+        return False
+    remote.ssh(vm, "mkdir -p ~/mcrs-icons")
+    n = 0
+    for f in sorted(d.glob("*.png")):
+        remote.scp_to(vm, f, f"mcrs-icons/{f.name}")
+        n += 1
+    print(f"[cross] {n} icon PNGs -> {vm}:~/mcrs-icons")
+    return n > 0
+
+
+def fetch(vm, snap, profile, dest, sha, head, dirty):
+    """Copies the program files, SHA256SUMS and a CROSS_BUILD.txt to `dest` (replaced), checks every sha256."""
+    tmp = dest.with_name(dest.name + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for f in (*EXES, "SHA256SUMS"):
+        if not remote.scp_from(vm, f"mcwt/cross-out-{snap}/{profile}/{f}", tmp / f):
+            raise SystemExit(f"[cross] could not fetch {f} from {vm}")
+    sums = {}
+    for ln in (tmp / "SHA256SUMS").read_text().splitlines():
+        if ln.strip():
+            digest, name = ln.split(None, 1)
+            sums[name.strip().lstrip("*")] = digest
+    for exe in EXES:
+        want = sums.get(exe)
+        if want is None or sha256(tmp / exe) != want:
+            raise SystemExit(f"[cross] {exe}: sha256 differs from the VM's SHA256SUMS (a broken transfer)")
+    info = {"commit": sha, "head": head, "dirty": dirty, "version": (ROOT / "VERSION").read_text().strip(), "profile": profile, "target": TARGET, "vm": vm,
+            "features": list(FEATURES), "built": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "files": {e: (tmp / e).stat().st_size for e in EXES}}
+    (tmp / "CROSS_BUILD.txt").write_text(json.dumps(info, indent=2) + "\n")
+    for old in dest.glob("*") if dest.exists() else ():
+        old.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in tmp.iterdir():
+        f.replace(dest / f.name)
+    tmp.rmdir()
+    return info
+
+
+def read_info(profile):
+    """CROSS_BUILD.txt of a fetched build as a dict, or None."""
+    p = out_dir(profile) / "CROSS_BUILD.txt"
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icons=True, dest=None):
+    """The whole cross build; returns (exit code, info dict or None)."""
+    profile = "release" if fast else "dist"
+    head = remote.git("rev-parse", "HEAD")
+    dirty = bool(remote.git("status", "--porcelain"))
+    sha = remote.git("rev-parse", rev + "^{commit}") if rev else remote.snapshot_commit()
+    if rev:
+        dirty = False
+    snap = remote.snapname_for_cwd() + "-x"
+    free = remote.free_bytes(vm)
+    if free < 40 * remote.GB:
+        raise SystemExit(f"[cross] {vm} has {free / remote.GB:.0f} GB free; the cross target dir needs about 30 GB: remote.py clean --vm {vm}")
+    t0 = time.time()
+    remote.sync(vm, [sha])
+    have_icons = push_icons(vm) if icons else False
+    env = {"MCR_NO_SCCACHE": "1"} if no_sccache else {}
+    job, rc = remote.run(vm, "cross", snap, sha, job_body(snap, profile, keep_debug, have_icons), env)
+    if rc != 0:
+        print(f"CROSS BUILD FAILED {sha[:8]} on {vm} after {time.time() - t0:.0f}s", flush=True)
+        return rc, None
+    build_s = time.time() - t0
+    info = fetch(vm, snap, profile, dest or out_dir(profile), sha, head, dirty)
+    print(f"CROSS BUILD OK {sha[:8]} ({profile}, {TARGET}) in {build_s:.0f}s on {vm}: {dest or out_dir(profile)}", flush=True)
+    for e, n in info["files"].items():
+        print(f"  {e:24s} {n / 1e6:7.1f} MB")
+    return 0, info
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--vm", default=remote.DEFAULT_VM, choices=sorted(remote.VMS))
+    ap.add_argument("--rev", help="build this commit instead of HEAD / the working tree")
+    ap.add_argument("--fast", action="store_true", help="release profile instead of dist (no thin LTO): a much shorter build")
+    ap.add_argument("--keep-debug", action="store_true", help="keep the DWARF debug info in the .exe files (much bigger)")
+    ap.add_argument("--no-sccache", action="store_true", help="a cold build (MCR_NO_SCCACHE=1): for timing")
+    ap.add_argument("--no-icons", action="store_true", help="do not copy .gib/icons to the VM: the programs get no icon")
+    ap.add_argument("--out", type=Path, help="fetch to this directory instead of target/cross/<profile>")
+    a = ap.parse_args(argv)
+    rc, _ = run(a.vm, a.rev, a.fast, a.keep_debug, a.no_sccache, not a.no_icons, a.out)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

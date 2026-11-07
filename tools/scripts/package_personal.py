@@ -14,10 +14,17 @@ The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION 
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
 coordinator to commit); --no-bump skips both (test builds).
 
-The programs are built with cargo's dist profile (root Cargo.toml: release plus thin LTO and one codegen unit) and
-copied from target/dist; tests, preland and screens keep the release profile.
+The programs are built with cargo's dist profile (root Cargo.toml: release plus thin LTO and one codegen unit); tests,
+preland and screens keep the release profile.
 
-Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"]
+The build runs on the Linux GCP VM, never on the user's PC (user 2026-11-06: "my pc is for gpu tasks only"):
+tools/scripts/cross_build.py cross-compiles the Windows programs there (x86_64-pc-windows-gnu, mingw-w64) and fetches them
+to target/cross/<profile>/; this script runs it first (or, with --no-build, packs the last fetched build) and packs them. The
+packing itself (zip, signing, installers) stays on the PC: it bundles the user's own files and keys. --local-build is the old
+path (cargo on this machine, MSVC, target/<profile>): for machines that are not the user's PC.
+
+Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"] [--fast] [--vm gcp]
+                                                    [--local-build]
 """
 import argparse
 import shutil
@@ -32,6 +39,7 @@ import buildver  # noqa: E402
 import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
 import make_installer  # noqa: E402
+import cross_build  # noqa: E402
 # the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); --fast builds release (a much shorter
 # build, programs a little slower); tests, preland and screens keep release
 DIST_PROFILE = "dist"
@@ -109,21 +117,51 @@ Saves and options go to the "game" folder next to play.bat.
 
 def build_cmd(cargo, profile):
     """The cargo command of the player build: every program the zip ships, with the shipped features, in that profile."""
-    return [cargo, "build", "--profile", profile, "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
-            "-p", "world-studio", "-p", "installer", "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimalloc,client/mimalloc"]
+    # (the packages and features are cross_build's: one list for the VM build and the local one)
+    return [cargo, "build", "--profile", profile] + [x for p in cross_build.PACKAGES for x in ("-p", p)] + ["--features", ",".join(cross_build.FEATURES)]
+
+
+def cross_problem(info, version, profile):
+    """Why the fetched cross build is not the one to pack (None when it is): no build, another commit than HEAD, uncommitted
+    work in it, or another VERSION (the programs bake it in)."""
+    if info is None:
+        return f"no build in {cross_build.out_dir(profile)}: run tools/scripts/cross_build.py (or drop --no-build)"
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if info.get("head") != head:
+        return f"built from {str(info.get('head'))[:8]}, HEAD is {head[:8]}"
+    if info.get("dirty"):
+        return "built from a tree with uncommitted changes"
+    if info.get("version") != version:
+        return f"built as VERSION {info.get('version')}, VERSION is {version}"
+    return None
 
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-build", action="store_true", help="pack the programs of the last build (the last cross build fetched by cross_build.py)")
     ap.add_argument("--no-bump", action="store_true", help="test build: no docs/BUILDS.md row, VERSION stays")
     ap.add_argument("--highlights", default="", help="the docs/BUILDS.md highlights line for this build")
     ap.add_argument("--fast", action="store_true", help="release profile instead of dist (no thin LTO): a much shorter build")
+    ap.add_argument("--local-build", action="store_true",
+                    help="cargo on THIS machine (MSVC, target/<profile>) instead of the cross build on the VM: never on the user's PC")
+    ap.add_argument("--vm", default=cross_build.remote.DEFAULT_VM, choices=sorted(cross_build.remote.VMS), help="the VM of the cross build")
     a = ap.parse_args(argv)
     version = buildver.read_version()
     profile = profile_for(a.fast)
-    rel = bin_dir(profile)
-    if not a.no_build:
+    cross = not a.local_build
+    rel = cross_build.out_dir(profile) if cross else bin_dir(profile)
+    if cross:
+        if not a.no_build:
+            rc, _ = cross_build.run(a.vm, fast=a.fast)
+            if rc != 0:
+                print("[personal] the cross build failed", file=sys.stderr)
+                return rc
+        problem = cross_problem(cross_build.read_info(profile), version, profile)
+        if problem:
+            print(f"[personal] cross build: {problem}", file=sys.stderr)
+            if not a.no_bump:
+                return 2
+    elif not a.no_build:
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
@@ -133,10 +171,11 @@ def main(argv):
     out.parent.mkdir(exist_ok=True)
     exes = {}
     for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe"):
-        # a newer copy from a side target dir wins (built there while the release exe was running / locked)
+        # a newer copy from a side target dir wins (built there while the release exe was running / locked); the cross build has none
         alt = ROOT / "target" / "pkg" / profile / exe
-        exes[exe] = alt if alt.is_file() and alt.stat().st_mtime > (rel / exe).stat().st_mtime else rel / exe
-    dlls = {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
+        exes[exe] = alt if not cross and alt.is_file() and alt.stat().st_mtime > (rel / exe).stat().st_mtime else rel / exe
+    # (the MinGW build links no Visual C++ runtime: nothing to ship)
+    dlls = {} if cross else {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
     # SRV-UPDATE: the signed client update (our own binaries and the runtime DLLs, never a Mojang file) is made first and goes INSIDE the zip, where
     # mc_serve of that install finds it by itself: installing the build on the server PC is all a host does
     update_files = {k: v for k, v in exes.items() if k in ("mc-client.exe", "mc-launcher.exe", "mc-world-studio.exe")}
@@ -183,7 +222,7 @@ def main(argv):
         # (a newer copy from a side target dir wins, like the programs above)
         setup_exe = rel / "mc-installer.exe"
         alt = ROOT / "target" / "pkg" / profile / "mc-installer.exe"
-        if alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
+        if not cross and alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
             setup_exe = alt
         _, _, installer_problem = make_installer.package_installers(setup_exe, suite_dir, version, ROOT / "dist")
     if a.no_bump:
