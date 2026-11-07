@@ -353,10 +353,12 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
         if verdict == crate::occlusion::Verdict::Dry {
             n_dry += 1;
+            let _prof = BeProf::start(e, true);
             crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
             continue;
         }
         n_drawn += 1;
+        let _prof = BeProf::start(e, false);
         if crate::occlusion_audit::enabled() && crate::occlusion::block_entity_eligible(e) {
             let reset = || {
                 crate::entity_render::audit_reset();
@@ -375,10 +377,82 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
     if let Some(pos) = owed {
         set_light(v, pos);
     }
+    be_prof_frame();
     crate::frame_log::count("#be_drawn", n_drawn);
     crate::frame_log::count("#be_dry", n_dry);
     crate::frame_log::count("#be_skipped", n_skipped);
     drawn.give_back();
+}
+
+/// `MC_BE_PROF=1`: per block entity type, the count and time of the draw calls (printed every 300 frames to stderr).
+struct BeProf(Option<(usize, std::time::Instant)>);
+
+thread_local! {
+    static BE_PROF: RefCell<([[(u64, u64); 2]; 9], u64)> = const { RefCell::new(([[(0, 0); 2]; 9], 0)) };
+}
+
+fn be_prof_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_BE_PROF").is_ok_and(|v| v == "1"))
+}
+
+const BE_NAMES: [&str; 9] = ["chest", "ender", "sign", "skull", "enchant", "spawner", "beacon", "endportal", "piston"];
+
+impl BeProf {
+    fn start(e: &BlockEntity, dry: bool) -> BeProf {
+        if !be_prof_on() {
+            return BeProf(None);
+        }
+        let i = match e {
+            BlockEntity::Chest(_) => 0,
+            BlockEntity::EnderChest(_) => 1,
+            BlockEntity::Sign { .. } => 2,
+            BlockEntity::Skull { .. } => 3,
+            BlockEntity::EnchantTable(_) => 4,
+            BlockEntity::MobSpawner(_) => 5,
+            BlockEntity::Beacon { .. } => 6,
+            BlockEntity::EndPortal => 7,
+            _ => 8,
+        };
+        BeProf(Some((i * 2 + dry as usize, std::time::Instant::now())))
+    }
+}
+
+impl Drop for BeProf {
+    fn drop(&mut self) {
+        if let Some((k, t)) = self.0 {
+            let ns = t.elapsed().as_nanos() as u64;
+            BE_PROF.with(|p| {
+                let mut p = p.borrow_mut();
+                let c = &mut p.0[k / 2][k % 2];
+                c.0 += 1;
+                c.1 += ns;
+            });
+        }
+    }
+}
+
+fn be_prof_frame() {
+    if !be_prof_on() {
+        return;
+    }
+    BE_PROF.with(|p| {
+        let mut p = p.borrow_mut();
+        p.1 += 1;
+        if p.1 % 300 == 0 {
+            let f = p.1 as f64;
+            let mut s = format!("BE_PROF frames {}:", p.1);
+            for (i, n) in BE_NAMES.iter().enumerate() {
+                let [d, y] = p.0[i];
+                if d.0 + y.0 > 0 {
+                    s += &format!(" | {n} draw {:.1}/f {:.2}us each, dry {:.1}/f {:.2}us each, {:.3} ms/f", d.0 as f64 / f, d.1 as f64 / d.0.max(1) as f64 / 1000.0, y.0 as f64 / f, y.1 as f64 / y.0.max(1) as f64 / 1000.0, (d.1 + y.1) as f64 / f / 1e6);
+                }
+            }
+            eprintln!("{s}");
+            p.0 = [[(0, 0); 2]; 9];
+            p.1 = 0;
+        }
+    });
 }
 
 /// The lightmap coordinates and colour a block entity's renderer starts from: `World.getLightColor(x, y, z, 0)` at its block.
