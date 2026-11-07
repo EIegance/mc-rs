@@ -784,6 +784,12 @@ pub struct World {
     path_search: Option<Box<ai::Search>>,
     /// SRV-FARM: finished path searches, reused while their inputs and the sections they read are unchanged (`world/ai/path_memo.rs`).
     pub path_memo: ai::PathMemo,
+    /// ENT-COLLIDE: `push_away_colliding` visits the entities of the box once (scan and push fused) instead of collecting the ids and
+    /// looking each up again. Lossless (see `World::push_away_fused`); false is the A/B switch (probe flag `--no-push-fused`).
+    pub push_fused: bool,
+    /// A minecart was put in a section list at some time (every route goes through `section_add`; never reset): the push of a minecart is
+    /// not part of the fused push.
+    minecart_listed: bool,
     /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
     pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
@@ -1205,6 +1211,8 @@ impl World {
             vec3_pool: Vec3Pool::default(),
             path_search: None,
             path_memo: Default::default(),
+            push_fused: true,
+            minecart_listed: false,
             mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
@@ -3376,6 +3384,12 @@ mod wg_perf1_tests {
 }
 
 // (declared last: np_triage reads everything after the first `#[cfg(test)]` of a file as test code)
+#[cfg(test)]
+#[path = "world/push_fused_tests.rs"]
+mod push_fused_tests;
+#[cfg(test)]
+#[path = "world/ent_collide_bench.rs"]
+mod ent_collide_bench;
 #[cfg(test)]
 #[path = "world/bp_tests.rs"]
 mod bp_tests;
