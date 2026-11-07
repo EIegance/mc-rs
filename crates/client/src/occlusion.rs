@@ -33,6 +33,20 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// `MC_BE_PROF` counters: [face calls, mask lookups (section changes), covered calls, footprint cells, plane probes, box splits].
+static PROF: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+#[inline(always)]
+fn prof(i: usize, n: u64) {
+    PROF[i].fetch_add(n, Ordering::Relaxed);
+}
+
+/// The counters per frame, as text; zeroed.
+pub fn prof_take(frames: f64) -> String {
+    let v: Vec<f64> = PROF.iter().map(|p| p.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    format!("OCC per frame: face {:.0} mask_lookups {:.0} covered {:.0} cells {:.0} probes {:.0} splits {:.0}", v[0], v[1], v[2], v[3], v[4], v[5])
+}
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
@@ -428,7 +442,9 @@ impl<'a> Query<'a> {
     fn face(&self, cache: &mut Cache<'a>, dir: usize, x: i32, y: i32, z: i32) -> bool {
         // (WG-D6: a section outside the world has no masks)
         let key = (x >> 4, y >> 4, z >> 4);
+        prof(0, 1);
         if cache.0 != key {
+            prof(1, 1);
             *cache = (key, self.src.masks(key.0, key.1, key.2));
         }
         cache.1.is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15))
@@ -493,6 +509,7 @@ impl<'a> Query<'a> {
             let mut p = from;
             loop {
                 *budget -= 1;
+                prof(4, 1);
                 if *budget <= 0 {
                     return false;
                 }
@@ -530,6 +547,7 @@ impl<'a> Query<'a> {
         if !candidate || depth >= MAX_SPLITS {
             return false;
         }
+        prof(5, 1);
         let (mut b1, mut b2) = (b, b);
         let cut = best.filter(|k| k.at.is_finite() && k.at > b[k.axis] + 0.05 && k.at < b[k.axis + 3] - 0.05);
         let pieces = match cut {
@@ -590,6 +608,8 @@ impl<'a> Query<'a> {
             return Cover::No(None);
         }
         let (ni, nj) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        prof(2, 1);
+        prof(3, (ni * nj) as u64);
         let mut ok = vec![false; ni * nj];
         let mut good = 0usize;
         for i in 0..ni {

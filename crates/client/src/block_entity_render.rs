@@ -342,7 +342,17 @@ fn render_all_inner(ctx: &mut Ctx, v: &View) {
             continue;
         }
         // behind drawn terrain: skipped when its renderer leaves nothing behind, else drawn without its model parts (`entity_model::with_dry`)
-        let verdict = be_prof_section(5, || v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z))));
+        let vt = std::time::Instant::now();
+        let verdict = v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z)));
+        if be_prof_on() {
+            let ns = vt.elapsed().as_nanos() as u64;
+            BE_SECT.with(|b| {
+                let mut b = b.borrow_mut();
+                let k = if verdict == crate::occlusion::Verdict::Draw { 5 } else { 8 };
+                b.0[k] += ns;
+                b.2[(k == 8) as usize] += 1;
+            });
+        }
         if verdict == crate::occlusion::Verdict::Skip {
             n_skipped += 1;
             owed = Some((x, y, z));
@@ -401,7 +411,7 @@ fn be_prof_on() -> bool {
 }
 
 thread_local! {
-    static BE_SECT: RefCell<([u64; 8], u64)> = const { RefCell::new(([0; 8], 0)) };
+    static BE_SECT: RefCell<([u64; 12], u64, [u64; 2])> = const { RefCell::new(([0; 12], 0, [0; 2])) };
 }
 
 /// `MC_BE_PROF=1`: runs `f` and adds its time to section `i` (0 update_chest_shapes, 1 spawner list, 2 spawner make, 3 occlusion query, 4 render_all).
@@ -471,7 +481,9 @@ fn be_prof_frame() {
             BE_SECT.with(|b| {
                 let mut b = b.borrow_mut();
                 s += &format!(" | SECT ms/f: chest_shapes {:.3} spawner_list {:.3} spawner_make {:.3} occl_query {:.3} render_all {:.3} verdict {:.3} prepare {:.3} entity_lookup {:.3}", b.0[0] as f64 / f / 1e6, b.0[1] as f64 / f / 1e6, b.0[2] as f64 / f / 1e6, b.0[3] as f64 / f / 1e6, b.0[4] as f64 / f / 1e6, b.0[5] as f64 / f / 1e6, b.0[6] as f64 / f / 1e6, b.0[7] as f64 / f / 1e6);
-                b.0 = [0; 8];
+                s += &format!(" | verdict draw {:.3} ms/f ({:.1}/f, {:.2} us each) skip {:.3} ms/f ({:.1}/f, {:.2} us each) | {}", b.0[5] as f64 / f / 1e6, b.2[0] as f64 / f, b.0[5] as f64 / b.2[0].max(1) as f64 / 1e3, b.0[8] as f64 / f / 1e6, b.2[1] as f64 / f, b.0[8] as f64 / b.2[1].max(1) as f64 / 1e3, crate::occlusion::prof_take(f));
+                b.0 = [0; 12];
+                b.2 = [0; 2];
             });
             eprintln!("{s}");
             p.0 = [[(0, 0); 2]; 9];
