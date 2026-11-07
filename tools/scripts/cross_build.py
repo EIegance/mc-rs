@@ -43,6 +43,9 @@ TARGET = "x86_64-pc-windows-gnullvm"
 # and memcpy come from MinGW's libmingwex / msvcrt and made 0.6.34 about 35 % slower than 0.6.33 on a farm scene (FPS-REGRESSION-0634).
 LLVM_MINGW_URL = "https://github.com/mstorsjo/llvm-mingw/releases/download/20241119/llvm-mingw-20241119-ucrt-ubuntu-20.04-x86_64.tar.xz"
 EXES = ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe", "mc-installer.exe")
+# the executable of each package (--only picks packages for a quicker experiment build)
+PKG_EXE = {"client": "mc-client.exe", "launcher": "mc-launcher.exe", "mc-server": "mc_serve.exe", "server-manager": "mc-server-manager.exe",
+           "world-studio": "mc-world-studio.exe", "installer": "mc-installer.exe"}
 # the programs and features of the player build (package_personal.build_cmd's: one list, kept here so this script needs
 # nothing from the PC's toolchain; package_personal imports them)
 PACKAGES = ("client", "launcher", "mc-server", "server-manager", "world-studio", "installer")
@@ -57,10 +60,10 @@ def out_dir(profile):
     return ROOT / "target" / "cross" / profile
 
 
-def cargo_args(profile):
+def cargo_args(profile, packages=PACKAGES):
     """The cargo build arguments of the cross build (after `cargo build`)."""
     a = ["--profile", profile, "--target", TARGET]
-    for p in PACKAGES:
+    for p in packages:
         a += ["-p", p]
     return a + ["--features", ",".join(FEATURES)]
 
@@ -73,12 +76,12 @@ def icon_dir():
     return None
 
 
-def job_body(snap, profile, keep_debug, icons):
+def job_body(snap, profile, keep_debug, icons, packages=PACKAGES):
     """The bash of the VM job (runs in the snapshot, `. tools/env.sh` done by remote.SNAP_PREP)."""
     t = f"$HOME/mcwt/target-{snap}-cross"
     out = f"$HOME/mcwt/cross-out-{snap}/{profile}"
-    cargs = " ".join(shlex.quote(x) for x in cargo_args(profile))
-    exes = " ".join(EXES)
+    cargs = " ".join(shlex.quote(x) for x in cargo_args(profile, packages))
+    exes = " ".join(PKG_EXE[p] for p in packages)
     strip = "" if keep_debug else f'  x86_64-w64-mingw32-strip --strip-debug "$out/$e"\n'
     return f"""set -e
 # a missing llvm-mingw / rust-std is a set-up step (docs/CLOUD.md), done once per VM
@@ -143,12 +146,12 @@ def push_icons(vm):
     return n > 0
 
 
-def fetch(vm, snap, profile, dest, sha, head, dirty):
+def fetch(vm, snap, profile, dest, sha, head, dirty, exes=EXES, extra=None):
     """Copies the program files, SHA256SUMS and a CROSS_BUILD.txt to `dest` (replaced), checks every sha256."""
     tmp = dest.with_name(dest.name + ".new")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    for f in (*EXES, "SHA256SUMS"):
+    for f in (*exes, "SHA256SUMS"):
         if not remote.scp_from(vm, f"mcwt/cross-out-{snap}/{profile}/{f}", tmp / f):
             raise SystemExit(f"[cross] could not fetch {f} from {vm}")
     sums = {}
@@ -156,13 +159,13 @@ def fetch(vm, snap, profile, dest, sha, head, dirty):
         if ln.strip():
             digest, name = ln.split(None, 1)
             sums[name.strip().lstrip("*")] = digest
-    for exe in EXES:
+    for exe in exes:
         want = sums.get(exe)
         if want is None or sha256(tmp / exe) != want:
             raise SystemExit(f"[cross] {exe}: sha256 differs from the VM's SHA256SUMS (a broken transfer)")
     info = {"commit": sha, "head": head, "dirty": dirty, "version": (ROOT / "VERSION").read_text().strip(), "profile": profile, "target": TARGET, "vm": vm,
             "features": list(FEATURES), "built": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "files": {e: (tmp / e).stat().st_size for e in EXES}}
+            "files": {e: (tmp / e).stat().st_size for e in exes}, **(extra or {})}
     (tmp / "CROSS_BUILD.txt").write_text(json.dumps(info, indent=2) + "\n")
     for old in dest.glob("*") if dest.exists() else ():
         old.unlink()
@@ -179,15 +182,18 @@ def read_info(profile):
     return json.loads(p.read_text()) if p.is_file() else None
 
 
-def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icons=True, dest=None):
-    """The whole cross build; returns (exit code, info dict or None)."""
+def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icons=True, dest=None, only=None, env_extra=None, tag=""):
+    """The whole cross build; returns (exit code, info dict or None). Experiments (FPS-GNULLVM-GAP): `only` = a subset of PACKAGES,
+    `env_extra` = more job environment (RUSTFLAGS, CARGO_PROFILE_DIST_LTO ...), `tag` = a separate snapshot and target dir."""
     profile = "release" if fast else "dist"
     head = remote.git("rev-parse", "HEAD")
     dirty = bool(remote.git("status", "--porcelain", "--untracked-files=no"))  # untracked files never go into the snapshot
     sha = remote.git("rev-parse", rev + "^{commit}") if rev else remote.snapshot_commit()
     if rev:
         dirty = False
-    snap = remote.snapname_for_cwd() + "-x"
+    snap = remote.snapname_for_cwd() + "-x" + (f"-{tag}" if tag else "")
+    packages = tuple(only) if only else PACKAGES
+    exes = tuple(PKG_EXE[p] for p in packages)
     free = remote.free_bytes(vm)
     if free < 40 * remote.GB:
         raise SystemExit(f"[cross] {vm} has {free / remote.GB:.0f} GB free; the cross target dir needs about 30 GB: remote.py clean --vm {vm}")
@@ -195,12 +201,13 @@ def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icon
     remote.sync(vm, [sha])
     have_icons = push_icons(vm) if icons else False
     env = {"MCR_NO_SCCACHE": "1"} if no_sccache else {}
-    job, rc = remote.run(vm, "cross", snap, sha, job_body(snap, profile, keep_debug, have_icons), env)
+    env.update(env_extra or {})
+    job, rc = remote.run(vm, "cross", snap, sha, job_body(snap, profile, keep_debug, have_icons, packages), env)
     if rc != 0:
         print(f"CROSS BUILD FAILED {sha[:8]} on {vm} after {time.time() - t0:.0f}s", flush=True)
         return rc, None
     build_s = time.time() - t0
-    info = fetch(vm, snap, profile, dest or out_dir(profile), sha, head, dirty)
+    info = fetch(vm, snap, profile, dest or out_dir(profile), sha, head, dirty, exes, {"env": env_extra} if env_extra else None)
     print(f"CROSS BUILD OK {sha[:8]} ({profile}, {TARGET}) in {build_s:.0f}s on {vm}: {dest or out_dir(profile)}", flush=True)
     for e, n in info["files"].items():
         print(f"  {e:24s} {n / 1e6:7.1f} MB")
@@ -216,8 +223,16 @@ def main(argv):
     ap.add_argument("--no-sccache", action="store_true", help="a cold build (MCR_NO_SCCACHE=1): for timing")
     ap.add_argument("--no-icons", action="store_true", help="do not copy .gib/icons to the VM: the programs get no icon")
     ap.add_argument("--out", type=Path, help="fetch to this directory instead of target/cross/<profile>")
+    ap.add_argument("--only", help="comma-separated packages to build (client,mc-server ...): an experiment build, not for packaging")
+    ap.add_argument("--env", action="append", default=[], metavar="K=V", help="more job environment (RUSTFLAGS=..., CARGO_PROFILE_DIST_LTO=fat); repeatable")
+    ap.add_argument("--tag", default="", help="a separate snapshot + target dir on the VM (run experiment builds side by side)")
     a = ap.parse_args(argv)
-    rc, _ = run(a.vm, a.rev, a.fast, a.keep_debug, a.no_sccache, not a.no_icons, a.out)
+    only = [p for p in a.only.split(",") if p] if a.only else None
+    for p in only or ():
+        if p not in PKG_EXE:
+            raise SystemExit(f"[cross] unknown package {p}: {', '.join(PKG_EXE)}")
+    env_extra = dict(kv.split("=", 1) for kv in a.env)
+    rc, _ = run(a.vm, a.rev, a.fast, a.keep_debug, a.no_sccache, not a.no_icons, a.out, only, env_extra, a.tag)
     return rc
 
 
