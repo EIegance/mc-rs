@@ -86,6 +86,8 @@ if [ ! -x "$HOME/llvm-mingw/bin/x86_64-w64-mingw32-clang" ]; then
   curl -sSL -m 600 -o "$HOME/llvm-mingw.tar.xz" {LLVM_MINGW_URL}
   (cd "$HOME" && tar xf llvm-mingw.tar.xz && rm -rf llvm-mingw && mv llvm-mingw-*-ucrt-ubuntu-*-x86_64 llvm-mingw && rm llvm-mingw.tar.xz)
 fi
+# libunwind statically (rust's gnullvm std links -lunwind: with the import library present the programs would need libunwind.dll)
+rm -f "$HOME"/llvm-mingw/*-w64-mingw32/lib/libunwind.dll.a
 export PATH="$HOME/llvm-mingw/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
 export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++ AR_x86_64_pc_windows_gnullvm=llvm-ar
