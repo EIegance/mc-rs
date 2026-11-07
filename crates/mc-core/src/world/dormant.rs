@@ -2,30 +2,32 @@
 //! cannot get anywhere is skipped, and the push work of a crammed crowd is cut down. Both are invisible in play by construction:
 //!
 //! **Dormant mob.** A zombie or a creeper (the kinds whose only target goal is the path-searching melee attack) goes to sleep when
-//! - its attack-target search was answered "no path" by the path memo (`PathMemo::none_hit`; the mob stands at the reachable cell
-//!   nearest its target, `PathFinder.findPath` returned null), so `MeleeAttackGoal.canStart` is false, and the goals that run instead are
-//!   wander and the idle looks;
+//! - the path memo answers its attack-target search again (`PathMemo::hit`: the same start cell and target cell as at least two searches before, so it
+//!   has stood in its cell through them), and the answer is either "no path" (`PathFinder.findPath` returned null: the mob stands at the reachable
+//!   cell nearest its target, `MeleeAttackGoal.canStart` is false, and the goals that run instead are wander and the idle looks), or a path it is
+//!   following with the melee goal active and cannot walk, because
 //! - it is crammed (at least [`CRAM_MIN`] pushable entities overlapped it at its last push scan), where a wander step goes nowhere;
-//! - it stands on the ground, dry, not burning, unhurt, without rider or vehicle, no creeper fuse; the active goals are idle looks only; and
-//!   neither a player nor its target is within [`WAKE_RADIUS`] blocks (the reach of the melee, of a spider's leap, of a creeper's swell and of
-//!   `LookAtPlayerGoal` are all far inside it).
+//! - it stands on the ground, dry, not burning, unhurt, without rider or vehicle, no creeper fuse; the active goals are idle looks (and the melee goal
+//!   in the second case) only; and neither a player nor its target is within [`WAKE_RADIUS`] blocks (the reach of the melee, of a spider's leap, of a
+//!   creeper's swell and of `LookAtPlayerGoal` are all far inside it).
 //!
-//! An asleep mob still runs everything else of its tick: `checkDespawn`, the look-around idle goal (the same `Random` draws), the navigation
-//! and the movement and look controls, gravity, movement, the push, damage, fire, drowning, ambient sounds. It skips the target selector
-//! and every goal but `LookAround`: no path search, no wander roll.
+//! An asleep mob still runs everything else of its tick: `checkDespawn`, the look-around idle goal (the same `Random` draws), the melee goal's look
+//! at its target, the navigation and the movement and look controls (it goes on pressing along its path), gravity, movement, the push, damage, fire,
+//! drowning, ambient sounds. It skips the target selector and every goal check but `LookAround`: no path search, no wander roll, no melee re-search.
 //!
 //! It wakes (the next full tick runs the whole AI) when: its health changed or an attacker is set (damage), it is on fire, in water or in the
 //! air, rides or is ridden, its cell or its target's cell changed, its target changed or died, a player or its target comes within the radius,
-//! it is no longer crammed, the memo entry it rests on is gone or one of the 16-block sections that search read got a new content stamp
-//! (a block placed or broken, a door toggled, a chunk reloaded), or [`RECHECK_TICKS`] entity ticks passed (the safety re-check: it
-//! then runs the full AI and sleeps again at the first confirming "no path"). The cell, health and state checks run every tick, the player,
-//! target and stamp checks every [`SLOW_MASK`] + 1 ticks (a player moves 1.1 blocks in them, the radius leaves 8 blocks of margin over the
-//! longest reach).
+//! it is no longer crammed, the navigation is done or the melee goal stopped (chasing sleep), the memo entry it rests on was replaced or one of the
+//! 16-block sections that search read got a new content stamp (a block placed or broken, a door toggled, a chunk reloaded), or [`RECHECK_TICKS`]
+//! entity ticks passed (the safety re-check: it then runs the full AI and sleeps again at the first confirming memo answer). The cell, health and
+//! state checks run every tick, the player, target and stamp checks every [`SLOW_MASK`] + 1 ticks (a player moves 1.1 blocks in them, the radius
+//! leaves 8 blocks of margin over the longest reach).
 //!
 //! **Crowd push cap.** `push_away_colliding` of a mob that overlapped at least 8 (24) others at its last scan scans only every 2nd (4th) tick,
 //! with the push 2 (4) times as strong: the pushes are linear in the velocity, so the displacement over a period is the same, and each
 //! mob still gets the pushes of the neighbours' scans. Iron golems (their push draws a `Random`) and players are not capped.
 use super::*;
+use super::ai::Navigation;
 use super::mobs::AnimalCtx;
 use crate::entity::{Dormancy, Entity, EntityBase, Goal, GoalSelector, LivingBase, MobBase, MobKind};
 use crate::math_helper::floor_d;
@@ -66,6 +68,9 @@ pub struct MobPerfStats {
     pub asleep_ticks: u64,
     /// Sleeps ended by a wake condition (including the safety re-check).
     pub wakes: u64,
+    /// Sleeps begun: on a "no path" answer, and behind a crowd on a path the mob cannot walk.
+    pub sleeps: u64,
+    pub sleeps_chasing: u64,
 }
 
 /// What `animal_tick` hands the push of the mob it ticks: whether the cap is on, the crowd count of its last scan, and (on the way back) the count
@@ -98,8 +103,8 @@ impl World {
     /// The two switches; keeps the path memo recording its "no path" answers while the dormant one is on.
     pub fn set_mob_perf(&mut self, p: MobPerf) {
         self.mob_perf = p;
-        self.path_memo.record_none = p.dormant;
-        self.path_memo.none_hit = None;
+        self.path_memo.record_hits = p.dormant;
+        self.path_memo.hit = None;
     }
 
     /// The search start cell of `find_path` for `e` (not in water).
@@ -134,12 +139,13 @@ impl World {
 
     /// Start of an AI tick: whether the mob sleeps through it (then the caller skips the target selector and runs only the idle look goals).
     /// Clears the sleep when a wake condition holds.
-    pub(super) fn dormant_asleep(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, kind: MobKind, has_dmd: bool) -> bool {
+    pub(super) fn dormant_asleep(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &mut Navigation, g: &GoalSelector, kind: MobKind, has_dmd: bool) -> bool {
         let d = m.dorm;
         if !d.asleep {
             return false;
         }
         let wake = !dormant_kind(kind)
+            || (d.chasing && (nav.is_done() || !Self::melee_active(g)))
             || has_dmd
             || e.ticks.wrapping_sub(d.recheck_at) >= 0
             || l.health != d.health
@@ -153,6 +159,10 @@ impl World {
             self.mob_perf_stats.wakes += 1;
         } else {
             self.mob_perf_stats.asleep_ticks += 1;
+            if d.chasing && e.ticks & 7 == 0 {
+                // (the melee goal's re-searches would refresh the navigation's stuck check, which clears a path that made no 1.5 blocks in 100 ticks)
+                self.nav_refresh_stuck(e, l, nav);
+            }
         }
         !wake
     }
@@ -162,28 +172,49 @@ impl World {
         self.entity_alive(d.target)
             && self.dormant_target_cell(e, d.target) == Some(d.target_cell)
             && !self.dormant_company(e, d.target)
-            && self.path_memo.none_entry_valid(&self.chunks, d.key_hash, d.cell, d.target_cell)
+            && self.path_memo.entry_valid(&self.chunks, d.key_hash, d.serial, d.cell, d.target_cell)
     }
 
-    /// End of a full AI tick: a mob whose target search was just answered "no path" by the memo, that is crammed and calm, with nothing but idle
-    /// looks active, goes to sleep.
-    pub(super) fn dormant_after_ai(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, g: &GoalSelector, ax: &AnimalCtx) {
-        let hit = self.path_memo.none_hit.take();
+    fn melee_active(g: &GoalSelector) -> bool {
+        g.active.iter().any(|&i| matches!(g.goals[i].1, Goal::MeleeAttack { .. }))
+    }
+
+    /// End of a full AI tick: a mob whose target search was just answered by a stored memo entry (the same answer again: it has stood in this cell
+    /// through at least two re-searches), that is crammed and calm, with nothing but idle looks and the melee goal active, goes to sleep. The answer is
+    /// "no path" (the melee goal cannot start) or a path the mob follows and cannot walk (the goal is active, the crowd blocks it).
+    pub(super) fn dormant_after_ai(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, g: &GoalSelector, ax: &AnimalCtx) {
+        let hit = self.path_memo.hit.take();
         if ax.dmd.is_some() || !dormant_kind(ax.kind) {
             return;
         }
         self.mob_perf_stats.awake_ticks += 1;
-        let Some((id, key_hash, cell, target_cell)) = hit else { return };
+        let Some(h) = hit else { return };
         let Some(t) = m.attack_target else { return };
-        if id != e.id || m.crowd < CRAM_MIN || cell != Self::dormant_cell(e) || !Self::dormant_calm(e, l) {
+        if h.entity != e.id || m.crowd < CRAM_MIN || h.start != Self::dormant_cell(e) || !Self::dormant_calm(e, l) {
             return;
         }
-        if !g.active.iter().all(|&i| matches!(g.goals[i].1, Goal::LookAround { .. })) {
+        if !g.active.iter().all(|&i| matches!(g.goals[i].1, Goal::LookAround { .. } | Goal::MeleeAttack { .. })) {
             return;
         }
-        if !self.entity_alive(t) || self.dormant_target_cell(e, t) != Some(target_cell) || self.dormant_company(e, t) {
+        // (a path answer needs the melee goal running on a path left to walk; a no-path answer needs it not running)
+        if h.has_path != Self::melee_active(g) || (h.has_path && nav.is_done()) {
             return;
         }
-        m.dorm = Dormancy { asleep: true, key_hash, cell, target_cell, target: t, health: l.health, recheck_at: e.ticks.wrapping_add(self.dormant_recheck) };
+        if !self.entity_alive(t) || self.dormant_target_cell(e, t) != Some(h.target) || self.dormant_company(e, t) {
+            return;
+        }
+        self.mob_perf_stats.sleeps += u64::from(!h.has_path);
+        self.mob_perf_stats.sleeps_chasing += u64::from(h.has_path);
+        m.dorm = Dormancy {
+            asleep: true,
+            chasing: h.has_path,
+            key_hash: h.slot,
+            serial: h.serial,
+            cell: h.start,
+            target_cell: h.target,
+            target: t,
+            health: l.health,
+            recheck_at: e.ticks.wrapping_add(self.dormant_recheck),
+        };
     }
 }

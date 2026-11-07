@@ -4027,14 +4027,17 @@ pub struct MobBase {
     pub crowd: u8,
 }
 
-/// DORMANT-MOBS (SPX `dormant-mobs`): what a stuck mob remembers. A mob is asleep when its attack-target search is answered "no path" by the
-/// path memo (so it stands at the reachable cell nearest its target), it is crammed among other mobs, and none of the inputs below changed. An asleep mob
-/// skips its target selector and goal selector (only the idle look goal runs); see `world/dormant.rs`.
+/// DORMANT-MOBS (SPX `dormant-mobs`): what a stuck mob remembers. A mob is asleep when the path memo answers its attack-target search the same
+/// again ("no path", or the same path it cannot make progress on), it is crammed among other mobs, and none of the inputs below changed. An asleep mob
+/// skips its target selector and goal selector (only the idle look goal runs, and a melee goal that is active still looks); see `world/dormant.rs`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Dormancy {
     pub asleep: bool,
-    /// The path memo slot (`MemoKey::hash`) whose entry says "no path"; the sleep ends when that entry's sections change.
+    /// The sleep rests on a path the melee goal follows but the crowd blocks (the goal stays active; only its look runs), not on "no path".
+    pub chasing: bool,
+    /// The path memo slot (`MemoKey::hash`) and the entry (its serial) the sleep rests on; it ends when that entry is replaced or its sections change.
     pub key_hash: u64,
+    pub serial: u64,
     /// The mob's search start cell and the target's cell, as the memo key has them.
     pub cell: (i32, i32, i32),
     pub target_cell: (i32, i32, i32),

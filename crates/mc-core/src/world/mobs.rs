@@ -3350,7 +3350,7 @@ impl World {
         self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
         // DORMANT-MOBS: a stuck, crammed mob sleeps through the target selector and every goal but the idle looks (`world/dormant.rs`)
-        let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, ax.kind, ax.dmd.is_some());
+        let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, nav, g, ax.kind, ax.dmd.is_some());
         // Dynamic Mob Difficulty: the bonuses of the target the mob has now, and again for the one it picks (design 2.1)
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
@@ -3398,7 +3398,7 @@ impl World {
         l.jumping = m.jump_active;
         m.jump_active = false;
         if self.mob_perf.dormant && !asleep {
-            self.dormant_after_ai(e, l, m, g, ax);
+            self.dormant_after_ai(e, l, m, nav, g, ax);
         }
     }
 
@@ -3494,6 +3494,13 @@ impl World {
                     } else {
                         let s = *speed;
                         self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, ax.safe_fall);
+                    }
+                }
+                Goal::MeleeAttack { .. } if idle_only => {
+                    // DORMANT-MOBS: asleep behind a crowd: the goal's look at the target, none of its re-search or attack (a player or the target within
+                    // the wake radius, far past the reach, wakes the mob)
+                    if let Some((tx, ty, tz, eye, ..)) = m.attack_target.and_then(|t| self.target_body(t)) {
+                        look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     }
                 }
                 Goal::MeleeAttack { speed, pause_when_idle, attack_cooldown, update_countdown, .. } => {
