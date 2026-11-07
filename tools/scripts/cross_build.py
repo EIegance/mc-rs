@@ -166,7 +166,7 @@ def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icon
     """The whole cross build; returns (exit code, info dict or None)."""
     profile = "release" if fast else "dist"
     head = remote.git("rev-parse", "HEAD")
-    dirty = bool(remote.git("status", "--porcelain"))
+    dirty = bool(remote.git("status", "--porcelain", "--untracked-files=no"))  # untracked files never go into the snapshot
     sha = remote.git("rev-parse", rev + "^{commit}") if rev else remote.snapshot_commit()
     if rev:
         dirty = False
