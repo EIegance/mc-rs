@@ -428,6 +428,8 @@ fn run() {
     let mut vulnerable = false;
     let mut no_parkour = false;
     let mut no_path_memo = false;
+    let mut no_push_fused = false;
+    let mut far_boat = false;
     let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -445,6 +447,8 @@ fn run() {
             "--vulnerable" => vulnerable = true,
             "--no-parkour" => no_parkour = true,
             "--no-path-memo" => no_path_memo = true,
+            "--no-push-fused" => no_push_fused = true,
+            "--far-boat" => far_boat = true,
             "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
             p => phases.push(p.to_string()),
         }
@@ -488,6 +492,7 @@ fn run() {
     results.push(Phase { name: "gen", cpu: c, wall: w, window: (0, 0), ticks: 0, tick_cpu: vec![], tick_ins: vec![], tick_cyc: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
     server.world.path_memo.enabled = !no_path_memo;
+    server.world.push_fused = !no_push_fused;
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
     if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&eid) {
@@ -638,6 +643,11 @@ fn run() {
                 server.world.difficulty = 2;
                 server.world.spawn_animals = false;
                 server.world.spawn_monsters = false;
+                if far_boat {
+                    // ENT-COLLIDE: one boat 60 blocks away turns `has_vehicles` on, so every move runs the entity part of the collision query
+                    let boat = server.world.new_boat(cx as f64 + 60.5, by as f64 + 50.0, cz as f64 + 0.5);
+                    let _ = server.world.add_entity(boat);
+                }
                 let tk = server.net().ticks + 1;
                 server.teleport_player_at(idx, tk, px0, by as f64, cz as f64 + 0.5, -90.0, 0.0);
                 let t = server.net().ticks + 1;
