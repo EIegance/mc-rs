@@ -50,6 +50,22 @@ pub fn be_cheap_enabled() -> bool {
 pub static BE_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
 pub static BE_MEMO_MISSES: AtomicU64 = AtomicU64::new(0);
 
+/// `be_cheap_culling` for the entities (the same setting, the client sets it with the block entities'): the mobs' line-of-sight proofs cost at most
+/// [`ENT_BUDGET`] probes, and an answer is kept for the exact box it was made for while the eye and terrain stay as they were.
+static ENT_CHEAP_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_ent_cheap(on: bool) {
+    ENT_CHEAP_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn ent_cheap_enabled() -> bool {
+    ENT_CHEAP_ON.load(Ordering::Relaxed)
+}
+
+/// Entity verdicts served from the memo and made by a proof since the start.
+pub static ENT_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+pub static ENT_MEMO_MISSES: AtomicU64 = AtomicU64::new(0);
+
 /// `MC_BE_MEMO_CHECK=1`: every memo hit is proven again and a difference panics (the picture gate of the memo).
 fn memo_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -61,6 +77,10 @@ fn memo_check() -> bool {
 /// no pixel; a proof that fails costs a thousand times that at the full budget (10 us on average in a farm of 500 chests and signs in view). The proof
 /// is monotone in its budget: what a small budget proves hidden the full one proves hidden too (`the_cheap_proof_hides_only_what_the_full_proof_hides`).
 pub const BE_BUDGET: i32 = 150;
+
+/// Plane probes and footprint cells a mob's proofs may cost under `be_cheap_culling` (same rule as [`BE_BUDGET`]: a proof that runs out says "not hidden", the mob is
+/// drawn although hidden, which costs its draw and no pixel; monotone in the budget, so nothing in view is ever hidden).
+pub const ENT_BUDGET: i32 = 150;
 
 /// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
 const MEMO_CAP: usize = 1 << 16;
@@ -74,6 +94,41 @@ struct BeMemo {
 
 thread_local! {
     static BE_MEMO: std::cell::RefCell<BeMemo> = std::cell::RefCell::new(BeMemo { eye: [0; 3], epoch: u64::MAX, map: Default::default() });
+    static ENT_MEMO: std::cell::RefCell<EntMemo> = std::cell::RefCell::new(EntMemo { eye: [0; 3], epoch: u64::MAX, cur: Default::default(), prev: Default::default() });
+}
+
+/// The mobs' line-of-sight verdicts for one eye and one [`Source::mask_epoch`], by the exact bits of the box that was proven (a proof is a function of the box,
+/// the eye and the sections' faces only, so the same bits give the same answer; a mob that moved has other bits and is proven again). A mover's boxes are never asked
+/// twice, so the table keeps the verdicts of the frame before as well as this frame's, and a verdict asked in the frame after is carried into this frame's.
+struct EntMemo {
+    eye: [u64; 3],
+    epoch: u64,
+    cur: std::collections::HashMap<[u64; 6], bool>,
+    prev: std::collections::HashMap<[u64; 6], bool>,
+}
+
+impl EntMemo {
+    /// A new frame's query for this eye and epoch: the tables start over for another eye or epoch, else this frame's verdicts become the previous ones.
+    fn begin(&mut self, eye: [u64; 3], epoch: u64) {
+        if self.eye != eye || self.epoch != epoch {
+            self.eye = eye;
+            self.epoch = epoch;
+            self.cur.clear();
+            self.prev.clear();
+        } else {
+            std::mem::swap(&mut self.cur, &mut self.prev);
+            self.cur.clear();
+        }
+    }
+
+    fn get(&mut self, key: &[u64; 6]) -> Option<bool> {
+        if let Some(&h) = self.cur.get(key) {
+            return Some(h);
+        }
+        let h = *self.prev.get(key)?;
+        self.cur.insert(*key, h);
+        Some(h)
+    }
 }
 
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).
@@ -445,6 +500,11 @@ pub struct Query<'a> {
     cheap: bool,
     /// ... and the source's epoch when their verdicts may be kept.
     memo: Option<u64>,
+    /// `be_cheap_culling` for the entities ([`Query::with_ent_cheap`]): their proofs have [`ENT_BUDGET`] ...
+    ent_cheap: bool,
+    /// ... and the source's epoch when their verdicts may be kept, and whether this query has started the table's frame.
+    ent_memo: Option<u64>,
+    ent_begun: Cell<bool>,
 }
 
 /// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
@@ -491,7 +551,18 @@ impl<'a> Query<'a> {
             mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), std::ptr::null()))).collect(),
             cheap: false,
             memo: None,
+            ent_cheap: false,
+            ent_memo: None,
+            ent_begun: Cell::new(false),
         }
+    }
+
+    /// `be_cheap_culling` for the entities: with `on` a mob's line-of-sight proofs (its model parts, its skip bounds, the union of a crowded section) cost at
+    /// most [`ENT_BUDGET`], and with a source that has an epoch an answer is kept for the exact box, the eye bits and the epoch it was made for.
+    pub fn with_ent_cheap(mut self, on: bool) -> Self {
+        self.ent_cheap = on;
+        self.ent_memo = if on { self.src.mask_epoch() } else { None };
+        self
     }
 
     /// `be_cheap_culling`: with `on` a block entity's line-of-sight proof costs at most [`BE_BUDGET`], and with a source that has an epoch it is made once
@@ -525,8 +596,8 @@ impl<'a> Query<'a> {
         self
     }
 
-    /// A box the objects' own tests found: hidden by the section graph's walk, or by C1's line of sight.
-    fn hidden_object(&self, b: [f64; 6]) -> bool {
+    /// SOD-9: the box is hidden by the section graph's walk (counted).
+    fn graph_hides(&self, b: [f64; 6]) -> bool {
         if self.graph {
             self.graph_tested.set(self.graph_tested.get() + 1);
             if self.src.unreached(b) {
@@ -534,7 +605,62 @@ impl<'a> Query<'a> {
                 return true;
             }
         }
-        self.ray && self.is_hidden(b)
+        false
+    }
+
+    /// A box the objects' own tests found: hidden by the section graph's walk, or by C1's line of sight.
+    fn hidden_object(&self, b: [f64; 6]) -> bool {
+        self.graph_hides(b) || (self.ray && self.is_hidden(b))
+    }
+
+    /// [`Query::hidden_object`] for a mob under `be_cheap_culling`: the same two rules, counted the same, with the cheap, kept proof.
+    fn hidden_entity(&self, b: [f64; 6]) -> bool {
+        if !self.ent_cheap {
+            return self.hidden_object(b);
+        }
+        if self.graph_hides(b) {
+            return true;
+        }
+        if !self.ray {
+            return false;
+        }
+        // (what `is_hidden` counts)
+        self.tested.set(self.tested.get() + 1);
+        let hidden = self.entity_proof(b);
+        if hidden {
+            self.culled.set(self.culled.get() + 1);
+        }
+        hidden
+    }
+
+    /// The proof of a mob's box (not counted): `proof` as it was with `be_cheap_culling` off; else at most [`ENT_BUDGET`] probes, from the memo when the box bits, the
+    /// eye and the epoch are those it was made for.
+    fn entity_proof(&self, b: [f64; 6]) -> bool {
+        if !self.ent_cheap {
+            return self.proof(b);
+        }
+        let Some(epoch) = self.ent_memo else {
+            return self.proof_with(b, ENT_BUDGET);
+        };
+        let (eye, key): ([u64; 3], [u64; 6]) = (self.eye.map(f64::to_bits), b.map(f64::to_bits));
+        let kept = ENT_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if !self.ent_begun.replace(true) {
+                m.begin(eye, epoch);
+            }
+            m.get(&key)
+        });
+        if let Some(hidden) = kept {
+            ENT_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+            if memo_check() {
+                assert_eq!(hidden, self.proof_with(b, ENT_BUDGET), "be_cheap_culling: the kept verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+            }
+            return hidden;
+        }
+        ENT_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+        let hidden = self.proof_with(b, ENT_BUDGET);
+        ENT_MEMO.with(|m| m.borrow_mut().cur.insert(key, hidden));
+        hidden
     }
 
     /// [`Query::hidden_object`] for the block entity at `pos` under `be_cheap_culling`: the small budget, and the memo when there is one.
@@ -542,12 +668,8 @@ impl<'a> Query<'a> {
         if !self.cheap {
             return self.hidden_object(b);
         }
-        if self.graph {
-            self.graph_tested.set(self.graph_tested.get() + 1);
-            if self.src.unreached(b) {
-                self.graph_culled.set(self.graph_culled.get() + 1);
-                return true;
-            }
+        if self.graph_hides(b) {
+            return true;
         }
         if !self.ray {
             return false;
@@ -835,7 +957,7 @@ impl<'a> Query<'a> {
             return entity_bounds(e, partial).is_some();
         }
         match entity_bounds(e, partial) {
-            Some(b) => self.hidden_object(b),
+            Some(b) => self.hidden_entity(b),
             None => false,
         }
     }
@@ -858,7 +980,7 @@ impl<'a> Query<'a> {
             // C4: a hanging entity has no model parts to judge: its own bounds are proven (the graph's walk and the section's group were
             // asked above)
             if let (Some(b), mc_core::entity::Entity::Hanging(_), true) = (sb, e, self.ray) {
-                if self.proof(b) {
+                if self.entity_proof(b) {
                     self.skipped.set(self.skipped.get() + 1);
                     return Verdict::Skip;
                 }
@@ -866,7 +988,7 @@ impl<'a> Query<'a> {
             return Verdict::Draw;
         }
         if let Some(b) = sb {
-            if self.ray && self.proof(b) {
+            if self.ray && self.entity_proof(b) {
                 self.skipped.set(self.skipped.get() + 1);
                 return Verdict::Skip;
             }
@@ -909,7 +1031,7 @@ impl<'a> Query<'a> {
         }
         if g.hidden.is_none() {
             let (u, budget) = (g.b, BUDGET);
-            g.hidden = Some(self.proof_with(u, budget));
+            g.hidden = Some(if self.ent_cheap { self.entity_proof(u) } else { self.proof_with(u, budget) });
         }
         g.hidden == Some(true)
     }
@@ -1331,7 +1453,8 @@ mod tests {
             assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Skip);
             assert_eq!(q.block_entity_verdict(&ender, far), Verdict::Skip);
             assert_eq!(q.block_entity_verdict(&sign, far), Verdict::Skip);
-            assert_eq!((q.be_hidden.get(), q.be_skipped.get()), (5, 3));
+            // (the loop above judged the far ones once: 4 hidden, 3 skipped; with the three just now and the skull, 8 and 6)
+            assert_eq!((q.be_hidden.get(), q.be_skipped.get()), (8, 6));
             // held back (the differential test): dried instead
             set_skip_suspended(true);
             assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Dry);
@@ -1502,6 +1625,202 @@ mod tests {
         // (the scenes hide some of the block entities, and the cheap proof finds some of them: the test proves something)
         assert!(full_hidden >= 50, "{full_hidden} of {asked} hidden by the full proof: the scenes prove nothing");
         assert!(cheap_hidden > 0, "the cheap proof hid none of the full proof's {full_hidden}");
+    }
+
+    /// One frame's query of the mobs' proofs: the verdicts of `boxes` (`be_cheap_culling`), from the memo when there is one.
+    fn ent_frame(src: &dyn Source, eye: [f64; 3], boxes: &[[f64; 6]]) -> Vec<bool> {
+        let q = Query::new(src, eye).with_ent_cheap(true);
+        boxes.iter().map(|&b| q.entity_proof(b)).collect()
+    }
+
+    /// `be_cheap_culling` for the mobs: a box proven in this frame or the one before is read again for the same eye bits and epoch; a box that moved, another eye
+    /// and another epoch are proven again (a mob that stands still costs no proof, one that walks costs the capped one); switched off it is the full proof every ask.
+    #[test]
+    fn the_entity_memo_serves_the_same_box_eye_and_epoch_and_nothing_else() {
+        let mut src = epoch_source(true);
+        src.epoch.set(5001);
+        let (under, above) = (bx(12.0, 5.0, 14.0, 1.5), bx(12.0, 15.0, 14.0, 1.5));
+        let moved = bx(12.0 + 1e-9, 5.0, 14.0, 1.5);
+        let eye2 = [8.5, 20.5000001, 8.5];
+        assert_eq!(ent_frame(&src, EYE, &[under, above]), [true, false]);
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        // the next frame: the same boxes, the same eye bits, the same epoch
+        assert_eq!(ent_frame(&src, EYE, &[under, above]), [true, false]);
+        assert_eq!(src.lookups.get(), proven, "the verdicts were read, nothing was proven");
+        // a box that moved by a hair is another box: proven; the one that stood still is carried over from the frame before
+        assert_eq!(ent_frame(&src, EYE, &[moved, under]), [true, true]);
+        let after_move = src.lookups.get();
+        assert!(after_move > proven);
+        assert_eq!(ent_frame(&src, EYE, &[moved, under]), [true, true]);
+        assert_eq!(src.lookups.get(), after_move);
+        // another eye is proven again, and so is the first one after it
+        assert_eq!(ent_frame(&src, eye2, &[under, above]), [true, false]);
+        assert!(src.lookups.get() > after_move);
+        let seen = src.lookups.get();
+        assert_eq!(ent_frame(&src, eye2, &[under, above]), [true, false]);
+        assert_eq!(src.lookups.get(), seen);
+        assert_eq!(ent_frame(&src, EYE, &[under]), [true]);
+        assert!(src.lookups.get() > seen);
+        // the terrain changes (a new epoch): the answers follow it
+        src.grid = epoch_source(false).grid;
+        src.epoch.set(5002);
+        assert_eq!(ent_frame(&src, EYE, &[under, above]), [false, false]);
+        // switched off: the full proof, every ask
+        let before = src.lookups.get();
+        assert!(!Query::new(&src, EYE).with_ent_cheap(false).entity_proof(under) && src.lookups.get() > before);
+        let before = src.lookups.get();
+        assert!(!Query::new(&src, EYE).with_ent_cheap(false).entity_proof(under) && src.lookups.get() > before);
+        // a source without an epoch never keeps anything, but its proofs are cheap all the same
+        let plain = Walked(Grid::new(), vec![]);
+        let q = Query::new(&plain, EYE).with_ent_cheap(true);
+        assert!(q.ent_memo.is_none() && q.ent_cheap);
+    }
+
+    /// Random eyes, mob-sized boxes and terrain: the memo gives what the cheap proof gives (every frame asked twice, and again with some of the boxes moved:
+    /// the movers are proven, the others read), and the cheap proof hides only what the full proof hides (a mob drawn although hidden costs a draw and
+    /// no pixel; one hidden although in view would be a hole in the picture).
+    #[test]
+    fn the_cheap_entity_proof_hides_only_what_the_full_proof_hides() {
+        let mut s = 0x0DDB_1A5E_5BAD_5EEDu64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut full_hidden, mut cheap_hidden, mut asked) = (0, 0, 0);
+        for scene in 0..40 {
+            let mut src = epoch_source(false);
+            for _ in 0..(3 + rnd(6)) {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(24) as i32);
+                let (w, h, kind) = (4 + rnd(24) as i32, 4 + rnd(24) as i32, rnd(3));
+                for i in 0..w {
+                    for j in 0..h {
+                        if rnd(30) == 0 {
+                            continue;
+                        }
+                        let (x, y, z, dirs) = match kind {
+                            0 => (a + i, c, b + j, [2, 3]),
+                            1 => (a + i, c + j, b, [4, 5]),
+                            _ => (a, c + j, b + i, [0, 1]),
+                        };
+                        for d in dirs {
+                            src.grid.face(d, x, y, z);
+                        }
+                    }
+                }
+            }
+            src.epoch.set(6000 + scene);
+            for _ in 0..12 {
+                let eye = [rnd(40) as f64 * 0.7 - 5.0, 8.0 + rnd(20) as f64, rnd(40) as f64 * 0.7 - 5.0];
+                let mut boxes: Vec<[f64; 6]> = (0..25)
+                    .map(|_| {
+                        let (x, y, z) = (rnd(500) as f64 * 0.1 - 15.0, rnd(240) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0);
+                        [x - 1.4, y - 0.6, z - 1.4, x + 1.4, y + 2.4, z + 1.4]
+                    })
+                    .collect();
+                for round in 0..3 {
+                    if round == 2 {
+                        // some mobs walked
+                        for b in boxes.iter_mut() {
+                            if rnd(2) == 0 {
+                                let (dx, dz) = (rnd(100) as f64 * 0.01 - 0.5, rnd(100) as f64 * 0.01 - 0.5);
+                                *b = [b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz];
+                            }
+                        }
+                    }
+                    let full: Vec<bool> = {
+                        let q = Query::new(&src, eye).with_ent_cheap(false);
+                        boxes.iter().map(|&b| q.entity_proof(b)).collect()
+                    };
+                    let cheap_plain = NoEpoch(&src);
+                    let cheap = ent_frame(&cheap_plain, eye, &boxes);
+                    let memo = ent_frame(&src, eye, &boxes);
+                    assert_eq!(memo, cheap, "scene {scene} eye {eye:?} round {round}: the memo differs from the cheap proof");
+                    if round < 2 {
+                        assert_eq!(ent_frame(&src, eye, &boxes), cheap, "scene {scene} eye {eye:?} round {round}: the kept verdicts differ from the cheap proof");
+                    }
+                    for (k, (&c, &f)) in cheap.iter().zip(&full).enumerate() {
+                        assert!(!c || f, "scene {scene} eye {eye:?} box {:?}: hidden by the cheap proof, in view by the full one", boxes[k]);
+                        full_hidden += usize::from(f);
+                        cheap_hidden += usize::from(c);
+                        asked += 1;
+                    }
+                }
+            }
+        }
+        assert!(full_hidden >= 50, "{full_hidden} of {asked} hidden by the full proof: the scenes prove nothing");
+        assert!(cheap_hidden > 0, "the cheap proof hid none of the full proof's {full_hidden}");
+    }
+
+    /// The verdicts of a crowd of mobs (grouped, as the frame does) with `be_cheap_culling`: never more hidden than the full proof's (Draw < Dry < Skip), the
+    /// mobs the full proof leaves in the open are drawn, and a mob that walks between two frames of the same eye gets the verdict of its new place.
+    #[test]
+    fn the_cheap_entity_verdicts_are_never_more_hidden_than_the_full_ones() {
+        set_skip_suspended(false);
+        if !skip_active() {
+            return;
+        }
+        let rank = |v: Verdict| match v {
+            Verdict::Draw => 0,
+            Verdict::Dry => 1,
+            Verdict::Skip => 2,
+        };
+        let mut s = 0x5EED_CAFE_1234_8765u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut full_hidden, mut cheap_hidden) = (0, 0);
+        for scene in 0..12 {
+            let mut src = epoch_source(false);
+            // a floor at y = 70 with a few holes
+            let holes: Vec<(i32, i32)> = (0..rnd(4)).map(|_| (rnd(40) as i32, rnd(40) as i32)).collect();
+            for x in -10..60 {
+                for z in -10..60 {
+                    if !holes.iter().any(|&(hx, hz)| (hx..hx + 3).contains(&x) && (hz..hz + 3).contains(&z)) {
+                        src.grid.face(3, x, 70, z);
+                    }
+                }
+            }
+            src.epoch.set(7000 + scene);
+            let eye = [20.0 + rnd(10) as f64, 75.0 + rnd(10) as f64, 20.0 + rnd(10) as f64];
+            let mut mobs: Vec<_> = (0..14).map(|_| entity(&format!("zombie {} 64 {}", 5.0 + rnd(400) as f64 * 0.1, 5.0 + rnd(400) as f64 * 0.1))).collect();
+            for round in 0..3 {
+                if round == 2 {
+                    for m in mobs.iter_mut() {
+                        if rnd(2) != 0 {
+                            continue;
+                        }
+                        let b = m.base_mut();
+                        b.set_position(b.x + 0.4, b.y, b.z - 0.3);
+                        b.prev_x += 0.4;
+                        b.prev_z -= 0.3;
+                    }
+                }
+                let plain = NoEpoch(&src);
+                let verdicts = |src: &dyn Source, cheap: bool| -> Vec<Verdict> {
+                    let q = Query::new(src, eye).with_rules(true, false).with_ent_cheap(cheap);
+                    q.group_entities(mobs.iter(), 0.5, None);
+                    mobs.iter().map(|m| q.verdict(m, 0.5, None)).collect()
+                };
+                let full = verdicts(&plain, false);
+                let cheap = verdicts(&plain, true);
+                let memo = verdicts(&src, true);
+                assert_eq!(memo, cheap, "scene {scene} round {round}: the memo differs from the cheap proofs");
+                assert_eq!(verdicts(&src, true), cheap, "scene {scene} round {round}: the kept verdicts differ from the cheap proofs");
+                for (k, (&c, &f)) in cheap.iter().zip(&full).enumerate() {
+                    assert!(rank(c) <= rank(f), "scene {scene} round {round} mob {k}: {c:?} with the cheap proofs, {f:?} with the full ones");
+                    full_hidden += usize::from(f != Verdict::Draw);
+                    cheap_hidden += usize::from(c != Verdict::Draw);
+                }
+            }
+        }
+        assert!(full_hidden >= 20, "{full_hidden} hidden by the full proofs: the scenes prove nothing");
+        assert!(cheap_hidden > 0);
     }
 
     const EYE: [f64; 3] = [8.5, 20.5, 8.5];
