@@ -17,6 +17,21 @@ single-player server stays OFF (no row there; the brief said "server side"; `Hos
 - Dormant mobs: `ax.hunter` never sleeps and wakes at once (same exemption as a mob with a DMD state).
 - Spawning: unchanged (DEEP-CAP already spawns in the Deep only near a Deep player).
 
+## Measured (GCP VM, load high, thread CPU ns from /proc/thread-self/schedstat, `tick_entities` only, interleaved A/B/C x 4 rounds, 100 hunters)
+Test `deep_hunt_bench` (mc-core, runs only with `--env DEEP_BENCH=1` through `remote.py test`; room with a wall, the player 28 blocks away):
+
+| scene | vanilla (row off) | hunt on, memo on | hunt on, memo off |
+|---|---|---|---|
+| way round (gap in the wall) | 975 us/tick | 1117 (+14 %) | 1448 (+49 %) |
+| sealed (no way: searches repeat) | 945 us/tick | 1061 (+12 %) | 1787 (+89 %) |
+
+Memo hits 55 % / 88 % of 2564 / 4293 searches per 400 ticks. A 60 mob run gave the same shape (281 / 274 / 282 and 271 / 310 / 665).
+So 100 hunters cost about 0.12 ms per tick over vanilla (a 50 ms tick); the memo over the Deep rows is what keeps the sealed case cheap.
+
+## Known limits
+- A spider stuck behind a wall may climb it instead of using the gap (old AI + wall climbing; the test for spiders uses an open lit room).
+- Hunters walk to the nearest reachable point when the player is sealed off (vanilla's "closest node" answer) and re-plan every 20 ticks.
+
 ## Path memo over the Deep rows
 `note_reads` checks the world's rows (`memo.min_y..max_y`) instead of 0..256; dependency sections are signed (`y >> 4`, read through
 `Chunk::section_at`: -8..-1 Deep, 16.. high band); a read outside the rows is still `impure` (never stored). A section that does not exist
