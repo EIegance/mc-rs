@@ -738,6 +738,8 @@ pub struct WorldRenderer {
     /// The slots have been sorted round the camera since the window was (re)made: their origins say which sections the window
     /// holds (`in_window`). False until the first `render_pass`.
     window_sorted: bool,
+    /// `occlusion::Source::mask_epoch`: a number nobody else has had, made again whenever what `masks` answers may change.
+    mask_epoch: u64,
     /// Occlusion culling (`occlusion`): the faces each section's layer-0 list draws, made when the list is (re)made, and the
     /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
     occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
@@ -827,6 +829,7 @@ impl WorldRenderer {
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
+            mask_epoch: next_mask_epoch(),
             occ: HashMap::default(),
             opaque: wants_faces().then(|| std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(atlas))),
             graph: HashMap::default(),
@@ -901,6 +904,7 @@ impl WorldRenderer {
         self.async_sort.changed.clear();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
+        self.mask_epoch = next_mask_epoch();
         self.walk.epoch += 1;
         self.recycled.clear();
         // (the slots' first origins: slot `(x, y, z)` at `(x * 16, y * 16, z * 16)`)
@@ -1024,6 +1028,7 @@ impl WorldRenderer {
     /// `Minecraft.setWorld`'s `renderGlobal.setWorldAndLoadRenderers` for another world (a dimension change): every compiled section of
     /// the old world is dropped (its display lists freed), the window and the sort start over.
     pub fn clear_world(&mut self) {
+        self.mask_epoch = next_mask_epoch();
         self.occ.clear();
         self.graph.clear();
         for (key, handle) in self.sections.drain() {
@@ -1134,6 +1139,7 @@ impl WorldRenderer {
                     if h.0[1] != 0 {
                         let nh = crate::frame_log::span("tsort_apply", || self.sink.resort_translucent(done.key, h, &done.buf, done.prepared.as_ref()));
                         if nh != h {
+                            self.mask_epoch = next_mask_epoch();
                             self.sections.insert(done.key, nh);
                             if let Some(i) = self.slot_index(done.key) {
                                 if self.slots.get(i).is_some_and(|s| s.origin == (done.key.0 << 4, done.key.1 << 4, done.key.2 << 4)) {
@@ -1269,6 +1275,7 @@ impl WorldRenderer {
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
         // (the faces the new list draws replace those of the old one in the same step)
+        self.mask_epoch = next_mask_epoch();
         self.occ.remove(&key);
         let old_vis = self.slot_of(key).and_then(|i| (self.slots[i].lists[0] != 0).then(|| self.slots[i].graph.vis.clone()).flatten());
         self.graph.remove(&key);
@@ -1364,6 +1371,7 @@ impl WorldRenderer {
     #[inline]
     fn move_slot(&mut self, i: usize, origin: (i32, i32, i32)) {
         self.slots[i].origin = origin;
+        self.mask_epoch = next_mask_epoch();
         // (SOD-6: the walks were made for the slots' old sections)
         self.walk.epoch += 1;
         if self.reset_recycled {
@@ -1407,6 +1415,9 @@ impl WorldRenderer {
 
     /// The toroidal `sort_chunks` (the window's axes' origins must be those of the last sort: `Torus`).
     fn sort_chunks_torus(&mut self, cx: i32, cz: i32) {
+        if !self.window_sorted {
+            self.mask_epoch = next_mask_epoch();
+        }
         self.window_sorted = true;
         let (x0, z0) = (cx - 8, cz - 8);
         let mut torus = std::mem::take(&mut self.torus);
@@ -1444,6 +1455,9 @@ impl WorldRenderer {
     /// uses, and the tests' reference for `sort_chunks`).
     fn sort_chunks_scan(&mut self, cx: i32, cy: i32, cz: i32) {
         let _ = cy;
+        if !self.window_sorted {
+            self.mask_epoch = next_mask_epoch();
+        }
         self.window_sorted = true;
         let (x0, z0) = (cx - 8, cz - 8);
         let mut moved = 0u64;
@@ -2271,7 +2285,17 @@ impl WorldRenderer {
     }
 }
 
+/// The next number for [`WorldRenderer::mask_epoch`] (one counter for all renderers: a renderer made again never repeats an old one).
+fn next_mask_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl crate::occlusion::Source for WorldRenderer {
+    fn mask_epoch(&self) -> Option<u64> {
+        Some(self.mask_epoch)
+    }
+
     /// A section's faces count only while its layer-0 list exists (`replace` keeps them in step) and its column is in the window
     /// `render_pass` walks.
     fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&crate::occlusion::FaceMasks> {
@@ -2630,6 +2654,7 @@ mod tests {
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
+            mask_epoch: next_mask_epoch(),
             occ: HashMap::default(),
             opaque: None,
             graph: HashMap::default(),
@@ -3112,6 +3137,36 @@ mod tests {
         ev.sort();
         assert_eq!(ev, vec!["Remove((5, 1, 5), [3, 4])", "Remove((6, 1, 5), [0, 4])"]);
         assert!(r.sections.is_empty());
+    }
+
+    /// `be_cheap_culling` trusts `mask_epoch`: whatever changes what `masks` answers - a section made or dropped, the window moved or made again,
+    /// the world cleared - gives a number nobody had before; a frame that changes none of it keeps it.
+    #[test]
+    fn the_mask_epoch_moves_with_everything_the_section_lookup_reads() {
+        use crate::occlusion::Source;
+        let mut r = headless(2);
+        let mut seen = vec![r.mask_epoch().unwrap()];
+        let mut fresh = |r: &WorldRenderer, what: &str| {
+            let e = r.mask_epoch().unwrap();
+            assert!(!seen.contains(&e), "{what}: the epoch is one nobody had");
+            seen.push(e);
+        };
+        assert_eq!(r.mask_epoch(), r.mask_epoch(), "reading it changes nothing");
+        r.replace((1, 2, 3), None);
+        fresh(&r, "a section made (replace)");
+        r.sections.insert((0, 0, 0), SectionHandle([7, 0]));
+        let before = r.mask_epoch();
+        r.refresh_slot(0);
+        assert_eq!(r.mask_epoch(), before, "a slot's copy of the lists is not what the lookup reads");
+        r.move_slot(0, (16 * 40, 0, 16 * 40));
+        fresh(&r, "a slot moved (the window moved)");
+        r.reload(2);
+        fresh(&r, "the window made again");
+        r.clear_world();
+        fresh(&r, "the world cleared");
+        // another renderer never repeats a number
+        let other = headless(2);
+        assert!(!seen.contains(&other.mask_epoch().unwrap()));
     }
 
     /// C7's tests: a small generator (the walks are the same on every run).

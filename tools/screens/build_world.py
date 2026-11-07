@@ -1331,6 +1331,43 @@ WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
 
 
+def world_be_grid():
+    """GP-2 BE-1 bench and picture gate: a 24 x 24 field of block entities, three blocks apart (x 8 .. 77, z 8 .. 77): single and trapped chests in all four
+    facings, doubles along x, ender chests, standing and wall signs, skulls; every sixth row has a stone wall (two high) in front of it so that part of the
+    field is hidden from a camera at the north edge. About 520 block entities; all of them within 64 blocks of a camera at (43, 12, 4)."""
+    w = World()
+    w.ring = 3
+    texts = [["Hello", "World", "", "1.6.4"], ["§aGreen", "§lBold", "§nUnder", "§cRed"], ["", "", "centered", ""], ["MMMMMMMMMMMMMMM", "iiiiiiiiiiiiiii", "0123456789abcde", "wide text here!"]]
+    for gx in range(24):
+        for gz in range(24):
+            x, z = 8 + gx * 3, 8 + gz * 3
+            k = (gx * 5 + gz * 3) % 9
+            m = (2, 3, 4, 5)[(gx + gz * 2) % 4]
+            if k == 0 or k == 7:
+                chest(w, x, 4, z, 54, m)
+            elif k == 1:
+                chest(w, x, 4, z, 146, m)
+            elif k == 2:
+                chest(w, x, 4, z, 54, 3)
+                chest(w, x + 1, 4, z, 54, 3)
+            elif k == 3:
+                w.set(x, 4, z, 130, m)
+                w.tile(x, 4, z, "EnderChest")
+            elif k == 4:
+                sign(w, x, 4, z, 63, (gx + gz) % 16, texts[(gx + gz) % 4])
+            elif k == 5:
+                w.set(x, 4, z - 1, 1)
+                sign(w, x, 4, z, 68, 3, texts[(gx * 2 + gz) % 4])
+            elif k == 6:
+                skull(w, x, 4, z, 1, (gx + gz) % 5, (gx * 3 + gz) % 16)
+    for gz in range(5, 24, 6):
+        w.fill(8, 4, 8 + gz * 3 - 1, 78, 5, 8 + gz * 3 - 1, 1)
+    return w
+
+
+WORLDS["be_grid"] = (world_be_grid, (43, 4, 4))
+
+
 def world_mp_bonemeal():
     """P8-1: the multiplayer world (world_mp, survival) with four bone meal targets in a column at x 250 (y 4) over the stone floor, a
     player standing two blocks east of each (x 252.5, z + 0.5) and looking west at it: grass (over dirt), a sapling (over dirt), wheat and

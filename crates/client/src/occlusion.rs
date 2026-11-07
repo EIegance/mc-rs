@@ -33,6 +33,49 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// `be_cheap_culling` (the client sets it at start and live; the Vulkan renderer's): a block entity's line-of-sight proof costs at most [`BE_BUDGET`]
+/// probes, and its answer is kept while eye and terrain stay as they were.
+static BE_CHEAP_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_be_cheap(on: bool) {
+    BE_CHEAP_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn be_cheap_enabled() -> bool {
+    BE_CHEAP_ON.load(Ordering::Relaxed)
+}
+
+/// Verdicts served from the memo and made by a proof since the start (the bench and the check read them).
+pub static BE_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+pub static BE_MEMO_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// `MC_BE_MEMO_CHECK=1`: every memo hit is proven again and a difference panics (the picture gate of the memo).
+fn memo_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_BE_MEMO_CHECK").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Plane probes and footprint cells a block entity's proof may cost under `be_cheap_culling` (an object's own is [`BUDGET`]). A proof that runs out
+/// says "not hidden", and a block entity that is drawn although it is hidden costs its draw (0.3 us for a chest on the Vulkan emulator thread) and
+/// no pixel; a proof that fails costs a thousand times that at the full budget (10 us on average in a farm of 500 chests and signs in view). The proof
+/// is monotone in its budget: what a small budget proves hidden the full one proves hidden too (`the_cheap_proof_hides_only_what_the_full_proof_hides`).
+pub const BE_BUDGET: i32 = 150;
+
+/// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
+const MEMO_CAP: usize = 1 << 16;
+
+/// The block entities' line-of-sight verdicts for one eye and one [`Source::mask_epoch`].
+struct BeMemo {
+    eye: [u64; 3],
+    epoch: u64,
+    map: std::collections::HashMap<(i32, i32, i32), bool>,
+}
+
+thread_local! {
+    static BE_MEMO: std::cell::RefCell<BeMemo> = std::cell::RefCell::new(BeMemo { eye: [0; 3], epoch: u64::MAX, map: Default::default() });
+}
+
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
@@ -304,6 +347,12 @@ impl FaceMasks {
 pub trait Source {
     fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks>;
 
+    /// A number that changes whenever [`Source::masks`] may answer differently for some section (a section remeshed or dropped, the window moved,
+    /// the world replaced); two frames with the same number and the same eye have the same lines of sight. None: no such promise (no memo).
+    fn mask_epoch(&self) -> Option<u64> {
+        None
+    }
+
     /// SOD-9: whether this frame's walk of the section graph left every section the box touches untouched (false when there is no walk).
     fn unreached(&self, _b: [f64; 6]) -> bool {
         false
@@ -326,6 +375,29 @@ const MAX_SPLITS: u32 = 6;
 const FOOT_MARGIN: f64 = 0.02;
 /// Footprints larger than this (cells) are not tried: splitting makes them smaller.
 const MAX_FOOT_CELLS: i64 = 100;
+
+/// `x.floor() as i32` (the same value for every `f64`, saturation and NaN included) without the library call: the baseline x86-64 target has
+/// no `roundsd`, so `f64::floor` is a function call, and a line of sight makes two of them per plane.
+#[inline(always)]
+fn floor_i32(x: f64) -> i32 {
+    let i = x as i32;
+    if f64::from(i) > x {
+        i.saturating_sub(1)
+    } else {
+        i
+    }
+}
+
+/// [`floor_i32`] for `i64` (`x.floor() as i64`).
+#[inline(always)]
+fn floor_i64(x: f64) -> i64 {
+    let i = x as i64;
+    if (i as f64) > x {
+        i.saturating_sub(1)
+    } else {
+        i
+    }
+}
 
 /// The section looked at last and its drawn faces.
 type Cache<'a> = ((i32, i32, i32), Option<&'a FaceMasks>);
@@ -366,7 +438,21 @@ pub struct Query<'a> {
     /// PERF-ENT-FARM: the frame's skip-safe entities grouped by the section of their bounds' centre ([`Query::group_entities`]): one proof of
     /// the union of a crowded section's bounds answers for all of them (a farm: one line of sight instead of hundreds).
     groups: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), Group>>,
+    /// The section lookups of this frame (`Source::masks` is two hash lookups in the renderer, and a line of sight changes section every few planes):
+    /// a direct-mapped table by section, valid for the query's life (the source is borrowed for it, so it cannot change).
+    mcache: Box<[Cell<MSlot>]>,
+    /// `be_cheap_culling`: the block entities' proofs have the small budget ([`Query::with_be_cheap`]).
+    cheap: bool,
+    /// ... and the source's epoch when their verdicts may be kept.
+    memo: Option<u64>,
 }
+
+/// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
+/// reference: the table must not make `Query<'a>` invariant in `'a`; every pointer in it came from `Source::masks` of `Query::src`, which lives for `'a`.
+type MSlot = ((i32, i32, i32), *const FaceMasks);
+
+/// Entries of the section lookup table (a power of two).
+const MCACHE: usize = 512;
 
 /// The union of the skip bounds of the entities of one section, how many, and the proof's answer once asked.
 struct Group {
@@ -402,7 +488,34 @@ impl<'a> Query<'a> {
             be_hidden: Cell::new(0),
             be_skipped: Cell::new(0),
             groups: Default::default(),
+            mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), std::ptr::null()))).collect(),
+            cheap: false,
+            memo: None,
         }
+    }
+
+    /// `be_cheap_culling`: with `on` a block entity's line-of-sight proof costs at most [`BE_BUDGET`], and with a source that has an epoch it is made once
+    /// for an eye and a terrain: the next frame with the same eye bits and epoch reads its answer instead. The proof is a function of the box, the eye
+    /// and the sections' faces only, so the answer is the one it would make.
+    pub fn with_be_cheap(mut self, on: bool) -> Self {
+        self.cheap = on;
+        self.memo = if on { self.src.mask_epoch() } else { None };
+        self
+    }
+
+    /// `Source::masks` of the section `key`, remembered for this query.
+    #[inline]
+    fn masks_of(&self, key: (i32, i32, i32)) -> Option<&'a FaceMasks> {
+        let h = (key.0.wrapping_mul(73856093) ^ key.1.wrapping_mul(19349663) ^ key.2.wrapping_mul(83492791)) as u32;
+        let slot = &self.mcache[(h ^ h >> 15) as usize & (MCACHE - 1)];
+        let (k, m) = slot.get();
+        if k == key {
+            // SAFETY: stored below from `self.src.masks(..)`, a reference that is valid for `'a` (the source is borrowed for it)
+            return unsafe { m.as_ref() };
+        }
+        let m = self.src.masks(key.0, key.1, key.2);
+        slot.set((key, m.map_or(std::ptr::null(), |r| r as *const FaceMasks)));
+        m
     }
 
     /// SOD-9: which of the two rules decide (C1's line of sight, the section graph's walk); both false hides nothing.
@@ -424,12 +537,64 @@ impl<'a> Query<'a> {
         self.ray && self.is_hidden(b)
     }
 
+    /// [`Query::hidden_object`] for the block entity at `pos` under `be_cheap_culling`: the small budget, and the memo when there is one.
+    fn hidden_block_entity(&self, b: [f64; 6], pos: (i32, i32, i32)) -> bool {
+        if !self.cheap {
+            return self.hidden_object(b);
+        }
+        if self.graph {
+            self.graph_tested.set(self.graph_tested.get() + 1);
+            if self.src.unreached(b) {
+                self.graph_culled.set(self.graph_culled.get() + 1);
+                return true;
+            }
+        }
+        if !self.ray {
+            return false;
+        }
+        // (what `is_hidden` counts)
+        self.tested.set(self.tested.get() + 1);
+        let hidden = match self.memo {
+            Some(epoch) => self.kept_proof(b, pos, epoch),
+            None => self.proof_with(b, BE_BUDGET),
+        };
+        if hidden {
+            self.culled.set(self.culled.get() + 1);
+        }
+        hidden
+    }
+
+    /// The cheap proof of the block entity at `pos`, from the memo when the eye and the epoch are those it was made for.
+    fn kept_proof(&self, b: [f64; 6], pos: (i32, i32, i32), epoch: u64) -> bool {
+        let eye: [u64; 3] = self.eye.map(f64::to_bits);
+        let kept = BE_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.eye != eye || m.epoch != epoch || m.map.len() >= MEMO_CAP {
+                m.eye = eye;
+                m.epoch = epoch;
+                m.map.clear();
+            }
+            m.map.get(&pos).copied()
+        });
+        if let Some(hidden) = kept {
+            BE_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+            if memo_check() {
+                assert_eq!(hidden, self.proof_with(b, BE_BUDGET), "be_cheap_culling: the kept verdict of the block entity at {pos:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+            }
+            return hidden;
+        }
+        BE_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+        let hidden = self.proof_with(b, BE_BUDGET);
+        BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, hidden));
+        hidden
+    }
+
     /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
     fn face(&self, cache: &mut Cache<'a>, dir: usize, x: i32, y: i32, z: i32) -> bool {
         // (WG-D6: a section outside the world has no masks)
         let key = (x >> 4, y >> 4, z >> 4);
         if cache.0 != key {
-            *cache = (key, self.src.masks(key.0, key.1, key.2));
+            *cache = (key, self.masks_of(key));
         }
         cache.1.is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15))
     }
@@ -501,8 +666,8 @@ impl<'a> Query<'a> {
                 let (u, v) = (e[o1] + t * (c[o1] - e[o1]), e[o2] + t * (c[o2] - e[o2]));
                 let mut cell = [0i32; 3];
                 cell[a] = (p + cell_off) as i32;
-                cell[o1] = u.floor() as i32;
-                cell[o2] = v.floor() as i32;
+                cell[o1] = floor_i32(u);
+                cell[o2] = floor_i32(v);
                 if self.face(cache, dir, cell[0], cell[1], cell[2]) {
                     candidate = true;
                     match self.covered(cache, a, p, dir, cell_off, &b, budget) {
@@ -572,8 +737,8 @@ impl<'a> Query<'a> {
                 hi[k] = hi[k].max(w);
             }
         }
-        let (i0, i1) = ((lo[0] - FOOT_MARGIN).floor() as i64, (hi[0] + FOOT_MARGIN).floor() as i64);
-        let (j0, j1) = ((lo[1] - FOOT_MARGIN).floor() as i64, (hi[1] + FOOT_MARGIN).floor() as i64);
+        let (i0, i1) = (floor_i64(lo[0] - FOOT_MARGIN), floor_i64(hi[0] + FOOT_MARGIN));
+        let (j0, j1) = (floor_i64(lo[1] - FOOT_MARGIN), floor_i64(hi[1] + FOOT_MARGIN));
         let cells = (i1 - i0 + 1) * (j1 - j0 + 1);
         if cells > MAX_FOOT_CELLS || i0 < -30_000_000 || i1 > 30_000_000 || j0 < -30_000_000 || j1 > 30_000_000 {
             return Cover::No(None);
@@ -590,7 +755,9 @@ impl<'a> Query<'a> {
             return Cover::No(None);
         }
         let (ni, nj) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
-        let mut ok = vec![false; ni * nj];
+        // (`cells <= MAX_FOOT_CELLS` above)
+        let mut ok = [false; MAX_FOOT_CELLS as usize];
+        let ok = &mut ok[..ni * nj];
         let mut good = 0usize;
         for i in 0..ni {
             for j in 0..nj {
@@ -758,7 +925,7 @@ impl<'a> Query<'a> {
         // (a double chest is one model over two blocks; the inflation covers the neighbour)
         let m = 1.25;
         let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
-        self.hidden_object([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
+        self.hidden_block_entity([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m], pos)
     }
 
     /// C3: what the frame does with the block entity at `pos`: [`Verdict::Dry`] when it is certainly hidden ([`Query::hides_block_entity`]),
@@ -1055,6 +1222,30 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// The library-free floors give exactly `floor() as iN`: every kind of value (integers, halves, tiny fractions either side of an integer,
+    /// the ends of both integer types, infinities, NaN, signed zeros) and a pseudo-random sweep.
+    #[test]
+    fn the_floors_without_a_library_call_equal_floor() {
+        let mut v: Vec<f64> = vec![0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN, 1e300, -1e300];
+        for base in [0.0, 1.0, -1.0, 15.0, 16.0, -16.0, 2147483647.0, -2147483648.0, 2147483648.0, -2147483649.0, 4294967296.5, 9.2e18, -9.2e18, 9223372036854775807.0] {
+            for d in [0.0, 1e-12, -1e-12, 0.25, -0.25, 0.5, -0.5, 0.999999, -0.999999, 1.0, -1.0, 0.5000000001] {
+                v.push(base + d);
+            }
+        }
+        let mut s = 0x9E3779B97F4A7C15u64;
+        for _ in 0..200_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let f = (s >> 11) as f64 / (1u64 << 53) as f64;
+            v.push((f - 0.5) * 2.0 * [1.0, 64.0, 1e4, 3e7, 3e9, 1e19][(s % 6) as usize]);
+        }
+        for x in v {
+            assert_eq!(floor_i32(x), x.floor() as i32, "floor_i32({x:e})");
+            assert_eq!(floor_i64(x), x.floor() as i64, "floor_i64({x:e})");
+        }
+    }
+
     #[test]
     fn a_box_is_unreached_only_when_every_section_it_touches_is() {
         use std::collections::HashSet;
@@ -1176,6 +1367,141 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A source that counts its lookups and has an epoch of its own (`be_cheap_culling`).
+    struct Epoch {
+        grid: Grid,
+        epoch: Cell<u64>,
+        lookups: Cell<u32>,
+    }
+
+    impl Source for Epoch {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.lookups.set(self.lookups.get() + 1);
+            self.grid.masks(sx, sy, sz)
+        }
+
+        fn mask_epoch(&self) -> Option<u64> {
+            Some(self.epoch.get())
+        }
+    }
+
+    /// The same terrain with no epoch: the cheap proof is made again every time.
+    struct NoEpoch<'a>(&'a Epoch);
+
+    impl Source for NoEpoch<'_> {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.0.grid.masks(sx, sy, sz)
+        }
+    }
+
+    fn epoch_source(floor: bool) -> Epoch {
+        let mut grid = Grid::new();
+        if floor {
+            grid.floor(10, -40..60, -40..60);
+        }
+        Epoch { grid, epoch: Cell::new(1), lookups: Cell::new(0) }
+    }
+
+    /// `be_cheap_culling`: the second frame with the same eye and the same epoch reads the first one's verdicts and proves nothing; a new eye or
+    /// a new epoch proves again, and the answers follow the terrain.
+    #[test]
+    fn the_block_entity_memo_serves_the_same_eye_and_epoch_and_nothing_else() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let (under, above) = ((12, 5, 14), (12, 15, 14));
+        let mut src = epoch_source(true);
+        let hides = |src: &Epoch, eye: [f64; 3], pos| Query::new(src, eye).with_be_cheap(true).hides_block_entity(&chest, pos);
+        assert!(hides(&src, EYE, under) && !hides(&src, EYE, above));
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        // the next frame: same eye bits, same epoch
+        assert!(hides(&src, EYE, under) && !hides(&src, EYE, above));
+        assert_eq!(src.lookups.get(), proven, "the verdicts were read, nothing was proven");
+        // another eye is proven again
+        let eye2 = [8.5, 20.5000001, 8.5];
+        assert!(hides(&src, eye2, under));
+        assert!(src.lookups.get() > proven);
+        let seen = src.lookups.get();
+        assert!(hides(&src, eye2, under));
+        assert_eq!(src.lookups.get(), seen);
+        // the terrain changes under the same epoch: the kept verdict (the epoch is the source's promise that it did not)
+        src.grid = epoch_source(false).grid;
+        assert!(hides(&src, eye2, under));
+        // a new epoch is a new proof: with the floor gone the chest under it is in view
+        src.epoch.set(2);
+        assert!(!hides(&src, eye2, under));
+        // switched off: the full proof, every ask
+        let before = src.lookups.get();
+        let q = Query::new(&src, eye2).with_be_cheap(false);
+        assert!(!q.hides_block_entity(&chest, under) && src.lookups.get() > before);
+        // a source without an epoch never keeps anything, but its proofs are cheap all the same
+        let plain = Walked(Grid::new(), vec![]);
+        let q = Query::new(&plain, EYE).with_be_cheap(true);
+        assert!(q.memo.is_none() && q.cheap);
+    }
+
+    /// Random eyes, block entities and terrain: the memo gives what the cheap proof gives (every question asked twice: the second answer is a hit), and
+    /// the cheap proof hides only what the full proof hides (a block entity drawn although hidden costs a draw and no pixel; one hidden although in view
+    /// would be a hole in the picture).
+    #[test]
+    fn the_cheap_proof_hides_only_what_the_full_proof_hides() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let mut s = 0x1234_5678_9ABC_DEF1u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut full_hidden, mut cheap_hidden, mut asked) = (0, 0, 0);
+        for scene in 0..40 {
+            let mut src = epoch_source(false);
+            // a few sheets (floors, walls along x and along z; both sides drawn) with a hole now and then
+            for _ in 0..(3 + rnd(6)) {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(24) as i32);
+                let (w, h, kind) = (4 + rnd(24) as i32, 4 + rnd(24) as i32, rnd(3));
+                for i in 0..w {
+                    for j in 0..h {
+                        if rnd(30) == 0 {
+                            continue;
+                        }
+                        let (x, y, z, dirs) = match kind {
+                            0 => (a + i, c, b + j, [2, 3]),
+                            1 => (a + i, c + j, b, [4, 5]),
+                            _ => (a, c + j, b + i, [0, 1]),
+                        };
+                        for d in dirs {
+                            src.grid.face(d, x, y, z);
+                        }
+                    }
+                }
+            }
+            src.epoch.set(100 + scene);
+            for _ in 0..12 {
+                let eye = [rnd(40) as f64 * 0.7 - 5.0, 8.0 + rnd(20) as f64, rnd(40) as f64 * 0.7 - 5.0];
+                let positions: Vec<(i32, i32, i32)> = (0..25).map(|_| (rnd(50) as i32 - 15, rnd(24) as i32, rnd(50) as i32 - 15)).collect();
+                let full: Vec<bool> = positions.iter().map(|&p| Query::new(&src, eye).with_be_cheap(false).hides_block_entity(&chest, p)).collect();
+                let cheap_plain = NoEpoch(&src);
+                let cheap: Vec<bool> = positions.iter().map(|&p| Query::new(&cheap_plain, eye).with_be_cheap(true).hides_block_entity(&chest, p)).collect();
+                for round in 0..2 {
+                    let q = Query::new(&src, eye).with_be_cheap(true);
+                    let memo: Vec<bool> = positions.iter().map(|&p| q.hides_block_entity(&chest, p)).collect();
+                    assert_eq!(memo, cheap, "scene {scene} eye {eye:?} round {round}: the memo differs from the cheap proof");
+                }
+                for (k, (&c, &f)) in cheap.iter().zip(&full).enumerate() {
+                    assert!(!c || f, "scene {scene} eye {eye:?} block entity {:?}: hidden by the cheap proof, in view by the full one", positions[k]);
+                    full_hidden += usize::from(f);
+                    cheap_hidden += usize::from(c);
+                    asked += 1;
+                }
+            }
+        }
+        // (the scenes hide some of the block entities, and the cheap proof finds some of them: the test proves something)
+        assert!(full_hidden >= 50, "{full_hidden} of {asked} hidden by the full proof: the scenes prove nothing");
+        assert!(cheap_hidden > 0, "the cheap proof hid none of the full proof's {full_hidden}");
     }
 
     const EYE: [f64; 3] = [8.5, 20.5, 8.5];

@@ -4520,7 +4520,9 @@ impl Game {
         }
         // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph))
+        // (`be_cheap_culling`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
+        let memo = crate::occlusion::be_cheap_enabled() && crate::gfx_options::vulkan_running();
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo))
     }
 
     /// A chunk of the live world, or of the viewed one.

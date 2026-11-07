@@ -28,6 +28,7 @@ vk_native_model_walk=off
 vk_cached_clouds=off
 vk_sky_after_opaque=off
 vk_early_alpha=off
+be_cheap_culling=off
 chunk_audit=off
 render_distance=24
 render_distance_gl=12
