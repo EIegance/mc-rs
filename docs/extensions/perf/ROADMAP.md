@@ -211,7 +211,17 @@ packet stream, Random seed and entity counts is equal with the memo on and off i
 path-bound (push-away 12.5 %, find_path ~1 %); busy scenes unchanged. Details and the "dormant mobs" estimate (SPX, not built):
 `docs/decisions/pending/srv-farm.md`.
 
+### S7 - ENT-COLLIDE: entity collision in a crammed cell (done, branch worktree-agent-acb8d2072dd704d1b)
+**What.** Checked the "entity scan in every `move`" premise: already skipped (the entity part of the collision query runs only with a
+boat or cart in the world and then reads the `BOAT` class index; a far boat costs ~1 % of the farm tick), and the multiplayer client has no
+push and no entity lists (client tick of 120 crammed mobs 0.06 ms). The remaining n^2 is the server's crowd push; it is now one fused walk
+(`push_away_fused`, one lookup per entry, no vector). **Lossless**: probe `--digest` equal with `--no-push-fused`; fuzz test of fused vs
+plain. **Measured** (probe `farm`, interleaved): 120 mobs -1..3 %, 300 mobs 3.08 -> 2.83 ms (-8 %). A capped push for crammed mobs
+(SPX, not built) would save ~6 % / ~20 % at 120 / 300 mobs; `entity_working_copy` + swap is ~10 % of a 120-mob tick and the next target.
+Details: `docs/decisions/pending/ent-collide.md`.
+
 ## Decisions for the user
+- **S7 cap**: a push cap for crammed mobs (SPX, default off, not lossless) - see S7.
 - **C6**: a proto2 entity-movement batch packet (our client and server only; older own clients keep v1).
 - **C9**: self-checks (render audit, graph audit, chunk audit) on a rotating sample instead of every frame.
 - **S4**: per-region parallel server ticks are not behaviour-identical (entity / block interactions across regions, the
