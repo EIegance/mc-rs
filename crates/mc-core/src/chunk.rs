@@ -949,6 +949,13 @@ impl Chunk {
         self.recheck_gaps = true;
     }
 
+    /// `offset_y` of the highest section in memory in any band (a light-only section counts; `highest_offset_all` only counts non-empty
+    /// high ones). The scan bound of the light engine's border checks.
+    pub(crate) fn highest_in_memory_offset(&self) -> i32 {
+        let core = self.highest_section_offset();
+        self.ext.as_ref().and_then(|e| e.sections().filter(|&(sy, _)| sy >= 16).map(|(sy, _)| sy << 4).max()).map_or(core, |h| h.max(core))
+    }
+
     /// `offset_y` of the highest section in any band.
     pub(crate) fn highest_offset_all(&self) -> i32 {
         let core = self.highest_section_offset();

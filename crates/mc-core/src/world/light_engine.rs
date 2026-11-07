@@ -5,8 +5,8 @@
 //!   blocks, so nothing a run starts in the centre chunk (a block change, an initial lighting, its border check) reaches further.
 //!   Only lit chunks are in the window; the others are absent (light neither enters nor leaves them). Each section is reached
 //!   through raw pointers to its arrays (no `Option` / `Box` chains, no bounds checks per cell).
-//! - **Queue entries** are one `u64`: x (6 bits), z (6), y (8), level (4), the directions still to try (6: Starlight's "not back
-//!   where it came from"). An increase entry is skipped when its cell no longer holds its level (raised again later, or cleared).
+//! - **Queue entries** are one `u64`: x (6 bits), z (6), y above the world's floor (10: a world's rows span at most 640), level (4),
+//!   the directions still to try (6: Starlight's "not back where it came from"). An increase entry is skipped when its cell no longer holds its level (raised again later, or cleared).
 //! - **Increase**: a neighbour already at `level - 1` or more is skipped before its block is read; otherwise it takes
 //!   `level - opacity` if that is more. **Decrease**: a neighbour that this cell could have fed (`light <= level - opacity`) goes
 //!   back to its own source and is decreased in turn; a brighter one stands on its own and refills the cleared cells. Per layer all
@@ -16,6 +16,10 @@
 //!   fixed point [`crate::relight::Dense::relight_all`] computes from scratch.
 //! - A missing section reads vanilla's implicit light (sky 15 at or above the height, else 0; block 0). A brighter value creates
 //!   the section (as vanilla's `setLightAt`), its sky set to those implicit values; nothing is ever written below them.
+//! - **The world's real rows** (RELIGHT-AUDIT): a run covers `min_y..max_y` of the world's bounds (vanilla `0..256`; a world with
+//!   bands `-128..512`), the sections of the deep and high bands through the chunk's `ext`. A band that is not in memory (its blob not
+//!   parsed, the deep layer not generated) is *frozen*: it reads its implicit light and a run writes nothing into it
+//!   (`World::band_light_load` computes it when it loads, as it always did). Rows outside the bounds do not exist.
 
 use crate::chunk::{Chunk, Section};
 use crate::relight;
@@ -49,16 +53,18 @@ fn tables() -> &'static Tables {
     })
 }
 
-/// One section's arrays (`blocks` null: the section is missing).
+/// One section's arrays (`blocks` null: the section is missing; `frozen`: and it may not be made, see the module doc).
 #[derive(Clone, Copy)]
 struct Sec {
     blocks: *const u8,
     add: *const u8,
     sky: *mut u8,
     blk: *mut u8,
+    frozen: bool,
 }
 
-const MISSING: Sec = Sec { blocks: std::ptr::null(), add: std::ptr::null(), sky: std::ptr::null_mut(), blk: std::ptr::null_mut() };
+const MISSING: Sec = Sec { blocks: std::ptr::null(), add: std::ptr::null(), sky: std::ptr::null_mut(), blk: std::ptr::null_mut(), frozen: false };
+const FROZEN: Sec = Sec { frozen: true, ..MISSING };
 
 fn sec_of(s: &mut Section) -> Sec {
     assert!(s.blocks.len() >= 4096 && s.block_light.len() >= 2048, "a section with short arrays");
@@ -67,12 +73,14 @@ fn sec_of(s: &mut Section) -> Sec {
         add: s.add.as_ref().filter(|a| a.len() >= 2048).map_or(std::ptr::null(), |a| a.as_ptr()),
         sky: s.sky_light.as_mut().filter(|v| v.len() >= 2048).map_or(std::ptr::null_mut(), |v| v.as_mut_ptr()),
         blk: s.block_light.as_mut_ptr(),
+        frozen: false,
     }
 }
 
+/// Queue entry layout: x (0..6), z (6..12), y above the floor (12..22), level (22..26), directions (26..32).
 #[inline(always)]
-fn enc(x: i32, y: i32, z: i32, level: i32, dirs: u64) -> u64 {
-    (x as u64) | (z as u64) << 6 | (y as u64) << 12 | (level as u64) << 20 | dirs << 24
+fn enc(x: i32, yo: i32, z: i32, level: i32, dirs: u64) -> u64 {
+    (x as u64) | (z as u64) << 6 | (yo as u64) << 12 | (level as u64) << 22 | dirs << 26
 }
 
 /// The run's state: the window and the queues (kept between runs to reuse their buffers).
@@ -81,12 +89,17 @@ pub(crate) struct Engine {
     chunks: [usize; 9],
     secs: Vec<Sec>,
     has_sky: bool,
+    /// The world's rows (`min_y` a multiple of 16) and the sections of one window chunk (`stride`, from section `min_y >> 4`).
+    min_y: i32,
+    max_y: i32,
+    stride: usize,
     inc: [Vec<u64>; 2],
     dec: [Vec<u64>; 2],
-    /// Per window chunk, the sections whose light a write changed during this run.
-    pub changed: [u16; 9],
-    /// (experiment) writes per window chunk and section.
-    pub writes: [[u16; 16]; 9],
+    /// Per window chunk, the sections whose light a write changed during this run (bit = section index above the world's floor, i.e.
+    /// `(y >> 4) - (min_y >> 4)`; in a vanilla-bounds world the section itself).
+    pub changed: [u64; 9],
+    /// Writes per window chunk and section (index `slot * stride + section index`).
+    pub writes: Vec<u16>,
 }
 
 impl Engine {
@@ -99,12 +112,17 @@ impl Engine {
     ///
     /// # Safety
     /// The pointers must be distinct live chunks that nothing else reads or writes until [`Engine::finish`].
-    pub(crate) unsafe fn start(&mut self, win: [*mut Chunk; 9], has_sky: bool) {
+    pub(crate) unsafe fn start(&mut self, win: [*mut Chunk; 9], has_sky: bool, min_y: i32, max_y: i32) {
         self.has_sky = has_sky;
+        self.min_y = min_y;
+        self.max_y = max_y;
+        self.stride = ((max_y - min_y) >> 4) as usize;
         self.changed = [0; 9];
-        self.writes = [[0; 16]; 9];
+        self.writes.clear();
+        self.writes.resize(9 * self.stride, 0);
         self.secs.clear();
-        self.secs.resize(144, MISSING);
+        self.secs.resize(9 * self.stride, MISSING);
+        let (min_sec, max_sec) = (min_y >> 4, max_y >> 4);
         for (slot, &p) in win.iter().enumerate() {
             self.chunks[slot] = p as usize;
             if p.is_null() {
@@ -112,12 +130,28 @@ impl Engine {
             }
             // SAFETY: the caller's contract
             let c = unsafe { &mut *p };
-            for (sy, s) in c.sections.iter_mut().enumerate() {
-                if let Some(s) = s {
-                    self.secs[slot * 16 + sy] = sec_of(s);
+            let base = slot * self.stride;
+            for sy in min_sec..max_sec {
+                let i = base + (sy - min_sec) as usize;
+                if (0..16).contains(&sy) {
+                    if let Some(s) = c.sections[sy as usize].as_deref_mut() {
+                        self.secs[i] = sec_of(s);
+                    }
+                    continue;
                 }
+                // a band section: in memory (a parsed band), made on demand (a parsed band without it), or frozen (not parsed)
+                self.secs[i] = match c.ext.as_deref_mut() {
+                    Some(e) if e.band_parsed(sy) => e.section_light_mut(sy).map_or(MISSING, sec_of),
+                    _ => FROZEN,
+                };
             }
         }
+    }
+
+    /// The rows of the run: `min_y..max_y`.
+    #[inline(always)]
+    fn in_rows(&self, y: i32) -> bool {
+        ((y - self.min_y) as u32) < ((self.max_y - self.min_y) as u32)
     }
 
     /// Ends the run: no pointer is kept.
@@ -139,8 +173,13 @@ impl Engine {
     }
 
     #[inline(always)]
+    fn sec_index(&self, x: i32, y: i32, z: i32) -> usize {
+        ((z >> 4) * 3 + (x >> 4)) as usize * self.stride + ((y - self.min_y) >> 4) as usize
+    }
+
+    #[inline(always)]
     fn sec(&self, x: i32, y: i32, z: i32) -> Sec {
-        self.secs[((((z >> 4) * 3 + (x >> 4)) << 4) + (y >> 4)) as usize]
+        self.secs[self.sec_index(x, y, z)]
     }
 
     /// The block id of a present cell.
@@ -163,7 +202,7 @@ impl Engine {
         }
     }
 
-    /// The light of a present cell (`y` in 0..256).
+    /// The light of a present cell (`y` inside the rows).
     #[inline(always)]
     pub(crate) fn light(&self, k: usize, x: i32, y: i32, z: i32) -> i32 {
         let s = self.sec(x, y, z);
@@ -187,23 +226,35 @@ impl Engine {
             return;
         }
         let slot = ((z >> 4) * 3 + (x >> 4)) as usize;
-        let si = (slot << 4) + (y >> 4) as usize;
+        let si = self.sec_index(x, y, z);
         let mut s = self.secs[si];
         if s.blocks.is_null() {
             let implicit = if k == SKY && y >= self.height(x, z) { 15 } else { 0 };
-            if v <= implicit {
+            if v <= implicit || s.frozen {
                 return;
             }
             // SAFETY: a present chunk; the new section's heap arrays stay where they are for the rest of the run
             let c = unsafe { &mut *self.chunk_ptr(slot) };
-            let sy = (y >> 4) as usize;
-            let mut sec = Section::new((sy as i32) << 4, self.has_sky);
-            if self.has_sky {
-                init_section_sky(&mut sec, &c.height_map);
+            let sy = y >> 4;
+            if (0..16).contains(&sy) {
+                let mut sec = Section::new(sy << 4, self.has_sky);
+                if self.has_sky {
+                    init_section_sky(&mut sec, &c.height_map);
+                }
+                let mut b = Box::new(sec);
+                s = sec_of(&mut b);
+                c.sections[sy as usize] = Some(b);
+            } else {
+                let heights = &c.height_map;
+                let Some(sec) = c.ext.as_deref_mut().and_then(|e| e.section_or_create(sy, self.has_sky)) else {
+                    self.secs[si] = FROZEN;
+                    return;
+                };
+                if self.has_sky {
+                    init_section_sky(sec, heights);
+                }
+                s = sec_of(sec);
             }
-            let mut b = Box::new(sec);
-            s = sec_of(&mut b);
-            c.sections[sy] = Some(b);
             self.secs[si] = s;
             // (every value of the new section is what the missing one read: only the write below changes one)
         }
@@ -216,8 +267,9 @@ impl Engine {
             let (old, nb) = if i & 1 == 0 { (b & 15, b & 0xF0 | v & 15) } else { (b >> 4 & 15, b & 15 | (v & 15) << 4) };
             if old != v {
                 *p = nb as u8;
-                self.changed[slot] |= 1 << (y >> 4);
-                let w = &mut self.writes[slot][(y >> 4) as usize];
+                let sec_i = si - slot * self.stride;
+                self.changed[slot] |= 1 << sec_i;
+                let w = &mut self.writes[si];
                 *w = w.saturating_add(1);
             }
         }
@@ -247,7 +299,7 @@ impl Engine {
         let mut best = src;
         for (dx, dy, dz) in DIRS {
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-            if !(0..256).contains(&ny) || !self.present(nx, nz) {
+            if !self.in_rows(ny) || !self.present(nx, nz) {
                 continue;
             }
             best = best.max(self.light(k, nx, ny, nz) - op);
@@ -257,12 +309,12 @@ impl Engine {
 
     #[inline(always)]
     pub(crate) fn push_inc(&mut self, k: usize, x: i32, y: i32, z: i32, level: i32, dirs: u64) {
-        self.inc[k].push(enc(x, y, z, level, dirs));
+        self.inc[k].push(enc(x, y - self.min_y, z, level, dirs));
     }
 
     #[inline(always)]
     pub(crate) fn push_dec(&mut self, k: usize, x: i32, y: i32, z: i32, level: i32, dirs: u64) {
-        self.dec[k].push(enc(x, y, z, level, dirs));
+        self.dec[k].push(enc(x, y - self.min_y, z, level, dirs));
     }
 
     /// A cell whose block changed (or whose light disagrees with its neighbours): it takes its `findLight`; a fall withdraws what it
@@ -291,12 +343,12 @@ impl Engine {
     pub(crate) fn column_changed(&mut self, x: i32, z: i32, old: i32) {
         let new = self.height(x, z);
         if new > old {
-            for y in old.max(0)..new.min(256) {
+            for y in old.max(self.min_y)..new.min(self.max_y) {
                 self.set(SKY, x, y, z, 0);
                 self.push_dec(SKY, x, y, z, 15, ALL);
             }
         } else {
-            for y in new.max(0)..old.min(256) {
+            for y in new.max(self.min_y)..old.min(self.max_y) {
                 self.set(SKY, x, y, z, 15);
                 self.push_inc(SKY, x, y, z, 15, ALL);
             }
@@ -317,8 +369,8 @@ impl Engine {
                         let (nx, nz) = (x + DIRS[d].0, z + DIRS[d].2);
                         hn[i] = if self.present(nx, nz) { self.height(nx, nz) } else { 0 };
                     }
-                    let hmax = hn.iter().copied().max().unwrap().max(h + 1).min(256);
-                    for y in h.max(0)..hmax {
+                    let hmax = hn.iter().copied().max().unwrap().max(h + 1).min(self.max_y);
+                    for y in h.max(self.min_y)..hmax {
                         let mut dirs = if y == h { DOWN } else { 0 };
                         for (i, d) in [0usize, 1, 4, 5].into_iter().enumerate() {
                             if hn[i] > y {
@@ -333,11 +385,12 @@ impl Engine {
             }
         }
         // the emitters
-        for sy in 0..16 {
-            let s = self.secs[(4 << 4) + sy];
+        for si in 0..self.stride {
+            let s = self.secs[4 * self.stride + si];
             if s.blocks.is_null() {
                 continue;
             }
+            let y0 = self.min_y + ((si as i32) << 4);
             for i in 0..4096usize {
                 // SAFETY: as in `id`
                 let lower = unsafe { *s.blocks.add(i) } as usize;
@@ -349,7 +402,7 @@ impl Engine {
                 };
                 let e = t.emit[id] as i32;
                 if e > 0 {
-                    let (x, y, z) = (16 + (i & 15) as i32, ((sy << 4) + (i >> 8)) as i32, 16 + (i >> 4 & 15) as i32);
+                    let (x, y, z) = (16 + (i & 15) as i32, y0 + (i >> 8) as i32, 16 + (i >> 4 & 15) as i32);
                     self.set(BLOCK, x, y, z, e);
                     if e > 1 {
                         self.push_inc(BLOCK, x, y, z, e, ALL);
@@ -372,7 +425,7 @@ impl Engine {
                     4 => (16 + t2, 15),
                     _ => (16 + t2, 32),
                 };
-                for y in 0..top {
+                for y in self.min_y..top {
                     for k in [SKY, BLOCK] {
                         if k == SKY && !self.has_sky {
                             continue;
@@ -401,7 +454,7 @@ impl Engine {
                     4 => (16 + t2, 15),
                     _ => (16 + t2, 32),
                 };
-                for y in 0..top {
+                for y in self.min_y..top {
                     for k in [SKY, BLOCK] {
                         if (k == SKY && !self.has_sky) || self.find(k, x, y, z) == self.light(k, x, y, z) {
                             continue;
@@ -420,15 +473,15 @@ impl Engine {
         while h < self.dec[k].len() {
             let e = self.dec[k][h];
             h += 1;
-            let (x, z, y) = ((e & 63) as i32, (e >> 6 & 63) as i32, (e >> 12 & 255) as i32);
-            let level = (e >> 20 & 15) as i32;
-            let dirs = e >> 24 & ALL;
+            let (x, z, y) = ((e & 63) as i32, (e >> 6 & 63) as i32, (e >> 12 & 1023) as i32 + self.min_y);
+            let level = (e >> 22 & 15) as i32;
+            let dirs = e >> 26 & ALL;
             for (d, &(dx, dy, dz)) in DIRS.iter().enumerate() {
                 if dirs & 1 << d == 0 {
                     continue;
                 }
                 let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-                if !(0..256).contains(&ny) || !self.present(nx, nz) {
+                if !self.in_rows(ny) || !self.present(nx, nz) {
                     continue;
                 }
                 let cur = self.light(k, nx, ny, nz);
@@ -457,9 +510,9 @@ impl Engine {
         while h < self.inc[k].len() {
             let e = self.inc[k][h];
             h += 1;
-            let (x, z, y) = ((e & 63) as i32, (e >> 6 & 63) as i32, (e >> 12 & 255) as i32);
-            let level = (e >> 20 & 15) as i32;
-            let dirs = e >> 24 & ALL;
+            let (x, z, y) = ((e & 63) as i32, (e >> 6 & 63) as i32, (e >> 12 & 1023) as i32 + self.min_y);
+            let level = (e >> 22 & 15) as i32;
+            let dirs = e >> 26 & ALL;
             if self.light(k, x, y, z) != level {
                 continue;
             }
@@ -468,7 +521,7 @@ impl Engine {
                     continue;
                 }
                 let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-                if !(0..256).contains(&ny) || !self.present(nx, nz) {
+                if !self.in_rows(ny) || !self.present(nx, nz) {
                     continue;
                 }
                 let cur = self.light(k, nx, ny, nz);

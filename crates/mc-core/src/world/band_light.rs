@@ -144,6 +144,17 @@ impl World {
         true
     }
 
+    /// WG-D5b: the light of band section `sy` of the chunk changed (a write of the light engine of `server-relight`, which does its own
+    /// bookkeeping of the core band); recorded when a v2 player listens.
+    pub(super) fn band_light_note(&mut self, cx: i32, cz: i32, sy: i32) {
+        if self.band_light_track && !(0..16).contains(&sy) {
+            let key = (cx, cz, sy);
+            if self.band_light_seen.insert(key) {
+                self.band_light_dirty.push(key);
+            }
+        }
+    }
+
     /// WG-D5b: takes up to `max` of the band sections whose light was written since (cx, cz, signed section index), oldest first; the rest stay.
     pub fn take_band_light_dirty(&mut self, max: usize) -> Vec<(i32, i32, i32)> {
         let n = max.min(self.band_light_dirty.len());
