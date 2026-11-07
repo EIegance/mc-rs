@@ -1,0 +1,23 @@
+# PAINTING-DARK (Rust-only): 1x1 and 2x1 paintings in the open (x 6, 8) and under the stone roof of the `ents_shade` world (y 7, x 10..26, z 4..14), hung
+# on wall blocks at y 6 so that the block above each painting is the roof. 1.6.4's PaintingRenderer.applyBrightness lights a tile from the cell in front of it
+# (the roof's air), the port lit it from the entity's cell (the roof block itself: black). `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=p712_shade
+rustonly=1
+seed=1
+x=14.5
+y=6.0
+z=16.5
+yaw=180
+pitch=0
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=painting 6 6 8 dir=0 motive=Kebab
+e2=painting 8 6 8 dir=0 motive=Aztec
+e3=painting 12 6 8 dir=0 motive=Kebab
+e4=painting 14 6 8 dir=0 motive=Aztec
+e5=painting 18 6 8 dir=0 motive=Pool
+e6=painting 22 6 8 dir=0 motive=Courbet
