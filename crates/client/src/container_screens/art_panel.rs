@@ -1,6 +1,6 @@
 //! ART-UI-VANILLA: the panel of the Easel and the Disc Lathe and their player inventory part, drawn from vanilla's own container texture (`generic_54.png`),
 //! so the inventory and the hotbar look exactly like a chest's: the vanilla background with its rounded corners and bevels, the 18 px slot frames, the 4 px gap
-//! between the inventory and the hotbar, and the "Inventory" label.
+//! between the inventory and the hotbar. The "Inventory" label of the chest is not drawn (ART-UI-NO-INV-LABEL, user 2026-11-06).
 //!
 //! The panel is wider than vanilla's 176 (the top part holds the canvas, the waveform, the pickers), so it is cut out of the texture and its flat parts
 //! stretched:
@@ -97,15 +97,22 @@ pub fn render_panel(ctx: &mut Ctx, st: &ContainerState, width: i32, height: i32)
     }
 }
 
-/// "Inventory" at (8, height - 96 + 2) of the vanilla part (vanilla's colour 4210752), in the language's words.
-pub fn render_inventory_label(ctx: &mut Ctx, width: i32, height: i32) {
-    let t = ctx.lang.translate("container.inventory");
-    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &t, inventory_offset(width) + 8, height - STRIP + 2, 4210752, false);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ART-UI-NO-INV-LABEL: neither art screen draws the "Inventory" label (the language key is read by no code of the two screens or this panel). The GUI
+    /// code has no seam to capture the text a screen draws, so this checks the sources; vanilla's screens (chest, crafting table, ...) keep their label.
+    #[test]
+    fn the_art_screens_draw_no_inventory_label() {
+        let key = ["container", ".inventory"].concat();
+        let call = ["render_inventory", "_label"].concat();
+        for (name, src) in [("art_panel", include_str!("art_panel.rs")), ("easel", include_str!("easel.rs")), ("disc_lathe", include_str!("disc_lathe.rs"))] {
+            assert!(!src.contains(&key), "{name} reads the label's language key");
+            assert!(!src.contains(&call), "{name} draws the label");
+        }
+        assert!(include_str!("chest.rs").contains(&key), "vanilla's chest keeps its label");
+    }
 
     /// The destinations cover the panel exactly once (no gap, no overlap, so no seam), for both screens' sizes and vanilla's own.
     #[test]

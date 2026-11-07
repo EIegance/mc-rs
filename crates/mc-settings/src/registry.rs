@@ -1012,6 +1012,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_witch_sounds", BackportFixes, "Witch Sounds", "Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them.")
         .apply(Live)
         .at(U::Backports, "Fixes"),
+    bp("bp_witch_spawn", BackportFixes, "Witch Spawns", "Witches spawn in the overworld as an uncommon hostile mob, as in modern Minecraft.")
+        .integrated("bp-witch-spawn")
+        .at(U::Backports, "Fixes"),
     bp("bp_hoe_speed", BackportFixes, "Hoe Speeds", "Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it.")
         .integrated("bp-hoe-speed")
         .at(U::Backports, "Fixes"),

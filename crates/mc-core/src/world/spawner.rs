@@ -547,7 +547,12 @@ impl World {
             // (WG-F1) the column biome is a custom surface biome: its own lists
             surface
         } else {
-            spawn_entries(category, biome)
+            let mut entries = spawn_entries(category, biome);
+            // `bp_witch_spawn`: an uncommon witch in the overworld's monster list
+            if category == Category::Monster && self.dimension == 0 && self.backports.is(mc_backports::Feature::WitchSpawn) {
+                crate::bp_ext::witch_spawn::add_witch(&mut entries, biome);
+            }
+            entries
         };
         // (ST-5) the content packs' variants join the list; a world without variants never gets here
         let mut entries = entries;
@@ -1022,5 +1027,87 @@ mod deep_cap_tests {
         w.simulation_distance = 1;
         let (core, high, deep) = pass(&mut w, vec![(1000.5, -60.0, 1000.5)]);
         assert_eq!((core, high, deep), (0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod witch_spawn_tests {
+    //! `bp_witch_spawn`: the overworld's monster list has the witch at weight 1 with the switch on, and is the vanilla list with it off.
+    use super::*;
+    use mc_backports::{Backports, Feature};
+
+    fn world(on: bool, dimension: i32) -> World {
+        let mut w = World::new(true);
+        w.dimension = dimension;
+        w.backports = if on { Backports::none().with(Feature::WitchSpawn, true) } else { Backports::none() };
+        w.seed_unpinned(11);
+        let mut c = Chunk::empty(0, 0);
+        c.biomes.iter_mut().for_each(|b| *b = 1);
+        w.chunks.insert((0, 0), c);
+        w
+    }
+
+    /// The names (with weights) one position can pick: found by many picks.
+    fn picks(w: &mut World, n: usize) -> std::collections::BTreeMap<&'static str, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for _ in 0..n {
+            *m.entry(w.pick_spawn_entry(Category::Monster, 1, 70, 1).expect("an entry").0).or_insert(0) += 1;
+        }
+        m
+    }
+
+    #[test]
+    fn the_list_has_the_witch_at_weight_one_with_the_switch_and_is_vanilla_without() {
+        // the pick (`WeightedPicker`) draws one `World.random` int below the total: 52 with the witch, 51 without
+        let vanilla = super::spawn_entries(Category::Monster, 1);
+        assert!(!vanilla.iter().any(|e| e.0 == "Witch"));
+        let mut off = world(false, 0);
+        assert!(!picks(&mut off, 3000).contains_key("Witch"));
+        // a seeded run with it off is the vanilla run: the same picks as another world with no backports at all
+        let (mut a, mut b) = (world(false, 0), world(false, 0));
+        for _ in 0..200 {
+            assert_eq!(a.pick_spawn_entry(Category::Monster, 1, 70, 1), b.pick_spawn_entry(Category::Monster, 1, 70, 1));
+        }
+        let mut on = world(true, 0);
+        let mut total = 0;
+        for e in vanilla.iter().chain(std::iter::once(&("Witch", 1, 1, 1))) {
+            total += e.1;
+        }
+        assert_eq!(total, vanilla.iter().map(|e| e.1).sum::<i32>() + 1);
+        let n = 20_000;
+        let counts = picks(&mut on, n);
+        let witches = counts["Witch"] as f64;
+        let expect = n as f64 / total as f64;
+        assert!((witches - expect).abs() < expect * 0.25, "witches {witches}, expected about {expect}");
+        // the common mobs keep their share (10 of 52)
+        for name in ["Zombie", "Skeleton", "Creeper", "Spider"] {
+            let c = counts[name] as f64;
+            let want = n as f64 * 10.0 / total as f64;
+            assert!((c - want).abs() < want * 0.1, "{name}: {c} vs {want}");
+        }
+    }
+
+    #[test]
+    fn no_witch_in_the_nether_the_end_or_on_a_mushroom_island() {
+        // the Nether and the End are other dimensions (their biomes 8 and 9)
+        for (dim, biome) in [(-1, 8), (1, 9), (0, 14), (0, 15)] {
+            let mut w = world(true, dim);
+            w.chunks.get_mut(&(0, 0)).unwrap().biomes.iter_mut().for_each(|b| *b = biome);
+            for _ in 0..2000 {
+                if let Some(e) = w.pick_spawn_entry(Category::Monster, 1, 70, 1) {
+                    assert_ne!(e.0, "Witch", "dimension {dim} biome {biome}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_creature_list_never_gets_a_witch() {
+        let mut w = world(true, 0);
+        for _ in 0..500 {
+            if let Some(e) = w.pick_spawn_entry(Category::Creature, 1, 70, 1) {
+                assert_ne!(e.0, "Witch");
+            }
+        }
     }
 }

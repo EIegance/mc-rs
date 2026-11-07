@@ -362,11 +362,10 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, _player: &SharedPla
     fill(ctx, x + 9, y + 95, x + 191, y + 108, 0xFF000000);
 }
 
-/// "Easel" at (8, 5), the empty preview's hint, the title field's hint and the status line at (8, 136): red for an error, cut to the width; "Inventory" as vanilla's.
+/// "Easel" at (8, 5), the empty preview's hint, the title field's hint and the status line at (8, 136): red for an error, cut to the width. No "Inventory" label (ART-UI-NO-INV-LABEL).
 pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>) {
     unsafe { gl::Disable(gl::LIGHTING) };
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, title, 8, 5, 4210752, false);
-    super::art_panel::render_inventory_label(ctx, WIDTH, HEIGHT);
     let (line, error, has_picture) = custom_painting::easel(|e| {
         let (l, er) = e.line();
         (l, er, e.rendered.is_some())
@@ -428,7 +427,7 @@ mod tests {
         assert!(in_preview(PREVIEW.0, PREVIEW.1) && !in_preview(PREVIEW.0 - 1, PREVIEW.1) && !in_preview(PREVIEW.0 + PREVIEW.2, PREVIEW.1));
     }
 
-    /// The player's slots are vanilla's (shared with the Disc Lathe), the panel's top part is clear of the "Inventory" label, and nothing of the top part
+    /// The player's slots are vanilla's (shared with the Disc Lathe), the panel's top part is clear of the strip where vanilla draws its "Inventory" label (this screen draws none), and nothing of the top part
     /// reaches into vanilla's 96 rows.
     #[test]
     fn the_inventory_part_is_vanillas_and_the_top_part_ends_above_it() {
@@ -439,7 +438,7 @@ mod tests {
         for i in 0..3 {
             assert!(slot_pos(i).1 + 17 <= top, "slot {i}");
         }
-        // the Paint button, the title field's backdrop and the status line (8 px tall at 136) end above the label
+        // the Paint button, the title field's backdrop and the status line (8 px tall at 136) end above the inventory part
         assert!(136 + 8 <= top);
         const { assert!(HEIGHT <= 240) };
     }

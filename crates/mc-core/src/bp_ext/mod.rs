@@ -26,6 +26,7 @@ pub mod stonecutter;
 pub mod stats;
 pub mod tempt;
 pub mod tools;
+pub mod witch_spawn;
 
 /// Sets the process-wide switches of the backports whose items and recipes are read where no world is at hand (the huge mushroom and sponge subtypes,
 /// the fishing enchantments): the server calls it when it starts with its set, a client with the set its server announced (and with none when it joins a
