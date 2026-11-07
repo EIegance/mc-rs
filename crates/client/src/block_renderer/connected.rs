@@ -750,4 +750,86 @@ mod tests {
         let p = |v: &[u32]| [f32::from_bits(v[0]) as f64, f32::from_bits(v[1]) as f64, f32::from_bits(v[2]) as f64];
         outwards(data.chunks(32).map(|q| [p(&q[0..8]), p(&q[8..16]), p(&q[16..24]), p(&q[24..32])]).collect(), "water");
     }
+
+    /// An atlas with `iron_bars`, its 47 tiles, `glass_pane_top` and `missingno`, as stitched with `level`.
+    fn bars_atlas(level: CtmLevel) -> Atlas {
+        let mut names = vec!["iron_bars".to_string()];
+        names.extend(ctm::valid_keys().into_iter().map(|k| ctm::variant_name("iron_bars", k)));
+        names.push("glass_pane_top".into());
+        names.push("missingno".into());
+        let sprites = names.iter().enumerate().map(|(i, n)| Sprite::test_sprite_uv(n, (i as i32 % 16) * 4, (i as i32 / 16) * 4, 4, 64, 64)).collect();
+        let mut a = Atlas::test_atlas(64, 64, sprites);
+        a.ctm = level;
+        a
+    }
+
+    /// The iron bars tiles the wall quads of the bars (id 101) of `cells` ((x, y, z), id) at `at` use, with the vertices each has (the top and bottom
+    /// strips use the plain `iron_bars` sprite and are left out), meshed with the pane post switch `post`.
+    fn bars_tiles(level: CtmLevel, cells: &[((i32, i32, i32), i32)], at: (i32, i32, i32), post: bool) -> std::collections::BTreeMap<String, usize> {
+        let (a, c) = (bars_atlas(level), colors());
+        let w = world_of(&cells.iter().map(|&(p, id)| (p, id, 0)).collect::<Vec<_>>());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        let b = mc_backports::Backports::none().with(mc_backports::Feature::PanePost, post);
+        mc_core::bp_ext::render::scoped(b, || assert!(r.tesselate_in_world(101, at.0, at.1, at.2)));
+        let mut m = used(&a, &r.tess.take().data);
+        m.retain(|k, _| k.contains("_ctm_"));
+        m
+    }
+
+    fn tile(k: u8) -> String {
+        ctm::variant_name("iron_bars", k)
+    }
+
+    /// CTM-BARS: a column of iron bars standing free (posts) is one column: each block's four sides take the tile with its up / down sides joined.
+    #[test]
+    fn a_column_of_bar_posts_is_joined_up_and_down() {
+        let col: Vec<_> = (0..3).map(|y| ((0, y, 0), 101)).collect();
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &col, (0, 1, 0), true), [(tile(ctm::UP | ctm::DOWN), 16)].into_iter().collect());
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &col, (0, 0, 0), true), [(tile(ctm::UP), 16)].into_iter().collect());
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &col, (0, 2, 0), true), [(tile(ctm::DOWN), 16)].into_iter().collect());
+        // a lone post, or the option off: the plain sprite
+        assert!(bars_tiles(CtmLevel::GlassPanes, &col[..1], (0, 0, 0), true).is_empty());
+        assert!(bars_tiles(CtmLevel::Off, &col, (0, 1, 0), true).is_empty());
+    }
+
+    /// CTM-BARS: a column of bars in the gap of a stone wall (arms to both sides) is joined up and down on both of its wall quads' faces.
+    #[test]
+    fn a_column_of_bars_in_a_wall_gap_is_joined_up_and_down() {
+        let mut cells: Vec<((i32, i32, i32), i32)> = (0..3).map(|y| ((0, y, 0), 101)).collect();
+        cells.extend((0..3).flat_map(|y| [((-1, y, 0), 1), ((1, y, 0), 1)]));
+        for post in [false, true] {
+            assert_eq!(bars_tiles(CtmLevel::GlassPanes, &cells, (0, 1, 0), post), [(tile(ctm::UP | ctm::DOWN), 8)].into_iter().collect(), "post {post}");
+            assert_eq!(bars_tiles(CtmLevel::GlassPanes, &cells, (0, 2, 0), post), [(tile(ctm::DOWN), 8)].into_iter().collect(), "post {post}");
+        }
+    }
+
+    /// CTM-BARS: a run of bars along x is joined left and right (the tile's left edge is where the quad's u_min is), a run of two high up and down too,
+    /// and the corner of an L joins each plane's arm.
+    #[test]
+    fn a_run_of_bars_and_its_corner_are_joined_along_the_run() {
+        let run: Vec<_> = (0..3).map(|x| ((x, 0, 0), 101)).collect();
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &run, (1, 0, 0), true), [(tile(ctm::LEFT | ctm::RIGHT), 8)].into_iter().collect());
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &run, (0, 0, 0), true), [(tile(ctm::RIGHT), 4), (tile(ctm::LEFT), 4)].into_iter().collect());
+        // two rows: the middle of the lower row joins on three sides
+        let wall: Vec<_> = (0..3).flat_map(|x| (0..2).map(move |y| ((x, y, 0), 101))).collect();
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &wall, (1, 0, 0), true), [(tile(ctm::LEFT | ctm::RIGHT | ctm::UP), 8)].into_iter().collect());
+        // the L: bars at (0,0,0), (1,0,0) and (0,0,1): the corner has an east arm and a south arm, each joined along its run
+        let l = [((0, 0, 0), 101), ((1, 0, 0), 101), ((0, 0, 1), 101)];
+        assert_eq!(bars_tiles(CtmLevel::GlassPanes, &l, (0, 0, 0), true), [(tile(ctm::RIGHT), 8), (tile(ctm::LEFT), 8)].into_iter().collect());
+    }
+
+    /// CTM-BARS: clear glass panes in a column are joined too (the post), and the pane's tiles are the glass tiles.
+    #[test]
+    fn a_column_of_glass_pane_posts_takes_the_glass_tiles() {
+        let (a, c) = (atlas(CtmLevel::GlassPanes), colors());
+        let w = world_of(&(0..3).map(|y| ((0, y, 0), 102, 0)).collect::<Vec<_>>());
+        let mut r = BlockRenderer::new(&w, &a, &c, true, 0);
+        r.tess.begin();
+        let b = mc_backports::Backports::none().with(mc_backports::Feature::PanePost, true);
+        mc_core::bp_ext::render::scoped(b, || assert!(r.tesselate_in_world(102, 0, 1, 0)));
+        let mut m = used(&a, &r.tess.take().data);
+        m.retain(|k, _| k.starts_with("glass") && k != "glass_pane_top");
+        assert_eq!(m, [(ctm::variant_name("glass", ctm::UP | ctm::DOWN), 16)].into_iter().collect());
+    }
 }

@@ -805,53 +805,13 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let var57 = self.pane_connects_to(id, self.world.get_block(x + 1, y, z));
         let var58 = self.should_render_face(id, x, y + 1, z, 1);
         let var59 = self.should_render_face(id, x, y - 1, z, 0);
-        // `bp_pane_post`: a pane or bar with nothing beside it is a post (7/16 .. 9/16), its sides full height; the top and bottom from the pane's top strip
-        if id != 202 && !var54 && !var55 && !var56 && !var57 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost) {
-            let (su0, su1) = (var64.get_u(7.0) as f64, var64.get_u(9.0) as f64);
-            let (sv0, sv1) = (var64.v_min() as f64, var64.v_max() as f64);
-            let (tv0, tv1) = (var65.get_v(7.0) as f64, var65.get_v(9.0) as f64);
-            let (x0, x1, z0, z1) = (var46, var48, var50, var52);
-            // The top and bottom strips sit 0.005 beyond the block (the block above or below may be a pane with a strip there). The sides run up to
-            // them, so the strip's edges are the sides' edges (shared vertices, no seam; the sides' texture is not stretched by it).
-            let (top, bottom) = (yd + 1.0 + if var58 { POST_STRIP_LIFT } else { 0.0 }, yd - if var59 { POST_STRIP_LIFT } else { 0.0 });
-            // south (+z), north (-z), east (+x), west (-x); each quad faces out
-            self.tess.vertex_uv(x0, top, z1, su0, sv0);
-            self.tess.vertex_uv(x0, bottom, z1, su0, sv1);
-            self.tess.vertex_uv(x1, bottom, z1, su1, sv1);
-            self.tess.vertex_uv(x1, top, z1, su1, sv0);
-            self.tess.vertex_uv(x1, top, z0, su0, sv0);
-            self.tess.vertex_uv(x1, bottom, z0, su0, sv1);
-            self.tess.vertex_uv(x0, bottom, z0, su1, sv1);
-            self.tess.vertex_uv(x0, top, z0, su1, sv0);
-            self.tess.vertex_uv(x1, top, z1, su0, sv0);
-            self.tess.vertex_uv(x1, bottom, z1, su0, sv1);
-            self.tess.vertex_uv(x1, bottom, z0, su1, sv1);
-            self.tess.vertex_uv(x1, top, z0, su1, sv0);
-            self.tess.vertex_uv(x0, top, z0, su0, sv0);
-            self.tess.vertex_uv(x0, bottom, z0, su0, sv1);
-            self.tess.vertex_uv(x0, bottom, z1, su1, sv1);
-            self.tess.vertex_uv(x0, top, z1, su1, sv0);
-            if var58 {
-                self.tess.vertex_uv(x1, top, z1, var26, tv1);
-                self.tess.vertex_uv(x1, top, z0, var26, tv0);
-                self.tess.vertex_uv(x0, top, z0, var24, tv0);
-                self.tess.vertex_uv(x0, top, z1, var24, tv1);
-            }
-            if var59 {
-                self.tess.vertex_uv(x0, bottom, z1, var24, tv1);
-                self.tess.vertex_uv(x0, bottom, z0, var24, tv0);
-                self.tess.vertex_uv(x1, bottom, z0, var26, tv0);
-                self.tess.vertex_uv(x1, bottom, z1, var26, tv1);
-            }
-            return true;
-        }
         // The wall quads' texture coordinates `(u at the left, at the middle, at the right, v at the top, at the bottom)` of the tile the quad
         // is drawn with: the pane texture, or (EXT-CTM, `connected_textures=glass+panes`) the tile whose border is dropped where the
         // neighbouring pane in the quad's plane is the same block. `a`: the tile for a quad whose left edge is on the west (x plane) or north
         // (z plane) side, `b`: on the east or south side; vanilla draws each plane's two quads mirrored, and the groups below pick the one whose
         // left edge is where the quad's u_min is.
         let uv = |s: &Sprite| (s.u_min() as f64, s.get_u(8.0) as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
-        let (xa, xb, za, zb) = if self.forced_sprite.is_none() && (self.ctm >= crate::ctm::CtmLevel::GlassPanes || self.atlas.pack_ctm.is_some()) {
+        let (sxa, sxb, sza, szb): (&Sprite, &Sprite, &Sprite, &Sprite) = if self.forced_sprite.is_none() && (self.ctm >= crate::ctm::CtmLevel::GlassPanes || self.atlas.pack_ctm.is_some()) {
             let up = (0, 1, 0);
             let (w, e, n, so) = ((-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1));
             // (EXT-CTM: a resource pack's rule for the quad's face first - the quad with its left edge on the west faces south, on the east north,
@@ -866,11 +826,53 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     var64
                 }
             };
-            (uv(tile(3, w)), uv(tile(2, e)), uv(tile(4, n)), uv(tile(5, so)))
+            (tile(3, w), tile(2, e), tile(4, n), tile(5, so))
         } else {
-            let t = uv(var64);
-            (t, t, t, t)
+            (var64, var64, var64, var64)
         };
+        let (xa, xb, za, zb) = (uv(sxa), uv(sxb), uv(sza), uv(szb));
+        // `bp_pane_post`: a pane or bar with nothing beside it is a post (7/16 .. 9/16), its sides full height; the top and bottom from the pane's top strip
+        if id != 202 && !var54 && !var55 && !var56 && !var57 && mc_core::bp_ext::render::is(mc_backports::Feature::PanePost) {
+            // (EXT-CTM: each side takes the tile of its own face, so a column of posts is joined where the block above / below is the same pane or bar;
+            // the sides are alone in their plane, so the tile has only its up / down sides joined)
+            let side = |t: &Sprite| (t.get_u(7.0) as f64, t.get_u(9.0) as f64, t.v_min() as f64, t.v_max() as f64);
+            let ((a0, a1, av0, av1), (b0, b1, bv0, bv1), (c0, c1, cv0, cv1), (d0, d1, dv0, dv1)) = (side(sxa), side(sxb), side(szb), side(sza));
+            let (tv0, tv1) = (var65.get_v(7.0) as f64, var65.get_v(9.0) as f64);
+            let (x0, x1, z0, z1) = (var46, var48, var50, var52);
+            // The top and bottom strips sit 0.005 beyond the block (the block above or below may be a pane with a strip there). The sides run up to
+            // them, so the strip's edges are the sides' edges (shared vertices, no seam; the sides' texture is not stretched by it).
+            let (top, bottom) = (yd + 1.0 + if var58 { POST_STRIP_LIFT } else { 0.0 }, yd - if var59 { POST_STRIP_LIFT } else { 0.0 });
+            // south (+z), north (-z), east (+x), west (-x); each quad faces out
+            self.tess.vertex_uv(x0, top, z1, a0, av0);
+            self.tess.vertex_uv(x0, bottom, z1, a0, av1);
+            self.tess.vertex_uv(x1, bottom, z1, a1, av1);
+            self.tess.vertex_uv(x1, top, z1, a1, av0);
+            self.tess.vertex_uv(x1, top, z0, b0, bv0);
+            self.tess.vertex_uv(x1, bottom, z0, b0, bv1);
+            self.tess.vertex_uv(x0, bottom, z0, b1, bv1);
+            self.tess.vertex_uv(x0, top, z0, b1, bv0);
+            self.tess.vertex_uv(x1, top, z1, c0, cv0);
+            self.tess.vertex_uv(x1, bottom, z1, c0, cv1);
+            self.tess.vertex_uv(x1, bottom, z0, c1, cv1);
+            self.tess.vertex_uv(x1, top, z0, c1, cv0);
+            self.tess.vertex_uv(x0, top, z0, d0, dv0);
+            self.tess.vertex_uv(x0, bottom, z0, d0, dv1);
+            self.tess.vertex_uv(x0, bottom, z1, d1, dv1);
+            self.tess.vertex_uv(x0, top, z1, d1, dv0);
+            if var58 {
+                self.tess.vertex_uv(x1, top, z1, var26, tv1);
+                self.tess.vertex_uv(x1, top, z0, var26, tv0);
+                self.tess.vertex_uv(x0, top, z0, var24, tv0);
+                self.tess.vertex_uv(x0, top, z1, var24, tv1);
+            }
+            if var59 {
+                self.tess.vertex_uv(x0, bottom, z1, var24, tv1);
+                self.tess.vertex_uv(x0, bottom, z0, var24, tv0);
+                self.tess.vertex_uv(x1, bottom, z0, var26, tv0);
+                self.tess.vertex_uv(x1, bottom, z1, var26, tv1);
+            }
+            return true;
+        }
         if id == 202 {
             // BP-11: the stained pane is two pixels thick, with no two quads in one plane (`stained_pane.rs`); a pane with nothing beside it is the post
             // (`bp_pane_post`) or, with the switch off, the cross of 1.6.4

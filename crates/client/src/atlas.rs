@@ -567,7 +567,13 @@ fn ctm_variants(sprites: &[Sprite], level: crate::ctm::CtmLevel) -> Vec<Sprite> 
                 u_max: 0.0,
                 v_min: 0.0,
                 v_max: 0.0,
-                frames: vec![if crate::ctm::is_filled(base) { crate::ctm::make_variant_filled(&s.frames[0], s.width, k) } else { crate::ctm::make_variant(&s.frames[0], s.width, k) }],
+                frames: vec![if crate::ctm::is_filled(base) {
+                    crate::ctm::make_variant_filled(&s.frames[0], s.width, k)
+                } else if crate::ctm::is_grille(base) {
+                    crate::ctm::make_variant_grille(&s.frames[0], s.width, k)
+                } else {
+                    crate::ctm::make_variant(&s.frames[0], s.width, k)
+                }],
                 frame_order: Vec::new(),
                 anim: None,
                 flip_h: false,

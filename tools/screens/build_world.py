@@ -1749,6 +1749,29 @@ def world_ctmedge():
 WORLDS["ctmedge"] = (world_ctmedge, (8, 4, 6))
 
 
+def world_ctmbars():
+    """CTM-BARS (2026-11-06, `tools/scripts/ctm_bars_shots.py`): a stone brick backdrop (x 6..44, z 14, y 4..12) and in front of it, in a row along x at
+    z 11: a column of 6 iron bars standing free (x 10: a post, nothing beside it), a column in a gap of a stone brick wall (x 16, wall x 14..18 at z 11,
+    y 4..9), a column against the backdrop (x 22, z 13), a run of 6 x 2 bars with a corner (x 26..31, z 11, y 4..5, then z 11..13 at x 31), a column
+    of glass panes (x 36), a column of iron bars next to a column of glass panes in a stone gap (x 40..42)."""
+    w = World()
+    w.fill(6, 4, 14, 44, 12, 14, 98)
+    w.fill(10, 4, 11, 10, 9, 11, 101)
+    w.fill(14, 4, 11, 18, 9, 11, 98)
+    w.fill(16, 4, 11, 16, 9, 11, 101)
+    w.fill(22, 4, 13, 22, 9, 13, 101)
+    w.fill(26, 4, 11, 31, 5, 11, 101)
+    w.fill(31, 4, 12, 31, 5, 13, 101)
+    w.fill(36, 4, 11, 36, 9, 11, 102)
+    w.fill(39, 4, 11, 43, 9, 11, 98)
+    w.fill(40, 4, 11, 40, 9, 11, 101)
+    w.fill(42, 4, 11, 42, 9, 11, 102)
+    return w
+
+
+WORLDS["ctmbars"] = (world_ctmbars, (12, 4, 6))
+
+
 def _mob():
     return dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
                 PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))

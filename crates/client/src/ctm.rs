@@ -4,7 +4,8 @@
 //! or a bar next to the same pane or bar does the same where they join. The textures are made here from the vanilla ones when the block atlas is
 //! stitched (no image asset): of a tile (`glass`, `iron_bars`) the border ring on each connected side is made fully transparent (the interior, the
 //! streaks, stays), and where two connected sides meet but the diagonal neighbour is not connected, the corner pixel keeps the border (the "inner
-//! corner" dot of the 47-tile set). Only the outer boundary of a whole glass area keeps its frame, as in OptiFine / CTM-mod glass. The tiles are sprites named `<base>_ctm_<key>` (see [`variant_name`]) that the atlas holds only while the option is on, so
+//! corner" dot of the 47-tile set). The iron bars are the exception ([`make_variant_grille`]): their bars run to the tile's edge and have no frame, so
+//! a joined border pixel there is the pixel inside it, not clear (a clear one cut every bar at each joint). Only the outer boundary of a whole glass area keeps its frame, as in OptiFine / CTM-mod glass. The tiles are sprites named `<base>_ctm_<key>` (see [`variant_name`]) that the atlas holds only while the option is on, so
 //! with `connected_textures=off` the atlas, the meshes and the picture are the original's.
 //!
 //! The mesher (`block_renderer.rs`, shared by both renderers) picks the tile of a face from the neighbours: [`key`] turns the eight neighbours in
@@ -100,7 +101,20 @@ pub fn variant_name(base: &str, k: u8) -> String {
 /// carry on the line of the unconnected side (the neighbouring pixel of that line); where two connected sides meet the corner is transparent too,
 /// unless the diagonal neighbour is not connected: then the original corner pixel stays (the inner-corner dot).
 pub fn make_variant(src: &[u32], w: i32, k: u8) -> Vec<u32> {
-    make_variant_with(src, w, k, false)
+    make_variant_with(src, w, k, Mode::Clear)
+}
+
+/// Whether the sprite `base` is a grille (iron bars: vertical bars and rungs that run to the tile's edge, no frame): its tiles are made with
+/// [`make_variant_grille`].
+pub fn is_grille(base: &str) -> bool {
+    base == "iron_bars"
+}
+
+/// The tile `k` of a grille (iron bars): a joined border pixel is the pixel just inside the border (the band mirrored about its inner edge) instead
+/// of clear. A bar that runs to the edge of the tile (the vertical bars, the end of a rung) then goes on across the joint; a clear border would cut
+/// every bar and rung there, so a column or a run of bars would read as separate boxes (CTM-BARS, user 2026-11-06). A tile with a frame loses it.
+pub fn make_variant_grille(src: &[u32], w: i32, k: u8) -> Vec<u32> {
+    make_variant_with(src, w, k, Mode::Mirror)
 }
 
 /// Whether the sprite `base` is a filled tint (a stained glass colour: a translucent colour over the whole face, with a border ring) rather than
@@ -113,7 +127,7 @@ pub fn is_filled(base: &str) -> bool {
 /// border instead of going transparent (which would leave a clear line between two blocks of the same colour). The interior and the border of the
 /// unconnected sides are the sprite's own.
 pub fn make_variant_filled(src: &[u32], w: i32, k: u8) -> Vec<u32> {
-    make_variant_with(src, w, k, true)
+    make_variant_with(src, w, k, Mode::Fill)
 }
 
 /// The background of a filled tint: the pixel value that most of the interior (inside the border ring) has, when it is at least half of it. The 1.12
@@ -132,7 +146,19 @@ pub fn flat_background(src: &[u32], w: i32, b: i32) -> Option<u32> {
     (n * 2 >= total).then_some(v)
 }
 
-fn make_variant_with(src: &[u32], w: i32, k: u8, fill: bool) -> Vec<u32> {
+/// What a joined border pixel becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Clear glass and panes: transparent.
+    Clear,
+    /// Stained glass: the tint.
+    Fill,
+    /// Iron bars: the pixel just inside the border.
+    Mirror,
+}
+
+fn make_variant_with(src: &[u32], w: i32, k: u8, mode: Mode) -> Vec<u32> {
+    let fill = mode == Mode::Fill;
     assert_eq!(src.len(), (w * w) as usize, "a square tile");
     let b = (w / 16).max(1);
     // the pixel of the unconnected line that a corner pixel carries on: the band's own pixel next to the corner, mirrored about the band's inner edge
@@ -143,7 +169,11 @@ fn make_variant_with(src: &[u32], w: i32, k: u8, fill: bool) -> Vec<u32> {
     // (a removed border pixel: clear, or the tint of the nearest pixel inside the border; where the tint has a flat background the pixel is that
     // background, so a streak pixel next to the border is not copied into the border: two blocks side by side would show it two pixels wide)
     let gone = |px: i32, py: i32| -> u32 {
-        if !fill {
+        if mode == Mode::Mirror {
+            // (each coordinate that is in a border band goes to the pixel inside the band)
+            let m = |p: i32| if p < b { along_left(p) } else if p >= w - b { along_right(p) } else { p };
+            src[(m(py) * w + m(px)) as usize]
+        } else if !fill {
             0
         } else if let Some(bg) = background {
             bg
@@ -536,5 +566,69 @@ mod tests {
             assert_eq!(CtmLevel::parse(l.as_str()), Some(l));
         }
         assert!(CtmLevel::Off < CtmLevel::Pack && CtmLevel::Pack < CtmLevel::Glass && CtmLevel::Glass < CtmLevel::GlassPanes);
+    }
+
+    /// The vanilla 1.6.4 `iron_bars` texture (alpha, # opaque): three vertical bars and three rungs, all running to the tile's edge, with no frame.
+    const BARS: [&str; 16] = [
+        "..##...##...##..", "..##...##...##..", "..#######...##..", "..#######...##..", "..##...##...##..", "..##...##...##..", "..##...##...##..", "####...##...####",
+        "####...##...####", "..##...##...##..", "..##...##...##..", "..##...##...##..", "..##...#######..", "..##...#######..", "..##...##...##..", "..##...##...##..",
+    ];
+
+    fn bars() -> Vec<u32> {
+        BARS.iter().flat_map(|row| row.chars().map(|c| if c == '#' { 0xff80_8080u32 } else { 0 })).collect()
+    }
+
+    /// CTM-BARS (user 2026-11-06: "connected textures doesn't look right on iron bars, they aren't connected"): the border of a joined side of the bars is
+    /// not cleared (that cut every vertical bar and every rung at each joint, so a column read as separate boxes). The bars of the vanilla texture run to
+    /// the tile's edge, so every tile of the 47 is the texture itself: the vertical bars go on over a joint above / below, the rungs over a joint at the
+    /// sides, and a corner keeps both.
+    #[test]
+    fn the_tiles_of_the_vanilla_bars_are_the_texture_itself_so_bars_and_rungs_run_across_every_joint() {
+        let t = bars();
+        for k in valid_keys() {
+            assert_eq!(make_variant_grille(&t, 16, k), t, "key {k:02x}");
+        }
+        // (the clear border cuts them: the vertical bars' top and bottom pixels, the rung ends)
+        let cleared = make_variant(&t, 16, UP | DOWN | LEFT | RIGHT);
+        assert_ne!(cleared, t);
+        // a vertical join: each vertical bar is opaque in the top and bottom rows
+        let v = make_variant_grille(&t, 16, UP | DOWN);
+        for x in [2, 3, 7, 8, 12, 13] {
+            assert!(v[x] != 0 && v[15 * 16 + x] != 0, "the vertical bar at column {x} is cut");
+        }
+        // a horizontal join: the middle rung is opaque at both edges of the tile
+        let h = make_variant_grille(&t, 16, LEFT | RIGHT);
+        for y in [7, 8] {
+            assert!(h[y * 16] != 0 && h[y * 16 + 15] != 0, "the rung at row {y} is cut");
+        }
+        // an L corner (left and down joined, the diagonal not): both stay
+        let c = make_variant_grille(&t, 16, LEFT | DOWN | DOT_DL);
+        assert!(c[7 * 16] != 0 && c[15 * 16 + 7] != 0);
+    }
+
+    /// A grille with a frame (a resource pack's bars): a joined side loses the frame, taking the pixel just inside it (never clear), and the other sides
+    /// keep it.
+    #[test]
+    fn a_framed_grille_loses_its_frame_on_a_joined_side_and_is_never_clear() {
+        let t = tile();
+        for k in valid_keys() {
+            let v = make_variant_grille(&t, 16, k);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let joined = (x == 0 && k & LEFT != 0) || (x == 15 && k & RIGHT != 0) || (y == 0 && k & UP != 0) || (y == 15 && k & DOWN != 0);
+                    let dot = [(0, 0, DOT_UL), (15, 0, DOT_UR), (0, 15, DOT_DL), (15, 15, DOT_DR)].iter().any(|&(dx, dy, bit)| (x, y) == (dx, dy) && k & bit != 0);
+                    // (a joined side's pixel is the one just inside the border on that axis; the other axis stays; a dot keeps the corner)
+                    let mx = if x == 0 && k & LEFT != 0 { 1 } else if x == 15 && k & RIGHT != 0 { 14 } else { x };
+                    let my = if y == 0 && k & UP != 0 { 1 } else if y == 15 && k & DOWN != 0 { 14 } else { y };
+                    if joined && !dot {
+                        assert_eq!(at(&v, x, y), at(&t, mx, my), "key {k:02x}: ({x}, {y})");
+                        assert_ne!(at(&v, x, y), 0, "key {k:02x}: ({x}, {y}) is clear");
+                    } else {
+                        assert_eq!(at(&v, x, y), at(&t, x, y), "key {k:02x}: ({x}, {y})");
+                    }
+                }
+            }
+        }
+        assert!(is_grille("iron_bars") && !is_grille("glass") && !is_grille("bp_glass_red"));
     }
 }
