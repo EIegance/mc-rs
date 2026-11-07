@@ -1709,10 +1709,9 @@ mod tests {
         assert_eq!(ent_frame(&src, EYE, &[under, above]), [false, false]);
         // switched off: the full proof, every ask
         let before = src.lookups.get();
-        let q = Query::new(&src, EYE).with_ent_cheap(false);
-        assert!(!q.entity_proof(under) && src.lookups.get() > before);
+        assert!(!Query::new(&src, EYE).with_ent_cheap(false).entity_proof(under) && src.lookups.get() > before);
         let before = src.lookups.get();
-        assert!(!q.entity_proof(under) && src.lookups.get() > before);
+        assert!(!Query::new(&src, EYE).with_ent_cheap(false).entity_proof(under) && src.lookups.get() > before);
         // a source without an epoch never keeps anything, but its proofs are cheap all the same
         let plain = Walked(Grid::new(), vec![]);
         let q = Query::new(&plain, EYE).with_ent_cheap(true);
