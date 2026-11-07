@@ -49,6 +49,15 @@ fn build_the_scene() {
                     w.set_block_with_metadata(x, -100, z0 + 5, 89, 0, 3);
                 }
             }
+            // the light by hand (the server's engine only runs for a player in the world): brightest at the glowstones, 10 .. 15 along the tunnel
+            for x in -7..=191 {
+                for z in z0 - 4..=z0 + 4 {
+                    for y in y_floor + 1..y_roof {
+                        let near = (x.rem_euclid(6)).min(6 - x.rem_euclid(6));
+                        w.set_light(mc_core::world::LightType::Block, x, y, z, 14 - near * 2);
+                    }
+                }
+            }
             // the shaft: the flat dry column nearest the middle of chunks 5..8 x 1..4
             let mut best: Option<(i32, i32, i32, i32)> = None;
             for cx in 5..=8 {
