@@ -124,7 +124,7 @@ Every key of the settings registry: 277 rows on 8 pages, in registry order, one 
 | `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
 | `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
 | `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
-| `be_cheap_culling` | Cheap Chest Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Working out which chests, signs and skulls are hidden behind terrain stops early, and the answer is kept while you stand still; a hidden one may be drawn, and the picture is the same. |
+| `be_cheap_culling` | Cheap Chest Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs and skulls behind terrain costs less and is kept while you stand still; the picture is the same. |
 | **Resolution** | | | | | | | |
 | `non_native_rendering` | Non-Native Rendering | `off` | on / off | `MC_NON_NATIVE_RENDERING` | Live | Saves time | Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply. |
 | `render_scale` | Render Scale | `100` | 25..100% step 5 | `MC_RENDER_SCALE` | Live | Saves time | The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture. |
