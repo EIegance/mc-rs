@@ -25,6 +25,8 @@ struct State {
     look: (f32, f32),
     /// The flight goes out for half of `fly` and comes back.
     back: bool,
+    /// GP-1 R1's seam pictures: with `steady` the aim (`yaw` / `pitch`) holds during the flight too (no swing: a pan along a line).
+    steady: bool,
     /// Ticks the player has stood in the world.
     ticks: i32,
     done: bool,
@@ -62,6 +64,7 @@ fn parse(text: &str) -> State {
         fly_yaw: get("flyyaw", -90.0),
         look: (get("yaw", 0.0) as f32, get("pitch", 0.0) as f32),
         back: get("back", 0.0) != 0.0,
+        steady: get("steady", 0.0) != 0.0,
         ticks: 0,
         done: false,
         synced: false,
@@ -91,8 +94,10 @@ fn pose_at(s: &State, bt: i32) -> Pose {
         let rad = s.fly_yaw.to_radians();
         x = s.sx + (-rad.sin()) * s.speed * k;
         z = s.sz + rad.cos() * s.speed * k;
-        yaw = (s.fly_yaw + 25.0 * (2.0 * std::f64::consts::PI * k / 200.0).sin()) as f32;
-        pitch = (5.0 + 8.0 * (2.0 * std::f64::consts::PI * k / 130.0).sin()) as f32;
+        if !s.steady {
+            yaw = (s.fly_yaw + 25.0 * (2.0 * std::f64::consts::PI * k / 200.0).sin()) as f32;
+            pitch = (5.0 + 8.0 * (2.0 * std::f64::consts::PI * k / 130.0).sin()) as f32;
+        }
     }
     Pose { x, y, z, yaw, pitch }
 }
@@ -140,6 +145,32 @@ mod tests {
         assert!((f.x - 30.0).abs() < 1e-9 && (f.z + 4.0).abs() < 1e-9, "{f:?}");
         let end = pose_at(&s, 10 + 100 + 400);
         assert_eq!((end.x, end.yaw), (10.0, 0.0), "the path ends at the start");
+    }
+
+    #[test]
+    fn a_still_view_and_a_steady_pan_for_the_seam_pictures() {
+        // (GP-1 R1) `yaw` / `pitch` aim the standing camera; `steady` keeps the aim through the flight, so a pan is a line of equal pictures a step apart
+        let s = parse("x=0
+y=90
+z=0
+warm=10
+spin=0
+fly=100
+speed=1
+flyyaw=0
+yaw=-90
+pitch=3
+steady=1
+");
+        let still = pose_at(&s, 0);
+        assert_eq!((still.yaw, still.pitch), (-90.0, 3.0));
+        let (a, b) = (pose_at(&s, 10 + 20), pose_at(&s, 10 + 21));
+        assert_eq!((a.yaw, a.pitch, b.yaw, b.pitch), (-90.0, 3.0, -90.0, 3.0));
+        assert!((b.z - a.z - 1.0).abs() < 1e-9 && b.x == a.x, "one block a tick along flyyaw 0 (+z)");
+        // without the keys: the old path (view 0, 0 while standing, the swing in flight)
+        let old = spec();
+        assert_eq!((pose_at(&old, 3).yaw, pose_at(&old, 3).pitch), (0.0, 0.0));
+        assert_ne!(pose_at(&old, 10 + 100 + 40).yaw, -90.0);
     }
 
     #[test]

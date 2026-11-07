@@ -567,6 +567,8 @@ mod real {
             gpu_timer: std::env::var_os("MC_GPU_TIMER").is_some() || (!offscreen && crate::flight::enabled()),
             want: PresentWant::from_flags(true, uncapped),
         };
+        // (GP-0: the per-pass GPU times ride on the same timestamps: a pair round each native pass, no extra flush)
+        render_vk::emu::gpass::set_enabled(options.gpu_timer);
         let renderer = if offscreen {
             Renderer::new_offscreen(size.0.max(1), size.1.max(1), &options)
         } else {

@@ -76,6 +76,9 @@ pub struct MarkStats {
     /// Marks parked for a column outside the window, parked sections marked when the window reached them.
     pub parked: u64,
     pub unparked: u64,
+    /// GP-1 R1: marks of sections of columns the full detail ring holds back, and those marked later when it let go.
+    pub ringed: u64,
+    pub unringed: u64,
 }
 
 /// The counter rows' names: `#mq_<kind>_<cause>`.
@@ -339,6 +342,10 @@ pub struct MeshQueue {
     skip: Vec<(i32, i32)>,
     /// The loaded columns of the notice being made with sections that hold no block (lean only): `((x, z), mask)`, bit `sy - sy_min`.
     air: Vec<((i32, i32), u64)>,
+    /// GP-1 R1: the full detail ring (`lod_ring`); a mark for a section of a column it `holds` (beyond N + 2 and drawn by the distant terrain) waits in
+    /// `ringed` instead of making a real mesh, and goes into the dirty list when the ring no longer holds the column. None: vanilla's marking.
+    ring: Option<std::sync::Arc<crate::lod_ring::Ring>>,
+    ringed: HashMap<(i32, i32), Vec<(Key, Cause)>>,
     /// The camera of the last `release_settled`.
     cam: (f64, f64, f64),
     /// Where and when the camera was last measured for movement, and until when it counts as moving (`EDGE_HOLD`).
@@ -411,6 +418,8 @@ impl MeshQueue {
             window: None,
             skip: Vec::new(),
             air: Vec::new(),
+            ring: None,
+            ringed: HashMap::default(),
             move_anchor: None,
             moving_until: None,
             cam: (0.0, 0.0, 0.0),
@@ -732,6 +741,11 @@ impl MeshQueue {
             self.retire_air(key);
             return;
         }
+        // (GP-1 R1: the distant terrain draws this column and the ring keeps no real mesh of it; it waits until the ring lets go of the column)
+        if self.ring.as_ref().is_some_and(|r| r.holds(key.0, key.2)) {
+            self.hold(key, cause);
+            return;
+        }
         // (lean marking, a live world: a section outside the window is never drawn, and `setOrigin` drops its mesh when the window reaches it; it waits)
         if self.lean && self.gate.is_some() && self.window.is_some_and(|w| !Self::in_rect(w, key.0, key.2)) && Self::squared_distance(key, self.cam) > 256.0 {
             let now = self.now();
@@ -802,6 +816,61 @@ impl MeshQueue {
         } else {
             self.stats.merged[cause as usize] += 1;
         }
+    }
+
+    fn hold(&mut self, key: Key, cause: Cause) {
+        let v = self.ringed.entry((key.0, key.2)).or_default();
+        match v.iter_mut().find(|(k, _)| *k == key) {
+            // (a later mark keeps the first cause that matters: a block change must not become a settling neighbour notice)
+            Some(e) => {
+                if matches!(cause, Cause::Block | Cause::Light | Cause::Own | Cause::Audit) {
+                    e.1 = cause;
+                }
+            }
+            None => {
+                v.push((key, cause));
+                self.stats.ringed += 1;
+            }
+        }
+    }
+
+    /// GP-1 R1: the ring changed (None: off). The sections it held in columns it lets go of are marked now, as they were when they waited.
+    pub fn set_ring(&mut self, ring: Option<std::sync::Arc<crate::lod_ring::Ring>>) {
+        let same = match (&self.ring, &ring) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.ring = ring;
+        if self.ringed.is_empty() {
+            return;
+        }
+        let go: Vec<(i32, i32)> = self.ringed.keys().copied().filter(|c| !self.ring.as_ref().is_some_and(|r| r.holds(c.0, c.1))).collect();
+        let saved = (self.cause, self.origin.take());
+        for col in go {
+            for (key, cause) in self.ringed.remove(&col).unwrap_or_default() {
+                self.cause = cause;
+                self.origin = None;
+                self.stats.unringed += 1;
+                self.add(key);
+            }
+        }
+        (self.cause, self.origin) = saved;
+    }
+
+    /// GP-1 R1: sections whose real meshes the renderer freed (`WorldRenderer::free_columns`): they are marked again when the ring lets go of them.
+    pub fn ring_freed(&mut self, keys: &[Key]) {
+        for &k in keys {
+            self.hold(k, Cause::Other);
+        }
+    }
+
+    /// The sections the ring holds back (the debug line and the tests).
+    pub fn ringed_len(&self) -> usize {
+        self.ringed.values().map(Vec::len).sum()
     }
 
     /// A section without a block (no mesh to drop): whatever waited for its compile goes, it is flagged compiled and empty as if it had been.
@@ -1105,6 +1174,7 @@ impl MeshQueue {
     fn clear_column(&mut self, cx: i32, cz: i32) -> Vec<Key> {
         let mut out = Vec::new();
         let (min, n) = (self.sy_min, self.sy_count);
+        self.ringed.remove(&(cx, cz));
         for sy in 0..n {
             let key = (cx, sy + min, cz);
             if self.col_index.get(&(cx, cz)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0) {
@@ -1196,6 +1266,7 @@ impl MeshQueue {
             }
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
+        self.ringed.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
             let before = g.held.len();
             g.held.retain(|k, _| !gone(k.0, k.2));
@@ -2117,6 +2188,83 @@ mod tests {
         m.notify_position(8, 70, 8);
         m.notify_position(9, 70, 9);
         assert_eq!(m.len(), 1);
+    }
+
+    /// A ring with N 4 round the origin whose columns at x >= 8 are ready.
+    fn ring_with_far_ready() -> std::sync::Arc<crate::lod_ring::Ring> {
+        let mut r = crate::lod_ring::Ring::new(4, (0, 0), (-12, 12, -12, 12));
+        for cz in -12..=12 {
+            for cx in 8..=12 {
+                r.set_ready(cx, cz);
+            }
+        }
+        std::sync::Arc::new(r)
+    }
+
+    #[test]
+    fn the_ring_holds_the_marks_of_ready_columns_past_n_plus_2_and_lets_them_go_when_it_changes() {
+        let mut m = q();
+        m.set_ring(Some(ring_with_far_ready()));
+        // column 9 is past N + 2 = 6 and ready: held; column 6 is inside the margin: marked; column 10, z side, ready: held; column 7 not ready: marked
+        m.mark_section((9, 4, 0));
+        m.mark_section((6, 4, 0));
+        m.mark_section((10, 4, 3));
+        m.mark_section((7, 4, 0));
+        assert!(!m.is_dirty((9, 4, 0)) && !m.is_dirty((10, 4, 3)), "no real mesh is queued for what the distant terrain draws");
+        assert!(m.is_dirty((6, 4, 0)) && m.is_dirty((7, 4, 0)));
+        assert_eq!(m.ringed_len(), 2);
+        // a second mark of a held section does not count twice
+        m.mark_section((9, 4, 0));
+        assert_eq!(m.ringed_len(), 2);
+        // the same ring again changes nothing; ring off: everything held is marked now
+        m.set_ring(None);
+        assert!(m.is_dirty((9, 4, 0)) && m.is_dirty((10, 4, 3)));
+        assert_eq!(m.ringed_len(), 0);
+    }
+
+    #[test]
+    fn a_column_the_ring_stops_holding_is_marked_and_the_ones_still_held_stay() {
+        let mut m = q();
+        m.set_ring(Some(ring_with_far_ready()));
+        m.mark_section((9, 4, 0));
+        m.mark_section((12, 4, 0));
+        // the player walks 4 chunks east: column 9 is now inside N + 2, column 12 is still past it (and ready)
+        let mut r = crate::lod_ring::Ring::new(4, (4, 0), (-8, 16, -12, 12));
+        for cx in 8..=12 {
+            r.set_ready(cx, 0);
+        }
+        m.set_ring(Some(std::sync::Arc::new(r)));
+        assert!(m.is_dirty((9, 4, 0)), "within reach again: meshed in the normal order");
+        assert!(!m.is_dirty((12, 4, 0)));
+        assert_eq!(m.ringed_len(), 1);
+        // a column that stops being ready is released at once (no hole)
+        let r2 = crate::lod_ring::Ring::new(4, (4, 0), (-8, 16, -12, 12));
+        m.set_ring(Some(std::sync::Arc::new(r2)));
+        assert!(m.is_dirty((12, 4, 0)));
+        assert_eq!(m.ringed_len(), 0);
+    }
+
+    #[test]
+    fn freed_sections_are_marked_again_when_the_ring_lets_go_and_a_gone_column_forgets_them() {
+        let mut m = q();
+        m.set_ring(Some(ring_with_far_ready()));
+        m.ring_freed(&[(9, 3, 0), (9, 4, 0), (11, 4, 5)]);
+        assert_eq!(m.ringed_len(), 3);
+        // the column unloads: its held sections go (no mesh to remake for a chunk that is not there)
+        m.prune_columns(|x, z| (x, z) == (11, 5));
+        assert_eq!(m.ringed_len(), 2);
+        m.set_ring(None);
+        assert!(m.is_dirty((9, 3, 0)) && m.is_dirty((9, 4, 0)) && !m.is_dirty((11, 4, 5)));
+    }
+
+    #[test]
+    fn without_a_ring_nothing_is_held() {
+        let mut m = q();
+        m.mark_section((9, 4, 0));
+        assert!(m.is_dirty((9, 4, 0)));
+        assert_eq!(m.ringed_len(), 0);
+        m.set_ring(None);
+        assert_eq!(m.ringed_len(), 0);
     }
 
     #[test]

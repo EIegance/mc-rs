@@ -277,6 +277,15 @@ pub enum Stage {
     RtPresent,
     /// The GPU time of the frames that finished (timestamp queries).
     Gpu,
+    /// GP-0: the GPU time of those frames by pass (`render_vk::emu::gpass`; a pair of timestamps round each native pass, no extra flush): the real
+    /// terrain (opaque and cut-out), the distant terrain, the translucent terrain (water), the entity batches and the particles. They are read back
+    /// when their frame's query slot is reused (8 frames later), so a column's figure belongs to an older frame than `gpu`'s: compare averages, not
+    /// frames. `Gpu` minus their sum is the rest (sky, clouds, the GUI, the post effects, the present).
+    GTerrain,
+    GLod,
+    GWater,
+    GEnt,
+    GPart,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,
     /// The number of client ticks run in the frame.
@@ -288,7 +297,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -756,7 +765,7 @@ fn write_stages(out: &mut String, recs: &[FrameRec]) {
     let _ = writeln!(out, "work = start of the frame to after the swap minus the limiter's sleeps; total = with them; gap = from the previous frame's start to this one's");
     let _ = writeln!(out, "main thread: ticks (net inside), pump, world (cull, terrain, entities, particles, w_* inside), gui, swap; emu_wait = the part of those spent");
     let _ = writeln!(out, "waiting for the render thread at sync points; rt_* = the render thread / renderer in the frames taken (busy, fence wait = the GPU is behind,");
-    let _ = writeln!(out, "acquire, submit, present); gpu = GPU time of the frames that finished (0: no timestamps); body = the frame up to the swap");
+    let _ = writeln!(out, "acquire, submit, present); gpu = GPU time of the frames that finished (0: no timestamps), g_* = its split by pass (terrain, lod, water, ent, part; read back 8 frames late, compare averages; gpu minus them = sky, clouds, GUI, post, present); body = the frame up to the swap");
     let col = |name: &str, get: &dyn Fn(&FrameRec) -> u32| {
         let mut v: Vec<u32> = recs.iter().map(get).collect();
         v.sort_unstable();
@@ -987,6 +996,8 @@ mod tests {
         // the stage names and the stage list stay in step
         assert_eq!(STAGE_NAMES[Stage::TickCount as usize], "n_ticks");
         assert_eq!(STAGE_NAMES[Stage::Gpu as usize], "gpu");
+        assert_eq!(STAGE_NAMES[Stage::GTerrain as usize], "g_terrain");
+        assert_eq!(STAGE_NAMES[Stage::GPart as usize], "g_part");
         assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
         assert_eq!(stage_of("mesh_upload"), None);
         assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));

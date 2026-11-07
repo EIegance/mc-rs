@@ -414,6 +414,8 @@ impl Inner {
         }
         let cmd = frame.ctx.cmd;
         let raw = dev.raw();
+        // (GP-0: the batch's GPU time)
+        crate::emu::gpass::stamp(&dev, cmd, frame.ctx.upload_cmd, frame.ctx.serial, crate::emu::gpass::Pass::Entities, true);
         let before = gpu.pipelines.created;
         let pipe = gpu.pipeline(&cur.prep.key)?;
         prof.totals_mut().pipelines_built += u64::from(gpu.pipelines.created - before);
@@ -494,6 +496,7 @@ impl Inner {
         t.entity_draws += runs.len() as u64;
         BATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ent.run_buf = runs;
+        crate::emu::gpass::stamp(&dev, cmd, frame.ctx.upload_cmd, frame.ctx.serial, crate::emu::gpass::Pass::Entities, false);
         Ok(())
     }
 

@@ -1,0 +1,280 @@
+//! GP-1 R1 (`docs/extensions/perf/GPU-PLAN.md` section 4.1; **not vanilla**, an extension; needs `lod` and `lod_ring`, Vulkan only): the full detail ring.
+//! Real chunk meshes are drawn out to N chunks (Chebyshev distance of the column from the player's column); from there outwards the distant terrain's
+//! finest level takes over. This module is the **cover rule** and its snapshot, shared by the three places that must agree:
+//!
+//! - the terrain passes (`render_world::render_pass`) leave out the sections of a column that [`Ring::lod_only`] names,
+//! - the distant terrain's cover mask hides its fragments over every column the real terrain draws (`lod_draw`), and
+//! - the mesh queue keeps no new real mesh for a column [`Ring::holds`] names, and the renderer frees the meshes of [`Ring::frees`] columns.
+//!
+//! **No hole, no overlap.** A column is `ready` only when the distant terrain certainly draws it (its leaf node and every ancestor are resident: then the
+//! GPU walk draws a ready node over it whatever the camera does, see `lod_cull.wgsl` `keeps_node`). The real terrain leaves a column out only when it is
+//! beyond N and ready, and the mask hides the distant terrain exactly where the real terrain draws a mesh, both from the same snapshot. A column that
+//! stops being ready is drawn by the real terrain again (and, once it is within the hold margin, meshed again), so the picture never opens a gap; only
+//! a column that has no real mesh and no distant terrain (a chunk that never arrived) stays empty, as it does without the ring.
+//!
+//! Off (no snapshot published), every question answers "the real terrain draws it": the vanilla path.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+
+/// Real meshes are built (and kept) this far past N: a step out is free.
+pub const HOLD_MARGIN: i32 = 2;
+/// Real meshes past N plus this are freed (while the distant terrain draws the column).
+pub const FREE_MARGIN: i32 = 3;
+
+/// One snapshot of the ring: N, the player's column, and which columns of a window of chunks the distant terrain certainly draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    pub n: i32,
+    pub player: (i32, i32),
+    /// The lowest chunk x and z of the readiness bitmap and its edge in chunks.
+    origin: (i32, i32),
+    edge: i32,
+    ready: Vec<u32>,
+}
+
+impl Ring {
+    /// A ring with no ready column (the distant terrain is not there yet).
+    pub fn new(n: i32, player: (i32, i32), window: (i32, i32, i32, i32)) -> Ring {
+        let (x0, x1, z0, z1) = window;
+        let edge = (x1 - x0 + 1).max(z1 - z0 + 1).max(0);
+        Ring { n: n.max(0), player, origin: (x0, z0), edge, ready: vec![0; ((edge as usize * edge as usize) + 31) / 32] }
+    }
+
+    fn index(&self, cx: i32, cz: i32) -> Option<usize> {
+        let (dx, dz) = (cx - self.origin.0, cz - self.origin.1);
+        (dx >= 0 && dz >= 0 && dx < self.edge && dz < self.edge).then(|| dz as usize * self.edge as usize + dx as usize)
+    }
+
+    /// Marks column (cx, cz) as one the distant terrain certainly draws.
+    pub fn set_ready(&mut self, cx: i32, cz: i32) {
+        if let Some(i) = self.index(cx, cz) {
+            self.ready[i >> 5] |= 1 << (i & 31);
+        }
+    }
+
+    pub fn ready(&self, cx: i32, cz: i32) -> bool {
+        self.index(cx, cz).is_some_and(|i| self.ready[i >> 5] >> (i & 31) & 1 == 1)
+    }
+
+    /// Chebyshev distance of the column from the player's column.
+    pub fn distance(&self, cx: i32, cz: i32) -> i32 {
+        (cx - self.player.0).abs().max((cz - self.player.1).abs())
+    }
+
+    /// Within `n + margin` chunks of the player.
+    pub fn inside(&self, cx: i32, cz: i32, margin: i32) -> bool {
+        self.distance(cx, cz) <= self.n + margin
+    }
+
+    /// The terrain passes leave this column out: beyond N and drawn by the distant terrain.
+    pub fn lod_only(&self, cx: i32, cz: i32) -> bool {
+        !self.inside(cx, cz, 0) && self.ready(cx, cz)
+    }
+
+    /// The mesh queue builds no new real mesh for this column.
+    pub fn holds(&self, cx: i32, cz: i32) -> bool {
+        !self.inside(cx, cz, HOLD_MARGIN) && self.ready(cx, cz)
+    }
+
+    /// The renderer may free the real meshes of this column.
+    pub fn frees(&self, cx: i32, cz: i32) -> bool {
+        !self.inside(cx, cz, FREE_MARGIN) && self.ready(cx, cz)
+    }
+
+    /// Whether the real terrain draws the column's mesh (when it has one) and so hides the distant terrain there.
+    pub fn real_draws(&self, cx: i32, cz: i32, meshed: bool) -> bool {
+        meshed && !self.lod_only(cx, cz)
+    }
+}
+
+/// The columns the plan of the distant terrain treats as covered by the real chunks: the square of N minus the hold margin, so the nodes of the last
+/// two rings are resident (hidden by the mask) before the real meshes there go. Cut to what the window and the server hold. Blocks, end exclusive.
+pub fn plan_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32, n: i32) -> Option<(i64, i64, i64, i64)> {
+    let m = (n - HOLD_MARGIN).max(0);
+    let w = window?;
+    let w = (w.0.max(player.0 - m), w.1.min(player.0 + m), w.2.max(player.1 - m), w.3.min(player.1 + m));
+    if w.0 > w.1 || w.2 > w.3 || served <= 0 {
+        return None;
+    }
+    let (x0, x1) = (w.0.max(player.0 - served), w.1.min(player.0 + served));
+    let (z0, z1) = (w.2.max(player.1 - served), w.3.min(player.1 + served));
+    (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
+}
+
+/// Which columns of the window the distant terrain's cover mask hides: those the real terrain draws a mesh for. `meshed` says which columns have a real
+/// mesh; `mark` is called once per hidden column.
+pub fn cover_columns(ring: Option<&Ring>, window: (i32, i32, i32, i32), meshed: &dyn Fn(i32, i32) -> bool, mut mark: impl FnMut(i32, i32)) {
+    for cz in window.2..=window.3 {
+        for cx in window.0..=window.1 {
+            let real = match ring {
+                Some(r) => r.real_draws(cx, cz, meshed(cx, cz)),
+                None => meshed(cx, cz),
+            };
+            if real {
+                mark(cx, cz);
+            }
+        }
+    }
+}
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static CURRENT: RwLock<Option<Arc<Ring>>> = RwLock::new(None);
+
+/// Publishes the snapshot the terrain passes and the mesh queue follow (None: the ring is off).
+pub fn publish(ring: Option<Arc<Ring>>) {
+    let on = ring.is_some();
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = ring;
+    ACTIVE.store(on, Ordering::Release);
+}
+
+/// The snapshot now; None (one atomic load) with the ring off.
+#[inline]
+pub fn current() -> Option<Arc<Ring>> {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small deterministic generator (the tests must not depend on a rand version).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) as u32
+        }
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn a_column_is_lod_only_beyond_n_and_only_when_ready() {
+        let mut r = Ring::new(8, (0, 0), (-20, 20, -20, 20));
+        assert!(!r.lod_only(12, 0), "not ready yet: the real terrain keeps drawing it");
+        r.set_ready(12, 0);
+        r.set_ready(8, 0);
+        r.set_ready(0, 0);
+        assert!(r.lod_only(12, 0));
+        assert!(!r.lod_only(8, 0), "N itself is a real chunk (the square of N chunks round the player)");
+        assert!(!r.lod_only(0, 0), "the player's own column is never the distant terrain's");
+        r.set_ready(9, 0);
+        assert!(r.lod_only(9, 0));
+        assert!(!r.holds(9, 0) && !r.holds(10, 0), "the hold margin keeps two rings of real meshes");
+        r.set_ready(10, 0);
+        r.set_ready(11, 0);
+        assert!(!r.holds(10, 0) && r.holds(11, 0));
+        assert!(!r.frees(11, 0), "freed only past N + 3");
+        assert!(r.frees(12, 0));
+    }
+
+    #[test]
+    fn outside_the_bitmap_nothing_is_ready() {
+        let mut r = Ring::new(4, (0, 0), (-5, 5, -5, 5));
+        r.set_ready(100, 100);
+        r.set_ready(-6, 0);
+        assert!(!r.ready(100, 100) && !r.ready(-6, 0) && !r.lod_only(100, 100));
+    }
+
+    #[test]
+    fn the_plan_cover_is_n_minus_the_margin_cut_to_the_window_and_the_server() {
+        let w = Some((-10, 10, -10, 10));
+        assert_eq!(plan_cover(w, (0, 0), 10, 8), Some((-96, -96, 112, 112)), "N 8: 6 chunks each way");
+        assert_eq!(plan_cover(w, (0, 0), 3, 8), Some((-48, -48, 64, 64)), "the server sends 3: only they are covered");
+        assert_eq!(plan_cover(w, (0, 0), 10, 2), Some((0, 0, 16, 16)), "N 2: just the player's column");
+        assert_eq!(plan_cover(w, (0, 0), 10, 30), Some((-160, -160, 176, 176)), "N past the window: the window");
+        assert_eq!(plan_cover(w, (0, 0), 0, 8), None);
+        assert_eq!(plan_cover(None, (0, 0), 10, 8), None);
+        assert_eq!(plan_cover(Some((50, 60, 50, 60)), (0, 0), 10, 8), None);
+    }
+
+    #[test]
+    fn the_snapshot_is_published_and_withdrawn() {
+        // (one test touches the global: the others use plain values)
+        assert!(current().is_none());
+        publish(Some(Arc::new(Ring::new(8, (1, 2), (-4, 4, -4, 4)))));
+        assert_eq!(current().map(|r| r.player), Some((1, 2)));
+        publish(None);
+        assert!(current().is_none(), "off: every question answers with the real terrain");
+    }
+
+    /// The property of the cover rule: whatever the player does and whatever is meshed or ready, no column is drawn by both, and no column that the real
+    /// terrain leaves out is left to a distant terrain that is not there.
+    #[test]
+    fn random_moves_and_n_changes_never_open_a_hole_or_overlap() {
+        let mut g = Lcg(7);
+        let window = (-40, 40, -40, 40);
+        let mut ready_set = std::collections::HashSet::new();
+        let mut meshed_set = std::collections::HashSet::new();
+        for step in 0..400 {
+            let player = (g.below(60) as i32 - 30, g.below(60) as i32 - 30);
+            let n = 2 + g.below(31) as i32;
+            // the world changes between steps: columns get meshed, the distant terrain gets ready or loses a node
+            for _ in 0..200 {
+                let c = (g.below(81) as i32 - 40, g.below(81) as i32 - 40);
+                match g.below(4) {
+                    0 => {
+                        ready_set.insert(c);
+                    }
+                    1 => {
+                        ready_set.remove(&c);
+                    }
+                    2 => {
+                        meshed_set.insert(c);
+                    }
+                    _ => {
+                        meshed_set.remove(&c);
+                    }
+                }
+            }
+            let mut ring = Ring::new(n, player, window);
+            for &(cx, cz) in &ready_set {
+                ring.set_ready(cx, cz);
+            }
+            let meshed = |cx: i32, cz: i32| meshed_set.contains(&(cx, cz));
+            let mut hidden = std::collections::HashSet::new();
+            cover_columns(Some(&ring), window, &meshed, |cx, cz| {
+                hidden.insert((cx, cz));
+            });
+            for cz in window.2..=window.3 {
+                for cx in window.0..=window.1 {
+                    let c = (cx, cz);
+                    let real_draws = ring.real_draws(cx, cz, meshed(cx, cz));
+                    let lod_draws = !hidden.contains(&c);
+                    // no overlap: a column with a real mesh drawn hides the distant terrain
+                    assert!(!(real_draws && lod_draws), "step {step}: column {c:?} drawn twice (n {n}, player {player:?})");
+                    // no hole: a column the terrain passes leave out has a distant terrain under it
+                    if ring.lod_only(cx, cz) {
+                        assert!(ready_set.contains(&c) && lod_draws, "step {step}: column {c:?} is left out and nothing draws it");
+                        assert!(ring.distance(cx, cz) > n, "only past N");
+                    }
+                    // inside N the real terrain is never left out
+                    if ring.distance(cx, cz) <= n {
+                        assert!(!ring.lod_only(cx, cz));
+                    }
+                    // a column with a mesh that is not left out is drawn by the real terrain
+                    if meshed(cx, cz) && !ring.lod_only(cx, cz) {
+                        assert!(real_draws && !lod_draws);
+                    }
+                    // the mesh queue and the renderer's free never touch a column that is not ready (a gap would open)
+                    if ring.holds(cx, cz) || ring.frees(cx, cz) {
+                        assert!(ready_set.contains(&c));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_ring_the_mask_is_the_meshed_columns() {
+        let meshed = |cx: i32, cz: i32| (cx + cz) % 2 == 0;
+        let mut n = 0;
+        cover_columns(None, (0, 3, 0, 3), &meshed, |_, _| n += 1);
+        assert_eq!(n, 8);
+    }
+}
