@@ -1329,7 +1329,6 @@ WORLDS["shine"] = (world_shine, (9, 4, 11))
 WORLDS["stairs"] = (world_stairs, (16, 4, 6))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
-WORLDS["be_grid"] = (world_be_grid, (43, 4, 4))
 
 
 def world_be_grid():
@@ -1364,6 +1363,9 @@ def world_be_grid():
     for gz in range(5, 24, 6):
         w.fill(8, 4, 8 + gz * 3 - 1, 78, 5, 8 + gz * 3 - 1, 1)
     return w
+
+
+WORLDS["be_grid"] = (world_be_grid, (43, 4, 4))
 
 
 def world_mp_bonemeal():
