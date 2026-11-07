@@ -34,3 +34,18 @@ changes. `MC_DEEP_VIEW=0` (client env, a test hook for before / after pictures) 
    no light for; costs the most, looks the best.
 * Known limit: the disc is flat at y 0, so a Deep cave seen through a hole is not drawn (it was never: the sections are not there); a hole seen
   from below (eye under y 0) is unchanged.
+
+## Found on the way: client panic with a hole through the core band
+* A column open from the sky down into the Deep (a hole dug through the surface and the bedrock layer) has a height under 0. A block placed in its core
+  band ran `World::update_height_map`'s sky light loop from that negative height and indexed the 16 core sections with it (`index out of bounds ...
+  18446744073709551614`, thread main, in two of ~12 screenshot runs). Fixed (`for yy in old.max(0)..h`), test in `net_client/chunks.rs`. The user will
+  have hit it digging holes.
+
+## Evidence
+* Hole view, 110 blocks up, looking straight down a 9 x 9 shaft: `docs/extensions/worldgen/img/deep_hole_before.png` (`MC_DEEP_VIEW=0`: the blue sky plane) and
+  `deep_hole_after.png` (the dark floor).
+* Fog edge, void fog distance for a 192-block render distance, light 0, bottom -128 (eye y: before / after): -88: 192 / 192; -92: 192 / 168; -96: 192 / 124;
+  -99.9: 192 / 100; -100.1: 100 / 100 (the 92-block step is gone). `deep_fog_999_before|after.png` (eye -99.9 down a 200-block tunnel) are too dark to
+  show the difference, the tunnel hides it; look at it in an open cavern. The time ease (1.5 s) is in the unit test only.
+* The bench path (`MC_BENCH_SPEC`, now with `yaw` / `pitch` keys) pins the client's body; the integrated server may move the player back (fall damage,
+  "moved wrongly") when the target is in unloaded or solid space: pictures in the Deep need the world spawn over them (`deep_view_scene.rs`).
