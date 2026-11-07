@@ -63,6 +63,18 @@ fn memo_check() -> bool {
     *ON.get_or_init(|| std::env::var("MC_BE_MEMO_CHECK").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// The line-of-sight budget of a block entity under `be_verdict_cache` (`MC_BE_BUDGET=<n>` for the benches; [`BUDGET`] otherwise).
+fn be_budget() -> i32 {
+    static N: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("MC_BE_BUDGET").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(BUDGET))
+}
+
+/// `MC_BE_NOMEMO=1` (the benches): the memo keeps nothing.
+fn be_nomemo() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_BE_NOMEMO").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
 const MEMO_CAP: usize = 1 << 16;
 
@@ -564,6 +576,7 @@ impl<'a> Query<'a> {
             }
             m.map.get(&pos).copied()
         });
+        let kept = kept.filter(|_| !be_nomemo());
         match kept {
             Some(hidden) => {
                 BE_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
@@ -573,13 +586,17 @@ impl<'a> Query<'a> {
                     self.culled.set(self.culled.get() + 1);
                 }
                 if memo_check() {
-                    assert_eq!(hidden, self.proof(b), "be_verdict_cache: the kept verdict of the block entity at {pos:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                    assert_eq!(hidden, self.proof_with(b, be_budget()), "be_verdict_cache: the kept verdict of the block entity at {pos:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
                 }
                 hidden
             }
             None => {
                 BE_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
-                let hidden = self.is_hidden(b);
+                self.tested.set(self.tested.get() + 1);
+                let hidden = self.proof_with(b, be_budget());
+                if hidden {
+                    self.culled.set(self.culled.get() + 1);
+                }
                 BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, hidden));
                 hidden
             }
