@@ -90,6 +90,23 @@ pub fn from_keys(keys: HashMap<String, String>, name_key: &str) -> Result<MenuSp
     Ok(MenuSpec { menu, mouse, steps, seed, keys })
 }
 
+/// The folder of the `import_packs` scene's three demo packs (the first and the third checked by a `do=` click).
+fn make_demo_packs(game_dir: &std::path::Path) -> String {
+    let dir = game_dir.join("demo-packs");
+    let _ = std::fs::create_dir_all(&dir);
+    for (name, description) in [("Cave Dwellers", "Pale zombies and bigger spiders for the Deep."), ("Deep Loot", ""), ("Tall Peaks Pack", "A world gen config with sharp mountains.")] {
+        let meta = mc_content::Meta { name: name.into(), author: "demo".into(), description: description.into(), version: "1".into(), ..Default::default() };
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("entities/thing.json".to_string(), b"{\"base\":\"zombie\",\"scale\":1.1}".to_vec());
+        if let Ok(p) = mc_content::ContentPack::build(&meta, "menu scene", None, extra) {
+            if let Ok(bytes) = p.to_bytes() {
+                let _ = std::fs::write(dir.join(format!("{}.mcsp", name.to_lowercase().replace(' ', "_"))), bytes);
+            }
+        }
+    }
+    dir.display().to_string()
+}
+
 /// The screen named by the scene (`MenuShot.make`). The title screen is the caller's (it is the boot screen with a seeded splash).
 pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
     use crate::{connect, multiplayer, options_screens as o, worlds};
@@ -97,6 +114,14 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
     match spec.menu.as_str() {
         "select_world" => Box::new(worlds::SelectWorldScreen::new()),
         "create_world" => Box::new(worlds::CreateWorldScreen::new(ctx)),
+        // NEWWORLD-DEEP-TALL: the screen that imports packs from a folder (`folder=<path>` is listed at once), for a new world
+        // (`demo=1`: three small packs are made in `<game dir>/demo-packs` and listed, so a scene needs no files)
+        "import_packs" => {
+            let folder = if spec.keys.get("demo").is_some_and(|v| v == "1") { Some(make_demo_packs(&ctx.game_dir)) } else { spec.keys.get("folder").cloned() };
+            Box::new(crate::content_import::ImportPacksScreen::with_folder(ctx, crate::content_screen::Target::Pending(Default::default()), folder))
+        }
+        // (and the Content Packs screen of a new world)
+        "content_packs" => Box::new(crate::content_screen::ContentPacksScreen::new(ctx, crate::content_screen::Target::Pending(Default::default()))),
         "edit_world" => Box::new(worlds::EditWorldScreen::new(name.unwrap_or_else(|| "World1".into()))),
         "upgrade_world" => Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(worlds::saves_dir(ctx).join(name.unwrap_or_else(|| "World1".into())))),
         "delete_confirm" => Box::new(worlds::delete_confirm_screen(ctx, &name.unwrap_or_else(|| "New World".into()), 0)),

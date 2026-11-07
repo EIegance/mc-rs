@@ -150,6 +150,9 @@ pub struct CreateSettings {
     /// The extension `content-packs` (ST-3): library packs picked on Create World, copied into the new world's `content/packs/` before its first
     /// chunk. Empty: none (the usual case).
     pub content_packs: Vec<std::path::PathBuf>,
+    /// NEWWORLD-DEEP-TALL: the world is made deep and tall (y -128 to 512): its `worldgen/` folder gets the tall bounds and the first chunks
+    /// are generated over them. `false` (the usual case): the vanilla range, nothing changes.
+    pub deep_tall: bool,
 }
 
 /// What `minecraft.startGame(folder, name, settings)` was asked to do.
@@ -592,6 +595,8 @@ pub struct CreateWorldScreen {
     worldgen_preset: usize,
     /// WG-F5: the `.mcwg` packs in the game folder's `worldgen-packs/`, offered after the built-in presets (index `PRESETS.len() + n`).
     worldgen_packs: Vec<mc_core::worldgen_ext::PackPreset>,
+    /// NEWWORLD-DEEP-TALL: "Deep and Tall: ON" (More World Options, with the extension `world_gen` on; off unless chosen).
+    deep_tall: bool,
     /// ST-3: the library packs picked on the Content Packs screen.
     content_packs: crate::content_screen::SharedPacks,
     /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes), shared with the Customize screen.
@@ -641,6 +646,7 @@ impl CreateWorldScreen {
             worldgen_preset: 0,
             // (only looked up with the extension on: with it off the folder is not even read)
             worldgen_packs: if crate::ext_options::current().world_gen { mc_core::worldgen_ext::pack_presets(&ctx.game_dir) } else { Vec::new() },
+            deep_tall: false,
             content_packs: Default::default(),
             generator_options: Default::default(),
         }
@@ -718,6 +724,7 @@ impl CreateWorldScreen {
         self.base.button(6).message =
             format!("{} {}", t("selectWorld.allowCommands"), on_off(self.allow_commands && !self.hardcore));
         self.base.button(9).message = format!("World Gen: {}", self.worldgen_choice().1);
+        self.base.button(11).message = format!("Deep and Tall: {}", on_off(self.deep_tall));
         let n = self.content_packs.borrow().len();
         self.base.button(10).message = if n == 0 { "Content Packs...".to_string() } else { format!("Content Packs: {n}") };
     }
@@ -730,6 +737,15 @@ impl CreateWorldScreen {
         }
         self.base.button(8).visible = open && self.generator == 1;
         self.base.button(9).visible = open && self.worldgen_offered();
+        // (NEWWORLD-DEEP-TALL: with the World Gen row on screen, that row and the one under it sit 2 px lower so Deep and Tall fits beside
+        // World Gen; the information line under the lower row follows)
+        let offered = self.worldgen_offered();
+        self.base.button(11).visible = open && offered;
+        let lower = if offered { 2 } else { 0 };
+        self.base.button(9).y = 120 + if offered { 12 } else { 0 };
+        for id in [6, 7] {
+            self.base.button(id).y = 151 + lower;
+        }
         self.base.button(10).visible = !open && crate::ext_options::current().content_packs;
         self.base.button(3).message = ctx.lang.translate(if open { "gui.done" } else { "selectWorld.moreWorldOptions" });
     }
@@ -767,6 +783,7 @@ impl CreateWorldScreen {
                     generator_options: self.generator_options.borrow().clone(),
                     worldgen_preset: self.worldgen_offered().then(|| self.worldgen_choice().0),
                     content_packs: if crate::ext_options::current().content_packs && self.generator != 1 { self.content_packs.borrow().clone() } else { Vec::new() },
+                    deep_tall: self.deep_tall && self.worldgen_offered(),
                 }));
             }
             3 => {
@@ -807,6 +824,10 @@ impl CreateWorldScreen {
             }
             7 => {
                 self.bonus_chest = !self.bonus_chest;
+                self.update_labels(ctx);
+            }
+            11 => {
+                self.deep_tall = !self.deep_tall;
                 self.update_labels(ctx);
             }
             5 => {
@@ -874,7 +895,10 @@ impl Screen for CreateWorldScreen {
         // (the extension `content-packs`: the packs of the new world; on the first page, between the game mode and More World Options)
         let mut b10 = Button::sized(10, w2 - 75, 163, 150, 20, "Content Packs...");
         b10.visible = false;
-        self.base.buttons.extend([b4, b7, b5, b6, b8, b9, b10]);
+        // (NEWWORLD-DEEP-TALL: left of World Gen, in More World Options with the extension `world_gen` on)
+        let mut b11 = Button::sized(11, w2 - 155, 132, 150, 20, "Deep and Tall");
+        b11.visible = false;
+        self.base.buttons.extend([b4, b7, b5, b6, b8, b9, b10, b11]);
         self.name_field = TextField::new(w2 - 100, 60, 200, 20);
         self.name_field.set_focused(true);
         self.name_field.set_text(&ctx.font, &self.world_name.clone());
@@ -909,7 +933,7 @@ impl Screen for CreateWorldScreen {
             gui::draw_string(ctx, &seed, w / 2 - 100, 47, 10526880);
             gui::draw_string(ctx, &seed_info, w / 2 - 100, 85, 10526880);
             gui::draw_string(ctx, &features, w / 2 - 150, 122, 10526880);
-            gui::draw_string(ctx, &commands, w / 2 - 150, 172, 10526880);
+            gui::draw_string(ctx, &commands, w / 2 - 150, if self.worldgen_offered() { 174 } else { 172 }, 10526880);
             self.seed_field.render(ctx);
         } else {
             gui::draw_string(ctx, &name, w / 2 - 100, 47, 10526880);

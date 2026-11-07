@@ -1,0 +1,5 @@
+# NEWWORLD-DEEP-TALL: Import Content Packs from a folder: three demo packs, the first and the third checked (own scene, no golden)
+menu=import_packs
+demo=1
+do=click:100:96;click:100:140
+mouse=330:200

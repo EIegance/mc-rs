@@ -129,6 +129,8 @@ pub struct LodView {
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
     touched: HashSet<Node>,
     check_all: bool,
+    /// Counts every change of the plan's leaves or of the ready nodes (`column_ready` answers differently only after one).
+    ready_gen: u64,
     /// The threads that meshed (tests).
     pub mesh_threads: HashSet<String>,
     stats: ViewStats,
@@ -155,6 +157,7 @@ impl LodView {
             dirty: true,
             touched: HashSet::new(),
             check_all: false,
+            ready_gen: 0,
             mesh_threads: HashSet::new(),
             stats: ViewStats::default(),
         }
@@ -163,6 +166,28 @@ impl LodView {
     pub fn stats(&self) -> ViewStats {
         let waiting = self.wanted.iter().filter(|(_, keys)| !keys.iter().all(|k| self.layers.contains(*k))).count();
         ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, ..self.stats }
+    }
+
+    /// Changes whenever [`LodView::column_ready`] may answer differently.
+    pub fn ready_generation(&self) -> u64 {
+        self.ready_gen
+    }
+
+    /// GP-1 R1: whether the distant terrain certainly draws chunk column (cx, cz): the plan's leaf node over it and every ancestor up to the top level
+    /// are ready (resident) and the leaf has data. The GPU walk then draws a ready node over the column whatever the camera does (`lod_cull.wgsl` `keeps_node`: a node that
+    /// does not split is drawn, and one splits only into children that are ready or not needed), so the real chunk meshes there may go.
+    pub fn column_ready(&self, cx: i32, cz: i32) -> bool {
+        let top = mc_lod::DEFAULT_TOP_LEVEL.min(mc_lod::MAX_LEVEL);
+        for level in 0..=top {
+            let node = Node { level, x: cx >> (1 + level), z: cz >> (1 + level) };
+            if self.leaves.contains(&node) {
+                // (a leaf with no section at all has no data yet, for instance a chunk that just arrived and is not voxelized: it is "ready" to the GPU walk
+                // but draws nothing, so the real mesh stays)
+                let has_data = self.node_index.get(&node).is_some_and(|&i| !self.wanted[i].1.is_empty());
+                return has_data && (level..=top).all(|l| self.ready_nodes.contains(&Node { level: l, x: cx >> (1 + l), z: cz >> (1 + l) }));
+            }
+        }
+        false
     }
 
     /// The resident sections (tests).
@@ -357,6 +382,7 @@ impl LodView {
             self.ready_nodes.remove(&n);
             target.ready(n, false);
         }
+        self.ready_gen += 1;
         self.check_all = true;
     }
 
@@ -369,8 +395,10 @@ impl LodView {
             let (n, keys) = &self.wanted[i];
             let ready = keys.iter().all(|k| self.layers.contains(*k));
             if ready && self.ready_nodes.insert(*n) {
+                self.ready_gen += 1;
                 target.ready(*n, true);
             } else if !ready && self.ready_nodes.remove(n) {
+                self.ready_gen += 1;
                 target.ready(*n, false);
             }
         }
@@ -577,6 +605,28 @@ mod tests {
         assert!(rec.ready.contains(&Node { level: 0, x: 8, z: 8 }) && rec.ready.contains(&Node { level: 1, x: 4, z: 4 }));
         // a node that left the plan is announced not ready: walk to the other end of the world
         drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| !r.ready.contains(&Node { level: 0, x: 8, z: 8 }));
+    }
+
+    #[test]
+    fn a_column_is_ready_for_the_ring_only_when_the_distant_terrain_certainly_draws_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        // ground at L0 under 9 x 9 nodes (+-4: chunks -8..9)
+        put_ground(&ing, 0, -4, 4, -4, 4, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        assert!(!view.column_ready(0, 0), "before any plan nothing is ready");
+        let g0 = view.ready_generation();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        });
+        assert!(view.ready_generation() > g0, "the answers may differ after a plan and its ready nodes");
+        assert!(view.column_ready(0, 0) && view.column_ready(-8, 9), "over ground that is resident");
+        assert!(!view.column_ready(40, 0), "over a node with no data in the cache: nothing would be drawn, the real mesh stays");
+        // a column of a node the plan does not want
+        assert!(!view.column_ready(5000, 5000));
     }
 
     #[test]

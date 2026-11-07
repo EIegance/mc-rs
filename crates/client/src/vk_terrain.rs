@@ -172,14 +172,20 @@ impl TerrainSink for VkTerrainSink {
                             lightmap: &params.lightmap,
                             max_distance: *max_distance,
                         };
+                        // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
+                        nf.stamp(render_vk::emu::gpass::Pass::Lod, true);
                         l.draw_in_frame(nf, &p, terrain.atlas_view());
+                        nf.stamp(render_vk::emu::gpass::Pass::Lod, false);
                     }
                 };
                 if params.layer == 1 {
                     draw_lod(nf);
                 }
                 let layer = params.layer;
+                let own = if layer == 0 { render_vk::emu::gpass::Pass::Terrain } else { render_vk::emu::gpass::Pass::Water };
+                nf.stamp(own, true);
                 terrain.draw_pass_ids_in_frame(nf, params.clone(), ids);
+                nf.stamp(own, false);
                 if layer == 0 {
                     draw_lod(nf);
                 }
