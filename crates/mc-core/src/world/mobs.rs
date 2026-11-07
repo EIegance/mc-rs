@@ -1190,6 +1190,11 @@ impl World {
     /// `LivingEntity.pushAwayCollidingEntities`: every pushable entity in the box grown by 0.2 sideways is pushed
     /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
     pub(super) fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        // ENT-COLLIDE: with no minecart ever listed, none in flight and no spectator, the box query and the pushes are fused
+        if self.push_fused && !self.minecart_listed && self.carts_in_flight.is_empty() && !self.has_spectator() {
+            self.push_away_fused(e, l);
+            return;
+        }
         let g = 0.2f32 as f64;
         // (`is_pushable`: a mob, a player, a minecart or a boat)
         let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
@@ -1212,33 +1217,93 @@ impl World {
             if e.rider == Some(id) || e.vehicle == Some(id) {
                 continue;
             }
-            let mut dx = e.x - o.x;
-            let mut dz = e.z - o.z;
-            let mut d = crate::math_helper::abs_max(dx, dz);
-            if d >= 0.01f32 as f64 {
-                d = sqrt_d(d) as f64;
-                let nx = dx / d;
-                let nz = dz / d;
-                let mut f = 1.0 / d;
-                if f > 1.0 {
-                    f = 1.0;
+            Self::push_apart(e, o);
+        }
+    }
+
+    /// `Entity.push(entity)` of a pusher `e` and another entity `o` (both ways), the arithmetic of both [`World::push_away_colliding`] paths.
+    #[inline]
+    fn push_apart(e: &mut EntityBase, o: &mut EntityBase) {
+        let mut dx = e.x - o.x;
+        let mut dz = e.z - o.z;
+        let mut d = crate::math_helper::abs_max(dx, dz);
+        if d >= 0.01f32 as f64 {
+            d = sqrt_d(d) as f64;
+            let nx = dx / d;
+            let nz = dz / d;
+            let mut f = 1.0 / d;
+            if f > 1.0 {
+                f = 1.0;
+            }
+            dx = nx * f;
+            dz = nz * f;
+            dx *= 0.05f32 as f64;
+            dz *= 0.05f32 as f64;
+            dx *= (1.0f32 - 0.0f32) as f64;
+            dz *= (1.0f32 - 0.0f32) as f64;
+            // addVelocity (both ways) marks the velocity dirty
+            // (`addVelocity(-dx, 0.0, -dz)`: the `+= 0.0` turns a -0.0 y velocity into +0.0 - D180)
+            o.velocity_x += -dx;
+            o.velocity_y += 0.0;
+            o.velocity_z += -dz;
+            o.velocity_dirty = true;
+            e.velocity_x += dx;
+            e.velocity_y += 0.0;
+            e.velocity_z += dz;
+            e.velocity_dirty = true;
+        }
+    }
+
+    /// ENT-COLLIDE: [`World::push_away_colliding`] with the box query and the pushes in one walk over the chunk lists. The plain path
+    /// collects every entity whose box meets the area (`entities_in_box_scan`: one `entity_map` lookup each, in the lists' order), then looks
+    /// each id up again to push it; in a crowded cell that is two lookups and a growing vector for each of the n - 1 neighbours of each
+    /// of n mobs. Here the lookup, the box test, the `isPushable` test and the push happen at the one visit.
+    ///
+    /// The same pushes in the same order, because (1) the visit order is the scan's (chunk x, z, section, list order, the same class mask);
+    /// (2) a push changes velocities only, never a box or a list, so a later entry meets the area exactly as in the collected list;
+    /// (3) the pusher `e` is the working copy, not in the map or the lists' lookups (`except`), and its own box does not change here;
+    /// (4) the scan's other contributions cannot occur: no minecart was ever listed (`minecart_listed`; its push is `minecart_push_living`,
+    /// which needs the whole world), none is in flight (`carts_in_flight`, the only entries the scan finds outside the map), a dragon's parts
+    /// are not in the map (their ids were skipped by the push loop), and with no spectator the query's last filter keeps everything. The
+    /// caller checks 4; an entry that is not in the map is skipped, as there. A boat is pushed like a mob, as in the plain path.
+    fn push_away_fused(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        let g = 0.2f32 as f64;
+        let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
+        let b = e.shape.grown(g, 0.0, g);
+        let (x0, x1, z0, z1, y0, y1) = Self::box_section_range(&b);
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
+                if !s.has_any(pushable) || !self.is_chunk_loaded_at(cx, cz) {
+                    continue;
                 }
-                dx = nx * f;
-                dz = nz * f;
-                dx *= 0.05f32 as f64;
-                dz *= 0.05f32 as f64;
-                dx *= (1.0f32 - 0.0f32) as f64;
-                dz *= (1.0f32 - 0.0f32) as f64;
-                // addVelocity (both ways) marks the velocity dirty
-                // (`addVelocity(-dx, 0.0, -dz)`: the `+= 0.0` turns a -0.0 y velocity into +0.0 - D180)
-                o.velocity_x += -dx;
-                o.velocity_y += 0.0;
-                o.velocity_z += -dz;
-                o.velocity_dirty = true;
-                e.velocity_x += dx;
-                e.velocity_y += 0.0;
-                e.velocity_z += dz;
-                e.velocity_dirty = true;
+                for cy in y0 as usize..=y1 as usize {
+                    if !s.has(cy, pushable) {
+                        continue;
+                    }
+                    for en in &s[cy] {
+                        let id = en.id;
+                        if en.class & pushable == 0 || id == e.id {
+                            continue;
+                        }
+                        let Some(other) = self.entity_map.get_mut(&id) else { continue };
+                        if !other.base().shape.intersects(&b) || !other.is_pushable() {
+                            continue;
+                        }
+                        // (no minecart exists here: `has_vehicles`)
+                        debug_assert!(!matches!(other, Entity::Minecart(_)), "a minecart with has_vehicles false");
+                        // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
+                        if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+                            l.push_attack_target = Some(id);
+                        }
+                        let o = other.base_mut();
+                        // other.push(e): not between a rider and its vehicle
+                        if e.rider == Some(id) || e.vehicle == Some(id) {
+                            continue;
+                        }
+                        Self::push_apart(e, o);
+                    }
+                }
             }
         }
     }
