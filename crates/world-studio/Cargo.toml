@@ -32,9 +32,9 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 
 [build-dependencies]
 png = "0.18.1"
-
-[target.'cfg(windows)'.build-dependencies]
+# the executable icon of a Windows target (also built on a Linux host: the cross build, tools/scripts/cross_build.py)
 winresource = "0.1"
+
 
 [dev-dependencies]
 tempfile = "3.27.0"
