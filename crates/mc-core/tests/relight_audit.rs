@@ -454,10 +454,34 @@ fn a_chunk_lit_later_gets_the_light_of_a_tall_neighbour() {
     });
 }
 
-/// Exploration, not a gate: vanilla's own engine (the option off) in the deep + tall world after the same edits. Its quirks at the vanilla
-/// heights are parity; the rows below 0 and above 255 are ours.
+/// Exploration, not a gate: vanilla's own engine (the option off) in the deep + tall world after the same edits, counted by band. Its
+/// quirks at the vanilla heights are parity; the rows below 0 and above 255 are ours. `RELIGHT_EXPLORE=1` fails the test to show the numbers.
 #[test]
-#[ignore = "exploration: prints the first wrong cells of vanilla's engine in the deep + tall world"]
 fn vanilla_engine_in_the_deep_and_tall_world() {
-    big(|| run_with(WorldBounds::TALL, 1, 60, false));
+    let msg = big(|| {
+        let mut out = String::new();
+        for seed in 0..3u64 {
+            let w = fresh_with(WorldBounds::TALL, false);
+            let (lo, hi) = (w.min_y(), w.max_y());
+            let mut f = Fuzz { w, rng: Lcg(seed * 7919 + 13), log: Vec::new(), lo, hi };
+            for _ in 0..60 {
+                f.step();
+            }
+            let bad = wrong(&f.w);
+            let (mut deep, mut core, mut high) = (0, 0, 0);
+            for &(_, _, y, _, _, _) in &bad {
+                if y < 0 {
+                    deep += 1
+                } else if y >= 256 {
+                    high += 1
+                } else {
+                    core += 1
+                }
+            }
+            out += &format!("seed {seed}: wrong cells deep {deep} core {core} high {high}, stale heights {}; first {:?}
+", stale_heights(&f.w).len(), &bad[..bad.len().min(3)]);
+        }
+        out
+    });
+    assert!(std::env::var("RELIGHT_EXPLORE").is_err(), "{msg}");
 }
