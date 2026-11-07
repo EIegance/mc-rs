@@ -440,6 +440,7 @@ fn a_chunk_lit_later_gets_the_light_of_a_tall_neighbour() {
         }
         // chunk 1 holds a lamp in the high band at the edge of chunk 2, and a lamp in the Deep
         assert!(w.set_block_with_metadata(31, 400, 8, GLOWSTONE, 0, 2));
+        w.set_block_with_metadata(32, -90, 8, 0, 0, 2);
         assert!(w.set_block_with_metadata(31, -90, 8, GLOWSTONE, 0, 2));
         assert_eq!((w.get_block(31, 400, 8), w.get_block(31, -90, 8)), (GLOWSTONE, GLOWSTONE));
         w.server_relight_queue_loaded();
