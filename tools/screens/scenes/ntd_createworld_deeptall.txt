@@ -1,4 +1,5 @@
 # NEWWORLD-DEEP-TALL: Create New World, More World Options with the World Generation extension on and "Deep and Tall: ON" (own scene, no golden)
+rustonly=1
 menu=create_world
 env.MC_OPT_WORLD_GEN=on
 do=click:213:197;click:80:142
