@@ -21,6 +21,8 @@ struct State {
     tail: i32,
     speed: f64,
     fly_yaw: f64,
+    /// The look while the path stands (`yaw` / `pitch`, degrees; 0 and 0: the original's).
+    look: (f32, f32),
     /// The flight goes out for half of `fly` and comes back.
     back: bool,
     /// Ticks the player has stood in the world.
@@ -58,6 +60,7 @@ fn parse(text: &str) -> State {
         tail: get("tail", 0.0) as i32,
         speed: get("speed", 0.5),
         fly_yaw: get("flyyaw", -90.0),
+        look: (get("yaw", 0.0) as f32, get("pitch", 0.0) as f32),
         back: get("back", 0.0) != 0.0,
         ticks: 0,
         done: false,
@@ -75,7 +78,7 @@ pub fn init() {
 
 fn pose_at(s: &State, bt: i32) -> Pose {
     let (mut x, y, mut z) = (s.sx, s.sy, s.sz);
-    let (mut yaw, mut pitch) = (0.0f32, 0.0f32);
+    let (mut yaw, mut pitch) = s.look;
     if bt >= s.warm && bt < s.warm + s.spin {
         let a = (bt - s.warm) as f64 / s.spin as f64;
         yaw = (360.0 * a) as f32;

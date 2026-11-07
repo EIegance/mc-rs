@@ -3783,7 +3783,7 @@ impl Game {
                 let sky = (self.light_color(x, y, z) & 15728640) >> 20;
                 // (WG-D6: counted from the world's bottom, as the clear colour's darkening is)
                 let mut var11 = sky as f64 / 16.0 + (cam.1 - f64::from(self.bounds().min_y) + 4.0) / 32.0;
-                if self.bounds().min_y < 0 {
+                if self.bounds().min_y < 0 && crate::depth_fog::deep_view() {
                     // (DEEP-FOG-EDGE, not vanilla; only a world with a Deep: the clamp of the bottom fog eases in over a few blocks of depth and a
                     // second or two instead of switching on at the line)
                     let target = crate::depth_fog::void_far_eased(normal_far, var11);
@@ -4578,7 +4578,7 @@ impl Game {
                 temperature: 0.8,
                 band: self.band_sky,
                 // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
-                deep_void: (self.bounds().min_y < 0).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
+                deep_void: (self.bounds().min_y < 0 && crate::depth_fog::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
             },
             None => self.sky,
         };

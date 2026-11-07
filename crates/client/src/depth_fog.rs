@@ -31,6 +31,13 @@ pub fn fog_far(normal: f32, void: f32, percent: u8) -> f32 {
     }
 }
 
+/// DEEP-FOG-EDGE and DEEP-HOLE-VIEW on (the default; only worlds with a Deep see either): `MC_DEEP_VIEW=0` (a test hook for the before / after
+/// screenshots) gives the original look of those worlds back.
+pub fn deep_view() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_DEEP_VIEW").map_or(true, |v| v.trim() != "0"))
+}
+
 /// How many blocks of depth above the line the clamp is eased over.
 pub const EASE_BLOCKS: f64 = 12.0;
 /// How long the fog distance takes to move across its whole range (seconds).
