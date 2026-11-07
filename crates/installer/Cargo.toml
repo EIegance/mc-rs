@@ -24,9 +24,9 @@ eframe = { version = "0.36.2", default-features = false, features = ["default_fo
 
 [build-dependencies]
 png = "0.18.1"
-
-[target.'cfg(windows)'.build-dependencies]
+# the executable icon of a Windows target (also built on a Linux host: the cross build, tools/scripts/cross_build.py)
 winresource = "0.1"
+
 
 [dev-dependencies]
 tempfile = "3.27.0"

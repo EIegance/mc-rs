@@ -8,7 +8,7 @@
 //! - the window icon: `cfg(mcrs_window_icon)` and `OUT_DIR/window-icon.rgba`, the PNG decoded at build time to 256x256
 //!   RGBA8 (the GUI code embeds it with `include_bytes!`, see `WINDOW_ICON_RGBA` in each crate);
 //! - the executable icon on a Windows target: `OUT_DIR/<name>.ico` (16/24/32/48/64/128/256, PNG entries), embedded as
-//!   the resource of the crate's binaries with winresource.
+//!   the resource of the crate's binaries with winresource (on any host: a Linux host needs mingw-w64's windres for a GNU target).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -156,17 +156,13 @@ fn encode_png(rgba: &[u8], side: u32) -> Vec<u8> {
     data
 }
 
-#[cfg(windows)]
+/// The executable's icon resource. winresource picks the resource compiler by the TARGET: rc.exe / llvm-rc for MSVC,
+/// `<arch>-w64-mingw32-windres` for GNU, so a Linux host cross-compiling `x86_64-pc-windows-gnu` (mingw-w64 from apt)
+/// embeds the icon too (tools/scripts/cross_build.py).
 fn embed_icon(ico: &Path) {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico.to_str().expect("the icon path is UTF-8"));
     if let Err(e) = res.compile() {
         panic!("the executable icon {}: {e}", ico.display());
     }
-}
-
-/// A Windows target built on another host: no resource compiler here, so the executable has no icon.
-#[cfg(not(windows))]
-fn embed_icon(_ico: &Path) {
-    println!("cargo:warning=no executable icon: the Windows icon resource needs a Windows host");
 }
