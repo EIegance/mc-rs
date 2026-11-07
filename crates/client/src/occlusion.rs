@@ -1765,9 +1765,12 @@ mod tests {
                 for round in 0..3 {
                     if round == 2 {
                         // some mobs walked
-                        for b in boxes.iter_mut().filter(|_| rnd(2) == 0) {
-                            let (dx, dz) = (rnd(100) as f64 * 0.01 - 0.5, rnd(100) as f64 * 0.01 - 0.5);
-                            *b = [b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz];
+                        for k in 0..boxes.len() {
+                            if rnd(2) == 0 {
+                                let (dx, dz) = (rnd(100) as f64 * 0.01 - 0.5, rnd(100) as f64 * 0.01 - 0.5);
+                                let b = boxes[k];
+                                boxes[k] = [b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz];
+                            }
                         }
                     }
                     let full: Vec<bool> = {
@@ -1831,8 +1834,11 @@ mod tests {
             let mut mobs: Vec<_> = (0..14).map(|_| entity(&format!("zombie {} 64 {}", 5.0 + rnd(400) as f64 * 0.1, 5.0 + rnd(400) as f64 * 0.1))).collect();
             for round in 0..3 {
                 if round == 2 {
-                    for m in mobs.iter_mut().filter(|_| rnd(2) == 0) {
-                        let b = m.base_mut();
+                    for k in 0..mobs.len() {
+                        if rnd(2) != 0 {
+                            continue;
+                        }
+                        let b = mobs[k].base_mut();
                         b.set_position(b.x + 0.4, b.y, b.z - 0.3);
                         b.prev_x += 0.4;
                         b.prev_z -= 0.3;
