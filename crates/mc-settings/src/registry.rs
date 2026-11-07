@@ -1089,6 +1089,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_dispenser_jukebox", BackportGameplay, "Dispenser Jukebox", "A dispenser facing an empty jukebox puts a music disc into it, and it plays.")
         .integrated("bp-dispenser-jukebox")
         .at(U::Backports, "Gameplay"),
+    bp("bp_witch_spawn", BackportGameplay, "Witch Spawns", "Witches spawn in the overworld at night as an uncommon mob, as in modern Minecraft (not in the Nether, the End or on mushroom islands).")
+        .integrated("bp-witch-spawn")
+        .at(U::Backports, "Gameplay"),
     // ---- Backports > New Blocks ----
     bp("bp_inverted_detector", NewBlocks, "Inverted Detectors", "Right-clicking a daylight detector inverts it: it is strongest at night.")
         .integrated("bp-inverted-detector")
