@@ -13,6 +13,9 @@ use mc_core::math_helper;
 pub struct SkyEnv {
     /// WG-E2 (not vanilla): the sky of the band biome the camera is in, faded in and out (None outside a world with band biomes: vanilla's sky).
     pub band: Option<BandSky>,
+    /// DEEP-HOLE-VIEW (not vanilla): in a world whose rows reach below 0, the radius (blocks) of the dark floor drawn at y 0 behind the terrain, so a
+    /// hole down into the Deep that the client has no sections of shows darkness and not the sky's colours. None: vanilla's sky.
+    pub deep_void: Option<f32>,
     pub day_time: i64,
     pub rain: f32,
     pub thunder: f32,
@@ -87,7 +90,7 @@ pub fn target_at(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32) -> Option<
 
 impl Default for SkyEnv {
     fn default() -> Self {
-        Self { band: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
+        Self { band: None, deep_void: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
     }
 }
 

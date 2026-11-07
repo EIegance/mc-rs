@@ -16,6 +16,56 @@ pub struct SkyRenderer {
     dark_sky: u32,
 }
 
+/// The top of the Deep (the world's y 0): the floor of a hole through the surface bedrock that the client has no Deep sections under.
+pub const DEEP_TOP: f64 = 0.0;
+
+/// DEEP-HOLE-VIEW: what a pixel shows that looks down a hole into a Deep the client has no sections of is vanilla's dark-blue horizon plane at y 63,
+/// the sky's colours seen from below the world's roof. This puts a near-black disc at [`DEEP_TOP`] over it (the sky pass draws behind the terrain, so
+/// it shows only where nothing else is): opaque out to 45 % of `radius` and fading to nothing at `radius`, where the fog colour of the terrain's
+/// own far edge takes over, so no dark ring shows round the view. `below` is the eye's height over the disc.
+fn deep_void_floor(t: &mut render_gl::Tesselator, radius: f32, below: f32, sky: [f32; 3]) {
+    let col = [sky[0] * 0.04, sky[1] * 0.04, sky[2] * 0.06];
+    let (inner, outer, y) = (radius * 0.45, radius, -(below as f64));
+    const SEGMENTS: usize = 32;
+    let ring = |r: f32, i: usize| {
+        let a = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
+        ((a.sin() * r) as f64, (a.cos() * r) as f64)
+    };
+    unsafe {
+        gl::Disable(gl::FOG);
+        gl::Disable(gl::TEXTURE_2D);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::ShadeModel(gl::SMOOTH);
+    }
+    t.begin_mode(gl::TRIANGLE_FAN);
+    t.color_f(col[0], col[1], col[2], 1.0);
+    t.vertex(0.0, y, 0.0);
+    for i in 0..=SEGMENTS {
+        let (x, z) = ring(inner, i);
+        t.vertex(x, y, z);
+    }
+    t.end();
+    t.begin();
+    for i in 0..SEGMENTS {
+        let ((xa, za), (xb, zb)) = (ring(inner, i), ring(inner, i + 1));
+        let ((xc, zc), (xd, zd)) = (ring(outer, i), ring(outer, i + 1));
+        t.color_f(col[0], col[1], col[2], 1.0);
+        t.vertex(xa, y, za);
+        t.color_f(col[0], col[1], col[2], 0.0);
+        t.vertex(xc, y, zc);
+        t.vertex(xd, y, zd);
+        t.color_f(col[0], col[1], col[2], 1.0);
+        t.vertex(xb, y, zb);
+    }
+    t.end();
+    unsafe {
+        gl::ShadeModel(gl::FLAT);
+        gl::Disable(gl::BLEND);
+        gl::Enable(gl::FOG);
+    }
+}
+
 impl SkyRenderer {
     /// The three lists of the `WorldRenderer` constructor.
     pub fn new() -> Self {
@@ -271,6 +321,12 @@ impl SkyRenderer {
                 gl::CallList(self.dark_sky);
                 gl::PopMatrix();
             }
+        }
+        if let Some(radius) = env.deep_void.filter(|_| show_sky && eye_y > DEEP_TOP + 0.5) {
+            // (DEEP-HOLE-VIEW: after the horizon plane, so it wins where both reach)
+            deep_void_floor(&mut t, radius, (eye_y - DEEP_TOP) as f32, [var3, var4, var5]);
+        }
+        unsafe {
             gl::Enable(gl::TEXTURE_2D);
             gl::DepthMask(gl::TRUE);
         }

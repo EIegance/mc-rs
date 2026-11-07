@@ -5,7 +5,9 @@
 //!
 //! **Window rule** (a pure function, [`wanted`]): a band section is sent to a player while
 //! * deep band (`sy < 0`): the player is within [`DEEP_ENTER_BLOCKS`] blocks of it vertically and within [`DEEP_CHUNKS`] chunks
-//!   horizontally; it is dropped again past the larger keep distances (a hysteresis, so a player at the edge does not flip it);
+//!   horizontally; it is dropped again past the larger keep distances (a hysteresis, so a player at the edge does not flip it).
+//!   A player who is down in the Deep (below [`DEEP_FAR_ENTER_Y`], kept to [`DEEP_FAR_KEEP_Y`]) has it over the whole view distance
+//!   (DEEP-FAR-RENDER: with 6 chunks the far Deep ended in a cut-away edge 100 blocks out while the core band went on to the view's edge);
 //! * high band (`sy >= 16`): the player stands at y >= [`HIGH_ENTER_Y`] (dropped below [`HIGH_KEEP_Y`]), anywhere in the view distance, so
 //!   the mountains one sees from the surface are there.
 //!
@@ -33,6 +35,10 @@ pub const DEEP_KEEP_CHUNKS: i32 = 7;
 pub const HIGH_ENTER_Y: f64 = 32.0;
 /// ... and dropped when the player is below this y.
 pub const HIGH_KEEP_Y: f64 = 16.0;
+/// A player below this y has the Deep sections over the whole view distance (not only [`DEEP_CHUNKS`]), ...
+pub const DEEP_FAR_ENTER_Y: f64 = -16.0;
+/// ... and keeps them until he is above this y (a hysteresis: a player at the edge of the Deep does not make the whole ring come and go).
+pub const DEEP_FAR_KEEP_Y: f64 = 16.0;
 /// Columns whose band sections are sent (or dropped) per player and tick; the rest waits for the next tick.
 pub const COLUMNS_PER_TICK: usize = 8;
 /// Band sections whose light changed that are sent again per tick (the rest waits for the next tick).
@@ -43,6 +49,12 @@ pub const PASS_INTERVAL: i32 = 20;
 /// The vertical send window: whether section `sy` (signed index, outside the core band) is wanted by a player at height `py` whose column
 /// is `chunk_dist` chunks (Chebyshev) from the section's column. `was_sent` selects the keep distances.
 pub fn wanted(sy: i32, py: f64, chunk_dist: i32, was_sent: bool) -> bool {
+    wanted_in(sy, py, chunk_dist, was_sent, 0)
+}
+
+/// [`wanted`] for a player whose view reaches `view` chunks: a player down in the Deep also has its sections farther out than
+/// [`DEEP_CHUNKS`], out to the view's edge (`view` 0: the fixed radius only).
+pub fn wanted_in(sy: i32, py: f64, chunk_dist: i32, was_sent: bool, view: i32) -> bool {
     if (0..16).contains(&sy) {
         return true;
     }
@@ -50,10 +62,23 @@ pub fn wanted(sy: i32, py: f64, chunk_dist: i32, was_sent: bool) -> bool {
         let (y0, y1) = ((sy * 16) as f64, (sy * 16 + 16) as f64);
         let gap = if py < y0 { y0 - py } else if py > y1 { py - y1 } else { 0.0 };
         let (blocks, chunks) = if was_sent { (DEEP_KEEP_BLOCKS, DEEP_KEEP_CHUNKS) } else { (DEEP_ENTER_BLOCKS, DEEP_CHUNKS) };
-        gap <= blocks && chunk_dist <= chunks
+        let down = py < if was_sent { DEEP_FAR_KEEP_Y } else { DEEP_FAR_ENTER_Y };
+        gap <= blocks && chunk_dist <= if down { chunks.max(view) } else { chunks }
     } else {
         py >= if was_sent { HIGH_KEEP_Y } else { HIGH_ENTER_Y }
     }
+}
+
+/// The columns of the view square round (`pcx`, `pcz`), nearest (Chebyshev) first, so the budget of a pass goes to the columns the player
+/// is in and next to before the far ring (a scan in x order spent it on the west edge first: after a fall or a teleport the Deep under the
+/// player came last).
+pub fn columns_nearest_first(pcx: i32, pcz: i32, v: i32) -> Vec<(i32, i32)> {
+    let mut cols: Vec<(i32, i32)> = (pcx - v..=pcx + v).flat_map(|gx| (pcz - v..=pcz + v).map(move |gz| (gx, gz))).collect();
+    cols.sort_by_key(|&(gx, gz)| {
+        let (dx, dz) = (i64::from(gx - pcx), i64::from(gz - pcz));
+        ((gx - pcx).abs().max((gz - pcz).abs()), dx * dx + dz * dz)
+    });
+    cols
 }
 
 /// Bit of section `sy` in a column's sent mask.
@@ -192,8 +217,8 @@ impl Net {
         let (min_s, max_s) = (bounds.min_section(), bounds.max_section());
         let band_sections = || (min_s..0).chain(16..max_s);
         let mut budget = COLUMNS_PER_TICK;
-        for gx in pcx - v..=pcx + v {
-            for gz in pcz - v..=pcz + v {
+        for (gx, gz) in columns_nearest_first(pcx, pcz, v) {
+            {
                 let col = (gx, gz);
                 let in_view = self.chunk_map.holders.get(&col).is_some_and(|h| h.players.contains(&eid)) && !self.players[idx].pending_chunks.contains(&col);
                 if !in_view {
@@ -204,7 +229,7 @@ impl Net {
                 // the window, by geometry alone
                 let mut window = 0u64;
                 for sy in band_sections() {
-                    if wanted(sy, pos.1, dist, had & bit(sy) != 0) {
+                    if wanted_in(sy, pos.1, dist, had & bit(sy) != 0, v) {
                         window |= bit(sy);
                     }
                 }
