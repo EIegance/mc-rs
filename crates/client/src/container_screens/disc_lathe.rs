@@ -359,7 +359,6 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, state: Option<&Stat
 pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>, mouse_x: i32, mouse_y: i32) {
     unsafe { gl::Disable(gl::LIGHTING) };
     ctx.font.draw(&mut ctx.res, &mut ctx.tess, title, 8, 5, 4210752, false);
-    super::art_panel::render_inventory_label(ctx, WIDTH, HEIGHT);
     if state.is_some_and(|s| s.field.text().is_empty() && !s.field.is_focused()) {
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, "Title", 37, 23, 0x707070, false);
     }
@@ -468,7 +467,7 @@ mod tests {
         assert_eq!(slot_pos(2 + 27), (40 + 8, HEIGHT - 24));
         assert_eq!(slot_pos(2 + 9), (40 + 8, HEIGHT - 82 + 18));
         const { assert!(HEIGHT <= 240) };
-        // the lathe's own part ends above the "Inventory" label (the vanilla part's first rows)
+        // the lathe's own part ends above the vanilla part (its first rows, where vanilla draws the "Inventory" label)
         let top = HEIGHT - super::super::art_panel::STRIP;
         assert!(ROW_Y[1] + 12 <= top && CELL_Y + CELL < ROW_Y[0]);
         // the waveform and the builder do not overlap
