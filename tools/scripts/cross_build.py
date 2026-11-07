@@ -108,6 +108,9 @@ for e in {exes}; do
   dlls=$(x86_64-w64-mingw32-objdump -p "$out/$e" | sed -n 's/^\\s*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u)
   echo "[cross] $e imports: $(echo $dlls | tr '\\n' ' ')"
   for d in $dlls; do ! echo "$d" | grep -Eq '{MINGW_DLL}' || {{ echo "[cross] MINGW RUNTIME DLL: $d ($e)"; bad=1; }}; done
+  # the UCRT, not msvcrt.dll (msvcrt's / MinGW's libm and memcpy: 0.6.34 was 35 % slower in the entity renderers, FPS-REGRESSION-0634)
+  echo "$dlls" | grep -qx 'msvcrt.dll' && {{ echo "[cross] LINKS msvcrt.dll ($e): the UCRT is required"; bad=1; }}
+  case "$e" in mc-client.exe|mc_serve.exe) echo "$dlls" | grep -q '^api-ms-win-crt-math' || {{ echo "[cross] no UCRT math import ($e)"; bad=1; }};; esac
 done
 (cd "$out" && sha256sum {exes} > SHA256SUMS && ls -l {exes})
 [ $bad = 0 ] || {{ echo "[cross] FAILED: an executable imports a MinGW runtime DLL (link it statically)"; exit 1; }}

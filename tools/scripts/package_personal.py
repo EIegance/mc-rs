@@ -18,7 +18,7 @@ The programs are built with cargo's dist profile (root Cargo.toml: release plus 
 preland and screens keep the release profile.
 
 The build runs on the Linux GCP VM, never on the user's PC (user 2026-11-06: "my pc is for gpu tasks only"):
-tools/scripts/cross_build.py cross-compiles the Windows programs there (x86_64-pc-windows-gnu, mingw-w64) and fetches them
+tools/scripts/cross_build.py cross-compiles the Windows programs there (x86_64-pc-windows-gnullvm, llvm-mingw, UCRT) and fetches them
 to target/cross/<profile>/; this script runs it first (or, with --no-build, packs the last fetched build) and packs them. The
 packing itself (zip, signing, installers) stays on the PC: it bundles the user's own files and keys. --local-build is the old
 path (cargo on this machine, MSVC, target/<profile>): for machines that are not the user's PC.

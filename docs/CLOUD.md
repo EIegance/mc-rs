@@ -189,12 +189,12 @@ Set-up, as done (the Azure recipe below with user `mc-rs-gcp`): apt packages, `g
 
 ## Cross build of the player programs (2026-11-07)
 
-The PC runs no cargo (user 2026-11-06). `tools/scripts/cross_build.py` (also run by `package_personal.py`) builds the six Windows programs on `mcrs-build` for `x86_64-pc-windows-gnu` in the `dist` profile and fetches them to `target/cross/dist/`; the zip, signing and installers are made on the PC from them.
-- VM set-up (done once; the script repeats it if missing): `sudo apt-get install mingw-w64`, `rustup target add x86_64-pc-windows-gnu` (in `~/mc-rs`'s project toolchain). No Microsoft SDK or xwin. C deps (zlib, mimalloc) build with mingw gcc; `.cargo/config.toml` has `CFLAGS_x86_64_pc_windows_gnu`.
-- Icons: `build-support/icon.rs` embeds the exe icon with winresource on any host (windres from mingw-w64); the script copies the user's `.gib/icons` PNGs (own art, no Mojang file) to `~/mcrs-icons`. Mojang files (client.jar, sounds) never go to the VM.
+The PC runs no cargo (user 2026-11-06). `tools/scripts/cross_build.py` (also run by `package_personal.py`) builds the six Windows programs on `mcrs-build` for `x86_64-pc-windows-gnullvm` (llvm-mingw, UCRT) in the `dist` profile and fetches them to `target/cross/dist/`; the zip, signing and installers are made on the PC from them.
+- VM set-up (done once; the script repeats it if missing): llvm-mingw 20241119 (UCRT) unpacked in `~/llvm-mingw` (the script downloads it; its `libunwind.dll.a` is removed so libunwind links statically), `rustup target add x86_64-pc-windows-gnullvm` (in `~/mc-rs`'s project toolchain). No Microsoft SDK or xwin, no licence to accept. C deps (zlib, mimalloc) build with clang; `.cargo/config.toml` has `CFLAGS_x86_64_pc_windows_gnullvm`.
+- Icons: `build-support/icon.rs` embeds the exe icon with winresource on any host (windres from llvm-mingw); the script copies the user's `.gib/icons` PNGs (own art, no Mojang file) to `~/mcrs-icons`. Mojang files (client.jar, sounds) never go to the VM.
 - The programs import only Windows system DLLs (msvcrt, kernel32, bcryptprimitives ...): no MinGW runtime DLL, no vcruntime to ship (the script fails if one is imported). DWARF debug info is stripped on the VM (`--keep-debug` keeps it).
 - Time (16 vCPU, warm dep cache): 3-5 min for the `dist` build; first cold build longer.
-- Differences from MSVC: libm is mingw's msvcrt-based, not UCRT; a crash backtrace has symbol names but no PDB lines. Details: `docs/decisions/pending/cross-build.md`.
+- Differences from MSVC: a crash backtrace has symbol names but no PDB lines. The plain `x86_64-pc-windows-gnu` target (mingw-w64 gcc, msvcrt) was used for 0.6.34 and was about 35 % slower in the entity / block-entity renderers (libm, memcpy): the script refuses a program that imports msvcrt.dll. Details: `docs/decisions/pending/cross-build.md`.
 
 ## Azure build VM (2026-10-28): the default heavy VM
 
