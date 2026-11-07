@@ -3999,7 +3999,7 @@ impl World {
                 if self.ambient_darkness >= 4 || e.on_fire_timer <= 0 {
                     return false;
                 }
-                if !self.has_sky_access(floor_d(e.x), e.shape.min_y as i32, floor_d(e.z)) {
+                if !self.has_sky_access(floor_d(e.x), self.path_trunc(e.shape.min_y), floor_d(e.z)) {
                     return false;
                 }
                 for _ in 0..10 {

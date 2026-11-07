@@ -871,7 +871,7 @@ impl World {
         let rows = (self.bounds.min_y, self.bounds.max_y);
         let in_water_start = nav.can_swim && in_water;
         let start_y = if in_water_start {
-            let mut y = e.shape.min_y as i32;
+            let mut y = self.path_trunc(e.shape.min_y);
             let mut id = self.get_block(floor_d(e.x), y, floor_d(e.z));
             while id == 8 || id == 9 {
                 y += 1;
@@ -1034,6 +1034,18 @@ impl World {
         Path { nodes, current: 0, length }
     }
 
+    /// Java's `(int) y` in the navigation (`getPathableYPos`, `moveTo`): truncates toward zero, as vanilla does over its rows 0..256. A world with
+    /// rows below 0 (the Deep) floors instead, else a mob on the ground at y -50.0 would read its own y as -49 (`(int) -49.5`), one above
+    /// every path node, and never advance along a path.
+    #[inline]
+    pub(super) fn path_trunc(&self, y: f64) -> i32 {
+        if self.bounds.min_y < 0 {
+            floor_d(y)
+        } else {
+            y as i32
+        }
+    }
+
     /// `PathNavigation.canUpdatePath`.
     fn nav_can_update(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
         e.on_ground || nav.can_swim && (l.in_water || self.is_in_lava(e))
@@ -1042,7 +1054,7 @@ impl World {
     /// `PathNavigation.getSurfaceY`.
     fn nav_surface_y(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> i32 {
         if l.in_water && nav.can_swim {
-            let mut y = e.shape.min_y as i32;
+            let mut y = self.path_trunc(e.shape.min_y);
             let mut id = self.get_block(floor_d(e.x), y, floor_d(e.z));
             let mut k = 0;
             while id == 8 || id == 9 {
@@ -1050,24 +1062,24 @@ impl World {
                 id = self.get_block(floor_d(e.x), y, floor_d(e.z));
                 k += 1;
                 if k > 16 {
-                    return e.shape.min_y as i32;
+                    return self.path_trunc(e.shape.min_y);
                 }
             }
             y
         } else {
-            (e.shape.min_y + 0.5) as i32
+            self.path_trunc(e.shape.min_y + 0.5)
         }
     }
 
     /// `PathNavigation.moveTo(x, y, z, speed)`.
     pub(super) fn nav_move_to(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, x: f64, y: f64, z: f64, speed: f64, safe_fall: i32) -> bool {
-        let (px, py, pz) = (floor_d(x), y as i32, floor_d(z));
+        let (px, py, pz) = (floor_d(x), self.path_trunc(y), floor_d(z));
         // findPath(double, double, double)
         let path = if !self.nav_can_update(e, l, nav) {
             None
         } else {
             let range = l.follow_range() as f32;
-            self.find_path_to(e, l.in_water, nav, floor_d(px as f64), py as f64 as i32, floor_d(pz as f64), range, safe_fall)
+            self.find_path_to(e, l.in_water, nav, floor_d(px as f64), py, floor_d(pz as f64), range, safe_fall)
         };
         let Some(path) = path else {
             nav.path = None;
@@ -1097,7 +1109,7 @@ impl World {
             return None;
         }
         let range = l.follow_range() as f32;
-        self.find_path_to(e, l.in_water, nav, floor_d(x), y as i32, floor_d(z), range, safe_fall)
+        self.find_path_to(e, l.in_water, nav, floor_d(x), self.path_trunc(y), floor_d(z), range, safe_fall)
     }
 
     /// `PathNavigation.moveTo(entity, speed)`: `findPath(entity)`; no path changes nothing (unlike `moveTo(x, y, z)`),
@@ -1141,7 +1153,7 @@ impl World {
     /// `PathNavigation.trimPath`: out of the sky, the path is cut before (`truncate(i - 1)`) its first node under the
     /// open sky.
     fn nav_trim_path(&mut self, e: &EntityBase, nav: &mut Navigation) {
-        if !self.has_sky_access(floor_d(e.x), (e.shape.min_y + 0.5) as i32, floor_d(e.z)) {
+        if !self.has_sky_access(floor_d(e.x), self.path_trunc(e.shape.min_y + 0.5), floor_d(e.z)) {
             let p = nav.path.as_mut().expect("set");
             for i in 0..p.len() {
                 let (x, y, z) = p.nodes[i];
@@ -1446,3 +1458,5 @@ mod sp12_tests;
 mod path_memo_tests;
 #[cfg(test)]
 mod wg_d3_tests;
+#[cfg(test)]
+mod deep_tests;
