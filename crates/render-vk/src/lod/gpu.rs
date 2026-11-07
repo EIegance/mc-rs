@@ -374,12 +374,14 @@ impl Gpu {
                 let regions: Vec<vk::BufferCopy> = node_copies.iter().map(|c| vk::BufferCopy { src_offset: c.src_offset + base, ..*c }).collect();
                 d.cmd_copy_buffer(cmd, self.node_staging.buffer, self.nodes.buffer, &regions);
             }
-            // (the control words are zero but the two box draws' vertex counts)
+            // (the control words are zero but the two box draws' vertex counts and the box draws' count, 1: the last words, `CTL_CAND_BOXES..CTL_WORDS`)
             d.cmd_fill_buffer(cmd, p.ctl.buffer, 0, (CTL_CAND_BOXES * 4) as u64, 0);
-            let boxes: [u32; 8] = [36, 0, 0, 0, 36, 0, 0, 0];
+            let mut boxes = [0u32; CTL_WORDS - CTL_CAND_BOXES];
+            boxes[0] = 36;
+            boxes[4] = 36;
+            boxes[cull::CTL_BOX_COUNT - CTL_CAND_BOXES] = 1;
             let box_bytes: Vec<u8> = boxes.iter().flat_map(|w| w.to_le_bytes()).collect();
             d.cmd_update_buffer(cmd, p.ctl.buffer, (CTL_CAND_BOXES * 4) as u64, box_bytes.as_slice());
-            d.cmd_fill_buffer(cmd, p.ctl.buffer, ((CTL_CAND_BOXES + 8) * 4) as u64, ((CTL_WORDS - CTL_CAND_BOXES - 8) * 4) as u64, 0);
             if first_use {
                 d.cmd_fill_buffer(cmd, self.seen, 0, (MAX_SECTIONS * 4) as u64, 0);
             }
@@ -437,7 +439,9 @@ impl Gpu {
         unsafe {
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[p.set], &[offset as u32]);
-            d.cmd_draw_indirect(cmd, p.ctl.buffer, (at * 4) as u64, 1, 16);
+            // (an indirect draw with a count: on Mesa's lavapipe a plain `vkCmdDrawIndirect` that follows the count draws of the pass draws nothing, the same
+            // fault the terrain's occlusion boxes work round (terrain/occlude.rs); the count, 1, is the word `CTL_BOX_COUNT`)
+            d.cmd_draw_indirect_count(cmd, p.ctl.buffer, (at * 4) as u64, p.ctl.buffer, (cull::CTL_BOX_COUNT * 4) as u64, 1, 16);
         }
         Ok(())
     }
