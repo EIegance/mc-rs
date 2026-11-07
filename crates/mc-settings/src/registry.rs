@@ -540,7 +540,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
         .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
         .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("be_cheap_culling", Performance, "Cheap Chest Culling", "on", Live)
+    tog("be_cheap_culling", Vulkan, "Cheap Chest Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_BE_CHEAP_CULLING"])
         .hint("Hiding chests, signs and skulls behind terrain costs less and is kept while you stand still; the picture is the same.")
