@@ -47,13 +47,18 @@ fn build_pen(w: &mut World) {
     }
 }
 
+/// Where zombie `i` starts: the pen's 3 x 3 cells in turn, each lap a little off the last (zombies at one spot do not push each other).
+fn spot(i: usize) -> (f64, f64) {
+    (0.4 + (i % 3) as f64 * 0.9 + (i / 9) as f64 * 0.07, 0.4 + ((i / 3) % 3) as f64 * 0.9 + (i / 9) as f64 * 0.05)
+}
+
 /// `n` zombies in the pen, the player at (`px`, 61, 1.5) in the world (a player entity and a `players` position).
 fn pen(n: usize, px: f64, perf: MobPerf) -> (World, u64) {
     let mut w = flat();
     build_pen(&mut w);
     w.set_mob_perf(perf);
     for i in 0..n {
-        let (x, z) = (0.5 + (i % 3) as f64 * 0.8, 0.5 + ((i / 3) % 3) as f64 * 0.8);
+        let (x, z) = spot(i);
         let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
         w.add_loaded_entity(Entity::PathMob(m));
@@ -118,7 +123,7 @@ fn digest(w: &World) -> Vec<u64> {
 
 #[test]
 fn crammed_zombies_with_no_path_go_to_sleep() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     let t = until_asleep(&mut w, 3, 400);
     assert!(t < 400);
     tick(&mut w, 100);
@@ -139,11 +144,11 @@ fn a_mob_alone_or_near_a_player_does_not_sleep() {
     tick(&mut w, 300);
     assert!(asleep(&w).is_empty());
     // twelve, but the player is 6 blocks from the pen (inside the wake radius)
-    let (mut w, _) = pen(12, -6.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -6.0, MobPerf::ON);
     tick(&mut w, 300);
     assert!(asleep(&w).is_empty(), "{} asleep with a player inside the radius", asleep(&w).len());
     // a skeleton never sleeps (it shoots without a path)
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     for id in mobs(&w) {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
             m.kind = MobKind::Skeleton;
@@ -175,7 +180,7 @@ fn wakes_within(w: &mut World, within: usize, act: impl FnOnce(&mut World)) -> u
 
 #[test]
 fn a_block_change_in_the_area_wakes_them_at_once() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     // a block placed far from the pen but in a section the search read: the content stamp changes
@@ -187,7 +192,7 @@ fn a_block_change_in_the_area_wakes_them_at_once() {
 
 #[test]
 fn an_edit_in_another_section_does_not_wake_them() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     let before = asleep(&w);
@@ -200,7 +205,7 @@ fn an_edit_in_another_section_does_not_wake_them() {
 
 #[test]
 fn an_opened_pen_empties_and_the_mobs_chase() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 60);
     let t = wakes_within(&mut w, 8, |w| {
@@ -213,14 +218,14 @@ fn an_opened_pen_empties_and_the_mobs_chase() {
     assert!(t <= 5, "woke after {t} ticks");
     tick(&mut w, 120);
     let out = mobs(&w).iter().filter(|&&id| mob(&w, id).base.x < -1.5).count();
-    assert!(out >= 6, "{out} of 12 left the opened pen in 120 ticks");
+    assert!(out >= 15, "{out} of 40 left the opened pen in 120 ticks");
     let nearer = mobs(&w).iter().filter(|&&id| mob(&w, id).base.x < -6.0).count();
-    assert!(nearer >= 3, "{nearer} chasing past x -6");
+    assert!(nearer >= 8, "{nearer} chasing past x -6");
 }
 
 #[test]
 fn a_player_coming_close_or_a_target_that_moves_wakes_them() {
-    let (mut w, pid) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, pid) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     // the player steps 3 blocks to the side: the target's cell changes
@@ -247,7 +252,7 @@ fn a_player_coming_close_or_a_target_that_moves_wakes_them() {
 
 #[test]
 fn damage_and_fire_wake_a_sleeper_at_once_and_still_hurt() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     let sleepers = asleep(&w);
@@ -273,7 +278,7 @@ fn damage_and_fire_wake_a_sleeper_at_once_and_still_hurt() {
 
 #[test]
 fn a_sleeper_despawns_as_any_mob_does() {
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     let n = mobs(&w).len();
@@ -286,7 +291,7 @@ fn a_sleeper_despawns_as_any_mob_does() {
 
 #[test]
 fn a_target_that_disconnects_or_a_world_that_unloads_is_no_crash() {
-    let (mut w, pid) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, pid) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     tick(&mut w, 40);
     // the player leaves
@@ -297,7 +302,7 @@ fn a_target_that_disconnects_or_a_world_that_unloads_is_no_crash() {
     tick(&mut w, 30);
     assert!(asleep(&w).is_empty(), "nobody to wait for");
     // the chunks go (a mob in an unloaded area is not ticked at all)
-    let (mut w, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
     for cx in -5..=5 {
         for cz in -5..=5 {
@@ -321,12 +326,12 @@ fn an_empty_world_and_empty_inventory_cases_run() {
 fn switched_off_is_the_vanilla_world_tick_for_tick() {
     // (the default of `World::new` is OFF: the same scene with the switches set to OFF explicitly, and one that never heard of them, agree bit for bit;
     // the existing mob suites run on `OFF` and prove the vanilla side)
-    let (mut a, _) = pen(12, -14.0, MobPerf::OFF);
+    let (mut a, _) = pen(40, -14.0, MobPerf::OFF);
     let (mut b, _) = {
         let mut w = flat();
         build_pen(&mut w);
-        for i in 0..12 {
-            let (x, z) = (0.5 + (i % 3) as f64 * 0.8, 0.5 + ((i / 3) % 3) as f64 * 0.8);
+        for i in 0..40 {
+            let (x, z) = spot(i);
             let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
             World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
             w.add_loaded_entity(Entity::PathMob(m));
@@ -348,7 +353,7 @@ fn switched_off_is_the_vanilla_world_tick_for_tick() {
     assert_eq!(a.mob_perf_stats.asleep_ticks + a.mob_perf_stats.push_skips + a.mob_perf_stats.awake_ticks, 0, "off: nothing counted");
     assert!(asleep(&a).is_empty());
     // and the switches do act: with them on the same scene diverges (a sanity check of the test itself)
-    let (mut c, _) = pen(12, -14.0, MobPerf::ON);
+    let (mut c, _) = pen(40, -14.0, MobPerf::ON);
     tick(&mut c, 300);
     assert!(c.mob_perf_stats.asleep_ticks > 0 && c.mob_perf_stats.push_skips > 0, "{:?}", c.mob_perf_stats);
 }
