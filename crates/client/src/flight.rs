@@ -281,10 +281,15 @@ pub enum Stage {
     /// terrain (opaque and cut-out), the distant terrain, the translucent terrain (water), the entity batches and the particles. They are read back
     /// when their frame's query slot is reused (8 frames later), so a column's figure belongs to an older frame than `gpu`'s: compare averages, not
     /// frames. `Gpu` minus their sum is the rest (sky, clouds, the GUI, the post effects, the present).
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GTerrain,
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GLod,
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GWater,
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GEnt,
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GPart,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,

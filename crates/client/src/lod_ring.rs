@@ -13,6 +13,7 @@
 //! a column that has no real mesh and no distant terrain (a chunk that never arrived) stays empty, as it does without the ring.
 //!
 //! Off (no snapshot published), every question answers "the real terrain draws it": the vanilla path.
+#![cfg_attr(not(feature = "vulkan"), allow(dead_code))] // (its users are the Vulkan renderer's)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -38,7 +39,7 @@ impl Ring {
     pub fn new(n: i32, player: (i32, i32), window: (i32, i32, i32, i32)) -> Ring {
         let (x0, x1, z0, z1) = window;
         let edge = (x1 - x0 + 1).max(z1 - z0 + 1).max(0);
-        Ring { n: n.max(0), player, origin: (x0, z0), edge, ready: vec![0; ((edge as usize * edge as usize) + 31) / 32] }
+        Ring { n: n.max(0), player, origin: (x0, z0), edge, ready: vec![0; (edge as usize * edge as usize).div_ceil(32)] }
     }
 
     fn index(&self, cx: i32, cz: i32) -> Option<usize> {

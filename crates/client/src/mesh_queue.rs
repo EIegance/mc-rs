@@ -869,6 +869,7 @@ impl MeshQueue {
     }
 
     /// The sections the ring holds back (the debug line and the tests).
+    #[cfg(test)]
     pub fn ringed_len(&self) -> usize {
         self.ringed.values().map(Vec::len).sum()
     }

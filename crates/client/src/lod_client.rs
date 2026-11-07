@@ -276,7 +276,7 @@ impl LodClient {
         let changed = std::mem::take(&mut self.changed);
         // (the terrain may not exist yet when the cache opens, a world that starts straight away: the drawing side is asked for again once a second)
         self.draw_wait = self.draw_wait.wrapping_add(1);
-        if self.draw.is_none() && self.draw_wait % 20 == 0 {
+        if self.draw.is_none() && self.draw_wait.is_multiple_of(20) {
             if let Some(i) = self.ingest.as_ref() {
                 self.draw = crate::lod_draw::LodDraw::start(i.store_handle());
             }
