@@ -12,11 +12,11 @@ fn put(c: &mut Chunk, x: i32, y: i32, z: i32, id: i32) {
     s.set_block(x, y & 15, z, id);
 }
 
-/// Stone up to y 60 over chunks -2..=2.
+/// Stone up to y 60 over chunks -5..=5 (a path search reaches 56 blocks).
 fn flat() -> World {
     let mut w = World::new(true);
-    for cx in -2..=2 {
-        for cz in -2..=2 {
+    for cx in -5..=5 {
+        for cz in -5..=5 {
             let mut c = Chunk::empty(cx, cz);
             for x in 0..16 {
                 for z in 0..16 {
@@ -299,8 +299,8 @@ fn a_target_that_disconnects_or_a_world_that_unloads_is_no_crash() {
     // the chunks go (a mob in an unloaded area is not ticked at all)
     let (mut w, _) = pen(12, -14.0, MobPerf::ON);
     until_asleep(&mut w, 3, 400);
-    for cx in -2..=2 {
-        for cz in -2..=2 {
+    for cx in -5..=5 {
+        for cz in -5..=5 {
             w.chunks.remove(&(cx, cz));
         }
     }
@@ -355,25 +355,17 @@ fn switched_off_is_the_vanilla_world_tick_for_tick() {
 
 #[test]
 fn the_push_cap_keeps_the_crowd_the_same_shape_with_fewer_scans() {
+    // 60 zombies in the sealed pen (a crowd of 6 to a block, the player 6.5 blocks off: no sleep, only the cap acts)
     fn run(perf: MobPerf) -> (f64, f64, MobPerfStats) {
-        let mut w = flat();
-        // an open 20-mob heap on one block, no target (no player), nothing to chase
-        w.set_mob_perf(perf);
-        for i in 0..40 {
-            let (x, z) = (8.2 + (i % 4) as f64 * 0.2, 8.2 + ((i / 4) % 5) as f64 * 0.15);
-            let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
-            World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-            w.add_loaded_entity(Entity::PathMob(m));
-        }
-        w.players = vec![(8.0, 61.0, 8.0)];
-        for _ in 0..80 {
+        let (mut w, _) = pen(60, -5.0, perf);
+        for _ in 0..200 {
             w.tick_entities();
         }
         let ids = mobs(&w);
         let (mut r, mut sd) = (0.0, 0.0);
         for &id in &ids {
             let b = &mob(&w, id).base;
-            let d = (b.x - 8.5).hypot(b.z - 8.5);
+            let d = (b.x - 1.5).hypot(b.z - 1.5);
             r += d;
             sd += d * d;
         }
@@ -383,9 +375,9 @@ fn the_push_cap_keeps_the_crowd_the_same_shape_with_fewer_scans() {
     let (r_off, s_off, st_off) = run(MobPerf::OFF);
     let (r_on, s_on, st_on) = run(MobPerf { dormant: false, push_cap: true });
     assert_eq!(st_off.push_skips + st_off.push_scans, 0);
-    assert!(st_on.push_skips > st_on.push_scans / 2, "the cap skipped {} scans of {}", st_on.push_skips, st_on.push_scans + st_on.push_skips);
-    assert!((r_on - r_off).abs() < 0.35 * r_off.max(0.5), "mean radius {r_off:.3} off vs {r_on:.3} on");
-    assert!((s_on - s_off).abs() < 0.35 * s_off.max(0.3), "radius spread {s_off:.3} off vs {s_on:.3} on");
+    assert!(st_on.push_skips > st_on.push_scans / 3, "the cap skipped {} scans of {}", st_on.push_skips, st_on.push_scans + st_on.push_skips);
+    assert!((r_on - r_off).abs() < 0.25 * r_off.max(0.5), "mean radius {r_off:.3} off vs {r_on:.3} on, stats {st_on:?}");
+    assert!((s_on - s_off).abs() < 0.25 * s_off.max(0.3), "radius spread {s_off:.3} off vs {s_on:.3} on");
 }
 
 #[test]
