@@ -1368,6 +1368,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, spawner: &mc_core::block_entity::MobS
             // (the display mob has no world under it: no shadow blocks, no atlas for fire)
             fancy: v.fancy,
             light: &light,
+            light_at: &|_, _, _| 0,
             shadow_block: &shadow_block,
             raw_brightness: &shadow_block,
             shadow_brightness: &shadow_brightness,

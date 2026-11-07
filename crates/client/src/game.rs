@@ -4114,6 +4114,11 @@ impl Game {
             // (GFXFIX-3: the dynamic lights raise the block part at the box's centre; the identity while there are none)
             crate::dyn_lights::raise(cells.light_color(x, y, z, 0), [b.x, (b.shape.min_y + b.shape.max_y) * 0.5, b.z])
         };
+        // `World.getLightColor(x, y, z, 0)` (a painting's tiles)
+        let light_at = |x: i32, y: i32, z: i32| -> i32 {
+            use crate::block_renderer::BlockView;
+            crate::dyn_lights::raise(cells.light_color(x, y, z, 0), [x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5])
+        };
         let block = |x: i32, y: i32, z: i32| -> i32 {
             use crate::block_renderer::BlockView;
             cells.get_block(x, y, z)
@@ -4277,6 +4282,7 @@ impl Game {
             pitch: billboard.1,
             fancy: ctx.options.fancy_graphics,
             light: &light,
+            light_at: &light_at,
             shadow_block: &block,
             raw_brightness: &raw,
             shadow_brightness: &brightness,

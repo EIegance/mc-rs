@@ -41,6 +41,8 @@ pub struct View<'a> {
     pub fancy: bool,
     /// `Entity.getLightLevel(tickDelta)` at an entity: `skyLight << 20 | blockLight << 4`, the lightmap coordinate.
     pub light: &'a dyn Fn(&EntityBase) -> i32,
+    /// `World.getLightColor(x, y, z, 0)` at a cell: `skyLight << 20 | blockLight << 4` (a painting lights each 16 x 16 tile from the cell in front of it).
+    pub light_at: &'a dyn Fn(i32, i32, i32) -> i32,
     /// The world the shadows fall on: `getBlock`, `getRawBrightness(x, y, z)` (with the neighbour rule) and `getBrightness(x, y, z)`.
     pub shadow_block: &'a dyn Fn(i32, i32, i32) -> i32,
     pub raw_brightness: &'a dyn Fn(i32, i32, i32) -> i32,
@@ -900,8 +902,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
         Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
         Entity::Hanging(h) => match h.kind {
-            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright),
-            mc_core::entity::HangingKind::CustomPainting { ref art } => render_custom_painting(ctx, h, art, d, bright),
+            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright, v),
+            mc_core::entity::HangingKind::CustomPainting { ref art } => render_custom_painting(ctx, h, art, d, bright, v),
             mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
             mc_core::entity::HangingKind::LeashKnot => render_leash_knot(ctx, d),
             _ => {}
@@ -3194,10 +3196,35 @@ fn render_xp_orb(ctx: &mut Ctx, o: &mc_core::entity::XpOrbEntity, d: (f64, f64, 
     }
 }
 
+/// `PaintingRenderer.applyBrightness(painting, u, v)`'s cell: `floor(x)`, `floor(y + v / 16)`, `floor(z)` of the painting entity (which sits 0.5625 in front of the
+/// wall block, so the cell is the air block in front of the wall), moved along the wall by `u / 16` for the tile whose centre is `(u, v)` pixels from the painting's
+/// centre (dir 2: +x, 1: -z, 0: -x, 3: +z). A tile under an overhang is lit by the air in front of it, not by the block above the painting.
+pub(crate) fn painting_light_cell(base: &EntityBase, dir: i32, u: f32, v: f32) -> (i32, i32, i32) {
+    let mut x = base.x.floor() as i32;
+    let y = (base.y + (v / 16.0f32) as f64).floor() as i32;
+    let mut z = base.z.floor() as i32;
+    match dir {
+        2 => x = (base.x + (u / 16.0f32) as f64).floor() as i32,
+        1 => z = (base.z - (u / 16.0f32) as f64).floor() as i32,
+        0 => x = (base.x - (u / 16.0f32) as f64).floor() as i32,
+        3 => z = (base.z + (u / 16.0f32) as f64).floor() as i32,
+        _ => {}
+    }
+    (x, y, z)
+}
+
+/// `PaintingRenderer.applyBrightness`: the lightmap coordinate of the tile at `(u, v)` and a white vertex colour.
+fn apply_painting_brightness(v: &View, h: &mc_core::entity::HangingEntity, u: f32, tv_: f32) {
+    let (x, y, z) = painting_light_cell(&h.base, h.dir, u, tv_);
+    let level = (v.light_at)(x, y, z);
+    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+    unsafe { gl::Color3f(1.0, 1.0, 1.0) };
+}
+
 /// `PaintingRenderer.render`: the painting's sections (16 x 16 each) cut out of the painting sheet by the motive's `u` / `v`,
-/// with the back and the edges (the wooden strip of the sheet's corner), at the entity's yaw. (The light is the one at the
-/// entity, not per section.)
-fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: usize, d: (f64, f64, f64), bright: f32) {
+/// with the back and the edges (the wooden strip of the sheet's corner), at the entity's yaw. Each section is lit from its own cell
+/// (`applyBrightness`, [`painting_light_cell`]).
+fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: usize, d: (f64, f64, f64), bright: f32, view: &View) {
     let (_, width, height, u, v) = mc_core::entity::MOTIVES[motive];
     ctx.bind("textures/painting/paintings_kristoffer_zetterstrand.png");
     let (var8, var9, var10, var11, var12) = (0.5f32, 0.75f32, 0.8125f32, 0.0f32, 0.0625f32);
@@ -3219,6 +3246,7 @@ fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: us
                 let var24 = var6 + (var21 * 16) as f32;
                 let var25 = var7 + ((var22 + 1) * 16) as f32;
                 let var26 = var7 + (var22 * 16) as f32;
+                apply_painting_brightness(view, h, (var23 + var24) / 2.0, (var25 + var26) / 2.0);
                 let var27 = (u + width - var21 * 16) as f32 / 256.0f32;
                 let var28 = (u + width - (var21 + 1) * 16) as f32 / 256.0f32;
                 let var29 = (v + height - var22 * 16) as f32 / 256.0f32;
@@ -3279,7 +3307,7 @@ pub(crate) fn painting_parts(clear: bool, picture_ready: bool) -> PaintingParts 
 /// CUSTOM-ART: a Custom Painting (`HangingKind::CustomPainting`). The frame - the sides and the back, and the front too while the picture is not here yet - is
 /// the vanilla sheet's, laid out exactly as `render_painting` does; the front is the picture itself, one texture over the whole painting (so any size is one
 /// image, 16 pixels per block by default), nearest filtering like every painting.
-fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art: &mc_core::custom_art::tag::PaintingTag, d: (f64, f64, f64), bright: f32) {
+fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art: &mc_core::custom_art::tag::PaintingTag, d: (f64, f64, f64), bright: f32, view: &View) {
     let (width, height) = (art.w * 16, art.h * 16);
     let picture = crate::custom_painting::texture_key(&art.hash);
     ctx.bind("textures/painting/paintings_kristoffer_zetterstrand.png");
@@ -3306,6 +3334,7 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
                 let var24 = var6 + (var21 * 16) as f32;
                 let var25 = var7 + ((var22 + 1) * 16) as f32;
                 let var26 = var7 + (var22 * 16) as f32;
+                apply_painting_brightness(view, h, (var23 + var24) / 2.0, (var25 + var26) / 2.0);
                 tb_begin();
                 let vert = |x: f32, y: f32, z: f32, tu: f32, tw: f32| tv(x, y, z, tu, tw);
                 if parts.blank_front {
@@ -3354,6 +3383,7 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
                     let var24 = var6 + (var21 * 16) as f32;
                     let var25 = var7 + ((var22 + 1) * 16) as f32;
                     let var26 = var7 + (var22 * 16) as f32;
+                    apply_painting_brightness(view, h, (var23 + var24) / 2.0, (var25 + var26) / 2.0);
                     let var27 = 1.0 - var21 as f32 / wt;
                     let var28 = 1.0 - (var21 + 1) as f32 / wt;
                     let var29 = 1.0 - var22 as f32 / ht;
@@ -4112,6 +4142,63 @@ mod tests {
         b.eye_height = 0.0;
         b.set_position(x, y, z);
         e
+    }
+
+    /// A painting of motive `name` on the wall block (5, 64, 5), facing `dir`.
+    fn painting_on_wall(name: &str, dir: i32) -> mc_core::entity::HangingEntity {
+        let mut h = mc_core::entity::HangingEntity::bare(true, 1);
+        let motive = mc_core::entity::MOTIVES.iter().position(|m| m.0 == name).unwrap();
+        h.kind = mc_core::entity::HangingKind::Painting { motive: Some(motive) };
+        (h.block_x, h.block_y, h.block_z) = (5, 64, 5);
+        h.set_direction(dir);
+        h
+    }
+
+    /// The tile centres of `render_painting` (pixels from the painting's centre): `(u, v)` of each 16 x 16 section.
+    fn tile_centres(w: i32, h: i32) -> Vec<(f32, f32)> {
+        let (x0, y0) = (-(w as f32) / 2.0, -(h as f32) / 2.0);
+        let mut v = Vec::new();
+        for i in 0..w / 16 {
+            for j in 0..h / 16 {
+                v.push((x0 + (i * 16) as f32 + 8.0, y0 + (j * 16) as f32 + 8.0));
+            }
+        }
+        v
+    }
+
+    /// PAINTING-DARK: 1.6.4 lights each tile from the cell at its own place in front of the wall (`PaintingRenderer.applyBrightness`), not from the entity's
+    /// `light_cell` (a block above the painting: under an overhang that is the solid block, light 0, and the painting is black).
+    #[test]
+    fn a_one_by_one_painting_is_lit_from_the_air_in_front_of_it_not_the_block_above() {
+        let h = painting_on_wall("Kebab", 2);
+        // hung on the wall block (5, 64, 5), facing -z: the front cell is (5, 64, 4)
+        assert_eq!(painting_light_cell(&h.base, 2, 0.0, 0.0), (5, 64, 4));
+        // the entity's own sample (floor(y + 0.66 * box height)) is the cell above the painting: the overhang
+        assert_eq!(light_cell(&h.base), (5, 65, 4));
+    }
+
+    #[test]
+    fn the_tiles_of_a_wide_or_tall_painting_are_lit_from_the_cells_they_cover_in_all_four_directions() {
+        // 2 wide, dir 2 (hangs toward -z, tiles along +x): the cells x 4 and 5 in front of the wall blocks 4 and 5
+        let h = painting_on_wall("Pool", 2);
+        let cells: Vec<_> = tile_centres(32, 16).iter().map(|&(u, v)| painting_light_cell(&h.base, 2, u, v)).collect();
+        assert_eq!(cells, [(4, 64, 4), (5, 64, 4)]);
+        // 2 tall: the cells y 64 and 65
+        let t = painting_on_wall("Wanderer", 2);
+        let cells: Vec<_> = tile_centres(16, 32).iter().map(|&(u, v)| painting_light_cell(&t.base, 2, u, v)).collect();
+        assert_eq!(cells, [(5, 64, 4), (5, 65, 4)]);
+        // the other three walls: one block out of the wall, neighbouring cells along it
+        for dir in [0, 1, 3] {
+            let h = painting_on_wall("Pool", dir);
+            let cells: Vec<_> = tile_centres(32, 16).iter().map(|&(u, v)| painting_light_cell(&h.base, dir, u, v)).collect();
+            let (along, out) = if dir % 2 == 0 { (0, 2) } else { (2, 0) };
+            let c = |c: (i32, i32, i32), a: usize| [c.0, c.1, c.2][a];
+            assert_eq!(c(cells[0], out), c(cells[1], out), "dir {dir}: the same distance out of the wall");
+            assert_eq!((c(cells[0], along) - c(cells[1], along)).abs(), 1, "dir {dir}: neighbours along the wall");
+            let wall_out = if dir == 0 || dir == 3 { 6 } else { 4 };
+            assert_eq!(c(cells[0], out), wall_out, "dir {dir}");
+            assert_eq!(cells[0].1, 64);
+        }
     }
 
     #[test]
