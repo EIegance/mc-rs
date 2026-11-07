@@ -160,14 +160,17 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     }
     let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
     // the extension `worldgen`: the world's own folder, made before the first chunk (one that is already there is used as it is)
-    let preset = s.worldgen_preset.clone().or_else(|| content_worldgen.then(|| "vanilla".to_string()));
+    // (NEWWORLD-DEEP-TALL: a deep and tall world always has the folder, with the vanilla preset when none was chosen; superflat stays vanilla)
+    let tall = s.deep_tall && !flat;
+    let preset = s.worldgen_preset.clone().or_else(|| (content_worldgen || tall).then(|| "vanilla".to_string()));
     let worldgen = match preset.as_deref().filter(|_| !flat) {
         None => None,
         Some(preset) => {
             let dir = saves.join(&s.folder);
+            let bounds = if tall { mc_core::worldgen_ext::WorldBounds::TALL } else { mc_core::worldgen_ext::WorldBounds::VANILLA };
             let mut setup = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                 Some(setup) => setup,
-                None => mc_core::worldgen_ext::WorldGenSetup::create(&dir, preset, gen_type)?,
+                None => mc_core::worldgen_ext::WorldGenSetup::create_with_bounds(&dir, preset, gen_type, bounds)?,
             };
             mc_server::host::apply_content_worldgen(Some(&mut setup), content.as_mut());
             Some(setup)
@@ -177,7 +180,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         if flat {
             mc_core::server::start_flat_bonus(s.seed, &s.generator_options, structures, s.bonus_chest)
         } else if let Some(w) = &worldgen {
-            mc_core::server::start_with_config(s.seed, gen_type, structures, s.bonus_chest, w.config.clone(), Some(w.stamp.clone()))
+            mc_core::server::start_with_bounds(s.seed, gen_type, structures, s.bonus_chest, w.config.clone(), Some(w.stamp.clone()), w.bounds)
         } else {
             mc_core::server::start_with_bonus(s.seed, gen_type, structures, s.bonus_chest)
         }
@@ -502,6 +505,7 @@ mod tests {
             generator_options: String::new(),
             worldgen_preset: None,
             content_packs: Vec::new(),
+            deep_tall: false,
         };
         create(&dir, &settings, &tx).map(|_| ()).expect("create");
         let mut regions: HashMap<(i32, i32), RegionFile<MemFile>> = HashMap::new();
@@ -519,6 +523,105 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(saved == relit, "the saved chunks hold the light after the light-gap pass");
+    }
+
+    /// NEWWORLD-DEEP-TALL: the settings of a small test world (no structures: faster), with the switch as given.
+    fn deep_tall_settings(deep_tall: bool) -> CreateSettings {
+        CreateSettings {
+            folder: "w".into(),
+            name: "w".into(),
+            seed: 11,
+            game_type: 1,
+            hardcore: false,
+            structures: false,
+            allow_commands: false,
+            bonus_chest: false,
+            generator: 0,
+            generator_options: String::new(),
+            worldgen_preset: None,
+            content_packs: Vec::new(),
+            deep_tall,
+        }
+    }
+
+    /// Whether any saved chunk of the world folder is a chunk with a Deep or High band (`MCRS.Bands`), and how many chunks were saved.
+    fn banded_chunks(world: &Path) -> (usize, usize) {
+        let (mut banded, mut total) = (0, 0);
+        for (rx, rz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+            let Ok(bytes) = std::fs::read(world.join("region").join(format!("r.{rx}.{rz}.mca"))) else { continue };
+            let mut region = RegionFile::open(MemFile::new(bytes), Box::new(|| 0)).expect("region file");
+            for x in 0..32 {
+                for z in 0..32 {
+                    let Some(stream) = region.chunk_stream(x, z) else { continue };
+                    let root = stream.read_nbt().expect("a chunk");
+                    total += 1;
+                    if root.compound.get_compound("Level").is_some_and(|l| l.contains("MCRS.Bands")) {
+                        banded += 1;
+                    }
+                }
+            }
+        }
+        (banded, total)
+    }
+
+    /// NEWWORLD-DEEP-TALL: with "Deep and Tall" on, the new world has the tall bounds (`worldgen/bounds.txt`), its first chunks have their bands, and the
+    /// integrated server opens it with y -128..512 and solid stone below y 0. Off: no `worldgen/` folder, vanilla chunks, vanilla range.
+    #[test]
+    fn deep_and_tall_on_makes_a_world_below_y0_and_off_does_not() {
+        use mc_core::worldgen_ext::WorldBounds;
+        let (tx, _rx) = mpsc::channel();
+        let tmp = tempfile::tempdir().unwrap();
+        let (on_saves, off_saves) = (tmp.path().join("on"), tmp.path().join("off"));
+        create(&on_saves, &deep_tall_settings(true), &tx).map(|_| ()).expect("create deep and tall");
+        create(&off_saves, &deep_tall_settings(false), &tx).map(|_| ()).expect("create vanilla");
+        let (on, off) = (on_saves.join("w"), off_saves.join("w"));
+
+        // the level settings
+        assert_eq!(WorldBounds::load(&on).unwrap(), WorldBounds::TALL);
+        assert!(on.join("worldgen").is_dir() && on.join("worldgen").join("bounds.txt").is_file());
+        assert!(!off.join("worldgen").exists(), "off: no world gen folder, the world is as before");
+        assert_eq!(WorldBounds::load(&off).unwrap(), WorldBounds::VANILLA);
+        assert!(crate::worlds::read_level_dir(&on).is_some() && crate::worlds::read_level_dir(&off).is_some());
+
+        // the saved chunks
+        let (banded, total) = banded_chunks(&on);
+        assert!(total > 0 && banded > 0, "the deep and tall world has chunks with bands: {banded} of {total}");
+        let (banded, total) = banded_chunks(&off);
+        assert!(total > 0 && banded == 0, "no chunk of the vanilla world has a band: {banded} of {total}");
+
+        // the integrated server: opened the way a world is played (the setting `world_gen` is off: the folder decides)
+        let open = |dir: PathBuf| {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn(move || {
+                    let cfg = mc_server::host::HostConfig { worldgen: None, worldgen_bounds: None, clock_seed: Some(5), ..mc_server::host::HostConfig::integrated(dir, "w", 1, 0, std::env::temp_dir()) };
+                    let mut host = mc_server::host::Host::open_integrated(cfg, |_, _| {}).expect("the world opens");
+                    let w = &mut host.server.world;
+                    let (sx, _, sz) = w.spawn_point;
+                    w.load_chunk(sx >> 4, sz >> 4);
+                    let solid_below = (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).filter(|&(x, z)| w.get_block((sx & !15) + x, -60, (sz & !15) + z) != 0).count();
+                    (w.min_y(), w.max_y(), solid_below)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let (min_y, max_y, solid) = open(on);
+        assert_eq!((min_y, max_y), (-128, 512));
+        assert!(solid > 200, "the Deep is solid below y 0: {solid} of 256 columns at y -60");
+        let (min_y, max_y, solid) = open(off);
+        assert_eq!((min_y, max_y), (0, 256));
+        assert_eq!(solid, 0, "a vanilla world has nothing below y 0");
+    }
+
+    /// NEWWORLD-DEEP-TALL: superflat stays vanilla even with the switch on (the flat generator has no bands).
+    #[test]
+    fn deep_and_tall_does_not_touch_a_superflat_world() {
+        let (tx, _rx) = mpsc::channel();
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = CreateSettings { generator: 1, ..deep_tall_settings(true) };
+        create(tmp.path(), &settings, &tx).map(|_| ()).expect("create flat");
+        assert!(!tmp.path().join("w").join("worldgen").exists());
     }
 
     /// The integrated server's new world (`start_create_only`): the folder is generated and saved with the settings in `level.dat`, and the
@@ -540,6 +643,7 @@ mod tests {
             generator_options: String::new(),
             worldgen_preset: None,
             content_packs: Vec::new(),
+            deep_tall: false,
         };
         let rx = start_create_only(dir.clone(), settings);
         let result = loop {

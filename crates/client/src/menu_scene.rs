@@ -97,6 +97,10 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
     match spec.menu.as_str() {
         "select_world" => Box::new(worlds::SelectWorldScreen::new()),
         "create_world" => Box::new(worlds::CreateWorldScreen::new(ctx)),
+        // NEWWORLD-DEEP-TALL: the screen that imports packs from a folder (`folder=<path>` is listed at once), for a new world
+        "import_packs" => Box::new(crate::content_import::ImportPacksScreen::with_folder(ctx, crate::content_screen::Target::Pending(Default::default()), spec.keys.get("folder").cloned())),
+        // (and the Content Packs screen of a new world)
+        "content_packs" => Box::new(crate::content_screen::ContentPacksScreen::new(ctx, crate::content_screen::Target::Pending(Default::default()))),
         "edit_world" => Box::new(worlds::EditWorldScreen::new(name.unwrap_or_else(|| "World1".into()))),
         "upgrade_world" => Box::new(crate::upgrade_world_screen::UpgradeWorldScreen::new(worlds::saves_dir(ctx).join(name.unwrap_or_else(|| "World1".into())))),
         "delete_confirm" => Box::new(worlds::delete_confirm_screen(ctx, &name.unwrap_or_else(|| "New World".into()), 0)),
