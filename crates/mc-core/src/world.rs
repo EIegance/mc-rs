@@ -2767,7 +2767,9 @@ impl World {
                     }
                 }
             } else {
-                for yy in old..h {
+                // (a world with a Deep: a column open from the sky down into the Deep, a hole through the bedrock, has a height under 0; the core
+                // band's sections start at 0, the Deep's light is the band engine's)
+                for yy in old.max(0)..h {
                     if let Some(s) = &mut c.sections[(yy >> 4) as usize] {
                         s.set_sky_light(lx, yy & 15, lz, 0);
                     }

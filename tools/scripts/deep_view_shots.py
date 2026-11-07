@@ -32,7 +32,7 @@ def run_one(a, name, env_extra, x, y, z, yaw, pitch, label):
     (game / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.render_distance}\nclient_relight=off\nterrain_path=native\n", encoding="utf-8")
     warm = a.warm
     spec = pb.WORK / f"spec-dv-{label}.txt"
-    spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\nwarm={warm}\nspin=0\nfly=0\ntail=0\nmode=bench\n")
+    spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\nwarm={warm}\nspin=0\nfly=0\ntail=80\nmode=bench\n")
     shot = Path(a.out) / f"{name}.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_INTEGRATED_VIEW=str(min(15, a.render_distance)),
@@ -67,6 +67,7 @@ def main():
     ap.add_argument("--warm", type=int, default=500)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--only", default="", help="a substring of the picture names to make")
+    ap.add_argument("--at", action="append", default=[], help="an extra picture NAME:X:Y:Z:YAW:PITCH[:ENV=V] (instead of the standard ones)")
     a = ap.parse_args()
     hx, hz, top = (float(v) for v in a.shaft.split(","))
     jobs = []
@@ -75,6 +76,11 @@ def main():
         jobs.append((f"hole-{side}", env, hx + 0.5, top + 60.0, hz + 0.5 - 24.0, 0.0, 68.0))
         for y in (-95.0, -99.9, -100.1):
             jobs.append((f"fog{int(abs(y) * 10)}-{side}", env, -6.5, y, a.tunnel_z, -90.0, 0.0))
+    if a.at:
+        jobs = []
+        for spec in a.at:
+            f = spec.split(":")
+            jobs.append((f[0], dict(kv.split("=", 1) for kv in f[6:]), *(float(v) for v in f[1:6])))
     ok = True
     for i, (name, env, x, y, z, yaw, pitch) in enumerate(jobs):
         if a.only and a.only not in name:
