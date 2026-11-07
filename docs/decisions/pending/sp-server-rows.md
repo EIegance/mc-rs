@@ -46,3 +46,4 @@ stats-survival-only, fix-traveller-position, spectator-mode, modern-commands, mo
   the user can switch each off. The Deep rules act only in a world with a Deep (tall world).
 - No `COMPAT` bump: no packet, id or world format changed.
 - Rule for new server extensions: give the row a single-player key at once (`.integrated(..)`, an `ExtOptions` field, one line in `with_server_rules`).
+- `bp-witch-spawn` (Backports > Fixes, default on; branch worktree-agent-ab8f7ef3bbcc24f9d) was not on main when this branch was cut: not audited here. A Backports row is a launcher-only `bp()` switch with `.integrated("bp-...")`, so it already reaches single-player through `crate::backport::current()`; the coordinator checks the row has `.integrated` and a `mc_backports` feature when it lands.
