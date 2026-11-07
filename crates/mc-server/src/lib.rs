@@ -1645,6 +1645,14 @@ impl Server {
         }
     }
 
+    /// The extensions `dormant-mobs` and `crowd-push-cap`: sets [`World::mob_perf`] on the overworld, the Nether and the End.
+    pub fn set_mob_perf(&mut self, p: mc_core::world::MobPerf) {
+        self.world.set_mob_perf(p);
+        for o in self.net().others.iter_mut() {
+            o.world.set_mob_perf(p);
+        }
+    }
+
     /// The extension `snow-golem-damage`: sets [`World::snow_golem_damage`] on the overworld, the Nether and the End, clamped to 0..=20.
     /// 0 is vanilla.
     pub fn set_snow_golem_damage(&mut self, n: i32) {

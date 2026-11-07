@@ -63,6 +63,9 @@ pub struct HostConfig {
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
     /// dedicated server; the single-player server takes its Gameplay setting). Applied to the three dimensions.
     pub snow_golem_damage: i32,
+    /// The extensions `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS): [`mc_core::world::MobPerf::OFF`] is vanilla (the single-player server);
+    /// applied to the three dimensions.
+    pub mob_perf: mc_core::world::MobPerf,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -599,6 +602,7 @@ impl Host {
         server.set_backports(cfg.backports);
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
+        server.set_mob_perf(cfg.mob_perf);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -1136,6 +1140,7 @@ mod tests {
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
+            mob_perf: mc_core::world::MobPerf::OFF,
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,

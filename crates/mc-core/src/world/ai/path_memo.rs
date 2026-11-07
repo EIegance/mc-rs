@@ -27,7 +27,7 @@ pub(super) struct MemoKey {
 }
 
 impl MemoKey {
-    fn hash(&self) -> u64 {
+    pub(super) fn hash(&self) -> u64 {
         let mut h = 0x9E37_79B9_7F4A_7C15u64;
         let mut mix = |v: u64| {
             h = (h ^ v).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
@@ -86,6 +86,14 @@ pub struct PathMemo {
     pub hits: u64,
     pub stores: u64,
     pub searches: u64,
+    /// DORMANT-MOBS: the last search a stored "no path" entry answered, as (entity id, slot hash, start cell, target cell); the mob's AI takes it
+    /// after its goal selector ran. Only set while `record_none` (the world's `mob_perf.dormant`) is on.
+    pub none_hit: Option<(u64, u64, (i32, i32, i32), (i32, i32, i32))>,
+    pub record_none: bool,
+    /// DORMANT-MOBS: counts `tick_entities` calls (the unit of the validation cache below).
+    pub epoch: i64,
+    /// DORMANT-MOBS: per slot hash, the world tick at which its entry was last found valid (one validation a tick however many mobs rest on it).
+    valid_at: PosMap<u64, i64>,
 }
 
 const CAP: usize = 2048;
@@ -94,7 +102,7 @@ const MAX_DEPS: usize = 192;
 
 impl Default for PathMemo {
     fn default() -> Self {
-        Self { map: PosMap::default(), enabled: true, verify: false, hits: 0, stores: 0, searches: 0 }
+        Self { map: PosMap::default(), enabled: true, verify: false, hits: 0, stores: 0, searches: 0, none_hit: None, record_none: false, epoch: 0, valid_at: PosMap::default() }
     }
 }
 
@@ -105,6 +113,26 @@ impl PathMemo {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// DORMANT-MOBS: whether slot `h` still holds the stored "no path" answer for (`start`, `target`) and every section it read has the stamp it
+    /// had. Validated once per entity tick (`epoch`) per slot (the answer of the first caller is kept for the rest of the tick).
+    pub(in crate::world) fn none_entry_valid(&mut self, chunks: &crate::world::chunk_lookup::ChunkLookup, h: u64, start: (i32, i32, i32), target: (i32, i32, i32)) -> bool {
+        let now = self.epoch;
+        if self.valid_at.get(&h) == Some(&now) {
+            return true;
+        }
+        let ok = match self.map.get(&h) {
+            Some(Slot::Stored(en)) => en.path.is_none() && en.key.start == start && en.key.target == target && deps_valid(chunks, &en.deps),
+            _ => false,
+        };
+        if ok {
+            if self.valid_at.len() >= 256 {
+                self.valid_at.clear();
+            }
+            self.valid_at.insert(h, now);
+        }
+        ok
     }
 }
 

@@ -4021,6 +4021,28 @@ pub struct MobBase {
     /// `MobEntity.lookTarget` and `lookTimer` (the old AI looks at a player nearby).
     pub look_target: Option<u64>,
     pub look_timer: i32,
+    /// DORMANT-MOBS: the stuck-mob state ([`Dormancy`]); inert unless `World::mob_perf` has `dormant`.
+    pub dorm: Dormancy,
+    /// DORMANT-MOBS / the crowd push cap: how many pushable entities overlapped this mob at its last push scan (saturating at 255).
+    pub crowd: u8,
+}
+
+/// DORMANT-MOBS (SPX `dormant-mobs`): what a stuck mob remembers. A mob is asleep when its attack-target search is answered "no path" by the
+/// path memo (so it stands at the reachable cell nearest its target), it is crammed among other mobs, and none of the inputs below changed. An asleep mob
+/// skips its target selector and goal selector (only the idle look goal runs); see `world/dormant.rs`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dormancy {
+    pub asleep: bool,
+    /// The path memo slot (`MemoKey::hash`) whose entry says "no path"; the sleep ends when that entry's sections change.
+    pub key_hash: u64,
+    /// The mob's search start cell and the target's cell, as the memo key has them.
+    pub cell: (i32, i32, i32),
+    pub target_cell: (i32, i32, i32),
+    pub target: u64,
+    /// The health when it went to sleep (any change is damage).
+    pub health: f32,
+    /// `EntityBase::ticks` at which the full AI runs again as the safety re-check.
+    pub recheck_at: i32,
 }
 
 /// `WitchEntity`'s own state: `drinkTimeLeft` and the synced "aggressive" (drinking) flag (data 21).

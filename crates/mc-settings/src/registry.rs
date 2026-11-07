@@ -1289,6 +1289,14 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::Server, "Mobs"),
+    tog("dormant-mobs", MobRules, "Dormant Mobs", "true", Restart)
+        .dedicated()
+        .hint("Zombies and creepers crammed together with no way to their target skip their goal work until something changes nearby; off is vanilla.")
+        .at(U::Server, "Mobs"),
+    tog("crowd-push-cap", MobRules, "Crowd Push Cap", "true", Restart)
+        .dedicated()
+        .hint("Mobs crammed in a crowd push their neighbours every second or fourth tick, twice or four times as hard; off is vanilla.")
+        .at(U::Server, "Mobs"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

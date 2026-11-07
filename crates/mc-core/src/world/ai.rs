@@ -903,6 +903,9 @@ impl World {
         if self.path_memo.enabled && rows == (0, 256) {
             match self.path_memo_probe(&key) {
                 Probe::Hit(p) => {
+                    if self.path_memo.record_none && p.is_none() {
+                        self.path_memo.none_hit = Some((e.id, key.hash(), key.start, key.target));
+                    }
                     if !self.path_memo.verify {
                         return p;
                     }
