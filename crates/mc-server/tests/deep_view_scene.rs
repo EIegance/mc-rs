@@ -83,6 +83,10 @@ fn build_the_scene() {
             std::fs::write(dir.join("scene.txt"), format!("{hx},{hz},{top}
 {line}
 ")).expect("writes the coordinates");
+            // the server's ticks run the light of the edits (glowstone, the shaft's sky) before the world is written
+            for _ in 0..200 {
+                host.tick(|_| {});
+            }
             host.save(true);
         })
         .unwrap()
