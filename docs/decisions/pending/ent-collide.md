@@ -32,3 +32,7 @@ would spread slightly differently and farm drops could stack differently; the lo
 
 **Other cost seen in the farm (not collision, not touched).** `entity_working_copy` + the swap back in `tick_entity_with`: ~10 % of a
 120-mob tick (KB-sized `Entity` copies per mob per tick); random-tick `leaves_tick` ~5 %; `block_collisions_list` 4-8 %.
+
+**Status at stop (user needed the PC).** Compiles and passes: `cargo test --release -p mc-core --lib push_fused` (4 tests ok), probe built and A/B run (numbers above, digest equal). First `preland.py --quick --local` failed on an unused import (fixed in fb71935f1); the rerun was killed before finishing, so there is NO `PRELAND OK` yet. The clippy pass of mc-core and the release tests of mc-core / mc-server are unverified after the fix.
+
+**Next steps.** (1) `python -I tools/scripts/preland.py --quick --local` on this branch, expect `PRELAND OK`. (2) Optional: decide the SPX crowd push cap (see above). (3) Optional parity item: `add_loaded_entity_in` does not set `has_vehicles`. (4) Optional next perf target: `entity_working_copy` + swap (~10 percent of a 120-mob tick). No COMPAT bump needed (no packet, id or format change). Not run: client crate tests (the client test build takes over an hour here; the client bench lives in mc-core as `ent_collide_client_bench`, ignored).
