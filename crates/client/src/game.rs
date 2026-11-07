@@ -4333,23 +4333,7 @@ impl Game {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
             // (PERF-ENT-FARM: hidden with its shadow, and a renderer that leaves nothing behind: not drawn at all, not even dry)
-            let pt = crate::occlusion::prof::on().then(std::time::Instant::now);
             let verdict = occlusion.as_ref().map_or(crate::occlusion::Verdict::Draw, |q| q.verdict(e, partial, view.target));
-            if let Some(t) = pt {
-                crate::occlusion::prof::add(match verdict { crate::occlusion::Verdict::Draw => 8, crate::occlusion::Verdict::Dry => 9, crate::occlusion::Verdict::Skip => 10 }, t.elapsed().as_nanos() as u64);
-            }
-            struct RProf(Option<std::time::Instant>, usize);
-            impl Drop for RProf {
-                fn drop(&mut self) {
-                    if let Some(t) = self.0 {
-                        crate::occlusion::prof::add(self.1, t.elapsed().as_nanos() as u64);
-                    }
-                }
-            }
-            let _rp = RProf(
-                (crate::occlusion::prof::on() && verdict != crate::occlusion::Verdict::Skip).then(std::time::Instant::now),
-                if verdict == crate::occlusion::Verdict::Dry { 12 } else { 11 },
-            );
             let hanging = matches!(e, Entity::Hanging(h) if !matches!(h.kind, mc_core::entity::HangingKind::LeashKnot));
             if hanging {
                 let n = if verdict == crate::occlusion::Verdict::Skip { &hang_skipped } else { &hang_drawn };
@@ -4524,14 +4508,6 @@ impl Game {
             crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
-        }
-        if crate::occlusion::prof::on() {
-            thread_local! { static F: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-            let f = F.get() + 1;
-            F.set(f);
-            if f % 300 == 0 {
-                eprintln!("{}", crate::occlusion::prof::take(300.0));
-            }
         }
         crate::frame_log::count("#hang_drawn", hang_drawn.get() as u64);
         crate::frame_log::count("#hang_skipped", hang_skipped.get() as u64);

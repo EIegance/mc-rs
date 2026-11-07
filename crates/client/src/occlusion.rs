@@ -34,42 +34,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// `MC_ENT_PROF=1` (a measuring aid): time and count of the entity verdicts' parts, printed by the entity pass every 300 frames.
-pub mod prof {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    pub fn on() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("MC_ENT_PROF").is_ok_and(|v| v.trim() == "1"))
-    }
-    static NS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
-    static N: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
-    pub const NAMES: [&str; 13] = ["grp_hid", "grp_fail", "mdl_hid", "mdl_fail", "skp_hid", "skp_fail", "hang_hid", "hang_fail", "v_draw", "v_dry", "v_skip", "r_wet", "r_dry"];
-    #[inline]
-    pub fn add(i: usize, ns: u64) {
-        NS[i].fetch_add(ns, Ordering::Relaxed);
-        N[i].fetch_add(1, Ordering::Relaxed);
-    }
-    /// Times `f` into slot `hid` when it answers true and `hid + 1` when false.
-    #[inline]
-    pub fn timed(hid: usize, f: impl FnOnce() -> bool) -> bool {
-        if !on() {
-            return f();
-        }
-        let t = std::time::Instant::now();
-        let r = f();
-        add(if r { hid } else { hid + 1 }, t.elapsed().as_nanos() as u64);
-        r
-    }
-    pub fn take(frames: f64) -> String {
-        let mut s = String::from("ENT PROF per frame (n, ms, us each):");
-        for (i, n) in NAMES.iter().enumerate() {
-            let (ns, c) = (NS[i].swap(0, Ordering::Relaxed), N[i].swap(0, Ordering::Relaxed));
-            s += &format!(" | {n} {:.1} {:.3} {:.2}", c as f64 / frames, ns as f64 / frames / 1e6, ns as f64 / c.max(1) as f64 / 1e3);
-        }
-        s
-    }
-}
-
 /// `be_cheap_culling` (the client sets it at start and live; the Vulkan renderer's): a block entity's line-of-sight proof costs at most [`BE_BUDGET`]
 /// probes, and its answer is kept while eye and terrain stay as they were.
 static BE_CHEAP_ON: AtomicBool = AtomicBool::new(false);
@@ -117,12 +81,6 @@ pub const BE_BUDGET: i32 = 150;
 /// Plane probes and footprint cells a mob's proofs may cost under `be_cheap_culling` (same rule as [`BE_BUDGET`]: a proof that runs out says "not hidden", the mob is
 /// drawn although hidden, which costs its draw and no pixel; monotone in the budget, so nothing in view is ever hidden).
 pub const ENT_BUDGET: i32 = 150;
-
-/// (the sweep's aid: `MC_ENT_BUDGET=<n>`)
-fn ent_budget() -> i32 {
-    static B: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *B.get_or_init(|| std::env::var("MC_ENT_BUDGET").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(ENT_BUDGET))
-}
 
 /// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
 const MEMO_CAP: usize = 1 << 16;
@@ -682,7 +640,7 @@ impl<'a> Query<'a> {
             return self.proof(b);
         }
         let Some(epoch) = self.ent_memo else {
-            return self.proof_with(b, ent_budget());
+            return self.proof_with(b, ENT_BUDGET);
         };
         let (eye, key): ([u64; 3], [u64; 6]) = (self.eye.map(f64::to_bits), b.map(f64::to_bits));
         let kept = ENT_MEMO.with(|m| {
@@ -695,12 +653,12 @@ impl<'a> Query<'a> {
         if let Some(hidden) = kept {
             ENT_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
             if memo_check() {
-                assert_eq!(hidden, self.proof_with(b, ent_budget()), "be_cheap_culling: the kept verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                assert_eq!(hidden, self.proof_with(b, ENT_BUDGET), "be_cheap_culling: the kept verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
             }
             return hidden;
         }
         ENT_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
-        let hidden = self.proof_with(b, ent_budget());
+        let hidden = self.proof_with(b, ENT_BUDGET);
         ENT_MEMO.with(|m| m.borrow_mut().cur.insert(key, hidden));
         hidden
     }
@@ -999,7 +957,7 @@ impl<'a> Query<'a> {
             return entity_bounds(e, partial).is_some();
         }
         match entity_bounds(e, partial) {
-            Some(b) => prof::timed(2, || self.hidden_entity(b)),
+            Some(b) => self.hidden_entity(b),
             None => false,
         }
     }
@@ -1022,7 +980,7 @@ impl<'a> Query<'a> {
             // C4: a hanging entity has no model parts to judge: its own bounds are proven (the graph's walk and the section's group were
             // asked above)
             if let (Some(b), mc_core::entity::Entity::Hanging(_), true) = (sb, e, self.ray) {
-                if prof::timed(6, || self.entity_proof(b)) {
+                if self.entity_proof(b) {
                     self.skipped.set(self.skipped.get() + 1);
                     return Verdict::Skip;
                 }
@@ -1030,7 +988,7 @@ impl<'a> Query<'a> {
             return Verdict::Draw;
         }
         if let Some(b) = sb {
-            if self.ray && prof::timed(4, || self.entity_proof(b)) {
+            if self.ray && self.entity_proof(b) {
                 self.skipped.set(self.skipped.get() + 1);
                 return Verdict::Skip;
             }
@@ -1073,7 +1031,7 @@ impl<'a> Query<'a> {
         }
         if g.hidden.is_none() {
             let (u, budget) = (g.b, BUDGET);
-            g.hidden = Some(prof::timed(0, || if self.ent_cheap { self.entity_proof(u) } else { self.proof_with(u, budget) }));
+            g.hidden = Some(if self.ent_cheap { self.entity_proof(u) } else { self.proof_with(u, budget) });
         }
         g.hidden == Some(true)
     }
