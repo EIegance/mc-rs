@@ -932,6 +932,9 @@ impl Chunk {
         if block::opacity(id & 4095) > 0 {
             if y >= old {
                 self.height_map[col] = y + 1;
+            } else if old == 0 && y < 0 && (y + 1..0).all(|yy| block::opacity(self.get_block(lx, yy, lz)) == 0) {
+                // (0 is also "no opaque block at all": the first opaque block of such a column, in the Deep, is the top of it)
+                self.height_map[col] = y + 1;
             }
         } else if y == old - 1 {
             let lo = self.bounds().min_y;

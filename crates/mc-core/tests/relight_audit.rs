@@ -45,6 +45,10 @@ fn flat_chunk(cx: i32, cz: i32) -> Chunk {
 }
 
 fn new_world(bounds: WorldBounds) -> World {
+    new_world_with(bounds, true)
+}
+
+fn new_world_with(bounds: WorldBounds, on: bool) -> World {
     let mut w = World::new(true);
     w.source = Some(Box::new(ChunkSource::with_config(9009, WorldGeneratorType::Default, false, Arc::new(GenConfig::default()))));
     w.set_bounds(bounds);
@@ -53,13 +57,17 @@ fn new_world(bounds: WorldBounds) -> World {
     }
     w.do_mob_spawning = false;
     w.seed_unpinned(9009);
-    w.server_relight = true;
+    w.server_relight = on;
     w
 }
 
 /// 4 x 4 flat chunks -1..=2 are lit (the ring of -2 / 3 makes them ready; the ring itself is never lit).
 fn fresh(bounds: WorldBounds) -> World {
-    let mut w = new_world(bounds);
+    fresh_with(bounds, true)
+}
+
+fn fresh_with(bounds: WorldBounds, on: bool) -> World {
+    let mut w = new_world_with(bounds, on);
     for cx in -2..=2 {
         for cz in -2..=2 {
             w.insert_chunk(flat_chunk(cx, cz));
@@ -74,8 +82,20 @@ fn fresh(bounds: WorldBounds) -> World {
             }
         }
     }
-    w.server_relight_queue_loaded();
+    if on {
+        w.server_relight_queue_loaded();
+    }
     w
+}
+
+/// The chunks the engine owns (option on: the lit ones) or, with the option off, the ones vanilla keeps right (the inner 2 x 2: it bails
+/// out of an update whose 17-block area is not loaded, so the ring round them is not held to it).
+fn owned(w: &World) -> Vec<(i32, i32)> {
+    if w.server_relight {
+        w.chunk_map().iter().filter(|(_, c)| c.light_lit).map(|(&k, _)| k).collect()
+    } else {
+        vec![(0, 0), (1, 0), (0, 1), (1, 1)]
+    }
 }
 
 /// Light from scratch over the lit chunks of the world.
@@ -100,7 +120,7 @@ impl Reference {
     }
 
     fn build(w: &World) -> Self {
-        let lit: Vec<(i32, i32)> = w.chunk_map().iter().filter(|(_, c)| c.light_lit).map(|(&k, _)| k).collect();
+        let lit: Vec<(i32, i32)> = if w.server_relight { owned(w) } else { w.chunk_map().keys().copied().collect() };
         let (minx, maxx) = (lit.iter().map(|k| k.0).min().unwrap(), lit.iter().map(|k| k.0).max().unwrap());
         let (minz, maxz) = (lit.iter().map(|k| k.1).min().unwrap(), lit.iter().map(|k| k.1).max().unwrap());
         let (y0, y1) = (w.min_y(), w.max_y());
@@ -179,7 +199,7 @@ impl Reference {
 fn wrong(w: &World) -> Vec<(char, i32, i32, i32, i32, i32)> {
     let r = Reference::build(w);
     let mut out = Vec::new();
-    let mut keys: Vec<(i32, i32)> = w.chunk_map().iter().filter(|(_, c)| c.light_lit).map(|(&k, _)| k).collect();
+    let mut keys = owned(w);
     keys.sort_unstable();
     for (cx, cz) in keys {
         for lz in 0..16 {
@@ -206,10 +226,8 @@ fn wrong(w: &World) -> Vec<(char, i32, i32, i32, i32, i32)> {
 /// Heights in the lit chunks that are not the blocks' (the highest opaque block + 1; 0 for none).
 fn stale_heights(w: &World) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
-    for (&(cx, cz), c) in w.chunk_map().iter() {
-        if !c.light_lit {
-            continue;
-        }
+    for (cx, cz) in owned(w) {
+        let c = w.chunk(cx, cz).unwrap();
         for lz in 0..16 {
             for lx in 0..16 {
                 let want = (w.min_y()..w.max_y()).rev().find(|&y| mc_core::block::opacity(c.get_block(lx, y, lz)) != 0).map_or(0, |y| y + 1);
@@ -275,7 +293,8 @@ impl Fuzz {
                     self.set(x, y, z, 0);
                 }
                 if self.rng.next(2) == 0 {
-                    self.set(x, bottom, z, [GLOWSTONE, LAVA, TORCH][self.rng.next(3) as usize]);
+                    let id = [GLOWSTONE, LAVA, TORCH][self.rng.next(3) as usize];
+                    self.set(x, bottom, z, id);
                 }
             }
             // a tower above the plain (past 256 when the world has a high band)
@@ -320,7 +339,11 @@ impl Fuzz {
 }
 
 fn run(bounds: WorldBounds, seed: u64, steps: u64) {
-    let w = fresh(bounds);
+    run_with(bounds, seed, steps, true)
+}
+
+fn run_with(bounds: WorldBounds, seed: u64, steps: u64, on: bool) {
+    let w = fresh_with(bounds, on);
     let (lo, hi) = (w.min_y(), w.max_y());
     let mut f = Fuzz { w, rng: Lcg(seed * 7919 + 13), log: Vec::new(), lo, hi };
     f.check("initial lighting");
@@ -363,6 +386,9 @@ fn engine_writes_in_the_bands_reach_the_band_channel() {
         // a lamp in the high band, a lamp in the Deep, a lamp in the core band that spills across y 0
         w.set_block_with_metadata(8, 300, 8, GLOWSTONE, 0, 2);
         w.set_block_with_metadata(24, -60, 8, GLOWSTONE, 0, 2);
+        for y in -4..6 {
+            w.set_block_with_metadata(40, y, 8, 0, 0, 2);
+        }
         w.set_block_with_metadata(40, 3, 8, GLOWSTONE, 0, 2);
         let marks = w.take_band_light_dirty(1000);
         for want in [(0, 0, 18), (1, 0, -4), (2, 0, -1)] {
@@ -379,6 +405,10 @@ fn a_sleeping_band_is_frozen_then_lit_when_it_wakes() {
         let mut w = fresh(WorldBounds::TALL);
         for band in Band::ALL {
             w.evict_band(0, 0, band);
+        }
+        // (a lamp in an air pocket next to the Deep, one at the top of the core band)
+        for y in 1..6 {
+            w.set_block_with_metadata(8, y, 8, 0, 0, 2);
         }
         w.set_block_with_metadata(8, 3, 8, GLOWSTONE, 0, 2);
         w.set_block_with_metadata(9, 255, 9, GLOWSTONE, 0, 2);
@@ -409,12 +439,24 @@ fn a_chunk_lit_later_gets_the_light_of_a_tall_neighbour() {
             }
         }
         // chunk 1 holds a lamp in the high band at the edge of chunk 2, and a lamp in the Deep
-        w.set_block_with_metadata(31, 400, 8, GLOWSTONE, 0, 2);
-        w.set_block_with_metadata(31, -90, 8, GLOWSTONE, 0, 2);
+        assert!(w.set_block_with_metadata(31, 400, 8, GLOWSTONE, 0, 2));
+        assert!(w.set_block_with_metadata(31, -90, 8, GLOWSTONE, 0, 2));
+        assert_eq!((w.get_block(31, 400, 8), w.get_block(31, -90, 8)), (GLOWSTONE, GLOWSTONE));
         w.server_relight_queue_loaded();
         let bad = wrong(&w);
         assert!(bad.is_empty(), "{} wrong, first {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        let lit = |cx, cz| w.chunk(cx, cz).is_some_and(|c| c.light_lit);
+        assert!(lit(1, 0) && lit(2, 0), "chunks 1 and 2 are lit");
+        assert_eq!(w.get_light(LightType::Block, 31, 400, 8), 15, "the lamp");
         assert_eq!(w.get_light(LightType::Block, 32, 400, 8), 14);
         assert_eq!(w.get_light(LightType::Block, 32, -90, 8), 14);
     });
+}
+
+/// Exploration, not a gate: vanilla's own engine (the option off) in the deep + tall world after the same edits. Its quirks at the vanilla
+/// heights are parity; the rows below 0 and above 255 are ours.
+#[test]
+#[ignore = "exploration: prints the first wrong cells of vanilla's engine in the deep + tall world"]
+fn vanilla_engine_in_the_deep_and_tall_world() {
+    big(|| run_with(WorldBounds::TALL, 1, 60, false));
 }
