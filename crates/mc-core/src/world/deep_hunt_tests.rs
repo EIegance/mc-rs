@@ -334,7 +334,7 @@ fn thread_ns() -> u64 {
 
 /// `n` hunters (zombies, skeletons, creepers, spiders in turn) in the Deep room, the player 28 blocks away behind the wall (`gap`: the way round
 /// through z 10..=11; else no way at all).
-fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
+fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> (World, u64) {
     let mut w = room(true, FLOOR, rules);
     w.path_memo.enabled = memo;
     if !gap {
@@ -346,13 +346,13 @@ fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
         }
     }
     let feet = (FLOOR + 1) as f64;
-    add_player(&mut w, 30.5, feet, 2.5);
+    let pid = add_player(&mut w, 30.5, feet, 2.5);
     for i in 0..n {
         let (x, z) = (-4.0 + (i % 12) as f64, -6.0 + (i / 12) as f64 * 1.1);
         let kind = [MobKind::Zombie, MobKind::Skeleton, MobKind::Creeper, MobKind::Spider][i % 4];
         add_mob(&mut w, kind, x, feet, z);
     }
-    w
+    (w, pid)
 }
 
 #[test]
@@ -371,13 +371,21 @@ fn deep_hunt_bench() {
         let mut notes = [String::new(), String::new(), String::new()];
         for _ in 0..rounds {
             for (ci, (_, rules, memo)) in configs.iter().enumerate() {
-                let mut w = bench_world(*rules, *memo, gap, n);
+                let (mut w, pid) = bench_world(*rules, *memo, gap, n);
+                // (the player is kept alive: the mobs keep their target)
+                let heal = |w: &mut World| {
+                    if let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) {
+                        p.living.health = 20.0;
+                    }
+                };
                 for _ in 0..100 {
+                    heal(&mut w);
                     w.tick_entities();
                 }
                 let (s0, h0) = (w.path_memo.searches, w.path_memo.hits);
                 let t0 = thread_ns();
                 for _ in 0..ticks {
+                    heal(&mut w);
                     w.tick_entities();
                 }
                 sums[ci] += thread_ns() - t0;
