@@ -42,9 +42,14 @@ fn prof(i: usize, n: u64) {
     PROF[i].fetch_add(n, Ordering::Relaxed);
 }
 
-/// The counters per frame, as text; zeroed.
-pub fn prof_take(frames: f64) -> String {
-    let v: Vec<f64> = PROF.iter().map(|p| p.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+/// The counters now.
+pub fn prof_now() -> [u64; 6] {
+    std::array::from_fn(|i| PROF[i].load(Ordering::Relaxed))
+}
+
+/// `d` (counter deltas) per frame, as text.
+pub fn prof_take(d: [u64; 6], frames: f64) -> String {
+    let v: Vec<f64> = d.iter().map(|p| *p as f64 / frames).collect();
     format!("OCC per frame: face {:.0} mask_lookups {:.0} covered {:.0} cells {:.0} probes {:.0} splits {:.0}", v[0], v[1], v[2], v[3], v[4], v[5])
 }
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).

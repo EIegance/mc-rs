@@ -320,7 +320,21 @@ fn column_beyond(col: &Col, cam: (f64, f64, f64), factor: f64) -> bool {
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
-    be_prof_section(4, || render_all_inner(ctx, v))
+    let before = crate::occlusion::prof_now();
+    be_prof_section(4, || render_all_inner(ctx, v));
+    if be_prof_on() {
+        let after = crate::occlusion::prof_now();
+        OCC_DELTA.with(|d| {
+            let mut d = d.borrow_mut();
+            for i in 0..6 {
+                d[i] += after[i] - before[i];
+            }
+        });
+    }
+}
+
+thread_local! {
+    static OCC_DELTA: RefCell<[u64; 6]> = const { RefCell::new([0; 6]) };
 }
 
 fn render_all_inner(ctx: &mut Ctx, v: &View) {
@@ -481,7 +495,7 @@ fn be_prof_frame() {
             BE_SECT.with(|b| {
                 let mut b = b.borrow_mut();
                 s += &format!(" | SECT ms/f: chest_shapes {:.3} spawner_list {:.3} spawner_make {:.3} occl_query {:.3} render_all {:.3} verdict {:.3} prepare {:.3} entity_lookup {:.3}", b.0[0] as f64 / f / 1e6, b.0[1] as f64 / f / 1e6, b.0[2] as f64 / f / 1e6, b.0[3] as f64 / f / 1e6, b.0[4] as f64 / f / 1e6, b.0[5] as f64 / f / 1e6, b.0[6] as f64 / f / 1e6, b.0[7] as f64 / f / 1e6);
-                s += &format!(" | verdict draw {:.3} ms/f ({:.1}/f, {:.2} us each) skip {:.3} ms/f ({:.1}/f, {:.2} us each) | {}", b.0[5] as f64 / f / 1e6, b.2[0] as f64 / f, b.0[5] as f64 / b.2[0].max(1) as f64 / 1e3, b.0[8] as f64 / f / 1e6, b.2[1] as f64 / f, b.0[8] as f64 / b.2[1].max(1) as f64 / 1e3, crate::occlusion::prof_take(f));
+                s += &format!(" | verdict draw {:.3} ms/f ({:.1}/f, {:.2} us each) skip {:.3} ms/f ({:.1}/f, {:.2} us each) | {}", b.0[5] as f64 / f / 1e6, b.2[0] as f64 / f, b.0[5] as f64 / b.2[0].max(1) as f64 / 1e3, b.0[8] as f64 / f / 1e6, b.2[1] as f64 / f, b.0[8] as f64 / b.2[1].max(1) as f64 / 1e3, crate::occlusion::prof_take(OCC_DELTA.with(|d| std::mem::take(&mut *d.borrow_mut())), f));
                 b.0 = [0; 12];
                 b.2 = [0; 2];
             });
