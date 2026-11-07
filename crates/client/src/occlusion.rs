@@ -1453,7 +1453,8 @@ mod tests {
             assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Skip);
             assert_eq!(q.block_entity_verdict(&ender, far), Verdict::Skip);
             assert_eq!(q.block_entity_verdict(&sign, far), Verdict::Skip);
-            assert_eq!((q.be_hidden.get(), q.be_skipped.get()), (5, 3));
+            // (the loop above judged the far ones once: 4 hidden, 3 skipped; with the three just now and the skull, 8 and 6)
+            assert_eq!((q.be_hidden.get(), q.be_skipped.get()), (8, 6));
             // held back (the differential test): dried instead
             set_skip_suspended(true);
             assert_eq!(q.block_entity_verdict(&chest, far), Verdict::Dry);
@@ -1722,11 +1723,10 @@ mod tests {
                 for round in 0..3 {
                     if round == 2 {
                         // some mobs walked
-                        for k in 0..boxes.len() {
+                        for b in boxes.iter_mut() {
                             if rnd(2) == 0 {
                                 let (dx, dz) = (rnd(100) as f64 * 0.01 - 0.5, rnd(100) as f64 * 0.01 - 0.5);
-                                let b = boxes[k];
-                                boxes[k] = [b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz];
+                                *b = [b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz];
                             }
                         }
                     }
@@ -1791,11 +1791,11 @@ mod tests {
             let mut mobs: Vec<_> = (0..14).map(|_| entity(&format!("zombie {} 64 {}", 5.0 + rnd(400) as f64 * 0.1, 5.0 + rnd(400) as f64 * 0.1))).collect();
             for round in 0..3 {
                 if round == 2 {
-                    for k in 0..mobs.len() {
+                    for m in mobs.iter_mut() {
                         if rnd(2) != 0 {
                             continue;
                         }
-                        let b = mobs[k].base_mut();
+                        let b = m.base_mut();
                         b.set_position(b.x + 0.4, b.y, b.z - 0.3);
                         b.prev_x += 0.4;
                         b.prev_z -= 0.3;
