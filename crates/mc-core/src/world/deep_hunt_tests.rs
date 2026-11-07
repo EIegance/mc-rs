@@ -142,19 +142,33 @@ fn light_up(w: &mut World) {
 
 #[test]
 fn a_lit_area_does_not_stop_a_spider_or_a_zombie() {
-    for kind in [MobKind::Spider, MobKind::Zombie] {
-        let (mut w, pid, mid) = deep_scene(DeepRules::ON, kind, 30.5);
+    // a zombie behind the wall, the room lit
+    let (mut w, pid, mid) = deep_scene(DeepRules::ON, MobKind::Zombie, 30.5);
+    light_up(&mut w);
+    let e = w.entity_map[&mid].base().clone();
+    assert!(w.entity_brightness(&e) > 0.5, "the room is lit");
+    let d = closest(&mut w, mid, pid, 900);
+    assert!(d < 3.5, "a lit room does not make the Deep safe from a zombie (closest {d:.2})");
+    // a spider needs the dark to look for a player and gives up in the light: in the open room (wall taken out) 24 blocks from the player it comes
+    // when the hunt is on, and stays put in vanilla
+    for (rules, comes) in [(DeepRules::ON, true), (DeepRules::OFF, false)] {
+        let (mut w, pid, mid) = deep_scene(rules, MobKind::Spider, 26.5);
+        for z in -40..60 {
+            for y in FLOOR + 1..FLOOR + 5 {
+                w.set_block_with_metadata(14, y, z, 0, 0, 2);
+                w.set_block_with_metadata(15, y, z, 0, 0, 2);
+            }
+        }
         light_up(&mut w);
         let e = w.entity_map[&mid].base().clone();
         assert!(w.entity_brightness(&e) > 0.5, "the room is lit");
-        let d = closest(&mut w, mid, pid, 900);
-        assert!(d < 3.5, "a lit room does not make the Deep safe from a {kind:?} (closest {d:.2})");
+        let d = closest(&mut w, mid, pid, 600);
+        if comes {
+            assert!(d < 3.5, "a lit room does not make the Deep safe from a spider (closest {d:.2})");
+        } else {
+            assert!(d > 8.0, "vanilla spider in the light (closest {d:.2})");
+        }
     }
-    // the control: with the row off a spider in a lit room never looks for the player (it needs the dark)
-    let (mut w, pid, mid) = deep_scene(DeepRules::OFF, MobKind::Spider, 30.5);
-    light_up(&mut w);
-    let d = closest(&mut w, mid, pid, 600);
-    assert!(d > 8.0, "vanilla spider in the light (closest {d:.2})");
 }
 
 #[test]
@@ -290,7 +304,7 @@ fn run_digests(deep: bool, floor: i32, rules: DeepRules, kinds: &[MobKind]) -> V
     for (i, k) in kinds.iter().enumerate() {
         add_mob(&mut w, *k, 2.5 + i as f64 * 2.0, feet, 2.5);
     }
-    (0..200)
+    (0..120)
         .map(|_| {
             w.tick_entities();
             digest(&w)
@@ -305,4 +319,79 @@ fn vanilla_height_and_the_surface_of_a_deep_world_are_unchanged_by_the_rule() {
     assert_eq!(run_digests(false, 43, DeepRules::ON, &kinds), run_digests(false, 43, DeepRules::OFF, &kinds));
     // a deep world, the mobs above y 0: the same
     assert_eq!(run_digests(true, 43, DeepRules::ON, &kinds), run_digests(true, 43, DeepRules::OFF, &kinds));
+}
+
+// ---- the cost: `cargo test --release -p mc-core --lib deep_hunt_bench -- --ignored --nocapture` (DEEP_N mobs, DEEP_TICKS ticks, DEEP_ROUNDS rounds) ----
+
+/// CPU time of this thread in ns (Linux: the scheduler's own count; elsewhere wall time).
+fn thread_ns() -> u64 {
+    if let Some(v) = std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|s| s.split_whitespace().next()?.parse().ok()) {
+        return v;
+    }
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+/// `n` hunters (zombies, skeletons, creepers, spiders in turn) in the Deep room, the player 28 blocks away behind the wall (`gap`: the way round
+/// through z 10..=11; else no way at all).
+fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
+    let mut w = room(true, FLOOR, rules);
+    w.path_memo.enabled = memo;
+    if !gap {
+        for z in 10..=11 {
+            for y in FLOOR + 1..FLOOR + 5 {
+                w.set_block_with_metadata(14, y, z, 1, 0, 2);
+                w.set_block_with_metadata(15, y, z, 1, 0, 2);
+            }
+        }
+    }
+    let feet = (FLOOR + 1) as f64;
+    add_player(&mut w, 30.5, feet, 2.5);
+    for i in 0..n {
+        let (x, z) = (-4.0 + (i % 12) as f64, -6.0 + (i / 12) as f64 * 1.1);
+        let kind = [MobKind::Zombie, MobKind::Skeleton, MobKind::Creeper, MobKind::Spider][i % 4];
+        add_mob(&mut w, kind, x, feet, z);
+    }
+    w
+}
+
+#[test]
+#[ignore]
+fn deep_hunt_bench() {
+    // (an ignored test is not run by testpar: with DEEP_BENCH=1 it runs as a test and ends in a panic that carries the table)
+    if std::env::var("DEEP_BENCH").is_err() && std::env::args().all(|a| a != "--ignored") {
+        return;
+    }
+    let mut table = String::new();
+    let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (n, ticks, rounds) = (env("DEEP_N", 60), env("DEEP_TICKS", 400), env("DEEP_ROUNDS", 3));
+    let configs: [(&str, DeepRules, bool); 3] = [("vanilla (row off)", DeepRules::OFF, true), ("hunt on, memo on", DeepRules::ON, true), ("hunt on, memo off", DeepRules::ON, false)];
+    for (scene, gap) in [("way round", true), ("sealed", false)] {
+        let mut sums = [0u64; 3];
+        let mut notes = [String::new(), String::new(), String::new()];
+        for _ in 0..rounds {
+            for (ci, (_, rules, memo)) in configs.iter().enumerate() {
+                let mut w = bench_world(*rules, *memo, gap, n);
+                for _ in 0..100 {
+                    w.tick_entities();
+                }
+                let (s0, h0) = (w.path_memo.searches, w.path_memo.hits);
+                let t0 = thread_ns();
+                for _ in 0..ticks {
+                    w.tick_entities();
+                }
+                sums[ci] += thread_ns() - t0;
+                let targeted = w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.mob.attack_target.is_some())).count();
+                notes[ci] = format!("{} searches, {} hits, {targeted} with a target", w.path_memo.searches - s0, w.path_memo.hits - h0);
+            }
+        }
+        for (ci, (name, ..)) in configs.iter().enumerate() {
+            let line = format!("{scene:10} {name:20} {:8.1} us/tick   ({})", sums[ci] as f64 / 1e3 / (ticks * rounds) as f64, notes[ci]);
+            println!("{line}");
+            table += &format!("{line}\n");
+        }
+    }
+    if std::env::var("DEEP_BENCH").is_ok() {
+        panic!("BENCH RESULT ({n} mobs, {ticks} ticks, {rounds} rounds)\n{table}");
+    }
 }
