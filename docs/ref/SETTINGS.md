@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 274 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 277 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -124,6 +124,7 @@ Every key of the settings registry: 274 rows on 8 pages, in registry order, one 
 | `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
 | `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
 | `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
+| `be_verdict_cache` | Cached Chest Culling | `on` | on / off | `MC_GFX_BE_VERDICT_CACHE` | Live | Saves time | Chests, signs and skulls that are hidden or in view are not worked out again every frame while you stand still and the terrain does not change; the picture is the same. |
 | **Resolution** | | | | | | | |
 | `non_native_rendering` | Non-Native Rendering | `off` | on / off | `MC_NON_NATIVE_RENDERING` | Live | Saves time | Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply. |
 | `render_scale` | Render Scale | `100` | 25..100% step 5 | `MC_RENDER_SCALE` | Live | Saves time | The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture. |
@@ -350,6 +351,8 @@ Every key of the settings registry: 274 rows on 8 pages, in registry order, one 
 | `mob-cap-deep-animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Restart | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob-cap-deep-ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Restart | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob-cap-deep-water` | Deep Water Mob Cap | `5` | 0..1000 step 1 | - | Restart | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `dormant-mobs` | Dormant Mobs | `true` | on / off | - | Restart | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
+| `crowd-push-cap` | Crowd Push Cap | `true` | on / off | - | Restart | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |

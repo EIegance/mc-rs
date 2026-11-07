@@ -540,6 +540,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
         .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
         .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+    tog("be_verdict_cache", VulkanOptimisations, "Cached Chest Culling", "on", Live)
+        .vk()
+        .env(&["MC_GFX_BE_VERDICT_CACHE"])
+        .hint("Chests, signs and skulls that are hidden or in view are not worked out again every frame while you stand still and the terrain does not change; the picture is the same.")
+        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])

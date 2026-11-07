@@ -42,6 +42,41 @@ fn prof(i: usize, n: u64) {
     PROF[i].fetch_add(n, Ordering::Relaxed);
 }
 
+/// `be_verdict_cache` (the client sets it at start and live): the verdicts of the block entities are kept while eye and terrain stay as they were.
+static BE_MEMO_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_be_memo(on: bool) {
+    BE_MEMO_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn be_memo_enabled() -> bool {
+    BE_MEMO_ON.load(Ordering::Relaxed)
+}
+
+/// Verdicts served from the memo and made by a proof since the start (the bench and the check read them).
+pub static BE_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+pub static BE_MEMO_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// `MC_BE_MEMO_CHECK=1`: every memo hit is proven again and a difference panics (the picture gate of the memo).
+fn memo_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_BE_MEMO_CHECK").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
+const MEMO_CAP: usize = 1 << 16;
+
+/// The block entities' line-of-sight verdicts for one eye and one [`Source::mask_epoch`].
+struct BeMemo {
+    eye: [u64; 3],
+    epoch: u64,
+    map: std::collections::HashMap<(i32, i32, i32), bool>,
+}
+
+thread_local! {
+    static BE_MEMO: std::cell::RefCell<BeMemo> = std::cell::RefCell::new(BeMemo { eye: [0; 3], epoch: u64::MAX, map: Default::default() });
+}
+
 /// The counters now.
 pub fn prof_now() -> [u64; 6] {
     std::array::from_fn(|i| PROF[i].load(Ordering::Relaxed))
@@ -323,6 +358,12 @@ impl FaceMasks {
 pub trait Source {
     fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks>;
 
+    /// A number that changes whenever [`Source::masks`] may answer differently for some section (a section remeshed or dropped, the window moved,
+    /// the world replaced); two frames with the same number and the same eye have the same lines of sight. None: no such promise (no memo).
+    fn mask_epoch(&self) -> Option<u64> {
+        None
+    }
+
     /// SOD-9: whether this frame's walk of the section graph left every section the box touches untouched (false when there is no walk).
     fn unreached(&self, _b: [f64; 6]) -> bool {
         false
@@ -411,6 +452,8 @@ pub struct Query<'a> {
     /// The section lookups of this frame (`Source::masks` is two hash lookups in the renderer, and a line of sight changes section every few planes):
     /// a direct-mapped table by section, valid for the query's life (the source is borrowed for it, so it cannot change).
     mcache: Box<[Cell<MSlot>]>,
+    /// `be_verdict_cache`: the source's epoch when the block entities' verdicts may be kept ([`Query::with_be_memo`]).
+    memo: Option<u64>,
 }
 
 /// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
@@ -455,7 +498,16 @@ impl<'a> Query<'a> {
             be_skipped: Cell::new(0),
             groups: Default::default(),
             mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), std::ptr::null()))).collect(),
+            memo: None,
         }
+    }
+
+    /// `be_verdict_cache`: with `on` (and a source that has an epoch) a block entity's line-of-sight proof is made once for an eye and a
+    /// terrain, and the next frame with the same eye bits and epoch reads its answer instead. The proof is a function of the box, the eye and
+    /// the sections' faces only, so the answer is the one it would make.
+    pub fn with_be_memo(mut self, on: bool) -> Self {
+        self.memo = if on { self.src.mask_epoch() } else { None };
+        self
     }
 
     /// `Source::masks` of the section `key`, remembered for this query.
@@ -490,6 +542,48 @@ impl<'a> Query<'a> {
             }
         }
         self.ray && self.is_hidden(b)
+    }
+
+    /// [`Query::hidden_object`] for the block entity at `pos`, whose line-of-sight proof the memo keeps (`be_verdict_cache`).
+    fn hidden_block_entity(&self, b: [f64; 6], pos: (i32, i32, i32)) -> bool {
+        let Some(epoch) = self.memo.filter(|_| self.ray) else { return self.hidden_object(b) };
+        if self.graph {
+            self.graph_tested.set(self.graph_tested.get() + 1);
+            if self.src.unreached(b) {
+                self.graph_culled.set(self.graph_culled.get() + 1);
+                return true;
+            }
+        }
+        let eye: [u64; 3] = self.eye.map(f64::to_bits);
+        let kept = BE_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.eye != eye || m.epoch != epoch || m.map.len() >= MEMO_CAP {
+                m.eye = eye;
+                m.epoch = epoch;
+                m.map.clear();
+            }
+            m.map.get(&pos).copied()
+        });
+        match kept {
+            Some(hidden) => {
+                BE_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+                // (what `is_hidden` counts)
+                self.tested.set(self.tested.get() + 1);
+                if hidden {
+                    self.culled.set(self.culled.get() + 1);
+                }
+                if memo_check() {
+                    assert_eq!(hidden, self.proof(b), "be_verdict_cache: the kept verdict of the block entity at {pos:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                }
+                hidden
+            }
+            None => {
+                BE_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+                let hidden = self.is_hidden(b);
+                BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, hidden));
+                hidden
+            }
+        }
     }
 
     /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
@@ -834,7 +928,7 @@ impl<'a> Query<'a> {
         // (a double chest is one model over two blocks; the inflation covers the neighbour)
         let m = 1.25;
         let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
-        self.hidden_object([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
+        self.hidden_block_entity([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m], pos)
     }
 
     /// C3: what the frame does with the block entity at `pos`: [`Verdict::Dry`] when it is certainly hidden ([`Query::hides_block_entity`]),
@@ -1273,6 +1367,108 @@ mod tests {
             for x in xs {
                 for z in zs.clone() {
                     self.face(3, x, y, z);
+                }
+            }
+        }
+    }
+
+    /// A source that counts its lookups and has an epoch of its own (`be_verdict_cache`).
+    struct Epoch {
+        grid: Grid,
+        epoch: Cell<u64>,
+        lookups: Cell<u32>,
+    }
+
+    impl Source for Epoch {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.lookups.set(self.lookups.get() + 1);
+            self.grid.masks(sx, sy, sz)
+        }
+
+        fn mask_epoch(&self) -> Option<u64> {
+            Some(self.epoch.get())
+        }
+    }
+
+    fn epoch_source(floor: bool) -> Epoch {
+        let mut grid = Grid::new();
+        if floor {
+            grid.floor(10, -40..60, -40..60);
+        }
+        Epoch { grid, epoch: Cell::new(1), lookups: Cell::new(0) }
+    }
+
+    /// `be_verdict_cache`: the second frame with the same eye and the same epoch reads the first one's verdicts and proves nothing; a new eye or
+    /// a new epoch proves again, and the answers follow the terrain.
+    #[test]
+    fn the_block_entity_memo_serves_the_same_eye_and_epoch_and_nothing_else() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let (under, above) = ((12, 5, 14), (12, 15, 14));
+        let mut src = epoch_source(true);
+        let hides = |src: &Epoch, eye: [f64; 3], pos| Query::new(src, eye).with_be_memo(true).hides_block_entity(&chest, pos);
+        assert!(hides(&src, EYE, under) && !hides(&src, EYE, above));
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        // the next frame: same eye bits, same epoch
+        assert!(hides(&src, EYE, under) && !hides(&src, EYE, above));
+        assert_eq!(src.lookups.get(), proven, "the verdicts were read, nothing was proven");
+        // another eye is proven again (and a block entity that was not asked about before too)
+        let eye2 = [8.5, 20.5000001, 8.5];
+        assert!(hides(&src, eye2, under));
+        assert!(src.lookups.get() > proven);
+        // the terrain changes (the floor goes, the epoch moves): the chest under it is in view now
+        let seen = src.lookups.get();
+        assert!(hides(&src, eye2, under));
+        assert_eq!(src.lookups.get(), seen);
+        src.grid = epoch_source(false).grid;
+        assert!(hides(&src, eye2, under), "same epoch: the kept verdict, though the terrain is gone (the epoch is the source's promise)");
+        src.epoch.set(2);
+        assert!(!hides(&src, eye2, under), "a new epoch is a new proof");
+        // switched off: every ask proves
+        let before = src.lookups.get();
+        let q = Query::new(&src, eye2).with_be_memo(false);
+        assert!(!q.hides_block_entity(&chest, under) && src.lookups.get() > before);
+        // a source without an epoch never keeps anything
+        let plain = Walked(Grid::new(), vec![]);
+        assert_eq!(Query::new(&plain, EYE).with_be_memo(true).memo, None);
+    }
+
+    /// The memo gives what the proof gives: random eyes, block entities and terrain, every question asked twice (the second answer is a hit).
+    #[test]
+    fn the_block_entity_memo_equals_the_proof_on_random_scenes() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let mut s = 0x1234_5678_9ABC_DEF1u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        for scene in 0..40 {
+            let mut src = epoch_source(false);
+            // a few floors and walls with holes
+            for _ in 0..(2 + rnd(5)) {
+                let (x0, z0) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10);
+                let y = 2 + rnd(24) as i32;
+                for x in x0..x0 + 4 + rnd(24) as i32 {
+                    for z in z0..z0 + 4 + rnd(24) as i32 {
+                        if rnd(9) != 0 {
+                            src.grid.face([0, 1, 2, 3, 4, 5][rnd(6) as usize], x, y, z);
+                        }
+                    }
+                }
+            }
+            src.epoch.set(100 + scene);
+            for _ in 0..12 {
+                let eye = [rnd(40) as f64 * 0.7 - 5.0, 8.0 + rnd(20) as f64, rnd(40) as f64 * 0.7 - 5.0];
+                let positions: Vec<(i32, i32, i32)> = (0..25).map(|_| (rnd(50) as i32 - 15, rnd(24) as i32, rnd(50) as i32 - 15)).collect();
+                let proof: Vec<bool> = positions.iter().map(|&p| Query::new(&src, eye).with_be_memo(false).hides_block_entity(&chest, p)).collect();
+                for round in 0..2 {
+                    let q = Query::new(&src, eye).with_be_memo(true);
+                    let got: Vec<bool> = positions.iter().map(|&p| q.hides_block_entity(&chest, p)).collect();
+                    assert_eq!(got, proof, "scene {scene} eye {eye:?} round {round}");
                 }
             }
         }

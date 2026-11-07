@@ -42,6 +42,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.vk_cached_clouds, !VK_CACHED_CLOUDS_DEFAULT);
     assert_eq!(o.vk_sky_after_opaque, !VK_SKY_AFTER_OPAQUE_DEFAULT);
     assert_eq!(o.vk_early_alpha, !VK_EARLY_ALPHA_DEFAULT);
+    assert_eq!(o.be_verdict_cache, !BE_VERDICT_CACHE_DEFAULT);
     assert_eq!(o.chunk_audit, ChunkAudit::Off);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
@@ -266,6 +267,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_cached_clouds = !start.vk_cached_clouds;
     live.vk_sky_after_opaque = !start.vk_sky_after_opaque;
     live.vk_early_alpha = !start.vk_early_alpha;
+    live.be_verdict_cache = !start.be_verdict_cache;
     live.chunk_audit = ChunkAudit::Full;
     live.client_relight = true;
     live.slab_shading_fix = true;

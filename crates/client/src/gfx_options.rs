@@ -211,6 +211,8 @@ pub struct GfxOptions {
     pub vk_sky_after_opaque: bool,
     /// `vk_early_alpha` (PERF-RAIN; only the Vulkan renderer's emulator reads it).
     pub vk_early_alpha: bool,
+    /// `be_verdict_cache` (GP-2; the Vulkan renderer only): the line-of-sight verdicts of chests, signs and skulls are kept while eye and terrain stay as they were.
+    pub be_verdict_cache: bool,
     /// `chunk_audit` (RENDER-AUDIT self-check; the Vulkan renderer's terrain audit and the client's graph audit read it; GL keeps the light check).
     pub chunk_audit: ChunkAudit,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
@@ -326,6 +328,7 @@ impl Default for GfxOptions {
             vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_sky_after_opaque: VK_SKY_AFTER_OPAQUE_DEFAULT,
             vk_early_alpha: VK_EARLY_ALPHA_DEFAULT,
+            be_verdict_cache: BE_VERDICT_CACHE_DEFAULT,
             chunk_audit: CHUNK_AUDIT_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
@@ -490,6 +493,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.vk_sky_after_opaque = resolve_switch(&value, "vk_sky_after_opaque", VK_SKY_AFTER_OPAQUE_DEFAULT, warnings);
     o.vk_early_alpha = resolve_switch(&value, "vk_early_alpha", VK_EARLY_ALPHA_DEFAULT, warnings);
+    o.be_verdict_cache = resolve_switch(&value, "be_verdict_cache", BE_VERDICT_CACHE_DEFAULT, warnings);
     o.chunk_audit = resolve_chunk_audit(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
@@ -698,6 +702,7 @@ fn apply_live(o: &GfxOptions) {
     crate::region_cull::set_enabled(o.region_cull);
     crate::render_world::set_draw_lists(o.draw_lists);
     crate::occlusion::set_graph_enabled(o.entity_graph_cull);
+    crate::occlusion::set_be_memo(o.be_verdict_cache);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
@@ -1030,6 +1035,9 @@ pub const VK_SKY_AFTER_OPAQUE_DEFAULT: bool = true;
 /// The default of `vk_early_alpha` (PERF-RAIN): on. The fragment stage of a draw with the alpha test GREATER / GEQUAL tests colour x texture 0 alpha before it
 /// samples the lightmap and discards when the lightmap (alpha in [0, 1]) cannot lift it over the reference; the picture is the same (`MC_GFX_DIFF=vk_early_alpha`).
 pub const VK_EARLY_ALPHA_DEFAULT: bool = true;
+/// The default of `be_verdict_cache` (GP-2): on. A chest, sign or skull's line-of-sight proof is a function of its box, the eye and the sections' drawn faces; with the same eye bits
+/// and the same `Source::mask_epoch` the answer of the last frame is the answer (`MC_BE_MEMO_CHECK=1` proves every hit again). Only the Vulkan renderer reads it.
+pub const BE_VERDICT_CACHE_DEFAULT: bool = true;
 
 /// The RENDER-AUDIT self-check (`chunk_audit`): what the audit of the Vulkan terrain and of the client's section graph does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1445,7 +1453,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_verdict_cache", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1548,6 +1556,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     v.push(("vk_sky_after_opaque".into(), onoff(o.vk_sky_after_opaque)));
     v.push(("vk_early_alpha".into(), onoff(o.vk_early_alpha)));
+    v.push(("be_verdict_cache".into(), onoff(o.be_verdict_cache)));
     v.push(("chunk_audit".into(), match o.chunk_audit {
         ChunkAudit::Off => "off",
         ChunkAudit::Light => "light",
@@ -2406,7 +2415,22 @@ lazy_animation=on", &none).lazy_animation);
         assert_eq!((o.chunk_audit, w.len()), (CHUNK_AUDIT_DEFAULT, 1), "a bad value warns and keeps light");
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
-        assert_eq!(at("chunk_audit"), at("vk_early_alpha") + 1);
+        assert_eq!(at("chunk_audit"), at("be_verdict_cache") + 1);
+    }
+
+    #[test]
+    fn be_verdict_cache_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().be_verdict_cache, BE_VERDICT_CACHE_DEFAULT);
+        let (o, w) = options("be_verdict_cache=off", &[]);
+        assert_eq!((o.be_verdict_cache, w.len()), (false, 0));
+        assert!(options("be_verdict_cache=off", &[("MC_GFX_BE_VERDICT_CACHE", "on")]).0.be_verdict_cache);
+        let (o, w) = options("be_verdict_cache=maybe", &[]);
+        assert_eq!((o.be_verdict_cache, w.len()), (BE_VERDICT_CACHE_DEFAULT, 1));
+        let e = entries(&GfxOptions { be_verdict_cache: false, ..GfxOptions::default() });
+        assert!(e.contains(&("be_verdict_cache".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("be_verdict_cache"), at("vk_early_alpha") + 1);
     }
 
     #[test]
