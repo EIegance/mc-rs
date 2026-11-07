@@ -1289,6 +1289,14 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::Server, "Mobs"),
+    tog("deep-hunt", MobRules, "Deep Hunt", "true", Restart)
+        .dedicated()
+        .hint("Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla.")
+        .at(U::Server, "Mobs"),
+    tog("deep-no-portals", MobRules, "No Deep Portals", "true", Restart)
+        .dedicated()
+        .hint("No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working.")
+        .at(U::Server, "Mobs"),
     tog("dormant-mobs", MobRules, "Dormant Mobs", "true", Restart)
         .dedicated()
         .hint("Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla.")

@@ -66,6 +66,9 @@ pub struct HostConfig {
     /// The extensions `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS): [`mc_core::world::MobPerf::OFF`] is vanilla (the single-player server);
     /// applied to the three dimensions.
     pub mob_perf: mc_core::world::MobPerf,
+    /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS): [`mc_core::world::DeepRules::OFF`] is vanilla (the single-player
+    /// server); applied to the three dimensions.
+    pub deep_rules: mc_core::world::DeepRules,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
@@ -603,6 +606,7 @@ impl Host {
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
+        server.set_deep_rules(cfg.deep_rules);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -1141,6 +1145,7 @@ mod tests {
             enderman_griefing: true,
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
+            deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,

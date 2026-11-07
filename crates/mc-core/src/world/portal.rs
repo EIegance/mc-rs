@@ -108,6 +108,10 @@ impl PortalForcer {
 impl World {
     /// `PortalBlock.create(world, x, y, z)`: true when the portal blocks were placed (flags 2, no neighbour updates).
     pub(super) fn portal_create(&mut self, mut x: i32, y: i32, mut z: i32) -> bool {
+        // DEEP-NO-PORTALS: no portal is lit below y 0 (flint and steel, fire on obsidian: both end here)
+        if self.deep_rules.no_portals && y < 0 {
+            return false;
+        }
         let (mut dx, mut dz) = (0, 0);
         if self.get_block(x - 1, y, z) == OBSIDIAN || self.get_block(x + 1, y, z) == OBSIDIAN {
             dx = 1;
@@ -200,6 +204,16 @@ impl World {
         }
     }
 
+    /// The lowest row the portal forcer looks at and builds in: the world's bottom, or y 0 with DEEP-NO-PORTALS (a portal below y 0 is never found,
+    /// picked or made; a portal that stands there keeps working for whoever walks into it).
+    fn portal_floor(&self) -> i32 {
+        if self.deep_rules.no_portals {
+            self.bounds.min_y.max(0)
+        } else {
+            self.bounds.min_y
+        }
+    }
+
     /// `World.getDimensionHeight()`: 128 without sky, else 256.
     fn dimension_height(&self) -> i32 {
         if self.has_sky_light {
@@ -257,6 +271,12 @@ impl World {
         let cx = crate::math_helper::floor_d(ex);
         let cz = crate::math_helper::floor_d(ez);
         let key = chunk_pos_to_long(cx, cz);
+        let floor = self.portal_floor();
+        if floor > self.bounds.min_y && self.portal_forcer.cache.get(&key).is_some_and(|p| p.y < floor) {
+            // (a cached Deep portal is never taken)
+            self.portal_forcer.cache.remove(&key);
+            self.portal_forcer.cache_keys.retain(|k| *k != key);
+        }
         let mut uncached = true;
         if let Some(pos) = self.portal_forcer.cache.get(&key).cloned() {
             self.portal_log.push("cached");
@@ -274,7 +294,7 @@ impl World {
                 for z in cz - range..=cz + range {
                     let dz = z as f64 + 0.5 - ez;
                     let mut y = height - 1;
-                    while y >= self.bounds.min_y {
+                    while y >= floor {
                         if self.get_block(x, y, z) == NETHER_PORTAL {
                             while self.get_block(x, y - 1, z) == NETHER_PORTAL {
                                 y -= 1;
@@ -410,14 +430,15 @@ impl World {
         }
         let start = self.portal_forcer.random.next_int_bounded(4);
         let height = self.dimension_height();
+        let floor = self.portal_floor();
         for x in ix - range..=ix + range {
             let dx = x as f64 + 0.5 - ex;
             for z in iz - range..=iz + range {
                 let dz = z as f64 + 0.5 - ez;
                 let mut y = height - 1;
-                'column: while y >= self.bounds.min_y {
+                'column: while y >= floor {
                     if self.is_air(x, y, z) {
-                        while y > self.bounds.min_y && self.is_air(x, y - 1, z) {
+                        while y > floor && self.is_air(x, y - 1, z) {
                             y -= 1;
                         }
                         for o in start..start + 4 {
@@ -463,9 +484,9 @@ impl World {
                 for z in iz - range..=iz + range {
                     let dz = z as f64 + 0.5 - ez;
                     let mut y = height - 1;
-                    'column2: while y >= self.bounds.min_y {
+                    'column2: while y >= floor {
                         if self.is_air(x, y, z) {
-                            while y > self.bounds.min_y && self.is_air(x, y - 1, z) {
+                            while y > floor && self.is_air(x, y - 1, z) {
                                 y -= 1;
                             }
                             for o in start..start + 2 {

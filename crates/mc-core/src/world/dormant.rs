@@ -147,6 +147,7 @@ impl World {
         let wake = !dormant_kind(ax.kind)
             || (d.chasing && (nav.is_done() || !Self::melee_active(g)))
             || ax.dmd.is_some()
+            || ax.hunter
             || e.ticks.wrapping_sub(d.recheck_at) >= 0
             || l.health != d.health
             || !Self::dormant_calm(e, l)
@@ -184,7 +185,8 @@ impl World {
     /// "no path" (the melee goal cannot start) or a path the mob follows and cannot walk (the goal is active, the crowd blocks it).
     pub(super) fn dormant_after_ai(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, g: &GoalSelector, ax: &AnimalCtx) {
         let hit = self.path_memo.hit.take();
-        if ax.dmd.is_some() || !dormant_kind(ax.kind) {
+        // (DEEP-HUNT: a hunter in the Deep never sleeps)
+        if ax.dmd.is_some() || ax.hunter || !dormant_kind(ax.kind) {
             return;
         }
         self.mob_perf_stats.awake_ticks += 1;

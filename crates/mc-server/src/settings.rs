@@ -122,6 +122,9 @@ pub struct DedicatedSettings {
     /// The extensions `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS; not vanilla properties): stuck, crammed mobs skip their goal work; a crammed
     /// crowd pushes every 2nd / 4th tick. Both default true (also when the file lacks the key, which is never written); false is vanilla.
     pub mob_perf: mc_core::world::MobPerf,
+    /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS; not vanilla properties): hostile mobs below y 0 hunt the players in the
+    /// Deep; no Nether portal below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
+    pub deep_rules: mc_core::world::DeepRules,
     /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
@@ -284,6 +287,10 @@ impl DedicatedSettings {
             dormant: !p.contains("dormant-mobs") || p.get_bool("dormant-mobs", true),
             push_cap: !p.contains("crowd-push-cap") || p.get_bool("crowd-push-cap", true),
         };
+        let deep_rules = mc_core::world::DeepRules {
+            hunt: !p.contains("deep-hunt") || p.get_bool("deep-hunt", true),
+            no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
+        };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -396,6 +403,7 @@ impl DedicatedSettings {
             enderman_griefing,
             snow_golem_damage,
             mob_perf,
+            deep_rules,
             max_lod_render_distance,
             simulation_distance,
             share_skins,

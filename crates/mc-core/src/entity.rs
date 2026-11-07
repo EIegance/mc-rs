@@ -4025,6 +4025,8 @@ pub struct MobBase {
     pub dorm: Dormancy,
     /// DORMANT-MOBS / the crowd push cap: how many pushable entities overlapped this mob at its last push scan (saturating at 255).
     pub crowd: u8,
+    /// DEEP-HUNT: ticks until the next search of a hunter towards a far or unseen target.
+    pub hunt_cd: i32,
 }
 
 /// DORMANT-MOBS (SPX `dormant-mobs`): what a stuck mob remembers. A mob is asleep when the path memo answers its attack-target search the same

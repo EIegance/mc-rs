@@ -368,8 +368,8 @@ pub(super) struct Search {
     /// SRV-FARM (`path_memo`): this search records the sections it reads (`deps`) and whether it read the entity's own state
     rec: bool,
     impure: bool,
-    deps: Vec<(i32, i32, u8)>,
-    last_dep: (i32, i32, u8),
+    deps: Vec<(i32, i32, i32)>,
+    last_dep: (i32, i32, i32),
     /// tests: the nodes popped, in order
     #[cfg(test)]
     trace: Vec<(i32, i32, i32)>,
@@ -897,10 +897,11 @@ impl World {
             flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2,
             range: range.to_bits(),
             safe_fall,
+            budget: self.path_budget,
         };
         let mut record = None;
         let mut hit = None;
-        if self.path_memo.enabled && rows == (0, 256) {
+        if self.path_memo.enabled {
             match self.path_memo_probe(&key) {
                 Probe::Hit(p) => {
                     if self.path_memo.record_hits {
@@ -954,7 +955,15 @@ impl World {
         s.insert(start);
         let mut closest = start;
         let mut closest_d = d;
+        // DEEP-HUNT: a hunter's search stops after `path_budget` expansions and answers with the node closest to the target so far (0: no limit)
+        let mut budget = self.path_budget;
         while !s.heap.is_empty() {
+            if self.path_budget != 0 {
+                if budget == 0 {
+                    break;
+                }
+                budget -= 1;
+            }
             let cur = s.pop();
             #[cfg(test)]
             {
@@ -1129,7 +1138,11 @@ impl World {
         if !self.nav_can_update(e, l, nav) {
             return None;
         }
-        let range = l.follow_range() as f32;
+        let mut range = l.follow_range() as f32;
+        if self.hunting {
+            // DEEP-HUNT: a hunter looks further (and its search stops at a budget)
+            range = range.max(super::deep_hunt::HUNT_PATH_RANGE);
+        }
         self.find_path_to_entity(e, l.in_water, nav, target, range, safe_fall)
     }
 
@@ -1466,6 +1479,8 @@ mod path_ref;
 mod sp12_tests;
 #[cfg(test)]
 mod path_memo_tests;
+#[cfg(test)]
+mod path_memo_deep_tests;
 #[cfg(test)]
 mod wg_d3_tests;
 #[cfg(test)]

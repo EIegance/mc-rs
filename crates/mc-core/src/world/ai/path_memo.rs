@@ -8,7 +8,8 @@
 //! counts every block id / metadata write). A block placed or broken, a door toggled, a chunk unloaded and reloaded: the stamp
 //! changes, the entry is stale, and the next search runs for real (seamless release of mobs sealed in).
 //!
-//! A search that read the entity's own cell (rails) or asked `is_in_lava(entity)`, or went outside 0..256 or loaded a chunk, is
+//! A search that read the entity's own cell (rails) or asked `is_in_lava(entity)`, or went outside the world's rows (0..256 in vanilla, the
+//! Deep and the high band in a deep and tall world: sections are indexed by their signed number, `Chunk::section_at`) or loaded a chunk, is
 //! never stored. A key is stored the second time it is searched ("seen" first), so mobs that chase a moving target do not fill the
 //! table. Returned paths are fresh copies.
 use super::*;
@@ -24,6 +25,8 @@ pub(super) struct MemoKey {
     pub flags: u8,
     pub range: u32,
     pub safe_fall: i32,
+    /// DEEP-HUNT: the most nodes the search may expand (0: no limit, as vanilla). The result depends on it, so it is part of the key.
+    pub budget: u32,
 }
 
 impl MemoKey {
@@ -37,6 +40,7 @@ impl MemoKey {
             mix(v as u32 as u64);
         }
         mix(self.flags as u64 | (self.range as u64) << 8);
+        mix(self.budget as u64);
         h
     }
 }
@@ -46,7 +50,8 @@ impl MemoKey {
 struct Dep {
     cx: i32,
     cz: i32,
-    sy: u8,
+    /// The signed section index (`y >> 4`): -8..-1 the Deep, 0..15 the core, 16.. the high band.
+    sy: i32,
     stamp: (u64, u64),
 }
 
@@ -204,7 +209,7 @@ impl World {
         let mut deps = Vec::with_capacity(s.deps.len());
         for &(cx, cz, sy) in &s.deps {
             let Some(c) = self.chunks.get(&(cx, cz)) else { return };
-            let stamp = c.sections[sy as usize].as_ref().map_or((0, 0), |sec| sec.content_stamp());
+            let stamp = section_stamp(c, sy);
             deps.push(Dep { cx, cz, sy, stamp });
         }
         self.path_memo.stores += 1;
@@ -216,18 +221,25 @@ impl World {
 
 fn deps_valid(chunks: &crate::world::chunk_lookup::ChunkLookup, deps: &[Dep]) -> bool {
     deps.iter().all(|d| match chunks.get(&(d.cx, d.cz)) {
-        Some(c) => c.sections[d.sy as usize].as_ref().map_or((0, 0), |sec| sec.content_stamp()) == d.stamp,
+        Some(c) => section_stamp(c, d.sy) == d.stamp,
         None => false,
     })
 }
 
+/// The content stamp of the section with signed index `sy` of a chunk; (0, 0) while it does not exist (a section made later changes that).
+#[inline]
+fn section_stamp(c: &crate::chunk::Chunk, sy: i32) -> (u64, u64) {
+    c.section_at(sy << 4).map_or((0, 0), |sec| sec.content_stamp())
+}
+
 impl Search {
     /// The sections the evaluation of `getBlockingType` at (x, y, z) with `bounds` reads: its box, one block more below and above
-    /// (`DoorBlock.canWalkThrough` reads the other half of a door). Outside the rows 0..256 the search is not stored.
+    /// (`DoorBlock.canWalkThrough` reads the other half of a door). Outside the world's rows (`memo.min_y..max_y`, set by `reset`) the search is
+    /// not stored: such a read is a constant air that no section stamp covers.
     #[inline]
     pub(super) fn note_reads(&mut self, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) {
         let (y0, y1) = (y - 1, y + bounds.1);
-        if y0 < 0 || y1 >= 256 {
+        if y0 < self.memo.min_y || y1 >= self.memo.max_y {
             self.impure = true;
             return;
         }
@@ -236,7 +248,7 @@ impl Search {
         for cx in x0..=x1 {
             for cz in z0..=z1 {
                 for sy in (y0 >> 4)..=(y1 >> 4) {
-                    let d = (cx, cz, sy as u8);
+                    let d = (cx, cz, sy);
                     if self.last_dep != d {
                         self.last_dep = d;
                         self.deps.push(d);
