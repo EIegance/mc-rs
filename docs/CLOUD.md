@@ -187,6 +187,15 @@ How `aws` was made a full replacement (repeat these steps for a new VM):
 
 Set-up, as done (the Azure recipe below with user `mc-rs-gcp`): apt packages, `git init ~/mc-rs`, `remote.py sync HEAD --vm gcp`, `cloud_setup.sh -j 16` (about 3 min). Goldens: Oracle -> GCP rsync VM-to-VM with a temporary key made on Oracle (`~/.ssh/tmp_to_gcp`, removed from both sides afterwards), 1119 entries / 48 GB. Goldens the PC holds and Oracle lacks are recaptured on the VM when a test needs them.
 
+## Cross build of the player programs (2026-11-07)
+
+The PC runs no cargo (user 2026-11-06). `tools/scripts/cross_build.py` (also run by `package_personal.py`) builds the six Windows programs on `mcrs-build` for `x86_64-pc-windows-gnu` in the `dist` profile and fetches them to `target/cross/dist/`; the zip, signing and installers are made on the PC from them.
+- VM set-up (done once; the script repeats it if missing): `sudo apt-get install mingw-w64`, `rustup target add x86_64-pc-windows-gnu` (in `~/mc-rs`'s project toolchain). No Microsoft SDK or xwin. C deps (zlib, mimalloc) build with mingw gcc; `.cargo/config.toml` has `CFLAGS_x86_64_pc_windows_gnu`.
+- Icons: `build-support/icon.rs` embeds the exe icon with winresource on any host (windres from mingw-w64); the script copies the user's `.gib/icons` PNGs (own art, no Mojang file) to `~/mcrs-icons`. Mojang files (client.jar, sounds) never go to the VM.
+- The programs import only Windows system DLLs (msvcrt, kernel32, bcryptprimitives ...): no MinGW runtime DLL, no vcruntime to ship (the script fails if one is imported). DWARF debug info is stripped on the VM (`--keep-debug` keeps it).
+- Time (16 vCPU, warm dep cache): 3-5 min for the `dist` build; first cold build longer.
+- Differences from MSVC: libm is mingw's msvcrt-based, not UCRT; a crash backtrace has symbol names but no PDB lines. Details: `docs/decisions/pending/cross-build.md`.
+
 ## Azure build VM (2026-10-28): the default heavy VM
 
 | | |

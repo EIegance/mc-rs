@@ -32,9 +32,9 @@ mimalloc = { version = "=0.1.43", optional = true, default-features = false }
 
 [build-dependencies]
 png = "0.18.1"
-
-[target.'cfg(windows)'.build-dependencies]
+# the executable icon of a Windows target (also built on a Linux host: the cross build, tools/scripts/cross_build.py)
 winresource = "0.1"
+
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }

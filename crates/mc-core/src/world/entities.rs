@@ -625,6 +625,9 @@ impl World {
         if class == section_class::PLAYER {
             self.player_slots.push((b.id, cx, cy, cz));
         }
+        if class == section_class::MINECART {
+            self.minecart_listed = true;
+        }
     }
 
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).

@@ -608,7 +608,7 @@ impl World {
     }
 
     /// The chunk columns (x0..=x1, z0..=z1) and the clamped sections (y0..=y1) `getEntities` visits for a box.
-    fn box_section_range(b: &Aabb) -> (i32, i32, i32, i32, i32, i32) {
+    pub(super) fn box_section_range(b: &Aabb) -> (i32, i32, i32, i32, i32, i32) {
         let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
         let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
         let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
