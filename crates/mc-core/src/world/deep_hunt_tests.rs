@@ -359,7 +359,7 @@ fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
 #[ignore]
 fn deep_hunt_bench() {
     // (an ignored test is not run by testpar: with DEEP_BENCH=1 it runs as a test and ends in a panic that carries the table)
-    let flag = std::env::var("DEEP_BENCH").is_ok() || std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/deep_bench.flag")).exists();
+    let flag = true; // TEMPORARY
     if !flag && std::env::args().all(|a| a != "--ignored") {
         return;
     }
