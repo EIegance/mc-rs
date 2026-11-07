@@ -27,7 +27,7 @@ pub(super) struct MemoKey {
 }
 
 impl MemoKey {
-    fn hash(&self) -> u64 {
+    pub(super) fn hash(&self) -> u64 {
         let mut h = 0x9E37_79B9_7F4A_7C15u64;
         let mut mix = |v: u64| {
             h = (h ^ v).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
@@ -52,6 +52,8 @@ struct Dep {
 
 #[derive(Debug)]
 struct Entry {
+    /// DORMANT-MOBS: unique per stored entry (a re-store makes a new one), so a sleeper can tell its answer was replaced.
+    serial: u64,
     key: MemoKey,
     deps: Vec<Dep>,
     path: Option<Path>,
@@ -75,6 +77,18 @@ pub(super) enum Probe {
     Skip,
 }
 
+/// What [`PathMemo::hit`] holds.
+#[derive(Clone, Copy, Debug)]
+pub struct MemoHit {
+    pub entity: u64,
+    pub slot: u64,
+    pub serial: u64,
+    pub start: (i32, i32, i32),
+    pub target: (i32, i32, i32),
+    /// The stored answer is a path (false: there is none).
+    pub has_path: bool,
+}
+
 /// The memo, one per world.
 #[derive(Debug)]
 pub struct PathMemo {
@@ -86,6 +100,17 @@ pub struct PathMemo {
     pub hits: u64,
     pub stores: u64,
     pub searches: u64,
+    /// DORMANT-MOBS: the last search a stored entry answered, as (entity id, slot hash, serial, start cell, target cell, the answer is a path); the mob's
+    /// AI takes it after its goal selector ran. Only set while `record_hits` (the world's `mob_perf.dormant`) is on.
+    pub hit: Option<MemoHit>,
+    pub record_hits: bool,
+    next_serial: u64,
+    /// The serial of the entry the last `Probe::Hit` came from.
+    pub(super) hit_serial: u64,
+    /// DORMANT-MOBS: counts `tick_entities` calls (the unit of the validation cache below).
+    pub epoch: i64,
+    /// DORMANT-MOBS: per slot hash, the world tick at which its entry was last found valid (one validation a tick however many mobs rest on it).
+    valid_at: PosMap<u64, (i64, u64)>,
 }
 
 const CAP: usize = 2048;
@@ -94,7 +119,7 @@ const MAX_DEPS: usize = 192;
 
 impl Default for PathMemo {
     fn default() -> Self {
-        Self { map: PosMap::default(), enabled: true, verify: false, hits: 0, stores: 0, searches: 0 }
+        Self { map: PosMap::default(), enabled: true, verify: false, hits: 0, stores: 0, searches: 0, hit: None, record_hits: false, next_serial: 1, hit_serial: 0, epoch: 0, valid_at: PosMap::default() }
     }
 }
 
@@ -106,6 +131,27 @@ impl PathMemo {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+
+    /// DORMANT-MOBS: whether slot `h` still holds the very entry (`serial`) a sleeper rests on, for (`start`, `target`), and every section it read has the
+    /// stamp it had. Validated once per entity tick (`epoch`) per slot (the answer for the first sleeper is kept for the rest of the tick; a
+    /// sleeper on another serial of the same slot is told no).
+    pub(in crate::world) fn entry_valid(&mut self, chunks: &crate::world::chunk_lookup::ChunkLookup, h: u64, serial: u64, start: (i32, i32, i32), target: (i32, i32, i32)) -> bool {
+        let now = self.epoch;
+        if self.valid_at.get(&h) == Some(&(now, serial)) {
+            return true;
+        }
+        let ok = match self.map.get(&h) {
+            Some(Slot::Stored(en)) => en.serial == serial && en.key.start == start && en.key.target == target && deps_valid(chunks, &en.deps),
+            _ => false,
+        };
+        if ok {
+            if self.valid_at.len() >= 256 {
+                self.valid_at.clear();
+            }
+            self.valid_at.insert(h, (now, serial));
+        }
+        ok
+    }
 }
 
 impl World {
@@ -114,7 +160,12 @@ impl World {
         let h = key.hash();
         self.path_memo.searches += 1;
         let found = match self.path_memo.map.get(&h) {
-            Some(Slot::Stored(en)) if en.key == *key => Some(if deps_valid(&self.chunks, &en.deps) { Probe::Hit(en.path.clone()) } else { Probe::Record(h) }),
+            Some(Slot::Stored(en)) if en.key == *key => Some(if deps_valid(&self.chunks, &en.deps) {
+                self.path_memo.hit_serial = en.serial;
+                Probe::Hit(en.path.clone())
+            } else {
+                Probe::Record(h)
+            }),
             Some(Slot::Seen(k)) if k == key => Some(Probe::Record(h)),
             Some(Slot::Never(k)) if k == key => Some(Probe::Skip),
             _ => None,
@@ -157,7 +208,9 @@ impl World {
             deps.push(Dep { cx, cz, sy, stamp });
         }
         self.path_memo.stores += 1;
-        self.path_memo.map.insert(h, Slot::Stored(Box::new(Entry { key: *key, deps, path: path.clone() })));
+        let serial = self.path_memo.next_serial;
+        self.path_memo.next_serial += 1;
+        self.path_memo.map.insert(h, Slot::Stored(Box::new(Entry { serial, key: *key, deps, path: path.clone() })));
     }
 }
 

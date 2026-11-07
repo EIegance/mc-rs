@@ -45,6 +45,8 @@ pub mod biome_mobs;
 mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
+mod dormant;
+pub use dormant::{MobPerf, MobPerfStats};
 mod players;
 mod spectator;
 mod bp_stats;
@@ -787,6 +789,14 @@ pub struct World {
     /// ENT-COLLIDE: `push_away_colliding` visits the entities of the box once (scan and push fused) instead of collecting the ids and
     /// looking each up again. Lossless (see `World::push_away_fused`); false is the A/B switch (probe flag `--no-push-fused`).
     pub push_fused: bool,
+    /// DORMANT-MOBS (server rows `dormant-mobs`, `crowd-push-cap`): [`MobPerf::OFF`] is vanilla; set through [`World::set_mob_perf`].
+    pub mob_perf: dormant::MobPerf,
+    /// Entity ticks a mob sleeps before the safety re-check (tests turn it up to watch the other wake triggers alone).
+    pub dormant_recheck: i32,
+    /// What the two switches did (counters).
+    pub mob_perf_stats: dormant::MobPerfStats,
+    /// The push context of the mob `animal_tick` is ticking (`world/dormant.rs`); None for everything else.
+    push_ctx: Option<dormant::PushCtx>,
     /// A minecart was put in a section list at some time (every route goes through `section_add`; never reset): the push of a minecart is
     /// not part of the fused push.
     minecart_listed: bool,
@@ -1212,6 +1222,10 @@ impl World {
             path_search: None,
             path_memo: Default::default(),
             push_fused: true,
+            mob_perf: dormant::MobPerf::OFF,
+            mob_perf_stats: Default::default(),
+            dormant_recheck: dormant::RECHECK_TICKS,
+            push_ctx: None,
             minecart_listed: false,
             mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
@@ -3384,6 +3398,9 @@ mod wg_perf1_tests {
 }
 
 // (declared last: np_triage reads everything after the first `#[cfg(test)]` of a file as test code)
+#[cfg(test)]
+#[path = "world/dormant_tests.rs"]
+mod dormant_tests;
 #[cfg(test)]
 #[path = "world/push_fused_tests.rs"]
 mod push_fused_tests;

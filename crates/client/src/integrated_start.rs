@@ -112,6 +112,7 @@ fn host_config(
         backports: crate::backport::current(),
         enderman_griefing: true,
         snow_golem_damage: ext.snow_golem_damage as i32,
+        mob_perf: mc_core::world::MobPerf::OFF,
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,

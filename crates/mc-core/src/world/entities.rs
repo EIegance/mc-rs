@@ -704,6 +704,7 @@ impl World {
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
         self.entities_ticked = true;
+        self.path_memo.epoch += 1;
         self.removed_network_ids.clear();
         self.lightning_strikes.clear();
         if !self.pet_deaths.is_empty() {

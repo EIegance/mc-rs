@@ -429,6 +429,9 @@ fn run() {
     let mut no_parkour = false;
     let mut no_path_memo = false;
     let mut no_push_fused = false;
+    let mut no_dormant = false;
+    let mut no_push_cap = false;
+    let mut far_player = 4.5f64;
     let mut far_boat = false;
     let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -448,6 +451,10 @@ fn run() {
             "--no-parkour" => no_parkour = true,
             "--no-path-memo" => no_path_memo = true,
             "--no-push-fused" => no_push_fused = true,
+            // DORMANT-MOBS: A/B switches (the shipped server has both on), and how far outside the pen the watching player stands (default 4.5)
+            "--no-dormant" => no_dormant = true,
+            "--no-push-cap" => no_push_cap = true,
+            "--far-player" => far_player = args.next().unwrap().parse().unwrap(),
             "--far-boat" => far_boat = true,
             "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
             p => phases.push(p.to_string()),
@@ -493,6 +500,7 @@ fn run() {
 
     server.world.path_memo.enabled = !no_path_memo;
     server.world.push_fused = !no_push_fused;
+    server.set_mob_perf(mc_core::world::MobPerf { dormant: !no_dormant, push_cap: !no_push_cap });
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
     if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&eid) {
@@ -634,7 +642,7 @@ fn run() {
                     _ => 10,
                 };
                 let (cx, cz, by) = (spawn.0, spawn.2, (spawn.1 + 90).min(200));
-                let px0 = cx as f64 - (half + 1) as f64 - 4.5;
+                let px0 = cx as f64 - (half + 1) as f64 - far_player;
                 if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
                     pl.abilities.creative_mode = false;
                     pl.abilities.invulnerable = false;
@@ -714,16 +722,23 @@ fn run() {
                     }
                 }
                 let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-                let (mut targeted, mut inside) = (0, 0);
+                let (mut targeted, mut inside, mut asleep) = (0, 0, 0);
+                let (mut rsum, mut rn, mut wsum) = (0.0f64, 0usize, 0.0f64);
                 for e in server.world.entity_map.values() {
                     *kinds.entry(kind(e)).or_default() += 1;
                     if let Entity::PathMob(m) = e {
                         targeted += m.mob.attack_target.is_some() as usize;
+                        asleep += m.mob.dorm.asleep as usize;
+                        // (the crowd's shape: mean distance from the pen centre, mean x towards the player's wall)
+                        rsum += (m.base.x - cx as f64 - 0.5).hypot(m.base.z - cz as f64 - 0.5);
+                        wsum += m.base.x - cx as f64 - 0.5;
+                        rn += 1;
                         inside += ((m.base.x - cx as f64 - 0.5).abs() < half as f64 + 1.0 && (m.base.z - cz as f64 - 0.5).abs() < half as f64 + 1.0) as usize;
                     }
                 }
                 p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
-                p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {inside} inside the pen at the end"));
+                p.notes.push(format!("mob perf: {:?}", server.world.mob_perf_stats));
+                p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {asleep} asleep, {inside} inside the pen at the end; crowd mean radius {:.3}, mean x {:.3}", rsum / rn.max(1) as f64, wsum / rn.max(1) as f64));
             }
             "crowd" => {
                 // PERF.md round 6: `--crowd N` creative players log in at the spawn and fly outwards, each along its

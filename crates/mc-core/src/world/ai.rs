@@ -13,7 +13,7 @@ use crate::entity::{EntityBase, LivingBase};
 use crate::math_helper::{floor_d, sqrt_f, wrap_degrees_f};
 
 mod path_memo;
-pub use path_memo::PathMemo;
+pub use path_memo::{MemoHit, PathMemo};
 use path_memo::{MemoKey, Probe};
 
 /// A path: node positions, the current index and the length (`Path`; `truncate(i - 1)` can make it -1).
@@ -903,6 +903,9 @@ impl World {
         if self.path_memo.enabled && rows == (0, 256) {
             match self.path_memo_probe(&key) {
                 Probe::Hit(p) => {
+                    if self.path_memo.record_hits {
+                        self.path_memo.hit = Some(MemoHit { entity: e.id, slot: key.hash(), serial: self.path_memo.hit_serial, start: key.start, target: key.target, has_path: p.is_some() });
+                    }
                     if !self.path_memo.verify {
                         return p;
                     }
@@ -1233,6 +1236,13 @@ impl World {
             nav.last_stuck_check_time = nav.ticks;
             nav.last_stuck_check_pos = from;
         }
+    }
+
+    /// What `nav_move_along` does to the stuck check (DORMANT-MOBS: a mob asleep while it chases keeps its path as the re-searches of the melee goal would).
+    pub(super) fn nav_refresh_stuck(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation) {
+        let sy = self.nav_surface_y(e, l, nav);
+        nav.last_stuck_check_time = nav.ticks;
+        nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
     }
 
     /// `PathNavigation.canMoveDirectly`: a 2D walk through the columns between, each `canWalkOn`.

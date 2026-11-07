@@ -221,8 +221,17 @@ plain. **Measured** (probe `farm`, interleaved): 120 mobs -1..3 %, 300 mobs 3.08
 (SPX, not built) would save ~6 % / ~20 % at 120 / 300 mobs; `entity_working_copy` + swap is ~10 % of a 120-mob tick and the next target.
 Details: `docs/decisions/pending/ent-collide.md`.
 
+### S8 - DORMANT-MOBS: dormant mobs + crowd push cap (done, branch worktree-agent-aa170aee4be9d35f0)
+**What.** SPX, server rows `dormant-mobs` and `crowd-push-cap`, **default ON** (user 2026-11-06: "make it so this can be on by default"). Crammed zombies /
+creepers whose target search the path memo answers the same again (no path, or a path the crowd blocks) skip the target and goal selectors until something
+changes (damage, fire, a block / stamp change under the search, a player or the target within 10 blocks, a moved target, a 20-tick re-check); a mob crammed
+among >= 8 (24) others pushes every 2nd (4th) tick, 2x (4x) as hard. Single-player stays vanilla (no row). **Measured** (GCP VM, quiet, thread cycles, 3
+interleaved rounds, player 14 blocks off): farm (120 mobs, 3x3) 1.59 -> 1.50 ms (-6 %), 55 of 90 eligible asleep at the end, 44 % of their ticks asleep, 60 %
+of push scans skipped; sealed +0.3 %, hall +1.7 %, busy 0.0 % (overhead of the extra bookkeeping). With the player 4.5 blocks off only the cap acts: -5.5 %.
+Decisions: `docs/decisions/pending/dormant-mobs.md`.
+
 ## Decisions for the user
-- **S7 cap**: a push cap for crammed mobs (SPX, default off, not lossless) - see S7.
+- **S7 cap**: built as S8 (the user chose default ON).
 - **C6**: a proto2 entity-movement batch packet (our client and server only; older own clients keep v1).
 - **C9**: self-checks (render audit, graph audit, chunk audit) on a rotating sample instead of every frame.
 - **S4**: per-region parallel server ticks are not behaviour-identical (entity / block interactions across regions, the

@@ -1192,7 +1192,20 @@ impl World {
     pub(super) fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         // ENT-COLLIDE: with no minecart ever listed, none in flight and no spectator, the box query and the pushes are fused
         if self.push_fused && !self.minecart_listed && self.carts_in_flight.is_empty() && !self.has_spectator() {
-            self.push_away_fused(e, l);
+            // DORMANT-MOBS: a crammed mob scans every 2nd / 4th tick with the push 2 / 4 times as strong (`world/dormant.rs`); `push_ctx` is None
+            // (period 1, scale 1: the plain push) unless `animal_tick` of a mob set it
+            let Some(ctx) = self.push_ctx else {
+                self.push_away_fused(e, l, 1.0);
+                return;
+            };
+            let period = if ctx.cap { super::dormant::push_period(ctx.crowd) } else { 1 };
+            if period > 1 && e.ticks.wrapping_add(e.id as i32).rem_euclid(period) != 0 {
+                self.mob_perf_stats.push_skips += 1;
+                return;
+            }
+            self.mob_perf_stats.push_scans += 1;
+            let n = self.push_away_fused(e, l, if period > 1 { period as f64 } else { 1.0 });
+            self.push_ctx = Some(super::dormant::PushCtx { crowd: n.min(255) as u8, scanned: true, ..ctx });
             return;
         }
         let g = 0.2f32 as f64;
@@ -1217,13 +1230,13 @@ impl World {
             if e.rider == Some(id) || e.vehicle == Some(id) {
                 continue;
             }
-            Self::push_apart(e, o);
+            Self::push_apart(e, o, 1.0);
         }
     }
 
     /// `Entity.push(entity)` of a pusher `e` and another entity `o` (both ways), the arithmetic of both [`World::push_away_colliding`] paths.
     #[inline]
-    fn push_apart(e: &mut EntityBase, o: &mut EntityBase) {
+    fn push_apart(e: &mut EntityBase, o: &mut EntityBase, scale: f64) {
         let mut dx = e.x - o.x;
         let mut dz = e.z - o.z;
         let mut d = crate::math_helper::abs_max(dx, dz);
@@ -1241,6 +1254,11 @@ impl World {
             dz *= 0.05f32 as f64;
             dx *= (1.0f32 - 0.0f32) as f64;
             dz *= (1.0f32 - 0.0f32) as f64;
+            if scale != 1.0 {
+                // (DORMANT-MOBS' crowd push cap only)
+                dx *= scale;
+                dz *= scale;
+            }
             // addVelocity (both ways) marks the velocity dirty
             // (`addVelocity(-dx, 0.0, -dz)`: the `+= 0.0` turns a -0.0 y velocity into +0.0 - D180)
             o.velocity_x += -dx;
@@ -1266,7 +1284,8 @@ impl World {
     /// which needs the whole world), none is in flight (`carts_in_flight`, the only entries the scan finds outside the map), a dragon's parts
     /// are not in the map (their ids were skipped by the push loop), and with no spectator the query's last filter keeps everything. The
     /// caller checks 4; an entry that is not in the map is skipped, as there. A boat is pushed like a mob, as in the plain path.
-    fn push_away_fused(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+    fn push_away_fused(&mut self, e: &mut EntityBase, l: &mut LivingBase, scale: f64) -> u32 {
+        let mut pushed = 0u32;
         let g = 0.2f32 as f64;
         let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
         let b = e.shape.grown(g, 0.0, g);
@@ -1301,11 +1320,13 @@ impl World {
                         if e.rider == Some(id) || e.vehicle == Some(id) {
                             continue;
                         }
-                        Self::push_apart(e, o);
+                        pushed += 1;
+                        Self::push_apart(e, o, scale);
                     }
                 }
             }
         }
+        pushed
     }
 
     /// `Entity.updateVelocity(sideways, forwards, scale)`.
@@ -2811,6 +2832,8 @@ impl World {
         }
         let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, dmd, .. } = c;
         let witch_aggressive = &witch.aggressive;
+        // DORMANT-MOBS: the crowd count of the last push scan goes in, this tick's comes out (an iron golem's push draws a Random: never capped)
+        self.push_ctx = (kind != MobKind::IronGolem && (self.mob_perf.push_cap || self.mob_perf.dormant)).then_some(super::dormant::PushCtx { cap: self.mob_perf.push_cap, crowd: mob.crowd, scanned: false });
         self.living_mob_tick(base, living, |w, e, l| {
           (|| {
             if l.water_mob {
@@ -2858,6 +2881,11 @@ impl World {
             l.view_attack_target = mob.attack_target;
             l.view_walk_target = mob.walk_target;
         });
+        if let Some(ctx) = self.push_ctx.take() {
+            if ctx.scanned {
+                mob.crowd = ctx.crowd;
+            }
+        }
         Self::animal_fall_reset(kind, living, in_love, fast_movement_cooldown, mob);
         if kind == MobKind::Wither {
             // WitherEntity.mobTick after super.mobTick
@@ -3321,11 +3349,15 @@ impl World {
         // sensing: the visibility cache is cleared; the target selector, then the goals
         self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
+        // DORMANT-MOBS: a stuck, crammed mob sleeps through the target selector and every goal but the idle looks (`world/dormant.rs`)
+        let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, nav, g, ax);
         // Dynamic Mob Difficulty: the bonuses of the target the mob has now, and again for the one it picks (design 2.1)
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
         }
-        self.target_selector_tick(e, l, m, nav, ax, ts);
+        if !asleep {
+            self.target_selector_tick(e, l, m, nav, ax, ts);
+        }
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
         }
@@ -3337,7 +3369,7 @@ impl World {
         }
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
-        self.goal_selector_tick(e, l, m, nav, look, g, ax);
+        self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
         let leaping = match ax.dmd.as_mut() {
             Some(st) => self.dmd_parkour_tick(e, l, nav, mv, st, m.attack_target),
@@ -3365,6 +3397,9 @@ impl World {
         Self::look_control_tick(e, l, look, nav.is_done());
         l.jumping = m.jump_active;
         m.jump_active = false;
+        if self.mob_perf.dormant && !asleep {
+            self.dormant_after_ai(e, l, m, nav, g, ax);
+        }
     }
 
     /// `GoalSelector.tick`: every third tick each goal is re-checked in order (an active one kept if it may still
@@ -3372,12 +3407,16 @@ impl World {
     /// `shouldContinue`; then the new goals start and the active ones tick, in activation order.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector, ax: &mut AnimalCtx) {
+    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector, ax: &mut AnimalCtx, idle_only: bool) {
         let mut to_start = Vec::new();
         let t = g.ticks;
         g.ticks += 1;
         if t % 3 == 0 {
             for i in 0..g.goals.len() {
+                // (DORMANT-MOBS: a sleeping mob has nothing but idle looks active and only those are re-checked)
+                if idle_only && !matches!(g.goals[i].1, Goal::LookAround { .. }) {
+                    continue;
+                }
                 if let Some(pos) = g.active.iter().position(|&a| a == i) {
                     if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &mut g.goals[i].1, ax) {
                         continue;
@@ -3455,6 +3494,13 @@ impl World {
                     } else {
                         let s = *speed;
                         self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, ax.safe_fall);
+                    }
+                }
+                Goal::MeleeAttack { .. } if idle_only => {
+                    // DORMANT-MOBS: asleep behind a crowd: the goal's look at the target, none of its re-search or attack (a player or the target within
+                    // the wake radius, far past the reach, wakes the mob)
+                    if let Some((tx, ty, tz, eye, ..)) = m.attack_target.and_then(|t| self.target_body(t)) {
+                        look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     }
                 }
                 Goal::MeleeAttack { speed, pause_when_idle, attack_cooldown, update_countdown, .. } => {

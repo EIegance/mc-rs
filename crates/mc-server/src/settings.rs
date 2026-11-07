@@ -119,6 +119,9 @@ pub struct DedicatedSettings {
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits, 0..=20 (1 is half a heart;
     /// blazes take at least 3). Default 1; 0 is vanilla. Read only when the file has the key, and never written back.
     pub snow_golem_damage: i32,
+    /// The extensions `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS; not vanilla properties): stuck, crammed mobs skip their goal work; a crammed
+    /// crowd pushes every 2nd / 4th tick. Both default true (also when the file lacks the key, which is never written); false is vanilla.
+    pub mob_perf: mc_core::world::MobPerf,
     /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
@@ -277,6 +280,10 @@ impl DedicatedSettings {
         };
         let enderman_griefing = if p.contains("enderman-griefing") { p.get_bool("enderman-griefing", true) } else { true };
         let snow_golem_damage = if p.contains("snow-golem-damage") { p.get_int("snow-golem-damage", 1).clamp(0, 20) } else { 1 };
+        let mob_perf = mc_core::world::MobPerf {
+            dormant: !p.contains("dormant-mobs") || p.get_bool("dormant-mobs", true),
+            push_cap: !p.contains("crowd-push-cap") || p.get_bool("crowd-push-cap", true),
+        };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -388,6 +395,7 @@ impl DedicatedSettings {
             backports,
             enderman_griefing,
             snow_golem_damage,
+            mob_perf,
             max_lod_render_distance,
             simulation_distance,
             share_skins,

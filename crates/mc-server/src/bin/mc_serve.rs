@@ -234,6 +234,7 @@ fn main() {
         backports: s.backports,
         enderman_griefing: s.enderman_griefing,
         snow_golem_damage: s.snow_golem_damage,
+        mob_perf: s.mob_perf,
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
         fix_traveller_position: s.fix_traveller_position,
