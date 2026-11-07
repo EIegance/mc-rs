@@ -131,8 +131,8 @@ fn the_budget_is_part_of_the_key_and_cuts_the_search() {
     let mut w = deep_world();
     let e = deep_mob(2.5, -60.0, 2.5);
     let t = (30.5, -60.0, 2.5);
-    // (a range of 40, as a hunter's: the 28 blocks to the target are inside it)
-    let find = |w: &mut World, e: &EntityBase, t| w.find_path_to_entity(e, false, &Navigation::new(), t, 40.0, 3);
+    // (a range of 32: the 28 blocks to the target are inside it)
+    let find = |w: &mut World, e: &EntityBase, t| w.find_path_to_entity(e, false, &Navigation::new(), t, 32.0, 3);
     let fresh = |w: &mut World, e: &EntityBase, t| {
         w.path_memo.enabled = false;
         let p = find(w, e, t);

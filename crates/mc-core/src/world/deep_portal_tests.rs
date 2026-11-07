@@ -200,7 +200,7 @@ fn a_portal_is_built_on_a_chunk_border() {
 
 #[test]
 fn the_end_and_the_nether_do_what_they_did() {
-    // the End: the platform of obsidian one below the feet
+    // the End: the platform of obsidian two below the feet (y 48)
     let mut platforms = Vec::new();
     for rules in [DeepRules::ON, DeepRules::OFF] {
         let mut w = World::new(false);
@@ -214,7 +214,7 @@ fn the_end_and_the_nether_do_what_they_did() {
         }
         let mut z = zombie(&mut w, 100.5, 50.0, 0.5);
         w.portal_on_dimension_changed(&mut z, 100.5, 50.0, 0.5, 0.0);
-        let blocks: Vec<i32> = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))).map(|(dx, dz)| w.get_block(100 + dx, 49, dz)).collect();
+        let blocks: Vec<i32> = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))).map(|(dx, dz)| w.get_block(100 + dx, 48, dz)).collect();
         platforms.push((z.base.x.to_bits(), z.base.y.to_bits(), z.base.z.to_bits(), blocks));
     }
     assert_eq!(platforms[0], platforms[1]);
