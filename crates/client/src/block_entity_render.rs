@@ -320,16 +320,20 @@ fn column_beyond(col: &Col, cam: (f64, f64, f64), factor: f64) -> bool {
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
+    be_prof_section(4, || render_all_inner(ctx, v))
+}
+
+fn render_all_inner(ctx: &mut Ctx, v: &View) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     let mut drawn = Drawn::take();
-    drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor());
+    be_prof_section(6, || drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor()));
     drawn.sig_fresh = None;
     // C3: the frame's counts: hidden ones skipped (not drawn at all), hidden ones drawn dry, the rest drawn whole
     let (mut n_skipped, mut n_dry, mut n_drawn) = (0u64, 0u64, 0u64);
     // the last block entity skipped after the last one drawn: the light state a drawn one would have left is set after the loop
     let mut owed: Option<(i32, i32, i32)> = None;
     for &(x, y, z) in &drawn.out {
-        let Some(e) = v.entity(x, y, z) else { continue };
+        let Some(e) = be_prof_section(7, || v.entity(x, y, z)) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
         if !crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, crate::entity_cull::factor()) {
             continue;
@@ -338,7 +342,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
             continue;
         }
         // behind drawn terrain: skipped when its renderer leaves nothing behind, else drawn without its model parts (`entity_model::with_dry`)
-        let verdict = v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z)));
+        let verdict = be_prof_section(5, || v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z))));
         if verdict == crate::occlusion::Verdict::Skip {
             n_skipped += 1;
             owed = Some((x, y, z));
@@ -396,6 +400,22 @@ fn be_prof_on() -> bool {
     *ON.get_or_init(|| std::env::var("MC_BE_PROF").is_ok_and(|v| v == "1"))
 }
 
+thread_local! {
+    static BE_SECT: RefCell<([u64; 8], u64)> = const { RefCell::new(([0; 8], 0)) };
+}
+
+/// `MC_BE_PROF=1`: runs `f` and adds its time to section `i` (0 update_chest_shapes, 1 spawner list, 2 spawner make, 3 occlusion query, 4 render_all).
+pub fn be_prof_section<R>(i: usize, f: impl FnOnce() -> R) -> R {
+    if !be_prof_on() {
+        return f();
+    }
+    let t = std::time::Instant::now();
+    let r = f();
+    let ns = t.elapsed().as_nanos() as u64;
+    BE_SECT.with(|s| s.borrow_mut().0[i] += ns);
+    r
+}
+
 const BE_NAMES: [&str; 9] = ["chest", "ender", "sign", "skull", "enchant", "spawner", "beacon", "endportal", "piston"];
 
 impl BeProf {
@@ -448,6 +468,11 @@ fn be_prof_frame() {
                     s += &format!(" | {n} draw {:.1}/f {:.2}us each, dry {:.1}/f {:.2}us each, {:.3} ms/f", d.0 as f64 / f, d.1 as f64 / d.0.max(1) as f64 / 1000.0, y.0 as f64 / f, y.1 as f64 / y.0.max(1) as f64 / 1000.0, (d.1 + y.1) as f64 / f / 1e6);
                 }
             }
+            BE_SECT.with(|b| {
+                let mut b = b.borrow_mut();
+                s += &format!(" | SECT ms/f: chest_shapes {:.3} spawner_list {:.3} spawner_make {:.3} occl_query {:.3} render_all {:.3} verdict {:.3} prepare {:.3} entity_lookup {:.3}", b.0[0] as f64 / f / 1e6, b.0[1] as f64 / f / 1e6, b.0[2] as f64 / f / 1e6, b.0[3] as f64 / f / 1e6, b.0[4] as f64 / f / 1e6, b.0[5] as f64 / f / 1e6, b.0[6] as f64 / f / 1e6, b.0[7] as f64 / f / 1e6);
+                b.0 = [0; 8];
+            });
             eprintln!("{s}");
             p.0 = [[(0, 0); 2]; 9];
             p.1 = 0;
