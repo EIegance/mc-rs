@@ -2,6 +2,7 @@
 
 use crate::build_host::{Host, DEFAULT_PORT};
 use crate::builds::{self, Entry, Store};
+use crate::client_update::{self, BundleClear};
 use crate::firewall::{self, Firewall};
 use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
@@ -68,8 +69,42 @@ pub struct BuildsState {
     progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
     progress_total: std::sync::Arc<std::sync::atomic::AtomicU64>,
     message: Option<(bool, String)>,
+    /// "Clear old updates": the plan waiting for the user's confirmation (nothing is deleted before it).
+    clear: Option<ClearPlan>,
     /// The Windows Firewall rule of this program (the host listens on all interfaces).
     pub firewall: Firewall,
+}
+
+/// "Clear old updates": what would be deleted from the published versions and from the install's `updates/` folder (signed `.mcu` bundles).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClearPlan {
+    pub store: builds::StoreClear,
+    pub bundles: BundleClear,
+}
+
+impl ClearPlan {
+    fn is_empty(&self) -> bool {
+        self.store.is_empty() && self.bundles.is_empty()
+    }
+
+    fn bytes(&self) -> u64 {
+        self.store.bytes() + self.bundles.bytes()
+    }
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
+/// The plan for both places: the newest of each is kept.
+fn plan_clear(state: &BuildsState) -> ClearPlan {
+    ClearPlan { store: state.store.plan_clear_old(), bundles: client_update::plan_clear_bundles(&state.app_dir.join(mc_update::server::FOLDER), state.pubkey.as_ref()) }
+}
+
+fn apply_clear(state: &BuildsState, plan: &ClearPlan) -> Result<u64, String> {
+    let a = state.store.clear_old(&plan.store)?;
+    let b = client_update::clear_bundles(&state.app_dir.join(mc_update::server::FOLDER), &plan.bundles, state.pubkey.as_ref())?;
+    Ok(a + b)
 }
 
 impl BuildsState {
@@ -97,6 +132,7 @@ impl BuildsState {
             progress: Default::default(),
             progress_total: Default::default(),
             message: None,
+            clear: None,
             firewall,
         };
         if s.settings.start_with_manager {
@@ -328,6 +364,17 @@ pub fn page(ui: &mut egui::Ui, state: &mut BuildsState, ctx: &egui::Context) {
 
     // ---- the published versions
     ui.strong(format!("Published versions (the last {} are kept)", builds::KEEP));
+    let idle = state.task.is_none();
+    ui.horizontal(|ui| {
+        if ui.add_enabled(idle && state.clear.is_none(), egui::Button::new("Clear old updates...")).on_hover_text("Keeps only the newest version (by version number) and deletes the older published versions and the files no other kept version uses. Also deletes older signed client updates (.mcu) in the install's updates folder. Asks first.").clicked() {
+            let plan = plan_clear(state);
+            if plan.is_empty() {
+                state.message = Some((true, "Nothing to clear: one version is published and no older client update is in the updates folder.".into()));
+            } else {
+                state.clear = Some(plan);
+            }
+        }
+    });
     let mut make_current = None;
     if state.versions.is_empty() {
         ui.weak("Nothing published yet.");
@@ -353,6 +400,61 @@ pub fn page(ui: &mut egui::Ui, state: &mut BuildsState, ctx: &egui::Context) {
             Err(e) => (false, e),
         });
         state.versions = state.store.list();
+    }
+    clear_dialog(ctx, state);
+}
+
+/// The "Clear old updates" confirmation: what is deleted and the space freed. Nothing is deleted before "Delete".
+fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
+    let Some(plan) = state.clear.clone() else {
+        return;
+    };
+    let (mut go, mut cancel) = (false, false);
+    egui::Window::new("Clear old updates").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_max_width(480.0);
+        if !plan.store.kept.is_empty() {
+            ui.label(format!("Published: keep {}, the newest version by number.", plan.store.kept));
+        }
+        if !plan.bundles.kept.is_empty() {
+            ui.label(format!("Client updates: keep {}, the newest by number.", plan.bundles.kept));
+        }
+        ui.add_space(4.0);
+        ui.strong("Delete:");
+        egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+            for (n, b) in &plan.store.versions {
+                ui.monospace(format!("published version {n}  ({})", mb(*b)));
+            }
+            if !plan.store.blobs.is_empty() {
+                let b: u64 = plan.store.blobs.iter().map(|(_, b)| b).sum();
+                ui.monospace(format!("{} content files no kept version uses  ({})", plan.store.blobs.len(), mb(b)));
+            }
+            for (n, b) in &plan.bundles.files {
+                ui.monospace(format!("client update {n}  ({})", mb(*b)));
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(format!("Frees {}.", mb(plan.bytes())));
+        ui.weak("Deleted files cannot be restored. Nothing else is touched: other folders, the game's files and each server's own updates folder stay.");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Delete").clicked() {
+                go = true;
+            }
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if go {
+        state.clear = None;
+        let kept: Vec<&str> = [plan.store.kept.as_str(), plan.bundles.kept.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        state.message = Some(match apply_clear(state, &plan) {
+            Ok(freed) => (true, format!("Cleared old updates: kept {}. Freed {}.", kept.join(", "), mb(freed))),
+            Err(e) => (false, e),
+        });
+        state.versions = state.store.list();
+    } else if cancel {
+        state.clear = None;
     }
 }
 

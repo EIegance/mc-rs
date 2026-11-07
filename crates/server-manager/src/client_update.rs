@@ -2,6 +2,7 @@
 //! server's `updates/` folder, after checking that it is signed by the key this program trusts. The server (extension `serve-client-updates`)
 //! offers the newest bundle there to Rust clients that are too old for it; it looks at the folder again every half minute, no restart needed.
 
+use crate::builds::version_key;
 use mc_update::announce::clean_version;
 use mc_update::bundle;
 use mc_update::server::{read_downloads, Offer, UpdateServer};
@@ -87,6 +88,73 @@ pub fn add_client_update(server_dir: &Path, src: &Path, pubkey: Option<&[u8; 32]
     Ok(format!("Added {name}: v{} (compat {}, {} MB). Clients that are too old are offered it when they join.", m.version, m.compat, len.div_ceil(1 << 20).max(1)))
 }
 
+/// "Clear old updates" for the install's `updates/` folder: the signed `.mcu` bundles, the newest version (by number) kept. Only bundles that
+/// verify with this program's key are candidates: any other file in the folder is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BundleClear {
+    /// The bundle file kept ("" when there is at most one signed bundle).
+    pub kept: String,
+    /// Bundle files to delete, with their bytes (sorted by name).
+    pub files: Vec<(String, u64)>,
+}
+
+impl BundleClear {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|(_, b)| b).sum()
+    }
+}
+
+pub fn plan_clear_bundles(dir: &Path, pubkey: Option<&[u8; 32]>) -> BundleClear {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return BundleClear::default();
+    };
+    let mut found: Vec<(Vec<u64>, String, u64)> = rd
+        .flatten()
+        .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mcu")))
+        .filter_map(|e| {
+            let v = bundle::open_verified(&e.path(), pubkey).ok()?;
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            Some((version_key(&v.manifest.version), e.file_name().to_string_lossy().into_owned(), size))
+        })
+        .collect();
+    if found.len() < 2 {
+        return BundleClear::default();
+    }
+    found.sort();
+    let (_, kept, _) = found.pop().unwrap_or_default();
+    let mut files: Vec<(String, u64)> = found.into_iter().map(|(_, n, s)| (n, s)).collect();
+    files.sort();
+    BundleClear { kept, files }
+}
+
+/// Applies a plan from [`plan_clear_bundles`]; refuses when the folder changed since. Returns the bytes freed.
+pub fn clear_bundles(dir: &Path, plan: &BundleClear, pubkey: Option<&[u8; 32]>) -> Result<u64, String> {
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    if plan_clear_bundles(dir, pubkey) != *plan {
+        return Err("The client updates changed since the list was made. Open Clear old updates again.".into());
+    }
+    let (mut freed, mut failed) = (0u64, 0usize);
+    for (name, size) in &plan.files {
+        if *name == plan.kept || name.contains(['/', '\\']) {
+            continue;
+        }
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => freed += size,
+            Err(_) => failed += 1,
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} client update files could not be deleted (the kept one is {}).", plan.kept));
+    }
+    Ok(freed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +162,48 @@ mod tests {
     use mc_update::ed25519;
 
     const SEED: [u8; 32] = [71; 32];
+
+    #[test]
+    fn clearing_the_bundles_keeps_the_newest_by_number_and_leaves_foreign_files() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("updates");
+        std::fs::create_dir_all(&dir).unwrap();
+        good_bundle(&dir.join("client-0.6.23.mcu"), &SEED, "0.6.23", 2);
+        good_bundle(&dir.join("update-0.7.1-abcd1234.mcu"), &SEED, "0.7.1", 2);
+        good_bundle(&dir.join("update-0.6.30-abcd1234.mcu"), &SEED, "0.6.30", 2);
+        // signed by another key, not ours: left alone; and a note
+        good_bundle(&dir.join("foreign.mcu"), &[9; 32], "9.9.9", 2);
+        std::fs::write(dir.join("notes.txt"), b"keep").unwrap();
+        let pk = ed25519::public_key(&SEED);
+        let plan = plan_clear_bundles(&dir, Some(&pk));
+        assert_eq!(plan.kept, "update-0.7.1-abcd1234.mcu", "0.7.1 is newer than 0.6.30 by number");
+        assert_eq!(plan.files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["client-0.6.23.mcu", "update-0.6.30-abcd1234.mcu"]);
+        let freed = clear_bundles(&dir, &plan, Some(&pk)).unwrap();
+        assert!(freed > 0 && freed == plan.bytes());
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["foreign.mcu", "notes.txt", "update-0.7.1-abcd1234.mcu"]);
+        assert!(plan_clear_bundles(&dir, Some(&pk)).is_empty(), "nothing left to clear");
+        // with no key this build trusts nothing: nothing is planned
+        assert!(plan_clear_bundles(&dir, None).is_empty());
+    }
+
+    #[test]
+    fn one_signed_bundle_clears_nothing_and_a_changed_folder_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("updates");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pk = ed25519::public_key(&SEED);
+        good_bundle(&dir.join("only.mcu"), &SEED, "0.7.1", 2);
+        assert!(plan_clear_bundles(&dir, Some(&pk)).is_empty());
+        good_bundle(&dir.join("older.mcu"), &SEED, "0.6.1", 2);
+        let plan = plan_clear_bundles(&dir, Some(&pk));
+        assert_eq!(plan.files.len(), 1);
+        good_bundle(&dir.join("newer.mcu"), &SEED, "0.8.0", 2);
+        assert!(clear_bundles(&dir, &plan, Some(&pk)).unwrap_err().contains("changed since"));
+        assert!(dir.join("older.mcu").is_file() && dir.join("only.mcu").is_file(), "the refused clear deleted nothing");
+        assert!(clear_bundles(&d.path().join("missing"), &BundleClear::default(), Some(&pk)).unwrap() == 0);
+    }
 
     #[test]
     fn a_signed_bundle_is_copied_into_the_updates_folder() {
