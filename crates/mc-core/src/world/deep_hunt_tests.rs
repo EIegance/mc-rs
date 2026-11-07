@@ -356,11 +356,10 @@ fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
 }
 
 #[test]
-#[ignore]
 fn deep_hunt_bench() {
-    // (an ignored test is not run by testpar: with DEEP_BENCH=1 it runs as a test and ends in a panic that carries the table)
-    let flag = true; // TEMPORARY
-    if !flag && std::env::args().all(|a| a != "--ignored") {
+    // (a plain test that does nothing unless DEEP_BENCH is set; then it prints the table and ends in a panic that carries it, so testpar shows it)
+    let flag = std::env::var("DEEP_BENCH").is_ok();
+    if !flag {
         return;
     }
     let mut table = String::new();
