@@ -50,7 +50,7 @@ fn build_the_scene() {
                 }
             }
             // the shaft: the flat dry column nearest the middle of chunks 5..8 x 1..4
-            let mut best = None;
+            let mut best: Option<(i32, i32, i32, i32)> = None;
             for cx in 5..=8 {
                 for cz in 1..=4 {
                     let c = w.chunk(cx, cz).expect("loaded");
