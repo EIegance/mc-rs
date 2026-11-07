@@ -58,7 +58,8 @@
 //!   reference). Default [`VK_EARLY_ALPHA_DEFAULT`]. Applies at once.
 //! - `be_cheap_culling=on|off` (GP-2, `renderer=vulkan`; the picture is the same): the line-of-sight proof that hides a chest, sign or skull behind terrain costs at most
 //!   150 probes (a proof that runs out says "in view", and a hidden block entity that is drawn costs its draw and no pixel), and its answer is kept while the eye and the
-//!   terrain stay as they were (`occlusion::BE_BUDGET`). Default [`BE_CHEAP_CULLING_DEFAULT`]. Applies at once.
+//!   terrain stay as they were (`occlusion::BE_BUDGET`). GP-2b: the same for the mobs (`occlusion::ENT_BUDGET`; their answers are kept for the exact box, so a mob that
+//!   stands still costs no proof and one that walks is proven again). Default [`BE_CHEAP_CULLING_DEFAULT`]. Applies at once.
 //! - `chunk_audit=off|light|full` (RENDER-AUDIT self-check, `renderer=vulkan` only; not vanilla): `light` (default) is the always-on audit as it was (the listed
 //!   ids every pass, 16 table slots every 4th frame, the graph audit every 3rd frame); `full` checks the whole table over 64 frames, a slice every frame, and the
 //!   graph every frame (for chasing missing chunks); `off` does no audit work. Applies at once.
@@ -214,7 +215,8 @@ pub struct GfxOptions {
     pub vk_sky_after_opaque: bool,
     /// `vk_early_alpha` (PERF-RAIN; only the Vulkan renderer's emulator reads it).
     pub vk_early_alpha: bool,
-    /// `be_cheap_culling` (GP-2; the Vulkan renderer only): the line-of-sight verdicts of chests, signs and skulls are kept while eye and terrain stay as they were.
+    /// `be_cheap_culling` (GP-2; the Vulkan renderer only): the line-of-sight proofs of chests, signs, skulls and mobs are capped and their verdicts kept while eye and terrain
+    /// (and, for a mob, its box) stay as they were.
     pub be_cheap_culling: bool,
     /// `chunk_audit` (RENDER-AUDIT self-check; the Vulkan renderer's terrain audit and the client's graph audit read it; GL keeps the light check).
     pub chunk_audit: ChunkAudit,
