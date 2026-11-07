@@ -7,4 +7,3 @@
 # digests, the whole suite). The `[env]` value does not override a CFLAGS_* already set in the environment.
 CFLAGS_x86_64_pc_windows_msvc = "-DUNALIGNED_OK"
 CFLAGS_x86_64_pc_windows_gnu = "-DUNALIGNED_OK"
-CFLAGS_x86_64_pc_windows_gnullvm = "-DUNALIGNED_OK"
