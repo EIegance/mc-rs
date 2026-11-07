@@ -33,6 +33,8 @@ fn build_the_scene() {
                     w.load_chunk(cx, cz);
                 }
             }
+            // the player spawns over the tunnel's start (the bench path teleports him down: the server takes it only where its chunks are loaded)
+            w.spawn_point = (-6, 70, 8);
             // the tunnel: z 4..12 of chunk row 0
             let (z0, y_floor, y_roof) = (8, -104, -91);
             for x in -8..=192 {
