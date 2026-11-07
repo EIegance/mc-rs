@@ -94,7 +94,7 @@ rm -f "$HOME"/llvm-mingw/*-w64-mingw32/lib/libunwind.dll.a
 export PATH="$HOME/llvm-mingw/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
 # (zlib's UNALIGNED_OK, as .cargo/config.toml sets it for the other targets)
-export CFLAGS_x86_64_pc_windows_gnullvm="-DUNALIGNED_OK ${{MCR_CROSS_CFLAGS--fomit-frame-pointer}}"
+export CFLAGS_x86_64_pc_windows_gnullvm=-DUNALIGNED_OK
 export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++ AR_x86_64_pc_windows_gnullvm=llvm-ar
 rustup target list --installed | grep -qx {TARGET} || rustup target add {TARGET}
 {'export MCRS_ICON_DIR="$HOME/mcrs-icons"' if icons else 'unset MCRS_ICON_DIR'}
