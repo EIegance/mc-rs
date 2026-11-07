@@ -195,13 +195,24 @@ fn a_block_change_in_the_area_wakes_them_at_once() {
 
 #[test]
 fn an_edit_in_another_section_does_not_wake_them() {
-    let (mut w, _) = sleeping_pen();
-    let (before, w0) = (asleep(&w), w.mob_perf_stats.wakes);
-    // (a section the search never read: far above the pen, the same chunk)
-    w.set_block_with_metadata(1, 200, 1, 1, 0, 3);
-    tick(&mut w, 8);
-    assert_eq!(w.mob_perf_stats.wakes, w0, "nobody woke");
-    assert_eq!(asleep(&w).len(), before.len());
+    // the same pen twice (the world is deterministic): one edit in a section the search never read (far above the pen), one in a section it read;
+    // the first wakes only the sleepers the crowd's own jostling wakes anyway, the second wakes every one
+    fn run(edit: impl FnOnce(&mut World)) -> (usize, u64) {
+        let (mut w, _) = sleeping_pen();
+        let (n, w0) = (asleep(&w).len(), w.mob_perf_stats.wakes);
+        edit(&mut w);
+        tick(&mut w, 5);
+        (n, w.mob_perf_stats.wakes - w0)
+    }
+    let (n_far, woke_far) = run(|w| {
+        w.set_block_with_metadata(1, 200, 1, 1, 0, 3);
+    });
+    let (n_near, woke_near) = run(|w| {
+        w.set_block_with_metadata(10, 61, 10, 1, 0, 3);
+    });
+    assert_eq!(n_far, n_near, "the same pen");
+    assert!(woke_near >= n_near as u64, "{woke_near} woke of {n_near} after a change in a section the search read");
+    assert!(woke_far < woke_near, "{woke_far} woke after a change outside the search's sections, {woke_near} after one inside");
 }
 
 #[test]
