@@ -791,6 +791,8 @@ pub struct World {
     pub push_fused: bool,
     /// DORMANT-MOBS (server rows `dormant-mobs`, `crowd-push-cap`): [`MobPerf::OFF`] is vanilla; set through [`World::set_mob_perf`].
     pub mob_perf: dormant::MobPerf,
+    /// Entity ticks a mob sleeps before the safety re-check (tests turn it up to watch the other wake triggers alone).
+    pub dormant_recheck: i32,
     /// What the two switches did (counters).
     pub mob_perf_stats: dormant::MobPerfStats,
     /// The push context of the mob `animal_tick` is ticking (`world/dormant.rs`); None for everything else.
@@ -1222,6 +1224,7 @@ impl World {
             push_fused: true,
             mob_perf: dormant::MobPerf::OFF,
             mob_perf_stats: Default::default(),
+            dormant_recheck: dormant::RECHECK_TICKS,
             push_ctx: None,
             minecart_listed: false,
             mob_visibility: std::collections::HashMap::new(),

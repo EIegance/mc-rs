@@ -35,7 +35,7 @@ pub const WAKE_RADIUS: f64 = 10.0;
 /// Overlapping entities at the last push scan needed to go to sleep, and below which an asleep mob wakes.
 pub const CRAM_MIN: u8 = 3;
 pub const CRAM_KEEP: u8 = 2;
-/// Entity ticks between the safety re-checks.
+/// Entity ticks between the safety re-checks (`World::dormant_recheck`'s default).
 pub const RECHECK_TICKS: i32 = 20;
 /// The slow checks run when `(ticks + id) & SLOW_MASK == 0`.
 pub const SLOW_MASK: i32 = 3;
@@ -64,6 +64,8 @@ pub struct MobPerfStats {
     /// Full AI ticks of the kinds that can sleep, and ticks they slept through.
     pub awake_ticks: u64,
     pub asleep_ticks: u64,
+    /// Sleeps ended by a wake condition (including the safety re-check).
+    pub wakes: u64,
 }
 
 /// What `animal_tick` hands the push of the mob it ticks: whether the cap is on, the crowd count of its last scan, and (on the way back) the count
@@ -148,6 +150,7 @@ impl World {
             || (e.ticks.wrapping_add(e.id as i32) & SLOW_MASK == 0 && !self.dormant_still_valid(e, &d));
         if wake {
             m.dorm.asleep = false;
+            self.mob_perf_stats.wakes += 1;
         } else {
             self.mob_perf_stats.asleep_ticks += 1;
         }
@@ -181,6 +184,6 @@ impl World {
         if !self.entity_alive(t) || self.dormant_target_cell(e, t) != Some(target_cell) || self.dormant_company(e, t) {
             return;
         }
-        m.dorm = Dormancy { asleep: true, key_hash, cell, target_cell, target: t, health: l.health, recheck_at: e.ticks + RECHECK_TICKS };
+        m.dorm = Dormancy { asleep: true, key_hash, cell, target_cell, target: t, health: l.health, recheck_at: e.ticks.wrapping_add(self.dormant_recheck) };
     }
 }

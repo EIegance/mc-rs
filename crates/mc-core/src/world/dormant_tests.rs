@@ -158,31 +158,34 @@ fn a_mob_alone_or_near_a_player_does_not_sleep() {
     assert!(asleep(&w).is_empty());
 }
 
-/// Asleep mobs, then `act`, then the ticks until every mob that slept has been awake at least once (at most `within`); returns that tick count.
+/// Asleep mobs, then `act`, then the ticks until the sleeps are ended by a wake condition (the re-check is turned off by the caller); returns that
+/// tick count.
 fn wakes_within(w: &mut World, within: usize, act: impl FnOnce(&mut World)) -> usize {
-    let sleepers = asleep(w);
-    assert!(!sleepers.is_empty());
+    let sleepers = asleep(w).len();
+    assert!(sleepers > 0);
+    let w0 = w.mob_perf_stats.wakes;
     act(w);
-    let mut woke: Vec<u64> = Vec::new();
     for t in 1..=within {
         w.tick_entities();
-        for &id in &sleepers {
-            if w.entity_map.get(&id).is_some_and(|e| matches!(e, Entity::PathMob(m) if !m.mob.dorm.asleep)) && !woke.contains(&id) {
-                woke.push(id);
-            }
-        }
-        if woke.len() == sleepers.len() {
+        if w.mob_perf_stats.wakes - w0 >= sleepers as u64 {
             return t;
         }
     }
-    panic!("{} of {} slept on {within} ticks after the change", sleepers.len() - woke.len(), sleepers.len());
+    panic!("{} of {sleepers} woke in {within} ticks after the change", w.mob_perf_stats.wakes - w0);
+}
+
+/// A pen whose mobs sleep and do not re-check for a long time.
+fn sleeping_pen() -> (World, u64) {
+    let (mut w, pid) = pen(40, -14.0, MobPerf::ON);
+    w.dormant_recheck = 1_000_000;
+    until_asleep(&mut w, 3, 400);
+    tick(&mut w, 40);
+    (w, pid)
 }
 
 #[test]
 fn a_block_change_in_the_area_wakes_them_at_once() {
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
+    let (mut w, _) = sleeping_pen();
     // a block placed far from the pen but in a section the search read: the content stamp changes
     let t = wakes_within(&mut w, 5, |w| {
         w.set_block_with_metadata(10, 61, 10, 1, 0, 3);
@@ -192,22 +195,18 @@ fn a_block_change_in_the_area_wakes_them_at_once() {
 
 #[test]
 fn an_edit_in_another_section_does_not_wake_them() {
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
-    let before = asleep(&w);
+    let (mut w, _) = sleeping_pen();
+    let (before, w0) = (asleep(&w), w.mob_perf_stats.wakes);
     // (a section the search never read: far above the pen, the same chunk)
     w.set_block_with_metadata(1, 200, 1, 1, 0, 3);
-    tick(&mut w, 6);
-    let after = asleep(&w);
-    assert!(before.iter().all(|id| after.contains(id) || !w.entity_map.contains_key(id)), "{before:?} -> {after:?}");
+    tick(&mut w, 8);
+    assert_eq!(w.mob_perf_stats.wakes, w0, "nobody woke");
+    assert_eq!(asleep(&w).len(), before.len());
 }
 
 #[test]
 fn an_opened_pen_empties_and_the_mobs_chase() {
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 60);
+    let (mut w, _) = sleeping_pen();
     let t = wakes_within(&mut w, 8, |w| {
         for z in 0..=2 {
             for y in 61..=62 {
@@ -225,9 +224,7 @@ fn an_opened_pen_empties_and_the_mobs_chase() {
 
 #[test]
 fn a_player_coming_close_or_a_target_that_moves_wakes_them() {
-    let (mut w, pid) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
+    let (mut w, pid) = sleeping_pen();
     // the player steps 3 blocks to the side: the target's cell changes
     let t = wakes_within(&mut w, 6, |w| {
         if let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) {
@@ -252,9 +249,7 @@ fn a_player_coming_close_or_a_target_that_moves_wakes_them() {
 
 #[test]
 fn damage_and_fire_wake_a_sleeper_at_once_and_still_hurt() {
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
+    let (mut w, _) = sleeping_pen();
     let sleepers = asleep(&w);
     let (hit, burn) = (sleepers[0], *sleepers.last().unwrap());
     assert_ne!(hit, burn);
@@ -265,12 +260,13 @@ fn damage_and_fire_wake_a_sleeper_at_once_and_still_hurt() {
     assert!(m.living.health < h0);
     w.entity_map.insert(hit, Entity::PathMob(m));
     // fire: burning takes health (the base tick) and wakes
+    let w_before = w.mob_perf_stats.wakes;
     let h1 = mob(&w, burn).living.health;
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&burn) {
         m.base.on_fire_timer = 200;
     }
     w.tick_entities();
-    assert!(!mob(&w, hit).mob.dorm.asleep, "damaged mob still asleep");
+    assert!(w.mob_perf_stats.wakes >= w_before + 2, "damage and fire woke {} mobs", w.mob_perf_stats.wakes - w_before);
     assert!(!mob(&w, burn).mob.dorm.asleep, "burning mob still asleep");
     tick(&mut w, 40);
     assert!(mob(&w, burn).living.health < h1, "fire still hurts: {} -> {}", h1, mob(&w, burn).living.health);
@@ -278,9 +274,7 @@ fn damage_and_fire_wake_a_sleeper_at_once_and_still_hurt() {
 
 #[test]
 fn a_sleeper_despawns_as_any_mob_does() {
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
+    let (mut w, _) = sleeping_pen();
     let n = mobs(&w).len();
     // the nearest player (the position list `checkDespawn` reads) is 400 blocks away: every mob that is ticked is removed, asleep or not
     w.players = vec![(400.0, 61.0, 1.5)];
@@ -291,9 +285,7 @@ fn a_sleeper_despawns_as_any_mob_does() {
 
 #[test]
 fn a_target_that_disconnects_or_a_world_that_unloads_is_no_crash() {
-    let (mut w, pid) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
-    tick(&mut w, 40);
+    let (mut w, pid) = sleeping_pen();
     // the player leaves
     w.entity_map.remove(&pid);
     w.player_ids.retain(|&i| i != pid);
@@ -302,14 +294,25 @@ fn a_target_that_disconnects_or_a_world_that_unloads_is_no_crash() {
     tick(&mut w, 30);
     assert!(asleep(&w).is_empty(), "nobody to wait for");
     // the chunks go (a mob in an unloaded area is not ticked at all)
-    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
-    until_asleep(&mut w, 3, 400);
+    let (mut w, _) = sleeping_pen();
     for cx in -5..=5 {
         for cz in -5..=5 {
             w.chunks.remove(&(cx, cz));
         }
     }
     tick(&mut w, 5);
+}
+
+#[test]
+fn the_safety_recheck_wakes_a_sleeper_which_sleeps_again() {
+    let (mut w, _) = pen(40, -14.0, MobPerf::ON);
+    until_asleep(&mut w, 3, 400);
+    let w0 = w.mob_perf_stats.wakes;
+    tick(&mut w, 3 * super::dormant::RECHECK_TICKS as usize);
+    assert!(w.mob_perf_stats.wakes > w0, "no re-check in 60 ticks");
+    // and they are asleep again (the entry still says no path)
+    assert!(!asleep(&w).is_empty(), "{:?}", w.mob_perf_stats);
+    assert!(w.mob_perf_stats.asleep_ticks > w.mob_perf_stats.wakes * 5, "{:?}", w.mob_perf_stats);
 }
 
 #[test]
