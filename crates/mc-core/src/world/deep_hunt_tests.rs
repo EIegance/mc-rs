@@ -359,7 +359,8 @@ fn bench_world(rules: DeepRules, memo: bool, gap: bool, n: usize) -> World {
 #[ignore]
 fn deep_hunt_bench() {
     // (an ignored test is not run by testpar: with DEEP_BENCH=1 it runs as a test and ends in a panic that carries the table)
-    if std::env::var("DEEP_BENCH").is_err() && std::env::args().all(|a| a != "--ignored") {
+    let flag = std::env::var("DEEP_BENCH").is_ok() || std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/deep_bench.flag")).exists();
+    if !flag && std::env::args().all(|a| a != "--ignored") {
         return;
     }
     let mut table = String::new();
@@ -391,7 +392,7 @@ fn deep_hunt_bench() {
             table += &format!("{line}\n");
         }
     }
-    if std::env::var("DEEP_BENCH").is_ok() {
+    if flag {
         panic!("BENCH RESULT ({n} mobs, {ticks} ticks, {rounds} rounds)\n{table}");
     }
 }
