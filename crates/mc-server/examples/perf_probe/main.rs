@@ -737,6 +737,7 @@ fn run() {
                     }
                 }
                 p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
+                p.notes.push(format!("mob perf: {:?}", server.world.mob_perf_stats));
                 p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {asleep} asleep, {inside} inside the pen at the end; crowd mean radius {:.3}, mean x {:.3}", rsum / rn.max(1) as f64, wsum / rn.max(1) as f64));
             }
             "crowd" => {
