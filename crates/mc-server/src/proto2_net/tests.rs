@@ -56,3 +56,35 @@ fn the_link_remembers_sections_per_column() {
     assert_eq!(bit(-8), 1);
     assert!(bit(31) < 1 << 40);
 }
+
+#[test]
+fn a_player_down_in_the_deep_has_it_over_the_whole_view_with_a_hysteresis() {
+    let view = 15;
+    // down in the Deep (y -60): the far ring is wanted, out to the view's edge; the same player without a view radius keeps the fixed 6
+    assert!(wanted_in(-5, -60.0, view, false, view));
+    assert!(!wanted_in(-5, -60.0, view, false, 0) && !wanted(-5, -60.0, view, false));
+    assert!(wanted_in(-5, -60.0, DEEP_CHUNKS, false, view), "the near ring is as before");
+    // the vertical rule is unchanged: 64 blocks in, 80 kept
+    assert!(!wanted_in(-1, -100.0, view, false, view));
+    // a surface player (y 64 sees the section under 0) gets nothing from the far ring
+    assert!(!wanted_in(-1, 64.0, DEEP_CHUNKS + 1, false, view));
+    // the entry is under -16, the keep under 16
+    assert!(wanted_in(-1, -16.5, view, false, view) && !wanted_in(-1, -15.5, view, false, view));
+    assert!(wanted_in(-1, 15.5, view, true, view) && !wanted_in(-1, 16.5, view, true, view));
+    // a view smaller than the fixed radius never shrinks it
+    assert!(wanted_in(-1, -60.0, DEEP_CHUNKS, false, 3));
+    // the core and high bands do not read the view
+    assert!(wanted_in(5, -60.0, 99, false, view) && !wanted_in(20, -60.0, 0, false, view));
+}
+
+#[test]
+fn the_window_pass_visits_the_columns_nearest_first() {
+    let cols = columns_nearest_first(10, -4, 3);
+    assert_eq!(cols.len(), 49);
+    assert_eq!(cols[0], (10, -4), "the player's own column first");
+    let rings: Vec<i32> = cols.iter().map(|&(x, z)| (x - 10).abs().max((z + 4).abs())).collect();
+    assert!(rings.windows(2).all(|w| w[0] <= w[1]), "ring by ring: {rings:?}");
+    let ring3 = cols.iter().filter(|&&(x, z)| (x - 10).abs().max((z + 4).abs()) == 3).count();
+    assert_eq!(ring3, 24);
+    assert_eq!(columns_nearest_first(0, 0, 0), vec![(0, 0)]);
+}

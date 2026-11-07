@@ -11,6 +11,12 @@
 //! world (`var9 = 100 * var11^2`, at least 5 blocks, where `var11 = light / 16 + (y + 4) / 32` is under 1). `fog_far` takes the normal far
 //! distance and vanilla's clamped one and moves between them by the same share: 100 % is the clamped value, 0 % the normal one, and the
 //! start and end (both fractions of the far distance) follow it. Only the render-distance fog changes, not the sky's fog colour terms above.
+//!
+//! **DEEP-FOG-EDGE (not vanilla; only a world whose rows reach below 0):** vanilla's clamp is `min(far, 100 * v^2)` for `v = light / 16 + (y - bottom + 4) / 32`
+//! under 1. With the far distance over 100 blocks (every render distance from 7 chunks) that is a jump from `far` to 100 blocks at `v = 1`, a step
+//! the Deep's floor (y about -100) shows as the fog switching on. [`void_far_eased`] continues the clamp over [`EASE_BLOCKS`] blocks of depth
+//! above the line (a smoothstep from 100 up to `far`), and the game moves the result over [`EASE_SECS`] of real time ([`ease_step`]). The fog colour's
+//! darkening (the square of `(y - bottom) / 32`) has no step and is untouched, and so are the void particles.
 
 /// The default `depth_fog` (vanilla).
 pub const DEFAULT: u8 = 100;
@@ -23,6 +29,44 @@ pub fn fog_far(normal: f32, void: f32, percent: u8) -> f32 {
     } else {
         normal + (void - normal) * (f32::from(percent) / 100.0)
     }
+}
+
+/// DEEP-FOG-EDGE and DEEP-HOLE-VIEW on (the default; only worlds with a Deep see either): `MC_DEEP_VIEW=0` (a test hook for the before / after
+/// screenshots) gives the original look of those worlds back.
+pub fn deep_view() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_DEEP_VIEW").map_or(true, |v| v.trim() != "0"))
+}
+
+/// How many blocks of depth above the line the clamp is eased over.
+pub const EASE_BLOCKS: f64 = 12.0;
+/// How long the fog distance takes to move across its whole range (seconds).
+pub const EASE_SECS: f32 = 1.5;
+
+/// The render-distance fog's far distance in a Deep world at the void term `term` (`light / 16 + (y - bottom + 4) / 32`): vanilla's clamp below
+/// 1, and above it a smoothstep from the clamp's 100 blocks at 1 up to `normal` at `1 + EASE_BLOCKS / 32`. Never more than `normal`.
+pub fn void_far_eased(normal: f32, term: f64) -> f32 {
+    if term < 1.0 {
+        let t = term.max(0.0);
+        let mut far = 100.0 * (t * t) as f32;
+        if far < 5.0 {
+            far = 5.0;
+        }
+        return normal.min(far);
+    }
+    let w = EASE_BLOCKS / 32.0;
+    if term >= 1.0 + w {
+        return normal;
+    }
+    let t = ((term - 1.0) / w) as f32;
+    let s = t * t * (3.0 - 2.0 * t);
+    normal.min(100.0 * (1.0 - s) + normal * s)
+}
+
+/// One step of the time ease: `cur` moves towards `want` (both shares of the normal distance) by at most `dt / EASE_SECS`.
+pub fn ease_step(cur: f32, want: f32, dt: f32) -> f32 {
+    let max = dt / EASE_SECS;
+    cur + (want - cur).clamp(-max, max)
 }
 
 /// The term `y * fogSize` after the option: itself at 100 % (and wherever it is already 1 or more), else pulled towards 1 by `100 - percent` %.
@@ -62,6 +106,57 @@ mod tests {
             rgb[2] = (rgb[2] as f64 * var14) as f32;
         }
         rgb
+    }
+
+    /// DEEP-FOG-EDGE: no step anywhere on the way down (1 block of depth is 1/32 of the term), the clamp vanilla has below the line is kept,
+    /// and a near distance under 100 blocks is never lengthened.
+    #[test]
+    fn the_void_clamp_eases_in_over_a_few_blocks_without_a_step() {
+        let normal = 192.0f32;
+        let mut prev = void_far_eased(normal, 3.0);
+        assert_eq!(prev, normal, "far above the line: untouched");
+        let mut term = 3.0f64;
+        let mut biggest = 0.0f32;
+        while term > -0.2 {
+            term -= 1.0 / 128.0;
+            let now = void_far_eased(normal, term);
+            assert!(now <= prev + 1e-3, "never grows on the way down: {term} {prev} {now}");
+            biggest = biggest.max(prev - now);
+            prev = now;
+        }
+        assert!(biggest < 6.0, "no jump over a quarter block of depth: {biggest}");
+        assert_eq!(void_far_eased(normal, 1.0), 100.0, "the line itself is vanilla's 100 blocks");
+        assert_eq!(void_far_eased(normal, 0.5), 25.0);
+        assert_eq!(void_far_eased(normal, 0.0), 5.0);
+        // the old clamp jumped by 92 blocks at the line; the ramp ends 12 blocks above it
+        assert_eq!(void_far_eased(normal, 1.0 + EASE_BLOCKS / 32.0), normal);
+        // a short render distance (under 100 blocks) never changes
+        for t in [0.9, 1.0, 1.1, 1.2, 2.0] {
+            assert_eq!(void_far_eased(80.0, t), if t < 0.9 { 80.0f32.min(100.0 * (t * t) as f32) } else { 80.0 });
+        }
+        // below the line it is vanilla's `min(far, max(5, 100 v^2))` bit for bit
+        for i in 0..100 {
+            let t = i as f64 / 100.0;
+            let mut want = 100.0 * (t * t) as f32;
+            if want < 5.0 {
+                want = 5.0;
+            }
+            assert_eq!(void_far_eased(normal, t).to_bits(), normal.min(want).to_bits(), "{t}");
+        }
+    }
+
+    /// The time ease takes `EASE_SECS` for the whole range, either way, and never overshoots.
+    #[test]
+    fn the_time_ease_takes_a_second_and_a_half_for_the_whole_range() {
+        let (mut r, mut frames) = (1.0f32, 0);
+        while r > 0.52 {
+            r = ease_step(r, 0.52, 1.0 / 60.0);
+            frames += 1;
+        }
+        assert!((frames as f32 / 60.0 - 0.48 * EASE_SECS).abs() < 0.05, "{frames} frames");
+        assert_eq!(ease_step(0.6, 0.55, 1.0), 0.55, "no overshoot");
+        assert_eq!(ease_step(0.5, 1.0, 0.0), 0.5, "no time, no move");
+        assert!(ease_step(0.5, 1.0, 0.1) > 0.5 && ease_step(1.0, 0.5, 0.1) < 1.0);
     }
 
     fn bits(c: [f32; 3]) -> [u32; 3] {

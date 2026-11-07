@@ -469,6 +469,38 @@ mod tests {
         w
     }
 
+    /// DEEP-HOLE-VIEW found it: a column open from the sky down into the Deep (a hole dug through the bedrock) has a height under 0, and a block placed in
+    /// its core band (a leaf over the hole, a torch's neighbour) ran `updateHeightMap`'s sky light loop from that negative height and indexed the
+    /// core band's 16 sections with it: a panic of the client.
+    #[test]
+    fn a_block_placed_in_a_column_open_down_to_the_deep_does_not_index_below_the_core_band() {
+        use mc_core::world::LightType;
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        {
+            let c = w.chunk_mut(0, 0).unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in -64..-32 {
+                        c.set_block(x, y, z, 1, 0, true);
+                    }
+                }
+            }
+            // a torch in the column: the core band has a section there, the sky still reaches the Deep's stone
+            c.set_block(3, 70, 3, 50, 0, true);
+            c.populate_height_map(true);
+            c.ext.as_mut().unwrap().meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
+            assert!(c.height_map[(3 << 4 | 3) as usize] < 0, "the column is open down to the Deep: {}", c.height_map[(3 << 4 | 3) as usize]);
+        }
+        assert!(set_block(&mut w, 3, 72, 3, 1, 0));
+        let c = w.chunk(0, 0).unwrap();
+        assert_eq!(c.height_map[(3 << 4 | 3) as usize], 73, "the roof is the new height");
+        assert_eq!(w.get_light(LightType::Sky, 3, 71, 3), 0, "under the roof: no sky");
+        // and taking it away again (the height falls back under 0)
+        assert!(set_block(&mut w, 3, 72, 3, 0, 0));
+    }
+
     /// WG-D6: a block change in a band row is lit by the client as one in the core band is (the server sends no light changes): a torch placed in the
     /// deep band lights the air round it, a torch taken away darkens it again, and a block placed over the high band's sky shades what is under it.
     #[test]

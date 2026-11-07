@@ -453,6 +453,8 @@ pub struct Game {
     fog_state: Cell<crate::terrain_sink::FogState>,
     /// The end of the sky's own fog this frame (`setupFog(-1)`, 0.8 of the render distance); None when `renderSky` is not called (LOWEND-FOG's exact culling).
     sky_fog_end: Cell<Option<f32>>,
+    /// DEEP-FOG-EDGE: the share of the render-distance fog's distance the void clamp of a Deep world leaves, as the last frame eased it, and when.
+    void_fog_ease: Cell<Option<(f32, std::time::Instant)>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
     fog_brightness: f32,
     last_fog_brightness: f32,
@@ -856,6 +858,7 @@ impl Game {
             sky_renderer: crate::sky_render::SkyRenderer::new(),
             fog: [0.0; 3],
             sky_fog_end: Cell::new(None),
+            void_fog_ease: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
             last_fog_brightness: 0.0,
@@ -3699,6 +3702,22 @@ impl Game {
         self.renderer.set_view(crate::terrain_sink::ViewState { proj, model_view, fog: self.fog_state.get(), lightmap: self.lightmap_pixels });
     }
 
+    /// DEEP-FOG-EDGE: `target` (the void clamp for this camera) as a share of `normal`, moved towards over `depth_fog::EASE_SECS` of real time since the
+    /// last call (it snaps when the last call was long ago: a new world, a menu, a teleport that the depth ramp already covers).
+    fn eased_void_far(&self, normal: f32, target: f32) -> f32 {
+        if normal <= 0.0 {
+            return target;
+        }
+        let want = (target / normal).clamp(0.0, 1.0);
+        let now = std::time::Instant::now();
+        let cur = match self.void_fog_ease.get() {
+            Some((r, t)) if now.duration_since(t).as_secs_f32() < 0.5 => crate::depth_fog::ease_step(r, want, now.duration_since(t).as_secs_f32().min(0.1)),
+            _ => want,
+        };
+        self.void_fog_ease.set(Some((cur, now)));
+        normal * cur
+    }
+
     fn setup_fog(&self, ctx: &Ctx, mode: i32, cam: (f64, f64, f64)) {
         let creative = self.player.borrow().creative;
         let [r, g, b] = self.fog;
@@ -3764,7 +3783,12 @@ impl Game {
                 let sky = (self.light_color(x, y, z) & 15728640) >> 20;
                 // (WG-D6: counted from the world's bottom, as the clear colour's darkening is)
                 let mut var11 = sky as f64 / 16.0 + (cam.1 - f64::from(self.bounds().min_y) + 4.0) / 32.0;
-                if var11 < 1.0 {
+                if self.bounds().min_y < 0 && crate::depth_fog::deep_view() {
+                    // (DEEP-FOG-EDGE, not vanilla; only a world with a Deep: the clamp of the bottom fog eases in over a few blocks of depth and a
+                    // second or two instead of switching on at the line)
+                    let target = crate::depth_fog::void_far_eased(normal_far, var11);
+                    var10 = self.eased_void_far(normal_far, target);
+                } else if var11 < 1.0 {
                     if var11 < 0.0 {
                         var11 = 0.0;
                     }
@@ -4553,6 +4577,8 @@ impl Game {
                 flat: w.generator_flat,
                 temperature: 0.8,
                 band: self.band_sky,
+                // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
+                deep_void: (self.bounds().min_y < 0 && crate::depth_fog::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
             },
             None => self.sky,
         };
