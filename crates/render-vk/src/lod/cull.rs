@@ -50,6 +50,8 @@ pub const CTL_STATS: usize = CTL_TOTALS + MAX_LAYER_ARENAS;
 /// LOD-G1: the `VkDrawIndirectCommand` of the candidates' boxes (36 vertices, the instance count is counted by `cs_cull`) and the one of the retest boxes.
 pub const CTL_CAND_BOXES: usize = CTL_STATS + 4;
 pub const CTL_RETEST_BOXES: usize = CTL_STATS + 8;
+/// The draw count of both box draws (always 1; see `Gpu::record_boxes`).
+pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
