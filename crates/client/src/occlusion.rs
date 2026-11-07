@@ -346,6 +346,29 @@ const FOOT_MARGIN: f64 = 0.02;
 /// Footprints larger than this (cells) are not tried: splitting makes them smaller.
 const MAX_FOOT_CELLS: i64 = 100;
 
+/// `x.floor() as i32` (the same value for every `f64`, saturation and NaN included) without the library call: the baseline x86-64 target has
+/// no `roundsd`, so `f64::floor` is a function call, and a line of sight makes two of them per plane.
+#[inline(always)]
+fn floor_i32(x: f64) -> i32 {
+    let i = x as i32;
+    if f64::from(i) > x {
+        i.saturating_sub(1)
+    } else {
+        i
+    }
+}
+
+/// [`floor_i32`] for `i64` (`x.floor() as i64`).
+#[inline(always)]
+fn floor_i64(x: f64) -> i64 {
+    let i = x as i64;
+    if (i as f64) > x {
+        i.saturating_sub(1)
+    } else {
+        i
+    }
+}
+
 /// The section looked at last and its drawn faces.
 type Cache<'a> = ((i32, i32, i32), Option<&'a FaceMasks>);
 
@@ -549,8 +572,8 @@ impl<'a> Query<'a> {
                 let (u, v) = (e[o1] + t * (c[o1] - e[o1]), e[o2] + t * (c[o2] - e[o2]));
                 let mut cell = [0i32; 3];
                 cell[a] = (p + cell_off) as i32;
-                cell[o1] = u.floor() as i32;
-                cell[o2] = v.floor() as i32;
+                cell[o1] = floor_i32(u);
+                cell[o2] = floor_i32(v);
                 if self.face(cache, dir, cell[0], cell[1], cell[2]) {
                     candidate = true;
                     match self.covered(cache, a, p, dir, cell_off, &b, budget) {
@@ -621,8 +644,8 @@ impl<'a> Query<'a> {
                 hi[k] = hi[k].max(w);
             }
         }
-        let (i0, i1) = ((lo[0] - FOOT_MARGIN).floor() as i64, (hi[0] + FOOT_MARGIN).floor() as i64);
-        let (j0, j1) = ((lo[1] - FOOT_MARGIN).floor() as i64, (hi[1] + FOOT_MARGIN).floor() as i64);
+        let (i0, i1) = (floor_i64(lo[0] - FOOT_MARGIN), floor_i64(hi[0] + FOOT_MARGIN));
+        let (j0, j1) = (floor_i64(lo[1] - FOOT_MARGIN), floor_i64(hi[1] + FOOT_MARGIN));
         let cells = (i1 - i0 + 1) * (j1 - j0 + 1);
         if cells > MAX_FOOT_CELLS || i0 < -30_000_000 || i1 > 30_000_000 || j0 < -30_000_000 || j1 > 30_000_000 {
             return Cover::No(None);
@@ -1107,6 +1130,30 @@ pub fn eye_from_matrix(model: &[f32; 16], cam: (f64, f64, f64)) -> Option<[f64; 
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// The library-free floors give exactly `floor() as iN`: every kind of value (integers, halves, tiny fractions either side of an integer,
+    /// the ends of both integer types, infinities, NaN, signed zeros) and a pseudo-random sweep.
+    #[test]
+    fn the_floors_without_a_library_call_equal_floor() {
+        let mut v: Vec<f64> = vec![0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN, 1e300, -1e300];
+        for base in [0.0, 1.0, -1.0, 15.0, 16.0, -16.0, 2147483647.0, -2147483648.0, 2147483648.0, -2147483649.0, 4294967296.5, 9.2e18, -9.2e18, 9223372036854775807.0] {
+            for d in [0.0, 1e-12, -1e-12, 0.25, -0.25, 0.5, -0.5, 0.999999, -0.999999, 1.0, -1.0, 0.5000000001] {
+                v.push(base + d);
+            }
+        }
+        let mut s = 0x9E3779B97F4A7C15u64;
+        for _ in 0..200_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let f = (s >> 11) as f64 / (1u64 << 53) as f64;
+            v.push((f - 0.5) * 2.0 * [1.0, 64.0, 1e4, 3e7, 3e9, 1e19][(s % 6) as usize]);
+        }
+        for x in v {
+            assert_eq!(floor_i32(x), x.floor() as i32, "floor_i32({x:e})");
+            assert_eq!(floor_i64(x), x.floor() as i64, "floor_i64({x:e})");
+        }
+    }
 
     #[test]
     fn a_box_is_unreached_only_when_every_section_it_touches_is() {
