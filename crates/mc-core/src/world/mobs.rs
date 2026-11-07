@@ -3350,7 +3350,7 @@ impl World {
         self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
         // DORMANT-MOBS: a stuck, crammed mob sleeps through the target selector and every goal but the idle looks (`world/dormant.rs`)
-        let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, nav, g, ax.kind, ax.dmd.is_some());
+        let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, nav, g, ax);
         // Dynamic Mob Difficulty: the bonuses of the target the mob has now, and again for the one it picks (design 2.1)
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);

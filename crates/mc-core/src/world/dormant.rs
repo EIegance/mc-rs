@@ -139,14 +139,14 @@ impl World {
 
     /// Start of an AI tick: whether the mob sleeps through it (then the caller skips the target selector and runs only the idle look goals).
     /// Clears the sleep when a wake condition holds.
-    pub(super) fn dormant_asleep(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &mut Navigation, g: &GoalSelector, kind: MobKind, has_dmd: bool) -> bool {
+    pub(super) fn dormant_asleep(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &mut Navigation, g: &GoalSelector, ax: &AnimalCtx) -> bool {
         if !m.dorm.asleep {
             return false;
         }
         let d = m.dorm;
-        let wake = !dormant_kind(kind)
+        let wake = !dormant_kind(ax.kind)
             || (d.chasing && (nav.is_done() || !Self::melee_active(g)))
-            || has_dmd
+            || ax.dmd.is_some()
             || e.ticks.wrapping_sub(d.recheck_at) >= 0
             || l.health != d.health
             || !Self::dormant_calm(e, l)
