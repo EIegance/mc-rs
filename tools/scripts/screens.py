@@ -482,11 +482,16 @@ def main(argv):
         return 0
     if cmd in ("rust", "all"):
         exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
-        env = testpar.cargo_env()
-        # MCR_CLIENT_FEATURES=perf-layer: the client with the performance layer (PERF.md round 2)
-        feats = os.environ.get("MCR_CLIENT_FEATURES", "")
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"] + (["--features", feats] if feats else []),
-                       cwd=s.ROOT, env=env, check=True)
+        # MC_SCREENS_EXE=<path>: render with a client built elsewhere (the VM's cross build, `cross_build.py`), no cargo here
+        # (user 2026-11-06: "my pc is for gpu tasks only")
+        if os.environ.get("MC_SCREENS_EXE"):
+            exe = Path(os.environ["MC_SCREENS_EXE"])
+        else:
+            env = testpar.cargo_env()
+            # MCR_CLIENT_FEATURES=perf-layer: the client with the performance layer (PERF.md round 2)
+            feats = os.environ.get("MCR_CLIENT_FEATURES", "")
+            subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"] + (["--features", feats] if feats else []),
+                           cwd=s.ROOT, env=env, check=True)
         for n in names:
             render_rust(n, exe)
     if cmd in ("diff", "all"):
