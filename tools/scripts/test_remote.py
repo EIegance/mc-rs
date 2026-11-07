@@ -530,9 +530,9 @@ class OracleOnly(unittest.TestCase):
         self.addCleanup(g.stop)
 
     def test_defaults_name_azure(self):
-        self.assertEqual(remote.DEFAULT_VM, "azure")
-        self.assertEqual(remote.AUTO_VMS, ("azure", "oracle"))
-        self.assertEqual(remote.GOLDENS_VMS, ("azure", "oracle"))
+        self.assertEqual(remote.DEFAULT_VM, "gcp")
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "oracle"))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
         self.assertEqual(remote.VMS["azure"]["user"], "azureuser")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
