@@ -585,7 +585,8 @@ mod tests {
 
         // the saved chunks
         let (banded, total) = banded_chunks(&on);
-        assert!(total > 0 && banded > 0, "the deep and tall world has chunks with bands: {banded} of {total}");
+        // (the Deep is a pure function of the seed: a chunk nobody dug in stores no band, see deep_regen.rs; the integrated server below makes it)
+        assert!(total > 0, "the deep and tall world has saved chunks ({banded} with a stored band)");
         let (banded, total) = banded_chunks(&off);
         assert!(total > 0 && banded == 0, "no chunk of the vanilla world has a band: {banded} of {total}");
 
