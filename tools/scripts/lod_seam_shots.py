@@ -39,7 +39,7 @@ OUT = Path(os.environ.get("MC_SEAM_OUT", "U:/mcwt/reports/lod-ring"))
 SETTLE = 40  # the ticks bench.rs counts before the path's tick 0
 
 # scene -> (yaw, pitch, height): MC's yaw 0 looks to +z, -90 to +x; the camera stands at the bench world's spawn
-SCENES = {"S": (0.0, 4.0, 80.0), "E": (-90.0, 4.0, 80.0), "N": (180.0, 4.0, 80.0), "W": (90.0, 4.0, 80.0)}
+SCENES = {"S": (0.0, 8.0, 100.0), "E": (-90.0, 8.0, 100.0), "N": (180.0, 8.0, 100.0), "W": (90.0, 8.0, 100.0)}
 
 
 def gfx_text(view, ring, n):
@@ -54,18 +54,31 @@ def spec_text(x, y, z, warm, yaw, pitch, fly=0, speed=1.0, flyyaw=0.0):
     return "".join(f"{a}={b}\n" for a, b in k.items())
 
 
+def fresh_world(g):
+    """The bench world as it was made, in the game's saves (the world time and what the last run changed start over: every run sees the same sky and trees); the
+    LOD cache of the game folder is kept, so it fills once: the id file in the save names it (`lod_client::cache_root`)."""
+    idf = cb.WORLD / "lod-world-id.txt"
+    if not idf.exists():
+        idf.write_text("bench\n" + "%016x\n" % 0x5EA11C0DE, encoding="utf-8")
+    # (the game keeps its settings in rust-extensions.txt once it has written it, and reads the graphics file only to migrate: a new run starts without it)
+    for name in ("rust-extensions.txt", "rust-extensions.txt.old", "rust-graphics.txt.old"):
+        (g / name).unlink(missing_ok=True)
+    save = g / "saves" / "bench"
+    shutil.rmtree(save, ignore_errors=True)
+    shutil.copytree(cb.WORLD, save)
+
+
 def game_dir(view):
     g = WORK / f"game-seam-{view}"
-    if not (g / "saves" / "bench").exists():
-        pb.write_options(g, {"viewDistance": "0"})
-        shutil.copytree(cb.WORLD, g / "saves" / "bench")
+    pb.write_options(g, {"viewDistance": "0"})
+    fresh_world(g)
     return g
 
 
 def run_one(a, view, variant, n, scene, shots, warm, fly=0, label=""):
     """One game run; `shots` is [(path_tick, file)]; returns the files made."""
     g = game_dir(view)
-    ring = variant != "off"
+    ring = not variant.startswith("off")
     (g / "rust-graphics.txt").write_text(gfx_text(view, ring, n), encoding="utf-8")
     x, z = cb.spawn()
     yaw, pitch, y = SCENES[scene]
@@ -128,7 +141,7 @@ def shots(a):
             stem = OUT / f"rd{view}-n{n}-{scene}"
             tick = a.warm - 10
             files = {}
-            variants = [("off", n), ("ring", n)] + ([("ctl", view)] if not a.no_control else [])
+            variants = [("off", n), ("ring", n)] + ([("ctl", view), ("off2", n)] if not a.no_control else [])
             for variant, nn in variants:
                 other = cb.wait_idle(60)
                 f = Path(f"{stem}-{variant}.png")
@@ -147,6 +160,9 @@ def shots(a):
             if "ctl" in files:
                 c = diff_stats(files["off"], files["ctl"])
                 line += f"; control (N = R) vs off: {c['changed_pct']:.4f} % differ (must be 0)"
+            if "off2" in files:
+                c = diff_stats(files["off"], files["off2"])
+                line += f"; the same ring-off run again: {c['changed_pct']:.4f} % differ (the noise floor)"
             side_by_side([files["off"], files["ring"], heat], Path(f"{stem}-abc.png"))
             print(line, flush=True)
             lines.append(line)

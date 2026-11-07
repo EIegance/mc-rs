@@ -24,3 +24,20 @@ pictures are accepted, D3 visually lossless extras only as off-by-default switch
   read back when their frame's query slot is reused (8 frames), so compare medians with `gpu`. `g_rest` is not a column (the lag differs); the gate script prints it.
 - **Proxy**: `gpu_gate.py --proxy 4k` (3840x2160, 4x the pixels). To lock the clocks, the user runs `python -I tools/scripts/gpu_gate.py lock-help` (admin `nvidia-smi --lock-gpu-clocks`).
 - Seam scenes are four compass cameras at the bench world's spawn (the world has what it has there), not hand-picked biomes.
+
+## State at the stop (2026-11-06, user needed the PC) and next steps
+- Built (release, `vulkan,perf-layer`) and ran; unit tests passed at the first commit (84ab2ad7a: lod_ring, lod_client, lod_cfg, lod_render, mesh_queue, render_world, bench, mc-lod, mc-settings, render-vk gpass / lod).
+  The later edits (lod_tick call in `tick_remote`, `LodClient::draw_wait` retry, `[lod-ring]` / `[lod] age` log lines, fresh-world scripts) compile and ran in the pictures but their tests were
+  NOT rerun; `preland.py --quick --local` and clippy were NOT run. Next: run both, fix what they say.
+- **Found bug, fixed here**: `lod_tick` (cache ingest AND the drawing side) was only called from `tick_remote_network` (the downloading screen), never in normal play (`tick_remote`), so `lod` did
+  nothing in a playing game. It is now called at the end of `tick_remote`. This turns `lod` (default off) on for real: the user should know before judging LOD itself.
+  `LodDraw::start` also needed the terrain to exist; `LodClient::draw_tick` now asks again once a second until it does.
+- The game reads `rust-graphics.txt` only to migrate; once `rust-extensions.txt` exists it is the store (harness deletes it per run; `MC_OPT_<KEY>` also works).
+- Seam pictures (U:/mcwt/reports/lod-ring/, 1920x1080, bench world, N = 8, RD 16/24/32, scenes S and E, pans, heat maps, numbers.txt): ring vs ring-off differs in 6.8-8.4 % of the pixels; the run-to-run noise
+  of the same ring-off run is 2.7-3.5 % (leaves), the control N = R (ring on, nothing left to the distant terrain) is at the noise floor (2.8-3.4 %). The heat maps put the difference in the far band
+  (horizon edge, beach / hills: sub-pixel to a few pixels of outline) and in leaf flicker. Pans: mean |d| between neighbours 11-14 for ring off and ring on alike (no extra popping). Not yet looked at
+  zoomed in; the user judges from the PNGs.
+- GPU gate (1080p, RTX 4060 Ti unlocked, proxy none, other builder on the CPU, 2 rounds, warm 1200 so rd32 was still filling in places; medians, ms): gpu p50 off / ring8: rd16 0.90 / 0.71 (terrain 0.45 -> 0.28, lod 0.35 -> 0.32),
+  rd24 0.90 / 1.03, rd32 0.86 / 0.98 (terrain 0.45-0.47 -> 0.46-0.47, lod +0.06..0.08). So on this card the ring does not lower GPU ms at rd24/32 (the real terrain is already cheap: GPU culling, occlusion, fog);
+  fps / cpu figures are noise-dominated (18..970 fps between rounds: the world was still loading). The 4k proxy (`--proxy 4k`) was NOT run, nor a longer warm. Next: `gpu_gate.py run ... --proxy 4k --warm 2400`, 3 rounds, when the PC is free.
+- Not done: mesh-worker busy / RSS / GPU memory table (spec step 7), the biome palette and textureGrad (approximated, see above), R2..R5, Auto N.

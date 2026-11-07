@@ -280,6 +280,15 @@ mod real {
             if ring == self.ring {
                 return false;
             }
+            if std::env::var_os("MC_LOD_LOG").is_some() {
+                if let Some(r) = ring.as_deref() {
+                    let (x0, x1, z0, z1) = want.map_or((0, -1, 0, -1), |k| k.window);
+                    let n = (z0..=z1).flat_map(|z| (x0..=x1).map(move |x| (x, z))).filter(|&(x, z)| r.lod_only(x, z)).count();
+                    eprintln!("[lod-ring] n {} player {:?}: {} columns left to the distant terrain", r.n, r.player, n);
+                } else {
+                    eprintln!("[lod-ring] off");
+                }
+            }
             let (was, now) = (self.ring.is_some(), ring.is_some());
             self.ring = ring.clone();
             crate::lod_ring::publish(ring);

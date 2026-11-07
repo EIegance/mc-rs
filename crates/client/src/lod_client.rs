@@ -126,6 +126,8 @@ pub struct LodClient {
     /// The cache's change notes the drawing side has not seen.
     #[cfg(feature = "vulkan")]
     changed: Vec<mc_lod::SectionKey>,
+    #[cfg(feature = "vulkan")]
+    draw_wait: u32,
 }
 
 impl LodClient {
@@ -139,6 +141,8 @@ impl LodClient {
                 draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
                 #[cfg(feature = "vulkan")]
                 changed: Vec::new(),
+                #[cfg(feature = "vulkan")]
+                draw_wait: 0,
                 ingest: Some(ingest),
                 dim: dimension,
                 has_sky,
@@ -270,6 +274,13 @@ impl LodClient {
     #[cfg(feature = "vulkan")]
     pub fn draw_tick(&mut self, args: crate::lod_draw::DrawArgs<'_>) {
         let changed = std::mem::take(&mut self.changed);
+        // (the terrain may not exist yet when the cache opens, a world that starts straight away: the drawing side is asked for again once a second)
+        self.draw_wait = self.draw_wait.wrapping_add(1);
+        if self.draw.is_none() && self.draw_wait % 20 == 0 {
+            if let Some(i) = self.ingest.as_ref() {
+                self.draw = crate::lod_draw::LodDraw::start(i.store_handle());
+            }
+        }
         if let Some(d) = self.draw.as_mut() {
             d.tick(&args, &changed);
         }

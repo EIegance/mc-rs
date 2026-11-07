@@ -1403,6 +1403,10 @@ impl Game {
             }
         }
         let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        if self.lod_age.is_multiple_of(200) && std::env::var_os("MC_LOD_LOG").is_some() {
+            let p = crate::lod_cfg::params();
+            eprintln!("[lod] age {} enabled {} ring {} n {} client {} world {}", self.lod_age, p.enabled, p.ring, p.ring_chunks, self.lod.is_some(), self.world.is_some());
+        }
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
             let now = std::time::Instant::now();
             // (GP-1 R1: the full detail ring's N, for the ingest's quiet times; the drawing side below takes it from the same words)
@@ -1711,6 +1715,8 @@ impl Game {
         if self.use_key_cooldown > 0 {
             self.use_key_cooldown -= 1;
         }
+        // LOD (the distant terrain's cache and drawing side): once a tick of a playing game too, not only of the downloading screen's network tick
+        self.lod_tick(r.net.dimension());
         self.remote = Some(r);
         // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
         self.sync_use_to_body();

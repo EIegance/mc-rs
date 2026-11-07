@@ -70,10 +70,11 @@ def parse_run(text):
 
 
 def one(a, label, exe, keys, view, rnd):
+    import lod_seam_shots as ss  # the fresh world of every run, the LOD cache kept
+
     g = WORK / f"game-gate-{view}"
-    if not (g / "saves" / "bench").exists():
-        pb.write_options(g, {"viewDistance": "0"})
-        shutil.copytree(cb.WORLD, g / "saves" / "bench")
+    pb.write_options(g, {"viewDistance": "0"})
+    ss.fresh_world(g)
     gfx = {"renderer": "vulkan", "render_distance": str(view), "lod_distance": str(min(256, view + 24)), "client_relight": "off", "terrain_path": "native"}
     gfx.update(keys)
     (g / "rust-graphics.txt").write_text("".join(f"{k}={v}\n" for k, v in gfx.items()), encoding="utf-8")
