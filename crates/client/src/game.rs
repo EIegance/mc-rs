@@ -1049,6 +1049,33 @@ impl Game {
         self.scene_entities = e;
     }
 
+    /// A test hook (`MC_GFX_DIFF_JITTER`): about half of the scene's mobs move by up to `amp` blocks along x and z, their previous places with them (a mob that
+    /// walked there: the renderers interpolate from the place of the last tick); the others stay where they were.
+    pub fn jitter_scene_entities(&mut self, rnd: &mut dyn FnMut() -> f64, amp: f64) {
+        use mc_core::entity::Entity;
+        for e in &mut self.scene_entities {
+            if !matches!(e, Entity::PathMob(_) | Entity::Bat(_)) || rnd() < 0.5 {
+                continue;
+            }
+            let (dx, dz) = ((rnd() * 2.0 - 1.0) * amp, (rnd() * 2.0 - 1.0) * amp);
+            match e {
+                Entity::PathMob(m) => {
+                    m.living.last_x += dx;
+                    m.living.last_z += dz;
+                }
+                Entity::Bat(m) => {
+                    m.living.last_x += dx;
+                    m.living.last_z += dz;
+                }
+                _ => {}
+            }
+            let b = e.base_mut();
+            b.set_position(b.x + dx, b.y, b.z + dz);
+            b.prev_x += dx;
+            b.prev_z += dz;
+        }
+    }
+
     /// A test hook (`MC_SCENE_MOVE`): the scene's entities slide `dx` blocks along x, with their previous positions, so a frame draws them there.
     pub fn move_scene_entities(&mut self, dx: f64) {
         use mc_core::entity::Entity;
@@ -4306,7 +4333,23 @@ impl Game {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
             // (PERF-ENT-FARM: hidden with its shadow, and a renderer that leaves nothing behind: not drawn at all, not even dry)
+            let pt = crate::occlusion::prof::on().then(std::time::Instant::now);
             let verdict = occlusion.as_ref().map_or(crate::occlusion::Verdict::Draw, |q| q.verdict(e, partial, view.target));
+            if let Some(t) = pt {
+                crate::occlusion::prof::add(match verdict { crate::occlusion::Verdict::Draw => 8, crate::occlusion::Verdict::Dry => 9, crate::occlusion::Verdict::Skip => 10 }, t.elapsed().as_nanos() as u64);
+            }
+            struct RProf(Option<std::time::Instant>, usize);
+            impl Drop for RProf {
+                fn drop(&mut self) {
+                    if let Some(t) = self.0 {
+                        crate::occlusion::prof::add(self.1, t.elapsed().as_nanos() as u64);
+                    }
+                }
+            }
+            let _rp = RProf(
+                (crate::occlusion::prof::on() && verdict != crate::occlusion::Verdict::Skip).then(std::time::Instant::now),
+                if verdict == crate::occlusion::Verdict::Dry { 12 } else { 11 },
+            );
             let hanging = matches!(e, Entity::Hanging(h) if !matches!(h.kind, mc_core::entity::HangingKind::LeashKnot));
             if hanging {
                 let n = if verdict == crate::occlusion::Verdict::Skip { &hang_skipped } else { &hang_drawn };
@@ -4482,6 +4525,14 @@ impl Game {
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
         }
+        if crate::occlusion::prof::on() {
+            thread_local! { static F: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+            let f = F.get() + 1;
+            F.set(f);
+            if f % 300 == 0 {
+                eprintln!("{}", crate::occlusion::prof::take(300.0));
+            }
+        }
         crate::frame_log::count("#hang_drawn", hang_drawn.get() as u64);
         crate::frame_log::count("#hang_skipped", hang_skipped.get() as u64);
         crate::flight::stage_add(crate::flight::Stage::HangDrawn, hang_drawn.get() as u64);
@@ -4521,8 +4572,9 @@ impl Game {
         // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
         let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
         // (`be_cheap_culling`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
-        let memo = crate::occlusion::be_cheap_enabled() && crate::gfx_options::vulkan_running();
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo))
+        let vulkan = crate::gfx_options::vulkan_running();
+        let (memo, ent_memo) = (crate::occlusion::be_cheap_enabled() && vulkan, crate::occlusion::ent_cheap_enabled() && vulkan);
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
     }
 
     /// A chunk of the live world, or of the viewed one.

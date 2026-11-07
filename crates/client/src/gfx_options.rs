@@ -706,6 +706,7 @@ fn apply_live(o: &GfxOptions) {
     crate::render_world::set_draw_lists(o.draw_lists);
     crate::occlusion::set_graph_enabled(o.entity_graph_cull);
     crate::occlusion::set_be_cheap(o.be_cheap_culling);
+    crate::occlusion::set_ent_cheap(o.be_cheap_culling);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);

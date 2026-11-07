@@ -3893,6 +3893,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (occlusion::BE_MEMO_HITS.load(Ordering::Relaxed) + occlusion::BE_MEMO_MISSES.load(Ordering::Relaxed), occlusion::BE_MEMO_HITS.load(Ordering::Relaxed)),
             exact: true,
         }),
+        // GP-2b: `MC_GFX_DIFF=ent_cheap_culling:2000:1` is the same for the mobs' proofs (the capped budget, the verdicts kept for the exact box; `MC_GFX_DIFF_JITTER=<blocks>`
+        // moves the scene's mobs a little before every camera, after a frame that kept the verdicts of their old boxes); the counts are (verdicts, verdicts read from the memo)
+        "ent_cheap_culling" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entity verdicts",
+            verb: "read from the memo",
+            set: occlusion::set_ent_cheap,
+            counts: || (occlusion::ENT_MEMO_HITS.load(Ordering::Relaxed) + occlusion::ENT_MEMO_MISSES.load(Ordering::Relaxed), occlusion::ENT_MEMO_HITS.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // PERF-RAIN: `MC_GFX_DIFF=vk_early_alpha:2000:1` draws random cameras with the alpha test after the lightmap lookup and before it (rain scenes); the counts are
         // (draws that carried the early test, the same)
         "vk_early_alpha" => Some(GfxToggle {
@@ -4062,7 +4073,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -4133,6 +4144,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     let t0 = (toggle.counts)();
     // (`MC_GFX_DIFF_SETTLE=1`: every frame of a pair is the second of its kind, after a frame of the same kind)
     let settle = std::env::var("MC_GFX_DIFF_SETTLE").is_ok_and(|v| v.trim() == "1");
+    let jitter: Option<f64> = std::env::var("MC_GFX_DIFF_JITTER").ok().and_then(|v| v.trim().parse().ok());
     for i in 0..n {
         let mut cam = (
             s.camera.0 + (next() * 2.0 - 1.0) * radius,
@@ -4150,6 +4162,11 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
             continue;
         }
         g.pin_camera(cam, cam);
+        if let Some(amp) = jitter {
+            // (a frame at the old places keeps the verdicts of the old boxes; the mobs then move, and the pair below must not read a verdict of a box they left)
+            frame(g, ctx, true);
+            g.jitter_scene_entities(&mut next, amp);
+        }
         if toggle.key == "vk_cached_clouds" {
             // (the clouds at a random time of the world's first million ticks, a third of the cameras at tick 0)
             sky_render::set_diff_ticks(if i % 3 == 0 { 0 } else { (next() * 1_000_000.0) as i32 });
