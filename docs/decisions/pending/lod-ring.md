@@ -41,3 +41,13 @@ pictures are accepted, D3 visually lossless extras only as off-by-default switch
   rd24 0.90 / 1.03, rd32 0.86 / 0.98 (terrain 0.45-0.47 -> 0.46-0.47, lod +0.06..0.08). So on this card the ring does not lower GPU ms at rd24/32 (the real terrain is already cheap: GPU culling, occlusion, fog);
   fps / cpu figures are noise-dominated (18..970 fps between rounds: the world was still loading). The 4k proxy (`--proxy 4k`) was NOT run, nor a longer warm. Next: `gpu_gate.py run ... --proxy 4k --warm 2400`, 3 rounds, when the PC is free.
 - Not done: mesh-worker busy / RSS / GPU memory table (spec step 7), the biome palette and textureGrad (approximated, see above), R2..R5, Auto N.
+
+## Finish pass (2026-11-07, merged onto main at 4e540563, clippy fixes 80b77b515; PRELAND OK)
+- Merge conflicts: `bench.rs` (main had added the same `yaw` / `pitch` keys as `look`: main's kept, the branch's duplicate fields dropped) and `docs/ref/SETTINGS.md` (regenerated). The cheap-culling
+  `mask_epoch` needs nothing more: `WorldRenderer::replace` (which `free_columns` calls) bumps it. Clippy fixes: `div_ceil`, `is_multiple_of`, dead-code allow without `vulkan`, `ringed_len` test-only.
+- `lod_tick` now also runs in playing games (was only the downloading screen): `lod` (default off) really does something in play now; judge `lod` itself with that in mind.
+- GPU gate, RTX 4060 Ti, clocks NOT locked (needs admin; 2595 MHz at idle, max 3165), 2 rounds, warm 1800, spin 400, medians, gpu p50 ms off / ring N=8:
+  1080p: rd16 0.98 / 0.85, rd24 1.04 / 0.94, rd32 1.11 / 1.09.  4k proxy: rd16 1.89 / 1.81, rd24 2.00 / 1.88, rd32 2.05 / 1.99.
+  The gain is the terrain pass (rd16 0.46 -> 0.39 at 1080p, 1.08 -> 1.03 at 4k) and shrinks with RD; the lod pass is unchanged (0.36-0.40). Small: 0.01-0.13 ms. fps +2..10 %. No mesh worker / RSS table.
+- Seam pictures: `U:/mcwt/reports/lod-ring-2/` (+ `zoom/`). Looking at the zoomed crops: the far layer loses the leaf cut-outs and the block texture detail (flat tile colours; trees become solid
+  blobs at N = 8), mountain shading flatter, and dark streaks appear on far water / beach edges that vanilla shows less of. This is a visible look change at the seam, not only sub-pixel: the user decides.
