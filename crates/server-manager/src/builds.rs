@@ -126,6 +126,38 @@ pub fn is_blob_name(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The numbers of a version name in order, for "newest by version number": `0.7.10` is `[0, 7, 10]` (so newer than `0.7.2`, unlike the text).
+pub fn version_key(v: &str) -> Vec<u64> {
+    v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<u64>().unwrap_or(u64::MAX)).collect()
+}
+
+/// The size of a folder's files (its sub-folders included); 0 when it cannot be read.
+fn dir_size(p: &Path) -> u64 {
+    fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.metadata().map(|m| if m.is_dir() { dir_size(&e.path()) } else { m.len() }).unwrap_or(0)).sum()).unwrap_or(0)
+}
+
+/// "Clear old updates" of the store: what it deletes. Made by [`Store::plan_clear_old`], shown to the user, then applied by [`Store::clear_old`]
+/// only when a fresh plan still equals it. Empty (`kept` is empty) when there is at most one version: nothing is deleted then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoreClear {
+    /// The version kept: the newest by version number. It becomes the current version.
+    pub kept: String,
+    /// Version folders to delete, with their bytes (sorted).
+    pub versions: Vec<(String, u64)>,
+    /// Blob files no kept manifest lists (and half-copied `.part` files), with their bytes (sorted).
+    pub blobs: Vec<(String, u64)>,
+}
+
+impl StoreClear {
+    pub fn is_empty(&self) -> bool {
+        self.versions.is_empty() && self.blobs.is_empty()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.versions.iter().chain(self.blobs.iter()).map(|(_, b)| b).sum()
+    }
+}
+
 impl Store {
     pub fn new(app_dir: &Path) -> Self {
         Self { root: app_dir.join(STORE_DIR) }
@@ -284,6 +316,79 @@ impl Store {
         }
         self.collect_garbage();
         pruned
+    }
+
+    /// The blob names a version's manifest lists; None when the manifest cannot be read.
+    fn manifest_blobs(&self, name: &str) -> Option<BTreeSet<String>> {
+        let b = fs::read(self.versions().join(name).join(suite::MANIFEST_FILE)).ok()?;
+        let m: SuiteManifest = serde_json::from_slice(&b).ok()?;
+        Some(m.files.into_iter().map(|f| f.sha256).collect())
+    }
+
+    /// "Clear old updates": keeps the newest version by version number (the rest of the published versions go), and the blobs only it lists.
+    /// Nothing is planned with fewer than two listed versions, or when the kept manifest cannot be read.
+    pub fn plan_clear_old(&self) -> StoreClear {
+        let list = self.list();
+        if list.len() < 2 {
+            return StoreClear::default();
+        }
+        let Some(kept) = list.iter().max_by_key(|e| (version_key(&e.version), e.created.clone(), e.name.clone())).map(|e| e.name.clone()) else {
+            return StoreClear::default();
+        };
+        let Some(kept_blobs) = self.manifest_blobs(&kept) else {
+            return StoreClear::default();
+        };
+        let mut versions: Vec<(String, u64)> = list.iter().filter(|e| e.name != kept).map(|e| (e.name.clone(), dir_size(&self.versions().join(&e.name)))).collect();
+        versions.sort();
+        let mut blobs = Vec::new();
+        if let Ok(rd) = fs::read_dir(self.blobs()) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let stem = n.strip_suffix(".part").unwrap_or(&n);
+                if is_blob_name(stem) && !kept_blobs.contains(stem) && e.path().is_file() {
+                    blobs.push((n, e.metadata().map(|m| m.len()).unwrap_or(0)));
+                }
+            }
+        }
+        blobs.sort();
+        StoreClear { kept, versions, blobs }
+    }
+
+    /// Applies a plan from [`Store::plan_clear_old`]. Refuses when the store changed since the plan was made. The kept version becomes current
+    /// first, then the old folders and the unlisted blobs go. Returns the bytes freed.
+    pub fn clear_old(&self, plan: &StoreClear) -> Result<u64, String> {
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        if self.plan_clear_old() != *plan {
+            return Err("The published versions changed since the list was made. Open Clear old updates again.".into());
+        }
+        let kept_blobs = self.manifest_blobs(&plan.kept).ok_or_else(|| format!("{} has no readable manifest; nothing was deleted.", plan.kept))?;
+        self.set_current(&plan.kept)?;
+        let (mut freed, mut failed) = (0u64, 0usize);
+        for (name, size) in &plan.versions {
+            if *name == plan.kept || *name != clean(name) {
+                continue;
+            }
+            match fs::remove_dir_all(self.versions().join(name)) {
+                Ok(()) => freed += size,
+                Err(_) => failed += 1,
+            }
+        }
+        for (name, size) in &plan.blobs {
+            let stem = name.strip_suffix(".part").unwrap_or(name);
+            if kept_blobs.contains(stem) || !is_blob_name(stem) {
+                continue;
+            }
+            match fs::remove_file(self.blobs().join(name)) {
+                Ok(()) => freed += size,
+                Err(_) => failed += 1,
+            }
+        }
+        if failed > 0 {
+            return Err(format!("{failed} published files could not be deleted (the rest was removed; the kept version is {})", plan.kept));
+        }
+        Ok(freed)
     }
 
     /// Deletes blobs (and half-copied `.part` files) that no version in the store lists.
@@ -593,5 +698,72 @@ mod tests {
         let moved = Store::new(&data);
         assert_eq!(moved.current_name().as_deref(), Some("1.0-abcd1234"));
         assert_eq!(moved.list().len(), 1);
+    }
+
+    #[test]
+    fn version_numbers_compare_as_numbers() {
+        assert!(version_key("0.7.10") > version_key("0.7.2"));
+        assert!(version_key("0.6.23") < version_key("0.7.0"));
+        assert_eq!(version_key("1.2-rc3"), vec![1, 2, 3]);
+        assert!(version_key("").is_empty());
+    }
+
+    #[test]
+    fn clearing_keeps_the_newest_version_by_number_and_the_files_it_uses() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        let common: &[u8] = b"shared asset";
+        // the highest number has the OLDEST file date: the newest by number is 0.7.10, not the last published
+        let plan_files: [(&str, &str, &[u8]); 3] = [("0.7.2", "2026-10-31T10:03:00Z", b"own two"), ("0.7.10", "2026-10-31T10:01:00Z", b"own ten"), ("0.7.3", "2026-10-31T10:02:00Z", b"own three")];
+        for (v, created, own) in plan_files {
+            let files: Vec<(&str, &[u8])> = vec![("shared.bin", common), ("own.txt", own)];
+            publish(&s, &make_src(t.path(), &format!("s{v}"), v, created, &files)).unwrap();
+        }
+        let stray = "f".repeat(64);
+        fs::write(s.blobs().join(&stray), b"stale").unwrap();
+        let plan = s.plan_clear_old();
+        assert_eq!(plan.kept, "0.7.10-abcd1234");
+        assert_eq!(plan.versions.len(), 2);
+        assert_eq!(plan.blobs.len(), 3, "two own files and the stray one; the shared blob stays");
+        // a publish after the list was made (it keeps the store's 3 newest by date, so 0.7.10 goes): the clear refuses the old list
+        let late = make_src(t.path(), "late", "0.7.11", "2026-10-31T10:09:00Z", &[("shared.bin", common), ("own.txt", b"late")]);
+        publish(&s, &late).unwrap();
+        let before = s.list();
+        assert!(s.clear_old(&plan).unwrap_err().contains("changed since"));
+        assert_eq!(s.list(), before, "the refused clear deleted nothing");
+        // the fresh plan keeps 0.7.11 (the newest number) and drops the rest
+        let plan = s.plan_clear_old();
+        assert_eq!(plan.kept, "0.7.11-abcd1234");
+        let freed = s.clear_old(&plan).unwrap();
+        assert!(freed >= b"own two".len() as u64 + b"own three".len() as u64, "{freed}");
+        let l = s.list();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].current && l[0].version == "0.7.11");
+        assert_eq!(s.current_name().as_deref(), Some("0.7.11-abcd1234"));
+        assert!(s.current_manifest().is_some());
+        // the kept version's files are all still there
+        let (m, _) = s.current_manifest().unwrap();
+        let m: SuiteManifest = serde_json::from_slice(&m).unwrap();
+        for f in &m.files {
+            assert!(s.blob_path(&f.sha256).is_some(), "{}", f.path);
+        }
+        assert_eq!(fs::read_dir(s.blobs()).unwrap().count(), 2, "the shared blob and the late own file");
+        assert!(s.blob_path(&stray).is_none());
+        assert!(s.plan_clear_old().is_empty(), "nothing left to clear");
+    }
+
+    #[test]
+    fn one_published_version_clears_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        publish(&s, &make_src(t.path(), "one", "0.7.1", "2026-10-31T10:00:00Z", &[("a", b"aaa")])).unwrap();
+        let stray = "e".repeat(64);
+        fs::write(s.blobs().join(&stray), b"stale").unwrap();
+        let plan = s.plan_clear_old();
+        assert!(plan.is_empty() && plan.kept.is_empty());
+        assert_eq!(s.clear_old(&plan).unwrap(), 0);
+        assert_eq!(s.list().len(), 1);
+        assert!(s.blobs().join(&stray).is_file(), "not even a stray blob is deleted with one version");
+        assert_eq!(s.current_name().as_deref(), Some("0.7.1-abcd1234"));
     }
 }
