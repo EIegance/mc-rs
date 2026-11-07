@@ -1,6 +1,6 @@
 //! ENT-COLLIDE benches (ignored tests that print numbers; `cargo test --release -p mc-core --lib ent_collide -- --ignored --nocapture`).
 use super::*;
-use crate::entity::{Entity, MobKind, PathMob};
+use crate::entity::{MobKind, PathMob};
 
 /// A 3 x 3 cell (stone floor y 3; walls and a roof round x, z 20..23) with `n` mobs in it.
 fn farm(n: usize, sealed: bool, client: bool) -> (World, Vec<PathMob>) {
