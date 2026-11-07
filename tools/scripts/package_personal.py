@@ -40,6 +40,7 @@ import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
 import make_installer  # noqa: E402
 import cross_build  # noqa: E402
+import make_studio_icon  # noqa: E402
 # the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); --fast builds release (a much shorter
 # build, programs a little slower); tests, preland and screens keep release
 DIST_PROFILE = "dist"
@@ -148,6 +149,9 @@ def main(argv):
     a = ap.parse_args(argv)
     version = buildver.read_version()
     profile = profile_for(a.fast)
+    # STUDIO-ICON: the World Studio's icon from the user's own crafting-table textures when .gib/icons has none; before the cross build
+    # copies the icons to the VM. Without the textures it is a warning (make_studio_icon.ensure), never a failed package.
+    make_studio_icon.ensure()
     cross = not a.local_build
     rel = cross_build.out_dir(profile) if cross else bin_dir(profile)
     if cross:
