@@ -96,7 +96,7 @@ fn host_config(
         Some(rd) => (rd, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
         None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
     };
-    HostConfig {
+    let cfg = HostConfig {
         clock_seed: None,
         seed: level.seed,
         generate_structures: level.map_features,
@@ -110,10 +110,7 @@ fn host_config(
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         backports: crate::backport::current(),
-        enderman_griefing: true,
         snow_golem_damage: ext.snow_golem_damage as i32,
-        mob_perf: mc_core::world::MobPerf::OFF,
-        deep_rules: mc_core::world::DeepRules::OFF,
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,
@@ -121,7 +118,35 @@ fn host_config(
         worldgen_bounds: None,
         content_packs: ext.content_packs,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
-    }
+    };
+    with_server_rules(cfg, &ext)
+}
+
+/// SP-SERVER-ROWS: the rules the dedicated server reads from `server.properties` (the registry's Mobs, Mob Caps and World Rules rows), taken by the
+/// single-player server from the client's options when the world opens. With every row at its default this is the dedicated server's default.
+/// A row off (or at vanilla's number) is the vanilla core: [`mc_core::world::MobPerf::OFF`], [`mc_core::world::DeepRules::OFF`], the caps of
+/// [`mc_core::world::MobCaps::VANILLA`] (the Deep's own cap acts only in a world that has a Deep), light 7, endermen griefing, no server relight.
+pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::ExtOptions) -> HostConfig {
+    cfg.enderman_griefing = ext.enderman_griefing;
+    cfg.monster_spawn_block_light_limit = ext.monster_spawn_max_light as i32;
+    cfg.server_relight = ext.server_relight;
+    cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
+    cfg.deep_rules = mc_core::world::DeepRules { hunt: ext.deep_hunt, no_portals: ext.deep_no_portals };
+    cfg.mob_caps = mc_core::world::MobCaps {
+        monster: ext.mob_cap_monsters as i32,
+        creature: ext.mob_cap_animals as i32,
+        ambient: ext.mob_cap_ambient as i32,
+        water: ext.mob_cap_water as i32,
+        split_monsters: ext.mob_cap_split_monsters,
+        monster_surface: ext.mob_cap_monsters_surface as i32,
+        monster_underground: ext.mob_cap_monsters_underground as i32,
+        deep_cap: ext.deep_mob_cap,
+        deep_monster: ext.mob_cap_deep_monsters as i32,
+        deep_creature: ext.mob_cap_deep_animals as i32,
+        deep_ambient: ext.mob_cap_deep_ambient as i32,
+        deep_water: ext.mob_cap_deep_water as i32,
+    };
+    cfg
 }
 
 /// The lines of stdin on a thread (`MC_STDIN_CHAT`).
@@ -412,6 +437,174 @@ impl App {
         while let Ok(line) = rx.try_recv() {
             eprintln!("[client] console: /{line}");
             ctx.chat.borrow_mut().outgoing.push(format!("/{line}"));
+        }
+    }
+}
+
+/// SP-SERVER-ROWS: the single-player rows reach the integrated server. Each test turns a row on and off in [`ExtOptions`], builds the server's
+/// config the way `host_config` does ([`with_server_rules`] over [`HostConfig::integrated`]), opens the world as the integrated server does
+/// ([`mc_server::host::Host::open_integrated`]) and reads what the overworld, the Nether and the End run with.
+#[cfg(test)]
+mod server_rules_tests {
+    use super::*;
+    use crate::ext_options::ExtOptions;
+    use mc_core::world::{DeepRules, MobCaps, MobPerf};
+    use mc_server::host::Host;
+
+    fn config(dir: &std::path::Path, ext: &ExtOptions) -> HostConfig {
+        with_server_rules(HostConfig::integrated(dir.join("world"), "sp-rules", 0, 2, dir.to_path_buf()), ext)
+    }
+
+    /// What the three worlds of an opened integrated server run with.
+    #[derive(Debug, PartialEq)]
+    struct Rules {
+        perf: MobPerf,
+        deep: DeepRules,
+        caps: MobCaps,
+        light: i32,
+        enderman: bool,
+        relight: bool,
+    }
+
+    fn rules_of(w: &mc_core::world::World) -> Rules {
+        Rules { perf: w.mob_perf, deep: w.deep_rules, caps: w.mob_caps, light: w.monster_spawn_block_light_limit, enderman: w.enderman_griefing, relight: w.server_relight }
+    }
+
+    /// Opens a world with `ext`; the rules of the overworld, which must be the Nether's and the End's too.
+    fn opened(ext: &ExtOptions) -> Rules {
+        let tmp = tempfile::tempdir().expect("a temp dir");
+        let mut host = Host::open_integrated(config(tmp.path(), ext), |_, _| {}).expect("the world opens");
+        let over = rules_of(&host.server.world);
+        assert_eq!(host.server.with_nether(|w| rules_of(w)), over, "the Nether runs the overworld's rules");
+        assert_eq!(host.server.with_end(|w| rules_of(w)), over, "the End runs the overworld's rules");
+        over
+    }
+
+    #[test]
+    fn the_defaults_are_the_dedicated_servers_defaults() {
+        let r = opened(&ExtOptions::default());
+        assert_eq!(r.perf, MobPerf::ON);
+        assert_eq!(r.deep, DeepRules::ON);
+        assert_eq!(r.caps, MobCaps::VANILLA);
+        assert_eq!((r.light, r.enderman, r.relight), (7, true, false));
+    }
+
+    #[test]
+    fn the_dormant_mobs_switch_reaches_the_integrated_server() {
+        let on = opened(&ExtOptions { dormant_mobs: true, ..ExtOptions::default() });
+        let off = opened(&ExtOptions { dormant_mobs: false, ..ExtOptions::default() });
+        assert_eq!(on.perf, MobPerf { dormant: true, push_cap: true });
+        assert_eq!(off.perf, MobPerf { dormant: false, push_cap: true });
+        // (nothing else moved)
+        assert_eq!((on.deep, on.caps), (off.deep, off.caps));
+    }
+
+    #[test]
+    fn the_crowd_push_cap_switch_reaches_the_integrated_server() {
+        let on = opened(&ExtOptions { crowd_push_cap: true, ..ExtOptions::default() });
+        let off = opened(&ExtOptions { crowd_push_cap: false, ..ExtOptions::default() });
+        assert_eq!(on.perf, MobPerf { dormant: true, push_cap: true });
+        assert_eq!(off.perf, MobPerf { dormant: true, push_cap: false });
+        // (both off is the vanilla core)
+        assert_eq!(opened(&ExtOptions { dormant_mobs: false, crowd_push_cap: false, ..ExtOptions::default() }).perf, MobPerf::OFF);
+    }
+
+    #[test]
+    fn the_deep_hunt_switch_reaches_the_integrated_server() {
+        let on = opened(&ExtOptions { deep_hunt: true, ..ExtOptions::default() });
+        let off = opened(&ExtOptions { deep_hunt: false, ..ExtOptions::default() });
+        assert_eq!(on.deep, DeepRules { hunt: true, no_portals: true });
+        assert_eq!(off.deep, DeepRules { hunt: false, no_portals: true });
+        assert_eq!(on.perf, off.perf);
+    }
+
+    #[test]
+    fn the_deep_no_portals_switch_reaches_the_integrated_server() {
+        let on = opened(&ExtOptions { deep_no_portals: true, ..ExtOptions::default() });
+        let off = opened(&ExtOptions { deep_no_portals: false, ..ExtOptions::default() });
+        assert_eq!(on.deep, DeepRules { hunt: true, no_portals: true });
+        assert_eq!(off.deep, DeepRules { hunt: true, no_portals: false });
+        // (both off is the vanilla core)
+        assert_eq!(opened(&ExtOptions { deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() }).deep, DeepRules::OFF);
+    }
+
+    /// The generic path: every other row (the mob caps, the Deep's caps, the spawn light, endermen, the server relight) is read by the same
+    /// function from its field, and a changed value is what the three worlds run with.
+    #[test]
+    fn the_other_rows_reach_the_integrated_server() {
+        let ext = ExtOptions {
+            enderman_griefing: false,
+            monster_spawn_max_light: 11,
+            server_relight: true,
+            mob_cap_monsters: 80,
+            mob_cap_split_monsters: true,
+            mob_cap_monsters_surface: 55,
+            mob_cap_monsters_underground: 90,
+            mob_cap_animals: 12,
+            mob_cap_ambient: 20,
+            mob_cap_water: 8,
+            deep_mob_cap: false,
+            mob_cap_deep_monsters: 60,
+            mob_cap_deep_animals: 14,
+            mob_cap_deep_ambient: 18,
+            mob_cap_deep_water: 7,
+            ..ExtOptions::default()
+        };
+        let r = opened(&ext);
+        assert_eq!((r.light, r.enderman, r.relight), (11, false, true));
+        assert_eq!(
+            r.caps,
+            MobCaps {
+                monster: 80,
+                creature: 12,
+                ambient: 20,
+                water: 8,
+                split_monsters: true,
+                monster_surface: 55,
+                monster_underground: 90,
+                deep_cap: false,
+                deep_monster: 60,
+                deep_creature: 14,
+                deep_ambient: 18,
+                deep_water: 7
+            }
+        );
+        // (every row at vanilla's value is the vanilla core)
+        let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() };
+        let r = opened(&vanilla);
+        assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
+    }
+
+    /// The rows are the registry's: the client key, the server key of the dedicated server's file, the default the dedicated server has.
+    #[test]
+    fn every_row_is_a_single_player_row_with_the_dedicated_servers_key_and_default() {
+        let d = ExtOptions::default();
+        for (key, server_key, default) in [
+            ("dormant_mobs", "dormant-mobs", "on"),
+            ("crowd_push_cap", "crowd-push-cap", "on"),
+            ("deep_hunt", "deep-hunt", "on"),
+            ("deep_no_portals", "deep-no-portals", "on"),
+            ("enderman_griefing", "enderman-griefing", "on"),
+            ("monster_spawn_max_light", "monster-spawn-max-light", "7"),
+            ("mob_cap_monsters", "mob-cap-monsters", "70"),
+            ("mob_cap_split_monsters", "mob-cap-split-monsters", "off"),
+            ("mob_cap_monsters_surface", "mob-cap-monsters-surface", "70"),
+            ("mob_cap_monsters_underground", "mob-cap-monsters-underground", "70"),
+            ("mob_cap_animals", "mob-cap-animals", "10"),
+            ("mob_cap_ambient", "mob-cap-ambient", "15"),
+            ("mob_cap_water", "mob-cap-water", "5"),
+            ("deep_mob_cap", "deep-mob-cap", "on"),
+            ("mob_cap_deep_monsters", "mob-cap-deep-monsters", "70"),
+            ("mob_cap_deep_animals", "mob-cap-deep-animals", "10"),
+            ("mob_cap_deep_ambient", "mob-cap-deep-ambient", "15"),
+            ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
+            ("server_relight", "server-relight", "off"),
+        ] {
+            let row = mc_settings::setting(key).unwrap_or_else(|| panic!("{key} has no registry row"));
+            assert_eq!(row.side, mc_settings::Side::Integrated { server_key }, "{key}");
+            assert_eq!(row.default_value(false, true), Some(default), "{key}");
+            assert_eq!(d.get(key).as_deref(), Some(default), "{key}");
+            assert_eq!(row.apply, mc_settings::Apply::NextWorld, "{key}");
         }
     }
 }

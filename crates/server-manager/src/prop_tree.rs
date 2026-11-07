@@ -96,7 +96,7 @@ fn explicit(key: &str) -> Option<&'static str> {
     Some(match key {
         // Server: the basics of a server
         "motd" | "server-port" | "server-ip" | "max-players" | "white-list" | "online-mode" | "gamemode" | "force-gamemode" | "difficulty" | "pvp"
-        | "view-distance" | "player-idle-timeout" | "op-permission-level" | "texture-pack" | "simulation-distance" => "server",
+        | "view-distance" | "player-idle-timeout" | "op-permission-level" | "texture-pack" | "simulation-distance" | "server-relight" => "server",
         // World: the vanilla world keys
         "level-name" | "level-seed" | "level-type" | "generator-settings" | "generate-structures" | "hardcore" | "allow-nether" | "max-build-height"
         | "spawn-protection" => "world",
@@ -132,7 +132,7 @@ pub fn category_of(key: &str) -> &'static str {
     match page_of(key) {
         Some(PageId::Server) => "server",
         Some(PageId::Gameplay) | Some(PageId::WorldRules) => "gameplay",
-        Some(PageId::MobRules) => "mobs",
+        Some(PageId::MobRules) | Some(PageId::MobCaps) => "mobs",
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
         Some(PageId::VoiceServer) => "voice-chat",

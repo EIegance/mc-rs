@@ -91,8 +91,11 @@ pub enum PageId {
     Server,
     /// The dedicated server's world generation keys (Server Manager only; the Server page holds twelve already).
     WorldGen,
-    /// The dedicated server's mob rules (Server Manager only; the Server page holds twelve already): the endermen's block griefing, the snow golems' damage.
+    /// Mobs (SP-SERVER-ROWS): the mob rules both servers read, the endermen's block griefing, the monster spawn light, the Deep's hunt and portal rules, the
+    /// dormant mobs and the crowd push cap. The Server Manager shows them in its Mobs category.
     MobRules,
+    /// Mobs > Mob Caps: the natural spawner's caps (the sky / underground split and the Deep's own caps).
+    MobCaps,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
     /// The dedicated server's proximity voice chat (Server Manager only): the switch, the port and the ranges.
@@ -160,7 +163,7 @@ impl UiPage {
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
-            UiPage::Server => &["Server", "Mobs", "World Generation", "Client Updates", "Voice Chat", "Custom Art"],
+            UiPage::Server => &["Server", "World Generation", "Client Updates", "Voice Chat", "Custom Art"],
         }
     }
 
