@@ -27,7 +27,7 @@
 //! mob still gets the pushes of the neighbours' scans. Iron golems (their push draws a `Random`) and players are not capped.
 use super::*;
 use super::mobs::AnimalCtx;
-use crate::entity::{Dormancy, EntityBase, Goal, GoalSelector, LivingBase, MobBase, MobKind};
+use crate::entity::{Dormancy, Entity, EntityBase, Goal, GoalSelector, LivingBase, MobBase, MobKind};
 use crate::math_helper::floor_d;
 
 /// A player or the target this close (blocks, 3-D) keeps a mob awake.
