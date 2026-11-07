@@ -295,7 +295,7 @@ class JobIds(unittest.TestCase):
     def _start_twice(self):
         with mock.patch("time.strftime", return_value="1028-235118"), \
                 mock.patch.object(remote, "ssh", return_value=(0, b"", b"")) as ssh:
-            ids = [remote.start_job("azure", "test", "s-x", "f" * 40, self.BODY) for _ in range(2)]
+            ids = [remote.start_job("gcp", "test", "s-x", "f" * 40, self.BODY) for _ in range(2)]
         return ids, ssh
 
     def test_same_second_gives_distinct_ids(self):
@@ -318,7 +318,7 @@ class JobIds(unittest.TestCase):
         failed = mock.Mock(returncode=1, stdout=b"", stderr=b"mkdir: cannot create directory: File exists\n")
         with mock.patch.object(remote, "overlay_mode", return_value="0"), \
                 mock.patch.object(remote.subprocess, "run", return_value=failed), self.assertRaises(SystemExit):
-            remote.start_job("azure", "test", "s-x", "f" * 40, self.BODY)
+            remote.start_job("gcp", "test", "s-x", "f" * 40, self.BODY)
 
     def test_generated_job_script_is_valid_bash(self):
         import os
@@ -529,11 +529,11 @@ class OracleOnly(unittest.TestCase):
         g.start()
         self.addCleanup(g.stop)
 
-    def test_defaults_name_azure(self):
+    def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
         self.assertEqual(remote.AUTO_VMS, ("gcp", "oracle"))
         self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
-        self.assertEqual(remote.VMS["azure"]["user"], "azureuser")
+        self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
     def test_auto_probes_both_and_takes_the_one_with_room(self):
@@ -541,10 +541,10 @@ class OracleOnly(unittest.TestCase):
 
         def probe(vm, now):
             seen.append(vm)
-            return {"free": 400 * GB if vm == "azure" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
+            return {"free": 400 * GB if vm == "gcp" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
         with mock.patch.object(remote, "probe_vm", side_effect=probe):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "azure")
-        self.assertEqual(seen, ["azure", "oracle"])
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
+        self.assertEqual(seen, ["gcp", "oracle"])
 
     def test_auto_refuses_when_no_vm_has_room(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 5 * GB, "total": 0, "goldens": 544, "dirs": {}}):

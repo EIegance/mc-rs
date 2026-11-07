@@ -18,7 +18,7 @@ Two modes (docs/ref/WORKFLOW.md, "Landing"):
            clippy passes and both screenshot passes (plain, then perf-layer). Run it before every user build (`land.py --full`
            with no branch, then package_personal.py) and for parity / renderer core changes (docs/ref/PARITY.md). The verify
            runs on the VM (the screenshot pass stays on the PC: it needs the GPU); on this PC (verify.py, below-normal priority)
-           only with --local, MCR_LOCAL=1 or when no VM answers; --remote forces the VM.
+           only with --local or MCR_LOCAL=1 (a VM that does not answer fails the land); --remote forces the VM.
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
@@ -89,6 +89,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import golden_paths  # noqa: E402
 import preland  # noqa: E402
+import remote  # noqa: E402
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -593,8 +594,10 @@ def gate_remote(c):
             c.gate_vm = True
         elif c.args.local or os.environ.get("MCR_LOCAL") == "1":
             c.gate_vm = False
-        else:
-            c.gate_vm = bool(vm_available(c.args.vm))
+        elif vm_available(c.args.vm):
+            c.gate_vm = True
+        else:  # never fall back to the user's PC silently (user 2026-11-06: "my pc is for gpu tasks only")
+            raise Fail("vm", f"{c.args.vm} does not answer; pass --local to run the check on this PC")
         c.say(f"[land] the check / verify runs {'on ' + c.args.vm if c.gate_vm else 'on this PC (below-normal priority)'}")
     return c.gate_vm
 
@@ -1025,7 +1028,7 @@ def parse_args(argv):
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["azure", "oracle", "aws"], default="azure")
+    ap.add_argument("--vm", choices=sorted(remote.VMS), default=remote.DEFAULT_VM)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-trial", action="store_true", help="merge the branches in order without the trial (the first conflict fails the land)")
     ap.add_argument("--no-bisect", action="store_true", help="a failed check of several branches fails the land (no halving)")

@@ -759,9 +759,9 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'aws'
     >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
-    >>> choose_vm({"azure": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
-    'azure'
-    >>> choose_vm({"azure": None, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # Azure down: Oracle
+    >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
+    'gcp'
+    >>> choose_vm({"gcp": None, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # GCP down: Oracle
     'oracle'
     """
     candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists

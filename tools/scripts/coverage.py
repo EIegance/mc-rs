@@ -339,7 +339,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run")
-    p.add_argument("--vm", default="azure", choices=("azure", "oracle", "aws", "gcp"))
+    p.add_argument("--vm", default="gcp", choices=("azure", "oracle", "aws", "gcp"))
     p.add_argument("-p", "--package", action="append")
     p.add_argument("-k", action="append", default=[])
     p.add_argument("--keep", action="store_true")

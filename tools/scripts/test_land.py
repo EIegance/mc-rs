@@ -166,8 +166,7 @@ class LandTests(Repo):
 
     def test_fast_land_on_the_pc_when_no_vm_answers(self):
         self.branch("worktree-agent-pc", {"f.txt": "f\n"})
-        with mock.patch.object(land, "vm_available", lambda vm: False):
-            line, rc = self.land("worktree-agent-pc")
+        line, rc = self.land("worktree-agent-pc", "--local")  # only --local uses the PC (test_check_runs_preland_quick_against_origin: no VM fails)
         self.assertEqual(rc, 0, line)
         self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "check"])  # the PC check: no VM target to cap
 
@@ -193,12 +192,15 @@ class LandTests(Repo):
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
         land.step_check(c)
         self.assertEqual(c.verify_note, "check OK")
-        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "azure", "--base", "origin/main", "--keep"], seen)
-        c = land.Ctx(land.parse_args([]), self.root, self.reports)  # no VM answers: PC mode
+        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "gcp", "--base", "origin/main", "--keep"], seen)
+        c = land.Ctx(land.parse_args([]), self.root, self.reports)  # no VM answers: the land fails, never the PC by itself
+        self.addCleanup(c.close)
+        with mock.patch.object(land, "vm_available", lambda vm: False):
+            self.assertRaises(land.Fail, land.step_check, c)
+        c = land.Ctx(land.parse_args(["--local"]), self.root, self.reports)  # --local: PC mode
         self.addCleanup(c.close)
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
-        with mock.patch.object(land, "vm_available", lambda vm: False):
-            land.step_check(c)
+        land.step_check(c)
         self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--local", "--deps", "--base", "origin/main", "--keep"], seen)
         c.run = lambda cmd, **k: (1, "PRELAND FAILED: tests")
         with self.assertRaises(land.Fail):
@@ -210,7 +212,7 @@ class LandTests(Repo):
         self.addCleanup(c.close)
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "PRELAND OK 3 crates"))[1]
         land.step_check(c)
-        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "azure", "--base", "origin/main", "--keep"])
+        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "gcp", "--base", "origin/main", "--keep"])
 
     def stamp(self, tree):
         f = self.reports / "preland-ok" / f"{tree}.txt"
@@ -539,7 +541,7 @@ class StepTests(Repo):
         self.assertIn("build failed", e.exception.reason)
 
     def test_verify_runs_on_the_pc_without_a_vm_and_release_only(self):
-        for argv, remote_ans, local_flag in ((["--full"], False, True), (["--full", "--local"], True, True),
+        for argv, remote_ans, local_flag in ((["--full", "--local"], False, True), (["--full", "--local"], True, True),
                                              (["--full"], True, False), (["--full", "--remote"], False, False)):
             c = self.ctx(*argv)
             seen = []
@@ -565,8 +567,7 @@ class StepTests(Repo):
         self.branch("worktree-agent-lg", {"g.txt": "g\n"})
         cleaned = []
         hooks = {**self.hooks, "clean-verify-targets": lambda c: cleaned.append(1)}
-        with mock.patch.object(land, "vm_available", lambda vm: False):
-            line, rc = self.land("worktree-agent-lg", "--full", "--no-push", hooks=hooks)
+        line, rc = self.land("worktree-agent-lg", "--full", "--no-push", "--local", hooks=hooks)
         self.assertEqual(rc, 0, line)
         self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "verify", "screens"])
         self.assertEqual(cleaned, [])
@@ -745,7 +746,7 @@ class BranchDirsTests(Repo):
             self.branch("worktree-agent-abc", {"b.txt": "b\n"})
             line, rc = self.land("worktree-agent-abc", hooks=hooks)
             self.assertEqual(rc, 0, line)
-            self.assertEqual(seen, ["push", ("azure", ["worktree-agent-abc"]), ("oracle", ["worktree-agent-abc"])])
+            self.assertEqual(seen, ["push", ("gcp", ["worktree-agent-abc"]), ("oracle", ["worktree-agent-abc"])])
             seen.clear()
             line, rc = self.land("--no-push", hooks=hooks)
             self.assertEqual(seen, [])  # no push, nothing merged here: no VM work
@@ -830,7 +831,7 @@ class VmTargetTests(Repo):
         c = self.ctx()
         with mock.patch.object(remote, "ssh", fake):
             land.step_vm_target(c)
-        self.assertEqual([vm for vm, _ in fake.sent], ["azure", "azure"])
+        self.assertEqual([vm for vm, _ in fake.sent], ["gcp", "gcp"])
         self.assertIn("NAME=target-s-main", fake.sent[0][1])  # the main checkout's target (snapname_for: s-<dir name>)
         self.assertIn("NAMES=target-s-main", fake.sent[1][1])
         self.assertIn("in_use()", fake.sent[1][1])  # a running process's target is kept

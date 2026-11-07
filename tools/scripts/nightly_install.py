@@ -73,7 +73,7 @@ def write_crontab(vm, text):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vm", choices=sorted(remote.VMS), default="azure")
+    ap.add_argument("--vm", choices=sorted(remote.VMS), default=remote.DEFAULT_VM)
     ap.add_argument("--time", default=DEFAULT_TIME)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")

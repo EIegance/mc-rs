@@ -388,7 +388,7 @@ class PcMode(unittest.TestCase):
         self.assertEqual(r(True, True, "auto", {}, never), (False, "--remote"))
         self.assertEqual(r(False, False, "oracle", {"MCR_LOCAL": "1"}, never), (False, "--vm oracle"))  # an explicit VM offloads
         self.assertEqual(r(False, False, "auto", {"MCR_LOCAL": "1"}, never), (True, "MCR_LOCAL=1"))
-        self.assertEqual(r(False, False, "auto", {}, lambda: False), (True, "no VM answers"))
+        self.assertEqual(r(False, False, "auto", {}, lambda: False)[0], False)  # never the PC just because no VM answers
         self.assertEqual(r(False, False, "auto", {}, lambda: True)[0], False)
         self.assertEqual(r(False, False, "auto", {"MCR_LOCAL": "0"}, lambda: True)[0], False)
 

@@ -679,6 +679,7 @@ pub fn chunk_prep_thread() -> bool {
 }
 
 /// Mesh Inline Cap (`mesh_inline_cap`): the frame thread's own meshing of waiting sections is limited to about 2 ms a frame.
+#[cfg_attr(not(feature = "perf-layer"), allow(dead_code))] // read only by the perf layer's deferred meshing
 pub fn mesh_inline_cap() -> bool {
     current().mesh_inline_cap
 }

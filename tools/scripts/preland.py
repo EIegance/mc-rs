@@ -28,7 +28,7 @@ test jobs run on the VMs at the same time. When the jobs are done, this checkout
 they used (`remote.py clean-agent`; --keep leaves them). The last line is `PRELAND OK ...` or `PRELAND FAILED: <reasons>`;
 exit status 0/1.
 
-PC mode (--local; the default when `--vm` is auto and no VM of remote.AUTO_VMS answers, or with env MCR_LOCAL=1; an explicit
+PC mode (--local, or with env MCR_LOCAL=1, never chosen just because no VM answers; an explicit
 `--vm NAME` or `--remote` offloads as above): everything runs on this PC at below-normal priority (BELOW_NORMAL_PRIORITY_CLASS
 on Windows, nice 10 elsewhere) under one machine-wide heavy slot, in the persistent target dir <checkout>/target/preland (never
 deleted: the next run is incremental). ONE clippy pass, the shipped feature set (verify.PERF_FEATURES, --all-targets), over the
@@ -332,9 +332,9 @@ def resolve_local(local, remote_flag, vm, env=None, reachable=vm_reachable):
         return False, f"--vm {vm}"
     if env.get("MCR_LOCAL") == "1":
         return True, "MCR_LOCAL=1"
-    if not reachable():
-        return True, "no VM answers"
-    return False, "a VM answers"
+    # no VM answering is not a reason to run on the user's PC (user 2026-11-06: "my pc is for gpu tasks only"): the VM mode
+    # then fails, and only --local / MCR_LOCAL=1 choose the PC
+    return False, ("a VM answers" if reachable() else "no VM answers (VM mode fails; --local runs on this PC)")
 
 
 def low_priority_kwargs():

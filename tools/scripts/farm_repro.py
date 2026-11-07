@@ -21,7 +21,7 @@ FEATURES = "mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimal
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("labels", nargs="*", help="LABEL or LABEL@K=V,K=V (that run's own environment)")
-    ap.add_argument("--vm", default="azure")
+    ap.add_argument("--vm", default="gcp")
     ap.add_argument("--rd", type=int, default=16)
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--keep-target", action="store_true")
