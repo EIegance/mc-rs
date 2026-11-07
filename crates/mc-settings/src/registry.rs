@@ -54,6 +54,9 @@ pub static PAGES: &[Page] = &[
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
+    // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
+    page(MobRules, "Mobs", None, "Mobs..."),
+    page(MobCaps, "Mob Caps", Some(MobRules), "Mob Caps..."),
     // (the Backports pages have rows only for the launcher: the game's hub skips them, `Shown::Launcher`)
     page(Backports, "Backports", None, "Backports..."),
     page(BackportFixes, "Backport Fixes", Some(Backports), "Backport Fixes..."),
@@ -64,7 +67,6 @@ pub static PAGES: &[Page] = &[
     page(FlightRecorder, "Flight Recorder", Some(Advanced), "Flight Recorder..."),
     Page { id: Server, title: "Server", parent: None, nav: "Server...", dedicated_only: true },
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
-    Page { id: MobRules, title: "Mobs", parent: None, nav: "Mobs...", dedicated_only: true },
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
     Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
     Page { id: CustomArtServer, title: "Custom Art", parent: None, nav: "Custom Art...", dedicated_only: true },
@@ -989,6 +991,83 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("snow-golem-damage")
         .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3.")
         .at(U::Gameplay, "Mobs"),
+    // ---- Gameplay > Mobs, Mob Caps (SP-SERVER-ROWS: the single-player server reads these; the dedicated server has the same keys in server.properties) ----
+    tog("enderman_griefing", MobRules, "Enderman Griefing", "on", NextWorld)
+        .integrated("enderman-griefing")
+        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; on is vanilla.")
+        .at(U::Gameplay, "Mobs"),
+    slider("monster_spawn_max_light", MobRules, "Monster Spawn Light", 0, 15, 1, "", "7", NextWorld)
+        .integrated("monster-spawn-max-light")
+        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla.")
+        .at(U::Gameplay, "Mobs"),
+    tog("deep_hunt", MobRules, "Deep Hunt", "on", NextWorld)
+        .integrated("deep-hunt")
+        .hint("Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla.")
+        .at(U::Gameplay, "Mobs"),
+    tog("deep_no_portals", MobRules, "No Deep Portals", "on", NextWorld)
+        .integrated("deep-no-portals")
+        .hint("No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working.")
+        .at(U::Gameplay, "Mobs"),
+    tog("dormant_mobs", MobRules, "Dormant Mobs", "on", NextWorld)
+        .integrated("dormant-mobs")
+        .hint("Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla.")
+        .at(U::World, "Simulation"),
+    tog("crowd_push_cap", MobRules, "Crowd Push Cap", "on", NextWorld)
+        .integrated("crowd-push-cap")
+        .hint("Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_monsters", MobCaps, "Monster Cap", 0, 1000, 1, "", "70", NextWorld)
+        .integrated("mob-cap-monsters")
+        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla.")
+        .at(U::World, "Simulation"),
+    tog("mob_cap_split_monsters", MobCaps, "Split Monster Cap", "off", NextWorld)
+        .integrated("mob-cap-split-monsters")
+        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_monsters_surface", MobCaps, "Surface Cap", 0, 1000, 1, "", "70", NextWorld)
+        .integrated("mob-cap-monsters-surface")
+        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast).")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_monsters_underground", MobCaps, "Underground Cap", 0, 1000, 1, "", "70", NextWorld)
+        .integrated("mob-cap-monsters-underground")
+        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous).")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_animals", MobCaps, "Animal Cap", 0, 1000, 1, "", "10", NextWorld)
+        .integrated("mob-cap-animals")
+        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_ambient", MobCaps, "Ambient Cap", 0, 1000, 1, "", "15", NextWorld)
+        .integrated("mob-cap-ambient")
+        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_water", MobCaps, "Water Mob Cap", 0, 1000, 1, "", "5", NextWorld)
+        .integrated("mob-cap-water")
+        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla.")
+        .at(U::World, "Simulation"),
+    tog("deep_mob_cap", MobCaps, "Deep Mob Cap", "on", NextWorld)
+        .integrated("deep-mob-cap")
+        .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_deep_monsters", MobCaps, "Deep Monster Cap", 0, 1000, 1, "", "70", NextWorld)
+        .integrated("mob-cap-deep-monsters")
+        .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_deep_animals", MobCaps, "Deep Animal Cap", 0, 1000, 1, "", "10", NextWorld)
+        .integrated("mob-cap-deep-animals")
+        .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_deep_ambient", MobCaps, "Deep Ambient Cap", 0, 1000, 1, "", "15", NextWorld)
+        .integrated("mob-cap-deep-ambient")
+        .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::World, "Simulation"),
+    slider("mob_cap_deep_water", MobCaps, "Deep Water Cap", 0, 1000, 1, "", "5", NextWorld)
+        .integrated("mob-cap-deep-water")
+        .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
+        .at(U::World, "Simulation"),
+    tog("server_relight", WorldRules, "Server Relight", "off", NextWorld)
+        .integrated("server-relight")
+        .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
+        .at(U::World, "Rules"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")
@@ -1174,42 +1253,6 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
         .at(U::Server, "Server"),
-    slider("monster-spawn-max-light", Server, "Monster Spawn Light", 0, 15, 1, "", "7", Restart)
-        .dedicated()
-        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla.")
-        .at(U::Server, "Server"),
-    slider("mob-cap-monsters", Server, "Monster Cap", 0, 1000, 1, "", "70", Restart)
-        .dedicated()
-        .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla.")
-        .at(U::Server, "Server"),
-    tog("mob-cap-split-monsters", Server, "Split Monster Cap", "false", Restart)
-        .dedicated()
-        .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap.")
-        .at(U::Server, "Server"),
-    slider("mob-cap-monsters-surface", Server, "Surface Cap", 0, 1000, 1, "", "70", Restart)
-        .dedicated()
-        .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast).")
-        .at(U::Server, "Server"),
-    slider("mob-cap-monsters-underground", Server, "Underground Cap", 0, 1000, 1, "", "70", Restart)
-        .dedicated()
-        .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous).")
-        .at(U::Server, "Server"),
-    slider("mob-cap-animals", Server, "Animal Cap", 0, 1000, 1, "", "10", Restart)
-        .dedicated()
-        .hint("Passive animals per player area before natural spawning stops; 10 is vanilla.")
-        .at(U::Server, "Server"),
-    slider("mob-cap-ambient", Server, "Ambient Cap", 0, 1000, 1, "", "15", Restart)
-        .dedicated()
-        .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla.")
-        .at(U::Server, "Server"),
-    slider("mob-cap-water", Server, "Water Mob Cap", 0, 1000, 1, "", "5", Restart)
-        .dedicated()
-        .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla.")
-        .at(U::Server, "Server"),
-    tog("server-relight", Server, "Server Relight", "false", Restart)
-        .dedicated()
-        .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
-        .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
@@ -1269,47 +1312,6 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out.")
         .at(U::Server, "Custom Art"),
-    // ---- Mobs (dedicated server.properties only) ----
-    tog("enderman-griefing", MobRules, "Enderman Griefing", "true", Restart)
-        .dedicated()
-        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla.")
-        .at(U::Server, "Mobs"),
-    tog("deep-mob-cap", MobRules, "Deep Mob Cap", "true", Restart)
-        .dedicated()
-        .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
-        .at(U::Server, "Mobs"),
-    slider("mob-cap-deep-monsters", MobRules, "Deep Monster Cap", 0, 1000, 1, "", "70", Restart)
-        .dedicated()
-        .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
-        .at(U::Server, "Mobs"),
-    slider("mob-cap-deep-animals", MobRules, "Deep Animal Cap", 0, 1000, 1, "", "10", Restart)
-        .dedicated()
-        .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
-        .at(U::Server, "Mobs"),
-    slider("mob-cap-deep-ambient", MobRules, "Deep Ambient Cap", 0, 1000, 1, "", "15", Restart)
-        .dedicated()
-        .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
-        .at(U::Server, "Mobs"),
-    slider("mob-cap-deep-water", MobRules, "Deep Water Mob Cap", 0, 1000, 1, "", "5", Restart)
-        .dedicated()
-        .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
-        .at(U::Server, "Mobs"),
-    tog("deep-hunt", MobRules, "Deep Hunt", "true", Restart)
-        .dedicated()
-        .hint("Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla.")
-        .at(U::Server, "Mobs"),
-    tog("deep-no-portals", MobRules, "No Deep Portals", "true", Restart)
-        .dedicated()
-        .hint("No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working.")
-        .at(U::Server, "Mobs"),
-    tog("dormant-mobs", MobRules, "Dormant Mobs", "true", Restart)
-        .dedicated()
-        .hint("Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla.")
-        .at(U::Server, "Mobs"),
-    tog("crowd-push-cap", MobRules, "Crowd Push Cap", "true", Restart)
-        .dedicated()
-        .hint("Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla.")
-        .at(U::Server, "Mobs"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()

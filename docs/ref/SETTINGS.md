@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 277 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 279 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -194,6 +194,10 @@ Every key of the settings registry: 277 rows on 8 pages, in registry order, one 
 | **Mobs** | | | | | | | |
 | `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties. |
 | `snow_golem_damage` | Snow Golem Damage | `1` | 0..20 step 1 | - | Next world | - | Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3. |
+| `enderman_griefing` | Enderman Griefing | `on` | on / off | - | Next world | - | Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; on is vanilla. |
+| `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla. |
+| `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
+| `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
@@ -278,9 +282,24 @@ Every key of the settings registry: 277 rows on 8 pages, in registry order, one 
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
+| `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |
+| `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
+| `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
+| `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
+| `mob_cap_split_monsters` | Split Monster Cap | `off` | on / off | - | Next world | - | Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap. |
+| `mob_cap_monsters_surface` | Surface Cap | `70` | 0..1000 step 1 | - | Next world | - | With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast). |
+| `mob_cap_monsters_underground` | Underground Cap | `70` | 0..1000 step 1 | - | Next world | - | With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous). |
+| `mob_cap_animals` | Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals per player area before natural spawning stops; 10 is vanilla. |
+| `mob_cap_ambient` | Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla. |
+| `mob_cap_water` | Water Mob Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures (squid) per player area before natural spawning stops; 5 is vanilla. |
+| `deep_mob_cap` | Deep Mob Cap | `on` | on / off | - | Next world | - | In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap. |
+| `mob_cap_deep_monsters` | Deep Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 
 ## Backports
 
@@ -334,25 +353,7 @@ Every key of the settings registry: 277 rows on 8 pages, in registry order, one 
 | **Server** | | | | | | | |
 | `extended-view-distance` | Extended View Distance | `false` | on / off | - | Restart | - | Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth. |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
-| `monster-spawn-max-light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Restart | - | Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla. |
-| `mob-cap-monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Restart | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
-| `mob-cap-split-monsters` | Split Monster Cap | `false` | on / off | - | Restart | - | Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap. |
-| `mob-cap-monsters-surface` | Surface Cap | `70` | 0..1000 step 1 | - | Restart | - | With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast). |
-| `mob-cap-monsters-underground` | Underground Cap | `70` | 0..1000 step 1 | - | Restart | - | With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous). |
-| `mob-cap-animals` | Animal Cap | `10` | 0..1000 step 1 | - | Restart | - | Passive animals per player area before natural spawning stops; 10 is vanilla. |
-| `mob-cap-ambient` | Ambient Cap | `15` | 0..1000 step 1 | - | Restart | - | Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla. |
-| `mob-cap-water` | Water Mob Cap | `5` | 0..1000 step 1 | - | Restart | - | Water creatures (squid) per player area before natural spawning stops; 5 is vanilla. |
-| `server-relight` | Server Relight | `false` | on / off | - | Restart | - | The server repairs the stale light vanilla leaves and resends it to clients. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
-| **Mobs** | | | | | | | |
-| `enderman-griefing` | Enderman Griefing | `true` | on / off | - | Restart | - | Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; true is vanilla. |
-| `deep-mob-cap` | Deep Mob Cap | `true` | on / off | - | Restart | - | In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap. |
-| `mob-cap-deep-monsters` | Deep Monster Cap | `70` | 0..1000 step 1 | - | Restart | - | Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `mob-cap-deep-animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Restart | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `mob-cap-deep-ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Restart | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `mob-cap-deep-water` | Deep Water Mob Cap | `5` | 0..1000 step 1 | - | Restart | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `dormant-mobs` | Dormant Mobs | `true` | on / off | - | Restart | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
-| `crowd-push-cap` | Crowd Push Cap | `true` | on / off | - | Restart | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |

@@ -27,6 +27,9 @@ pub const SIMULATION_DISTANCE_RANGE: (u32, u32) = (1, 15);
 /// The single-player server's snow golem snowball damage in half hearts, 0 (vanilla) to 20 (`snow-golem-damage`, default 1).
 pub const SNOW_GOLEM_DAMAGE_RANGE: (u32, u32) = (0, 20);
 pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
+/// The single-player server's natural spawning caps per kind, 0 to 1000 (the `mob-cap-*` keys), and its monster spawn light, 0 to 15 (`monster-spawn-max-light`).
+pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
+pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
 /// The single-player server's view distance in chunks, and vanilla's.
 pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
@@ -41,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 53] = [
+pub const KEYS: [&str; 72] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -83,6 +86,25 @@ pub const KEYS: [&str; 53] = [
     "content_packs",
     "ca_enabled",
     "snow_golem_damage",
+    "enderman_griefing",
+    "monster_spawn_max_light",
+    "deep_hunt",
+    "deep_no_portals",
+    "dormant_mobs",
+    "crowd_push_cap",
+    "mob_cap_monsters",
+    "mob_cap_split_monsters",
+    "mob_cap_monsters_surface",
+    "mob_cap_monsters_underground",
+    "mob_cap_animals",
+    "mob_cap_ambient",
+    "mob_cap_water",
+    "deep_mob_cap",
+    "mob_cap_deep_monsters",
+    "mob_cap_deep_animals",
+    "mob_cap_deep_ambient",
+    "mob_cap_deep_water",
+    "server_relight",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -205,6 +227,44 @@ pub struct ExtOptions {
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
     /// registry's default, 0 is vanilla). Applies to the next world.
     pub snow_golem_damage: u32,
+    /// The single-player server's: Endermen pick up and put down blocks (`enderman-griefing`, SP-SERVER-ROWS; default on, off stops it).
+    pub enderman_griefing: bool,
+    /// The single-player server's: The brightness at most which hostile mobs spawn, 0 to 15 (`monster-spawn-max-light`; 7 is vanilla).
+    pub monster_spawn_max_light: u32,
+    /// The single-player server's: Hostile mobs in the Deep hunt players there (`deep-hunt`, DEEP-HUNT; default on, off is vanilla).
+    pub deep_hunt: bool,
+    /// The single-player server's: No Nether portal below y 0 (`deep-no-portals`, DEEP-NO-PORTALS; default on, off is vanilla).
+    pub deep_no_portals: bool,
+    /// The single-player server's: Crammed mobs that cannot reach their target skip their goal work (`dormant-mobs`, DORMANT-MOBS; default on, off is vanilla).
+    pub dormant_mobs: bool,
+    /// The single-player server's: A crammed crowd pushes every second or fourth tick (`crowd-push-cap`, DORMANT-MOBS; default on, off is vanilla).
+    pub crowd_push_cap: bool,
+    /// The single-player server's: The natural spawner's caps, 0 to 1000 (`mob-cap-monsters` and the five below; vanilla 70 / 10 / 15 / 5).
+    pub mob_cap_monsters: u32,
+    /// The single-player server's: Separate monster caps for the open sky and under blocks (`mob-cap-split-monsters`; default off, off is vanilla).
+    pub mob_cap_split_monsters: bool,
+    /// The single-player server's: The monster cap under the open sky, with the split on (`mob-cap-monsters-surface`).
+    pub mob_cap_monsters_surface: u32,
+    /// The single-player server's: The monster cap under blocks, with the split on (`mob-cap-monsters-underground`).
+    pub mob_cap_monsters_underground: u32,
+    /// The single-player server's: The animal cap (`mob-cap-animals`).
+    pub mob_cap_animals: u32,
+    /// The single-player server's: The ambient (bat) cap (`mob-cap-ambient`).
+    pub mob_cap_ambient: u32,
+    /// The single-player server's: The water creature cap (`mob-cap-water`).
+    pub mob_cap_water: u32,
+    /// The single-player server's: The Deep has its own spawn caps and counts (`deep-mob-cap`, DEEP-CAP; default on).
+    pub deep_mob_cap: bool,
+    /// The single-player server's: The Deep's monster cap (`mob-cap-deep-monsters`).
+    pub mob_cap_deep_monsters: u32,
+    /// The single-player server's: The Deep's animal cap (`mob-cap-deep-animals`).
+    pub mob_cap_deep_animals: u32,
+    /// The single-player server's: The Deep's ambient cap (`mob-cap-deep-ambient`).
+    pub mob_cap_deep_ambient: u32,
+    /// The single-player server's: The Deep's water creature cap (`mob-cap-deep-water`).
+    pub mob_cap_deep_water: u32,
+    /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default off, off is vanilla).
+    pub server_relight: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -280,6 +340,25 @@ impl Default for ExtOptions {
             content_packs: true,
             ca_enabled: true,
             snow_golem_damage: 1,
+            enderman_griefing: true,
+            monster_spawn_max_light: 7,
+            deep_hunt: true,
+            deep_no_portals: true,
+            dormant_mobs: true,
+            crowd_push_cap: true,
+            mob_cap_monsters: 70,
+            mob_cap_split_monsters: false,
+            mob_cap_monsters_surface: 70,
+            mob_cap_monsters_underground: 70,
+            mob_cap_animals: 10,
+            mob_cap_ambient: 15,
+            mob_cap_water: 5,
+            deep_mob_cap: true,
+            mob_cap_deep_monsters: 70,
+            mob_cap_deep_animals: 10,
+            mob_cap_deep_ambient: 15,
+            mob_cap_deep_water: 5,
+            server_relight: false,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -357,6 +436,25 @@ impl ExtOptions {
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
+            "enderman_griefing" => on_off(self.enderman_griefing),
+            "monster_spawn_max_light" => self.monster_spawn_max_light.to_string(),
+            "deep_hunt" => on_off(self.deep_hunt),
+            "deep_no_portals" => on_off(self.deep_no_portals),
+            "dormant_mobs" => on_off(self.dormant_mobs),
+            "crowd_push_cap" => on_off(self.crowd_push_cap),
+            "mob_cap_monsters" => self.mob_cap_monsters.to_string(),
+            "mob_cap_split_monsters" => on_off(self.mob_cap_split_monsters),
+            "mob_cap_monsters_surface" => self.mob_cap_monsters_surface.to_string(),
+            "mob_cap_monsters_underground" => self.mob_cap_monsters_underground.to_string(),
+            "mob_cap_animals" => self.mob_cap_animals.to_string(),
+            "mob_cap_ambient" => self.mob_cap_ambient.to_string(),
+            "mob_cap_water" => self.mob_cap_water.to_string(),
+            "deep_mob_cap" => on_off(self.deep_mob_cap),
+            "mob_cap_deep_monsters" => self.mob_cap_deep_monsters.to_string(),
+            "mob_cap_deep_animals" => self.mob_cap_deep_animals.to_string(),
+            "mob_cap_deep_ambient" => self.mob_cap_deep_ambient.to_string(),
+            "mob_cap_deep_water" => self.mob_cap_deep_water.to_string(),
+            "server_relight" => on_off(self.server_relight),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -428,6 +526,25 @@ impl ExtOptions {
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
+            "enderman_griefing" => parse_bool(value).map(|v| self.enderman_griefing = v).is_some(),
+            "monster_spawn_max_light" => parse_number(value, MONSTER_SPAWN_LIGHT_RANGE).map(|v| self.monster_spawn_max_light = v).is_some(),
+            "deep_hunt" => parse_bool(value).map(|v| self.deep_hunt = v).is_some(),
+            "deep_no_portals" => parse_bool(value).map(|v| self.deep_no_portals = v).is_some(),
+            "dormant_mobs" => parse_bool(value).map(|v| self.dormant_mobs = v).is_some(),
+            "crowd_push_cap" => parse_bool(value).map(|v| self.crowd_push_cap = v).is_some(),
+            "mob_cap_monsters" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_monsters = v).is_some(),
+            "mob_cap_split_monsters" => parse_bool(value).map(|v| self.mob_cap_split_monsters = v).is_some(),
+            "mob_cap_monsters_surface" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_monsters_surface = v).is_some(),
+            "mob_cap_monsters_underground" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_monsters_underground = v).is_some(),
+            "mob_cap_animals" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_animals = v).is_some(),
+            "mob_cap_ambient" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_ambient = v).is_some(),
+            "mob_cap_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_water = v).is_some(),
+            "deep_mob_cap" => parse_bool(value).map(|v| self.deep_mob_cap = v).is_some(),
+            "mob_cap_deep_monsters" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_monsters = v).is_some(),
+            "mob_cap_deep_animals" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_animals = v).is_some(),
+            "mob_cap_deep_ambient" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_ambient = v).is_some(),
+            "mob_cap_deep_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_water = v).is_some(),
+            "server_relight" => parse_bool(value).map(|v| self.server_relight = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -923,6 +1040,25 @@ mod tests {
             content_packs: false,
             ca_enabled: false,
             snow_golem_damage: 5,
+            enderman_griefing: false,
+            monster_spawn_max_light: 9,
+            deep_hunt: false,
+            deep_no_portals: false,
+            dormant_mobs: false,
+            crowd_push_cap: false,
+            mob_cap_monsters: 80,
+            mob_cap_split_monsters: true,
+            mob_cap_monsters_surface: 55,
+            mob_cap_monsters_underground: 90,
+            mob_cap_animals: 12,
+            mob_cap_ambient: 20,
+            mob_cap_water: 8,
+            deep_mob_cap: false,
+            mob_cap_deep_monsters: 60,
+            mob_cap_deep_animals: 14,
+            mob_cap_deep_ambient: 18,
+            mob_cap_deep_water: 7,
+            server_relight: true,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -1233,6 +1369,27 @@ taau_sharpness=30");
             want.ca_enabled = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
             want.snow_golem_damage = 1;
+            // (nor do the single-player server rules of SP-SERVER-ROWS: no launcher flag, no key in the file above)
+            let d = ExtOptions::default();
+            want.enderman_griefing = d.enderman_griefing;
+            want.monster_spawn_max_light = d.monster_spawn_max_light;
+            want.deep_hunt = d.deep_hunt;
+            want.deep_no_portals = d.deep_no_portals;
+            want.dormant_mobs = d.dormant_mobs;
+            want.crowd_push_cap = d.crowd_push_cap;
+            want.mob_cap_monsters = d.mob_cap_monsters;
+            want.mob_cap_split_monsters = d.mob_cap_split_monsters;
+            want.mob_cap_monsters_surface = d.mob_cap_monsters_surface;
+            want.mob_cap_monsters_underground = d.mob_cap_monsters_underground;
+            want.mob_cap_animals = d.mob_cap_animals;
+            want.mob_cap_ambient = d.mob_cap_ambient;
+            want.mob_cap_water = d.mob_cap_water;
+            want.deep_mob_cap = d.deep_mob_cap;
+            want.mob_cap_deep_monsters = d.mob_cap_deep_monsters;
+            want.mob_cap_deep_animals = d.mob_cap_deep_animals;
+            want.mob_cap_deep_ambient = d.mob_cap_deep_ambient;
+            want.mob_cap_deep_water = d.mob_cap_deep_water;
+            want.server_relight = d.server_relight;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
