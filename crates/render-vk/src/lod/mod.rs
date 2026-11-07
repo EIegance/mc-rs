@@ -192,6 +192,8 @@ struct Inner {
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
     window: [i32; 2],
+    /// GP-1 R1: the full detail ring is on (the water surface of level 0 is lowered to vanilla's height, `lod.wgsl`).
+    ring: bool,
     /// The newest frame serial recorded (the tag of a deferred free).
     serial: u64,
     resident_quads: u64,
@@ -251,6 +253,11 @@ fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
 
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
 pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<u8> {
+    uniform_bytes_ring(p, window, mask, false)
+}
+
+/// [`uniform_bytes`] with the ring flag (the window block's last word).
+pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool) -> Vec<u8> {
     let mut b = Vec::with_capacity(UNIFORM_SIZE);
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
     for v in p.proj.iter().chain(p.model_view.iter()) {
@@ -275,7 +282,7 @@ pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<
     for v in [frac[0], frac[1], frac[2], 0.0] {
         f(v);
     }
-    for v in [window[0], window[1], MASK_EDGE as i32, 0] {
+    for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     for px in p.lightmap.iter() {
@@ -352,6 +359,7 @@ impl LodRenderer {
             layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
             mask: new_mask(),
+            ring: false,
             window: [0, 0],
             serial: 0,
             resident_quads: 0,
@@ -397,6 +405,12 @@ impl LodRenderer {
         g.mask.clear();
         g.mask.extend_from_slice(&mask[..mask.len().min(MASK_WORDS)]);
         g.mask.resize(MASK_WORDS, 0);
+    }
+
+    /// GP-1 R1: the full detail ring is on or off. On, the still water surface of level 0 sits at vanilla's height (the real chunks beside it do); off, the
+    /// pass draws exactly as it always did.
+    pub fn set_ring(&self, on: bool) {
+        self.lock().ring = on;
     }
 
     /// Makes (or replaces) the mesh of a section. `key` is the section's `SectionKey::raw`, `origin` its minimum corner in blocks. An empty mesh
@@ -976,7 +990,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes(p, self.window, &self.mask);
+        let block = uniform_bytes_ring(p, self.window, &self.mask, self.ring);
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1190,6 +1204,12 @@ mod tests {
         assert_eq!(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()), -5);
         assert_eq!(i32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()), 7);
         assert_eq!(i32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()), MASK_EDGE as i32);
+        // the ring flag is the window block's last word, zero unless the ring is on (the block is otherwise the same, byte for byte)
+        assert_eq!(i32::from_le_bytes(b[at + 12..at + 16].try_into().unwrap()), 0);
+        let ring = uniform_bytes_ring(&p, [-5, 7], &new_mask(), true);
+        assert_eq!(i32::from_le_bytes(ring[at + 12..at + 16].try_into().unwrap()), 1);
+        assert_eq!(b[..at + 12], ring[..at + 12]);
+        assert_eq!(b[at + 16..], ring[at + 16..]);
         // the camera lane holds the floored block position
         let at = 128 + 16 * 3;
         assert_eq!(f32::from_le_bytes(b[at..at + 4].try_into().unwrap()), 1.0);

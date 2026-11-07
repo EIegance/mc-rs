@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 279 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 282 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -48,6 +48,8 @@ Every key of the settings registry: 279 rows on 8 pages, in registry order, one 
 | `lod_quality` | Detail | `balanced` | `fast` / `balanced` / `fine` | - | Live | Medium cost | How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most. |
 | `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |
 | `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
+| `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
+| `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
 | `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
 | **Shine** | | | | | | | |
 | `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
@@ -312,6 +314,7 @@ Every key of the settings registry: 279 rows on 8 pages, in registry order, one 
 | `bp_mushroom_silk` | Silk Mushrooms | `on` | on / off | - | Next world | - | Silk touch on a giant mushroom block gives a cap or stem block that places with its skin on every side. |
 | `bp_ender_chest_sound` | Ender Chest Sounds | `on` | on / off | - | Next world | - | Ender chests have their own opening and closing sounds. |
 | `bp_witch_sounds` | Witch Sounds | `on` | on / off | - | Live | - | Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them. |
+| `bp_witch_spawn` | Witch Spawns | `on` | on / off | - | Next world | - | Witches spawn in the overworld as an uncommon hostile mob, as in modern Minecraft. |
 | `bp_hoe_speed` | Hoe Speeds | `on` | on / off | - | Next world | - | Hoes mine leaves, hay and sponges fast, by tier, and wear out doing it. |
 | `bp_axe_ladder` | Axe on Ladders | `on` | on / off | - | Next world | - | Axes break ladders at their tool speed. |
 | `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |

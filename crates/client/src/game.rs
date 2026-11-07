@@ -1323,9 +1323,24 @@ impl Game {
         self.band_sky = crate::sky::BandSky::step(self.band_sky, target);
     }
 
+    /// GP-1 R1: the real meshes of the columns past N + 3 that the distant terrain draws are freed (the mesh queue marks them again when the ring lets
+    /// go of the column).
+    fn ring_free(&mut self) {
+        let Some(r) = crate::lod_ring::current() else { return };
+        let freed = self.renderer.free_columns(&|x, z| r.frees(x, z));
+        if !freed.is_empty() {
+            self.mesh.ring_freed(&freed);
+        }
+    }
+
     fn tick_inner(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         self.verify_meshes_at();
         self.sync_span();
+        // GP-1 R1: the full detail ring (None with it off: nothing below changes)
+        self.mesh.set_ring(crate::lod_ring::current());
+        if self.age % 20 == 7 {
+            self.ring_free();
+        }
         // RENDER-AUDIT: the sections the native terrain lost are meshed again
         for key in self.renderer.poll_audit() {
             self.mesh.mark_section_audit(key);
@@ -2013,6 +2028,7 @@ impl Game {
     /// previous frame's world render plus `1e9 / getTargetFrameRate(fpsLimit)` ns.
     fn update_chunks(&mut self, fps_limit: i32, cam: (f64, f64, f64), frustum: &Frustum) {
         crate::mesh_order_log::camera(self.pos);
+        self.mesh.set_ring(crate::lod_ring::current());
         // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
         #[cfg(feature = "perf-layer")]
         {
@@ -2162,6 +2178,9 @@ impl Game {
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
         }
         for (x, y, z) in light {
+            if let Some(l) = self.lod.as_mut() {
+                l.light_changed(x, z, lod_now);
+            }
             crate::mesh_order_log::changed(2, x, y, z);
             self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
         }

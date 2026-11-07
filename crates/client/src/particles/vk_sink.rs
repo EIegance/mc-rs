@@ -427,7 +427,12 @@ impl ParticleSink for NativeParticleSink {
         emu.in_stream(move |i| {
             let t = i.st.texcoord[1];
             state.current_light = current_light_of([t[0], t[1], 0.0, 1.0]);
-            let r = i.native_pass(|nf| side(&s).pass.record_samples(nf.cmd, nf.target.slot, nf.target.extent, nf.target.samples, &state, &batch));
+            let r = i.native_pass(|nf| {
+                nf.stamp(render_vk::emu::gpass::Pass::Particles, true);
+                let r = side(&s).pass.record_samples(nf.cmd, nf.target.slot, nf.target.extent, nf.target.samples, &state, &batch);
+                nf.stamp(render_vk::emu::gpass::Pass::Particles, false);
+                r
+            });
             if let Some(Err(e)) = r {
                 let mut p = side(&s);
                 if !std::mem::replace(&mut p.failed, true) {

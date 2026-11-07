@@ -8,7 +8,7 @@
 use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
-pub const KEYS: [&str; 7] = ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb"];
+pub const KEYS: [&str; 9] = ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,9 @@ pub struct Params {
     pub fog: Fog,
     pub smooth_skies: bool,
     pub cache_mb: u32,
+    /// GP-1 R1: real chunk meshes only out to `ring_chunks` chunks, the distant terrain's finest level beyond (needs `enabled`).
+    pub ring: bool,
+    pub ring_chunks: u32,
 }
 
 impl Params {
@@ -74,6 +77,8 @@ impl Params {
             },
             smooth_skies: on("smooth_skies"),
             cache_mb: word("lod_cache_mb").parse().unwrap_or(2048),
+            ring: on("lod") && on("lod_ring"),
+            ring_chunks: word("lod_ring_chunks").parse().unwrap_or(8),
         }
     }
 
@@ -123,6 +128,9 @@ mod tests {
         let p = Params::from_words(&|_| None);
         assert!(!p.enabled && p.fade && p.smooth_skies);
         assert_eq!((p.distance_chunks, p.quality, p.fog, p.cache_mb), (80, Quality::Balanced, Fog::Far, 2048));
+        // GP-1 R1 (user 2026-11-06): the ring is off until the seam pictures are accepted
+        assert!(!p.ring);
+        assert_eq!(p.ring_chunks, 8);
         assert_eq!(p.quality.pixels(), 2.0);
         assert_eq!(p.cache_bytes(), 2048 * 1024 * 1024);
     }
@@ -140,6 +148,24 @@ mod tests {
         let p = Params::from_words(&get);
         assert!(!p.enabled);
         assert_eq!((p.distance_chunks, p.quality, p.fog, p.cache_mb), (256, Quality::Fine, Fog::Far, 2048));
+    }
+
+    #[test]
+    fn the_ring_needs_lod_and_its_own_switch() {
+        let get = |lod: &'static str, ring: &'static str| move |k: &str| match k {
+            "lod" => Some(lod.to_string()),
+            "lod_ring" => Some(ring.to_string()),
+            "lod_ring_chunks" => Some("12".to_string()),
+            _ => None,
+        };
+        assert!(!Params::from_words(&get("on", "off")).ring);
+        assert!(!Params::from_words(&get("off", "on")).ring, "no distant terrain, no ring");
+        let p = Params::from_words(&get("on", "on"));
+        assert!(p.ring);
+        assert_eq!(p.ring_chunks, 12);
+        // a value outside the slider is the default
+        let bad = Params::from_words(&|k| (k == "lod_ring_chunks").then(|| "99".to_string()));
+        assert_eq!(bad.ring_chunks, 8);
     }
 
     #[test]
