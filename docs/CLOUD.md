@@ -176,6 +176,17 @@ How `aws` was made a full replacement (repeat these steps for a new VM):
    11 GB in 5 min, temporary key removed afterwards). From the PC the sources are `oracle/golden` plus `D:\mc-golden-backup\{pc,gcp,oracle}`
    (`backup_goldens.py`); their union has the same 632 names as the GCP set, except the 51 goldens captured after the backups.
 
+## GCP build VM `mcrs-build` (2026-11-06): the default heavy VM
+
+| | |
+|---|---|
+| Machine | GCP `mcrs-build`, us-west1-b, Ubuntu 24.04, x86_64, 16 vCPU, 47 GB RAM, 377 GB disk |
+| Login | `ssh -i ~/.ssh/gcp_build mc-rs-gcp@136.87.183.194` (static IP); `remote.py` name `gcp` |
+| Role | `remote.py` default (`DEFAULT_VM`), first of `AUTO_VMS`, in `GOLDENS_VMS`: preland, land checks, verify, tests, clippy, captures. The user's PC stays free |
+| Org policies | the new organisation enforced "no external IPs" (`compute.vmExternalIpAccess`) and "require OS Login" (`compute.requireOsLogin`); the user overrode both on the project, then set the metadata `enable-oslogin=FALSE` and added the `gcp_build` key |
+
+Set-up, as done (the Azure recipe below with user `mc-rs-gcp`): apt packages, `git init ~/mc-rs`, `remote.py sync HEAD --vm gcp`, `cloud_setup.sh -j 16` (about 3 min). Goldens: Oracle -> GCP rsync VM-to-VM with a temporary key made on Oracle (`~/.ssh/tmp_to_gcp`, removed from both sides afterwards), 1119 entries / 48 GB. Goldens the PC holds and Oracle lacks are recaptured on the VM when a test needs them.
+
 ## Azure build VM (2026-10-28): the default heavy VM
 
 | | |
