@@ -4,7 +4,7 @@ cross_build.py - build the Windows programs of the personal build ON THE LINUX V
 
 The user's PC is for GPU work only (user 2026-11-06): no cargo runs there. package_personal.py's programs (client, launcher,
 mc_serve, server manager, World Studio, installer) are cross-compiled on the GCP VM `mcrs-build` for `x86_64-pc-windows-gnu`
-with mingw-w64 from apt (open source; no Microsoft SDK, no licence to accept: cargo-xwin is NOT used) in cargo's `dist`
+with llvm-mingw (UCRT; open source; no Microsoft SDK, no licence to accept: cargo-xwin is NOT used) in cargo's `dist`
 profile, with the features package_personal.py ships. The result lands in target/cross/<profile>/ on the PC, and
 `package_personal.py --cross --no-build` packs those.
 
@@ -37,7 +37,11 @@ import remote  # noqa: E402
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
-TARGET = "x86_64-pc-windows-gnu"
+TARGET = "x86_64-pc-windows-gnullvm"
+# llvm-mingw (UCRT), unpacked in ~/llvm-mingw on the VM (open source, Apache-2.0 with the LLVM exception; no licence to accept). The
+# programs must link the UCRT (api-ms-win-crt-*, like the MSVC build did), NOT msvcrt: the gnu target's math (sinf, cosf, powf ...)
+# and memcpy come from MinGW's libmingwex / msvcrt and made 0.6.34 about 35 % slower than 0.6.33 on a farm scene (FPS-REGRESSION-0634).
+LLVM_MINGW_URL = "https://github.com/mstorsjo/llvm-mingw/releases/download/20241119/llvm-mingw-20241119-ucrt-ubuntu-20.04-x86_64.tar.xz"
 EXES = ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe", "mc-world-studio.exe", "mc-installer.exe")
 # the programs and features of the player build (package_personal.build_cmd's: one list, kept here so this script needs
 # nothing from the PC's toolchain; package_personal imports them)
@@ -77,8 +81,14 @@ def job_body(snap, profile, keep_debug, icons):
     exes = " ".join(EXES)
     strip = "" if keep_debug else f'  x86_64-w64-mingw32-strip --strip-debug "$out/$e"\n'
     return f"""set -e
-# a missing mingw-w64 / rust-std is a set-up step (docs/CLOUD.md), done once per VM
-command -v x86_64-w64-mingw32-gcc >/dev/null || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q mingw-w64
+# a missing llvm-mingw / rust-std is a set-up step (docs/CLOUD.md), done once per VM
+if [ ! -x "$HOME/llvm-mingw/bin/x86_64-w64-mingw32-clang" ]; then
+  curl -sSL -m 600 -o "$HOME/llvm-mingw.tar.xz" {LLVM_MINGW_URL}
+  (cd "$HOME" && tar xf llvm-mingw.tar.xz && rm -rf llvm-mingw && mv llvm-mingw-*-ucrt-ubuntu-*-x86_64 llvm-mingw && rm llvm-mingw.tar.xz)
+fi
+export PATH="$HOME/llvm-mingw/bin:$PATH"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++ AR_x86_64_pc_windows_gnullvm=llvm-ar
 rustup target list --installed | grep -qx {TARGET} || rustup target add {TARGET}
 {'export MCRS_ICON_DIR="$HOME/mcrs-icons"' if icons else 'unset MCRS_ICON_DIR'}
 t="{t}"; out="{out}"
