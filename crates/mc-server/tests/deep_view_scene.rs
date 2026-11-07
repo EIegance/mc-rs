@@ -50,7 +50,7 @@ fn build_the_scene() {
                 }
             }
             // the light by hand (the server's engine only runs for a player in the world): brightest at the glowstones, 10 .. 15 along the tunnel
-            for x in -7..=191 {
+            for x in -7i32..=191 {
                 for z in z0 - 4..=z0 + 4 {
                     for y in y_floor + 1..y_roof {
                         let near = (x.rem_euclid(6)).min(6 - x.rem_euclid(6));
