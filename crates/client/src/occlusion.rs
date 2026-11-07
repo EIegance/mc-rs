@@ -385,7 +385,16 @@ pub struct Query<'a> {
     /// PERF-ENT-FARM: the frame's skip-safe entities grouped by the section of their bounds' centre ([`Query::group_entities`]): one proof of
     /// the union of a crowded section's bounds answers for all of them (a farm: one line of sight instead of hundreds).
     groups: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), Group>>,
+    /// The section lookups of this frame (`Source::masks` is two hash lookups in the renderer, and a line of sight changes section every few planes):
+    /// a direct-mapped table by section, valid for the query's life (the source is borrowed for it, so it cannot change).
+    mcache: Box<[Cell<MSlot<'a>>]>,
 }
+
+/// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (`i32::MIN` in x: empty).
+type MSlot<'a> = ((i32, i32, i32), Option<&'a FaceMasks>);
+
+/// Entries of the section lookup table (a power of two).
+const MCACHE: usize = 512;
 
 /// The union of the skip bounds of the entities of one section, how many, and the proof's answer once asked.
 struct Group {
@@ -421,7 +430,22 @@ impl<'a> Query<'a> {
             be_hidden: Cell::new(0),
             be_skipped: Cell::new(0),
             groups: Default::default(),
+            mcache: (0..MCACHE).map(|_| Cell::new(((i32::MIN, 0, 0), None))).collect(),
         }
+    }
+
+    /// `Source::masks` of the section `key`, remembered for this query.
+    #[inline]
+    fn masks_of(&self, key: (i32, i32, i32)) -> Option<&'a FaceMasks> {
+        let h = (key.0.wrapping_mul(73856093) ^ key.1.wrapping_mul(19349663) ^ key.2.wrapping_mul(83492791)) as u32;
+        let slot = &self.mcache[(h ^ h >> 15) as usize & (MCACHE - 1)];
+        let (k, m) = slot.get();
+        if k == key {
+            return m;
+        }
+        let m = self.src.masks(key.0, key.1, key.2);
+        slot.set((key, m));
+        m
     }
 
     /// SOD-9: which of the two rules decide (C1's line of sight, the section graph's walk); both false hides nothing.
@@ -450,7 +474,7 @@ impl<'a> Query<'a> {
         prof(0, 1);
         if cache.0 != key {
             prof(1, 1);
-            *cache = (key, self.src.masks(key.0, key.1, key.2));
+            *cache = (key, self.masks_of(key));
         }
         cache.1.is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15))
     }
@@ -615,7 +639,9 @@ impl<'a> Query<'a> {
         let (ni, nj) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
         prof(2, 1);
         prof(3, (ni * nj) as u64);
-        let mut ok = vec![false; ni * nj];
+        // (`cells <= MAX_FOOT_CELLS` above)
+        let mut ok = [false; MAX_FOOT_CELLS as usize];
+        let ok = &mut ok[..ni * nj];
         let mut good = 0usize;
         for i in 0..ni {
             for j in 0..nj {
