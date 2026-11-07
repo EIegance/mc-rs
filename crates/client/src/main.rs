@@ -182,6 +182,7 @@ mod resource_pack_screen;
 mod resource_packs;
 mod resources;
 mod content_entities;
+mod content_import;
 mod content_screen;
 mod net_client;
 mod scene_entities;
@@ -3421,6 +3422,7 @@ impl App {
                     generator_options: String::new(),
                     worldgen_preset: None,
                     content_packs: Vec::new(),
+                    deep_tall: false,
                 }))
             }
             o if o.starts_with("play:") => {

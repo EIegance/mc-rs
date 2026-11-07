@@ -16,6 +16,7 @@ use std::rc::Rc;
 pub type SharedPacks = Rc<RefCell<Vec<PathBuf>>>;
 
 /// What the screen changes.
+#[derive(Clone)]
 pub enum Target {
     /// A world that does not exist yet: the picked library files.
     Pending(SharedPacks),
@@ -59,10 +60,15 @@ impl ContentPacksScreen {
                 .iter()
                 .map(|p| {
                     let entry = self.lib.iter().find(|l| l.path == *p);
+                    // (a pack imported from another folder is not in the library: read its name from the file)
+                    let outside = if entry.is_none() { crate::content_import::describe_file(p) } else { None };
                     Used {
                         key: p.display().to_string(),
-                        title: entry.map_or_else(|| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), |l| l.name.clone()),
-                        detail: entry.map_or(String::new(), |l| l.summary.describe()),
+                        title: entry
+                            .map(|l| l.name.clone())
+                            .or_else(|| outside.as_ref().map(|o| o.0.clone()))
+                            .unwrap_or_else(|| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())),
+                        detail: entry.map(|l| l.summary.describe()).or_else(|| outside.map(|o| o.1)).unwrap_or_default(),
                     }
                 })
                 .collect(),
@@ -199,7 +205,9 @@ impl Screen for ContentPacksScreen {
         self.base.buttons.push(b(1, w2 - 78, 73, "< Remove"));
         self.base.buttons.push(b(2, w2 + 5, 73, "Up"));
         self.base.buttons.push(b(3, w2 + 82, 73, "Down"));
-        self.base.buttons.push(Button::sized(4, w2 - 100, height - 28, 200, 20, "Done"));
+        // (NEWWORLD-DEEP-TALL: the packs of any folder, listed with checkboxes)
+        self.base.buttons.push(Button::sized(5, w2 - 155, height - 28, 150, 20, "Import from folder..."));
+        self.base.buttons.push(Button::sized(4, w2 + 5, height - 28, 150, 20, "Done"));
         self.refresh();
     }
 
@@ -261,6 +269,7 @@ impl Screen for ContentPacksScreen {
                 2 => self.move_selected(-1),
                 3 => self.move_selected(1),
                 4 => return Action::Back,
+                5 => return Action::Open(Box::new(crate::content_import::ImportPacksScreen::new(ctx, self.target.clone()))),
                 _ => {}
             }
         }
