@@ -45,6 +45,8 @@ pub mod biome_mobs;
 mod band_light;
 pub use band_load::{BandLoad, BandLoadConfig, BandStatus, DeepFill};
 mod chunk_lookup;
+mod deep_hunt;
+pub use deep_hunt::DeepRules;
 mod dormant;
 pub use dormant::{MobPerf, MobPerfStats};
 mod players;
@@ -786,6 +788,12 @@ pub struct World {
     path_search: Option<Box<ai::Search>>,
     /// SRV-FARM: finished path searches, reused while their inputs and the sections they read are unchanged (`world/ai/path_memo.rs`).
     pub path_memo: ai::PathMemo,
+    /// DEEP-HUNT: the node budget of the path searches a hunter makes (0 = unlimited, vanilla); set around them by `nav_find_path_entity`.
+    pub(crate) path_budget: u32,
+    /// DEEP-HUNT: the mob whose AI tick is running hunts (its path searches reach further, see `deep_hunt.rs`).
+    pub(crate) hunting: bool,
+    /// DEEP-HUNT, DEEP-NO-PORTALS (server rows `deep-hunt`, `deep-no-portals`): [`DeepRules::OFF`] is vanilla; set through [`World::set_deep_rules`].
+    pub deep_rules: deep_hunt::DeepRules,
     /// ENT-COLLIDE: `push_away_colliding` visits the entities of the box once (scan and push fused) instead of collecting the ids and
     /// looking each up again. Lossless (see `World::push_away_fused`); false is the A/B switch (probe flag `--no-push-fused`).
     pub push_fused: bool,
@@ -1221,6 +1229,9 @@ impl World {
             vec3_pool: Vec3Pool::default(),
             path_search: None,
             path_memo: Default::default(),
+            path_budget: 0,
+            hunting: false,
+            deep_rules: deep_hunt::DeepRules::OFF,
             push_fused: true,
             mob_perf: dormant::MobPerf::OFF,
             mob_perf_stats: Default::default(),
@@ -3403,6 +3414,12 @@ mod wg_perf1_tests {
 #[cfg(test)]
 #[path = "world/dormant_tests.rs"]
 mod dormant_tests;
+#[cfg(test)]
+#[path = "world/deep_hunt_tests.rs"]
+mod deep_hunt_tests;
+#[cfg(test)]
+#[path = "world/deep_portal_tests.rs"]
+mod deep_portal_tests;
 #[cfg(test)]
 #[path = "world/push_fused_tests.rs"]
 mod push_fused_tests;

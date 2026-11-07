@@ -112,6 +112,7 @@ impl World {
         w.enderman_griefing = overworld.enderman_griefing;
         w.snow_golem_damage = overworld.snow_golem_damage;
         w.set_mob_perf(overworld.mob_perf);
+        w.deep_rules = overworld.deep_rules;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
         w.spawn_point = overworld.spawn_point;
@@ -147,6 +148,7 @@ impl World {
         w.enderman_griefing = overworld.enderman_griefing;
         w.snow_golem_damage = overworld.snow_golem_damage;
         w.set_mob_perf(overworld.mob_perf);
+        w.deep_rules = overworld.deep_rules;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
         w.spawn_point = overworld.spawn_point;

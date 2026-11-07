@@ -113,6 +113,7 @@ fn host_config(
         enderman_griefing: true,
         snow_golem_damage: ext.snow_golem_damage as i32,
         mob_perf: mc_core::world::MobPerf::OFF,
+        deep_rules: mc_core::world::DeepRules::OFF,
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,

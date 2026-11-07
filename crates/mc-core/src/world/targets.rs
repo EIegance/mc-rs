@@ -168,10 +168,16 @@ impl World {
     }
 
     /// `TrackTargetGoal.shouldContinue()`.
-    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, check_visibility: bool, time_without_visibility: &mut i32, dmd: Option<DmdMobState>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, check_visibility: bool, time_without_visibility: &mut i32, dmd: Option<DmdMobState>, hunter: bool) -> bool {
         let Some(t) = m.attack_target else { return false };
         if !self.entity_alive(t) {
             return false;
+        }
+        // DEEP-HUNT: a hunter keeps a player of the Deep within 40 blocks, in view or not, whatever its follow range
+        if hunter && self.deep_hunt_keeps(e, t) {
+            *time_without_visibility = 0;
+            return true;
         }
         let range = l.follow_range();
         let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
@@ -207,18 +213,18 @@ impl World {
         !ts.goals.iter().enumerate().any(|(j, (pj, _))| j != i && p >= *pj && ts.active.contains(&j))
     }
 
-    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>) -> bool {
+    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool) -> bool {
         match goal {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
             | TargetGoal::OwnerHurt { time_without_visibility, .. }
             | TargetGoal::ActiveNonUndead { time_without_visibility, .. }
-            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, false, time_without_visibility, dmd),
+            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, false, time_without_visibility, dmd, hunter),
             TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::ActiveMonster { check_visibility, time_without_visibility, .. } => {
                 let cv = *check_visibility;
-                self.track_should_continue(e, l, m, cv, time_without_visibility, dmd)
+                self.track_should_continue(e, l, m, cv, time_without_visibility, dmd, hunter)
             }
         }
     }
@@ -474,14 +480,16 @@ impl World {
         if t % 3 == 0 {
             for i in 0..ts.goals.len() {
                 if let Some(pos) = ts.active.iter().position(|&a| a == i) {
-                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd) {
+                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter) {
                         continue;
                     }
                     // TrackTargetGoal.stop
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(pos);
                 }
-                if Self::target_can_use(ts, i) && self.target_goal_can_start(e, l, m, nav, ax, &mut ts.goals[i].1) {
+                if Self::target_can_use(ts, i)
+                    && (self.target_goal_can_start(e, l, m, nav, ax, &mut ts.goals[i].1) || (ax.hunter && self.deep_hunt_acquire(e, l, m, nav, ax, t / 3, &mut ts.goals[i].1)))
+                {
                     to_start.push(i);
                     ts.active.push(i);
                 }
@@ -490,7 +498,7 @@ impl World {
             let mut k = 0;
             while k < ts.active.len() {
                 let i = ts.active[k];
-                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd) {
+                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter) {
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {

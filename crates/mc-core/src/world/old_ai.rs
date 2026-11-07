@@ -69,6 +69,8 @@ impl World {
     /// The same search with another range (Dynamic Mob Difficulty: 16 plus the detection bonus of the target's level).
     pub(super) fn old_path_to_entity_range(&mut self, e: &EntityBase, l: &LivingBase, target: u64, range: f32) -> Option<Path> {
         let (tx, _, tz, _, min_y, _) = self.target_body(target)?;
+        // DEEP-HUNT: a hunting spider looks further (its search stops at a budget)
+        let range = if self.hunting { range.max(super::deep_hunt::HUNT_PATH_RANGE) } else { range };
         let mut nav = Navigation::new();
         nav.can_swim = true;
         self.find_path_to_entity(e, l.in_water, &nav, (tx, min_y, tz), range, 3)
@@ -113,11 +115,12 @@ impl World {
             }
             MobKind::Spider | MobKind::CaveSpider => {
                 let b = self.entity_brightness(e);
-                if b < 0.5f32 {
-                    self.old_nearest_player(detect, e.x, e.y, e.z, 16.0)
-                } else {
-                    None
+                let found = if b < 0.5f32 { self.old_nearest_player(detect, e.x, e.y, e.z, 16.0) } else { None };
+                // DEEP-HUNT: a spider in the Deep goes for a player in the Deep within 32, lit or not, in view or not
+                if found.is_none() && self.hunting && (e.ticks.wrapping_add(e.id as i32) & 3) == 0 {
+                    return self.deep_hunt_player(e.x, e.y, e.z, super::deep_hunt::HUNT_RANGE);
                 }
+                found
             }
             // SilverfishEntity.findTarget: the nearest player within 8 (no line of sight needed)
             MobKind::Silverfish => self.old_nearest_player(detect, e.x, e.y, e.z, 8.0),
@@ -212,7 +215,8 @@ impl World {
         }
         if matches!(kind, MobKind::Spider | MobKind::CaveSpider) {
             let b = self.entity_brightness(e);
-            if b > 0.5f32 && l.random.next_int_bounded(100) == 0 {
+            // (DEEP-HUNT: a hunting spider does not lose interest in the light)
+            if b > 0.5f32 && !self.hunting && l.random.next_int_bounded(100) == 0 {
                 m.walk_target = None;
                 return;
             }
@@ -248,6 +252,11 @@ impl World {
             *fast_cooldown -= 1;
             assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
         }
+        // DEEP-HUNT: a hunting spider re-plans towards a far or unseen target on a cadence (the old AI searches every tick while it has no path)
+        let hunting = self.hunting;
+        if hunting && m.hunt_cd > 0 {
+            m.hunt_cd -= 1;
+        }
         // stoppedMoving = hasStoppedMoving() (false); a blaze's targetInSight sets it
         let mut stopped_moving = false;
         if m.walk_target.is_none() {
@@ -259,6 +268,9 @@ impl World {
             }
             if let Some(t) = m.walk_target {
                 *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
+                if hunting {
+                    m.hunt_cd = super::deep_hunt::HUNT_REPLAN + (e.id & 7) as i32;
+                }
             }
         } else if self.entity_alive(m.walk_target.expect("some")) {
             let t = m.walk_target.expect("some");
@@ -279,7 +291,11 @@ impl World {
             _ => None,
         };
         if let Some(t) = walk_target {
-            *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
+            let mut cd = m.hunt_cd;
+            if !hunting || self.hunt_gate_cd(e, l, &mut cd, t) != super::deep_hunt::HuntGate::Hold {
+                *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
+            }
+            m.hunt_cd = cd;
         } else {
             // the wandering path: a new one on 1 tick in 180 (none yet) or 120, unless away from players for 100 ticks
             let rolled = !stopped_moving && ((path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0);

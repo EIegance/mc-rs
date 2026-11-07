@@ -243,6 +243,7 @@ fn host_config(dir: &Path) -> HostConfig {
         enderman_griefing: true,
         snow_golem_damage: 0,
         mob_perf: mc_core::world::MobPerf::OFF,
+        deep_rules: mc_core::world::DeepRules::OFF,
         announce_achievements: false,
         stats_survival_only: false,
         fix_traveller_position: false,

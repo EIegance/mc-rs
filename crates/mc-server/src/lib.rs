@@ -1653,6 +1653,14 @@ impl Server {
         }
     }
 
+    /// The extensions `deep-hunt` and `deep-no-portals`: sets [`World::deep_rules`] on the overworld, the Nether and the End.
+    pub fn set_deep_rules(&mut self, r: mc_core::world::DeepRules) {
+        self.world.set_deep_rules(r);
+        for o in self.net().others.iter_mut() {
+            o.world.set_deep_rules(r);
+        }
+    }
+
     /// The extension `snow-golem-damage`: sets [`World::snow_golem_damage`] on the overworld, the Nether and the End, clamped to 0..=20.
     /// 0 is vanilla.
     pub fn set_snow_golem_damage(&mut self, n: i32) {

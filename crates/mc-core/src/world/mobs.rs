@@ -29,6 +29,10 @@ pub(super) struct AnimalCtx {
     pub witch_aggressive: bool,
     /// Dynamic Mob Difficulty's per-mob state (copied in and out of `PathMob.dmd`).
     pub dmd: Option<crate::dmd_ext::DmdMobState>,
+    /// DEEP-HUNT: the mob hunts this tick (`World::deep_hunter`) and its ticks until the next search towards a far or unseen target (`MobBase::hunt_cd`
+    /// copied in and out; a `Cell` because the goals' `canStart` only borrow the context).
+    pub hunter: bool,
+    pub hunt_cd: std::cell::Cell<i32>,
 }
 
 impl AnimalCtx {
@@ -2850,7 +2854,11 @@ impl World {
                 } else if kind == MobKind::Ghast {
                     w.ghast_ai_tick(e, l, ghast);
                 } else {
+                    let hunter = w.hunt_begin(e, l, kind);
                     w.old_ai_tick(e, l, mob, kind, ender, pigman, silverfish_delay, blaze, old_path, fast_movement_cooldown, dmd);
+                    if hunter {
+                        w.hunt_end();
+                    }
                     if kind == MobKind::Silverfish {
                         w.silverfish_ai_tick_post(e, l, mob, silverfish_delay, old_path);
                     }
@@ -2865,11 +2873,17 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive, dmd: *dmd };
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive, dmd: *dmd, hunter: false, hunt_cd: std::cell::Cell::new(mob.hunt_cd) };
             if kind == MobKind::Wither {
                 w.wither_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             } else {
+                // DEEP-HUNT: a hunter's searches in this tick reach further and stop at a budget
+                ax.hunter = w.hunt_begin(e, l, kind);
                 w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
+                if ax.hunter {
+                    w.hunt_end();
+                    mob.hunt_cd = ax.hunt_cd.get();
+                }
             }
             *age = ax.age;
             *in_love = ax.in_love;
@@ -3349,6 +3363,9 @@ impl World {
         // sensing: the visibility cache is cleared; the target selector, then the goals
         self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
+        if ax.hunter && ax.hunt_cd.get() > 0 {
+            ax.hunt_cd.set(ax.hunt_cd.get() - 1);
+        }
         // DORMANT-MOBS: a stuck, crammed mob sleeps through the target selector and every goal but the idle looks (`world/dormant.rs`)
         let asleep = self.mob_perf.dormant && self.dormant_asleep(e, l, m, nav, g, ax);
         // Dynamic Mob Difficulty: the bonuses of the target the mob has now, and again for the one it picks (design 2.1)
@@ -3509,7 +3526,13 @@ impl World {
                     // setLookatValues(target, 30, 30): a living entity's eyes
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     let (pause, s) = (*pause_when_idle, *speed);
-                    if pause || self.mob_can_see_cached(e, l, t) {
+                    let hunt_gate = if ax.hunter { self.hunt_gate(e, l, &ax.hunt_cd, t) } else { super::deep_hunt::HuntGate::Vanilla };
+                    if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
+                        // DEEP-HUNT: the target is far or out of sight: re-plan on the cadence, no Random draw
+                        if hunt_gate == super::deep_hunt::HuntGate::Replan {
+                            self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
+                        }
+                    } else if pause || self.mob_can_see_cached(e, l, t) {
                         *update_countdown -= 1;
                         if *update_countdown <= 0 {
                             *update_countdown = 4 + l.random.next_int_bounded(7);
@@ -3573,7 +3596,10 @@ impl World {
                         let s = *speed;
                         // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping
                         let aim = ax.dmd.as_ref().and_then(|s| s.pinging()).unwrap_or((tx, min_y, tz));
-                        self.nav_move_to_entity(e, l, nav, aim, s, ax.safe_fall);
+                        // DEEP-HUNT: a hunter (a skeleton) re-plans towards a far or unseen target on the cadence, not every tick
+                        if !ax.hunter || self.hunt_gate(e, l, &ax.hunt_cd, t) != super::deep_hunt::HuntGate::Hold {
+                            self.nav_move_to_entity(e, l, nav, aim, s, ax.safe_fall);
+                        }
                     }
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     // Dynamic Mob Difficulty: the next arrow of a running burst, before the reload countdown (design 4.5)
@@ -4014,6 +4040,10 @@ impl World {
                 let (tx, _, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
                 // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping, not its position
                 let aim = ax.dmd.as_ref().and_then(|s| s.pinging()).unwrap_or((tx, min_y, tz));
+                // DEEP-HUNT: a hunter searches for a far or unseen target on its re-plan cadence only
+                if ax.hunter && self.hunt_gate(e, l, &ax.hunt_cd, t) == super::deep_hunt::HuntGate::Hold {
+                    return false;
+                }
                 *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
                 path.is_some()
             }
