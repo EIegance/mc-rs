@@ -60,6 +60,8 @@ pub mod easel_net;
 pub mod far_ring;
 pub mod shared_chunks;
 #[cfg(test)]
+mod shared_chunks_tests;
+#[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
 mod fix_traveller_tests;
