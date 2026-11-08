@@ -61,8 +61,8 @@ S="$S|say:/fill 193 18 17 206 18 17 chest|say:/fill 193 18 19 206 18 19 chest|sa
 S="$S|say:/fill 199 18 24 200 24 25 stone"
 for y in 18 19 20 21 22 23 24; do
   for x in 199 200; do
-    S="$S|say:/summon item_frame $x $y 23 {TileX:$x,TileY:$y,TileZ:24,Direction:2b,Item:{id:$((y % 2 + 1))}}"
-    S="$S|say:/summon item_frame $x $y 26 {TileX:$x,TileY:$y,TileZ:25,Direction:0b,Item:{id:$((263 + y % 2))}}"
+    S="$S|say:/summon item_frame $x $y 23 {TileX:$x,TileY:$y,TileZ:24,Direction:2b,ItemRotation:0b,Item:{id:$((y % 2 + 1))}}"
+    S="$S|say:/summon item_frame $x $y 26 {TileX:$x,TileY:$y,TileZ:25,Direction:0b,ItemRotation:0b,Item:{id:$((263 + y % 2))}}"
   done
 done
 # the cave path (a tunnel east from the room, a shaft up that opens on the ground at x 235, far off to the side) and a mine below the farm with minecarts

@@ -38,3 +38,11 @@ e23=item 20.0 6.10 5.6 id=263 count=1
 e24=minecart 21.9 6.00 5.6 yaw=15
 e25=xporb 23.8 6.30 5.6 xp=1
 e26=item 25.7 6.10 5.6 id=1 count=1
+e27=itemframe 6 6 7 dir=0 id=1
+e28=itemframe 8 6 7 dir=2 id=263 rot=1
+e29=itemframe 21 6 22 dir=0 id=276
+e30=itemframe 24 6 22 dir=3 id=263 rot=2
+e31=itemframe 6 6 36 dir=1 id=5
+e32=itemframe 22 6 36 dir=0 id=263
+e33=itemframe 9 6 21 dir=2 id=358
+e34=itemframe 11 6 6 dir=1

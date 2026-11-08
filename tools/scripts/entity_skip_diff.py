@@ -47,7 +47,12 @@ def main():
             screens.render_rust(name, Path(a.exe))
         except SystemExit:
             pass  # (the client exits after the diff without a screenshot)
-        log = (screens.RUN / name / "rust.log").read_text(encoding="utf-8", errors="replace")
+        try:
+            log = (screens.RUN / name / "rust.log").read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            print(f"{name:16} NO LOG (the scene's world is not built here?)")
+            bad.append(name)
+            continue
         m = re.findall(r"^\[gfx-diff\] entity_skip (\d+) cameras: (\d+) identical, (\d+) differ; (\d+) of (\d+) entities skipped$", log, re.M)
         if not m:
             print(f"{name:16} NO RESULT (see {screens.RUN / name / 'rust.log'})")
