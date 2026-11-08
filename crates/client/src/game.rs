@@ -4324,7 +4324,7 @@ impl Game {
         // (CULL-FARM: the drawn entities no culling judges: not a mob, not hanging)
         let ent_other = std::cell::Cell::new(0u32);
         // (GP-3 C8, `entity_parallel`: the commands of the plain mobs are made by worker threads and queued here, in the order the entities are drawn)
-        let par = if self.world.is_some() {
+        let par = {
             crate::entity_par::Frame::new(crate::entity_par::FrameSetup {
                 chunks,
                 has_sky,
@@ -4342,8 +4342,6 @@ impl Game {
                 perspective: self.perspective,
                 tess_offset: ctx.tess.current_offset(),
             })
-        } else {
-            None
         };
         let flush = |ctx: &mut Ctx| {
             if let Some(p) = par.as_ref() {
@@ -4440,6 +4438,7 @@ impl Game {
                         draw(ctx, e);
                     }
                 }
+                flush(ctx);
             });
             // a `sleep=` scene: the camera's own player in its bed (drawn when the camera sleeps)
             if let Some(bed) = self.scene_hand.and_then(|h| h.sleep) {
