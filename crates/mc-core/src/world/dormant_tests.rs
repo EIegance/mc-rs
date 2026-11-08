@@ -404,50 +404,62 @@ fn push_period_steps() {
     assert_eq!([0u8, 7, 8, 23, 24, 255].map(super::dormant::push_period), [1, 1, 2, 2, 4, 4]);
 }
 
-/// FARM-DROPS: what a crowd's drops do. `n` zombies crammed in the pen for `settle` ticks (the push cap and the sleeps get going), then all
-/// killed; for 40 ticks every item is tracked. Returns (most items at once, max horizontal speed of an item, max horizontal distance of an
-/// item from the nearest death spot).
-fn drops(n: usize, perf: MobPerf, fused: bool, settle: usize) -> (usize, f64, f64) {
-    let (mut w, _) = pen(n, -5.0, perf);
-    w.push_fused = fused;
-    tick(&mut w, settle);
-    let ids = mobs(&w);
-    let spots: Vec<(f64, f64, f64)> = ids.iter().map(|&i| (mob(&w, i).base.x, mob(&w, i).base.y, mob(&w, i).base.z)).collect();
-    for id in ids {
+/// FARM-DROPS: a crowd of `n` zombies (in the pen, or on the open floor), `settle` ticks, then all killed; for 40 ticks every item is tracked by
+/// id. Returns (the fastest mob before the kill, most items at once, the fastest item, the item that went farthest from where it first was).
+fn drops(n: usize, px: f64, walls: bool, perf: MobPerf, settle: usize) -> (f64, usize, f64, f64) {
+    let (mut w, _) = pen(n, px, perf);
+    if !walls {
+        for x in -1..=3 {
+            for z in -1..=3 {
+                for y in 61..=64 {
+                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                }
+            }
+        }
+    }
+    let mut mv = 0.0f64;
+    for _ in 0..settle {
+        w.tick_entities();
+        for id in mobs(&w) {
+            let b = &mob(&w, id).base;
+            mv = mv.max(b.velocity_x.hypot(b.velocity_z));
+        }
+    }
+    for id in mobs(&w) {
         w.kill_entity(id);
     }
+    let mut first: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
     let (mut vmax, mut dmax) = (0.0f64, 0.0f64);
     let mut items = 0;
     for _ in 0..40 {
         w.tick_entities();
         let mut c = 0;
-        for e in w.entity_map.values() {
+        for (id, e) in w.entity_map.iter() {
             if let Entity::Item(i) = e {
                 c += 1;
                 vmax = vmax.max(i.base.velocity_x.hypot(i.base.velocity_z));
-                let d = spots.iter().map(|s| (s.0 - i.base.x).hypot(s.2 - i.base.z)).fold(f64::MAX, f64::min);
-                dmax = dmax.max(d);
+                let f = *first.entry(*id).or_insert((i.base.x, i.base.y, i.base.z));
+                dmax = dmax.max((f.0 - i.base.x).hypot(f.2 - i.base.z));
             }
         }
         items = items.max(c);
     }
-    (items, vmax, dmax)
+    (mv, items, vmax, dmax)
 }
 
 #[test]
 fn farm_drops_probe() {
     let mut log = String::new();
-    for (name, perf, fused) in [
-        ("off", MobPerf::OFF, false),
-        ("fused", MobPerf::OFF, true),
-        ("cap", MobPerf { dormant: false, push_cap: true }, true),
-        ("dormant", MobPerf { dormant: true, push_cap: false }, true),
-        ("both", MobPerf::ON, true),
+    for (name, perf) in [
+        ("off", MobPerf::OFF),
+        ("cap", MobPerf { dormant: false, push_cap: true }),
+        ("dormant", MobPerf { dormant: true, push_cap: false }),
+        ("both", MobPerf::ON),
     ] {
-        for n in [20usize, 100] {
-            let r = drops(n, perf, fused, 80);
+        for (scene, n, px, walls, settle) in [("pen", 100usize, -5.0, true, 80usize), ("open", 100, -5.0, false, 5), ("open", 100, -5.0, false, 30), ("sleepers", 60, -14.0, true, 300)] {
+            let r = drops(n, px, walls, perf, settle);
             log += &format!("
-PROBE {name} n={n}: items {} vmax {:.3} dmax {:.3}", r.0, r.1, r.2);
+PROBE {name} {scene} n={n} settle={settle}: mob vmax {:.3} items {} item vmax {:.3} item moved {:.3}", r.0, r.1, r.2, r.3);
         }
     }
     panic!("{log}");
