@@ -1180,6 +1180,8 @@ thread_local! {
     static SPAWNERS: RefCell<HashMap<Pos, SpawnerDisplay>> = RefCell::new(HashMap::new());
     /// `BeaconBlockEntity.lastBeamRenderTime` and `beamAngle` (`getBeamAngle` is called by every frame's render).
     static BEACONS: RefCell<HashMap<Pos, (i64, f32)>> = RefCell::new(HashMap::new());
+    /// The tinted segments of each beacon's beam, with the world time they were read at (`beam_segments`).
+    static BEAM_SEGMENTS: RefCell<HashMap<Pos, (i64, Vec<crate::beam_tint::Segment>)>> = RefCell::new(HashMap::new());
 }
 
 /// `MobSpawner.getDisplayEntity()`: `Entities.createSilently(getType(), null)` then `prepareEntityForSpawning` (no world: nothing is
@@ -1418,13 +1420,36 @@ fn beam_angle(pos: (i32, i32, i32), active: bool, time: i64) -> f32 {
     })
 }
 
-/// `BeaconRenderer.render`: the opaque inner beam turning with the time, then the translucent outer one.
+/// The segments of the beam of the beacon at `pos` (`beam_tint::segments` from the blocks the client has above it): read again each tick.
+fn beam_segments(v: &View, pos: Pos) -> Vec<crate::beam_tint::Segment> {
+    if !crate::backport::beacon_tint() {
+        return vec![crate::beam_tint::Segment { from: 0, rgb: crate::beam_tint::WHITE }];
+    }
+    BEAM_SEGMENTS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some((time, segs)) = map.get(&pos) {
+            if *time == v.time {
+                return segs.clone();
+            }
+        }
+        let view = ChunkMapView::new(v.chunks, v.has_sky);
+        let top = view.y_span(pos.0, pos.2).1 + 1;
+        let segs = crate::beam_tint::segments(pos.1, top, true, &|y| (view.get_block(pos.0, y, pos.2), view.get_metadata(pos.0, y, pos.2)));
+        map.insert(pos, (v.time, segs.clone()));
+        segs
+    })
+}
+
+/// `BeaconRenderer.render`: the opaque inner beam turning with the time, then the translucent outer one. Each stretch of beam between
+/// stained glass has its own colour (`bp_beacon_tint`; one white stretch is vanilla's single beam, drawn with the same vertices), and the
+/// texture runs on across them. The time is `beam_tint::phase`'s (vanilla's `f32` arithmetic, `f64` in an old world).
 fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d: (f64, f64, f64)) {
     use mc_jvm::strict_trig::{cos, sin};
     let var9 = beam_angle(pos, active, v.time);
     if var9 <= 0.0 {
         return;
     }
+    let segs = beam_segments(v, pos);
     let (dx, dy, dz) = d;
     ctx.bind("textures/entity/beacon_beam.png");
     unsafe {
@@ -1436,11 +1461,8 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
         gl::DepthMask(gl::TRUE);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE);
     }
-    let var11 = v.time as f32 + v.partial;
-    let var12 = -var11 * 0.2 - mc_core::math_helper::floor_f(-var11 * 0.1) as f32;
-    let var13 = 1i32;
-    let var14 = var11 as f64 * 0.025 * (1.0 - (var13 & 1) as f64 * 2.5);
-    let var16 = var13 as f64 * 0.2;
+    let (var14, var40) = crate::beam_tint::phase(v.time, v.partial);
+    let var16 = 1i32 as f64 * 0.2;
     let pi = std::f64::consts::PI;
     let var18 = 0.5 + cos(var14 + (pi * 3.0 / 4.0)) * var16;
     let var20 = 0.5 + sin(var14 + (pi * 3.0 / 4.0)) * var16;
@@ -1450,10 +1472,15 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
     let var28 = 0.5 + sin(var14 + (pi * 5.0 / 4.0)) * var16;
     let var30 = 0.5 + cos(var14 + (pi * 7.0 / 4.0)) * var16;
     let var32 = 0.5 + sin(var14 + (pi * 7.0 / 4.0)) * var16;
-    let var34 = (256.0f32 * var9) as f64;
+    // the beam's height, and for a stretch from `y0` to `y1` the V of its ends: the texture runs `k` repeats a block up from `var40`
+    // (the inner beam 0.5 / 0.2, the outer one 1), over the stretches' joins as over one beam
+    let height = (256.0f32 * var9) as f64;
     let (var36, var38) = (0.0f64, 1.0f64);
-    let var40 = (-1.0f32 + var12) as f64;
-    let var42 = (256.0f32 * var9) as f64 * (0.5 / var16) + var40;
+    let ends = |i: usize| {
+        let y0 = segs[i].from as f64;
+        let y1 = segs.get(i + 1).map_or(height, |n| (n.from as f64).min(height));
+        (y0, y1)
+    };
     let quad = |pts: [(f64, f64, f64, f64, f64); 4]| {
         for (x, y, z, u, w) in pts {
             unsafe {
@@ -1462,35 +1489,49 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
             }
         }
     };
-    unsafe {
-        gl::Begin(gl::QUADS);
-        gl::Color4ub(255, 255, 255, 32);
+    for (i, seg) in segs.iter().enumerate() {
+        let (y0, y1) = ends(i);
+        if y0 >= height || y1 <= y0 {
+            continue;
+        }
+        let k = 0.5 / var16;
+        let (var42, vb) = (y1 * k + var40, y0 * k + var40);
+        let (b, t) = (dy + y0, dy + y1);
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::Color4ub(seg.rgb[0], seg.rgb[1], seg.rgb[2], 32);
+        }
+        quad([(dx + var18, t, dz + var20, var38, var42), (dx + var18, b, dz + var20, var38, vb), (dx + var22, b, dz + var24, var36, vb), (dx + var22, t, dz + var24, var36, var42)]);
+        quad([(dx + var30, t, dz + var32, var38, var42), (dx + var30, b, dz + var32, var38, vb), (dx + var26, b, dz + var28, var36, vb), (dx + var26, t, dz + var28, var36, var42)]);
+        quad([(dx + var22, t, dz + var24, var38, var42), (dx + var22, b, dz + var24, var38, vb), (dx + var30, b, dz + var32, var36, vb), (dx + var30, t, dz + var32, var36, var42)]);
+        quad([(dx + var26, t, dz + var28, var38, var42), (dx + var26, b, dz + var28, var38, vb), (dx + var18, b, dz + var20, var36, vb), (dx + var18, t, dz + var20, var36, var42)]);
+        unsafe { gl::End() };
     }
-    quad([(dx + var18, dy + var34, dz + var20, var38, var42), (dx + var18, dy, dz + var20, var38, var40), (dx + var22, dy, dz + var24, var36, var40), (dx + var22, dy + var34, dz + var24, var36, var42)]);
-    quad([(dx + var30, dy + var34, dz + var32, var38, var42), (dx + var30, dy, dz + var32, var38, var40), (dx + var26, dy, dz + var28, var36, var40), (dx + var26, dy + var34, dz + var28, var36, var42)]);
-    quad([(dx + var22, dy + var34, dz + var24, var38, var42), (dx + var22, dy, dz + var24, var38, var40), (dx + var30, dy, dz + var32, var36, var40), (dx + var30, dy + var34, dz + var32, var36, var42)]);
-    quad([(dx + var26, dy + var34, dz + var28, var38, var42), (dx + var26, dy, dz + var28, var38, var40), (dx + var18, dy, dz + var20, var36, var40), (dx + var18, dy + var34, dz + var20, var36, var42)]);
     unsafe {
-        gl::End();
         gl::Enable(gl::BLEND);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         gl::DepthMask(gl::FALSE);
     }
     let (var44, var15, var17, var19, var21, var23, var25, var27) = (0.2f64, 0.2f64, 0.8f64, 0.2f64, 0.2f64, 0.8f64, 0.8f64, 0.8f64);
-    let var29 = (256.0f32 * var9) as f64;
     let (var31, var33) = (0.0f64, 1.0f64);
-    let var35 = (-1.0f32 + var12) as f64;
-    let var37 = (256.0f32 * var9) as f64 + var35;
-    unsafe {
-        gl::Begin(gl::QUADS);
-        gl::Color4ub(255, 255, 255, 32);
+    for (i, seg) in segs.iter().enumerate() {
+        let (y0, y1) = ends(i);
+        if y0 >= height || y1 <= y0 {
+            continue;
+        }
+        let (var37, vb) = (y1 + var40, y0 + var40);
+        let (b, t) = (dy + y0, dy + y1);
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::Color4ub(seg.rgb[0], seg.rgb[1], seg.rgb[2], 32);
+        }
+        quad([(dx + var44, t, dz + var15, var33, var37), (dx + var44, b, dz + var15, var33, vb), (dx + var17, b, dz + var19, var31, vb), (dx + var17, t, dz + var19, var31, var37)]);
+        quad([(dx + var25, t, dz + var27, var33, var37), (dx + var25, b, dz + var27, var33, vb), (dx + var21, b, dz + var23, var31, vb), (dx + var21, t, dz + var23, var31, var37)]);
+        quad([(dx + var17, t, dz + var19, var33, var37), (dx + var17, b, dz + var19, var33, vb), (dx + var25, b, dz + var27, var31, vb), (dx + var25, t, dz + var27, var31, var37)]);
+        quad([(dx + var21, t, dz + var23, var33, var37), (dx + var21, b, dz + var23, var33, vb), (dx + var44, b, dz + var15, var31, vb), (dx + var44, t, dz + var15, var31, var37)]);
+        unsafe { gl::End() };
     }
-    quad([(dx + var44, dy + var29, dz + var15, var33, var37), (dx + var44, dy, dz + var15, var33, var35), (dx + var17, dy, dz + var19, var31, var35), (dx + var17, dy + var29, dz + var19, var31, var37)]);
-    quad([(dx + var25, dy + var29, dz + var27, var33, var37), (dx + var25, dy, dz + var27, var33, var35), (dx + var21, dy, dz + var23, var31, var35), (dx + var21, dy + var29, dz + var23, var31, var37)]);
-    quad([(dx + var17, dy + var29, dz + var19, var33, var37), (dx + var17, dy, dz + var19, var33, var35), (dx + var25, dy, dz + var27, var31, var35), (dx + var25, dy + var29, dz + var27, var31, var37)]);
-    quad([(dx + var21, dy + var29, dz + var23, var33, var37), (dx + var21, dy, dz + var23, var33, var35), (dx + var44, dy, dz + var15, var31, var35), (dx + var44, dy + var29, dz + var15, var31, var37)]);
     unsafe {
-        gl::End();
         gl::Enable(gl::LIGHTING);
         gl::Enable(gl::TEXTURE_2D);
         gl::DepthMask(gl::TRUE);

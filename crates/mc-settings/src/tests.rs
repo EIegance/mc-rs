@@ -302,7 +302,7 @@ fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch
         match s.side {
             Side::Integrated { server_key } if s.key == "backports" => assert_eq!(server_key, "bp-master"),
             Side::Integrated { server_key } => assert_eq!(server_key, s.key.replace('_', "-"), "{}", s.key),
-            Side::Client => assert!(["bp_witch_sounds", "bp_modern_f3"].contains(&s.key), "{} is client-only", s.key),
+            Side::Client => assert!(["bp_witch_sounds", "bp_modern_f3", "bp_beacon_tint"].contains(&s.key), "{} is client-only", s.key),
             Side::Dedicated => panic!("{}", s.key),
         }
     }

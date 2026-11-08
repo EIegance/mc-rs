@@ -1192,6 +1192,10 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_stained_glass", NewBlocks, "Stained Glass", "Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces.")
         .integrated("bp-stained-glass")
         .at(U::Backports, "New Blocks"),
+    // (client only like the witch sounds: the beam is drawn by the client from the blocks it has)
+    bp("bp_beacon_tint", NewBlocks, "Beacon Beam Tint", "Stained glass and panes in a beacon's column tint the beam above them, each glass mixing its colour with the beam's.")
+        .apply(Live)
+        .at(U::Backports, "New Blocks"),
     bp("bp_wither_rose", NewBlocks, "Wither Roses", "Mobs killed by a wither leave a wither rose, which poisons with wither on touch.")
         .integrated("bp-wither-rose")
         .at(U::Backports, "New Blocks"),
