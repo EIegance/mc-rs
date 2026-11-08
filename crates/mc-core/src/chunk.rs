@@ -932,6 +932,9 @@ impl Chunk {
         if block::opacity(id & 4095) > 0 {
             if y >= old {
                 self.height_map[col] = y + 1;
+            } else if old == 0 && y < 0 && (y + 1..0).all(|yy| block::opacity(self.get_block(lx, yy, lz)) == 0) {
+                // (0 is also "no opaque block at all": the first opaque block of such a column, in the Deep, is the top of it)
+                self.height_map[col] = y + 1;
             }
         } else if y == old - 1 {
             let lo = self.bounds().min_y;
@@ -947,6 +950,13 @@ impl Chunk {
         }
         self.recheck_gap[col] = true;
         self.recheck_gaps = true;
+    }
+
+    /// `offset_y` of the highest section in memory in any band (a light-only section counts; `highest_offset_all` only counts non-empty
+    /// high ones). The scan bound of the light engine's border checks.
+    pub(crate) fn highest_in_memory_offset(&self) -> i32 {
+        let core = self.highest_section_offset();
+        self.ext.as_ref().and_then(|e| e.sections().filter(|&(sy, _)| sy >= 16).map(|(sy, _)| sy << 4).max()).map_or(core, |h| h.max(core))
     }
 
     /// `offset_y` of the highest section in any band.

@@ -229,6 +229,24 @@ impl ExtBands {
         }
     }
 
+    /// The band of signed section `sy` is parsed (its sections are in memory, or absent for good): the deep band also needs its pristine
+    /// sections made. The light engine reads and writes only such bands (an unparsed one is "frozen", see `world/light_engine.rs`).
+    #[inline]
+    pub fn band_parsed(&self, sy: i32) -> bool {
+        match Band::of_y(sy << 4) {
+            Some(Band::Deep) => matches!(self.deep_state, BandState::Loaded) && self.meta[Band::Deep.index()].generated,
+            Some(Band::High) => matches!(self.high_state, BandState::Loaded),
+            None => true,
+        }
+    }
+
+    /// Every section in memory, deep to high, mutably, for a light write (a deep section is NOT marked changed).
+    pub fn sections_light_mut(&mut self) -> impl Iterator<Item = (i32, &mut Section)> {
+        let deep = self.deep.iter_mut().enumerate().filter_map(|(i, s)| s.as_deref_mut().map(|s| (i as i32 - DEEP_SLOTS as i32, s)));
+        let high = self.high.iter_mut().enumerate().filter_map(|(i, s)| s.as_deref_mut().map(|s| (i as i32 + 16, s)));
+        deep.chain(high)
+    }
+
     /// The signed section index is inside the bounds and in one of the two bands.
     pub(crate) fn section_slot_exists(&self, sy: i32) -> bool {
         self.slot(sy).is_some()

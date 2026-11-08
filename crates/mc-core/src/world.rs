@@ -2437,10 +2437,18 @@ impl World {
         c.update_column_height_after_write(lx, y, lz, id);
         let new_height = c.height_map[(lz << 4 | lx) as usize];
         // light: the heights changed the sky access of the cells between, then the cell itself (vanilla's `checkLight` after the write)
-        if new_height != old_height {
-            self.band_height_changed(x, z, old_height, new_height);
+        if self.server_relight {
+            // the extension: the engine's column change and cell run (a chunk it has not lit yet is lit from scratch later)
+            if new_height != old_height && has_sky {
+                self.light_column_changed(x, z, old_height);
+            }
+            self.check_light_core(x, y, z);
+        } else {
+            if new_height != old_height {
+                self.band_height_changed(x, z, old_height, new_height);
+            }
+            self.band_relight_cell(x, y, z);
         }
-        self.band_relight_cell(x, y, z);
         self.run_added_callbacks(x, y, z, id, old);
         true
     }
@@ -2761,8 +2769,13 @@ impl World {
         // (`& 0xFF` is vanilla's; a world with bands has real heights above 255)
         let old = if self.bounds.is_vanilla() { c.height_map[col] & 0xFF } else { c.height_map[col] };
         let mut h = if y > old { y } else { old };
-        while h > 0 && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
+        // (a world with a Deep: the walk goes on below 0 to the floor, where "nothing opaque" is 0 as in `update_column_height_after_write`)
+        let lo = self.bounds.min_y;
+        while h > lo && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
             h -= 1;
+        }
+        if h == lo {
+            h = 0;
         }
         if h == old {
             return;
@@ -2786,7 +2799,7 @@ impl World {
         c.height_map[col] = h;
         if has_sky {
             if h < old {
-                for yy in h..old {
+                for yy in h.max(0)..old.min(256) {
                     if let Some(s) = &mut c.sections[(yy >> 4) as usize] {
                         s.set_sky_light(lx, yy & 15, lz, 15);
                     }
@@ -2861,7 +2874,8 @@ impl World {
 
     /// `checkLight(x, y, z)`.
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
-        if self.bounds.is_vanilla() {
+        // (the extension `server-relight`: its engine covers the world's real rows, bands included, see `light_engine.rs`)
+        if self.bounds.is_vanilla() || self.server_relight {
             return self.check_light_core(x, y, z);
         }
         // a world with bands (WG-D4): a row of a band, and a core row whose light can reach across a band edge, are relit by the band engine

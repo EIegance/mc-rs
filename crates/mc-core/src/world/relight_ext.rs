@@ -247,7 +247,7 @@ impl World {
 
     /// The grid of the lit chunks around (cx, cz) and the queues, for one run.
     /// Runs `f` on the engine set up over the lit chunks around (cx, cz); returns the sections each window chunk had changed.
-    fn light_run(&mut self, cx: i32, cz: i32, f: impl FnOnce(&mut Engine)) -> [u16; 9] {
+    fn light_run(&mut self, cx: i32, cz: i32, f: impl FnOnce(&mut Engine)) -> [u64; 9] {
         let mut win = [std::ptr::null_mut(); 9];
         for dz in 0..3 {
             for dx in 0..3 {
@@ -262,7 +262,7 @@ impl World {
         let e = &mut self.relight_ext.engine;
         // SAFETY: distinct chunks of the map (distinct keys), not moved (the map is not changed before `finish`) and reached by
         // nothing else meanwhile (`self` is borrowed mutably for the whole run)
-        unsafe { e.start(win, self.has_sky_light) };
+        unsafe { e.start(win, self.has_sky_light, self.bounds.min_y, self.bounds.max_y) };
         f(e);
         e.finish();
         let changed = e.changed;
@@ -272,9 +272,29 @@ impl World {
 
     /// SRL-3 marks for the window chunks' changed sections (`skip_centre`: the centre's are worked out by the caller; `kind`: 0 out of
     /// band, 1 in band, 2 lazy).
-    fn light_mark_changed(&mut self, cx: i32, cz: i32, changed: [u16; 9], writes: &[[u16; 16]; 9], skip_centre: bool, kind: u8) {
-        for (i, &m) in changed.iter().enumerate() {
-            if m == 0 || (skip_centre && i == 4) {
+    fn light_mark_changed(&mut self, cx: i32, cz: i32, changed: [u64; 9], writes: &[u16], skip_centre: bool, kind: u8) {
+        let min_sec = self.bounds.min_section();
+        let stride = self.bounds.section_count() as usize;
+        for (i, &bits) in changed.iter().enumerate() {
+            if bits == 0 || (skip_centre && i == 4) {
+                continue;
+            }
+            let (wcx, wcz) = (cx - 1 + (i % 3) as i32, cz - 1 + (i / 3) as i32);
+            // (the core sections ride the marks; a band section's light goes whole through the band channel, WG-D5b)
+            let (mut m, mut cells) = (0u16, [0u16; 16]);
+            for idx in 0..stride {
+                if bits & 1 << idx == 0 {
+                    continue;
+                }
+                let sy = idx as i32 + min_sec;
+                if (0..16).contains(&sy) {
+                    m |= 1 << sy;
+                    cells[sy as usize] = writes[i * stride + idx];
+                } else {
+                    self.band_light_note(wcx, wcz, sy);
+                }
+            }
+            if m == 0 {
                 continue;
             }
             let (oob, inb, lazy) = match kind {
@@ -282,7 +302,7 @@ impl World {
                 1 => (0, m, 0),
                 _ => (0, 0, m),
             };
-            self.light_mark_add(cx - 1 + (i % 3) as i32, cz - 1 + (i / 3) as i32, oob, inb, lazy, Some(&writes[i]));
+            self.light_mark_add(wcx, wcz, oob, inb, lazy, Some(&cells));
         }
     }
 
@@ -291,11 +311,16 @@ impl World {
     /// then checked. The sections whose light differs from what the chunk held before are marked for the clients.
     fn light_initial(&mut self, cx: i32, cz: i32) {
         let has_sky = self.has_sky_light;
-        let (edge_check, before, top) = {
+        let (edge_check, before, band_before, top) = {
             let c = self.chunks.get_mut(&(cx, cz)).expect("a queued chunk is loaded");
             c.light_lit = true;
             let before: Vec<Option<SectionLight>> =
                 c.sections.iter().map(|s| s.as_ref().map(|s| (s.block_light.clone(), s.sky_light.clone()))).collect();
+            let band_before: Vec<(i32, SectionLight)> = c
+                .ext
+                .as_deref()
+                .map(|e| e.sections().map(|(sy, s)| (sy, (s.block_light.clone(), s.sky_light.clone()))).collect())
+                .unwrap_or_default();
             let heights = c.height_map.clone();
             for s in c.sections.iter_mut().flatten() {
                 s.block_light.iter_mut().for_each(|b| *b = 0);
@@ -303,14 +328,23 @@ impl World {
                     init_section_sky(s, &heights);
                 }
             }
-            (std::mem::take(&mut c.light_edge_check), before, c.highest_section_offset() + 16)
+            // (the band sections in memory too: their light is the engine's from now on)
+            if let Some(e) = c.ext.as_deref_mut() {
+                for (_, s) in e.sections_light_mut() {
+                    s.block_light.iter_mut().for_each(|b| *b = 0);
+                    if has_sky {
+                        init_section_sky(s, &heights);
+                    }
+                }
+            }
+            (std::mem::take(&mut c.light_edge_check), before, band_before, c.highest_in_memory_offset() + 16)
         };
         // the scan bound for the borders: above every section of the chunk and its four neighbours nothing holds light but the sky
         let top = [(-1, 0), (1, 0), (0, -1), (0, 1)]
             .iter()
-            .filter_map(|&(dx, dz)| self.chunks.get(&(cx + dx, cz + dz)).map(|c| c.highest_section_offset() + 16))
+            .filter_map(|&(dx, dz)| self.chunks.get(&(cx + dx, cz + dz)).map(|c| c.highest_in_memory_offset() + 16))
             .fold(top, i32::max)
-            .min(256);
+            .min(self.bounds.max_y);
         self.relight_ext.lightings += 1;
         let changed = self.light_run(cx, cz, |e| {
             e.seed_chunk(top);
@@ -322,8 +356,28 @@ impl World {
                 e.run(BLOCK);
             }
         });
-        let writes = self.relight_ext.engine.writes;
+        let writes = std::mem::take(&mut self.relight_ext.engine.writes);
         self.light_mark_changed(cx, cz, changed, &writes, true, 0);
+        self.relight_ext.engine.writes = writes;
+        // the centre's band sections whose light is not what they held before (the band channel; the core ones go on below)
+        let band_changed: Vec<i32> = {
+            let c = self.chunks.get(&(cx, cz)).expect("loaded");
+            c.ext
+                .as_deref()
+                .map(|e| {
+                    e.sections()
+                        .filter(|&(sy, s)| match band_before.iter().find(|(b, _)| *b == sy) {
+                            Some((_, (bl, sky))) => *bl != s.block_light || *sky != s.sky_light,
+                            None => true,
+                        })
+                        .map(|(sy, _)| sy)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for sy in band_changed {
+            self.band_light_note(cx, cz, sy);
+        }
         // the centre: the sections whose light is not what they held before
         let c = self.chunks.get(&(cx, cz)).expect("loaded");
         let mut mask = 0u16;
@@ -360,7 +414,7 @@ impl World {
     /// lazy (see the module doc).
     pub(crate) fn light_block_changed(&mut self, x: i32, y: i32, z: i32) {
         let columns = std::mem::take(&mut self.relight_ext.columns);
-        if !in_world(x, z) || !(0..256).contains(&y) || !self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| c.light_lit) {
+        if !in_world(x, z) || !self.bounds.contains_y(y) || !self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| c.light_lit) {
             return;
         }
         self.relight_ext.runs += 1;
@@ -386,8 +440,9 @@ impl World {
             e.run(BLOCK);
         });
         let moved = columns.iter().any(|&(px, pz, _)| (px >> 4, pz >> 4) == (cx, cz));
-        let writes = self.relight_ext.engine.writes;
+        let writes = std::mem::take(&mut self.relight_ext.engine.writes);
         self.light_mark_changed(cx, cz, changed, &writes, false, if moved { 2 } else { 1 });
+        self.relight_ext.engine.writes = writes;
     }
 
     /// The height of the column (x, z) of a lit chunk changed from `old` (vanilla's height-map code ran; while the option is on).
