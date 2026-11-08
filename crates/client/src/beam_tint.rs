@@ -73,9 +73,10 @@ pub fn segments(beacon_y: i32, top_y: i32, tint: bool, at: &dyn Fn(i32) -> (i32,
     out
 }
 
-/// Up to this world time (ticks) the beam's phase is vanilla's `f32` arithmetic bit for bit (the step of an `f32` there is 0.0625 ticks);
-/// above it the `f64` one, which keeps the partial tick.
-pub const F32_LIMIT: i64 = 1 << 20;
+/// Up to this world time (ticks, 14 minutes) the beam's phase is vanilla's `f32` arithmetic bit for bit (the scroll's `f32` step there is
+/// 0.0002 of a repeat, a tenth of a frame's 0.02); above it the `f64` one, which keeps the partial tick (the `f32` scroll moves in
+/// coarser and coarser jumps: 0.0156 at 1 million ticks).
+pub const F32_LIMIT: i64 = 1 << 14;
 
 /// What the beam's drawing needs of the time: the angle `var14` of its corners (radians) and `var40`, the V of its bottom edge
 /// (`-1 + scroll`), each from `time + partial`.
