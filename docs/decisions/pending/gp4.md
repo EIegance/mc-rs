@@ -25,3 +25,20 @@ Branch worktree-agent-acc9d9681ac60229b. Plan: `docs/extensions/perf/GPU-PLAN.md
   operations stay in the original's order and nothing is fused, so the answer is the eight-corner loop's exactly (unit test: 200 000 random boxes on 400 random
   cameras, equal answers; odd numbers (NaN, infinite, inverted boxes, NaN planes) go to the scalar loop). No setting: lossless, always on.
   `Frustum::contains_scalar` stays as the reference.
+
+## Result (2026-11-08, RTX 4060 Ti, gen_bench.py plains / mountain, cross-built client)
+- **Picture gate.** `table_cull_diff.py` (screens, byte compare, list vs table, occlusion off and forced on, RD 16 and 32): all identical on sg_cave, sg_mountain,
+  sg_village, forest, mv_water0, leaves_spruce, occl_caves; plains + occlusion `always` showed 1 px at RD 16, which list-vs-list also shows (noise floor).
+  `MC_GFX_DIFF=vk_table_cull` (solid_split_diff.py --key vk_table_cull, 400 random cameras a scene, 11 scene-runs): 28 cameras differ, **each by exactly 1 pixel**
+  (a coplanar tie whose draw order changed: the table path orders a region's commands by slot, the list path by the game's nearest-first list; the plan
+  accepts this, as for `vk_gpu_occlusion`). The `particle_culling` no-op baseline: 0 of 800.
+- **Numbers** (ms per frame, medians; rt = render thread CPU). Clean alternated A/B at plains RD 32 (4 runs each, table off -> on): `terrain` span (main)
+  0.162 -> 0.139, rt CPU 0.742 -> 0.696, terrain record 0.227 -> 0.209, main `cpu_total` 0.862 -> 0.847, GPU frame 0.639 -> 0.653 (terrain pass 0.367 -> 0.372, noise).
+  Two-round table, off -> on, mountain: RD 12 `terrain` .036 -> .030, rt .301 -> .295; RD 16 .053 -> .045, .355 -> .328; RD 24 .100 -> .085, .528 -> .482;
+  RD 32 .165 -> .144, .772 -> .696. So the gain is **0.01-0.03 ms main and 0.01-0.1 ms render thread, growing with render distance**; GPU unchanged within
+  noise on the RTX. That is the low end of the plan's -0.1..0.25: the game's per-section loop (flags, graph, fog) stays. A laptop CPU 2-3x slower per core:
+  about 0.1-0.2 ms of the frame at RD 32. The GPU side (one invocation per table slot, a bit read for most) is not measured on an iGPU.
+- **T-3**: `cull` span, T-3 build vs base, table off: no measurable change (mountain RD 32 0.193 vs 0.233 in a noisy base run, plains RD 32 0.197 vs 0.189).
+  Region classification already decides most sections, so few per-section tests remain. Kept: exact, free, and the entity culling uses `contains` too.
+- **Default ON** (`VK_TABLE_CULL_DEFAULT`): the picture gate is clean, off = today's path, the gain is small but positive and grows with distance.
+- The row is on the Vulkan page (Performance > Culling): Optimisations and Vulkan Optimisations are at the twelve-control limit.
