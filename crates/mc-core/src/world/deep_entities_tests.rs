@@ -367,3 +367,120 @@ fn items_below_zero_are_saved_and_loaded_with_their_band_awake_or_asleep() {
     }
     assert_eq!(deep_items(&w), lying, "and they are back when somebody comes down");
 }
+
+/// A swimmer's way out of the water onto a ledge at its own level (`LivingEntity.travel`: against a wall, if the box lifted by `0.6 - y + prevY` is
+/// free of blocks and of liquid, `velocityY = 0.3`): `World.containsLiquid` takes one more row below a box whose minimum y is negative (a quirk
+/// of the original for negative coordinates), and in the Deep that row is the water the swimmer is in - there was no way out of the water below 0.
+#[test]
+fn a_swimmer_can_climb_out_of_the_water_onto_a_ledge_below_zero_as_above() {
+    let mut answers = Vec::new();
+    for (base, deep) in [(64, false), (-64, true)] {
+        let mut w = open_scene(base, deep);
+        // a pool 3 deep, x < 6, its water up to the row base - 1; the ledge: stone to the row base - 1 for x >= 6 (its top at y base)
+        for x in 0..12 {
+            for z in 0..4 {
+                for y in base - 3..base {
+                    w.set_block_with_metadata(x, y, z, if x < 6 { 9 } else { 1 }, 0, 2);
+                }
+            }
+        }
+        let mut b = crate::entity::EntityBase::new();
+        // swimming against the ledge: feet half a block under the water's top row, the box touching x 6
+        let y = f64::from(base) - 0.5;
+        b.shape = crate::entity::Aabb::new(5.39, y, 1.2, 5.99, y + 1.8, 1.8);
+        b.velocity_y = -0.02;
+        let free = w.can_move(&b, 0.0, b.velocity_y + 0.6f32 as f64, 0.0);
+        answers.push(free);
+    }
+    assert!(answers[0], "at the surface the lifted box is free of the water and the ledge");
+    assert!(answers[1], "below zero too");
+}
+
+fn open_scene(base: i32, deep: bool) -> World {
+    let mut w = World::new(true);
+    if deep {
+        w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+    }
+    w.do_mob_spawning = false;
+    for cx in -8..=8 {
+        for cz in -8..=8 {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+    }
+    for x in 0..16 {
+        for z in 0..16 {
+            w.set_block_with_metadata(x, base - 2, z, 1, 0, 2);
+        }
+    }
+    // the pyramid (one layer of iron under the beacon) and the beacon
+    for x in 7..=9 {
+        for z in 7..=9 {
+            w.set_block_with_metadata(x, base - 1, z, 42, 0, 3);
+        }
+    }
+    w.set_block_with_metadata(8, base, 8, 138, 0, 3);
+    w
+}
+
+fn beacon_levels(w: &mut World, base: i32, ticks: usize, at: (f64, f64, f64)) -> i32 {
+    for _ in 0..ticks {
+        w.tick_sandbox(vec![at]);
+    }
+    w.beacon_state(8, base, 8).expect("the beacon has its block entity").1
+}
+
+/// A beacon sees the sky when nothing opaque is above it: at y -60 as at y 64, with the column clear to the top of the world; a block over it
+/// (anywhere above, in the core band too) puts it out, taking the block away lights it again.
+#[test]
+fn a_beacon_below_zero_works_when_nothing_is_above_it_and_not_when_something_is() {
+    for (base, deep) in [(64, false), (-60, true)] {
+        let mut w = open_scene(base, deep);
+        let at = (3.5, f64::from(base), 3.5);
+        assert_eq!(beacon_levels(&mut w, base, 100, at), 1, "base {base}: the open beacon is active");
+        // a block high over it, in the core band for the Deep (y 100) and over the beacon for the surface
+        let roof = base + 40;
+        w.set_block_with_metadata(8, roof, 8, 1, 0, 3);
+        assert_eq!(beacon_levels(&mut w, base, 160, at), 0, "base {base}: a block above puts it out");
+        w.set_block_with_metadata(8, roof, 8, 0, 0, 3);
+        assert_eq!(beacon_levels(&mut w, base, 160, at), 1, "base {base}: and it is back when the block is gone");
+    }
+}
+
+/// The height map of a column that a hole through the bedrock opens down into the Deep: the walk of `update_height_map` goes on below 0 over the
+/// Deep's rows, which were stored in the chunk's band blob when the chunk was loaded from disk - unparsed, they read as air, the walk ran to the
+/// bottom of the world and left 0 ("no opaque block"): a beacon in the Deep under the hole lost the sky for good when a block over it went.
+#[test]
+fn the_height_of_a_column_open_into_the_deep_is_right_after_a_reload_and_a_block_removed_over_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = stored_world(tmp.path());
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            w.load_chunk(cx, cz);
+        }
+    }
+    // a stone slab at y 2 over the chunk with a hole at (8, 8), a beacon's pyramid and the beacon in the Deep under it, a block high over the hole
+    for x in 0..16 {
+        for z in 0..16 {
+            if (x, z) != (8, 8) {
+                w.set_block_with_metadata(x, 2, z, 1, 0, 2);
+            }
+        }
+    }
+    for x in 7..=9 {
+        for z in 7..=9 {
+            w.set_block_with_metadata(x, -61, z, 42, 0, 3);
+        }
+    }
+    w.set_block_with_metadata(8, -60, 8, 138, 0, 3);
+    w.set_block_with_metadata(8, 100, 8, 1, 0, 3);
+    let col = (8 << 4 | 8) as usize;
+    assert_eq!(w.chunk(0, 0).unwrap().height_map[col], 101, "the block over the hole is the top");
+    w.unload_chunk_for_tests(0, 0);
+    w.tick_sandbox(vec![(2.5, 70.0, 2.5)]);
+    w.load_chunk(0, 0);
+    assert_eq!(w.chunk(0, 0).unwrap().height_map[col], 101, "the height came back with the chunk");
+    // the block over the hole goes: the top is the pyramid's (the beacon lets the light through)
+    w.set_block_with_metadata(8, 100, 8, 0, 0, 3);
+    assert_eq!(w.chunk(0, 0).unwrap().height_map[col], -60, "the column's top is the top of the pyramid in the Deep");
+    assert!(w.has_sky_access(8, -59, 8), "the beacon sees the sky");
+}

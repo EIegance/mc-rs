@@ -1905,7 +1905,9 @@ impl World {
         if b.min_x < 0.0 {
             x0 -= 1;
         }
-        if b.min_y < 0.0 {
+        // (DEEP-ENTITIES: the quirk is for the void under a vanilla world; in a world with a Deep the row under a box below 0 is a row of the swimmer's
+        // own water and the way out of it onto a ledge was closed)
+        if b.min_y < 0.0 && self.bounds.is_vanilla() {
             y0 -= 1;
         }
         if b.min_z < 0.0 {

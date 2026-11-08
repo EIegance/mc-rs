@@ -48,7 +48,7 @@ impl World {
         if b.min_x < 0.0 {
             x0 -= 1;
         }
-        if b.min_y < 0.0 {
+        if b.min_y < 0.0 && self.bounds.is_vanilla() {
             y0 -= 1;
         }
         if b.min_z < 0.0 {
