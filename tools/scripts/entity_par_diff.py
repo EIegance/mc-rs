@@ -39,6 +39,7 @@ def main():
     os.environ["MC_GFX_RENDERER"] = "vulkan"
     os.environ["MC_NO_FOCUS"] = "1"
     os.environ["MC_ENTITY_PAR_MIN"] = "0"
+    os.environ["MC_ENTITY_PAR_WAIT"] = "1"
     os.environ.setdefault("MC_ENTITY_PAR_DEBUG", "1")
     os.environ.setdefault("MC_EMU_THREAD", "1")
     os.environ["MC_GFX_SECTION_GRAPH"] = "on"

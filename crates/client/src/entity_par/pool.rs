@@ -462,7 +462,11 @@ impl Frame {
 
     /// Whether the job's recording is whole: waits for the worker that has it; a job no worker has started is taken back (false).
     fn wait(&self, job: &Job) -> bool {
-        if job.state.compare_exchange(QUEUED, TAKEN, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        // (`MC_ENTITY_PAR_WAIT=1`, the picture gate's: a job is always made by a worker, so that every path of the renderer is compared)
+        static WAIT: OnceLock<bool> = OnceLock::new();
+        if !*WAIT.get_or_init(|| std::env::var("MC_ENTITY_PAR_WAIT").is_ok_and(|v| v.trim() == "1"))
+            && job.state.compare_exchange(QUEUED, TAKEN, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        {
             return false;
         }
         let mut n = 0u32;
@@ -470,8 +474,12 @@ impl Frame {
             match job.state.load(Ordering::Acquire) {
                 DONE => return true,
                 FAILED | TAKEN => return false,
-                _ => {
+                state => {
                     n += 1;
+                    if n % 2000 == 0 && state == QUEUED {
+                        // (every worker went to sleep before this job came: a wake-up)
+                        self.shared.wake_all();
+                    }
                     if n < 4000 {
                         std::hint::spin_loop();
                     } else {
