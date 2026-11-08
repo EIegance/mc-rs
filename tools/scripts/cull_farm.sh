@@ -50,17 +50,17 @@ client() { # spot steps
 }
 EXTRA=("$@")
 
-# the ground: stone x 160..240, y 4..19, z -40..40 (the surface is y 20); the room x 192..207, y 8..16, z 16..31 under a glowstone roof (y 17)
-S="wait:100|say:/tp Bench 200.5 21 -20.5|wait:300|say:/gamerule doMobSpawning false|say:/gamerule doDaylightCycle false|say:/time set 18000|say:/gamemode 1|wait:10"
-for z0 in -40 -20 0 20; do
-  S="$S|say:/fill 160 4 $z0 240 19 $((z0 + 19)) stone"
+# the ground: stone x 160..240, y 4..27, z -40..40 (the surface is y 28); the room x 192..207, y 18..24, z 16..31 under a glowstone roof (y 25), in the same 16-block section as the surface (y 28)
+S="wait:100|say:/tp Bench 200.5 29 -20.5|wait:300|say:/gamerule doMobSpawning false|say:/gamerule doDaylightCycle false|say:/time set 18000|say:/gamemode 1|wait:10"
+for z0 in -40 -24 -8 8 24; do
+  S="$S|say:/fill 160 4 $z0 240 27 $((z0 + 15)) stone"
 done
-S="$S|say:/fill 160 4 40 240 19 40 stone|say:/fill 192 8 16 207 17 31 air|say:/fill 192 17 16 207 17 31 glowstone|wait:20"
+S="$S|say:/fill 160 4 40 240 27 40 stone|say:/fill 192 18 16 207 25 31 air|say:/fill 192 25 16 207 25 31 glowstone|wait:20"
 # storage: three rows of chests and a row of hoppers along the floor (no item frames: /summon has no hanging entities)
-S="$S|say:/fill 193 8 17 206 8 17 chest|say:/fill 193 8 19 206 8 19 chest|say:/fill 193 8 29 206 8 29 chest|say:/fill 193 8 21 206 8 21 hopper"
+S="$S|say:/fill 193 18 17 206 18 17 chest|say:/fill 193 18 19 206 18 19 chest|say:/fill 193 18 29 206 18 29 chest|say:/fill 193 18 21 206 18 21 hopper"
 # the cave path (a tunnel east from the room, a shaft up that opens on the ground at x 235, far off to the side) and a mine below the farm with minecarts
-S="$S|say:/fill 208 9 24 235 10 24 air|say:/fill 235 9 24 235 19 24 air|say:/fill 170 5 10 200 6 10 air"
-S="$S|say:/tp Bench 200.5 9 23.5|wait:200"
+S="$S|say:/fill 208 19 24 235 20 24 air|say:/fill 235 19 24 235 27 24 air|say:/fill 170 5 10 200 6 10 air"
+S="$S|say:/tp Bench 200.5 19 23.5|wait:200"
 for i in 0 1 2 3 4 5; do
   S="$S|say:/summon minecart $((172 + i * 5)).5 5 10.5"
 done
@@ -69,18 +69,18 @@ for kind in zombie skeleton creeper; do
   cnt=$([ $kind = zombie ] && echo 30 || ([ $kind = skeleton ] && echo 20 || echo 10))
   for i in $(seq 1 $cnt); do
     x=$(( 193 + (n % 14) )); z=$(( 22 + (n / 14) % 6 ))
-    S="$S|say:/summon $kind $x.5 9 $z.5 {PersistenceRequired:1b}"
+    S="$S|say:/summon $kind $x.5 19 $z.5 {PersistenceRequired:1b}"
     n=$((n + 1))
   done
 done
 # dropped items (a different kind each so they do not merge)
 for i in $(seq 1 24); do
-  S="$S|say:/summon item $((193 + i % 14)).5 9 $((26 + i / 14)).5 {Item:{id:$((260 + i)),Count:1b,Damage:0s},Age:-32768s}"
+  S="$S|say:/summon item $((193 + i % 14)).5 19 $((26 + i / 14)).5 {Item:{id:$((260 + i)),Count:1b,Damage:0s},Age:-32768s}"
 done
 S="$S|wait:100|quit"
 client setup "$S"
 
-LOOK="200,12,24"
+LOOK="200,21,24"
 spot() { # name x y z look [churn]
   # FARM_ONLY="spot ...": only those spots (the set-up always runs)
   if [ -n "${FARM_ONLY:-}" ] && [[ " $FARM_ONLY " != *" $1 "* ]]; then return; fi
@@ -88,7 +88,7 @@ spot() { # name x y z look [churn]
   if [ "${6:-}" = churn ]; then
     # (every 8 ticks the lamp and the water source in the room change: 50 rounds of 8 ticks = MEASURE 400)
     for k in $(seq 1 $(( MEASURE / 8 ))); do
-      steps="$steps|say:/setblock 203 16 20 glowstone|say:/setblock 205 16 22 water|wait:4|say:/setblock 203 16 20 air|say:/setblock 205 16 22 air|wait:4"
+      steps="$steps|say:/setblock 203 24 20 glowstone|say:/setblock 205 24 22 water|wait:4|say:/setblock 203 24 20 air|say:/setblock 205 24 22 air|wait:4"
     done
   elif [ "${6:-}" = walk ]; then
     # (strafing right and left with the view bobbing: the eye changes every frame; D = 32, A = 30)
@@ -100,11 +100,11 @@ spot() { # name x y z look [churn]
   fi
   client "$1" "$steps|quit"
 }
-spot away 200.5 21 -20.5 "200,21,-80"
-spot hidden 200.5 21 -20.5 "$LOOK"
-spot hidden_churn 200.5 21 -20.5 "$LOOK" churn
-spot hidden_walk 200.5 21 -20.5 "$LOOK" walk
-spot visible 200.5 9 18.5 "200,10,30"
+spot away 200.5 29 -20.5 "200,29,-80"
+spot hidden 200.5 29 -20.5 "$LOOK"
+spot hidden_churn 200.5 29 -20.5 "$LOOK" churn
+spot hidden_walk 200.5 29 -20.5 "$LOOK" walk
+spot visible 200.5 19 18.5 "200,20,30"
 
 kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
 echo "summoned: $(grep -c Summoned "$OUT/server.log"), chat: $(grep -c "CHAT" "$OUT/setup/client.log")"
