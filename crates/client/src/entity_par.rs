@@ -23,6 +23,9 @@ use crate::Ctx;
 /// The places of a recording where the frame's thread acts (the low byte of a mark; the rest is an index into [`SideCtx`]'s lists).
 pub const MARK_BIND: u32 = 1;
 pub const MARK_FLIGHT: u32 = 2;
+/// The item a mob holds (`equipment_render::mob_item_in_hand`) and a block a mob wears as a helmet (`item_in_hand`), drawn by the frame's thread.
+pub const MARK_MOB_ITEM: u32 = 3;
+pub const MARK_ITEM: u32 = 4;
 
 /// What a worker thread's renderer uses in place of the game's [`Ctx`]: its own tesselator (the entity shadows), and the things it asks the
 /// frame's thread to do at a place of its recording.
@@ -33,6 +36,8 @@ pub struct SideCtx {
     pub strs: Vec<String>,
     /// The values the frame's thread needs at a mark ([`MARK_FLIGHT`]: the entity's light level).
     pub vals: Vec<i32>,
+    /// The items it draws at a mark ([`MARK_MOB_ITEM`], [`MARK_ITEM`]).
+    pub items: Vec<mc_core::item::ItemStack>,
 }
 
 /// The context an entity's renderer draws with: the game's, or a worker thread's recording.
@@ -93,6 +98,30 @@ impl Ec<'_> {
         match self {
             Ec::Main(c) => c,
             Ec::Side(_) => side_abort(),
+        }
+    }
+
+    /// `equipment_render::mob_item_in_hand`: on a worker, the frame's thread draws the item at this place of the recording (it needs the game's atlas).
+    pub fn mob_item_in_hand(&mut self, stack: &mc_core::item::ItemStack) {
+        match self {
+            Ec::Main(c) => crate::equipment_render::mob_item_in_hand(c, stack),
+            Ec::Side(s) => {
+                let i = s.items.len() as u32;
+                s.items.push(stack.clone());
+                side_mark(MARK_MOB_ITEM | i << 8);
+            }
+        }
+    }
+
+    /// `equipment_render::item_in_hand` (layer 0, no pulled bow): as [`Ec::mob_item_in_hand`].
+    pub fn item_in_hand(&mut self, stack: &mc_core::item::ItemStack) {
+        match self {
+            Ec::Main(c) => crate::equipment_render::item_in_hand(c, stack, 0, None),
+            Ec::Side(s) => {
+                let i = s.items.len() as u32;
+                s.items.push(stack.clone());
+                side_mark(MARK_ITEM | i << 8);
+            }
         }
     }
 
@@ -221,9 +250,9 @@ pub fn eligible(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         Entity::Bat(b) => &b.living,
         _ => return false,
     };
-    // (nothing in the hand and no helmet: those are drawn as items, with the game's context)
-    // (a burning mob draws its flames with the game's context: the block atlas and its tesselator)
-    l.equipment[0].is_none() && l.equipment[4].is_none() && !crate::entity_render::is_on_fire(e) && crate::occlusion::skip_safe(e, target)
+    // (a burning mob draws its flames with the game's context: the block atlas and its tesselator; the item a mob holds is drawn at its place of the
+    // recording by the frame's thread, except a skull on its head)
+    !crate::entity_render::is_on_fire(e) && l.equipment[4].as_ref().is_none_or(|h| h.id < 256) && crate::occlusion::skip_safe(e, target)
 }
 
 /// What a frame's jobs read of the game (the pointers stay valid until the [`Frame`] is dropped).

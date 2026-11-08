@@ -12,7 +12,7 @@ use mc_core::pos_hash::ChunkMap;
 use render_vk::emu::thread::{SideAbort, SideRec};
 use render_vk::emu::Emu;
 
-use super::{Ec, FrameSetup, SideCtx, MARK_BIND, MARK_FLIGHT, REDONE, REPLAYED, SUBMITTED};
+use super::{Ec, FrameSetup, SideCtx, MARK_BIND, MARK_FLIGHT, MARK_ITEM, MARK_MOB_ITEM, REDONE, REPLAYED, SUBMITTED};
 use crate::block_renderer::BlockView;
 use crate::entity_render::View;
 use crate::Ctx;
@@ -257,6 +257,7 @@ fn run(shared: &Shared, job: &Job, f: &FrameIn, emu: &Emu) -> bool {
     let (rec, sc) = unsafe { (&mut *job.rec.get(), &mut *job.sc.get()) };
     sc.strs.clear();
     sc.vals.clear();
+    sc.items.clear();
     sc.tess.offset(f.tess_offset.0, f.tess_offset.1, f.tess_offset.2);
     // SAFETY: see `FrameIn`; the entity lives as long as the frame
     let (e, chunks) = unsafe { (&*job.e.get(), &*f.chunks) };
@@ -494,6 +495,8 @@ impl Frame {
             match what & 0xFF {
                 MARK_BIND => ctx.bind(&sc.strs[idx]),
                 MARK_FLIGHT => crate::entity_render::flight_entity_draw(e, view, sc.vals[idx], crate::entity_render::position(e, view.partial)),
+                MARK_MOB_ITEM => crate::equipment_render::mob_item_in_hand(ctx, &sc.items[idx]),
+                MARK_ITEM => crate::equipment_render::item_in_hand(ctx, &sc.items[idx], 0, None),
                 k => unreachable!("a recording's mark of kind {k}"),
             }
         }

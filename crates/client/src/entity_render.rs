@@ -2329,7 +2329,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             _ => &r.player,
         };
         if let Some(helmet) = &eq.armor[3] {
-            render_helmet(ctx.full(), &model.head, helmet);
+            render_helmet(ctx, &model.head, helmet);
         }
         if let Some(held) = &eq.held {
             let holder = match k {
@@ -2339,7 +2339,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             };
             // (`rod_fix`: the fishing line of this player leaves the rod this draws)
             crate::rod_fix::set_holder(Some(base.id));
-            render_held(ctx.full(), &model.right_arm, held, holder, eq, bright);
+            render_held(ctx, &model.right_arm, held, holder, eq, bright);
             crate::rod_fix::set_holder(None);
         }
     }

@@ -1,5 +1,7 @@
 # GP-3 C8 benchmark: 400 mobs in the open, the far end of occl_open's field (all in view)
 world=ents
+golden=occl_open
+opt.fancyGraphics=true
 seed=1
 x=26.0
 y=9.0
