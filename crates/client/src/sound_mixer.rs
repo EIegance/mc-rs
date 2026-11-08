@@ -1211,6 +1211,92 @@ mod tests {
         assert!(d.rate >= 8000 && d.channels >= 1 && d.data.len() > 100);
         assert!(d.data.iter().any(|&s| s.abs() > 100), "not silence");
     }
+    // ---- JUKEBOX-MULTI
+
+    fn keyed(o: &MixerOutput, key: RecKey, data: Arc<Decoded>, start: f64) {
+        let request = o.mixer.request_record(key);
+        o.mixer.add_record_at(key, data, 1.0, 1.0, Some(([0.0, 0.0, 0.0], 64.0)), start, request);
+    }
+
+    /// Two jukeboxes play at once and are heard together; stopping one fades that one out and leaves the other.
+    #[test]
+    fn two_records_play_together_and_one_stops_alone() {
+        let o = output();
+        keyed(&o, (0, 64, 0), sine(8000), 0.0);
+        keyed(&o, (5, 64, 0), sine(8000), 0.0);
+        assert!(o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)) && o.playing(Kind::Record));
+        mix(&o, 2000);
+        let both = mix(&o, 100);
+        o.mixer.stop_record_at((0, 64, 0));
+        assert!(!o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)));
+        mix(&o, 2000);
+        assert_eq!(o.mixer.state.lock().unwrap().voices.len(), 1, "the stopped one is gone after its ramp");
+        let one = mix(&o, 100);
+        let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak(&both) > 1.7 * peak(&one), "two voices were louder than one ({} vs {})", peak(&both), peak(&one));
+    }
+
+    /// A record asked for again at a jukebox replaces the one there (which fades), and a decode that was replaced or stopped before it finished plays nothing.
+    #[test]
+    fn a_replaced_or_stopped_request_plays_nothing() {
+        let o = output();
+        let k = (1, 64, 1);
+        let old = o.mixer.request_record(k);
+        let new = o.mixer.request_record(k);
+        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, old);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "the old request was replaced");
+        assert!(o.record_at_playing(k), "the new one is on its way");
+        o.mixer.stop_record_at(k);
+        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, new);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty() && !o.record_at_playing(k), "stopped while decoding: silent");
+        // a playing one replaced by a new disc fades out beside the new voice
+        keyed(&o, k, sine(8000), 0.0);
+        keyed(&o, k, sine(8000), 0.0);
+        let st = o.mixer.state.lock().unwrap();
+        assert_eq!((st.voices.len(), st.voices.iter().filter(|v| v.stopping).count()), (2, 1));
+    }
+
+    /// A muted record is silent but moves on, so that it is in step when it sounds again; a record that starts after its jukebox was muted starts muted.
+    #[test]
+    fn a_muted_record_goes_on_silently() {
+        let o = output();
+        let k = (0, 64, 0);
+        keyed(&o, k, sine(8000), 0.0);
+        mix(&o, 2000);
+        let audible = mix(&o, 200);
+        assert!(audible.iter().any(|s| s.abs() > 0.01));
+        o.mixer.mute_record_at(k, true);
+        mix(&o, 2000);
+        let pos_before = o.mixer.state.lock().unwrap().voices[0].pos;
+        let silent = mix(&o, 2000);
+        assert!(silent.iter().all(|s| s.abs() < 1.0e-6), "muted: silence");
+        let pos_after = o.mixer.state.lock().unwrap().voices[0].pos;
+        assert!((pos_after - pos_before - 2000.0).abs() < 1.5, "its place in the song moved on by the frames played ({pos_before} -> {pos_after})");
+        o.mixer.mute_record_at(k, false);
+        mix(&o, 2000);
+        assert!(mix(&o, 200).iter().any(|s| s.abs() > 0.01), "audible again");
+        // a record that starts for a muted jukebox is muted from its first frame
+        let k2 = (9, 64, 9);
+        o.mixer.mute_record_at(k2, true);
+        o.mixer.state.lock().unwrap().rec_pending.insert(k2, 1);
+        o.mixer.add_record_at(k2, sine(8000), 1.0, 1.0, None, 0.0, 1);
+        assert!(o.mixer.state.lock().unwrap().voices.iter().any(|v| v.rec == Some(k2) && v.muted));
+    }
+
+    /// A muted record that reaches its end is dropped like any voice, and `stop(Kind::Record)` still ends every record, keyed ones too.
+    #[test]
+    fn stopping_the_record_kind_ends_the_keyed_streams_too() {
+        let o = output();
+        keyed(&o, (0, 64, 0), sine(8000), 0.0);
+        keyed(&o, (1, 64, 0), Arc::new(Decoded { rate: 48000, channels: 1, data: vec![1000; 100] }), 0.0);
+        o.mixer.mute_record_at((1, 64, 0), true);
+        mix(&o, 3000);
+        assert!(!o.record_at_playing((1, 64, 0)), "the muted short record ended while muted");
+        let mut o = o;
+        o.stop(Kind::Record);
+        assert!(!o.playing(Kind::Record) && !o.record_at_playing((0, 64, 0)));
+    }
+
 }
 
 /// RP1: a resource pack's sound replaces the assets folder's file of the same name (`Sounds.getSoundUrl` reads through the resource manager).
@@ -1511,91 +1597,6 @@ mod stream_tests {
         for _ in 0..8 {
             assert!(fill(&m, 300).iter().all(|v| (-1.0..=1.0).contains(v)));
         }
-    }
-    // ---- JUKEBOX-MULTI
-
-    fn keyed(o: &MixerOutput, key: RecKey, data: Arc<Decoded>, start: f64) {
-        let request = o.mixer.request_record(key);
-        o.mixer.add_record_at(key, data, 1.0, 1.0, Some(([0.0, 0.0, 0.0], 64.0)), start, request);
-    }
-
-    /// Two jukeboxes play at once and are heard together; stopping one fades that one out and leaves the other.
-    #[test]
-    fn two_records_play_together_and_one_stops_alone() {
-        let o = output();
-        keyed(&o, (0, 64, 0), sine(8000), 0.0);
-        keyed(&o, (5, 64, 0), sine(8000), 0.0);
-        assert!(o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)) && o.playing(Kind::Record));
-        mix(&o, 2000);
-        let both = mix(&o, 100);
-        o.mixer.stop_record_at((0, 64, 0));
-        assert!(!o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)));
-        mix(&o, 2000);
-        assert_eq!(o.mixer.state.lock().unwrap().voices.len(), 1, "the stopped one is gone after its ramp");
-        let one = mix(&o, 100);
-        let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-        assert!(peak(&both) > 1.7 * peak(&one), "two voices were louder than one ({} vs {})", peak(&both), peak(&one));
-    }
-
-    /// A record asked for again at a jukebox replaces the one there (which fades), and a decode that was replaced or stopped before it finished plays nothing.
-    #[test]
-    fn a_replaced_or_stopped_request_plays_nothing() {
-        let o = output();
-        let k = (1, 64, 1);
-        let old = o.mixer.request_record(k);
-        let new = o.mixer.request_record(k);
-        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, old);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "the old request was replaced");
-        assert!(o.record_at_playing(k), "the new one is on its way");
-        o.mixer.stop_record_at(k);
-        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, new);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty() && !o.record_at_playing(k), "stopped while decoding: silent");
-        // a playing one replaced by a new disc fades out beside the new voice
-        keyed(&o, k, sine(8000), 0.0);
-        keyed(&o, k, sine(8000), 0.0);
-        let st = o.mixer.state.lock().unwrap();
-        assert_eq!((st.voices.len(), st.voices.iter().filter(|v| v.stopping).count()), (2, 1));
-    }
-
-    /// A muted record is silent but moves on, so that it is in step when it sounds again; a record that starts after its jukebox was muted starts muted.
-    #[test]
-    fn a_muted_record_goes_on_silently() {
-        let o = output();
-        let k = (0, 64, 0);
-        keyed(&o, k, sine(8000), 0.0);
-        mix(&o, 2000);
-        let audible = mix(&o, 200);
-        assert!(audible.iter().any(|s| s.abs() > 0.01));
-        o.mixer.mute_record_at(k, true);
-        mix(&o, 2000);
-        let pos_before = o.mixer.state.lock().unwrap().voices[0].pos;
-        let silent = mix(&o, 2000);
-        assert!(silent.iter().all(|s| s.abs() < 1.0e-6), "muted: silence");
-        let pos_after = o.mixer.state.lock().unwrap().voices[0].pos;
-        assert!((pos_after - pos_before - 2000.0).abs() < 1.5, "its place in the song moved on by the frames played ({pos_before} -> {pos_after})");
-        o.mixer.mute_record_at(k, false);
-        mix(&o, 2000);
-        assert!(mix(&o, 200).iter().any(|s| s.abs() > 0.01), "audible again");
-        // a record that starts for a muted jukebox is muted from its first frame
-        let k2 = (9, 64, 9);
-        o.mixer.mute_record_at(k2, true);
-        o.mixer.state.lock().unwrap().rec_pending.insert(k2, 1);
-        o.mixer.add_record_at(k2, sine(8000), 1.0, 1.0, None, 0.0, 1);
-        assert!(o.mixer.state.lock().unwrap().voices.iter().any(|v| v.rec == Some(k2) && v.muted));
-    }
-
-    /// A muted record that reaches its end is dropped like any voice, and `stop(Kind::Record)` still ends every record, keyed ones too.
-    #[test]
-    fn stopping_the_record_kind_ends_the_keyed_streams_too() {
-        let o = output();
-        keyed(&o, (0, 64, 0), sine(8000), 0.0);
-        keyed(&o, (1, 64, 0), Arc::new(Decoded { rate: 48000, channels: 1, data: vec![1000; 100] }), 0.0);
-        o.mixer.mute_record_at((1, 64, 0), true);
-        mix(&o, 3000);
-        assert!(!o.record_at_playing((1, 64, 0)), "the muted short record ended while muted");
-        let mut o = o;
-        o.stop(Kind::Record);
-        assert!(!o.playing(Kind::Record) && !o.record_at_playing((0, 64, 0)));
     }
 
 }
