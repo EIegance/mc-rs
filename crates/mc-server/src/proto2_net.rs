@@ -288,7 +288,17 @@ impl Net {
             return;
         }
         let present: Vec<i32> = secs.iter().map(|&(sy, _)| sy).collect();
-        let pkt = p2::BandSections::build(col.0, col.1, &secs, world.has_sky_light);
+        // (SHARED-CHUNK-PACKETS: players that are sent the same sections share the compression)
+        assert!(secs.len() <= p2::MAX_SECTIONS);
+        let raw = p2::encode_sections(&secs, world.has_sky_light);
+        let pkt = p2::BandSections {
+            chunk_x: col.0,
+            chunk_z: col.1,
+            has_sky: world.has_sky_light,
+            count: secs.len() as u8,
+            raw_len: raw.len() as i32,
+            compressed: self.band_compressed(&raw),
+        };
         self.send(idx, tick, &pkt);
         let (x0, z0) = (col.0 * 16, col.1 * 16);
         for sy in present {

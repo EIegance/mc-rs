@@ -58,6 +58,7 @@ pub mod art_validate;
 pub mod disc_net;
 pub mod easel_net;
 pub mod far_ring;
+pub mod shared_chunks;
 #[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
@@ -541,6 +542,12 @@ pub struct Net {
     /// The performance layer: the deferred packets by job, until `resolve_deferred` encodes them.
     #[cfg(feature = "perf-layer")]
     pub(crate) deferred_packets: mc_core::pos_hash::PosMap<u64, deferred::DeferredPacket>,
+    /// SHARED-CHUNK-PACKETS: what the compression of a bulk chunk packet (56) and of protocol v2 band sections (240) made, for the next player
+    /// that is sent the same bytes (see `shared_chunks`). Not vanilla, identical on the wire.
+    pub(crate) chunk_memo: shared_chunks::Memo,
+    pub(crate) band_memo: shared_chunks::Memo,
+    /// SHARED-CHUNK-PACKETS: false = every packet is compressed again for each player (the bench's A/B arm, `MC_SHARED_CHUNKS=off`).
+    pub shared_chunk_packets: bool,
 }
 
 fn js(s: &str) -> JString {
@@ -676,6 +683,9 @@ impl Net {
             next_deferred: 0,
             #[cfg(feature = "perf-layer")]
             deferred_packets: Default::default(),
+            chunk_memo: Default::default(),
+            band_memo: Default::default(),
+            shared_chunk_packets: std::env::var("MC_SHARED_CHUNKS").map_or(true, |v| v != "off"),
         }
     }
 
@@ -1169,7 +1179,7 @@ impl Net {
                     let (mut pkt, all) = data::chunks_packet_parts(world, &list);
                     self.chunks_raw_last = all.len();
                     // (HZ-4: a memory connection gets the bytes as they are)
-                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { data::deflate_into_input_sized(&all) };
+                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { self.bulk_compressed_inline(&pkt, all) };
                     data::finish_chunks_packet(&mut pkt, body);
                     self.send(idx, tick, &pkt);
                 }
@@ -2018,6 +2028,7 @@ impl Server {
             net.player_manager_tick();
             #[cfg(feature = "perf-layer")]
             net.resolve_deferred();
+            net.memo_tick();
         });
         // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: after `MinecraftServer.tickWorlds` (the worlds, the
         // connections' ticks, the player manager's)
