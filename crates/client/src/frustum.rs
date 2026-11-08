@@ -307,7 +307,7 @@ mod tests {
         p[10] = ((f + n) / (n - f)) as f32;
         p[11] = -1.0;
         p[14] = (2.0 * f * n / (n - f)) as f32;
-        let (yaw, pitch, roll) = (r.range(0.0, 6.283), r.range(-1.5, 1.5), r.range(-0.3, 0.3));
+        let (yaw, pitch, roll) = (r.range(0.0, std::f64::consts::TAU), r.range(-1.5, 1.5), r.range(-0.3, 0.3));
         let (cy, sy, cp, sp, cr, sr) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin(), roll.cos(), roll.sin());
         // R = Rz(roll) * Rx(pitch) * Ry(yaw), column-major
         let ry = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
@@ -395,13 +395,14 @@ mod tests {
     fn frustum_contains_timing() {
         let mut r = Rng(99);
         let f = random_frustum(&mut r);
-        let boxes: Vec<([f64; 3], [f64; 3])> = (0..4096)
+        let boxes: Vec<Case> = (0..4096)
             .map(|_| {
                 let lo = [r.range(-300.0, 300.0), r.range(-60.0, 200.0), r.range(-300.0, 300.0)];
                 (lo, [lo[0] + 16.0, lo[1] + 16.0, lo[2] + 16.0])
             })
             .collect();
-        let run = |name: &str, g: &dyn Fn(&([f64; 3], [f64; 3])) -> bool| {
+        type Case = ([f64; 3], [f64; 3]);
+        let run = |name: &str, g: &dyn Fn(&Case) -> bool| {
             let t = std::time::Instant::now();
             let mut n = 0usize;
             for _ in 0..500 {

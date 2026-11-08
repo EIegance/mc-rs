@@ -3048,8 +3048,11 @@ mod tests {
     #[derive(Clone, Default)]
     struct MaskRec {
         mask: std::rc::Rc<std::cell::Cell<bool>>,
-        seen: std::rc::Rc<std::cell::RefCell<Vec<(usize, bool, Vec<u32>)>>>,
+        seen: std::rc::Rc<std::cell::RefCell<Vec<MaskPass>>>,
     }
+
+    /// A pass of [`MaskRec`]: the layer, whether it came as a bitmap, the ids it names.
+    type MaskPass = (usize, bool, Vec<u32>);
 
     impl TerrainSink for MaskRec {
         fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
