@@ -1,9 +1,8 @@
 //! The worker threads of the entity pool and the frame's list of jobs (see the parent module).
 
 use std::cell::{Cell, RefCell, UnsafeCell};
-use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,11 +51,6 @@ impl Job {
     }
 }
 
-struct JobPtr(*const Job);
-
-// SAFETY: see `Job`; the frame keeps the job alive until it is finished (`Frame::drop`).
-unsafe impl Send for JobPtr {}
-
 /// What a worker reads of the frame (copied out of the lock for every job).
 #[derive(Clone, Copy)]
 struct FrameIn {
@@ -80,11 +74,20 @@ struct FrameIn {
 // SAFETY: the chunk map is read by the workers while the frame's thread is inside `render_entities` (the `Frame` lives that long) and nobody writes it.
 unsafe impl Send for FrameIn {}
 
+/// Slots of the ring the frame's thread hands jobs to the workers through (a frame has a few hundred jobs).
+const RING: usize = 8192;
+
 struct Shared {
-    queue: Mutex<VecDeque<JobPtr>>,
-    wake: Condvar,
+    /// The jobs handed over, by number: the frame's thread writes slot `n % RING` and then moves `tail` to `n + 1`; a worker claims `head` (compare and
+    /// swap) and reads the slot of the number it claimed. No lock on this path: with a few hundred jobs a frame, a mutex that the workers and the frame's
+    /// thread all take costs more than a job.
+    slots: Box<[AtomicPtr<Job>]>,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    /// Workers asleep (they spin for a while after a job, then sleep until a frame starts).
     sleepers: AtomicU32,
-    pending: AtomicU32,
+    sleep: Mutex<()>,
+    wake: Condvar,
     frame: Mutex<Option<FrameIn>>,
     free: Mutex<Vec<Box<Job>>>,
     /// Real panics of a worker (not the stops of [`SideAbort`]); after three the pool is off.
@@ -93,36 +96,60 @@ struct Shared {
 }
 
 impl Shared {
-    fn submit(&self, p: *const Job) {
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        q.push_back(JobPtr(p));
-        self.pending.fetch_add(1, Ordering::Release);
-        if self.sleepers.load(Ordering::Relaxed) > 0 {
-            self.wake.notify_one();
+    /// Hands the job over (false: the ring is full, the frame's thread draws the entity itself).
+    fn submit(&self, p: *const Job) -> bool {
+        let t = self.tail.load(Ordering::Relaxed);
+        if t.wrapping_sub(self.head.load(Ordering::Relaxed)) >= RING / 2 {
+            return false;
+        }
+        self.slots[t % RING].store(p as *mut Job, Ordering::Relaxed);
+        self.tail.store(t.wrapping_add(1), Ordering::SeqCst);
+        true
+    }
+
+    /// Wakes the workers that sleep (one wake-up for all of them).
+    fn wake_all(&self) {
+        if self.sleepers.load(Ordering::SeqCst) > 0 {
+            let _g = self.sleep.lock().unwrap_or_else(|e| e.into_inner());
+            self.wake.notify_all();
         }
     }
 
-    /// The next job: spins a little for one, then sleeps until there is one.
-    fn next(&self) -> JobPtr {
+    fn try_claim(&self) -> Option<*const Job> {
+        let h = self.head.load(Ordering::Acquire);
+        if h == self.tail.load(Ordering::SeqCst) {
+            return None;
+        }
+        if self.head.compare_exchange(h, h.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            return None;
+        }
+        Some(self.slots[h % RING].load(Ordering::Acquire))
+    }
+
+    /// The next job: spins a little for one, then sleeps until a frame wakes the workers.
+    fn next(&self) -> *const Job {
         let mut t0 = Instant::now();
         loop {
-            if self.pending.load(Ordering::Acquire) > 0 {
-                let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(p) = q.pop_front() {
-                    self.pending.fetch_sub(1, Ordering::Relaxed);
-                    return p;
-                }
-            } else if t0.elapsed() < Duration::from_micros(60) {
-                std::hint::spin_loop();
-            } else {
-                let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                while q.is_empty() {
-                    self.sleepers.fetch_add(1, Ordering::Relaxed);
-                    q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
-                    self.sleepers.fetch_sub(1, Ordering::Relaxed);
-                }
-                t0 = Instant::now();
+            if let Some(p) = self.try_claim() {
+                return p;
             }
+            if self.head.load(Ordering::Relaxed) != self.tail.load(Ordering::Relaxed) {
+                // (another worker claimed it first)
+                std::hint::spin_loop();
+                continue;
+            }
+            if t0.elapsed() < Duration::from_micros(80) {
+                std::hint::spin_loop();
+                continue;
+            }
+            let g = self.sleep.lock().unwrap_or_else(|e| e.into_inner());
+            self.sleepers.fetch_add(1, Ordering::SeqCst);
+            // (a job handed over after the last look: the frame's thread saw no sleeper)
+            if self.head.load(Ordering::SeqCst) == self.tail.load(Ordering::SeqCst) {
+                drop(self.wake.wait(g).unwrap_or_else(|e| e.into_inner()));
+            }
+            self.sleepers.fetch_sub(1, Ordering::SeqCst);
+            t0 = Instant::now();
         }
     }
 }
@@ -137,10 +164,12 @@ fn shared() -> Option<&'static Arc<Shared>> {
             return None;
         }
         let shared = Arc::new(Shared {
-            queue: Mutex::new(VecDeque::new()),
-            wake: Condvar::new(),
+            slots: (0..RING).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
             sleepers: AtomicU32::new(0),
-            pending: AtomicU32::new(0),
+            sleep: Mutex::new(()),
+            wake: Condvar::new(),
             frame: Mutex::new(None),
             free: Mutex::new(Vec::new()),
             panics: AtomicU32::new(0),
@@ -163,7 +192,7 @@ fn worker(shared: &Shared) {
     // (the worker's tag is its own: the frame's thread's, in the span the entities are drawn in, is the emulator profile's)
     render_gl::emu_tag::set_local(true, render_gl::emu_tag::Tag::Entities);
     loop {
-        let JobPtr(p) = shared.next();
+        let p = shared.next();
         // SAFETY: the frame keeps the job alive until it is finished
         let job = unsafe { &*p };
         if job.state.compare_exchange(QUEUED, RUNNING, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -284,6 +313,12 @@ fn run(shared: &Shared, job: &Job, f: &FrameIn, emu: &Emu) -> bool {
         Err(p) => {
             // (it stopped inside a region maybe)
             crate::vk_entity_sink::reset_regions();
+            if std::env::var_os("MC_ENTITY_PAR_DEBUG").is_some() {
+                static SHOWN: AtomicU32 = AtomicU32::new(0);
+                if SHOWN.fetch_add(1, Ordering::Relaxed) < 60 {
+                    eprintln!("[entity_parallel] stopped at {:?} for {}", rec.aborted(), crate::occlusion::describe(e));
+                }
+            }
             if !p.is::<SideAbort>() && shared.panics.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
                 eprintln!("[entity_parallel] a worker's renderer panicked three times: the entities are drawn by the frame's thread from now on");
                 shared.off.store(true, Ordering::Relaxed);
@@ -349,6 +384,8 @@ impl Frame {
             perspective: setup.perspective,
             tess_offset: setup.tess_offset,
         });
+        // (workers that went to sleep since the last frame wake now, one wake-up for all of them, before the first job)
+        shared.wake_all();
         let min = std::env::var("MC_ENTITY_PAR_MIN").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(MIN_JOBS);
         let active = PREV_ELIGIBLE.load(Ordering::Relaxed) >= min;
         let spare = if active { std::mem::take(&mut *shared.free.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() };
@@ -372,10 +409,16 @@ impl Frame {
         job.light.set(light);
         job.state.store(QUEUED, Ordering::Relaxed);
         let p = &*job as *const Job;
+        if !self.shared.submit(p) {
+            st.spare.push(job);
+            return false;
+        }
         st.pending.push(job);
         st.submitted += 1;
-        drop(st);
-        self.shared.submit(p);
+        // (a worker that fell asleep while the frame's thread was busy elsewhere: a wake-up every so many jobs)
+        if st.submitted % 32 == 0 {
+            self.shared.wake_all();
+        }
         crate::frame_log::count("#par_offer_ns", _t.elapsed().as_nanos() as u64);
         true
     }
