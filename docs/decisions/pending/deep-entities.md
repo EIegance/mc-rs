@@ -19,6 +19,16 @@
    compare when the world has bands; vanilla bounds keep the vanilla compare.
 4. Item "block changed" test used `(int)` truncation (merge scan trigger); floors in worlds with rows below 0.
 
+5. **No way out of water onto a ledge below 0**: `World.containsLiquid` / `containsNonAir` take one more row below a box whose `minY < 0` (a vanilla
+   quirk for negative coordinates, ported). In the Deep that row is the swimmer's own water, so the "box lifted by 0.6 is free of liquid" test of
+   the swim-out (`velocityY = 0.3`) never held. The y part of the quirk now applies with vanilla bounds only (x / z unchanged). Client player and
+   server mobs share the code.
+6. **Beacon**: `update_height_map` (a core row changed) walked the column down into the Deep over the chunk's band blob, unparsed after a load from
+   disk, so it read air, ran to the bottom and stored 0 ("no opaque block"): a beacon in the Deep under a hole through the bedrock lost its sky for
+   good when a block over it was removed. The band is made readable before the walk goes below 0. Checked: a beacon at y -60 with an open column
+   works (active, level 1), a block anywhere above puts it out, removing it lights it again (the bedrock ceiling counts as blocks above, as in
+   vanilla; a hole is needed). The client's beam is 256 up from the beacon whatever its y.
+
 ## Not reproduced / checked and fine
 Tracker packets (spawn / rel move / teleport use floor, i8 deltas, negative fixed point), entity lists and queries (clamped on both sides), item
 physics and push-out, hopper pick-up, water drag, mob and player-death drops, XP orbs, save / unload / load of band entities (awake and asleep),
