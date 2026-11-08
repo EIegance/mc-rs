@@ -403,3 +403,49 @@ fn the_push_cap_keeps_the_crowd_the_same_shape_with_fewer_scans() {
 fn push_period_steps() {
     assert_eq!([0u8, 7, 8, 23, 24, 255].map(super::dormant::push_period), [1, 1, 2, 2, 4, 4]);
 }
+
+/// FARM-DROPS: what a crowd's drops do. `n` zombies crammed in the pen for `settle` ticks (the push cap and the sleeps get going), then all
+/// killed; for 40 ticks every item is tracked. Returns (most items at once, max horizontal speed of an item, max horizontal distance of an
+/// item from the nearest death spot).
+fn drops(n: usize, perf: MobPerf, fused: bool, settle: usize) -> (usize, f64, f64) {
+    let (mut w, _) = pen(n, -5.0, perf);
+    w.push_fused = fused;
+    tick(&mut w, settle);
+    let ids = mobs(&w);
+    let spots: Vec<(f64, f64, f64)> = ids.iter().map(|&i| (mob(&w, i).base.x, mob(&w, i).base.y, mob(&w, i).base.z)).collect();
+    for id in ids {
+        w.kill_entity(id);
+    }
+    let (mut vmax, mut dmax) = (0.0f64, 0.0f64);
+    let mut items = 0;
+    for _ in 0..40 {
+        w.tick_entities();
+        let mut c = 0;
+        for e in w.entity_map.values() {
+            if let Entity::Item(i) = e {
+                c += 1;
+                vmax = vmax.max(i.base.velocity_x.hypot(i.base.velocity_z));
+                let d = spots.iter().map(|s| (s.0 - i.base.x).hypot(s.2 - i.base.z)).fold(f64::MAX, f64::min);
+                dmax = dmax.max(d);
+            }
+        }
+        items = items.max(c);
+    }
+    (items, vmax, dmax)
+}
+
+#[test]
+fn farm_drops_probe() {
+    for (name, perf, fused) in [
+        ("off", MobPerf::OFF, false),
+        ("fused", MobPerf::OFF, true),
+        ("cap", MobPerf { dormant: false, push_cap: true }, true),
+        ("dormant", MobPerf { dormant: true, push_cap: false }, true),
+        ("both", MobPerf::ON, true),
+    ] {
+        for n in [20usize, 100] {
+            let r = drops(n, perf, fused, 80);
+            eprintln!("PROBE {name} n={n}: items {} vmax {:.3} dmax {:.3}", r.0, r.1, r.2);
+        }
+    }
+}
