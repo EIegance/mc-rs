@@ -792,12 +792,14 @@ mod tests {
         for (i, p) in planes.iter_mut().enumerate() {
             *p = [i as f32, 1.0 + i as f32, 2.0, 3.5];
         }
-        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1, buckets: 7..13 };
+        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1, buckets: 7..13, table_scan: true };
         let b = c.to_bytes();
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(b.len(), 160);
         assert_eq!(f32::from_bits(w(4 * 2 + 1)), 3.0, "plane 2, y");
         assert_eq!(f32::from_bits(w(23)), 3.5);
+        // (the w of `cam_frac`, word 31, says the list is a bitmap over the table slots)
+        assert_eq!(w(31), 1);
         assert_eq!((w(24) as i32, w(25), w(26), w(27)), (-3, 4, 5, 7 | 13 << 8), "the camera, then the bucket range in w");
         assert_eq!(f32::from_bits(w(29)), 0.5);
         assert_eq!((f32::from_bits(w(32)), f32::from_bits(w(34)), f32::from_bits(w(35))), (1.0, 3.0, 1.0), "the eye, then w = 1 for the back-facing test");

@@ -773,6 +773,7 @@ mod tests {
             index_quads: 9,
             layer: 0,
             buckets: 0..13,
+            table_scan: false,
         };
         let mut clip = [0.0f32; 16];
         clip[0] = 2.5;
