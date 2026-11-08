@@ -28,6 +28,9 @@ def main():
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--keep-target", action="store_true")
     ap.add_argument("--only", default="", help="spots to run (space separated; the set-up always runs)")
+    ap.add_argument("--diff", default="", help="screens scenes for entity_skip_diff.py (space separated), run before the spots")
+    ap.add_argument("--diff-n", type=int, default=200)
+    ap.add_argument("--no-spots", action="store_true", help="only the diff")
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
     sha = remote.snapshot_commit()
@@ -36,8 +39,11 @@ def main():
     env = " ".join(shlex.quote(e) for e in a.env)
     pre = f"export FARM_ONLY={shlex.quote(a.only)}\n"
     runs = [pre]
+    if a.diff:
+        runs.append(f"MC_BE_MEMO_CHECK=1 xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+                    f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/cullfarm-diff-{name}.txt")
     labels = []
-    for l in a.labels:
+    for l in ([] if a.no_spots else a.labels):
         label, _, kv = l.partition("@")
         own = " ".join(shlex.quote(x) for x in kv.split(",") if x)
         labels.append(label)
@@ -48,6 +54,9 @@ def main():
     job, rc = remote.run(a.vm, "cull", name, sha, body)
     out = remote.REPORTS
     out.mkdir(parents=True, exist_ok=True)
+    if a.diff:
+        remote.scp_from(a.vm, f"mcwt/reports/cullfarm-diff-{name}.txt", out / f"cullfarm-diff-{name}.txt")
+        print(f"[cull] {out / f'cullfarm-diff-{name}.txt'}")
     for l in labels:
         try:
             remote.scp_from(a.vm, f"mcwt/cull-farm/{l}/summary.txt", out / f"cullfarm-{l}.txt")
