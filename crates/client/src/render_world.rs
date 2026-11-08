@@ -728,6 +728,8 @@ pub struct WorldRenderer {
     sy_count: i32,
     /// `chunks`, indexed `(z * sy_count + y) * count_x + x` (y counted from `sy_min`).
     slots: Vec<Slot>,
+    /// GP-4 T-1: `slots[i].lists[0]` by slot, as a dense array (what the opaque pass of a sink that wants a bitmap reads: no slot is touched for it).
+    slot_id0: Vec<u32>,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
     /// PERF-STREAM: the sort's scratch (each slot's distance, the merge buffer), kept between sorts.
@@ -833,6 +835,7 @@ impl WorldRenderer {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            slot_id0: Vec::new(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -901,6 +904,7 @@ impl WorldRenderer {
         self.count_z = self.count_x;
         let n = (self.count_x * self.sy_count * self.count_z) as usize;
         self.slots.clear();
+        self.slot_id0.clear();
         self.listed.valid = false;
         self.anim_slots.valid = false;
         for i in 0..n as i32 {
@@ -981,6 +985,10 @@ impl WorldRenderer {
     fn refresh_slot_to(&mut self, i: usize, new: [u32; 2], key: Option<(i32, i32, i32)>) {
         let old = self.slots[i].lists;
         self.slots[i].lists = new;
+        if self.slot_id0.len() <= i {
+            self.slot_id0.resize(self.slots.len().max(i + 1), 0);
+        }
+        self.slot_id0[i] = new[0];
         if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
         }
@@ -1747,7 +1755,32 @@ impl WorldRenderer {
         let ring = self.ring_test.clone().or_else(crate::lod_ring::current);
         #[cfg(not(test))]
         let ring = crate::lod_ring::current();
-        for &s in order {
+        // GP-4 T-1: the opaque pass for a sink that wants a bitmap, with the visible bitmap, no ring and no fog culling: the sections to draw are the visible slots
+        // with a list that the graph's walk reached, so the loop reads the dense ids and the walk's flags and never a slot (a cache miss each) unless the graph
+        // asks for one (an untouched section's spill)
+        if by_mask && fast && ring.is_none() && self.fog_cull.is_none() && self.slot_id0.len() == self.slots.len() {
+            for &s in order {
+                if self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
+                    continue;
+                }
+                let list = self.slot_id0[s];
+                if list == 0 {
+                    continue;
+                }
+                let ghost = use_graph && !self.graph_drawn(s);
+                graph_culled += u64::from(ghost);
+                listed += 1;
+                if !ghost {
+                    let (word, bit) = ((list >> 5) as usize, list & 31);
+                    if id_mask.len() <= word {
+                        id_mask.resize(word + 1, 0);
+                    }
+                    id_mask[word] |= 1 << bit;
+                }
+            }
+        }
+        let general: &[usize] = if by_mask && fast && ring.is_none() && self.fog_cull.is_none() && self.slot_id0.len() == self.slots.len() { &[] } else { order };
+        for &s in general {
             if fast && self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
                 continue;
             }
@@ -2740,6 +2773,7 @@ mod tests {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            slot_id0: Vec::new(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -3112,6 +3146,31 @@ mod tests {
             want.push(seen[0].2.len());
         }
         assert!(want[0] >= 4 && want[1] < want[0], "the ring takes columns out of both: {want:?}");
+        // the same with the visible bitmap of `prepare_visibility` (no ring: the loop that reads the dense ids and no slot), as the game runs it
+        r.ring_test = None;
+        let column = |x: i32, z: i32, y0: i32, n: i32| -> Option<u64> { Some((0..n).filter(|&i| visible((x, y0 + i, z))).fold(0u64, |m, i| m | 1 << i)) };
+        let mut epoch = 10;
+        let mut pass = |r: &mut WorldRenderer, by_mask: bool| {
+            epoch += 1;
+            r.prepare_visibility(epoch, 0, None, &visible, &column);
+            sink.mask.set(by_mask);
+            sink.seen.borrow_mut().clear();
+            let n = r.render_pass(cam, cam, 0, 0, &visible);
+            let seen = sink.seen.borrow().clone();
+            assert_eq!((seen.len(), seen[0].1), (1, by_mask));
+            (n, seen[0].2.clone())
+        };
+        let (n_list, ids_list) = pass(&mut r, false);
+        let (n_mask, ids_mask) = pass(&mut r, true);
+        assert_eq!((n_mask, &ids_mask), (n_list, &ids_list), "with the bitmap of visible sections");
+        assert!(ids_list.len() >= 4);
+        // (a slot that lost its list is skipped by the dense ids as it is by the slot's)
+        r.sections.remove(&(3, 4, 0));
+        r.replace_slot_of((3, 4, 0));
+        let (n_list, ids_list) = pass(&mut r, false);
+        let (n_mask, ids_mask) = pass(&mut r, true);
+        assert_eq!((n_mask, &ids_mask), (n_list, &ids_list), "after a section went");
+        assert!(ids_list.len() >= 3);
     }
 
     /// A sink that wants the view: records what a pass carried.
