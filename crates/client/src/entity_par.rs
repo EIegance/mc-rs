@@ -222,7 +222,8 @@ pub fn eligible(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         _ => return false,
     };
     // (nothing in the hand and no helmet: those are drawn as items, with the game's context)
-    l.equipment[0].is_none() && l.equipment[4].is_none() && crate::occlusion::skip_safe(e, target)
+    // (a burning mob draws its flames with the game's context: the block atlas and its tesselator)
+    l.equipment[0].is_none() && l.equipment[4].is_none() && !crate::entity_render::is_on_fire(e) && crate::occlusion::skip_safe(e, target)
 }
 
 /// What a frame's jobs read of the game (the pointers stay valid until the [`Frame`] is dropped).
@@ -265,4 +266,82 @@ impl Frame {
         false
     }
     pub fn flush(&self, _: &mut Ctx, _: &crate::entity_render::View) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entity(line: &str) -> mc_core::entity::Entity {
+        use crate::scene_entities::{make, pin, Spec};
+        let mut w = mc_core::world::World::new(true);
+        for cx in 0..4 {
+            for cz in 0..4 {
+                w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let s = Spec::parse(1, line);
+        let mut e = make(&mut w, &s);
+        pin(&mut e, &s);
+        e
+    }
+
+    #[test]
+    fn only_plain_mobs_go_to_the_workers() {
+        for line in ["zombie 10 64 10", "skeleton 10 64 10", "creeper 10 64 10", "spider 10 64 10", "pig 10 64 10", "cow 10 64 10", "sheep 10 64 10", "chicken 10 64 10", "villager 10 64 10", "wolf 10 64 10", "bat 10 64 10"] {
+            assert!(eligible(&entity(line), None), "{line} is drawn by a worker");
+        }
+        for line in [
+            "enderman 10 64 10 block=2",  // the renderer's shared Random
+            "slime 10 64 10 size=2",      // leaves GL_NORMALIZE on
+            "horse 10 64 10",             // keeps animation tracks
+            "wither 10 64 10",            // the boss bar
+            "player 10 64 10",            // the skin and the cape
+            "pig 10 64 10 cname=Wilbur",  // a name tag
+            "bat 10 64 10 roosting=1",    // leaves the wings' angle to the bats drawn after it
+            "zombie 10 64 10 burning=1",  // the flames use the game's atlas and tesselator
+            "item 10 64 10 id=1 count=1", // not a mob
+        ] {
+            let e = entity(line);
+            assert!(!eligible(&e, None), "{line} is drawn by the frame's thread");
+        }
+        // the entity the view ray points at keeps its name tag
+        let z = entity("zombie 10 64 10");
+        assert!(!eligible(&z, Some(z.base().id)));
+        assert!(eligible(&z, Some(z.base().id + 1)));
+        // what a mob holds is drawn as an item, with the game's context
+        let mut held = entity("zombie 10 64 10");
+        if let mc_core::entity::Entity::PathMob(m) = &mut held {
+            m.living.equipment[0] = Some(mc_core::item::ItemStack::new(261, 1, 0));
+        }
+        assert!(!eligible(&held, None));
+        let mut helmet = entity("zombie 10 64 10");
+        if let mc_core::entity::Entity::PathMob(m) = &mut helmet {
+            m.living.equipment[4] = Some(mc_core::item::ItemStack::new(86, 1, 0));
+        }
+        assert!(!eligible(&helmet, None));
+    }
+
+    #[test]
+    fn a_side_context_notes_its_binds_and_values() {
+        // (no emulator in this test: the places are noted in the lists, which is what the frame's thread reads at them)
+        let mut sc = SideCtx::default();
+        let mut ec = Ec::Side(&mut sc);
+        assert!(ec.is_side() && ec.look().is_none());
+        ec.bind("textures/entity/zombie/zombie.png");
+        ec.bind("textures/misc/shadow.png");
+        ec.mark_flight(15728880);
+        assert_eq!(sc.strs, ["textures/entity/zombie/zombie.png", "textures/misc/shadow.png"]);
+        assert_eq!(sc.vals, [15728880]);
+    }
+
+    #[test]
+    fn the_game_context_is_asked_of_a_side_context_by_an_unwind() {
+        let mut sc = SideCtx::default();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut ec = Ec::Side(&mut sc);
+            let _ = ec.full();
+        }));
+        assert!(r.is_err(), "a recording has no game context to give");
+    }
 }
