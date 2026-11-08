@@ -334,7 +334,7 @@ pub static SETTINGS: &[Setting] = &[
     // DEEP-EXPOSED-VIEW: the client tells the server (a 2-byte message on MCRS|Proto2) and draws what comes
     tog("deep_view", Details, "Deep View", "on", Live)
         .env(&["MC_GFX_DEEP_VIEW"])
-        .hint("Looking down a hole through the bedrock draws the Deep below it. Off leaves the dark floor there (and the server sends no Deep to a player above it).")
+        .hint("Looking down a hole through the bedrock draws the Deep below it; off leaves a dark floor there.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     // ---- Video > Fixes ----
     tog("slab_shading_fix", Fixes, "Slab Shading Fix", "off", Live)

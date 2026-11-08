@@ -1424,6 +1424,10 @@ impl MeshQueue {
     }
 
     fn notify_band_sections_inner(&mut self, cx: i32, cz: i32, mask: u64) {
+        // (a world without bands: the index wraps, a band section would mark one of the core's)
+        if self.sy_min >= 0 && self.sy_count <= 16 {
+            return;
+        }
         let (x0, z0) = (cx * 16, cz * 16);
         // (a run of neighbouring sections is one region)
         let mut i = 0;
