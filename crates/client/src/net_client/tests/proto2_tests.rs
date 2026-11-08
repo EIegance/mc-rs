@@ -506,7 +506,7 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
                     let w = &mut g.server.host.server.world;
                     // the shaft: 3 x 3 at (7..=9, 7..=9), from the sky down to y -20, a stone floor under it
                     for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
-                        for y in (-20..=140).rev() {
+                        for y in (-20..=310).rev() {
                             w.set_block_with_metadata(x, y, z, 0, 0, 3);
                         }
                         w.set_block_with_metadata(x, -21, z, STONE, 0, 3);
@@ -524,7 +524,7 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
                 if hole && ask {
                     assert!(g.client_has_section(-2) && g.client_block(8, -21, 8) == STONE, "the shaft's floor is there");
                     assert!(neighbour, "the column next to the shaft's has its sections too (a wall may stand in it)");
-                    assert!(!g.client_has_section(-5), "not the whole Deep: only to one section under the floor");
+                    assert!(!g.client_has_section(-4), "not the whole Deep: only to one section under the floor");
                     // the opening closes: the sections go
                     {
                         let w = &mut g.server.host.server.world;
