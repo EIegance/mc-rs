@@ -3534,7 +3534,7 @@ mod tests {
                 for e in std::mem::take(&mut events) {
                     match e {
                         Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) | Event::ChunkUpdated(x, z, _) => self.mesh.notify_chunk(x, z),
-                        Event::BandsLoaded(x, z) => self.mesh.notify_bands(x, z),
+                        Event::BandsLoaded(x, z, mask) => self.mesh.notify_band_sections(x, z, mask),
                         Event::BiomesLoaded(x, z) => self.mesh.notify_chunk(x, z),
                         Event::DustChanged(x, y, z) => self.mesh.notify_position(x, y, z),
                         Event::Respawn { dimension, difficulty, .. } => {
