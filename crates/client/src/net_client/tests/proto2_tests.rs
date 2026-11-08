@@ -23,9 +23,13 @@ impl Game {
     /// A world of the given bounds (`None`: vanilla), a client that does (not) list the v2 channel, logged in. Stone platforms at y 299 and
     /// -52 around (8, 8) are written into the server's world before the player joins.
     fn open(tmp: &std::path::Path, bounds: Option<WorldBounds>, proto2_off: bool) -> Game {
+        Game::open_view(tmp, bounds, proto2_off, 3)
+    }
+
+    fn open_view(tmp: &std::path::Path, bounds: Option<WorldBounds>, proto2_off: bool, view: i32) -> Game {
         let pipe = MemoryPipe::new();
         let mut cfg = host_config(tmp);
-        cfg.view_distance = 3;
+        cfg.view_distance = view;
         cfg.worldgen = Some("vanilla".into());
         cfg.worldgen_bounds = bounds;
         let mut server = IntegratedServer::open(IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
@@ -546,6 +550,48 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
             assert_eq!(counts[0], counts[3], "no opening, no extra band packet: {counts:?}");
             assert!(counts[2] > counts[0], "the opening cost its sections: {counts:?}");
             assert!(counts[2] - counts[1] <= 27, "a few packets: the sections under the opening, {counts:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-SLOW-CHUNKS: a fast fall from y 80 to y -60 (4 blocks a tick, as `/tp` steps) and the ticks the far Deep takes to arrive after the landing, with
+/// the window of before (`legacy_window`: 8 columns a tick, the far ring only below y -16) and now (16 a tick, the ring started by the fall).
+#[test]
+fn a_fast_fall_into_the_deep_has_the_far_deep_sooner() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut ticks = Vec::new();
+            for legacy in [true, false] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open_view(tmp.path(), Some(WorldBounds::TALL), false, 8);
+                g.server.host.server.world.set_deep_fill(mc_core::world::DeepFill::Stone);
+                g.tp(80);
+                g.run(60);
+                g.server.host.server.net().players[0].v2.legacy_window = legacy;
+                let deep_columns = |g: &Game| g.world.chunk_map().values().filter(|c| c.section_at(-4 << 4).is_some()).count();
+                assert!(deep_columns(&g) < 30, "the surface player has only the near Deep: {}", deep_columns(&g));
+                // the fall: a /tp a tick, 4 blocks each
+                let mut y = 80;
+                while y > -60 {
+                    y -= 4;
+                    g.remote.send_chat(&format!("/tp McLocal 8 {y} 8"));
+                    g.run(1);
+                }
+                let loaded = g.world.chunk_map().len();
+                let mut waited = 0;
+                while deep_columns(&g) + 4 < loaded && waited < 400 {
+                    g.run(1);
+                    waited += 1;
+                }
+                eprintln!("[fall] legacy {legacy}: {} of {loaded} columns have the Deep {waited} ticks after the landing", deep_columns(&g));
+                assert!(waited < 400, "the whole ring arrives");
+                ticks.push(waited);
+                g.finish();
+            }
+            assert!(ticks[1] < ticks[0], "the far Deep is there sooner after the fall (before {} ticks, now {}): {ticks:?}", ticks[0], ticks[1]);
         })
         .unwrap()
         .join()
