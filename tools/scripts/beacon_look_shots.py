@@ -80,7 +80,7 @@ def main():
         scene = game / "scene.txt"
         scene.write_text(f"seed=1\nx={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\ntime=6000\nweather=clear\nwait=200\npartial={a.partial}\n", encoding="utf-8")
         png_out = out / f"{a.tag}{view}_{a.renderer}_p{a.partial}.png"
-        env = {**os.environ, "MC_NO_FOCUS": "1", "MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1", **extra}
+        env = {**os.environ, "MC_NO_FOCUS": "1", "MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1", **({"MC_SCENE_WORLD_TIME": a.world_time} if a.world_time else {}), **extra}
         cmd = [a.exe, "--jar", a.jar, "--gameDir", str(game), "--scene", str(scene), "--screenshot", str(png_out), "--width", "854", "--height", "480"]
         r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         (out / f"{a.tag}{view}_{a.renderer}.log").write_text(r.stdout, encoding="utf-8")
