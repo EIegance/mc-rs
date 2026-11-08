@@ -47,7 +47,8 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                         e.overlay = Some(format!("Now playing: C418 - {r}"));
                     }
                     // (the one record stream: a Custom Disc that played is replaced or stopped too)
-                    crate::custom_disc::record_event();
+                    // (JUKEBOX-MULTI: only the disc of this jukebox)
+                    crate::custom_disc::record_event(e.multi_records().then_some((x, y, z)));
                     e.play_record(rec, x as f32, y as f32, z as f32);
                 }
                 1007 => at(e, c, "mob.ghast.charge", 10.0, spread(rng)),
@@ -104,6 +105,9 @@ impl Game {
         // (DIRECTIONAL-MUSIC: live, mid-song)
         let directional = crate::ext_options::directional_music();
         sound::with(|e| e.set_directional_music(directional));
+        // (JUKEBOX-MULTI: live; a switch stops the record that plays)
+        let multi = crate::backport::jukebox_multi();
+        sound::with(|e| e.set_multi_records(multi));
         let camera = self.pos;
         let in_world = self.world.is_some();
         let events: Vec<EntityEvent> = match self.world.as_mut() {
@@ -140,6 +144,14 @@ impl Game {
                 }
             }
         });
+        if multi {
+            // a jukebox whose chunk went (view distance, a dimension change) stops its own record; the server's disc entry for it is closed too
+            let world = self.world.as_ref();
+            let gone = sound::with(|e| e.records_chunks(|k| world.is_some_and(|w| w.chunk(k.0 >> 4, k.2 >> 4).is_some()))).unwrap_or_default();
+            for k in gone {
+                crate::custom_disc::stop(k);
+            }
+        }
         self.take_record_overlay();
     }
 

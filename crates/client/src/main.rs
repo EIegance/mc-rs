@@ -194,6 +194,7 @@ mod book_screen;
 mod sign_screen;
 mod command_block_screen;
 mod sleep_screen;
+mod record_table;
 mod sound;
 mod sound_category;
 mod sound_mixer;

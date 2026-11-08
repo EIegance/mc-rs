@@ -46,6 +46,11 @@ pub fn witch_sounds() -> bool {
     current().is(Feature::WitchSounds)
 }
 
+/// Whether every jukebox plays its own record (`bp_jukebox_multi`, live: read each tick by the sound system).
+pub fn jukebox_multi() -> bool {
+    current().is(Feature::JukeboxMulti)
+}
+
 /// Whether stained glass tints a beacon's beam (`bp_beacon_tint`, live: read when a beam is drawn).
 pub fn beacon_tint() -> bool {
     current().is(Feature::BeaconTint)

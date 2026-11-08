@@ -456,13 +456,13 @@ pub fn pump(art: &mut ArtClient) {
 // ---------------------------------------------------------------------------------------------------------------- playback
 
 struct Playback {
-    /// The disc waiting for its file: the message and when it came.
-    pending: Option<(PlayDisc, Instant)>,
-    /// The jukebox whose disc plays.
-    current: Option<(i32, i32, i32)>,
+    /// The discs waiting for their file: the message and when it came. One, or (JUKEBOX-MULTI) one per jukebox.
+    pending: Vec<(PlayDisc, Instant)>,
+    /// The jukeboxes whose disc plays. One, or (JUKEBOX-MULTI) several.
+    current: Vec<(i32, i32, i32)>,
 }
 
-static PLAYBACK: Mutex<Playback> = Mutex::new(Playback { pending: None, current: None });
+static PLAYBACK: Mutex<Playback> = Mutex::new(Playback { pending: Vec::new(), current: Vec::new() });
 
 fn playback<R>(f: impl FnOnce(&mut Playback) -> R) -> R {
     f(&mut PLAYBACK.lock().unwrap_or_else(|e| e.into_inner()))
@@ -471,8 +471,8 @@ fn playback<R>(f: impl FnOnce(&mut Playback) -> R) -> R {
 /// A new connection: nothing plays or waits, the lathe forgets the old server.
 pub fn new_connection() {
     playback(|p| {
-        p.pending = None;
-        p.current = None;
+        p.pending.clear();
+        p.current.clear();
     });
     lathe(|l| {
         l.hello = None;
@@ -527,14 +527,12 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
         }),
         ArtEvent::PlayDisc(p) => {
             let hash = p.hash;
-            playback(|pb| {
-                pb.pending = Some((p, Instant::now()));
-            });
+            disc_offered(p, crate::backport::jukebox_multi());
             // (a file in the cache answers at once with `Ready`, handled with the next events)
             art.want(hash, Kind::Disc);
         }
         ArtEvent::Ready { hash, kind: Kind::Disc } => {
-            if let Some(s) = ready(art.cache().dir(), hash) {
+            for s in ready(art.cache().dir(), hash, crate::backport::jukebox_multi()) {
                 crate::sound::with(|e| e.play_custom_record(&s.file, s.pos.0 as f32, s.pos.1 as f32, s.pos.2 as f32, s.at, s.seconds, &s.title));
             }
         }
@@ -544,43 +542,68 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
             }
         }
         ArtEvent::Missing(h) | ArtEvent::Removed(h) | ArtEvent::Damaged(h) => playback(|pb| {
-            if pb.pending.as_ref().is_some_and(|(p, _)| p.hash == h) {
-                pb.pending = None;
-            }
+            pb.pending.retain(|(p, _)| p.hash != h);
         }),
         _ => {}
     }
 }
 
-/// The file of the waiting disc `hash` is ready: what to play (and it is the current one now); `None` when nothing waits for it or the song is over.
-pub fn ready(cache_dir: &Path, hash: Hash) -> Option<Start> {
+/// The server says a Custom Disc plays (`PlayDisc`): it waits for its file. With one record stream (`multi` false) it takes the place of any other that waits;
+/// with several (JUKEBOX-MULTI) only the one waiting for the same jukebox is replaced.
+pub fn disc_offered(p: PlayDisc, multi: bool) {
     playback(|pb| {
-        let (p, when) = pb.pending.take_if(|(p, _)| p.hash == hash)?;
-        let at = start_at(&p, when.elapsed())?;
-        pb.current = Some((p.x, p.y, p.z));
-        Some(Start { file: disc_path(cache_dir, &hash), pos: (p.x, p.y, p.z), at, seconds: p.seconds as f64, title: p.title })
-    })
-}
-
-/// A vanilla record event (world event 1005) took the record stream: no Custom Disc plays any more, and none waits.
-pub fn record_event() {
-    playback(|pb| {
-        pb.current = None;
-        pb.pending = None;
+        if multi {
+            pb.pending.retain(|(q, _)| (q.x, q.y, q.z) != (p.x, p.y, p.z));
+        } else {
+            pb.pending.clear();
+        }
+        pb.pending.push((p, Instant::now()));
     });
 }
 
-/// `StopDisc` at `pos`: true when the disc of that jukebox plays here (the record stream is to stop); a disc still waiting for its file is forgotten.
+/// The file of the waiting disc `hash` is ready: what to play (each of them is a current one now: a disc that waits in several jukeboxes starts in all of them);
+/// nothing when none waits for it or its song is over. With one record stream (`multi` false) a new one replaces the one that played.
+pub fn ready(cache_dir: &Path, hash: Hash, multi: bool) -> Vec<Start> {
+    playback(|pb| {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.pending).into_iter().partition(|(p, _)| p.hash == hash);
+        pb.pending = rest;
+        let mut out = Vec::new();
+        for (p, when) in mine {
+            let Some(at) = start_at(&p, when.elapsed()) else { continue };
+            let pos = (p.x, p.y, p.z);
+            if !multi {
+                pb.current.clear();
+            }
+            pb.current.retain(|c| *c != pos);
+            pb.current.push(pos);
+            out.push(Start { file: disc_path(cache_dir, &hash), pos, at, seconds: p.seconds as f64, title: p.title });
+        }
+        out
+    })
+}
+
+/// A vanilla record event (world event 1005) took a record stream. `None` (one stream): no Custom Disc plays any more, and none waits. `Some(pos)` (JUKEBOX-MULTI):
+/// the disc of that jukebox is replaced or taken out, the others go on.
+pub fn record_event(at: Option<(i32, i32, i32)>) {
+    playback(|pb| match at {
+        None => {
+            pb.current.clear();
+            pb.pending.clear();
+        }
+        Some(pos) => {
+            pb.current.retain(|c| *c != pos);
+            pb.pending.retain(|(p, _)| (p.x, p.y, p.z) != pos);
+        }
+    });
+}
+
+/// `StopDisc` at `pos`: true when the disc of that jukebox plays here (its record stream is to stop); a disc still waiting for its file is forgotten.
 pub fn stop(pos: (i32, i32, i32)) -> bool {
     playback(|pb| {
-        if pb.pending.as_ref().is_some_and(|(p, _)| (p.x, p.y, p.z) == pos) {
-            pb.pending = None;
-        }
-        if pb.current == Some(pos) {
-            pb.current = None;
-            return true;
-        }
-        false
+        pb.pending.retain(|(p, _)| (p.x, p.y, p.z) != pos);
+        let n = pb.current.len();
+        pb.current.retain(|c| *c != pos);
+        pb.current.len() != n
     })
 }
 
@@ -611,20 +634,64 @@ mod tests {
         let _g = turn();
         new_connection();
         let dir = Path::new("cache");
-        playback(|pb| pb.pending = Some((play(2_000, 30), Instant::now())));
-        assert!(ready(dir, [8; 32]).is_none(), "another file");
-        let s = ready(dir, [7; 32]).expect("its file");
+        playback(|pb| pb.pending = vec![(play(2_000, 30), Instant::now())]);
+        assert!(ready(dir, [8; 32], false).is_empty(), "another file");
+        let mut got = ready(dir, [7; 32], false);
+        assert_eq!(got.len(), 1);
+        let s = got.pop().expect("its file");
         assert_eq!((s.pos, s.title.as_str()), ((1, 64, -3), "Song"));
         assert!(s.at >= 2.0 && s.at < 3.0);
         assert_eq!(s.file, dir.join(format!("{}.ogg", "07".repeat(32))));
-        assert!(ready(dir, [7; 32]).is_none(), "once");
+        assert!(ready(dir, [7; 32], false).is_empty(), "once");
         assert!(!stop((9, 9, 9)), "another jukebox");
         assert!(stop((1, 64, -3)));
         assert!(!stop((1, 64, -3)));
         // a stop while the file is still on its way: nothing plays when it arrives
-        playback(|pb| pb.pending = Some((play(0, 30), Instant::now())));
+        playback(|pb| pb.pending = vec![(play(0, 30), Instant::now())]);
         assert!(!stop((1, 64, -3)));
-        assert!(ready(dir, [7; 32]).is_none());
+        assert!(ready(dir, [7; 32], false).is_empty());
+    }
+
+    fn play_at(x: i32, hash: u8) -> PlayDisc {
+        PlayDisc { x, y: 64, z: 0, hash: [hash; 32], seconds: 60, at_ms: 0, title: "S".into() }
+    }
+
+    /// JUKEBOX-MULTI: discs in several jukeboxes wait and play side by side; a stop, an eject or a replacement touches that jukebox only. With one stream
+    /// (switch off) the newest disc takes the place of the others, as before.
+    #[test]
+    fn several_discs_play_side_by_side_and_stop_one_by_one() {
+        let _g = turn();
+        new_connection();
+        let dir = Path::new("cache");
+        // two jukeboxes, one disc (the same file twice) and another disc
+        disc_offered(play_at(0, 1), true);
+        disc_offered(play_at(1, 1), true);
+        disc_offered(play_at(2, 2), true);
+        let two = ready(dir, [1; 32], true);
+        assert_eq!(two.iter().map(|s| s.pos.0).collect::<Vec<_>>(), vec![0, 1], "one file ready: both jukeboxes that wait for it start");
+        let three = ready(dir, [2; 32], true);
+        assert_eq!(three.len(), 1);
+        assert!(stop((1, 64, 0)), "the second jukebox's disc stops");
+        assert!(!stop((1, 64, 0)));
+        assert!(stop((0, 64, 0)) && stop((2, 64, 0)), "the others played until their own stop");
+        // a replacement and a vanilla record in one jukebox leave the others alone
+        disc_offered(play_at(5, 3), true);
+        disc_offered(play_at(6, 3), true);
+        disc_offered(play_at(5, 4), true);
+        record_event(Some((6, 64, 0)));
+        let mut waiting: Vec<(i32, u8)> = playback(|pb| pb.pending.iter().map(|(p, _)| (p.x, p.hash[0])).collect());
+        waiting.sort();
+        assert_eq!(waiting, vec![(5, 4)], "the jukebox 5 now waits for its newer disc, 6 was taken by a vanilla record");
+        // one stream: the newest disc replaces the waiting ones, and a record event clears everything
+        new_connection();
+        disc_offered(play_at(0, 1), false);
+        disc_offered(play_at(1, 1), false);
+        assert_eq!(ready(dir, [1; 32], false).len(), 1);
+        assert!(!stop((0, 64, 0)) && stop((1, 64, 0)));
+        disc_offered(play_at(0, 1), false);
+        let _ = ready(dir, [1; 32], false);
+        record_event(None);
+        assert!(!stop((0, 64, 0)), "a vanilla record took the one stream");
     }
 
     #[test]

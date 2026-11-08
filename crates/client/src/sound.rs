@@ -13,6 +13,8 @@
 
 use crate::sound_category::{category_of, Category, Mix};
 use mc_jvm::JavaRandom;
+pub use crate::record_table::RecKey;
+use crate::record_table::RecordTable;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
@@ -63,6 +65,26 @@ pub trait Output: Send {
     /// DIRECTIONAL-MUSIC: the record stream is positioned in 3D (panned by direction, a stereo record mixed down to mono) while `on`; off it plays as it
     /// always did. Takes effect on the voice that plays, without restarting it.
     fn set_directional_records(&mut self, _on: bool) {}
+    /// JUKEBOX-MULTI: a record stream of its own for the jukebox `key` (the one that played there is replaced, the others go on). The defaults are the one
+    /// vanilla record stream: a new record stops whatever plays.
+    fn play_record_at(&mut self, _key: RecKey, v: NewVoice) {
+        self.stop(Kind::Record);
+        self.play(v);
+    }
+    /// JUKEBOX-MULTI: the record of jukebox `key` stops.
+    fn stop_record_at(&mut self, _key: RecKey) {
+        self.stop(Kind::Record);
+    }
+    /// JUKEBOX-MULTI: whether the record of jukebox `key` plays (or is being decoded).
+    fn record_at_playing(&self, _key: RecKey) -> bool {
+        self.playing(Kind::Record)
+    }
+    /// JUKEBOX-MULTI: the record of jukebox `key` is silent (not among the nearest) or sounds again; it goes on either way.
+    fn mute_record_at(&mut self, _key: RecKey, _muted: bool) {}
+    /// JUKEBOX-MULTI: the gain of the record of jukebox `key`.
+    fn set_record_gain_at(&mut self, _key: RecKey, gain: f32) {
+        self.set_gain(Kind::Record, gain);
+    }
     fn sfx_voices(&self) -> usize;
     /// A looping source of an entity (`SoundEngine.play(id, entity, ...)`), named by the entity's network id.
     fn play_loop(&mut self, key: i32, v: NewVoice);
@@ -101,6 +123,8 @@ pub struct NullOutput {
     pub loops_paused: bool,
     /// DIRECTIONAL-MUSIC: the last [`Output::set_directional_records`].
     pub directional_records: bool,
+    /// JUKEBOX-MULTI: the record streams of the jukeboxes: key -> (gain, muted).
+    pub records: BTreeMap<RecKey, (f32, bool)>,
 }
 
 impl Output for NullOutput {
@@ -118,6 +142,9 @@ impl Output for NullOutput {
     }
     fn stop(&mut self, kind: Kind) {
         self.playing_kinds.retain(|k| *k != kind);
+        if kind == Kind::Record {
+            self.records.clear();
+        }
     }
     fn set_gain(&mut self, _kind: Kind, _gain: f32) {}
     fn set_listener(&mut self, l: Listener) {
@@ -125,6 +152,31 @@ impl Output for NullOutput {
     }
     fn set_directional_records(&mut self, on: bool) {
         self.directional_records = on;
+    }
+    fn play_record_at(&mut self, key: RecKey, v: NewVoice) {
+        self.records.insert(key, (v.gain, false));
+        if !self.playing_kinds.contains(&Kind::Record) {
+            self.playing_kinds.push(Kind::Record);
+        }
+    }
+    fn stop_record_at(&mut self, key: RecKey) {
+        self.records.remove(&key);
+        if self.records.is_empty() {
+            self.playing_kinds.retain(|k| *k != Kind::Record);
+        }
+    }
+    fn record_at_playing(&self, key: RecKey) -> bool {
+        self.records.contains_key(&key)
+    }
+    fn mute_record_at(&mut self, key: RecKey, muted: bool) {
+        if let Some(r) = self.records.get_mut(&key) {
+            r.1 = muted;
+        }
+    }
+    fn set_record_gain_at(&mut self, key: RecKey, gain: f32) {
+        if let Some(r) = self.records.get_mut(&key) {
+            r.0 = gain;
+        }
     }
     fn sfx_voices(&self) -> usize {
         0
@@ -274,7 +326,14 @@ pub struct SoundEngine {
     /// DIRECTIONAL-MUSIC (`directional_music`, default off): the jukebox's record (vanilla or custom) is positioned in 3D. The place of the jukebox is in the
     /// record's voice (`spatial`) and the listener is updated every frame, so toggling it moves the sound without restarting the song.
     directional_music: bool,
+    /// JUKEBOX-MULTI (`bp_jukebox_multi`, live, read each tick by the game): every jukebox has its own record stream and `recs` knows them; off, the one vanilla
+    /// stream. A switch while a record plays stops it (the next disc starts in the new mode).
+    multi: bool,
+    recs: RecordTable,
 }
+
+/// The key of the Disc Lathe's preview among the record streams while [`SoundEngine::multi`] is on (no jukebox has this cell).
+const PREVIEW_KEY: RecKey = (i32::MIN, i32::MIN, i32::MIN);
 
 /// A Custom Disc in a jukebox, as the engine remembers it.
 struct CustomRec {
@@ -360,6 +419,8 @@ impl SoundEngine {
             custom: None,
             previewing: false,
             directional_music: false,
+            multi: false,
+            recs: RecordTable::default(),
         }
     }
 
@@ -434,9 +495,68 @@ impl SoundEngine {
         }
     }
 
+    /// JUKEBOX-MULTI: turns the several record streams on or off (read each tick by the game). A change stops the record that plays: no mixed state.
+    pub fn set_multi_records(&mut self, on: bool) {
+        if self.multi != on {
+            self.stop_all_records();
+            self.multi = on;
+        }
+    }
+
+    pub fn multi_records(&self) -> bool {
+        self.multi
+    }
+
+    /// Every record stops (the world changed, or the mode did): the vanilla stream, a Custom Disc, the streams of the jukeboxes.
+    pub fn stop_all_records(&mut self) {
+        self.custom = None;
+        self.previewing = false;
+        self.recs.clear();
+        if self.out.playing(Kind::Record) {
+            self.out.stop(Kind::Record);
+        }
+    }
+
+    /// JUKEBOX-MULTI: the cells of the jukeboxes whose record is known here (the game stops those whose chunk is gone).
+    pub fn record_keys(&self) -> Vec<RecKey> {
+        self.recs.keys()
+    }
+
+    /// JUKEBOX-MULTI, each tick: the records whose jukebox's chunk went (`loaded` says whether the chunk of a cell is there) stop. Returns their cells.
+    pub fn records_chunks(&mut self, loaded: impl Fn(RecKey) -> bool) -> Vec<RecKey> {
+        let gone = self.recs.chunk_check(loaded);
+        for k in &gone {
+            self.out.stop_record_at(*k);
+        }
+        gone
+    }
+
+    /// JUKEBOX-MULTI: the record of one jukebox stops (its disc came out, the jukebox broke, its chunk went, the server said so).
+    pub fn stop_record_at(&mut self, key: RecKey) {
+        self.recs.remove(key);
+        self.out.stop_record_at(key);
+    }
+
+    /// JUKEBOX-MULTI, each frame with the listener's place: the streams that ended leave the table, and the nearest [`crate::record_table::MAX_AUDIBLE`] sound.
+    fn records_frame(&mut self, listener: [f32; 3]) {
+        if self.recs.is_empty() {
+            return;
+        }
+        let out = &self.out;
+        self.recs.retain(|k| out.record_at_playing(k));
+        for (key, muted) in self.recs.plan(listener, crate::record_table::MAX_AUDIBLE) {
+            self.out.mute_record_at(key, muted);
+        }
+    }
+
     /// `volumeChanged()`: the music slider moved. The records get the slider's value too (paulscode's `streaming` source, a quirk of the
     /// original), times the Jukebox and Master levels.
     pub fn volume_changed(&mut self) {
+        if self.multi {
+            // (several records: they follow their own level, half the Sound slider, never the Music slider's quirk)
+            self.multi_levels();
+            return;
+        }
         if self.custom.is_some() {
             // a Custom Disc is a record of ours, not paulscode's `streaming` source: the Music slider moves the music only
             if self.music_volume == 0.0 {
@@ -460,10 +580,32 @@ impl SoundEngine {
     /// EXT-SND: a category level moved. The music follows its slider and levels, a playing record its own gain (half the Sound slider)
     /// times the Jukebox and Master levels; a stream whose level is 0 stops.
     pub fn mix_changed(&mut self) {
+        if self.multi {
+            self.multi_levels();
+            return;
+        }
         let music = self.music_gain();
         let record = 0.5 * self.sound_volume * self.mix.gain(Category::Jukebox);
         self.set_stream_gains(music, record);
         self.custom_refresh();
+    }
+
+    /// JUKEBOX-MULTI: the music takes its slider and levels (a stream whose level is 0 stops); every record takes half the Sound slider times the Jukebox and
+    /// Master levels, and at 0 it goes on silently (the song is not lost, the level may come back).
+    fn multi_levels(&mut self) {
+        let music = self.music_gain();
+        if music == 0.0 {
+            self.out.stop(Kind::Music);
+        } else {
+            self.out.set_gain(Kind::Music, music);
+        }
+        let g = self.custom_gain();
+        for key in self.recs.keys() {
+            self.out.set_record_gain_at(key, g);
+        }
+        if self.previewing {
+            self.out.set_record_gain_at(PREVIEW_KEY, g);
+        }
     }
 
     /// The gain of a Custom Disc: half the Sound slider times the Jukebox and Master levels (never the Music slider).
@@ -536,6 +678,7 @@ impl SoundEngine {
         let s = sin(-yaw * rad - std::f32::consts::PI);
         let at = [-s, -sin(-pitch * rad - std::f32::consts::PI), -c];
         self.out.set_listener(Listener { pos: [pos.0 as f32, pos.1 as f32, pos.2 as f32], at, up: [0.0, 1.0, 0.0] });
+        self.records_frame([pos.0 as f32, pos.1 as f32, pos.2 as f32]);
     }
 
     /// `play(id, x, y, z, volume, pitch)`: a sound at a place.
@@ -758,6 +901,10 @@ impl SoundEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn play_custom_record(&mut self, file: &Path, x: f32, y: f32, z: f32, start: f64, seconds: f64, title: &str) {
         self.trace('R', "custom", [x, y, z], 0.0, 1.0, "");
+        if self.multi {
+            self.play_record_multi(None, Some((file, title)), x, y, z, start);
+            return;
+        }
         self.previewing = false;
         if self.out.playing(Kind::Record) {
             self.out.stop(Kind::Record);
@@ -781,6 +928,19 @@ impl SoundEngine {
     /// of a Custom Disc (half the Sound slider times the Jukebox and Master levels). False when nothing plays (that gain is 0).
     pub fn play_preview(&mut self, file: &Path) -> bool {
         self.stop_preview();
+        if self.multi {
+            // (the jukeboxes' records go on beside the preview)
+            let gain = self.custom_gain();
+            if gain == 0.0 {
+                return false;
+            }
+            if self.out.playing(Kind::Music) {
+                self.out.stop(Kind::Music);
+            }
+            self.out.play_record_at(PREVIEW_KEY, NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0 });
+            self.previewing = true;
+            return true;
+        }
         if self.out.playing(Kind::Record) {
             self.out.stop(Kind::Record);
         }
@@ -802,18 +962,26 @@ impl SoundEngine {
     pub fn stop_preview(&mut self) {
         if self.previewing {
             self.previewing = false;
-            self.out.stop(Kind::Record);
+            if self.multi {
+                self.out.stop_record_at(PREVIEW_KEY);
+            } else {
+                self.out.stop(Kind::Record);
+            }
         }
     }
 
     /// Whether the Disc Lathe's preview still plays.
     pub fn preview_playing(&self) -> bool {
-        self.previewing && self.out.playing(Kind::Record)
+        self.previewing && if self.multi { self.out.record_at_playing(PREVIEW_KEY) } else { self.out.playing(Kind::Record) }
     }
 
     /// `playRecord(id, x, y, z)`: a jukebox (`None` stops it).
     pub fn play_record(&mut self, id: Option<&str>, x: f32, y: f32, z: f32) {
         self.trace('R', id.unwrap_or("null"), [x, y, z], 0.0, 1.0, "");
+        if self.multi {
+            self.play_record_multi(id, None, x, y, z, 0.0);
+            return;
+        }
         self.custom = None;
         self.previewing = false;
         if self.sound_volume == 0.0 && id.is_some() {
@@ -836,6 +1004,43 @@ impl SoundEngine {
                 self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: 0.0 });
             }
         }
+    }
+
+    /// JUKEBOX-MULTI: `playRecord` / a Custom Disc for the jukebox at (x, y, z) alone: whatever played there stops, the record starts as its own positional stream
+    /// (the same voice as the one stream has: range 64, half the Sound slider times the Jukebox level, the falloff and, with Directional Music, the pan), and no
+    /// other jukebox is touched. `id` None and no `custom`: the jukebox's record stops (an eject or a break; a jukebox that played nothing stops nothing).
+    /// A Custom Disc is given as its file and title.
+    fn play_record_multi(&mut self, id: Option<&str>, custom: Option<(&Path, &str)>, x: f32, y: f32, z: f32, start: f64) {
+        let key: RecKey = (x.round() as i32, y.round() as i32, z.round() as i32);
+        self.stop_record_at(key);
+        if id.is_none() && custom.is_none() {
+            return;
+        }
+        if self.sound_volume == 0.0 {
+            return;
+        }
+        let gain = 0.5 * self.sound_volume * self.mix.gain(Category::Jukebox);
+        if gain == 0.0 {
+            return;
+        }
+        let (file, title, is_custom) = match (custom, id) {
+            (Some((f, t)), _) => (f.to_string_lossy().to_string(), Some(t), true),
+            (None, Some(id)) => match self.records.get_random(id).map(str::to_string) {
+                Some(f) => (f, None, false),
+                None => return,
+            },
+            (None, None) => return,
+        };
+        if self.out.playing(Kind::Music) {
+            self.out.stop(Kind::Music);
+        }
+        if let Some(t) = title {
+            // (the vanilla record's text was set by the world event)
+            self.overlay = Some(format!("Now playing: {}", if t.is_empty() { "Custom Disc" } else { t }));
+        }
+        self.record(if is_custom { "custom_disc" } else { id.unwrap_or("") }, &file, gain, 1.0, Some([x, y, z]));
+        self.out.play_record_at(key, NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
+        self.recs.insert(key, is_custom);
     }
 }
 
@@ -1127,7 +1332,11 @@ pub fn click() {
 /// `Minecraft.setWorld`: `soundEngine.playRecord(null, 0, 0, 0)` (a jukebox stops) and `soundEngine.stop()` (the looping sources).
 pub fn world_changed() {
     with(|e| {
-        e.play_record(None, 0.0, 0.0, 0.0);
+        if e.multi {
+            e.stop_all_records();
+        } else {
+            e.play_record(None, 0.0, 0.0, 0.0);
+        }
         e.stop_loops();
     });
 }
@@ -1394,6 +1603,10 @@ mod tests {
         stopped: Vec<Kind>,
         loop_gains: Vec<(i32, f32)>,
         directional: Vec<bool>,
+        keyed: Vec<(RecKey, NewVoice)>,
+        keyed_stops: Vec<RecKey>,
+        mutes: Vec<(RecKey, bool)>,
+        keyed_gains: Vec<(RecKey, f32)>,
     }
 
     struct Spy {
@@ -1421,6 +1634,25 @@ mod tests {
         }
         fn set_directional_records(&mut self, on: bool) {
             self.seen.lock().unwrap().directional.push(on);
+        }
+        fn play_record_at(&mut self, key: RecKey, v: NewVoice) {
+            self.seen.lock().unwrap().keyed.push((key, v.clone()));
+            self.inner.play_record_at(key, v);
+        }
+        fn stop_record_at(&mut self, key: RecKey) {
+            self.seen.lock().unwrap().keyed_stops.push(key);
+            self.inner.stop_record_at(key);
+        }
+        fn record_at_playing(&self, key: RecKey) -> bool {
+            self.inner.record_at_playing(key)
+        }
+        fn mute_record_at(&mut self, key: RecKey, muted: bool) {
+            self.seen.lock().unwrap().mutes.push((key, muted));
+            self.inner.mute_record_at(key, muted);
+        }
+        fn set_record_gain_at(&mut self, key: RecKey, gain: f32) {
+            self.seen.lock().unwrap().keyed_gains.push((key, gain));
+            self.inner.set_record_gain_at(key, gain);
         }
         fn sfx_voices(&self) -> usize {
             0
@@ -1723,4 +1955,170 @@ mod tests {
         e.set_entity_volume(7, 0.4);
         assert_eq!(seen.lock().unwrap().loop_gains.last().copied(), Some((7, 0.4 * 0.5)));
     }
+    // ---- JUKEBOX-MULTI
+
+    fn multi_engine() -> (SoundEngine, std::sync::Arc<std::sync::Mutex<Spied>>) {
+        let (mut e, seen) = spy_engine(&["records/cat.ogg", "records/13.ogg", "music/calm1.ogg"]);
+        e.sound_volume = 0.8;
+        e.set_multi_records(true);
+        (e, seen)
+    }
+
+    /// Two jukeboxes side by side play at once, each as a positional stream of its own at the usual gain; with the switch off the second takes the stream.
+    #[test]
+    fn several_jukeboxes_play_at_once_and_with_the_switch_off_the_newest_takes_the_stream() {
+        let (mut e, seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(s.keyed.len(), 2);
+            assert_eq!(s.keyed[0].0, (0, 64, 0));
+            assert_eq!(s.keyed[1].0, (1, 64, 0));
+            assert_eq!((s.keyed[1].1.kind, s.keyed[1].1.spatial, s.keyed[1].1.gain), (Kind::Record, Some(([1.0, 64.0, 0.0], 64.0)), 0.4), "the one stream's voice");
+            assert!(!s.stopped.contains(&Kind::Record), "the first record was not stopped by the second");
+            assert!(s.voices.is_empty(), "no unkeyed record voice");
+        }
+        assert!(e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((1, 64, 0)));
+        assert_eq!(e.record_keys().len(), 2);
+        // switched off: the one vanilla stream, the second record replaces the first
+        let (mut e, seen) = spy_engine(&["records/cat.ogg", "records/13.ogg"]);
+        e.sound_volume = 0.8;
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        let s = seen.lock().unwrap();
+        assert_eq!(s.voices.len(), 2);
+        assert!(s.stopped.contains(&Kind::Record), "vanilla: the second record stops the first");
+        assert!(s.keyed.is_empty());
+    }
+
+    /// An eject (world event 1005 with data 0 at that jukebox) stops that jukebox's stream only; one that plays nothing stops nothing; a disc put into a jukebox that plays
+    /// replaces that jukebox's record.
+    #[test]
+    fn an_eject_stops_its_own_jukebox_only() {
+        let (mut e, seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        e.play_record(None, 5.0, 64.0, 5.0);
+        assert!(e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((1, 64, 0)), "another jukebox's eject stops nothing");
+        e.play_record(None, 0.0, 64.0, 0.0);
+        assert!(!e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((1, 64, 0)));
+        assert_eq!(e.record_keys(), vec![(1, 64, 0)]);
+        // a new disc in the jukebox that plays: its stream is replaced
+        e.play_record(Some("cat"), 1.0, 64.0, 0.0);
+        assert_eq!(seen.lock().unwrap().keyed.iter().filter(|k| k.0 == (1, 64, 0)).count(), 2);
+        assert_eq!(e.record_keys(), vec![(1, 64, 0)]);
+    }
+
+    /// A Custom Disc and a vanilla record play side by side; the "Now playing" text is the newest one's.
+    #[test]
+    fn a_custom_disc_and_a_record_play_together_and_the_text_is_the_newest() {
+        let (mut e, seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.overlay = Some("Now playing: C418 - cat".into());
+        e.play_custom_record(Path::new("cache/x.ogg"), 4.0, 64.0, 0.0, 30.0, 120.0, "My Song");
+        assert_eq!(e.overlay.as_deref(), Some("Now playing: My Song"));
+        let s = seen.lock().unwrap();
+        assert_eq!(s.keyed.len(), 2);
+        assert_eq!((s.keyed[1].0, s.keyed[1].1.start, s.keyed[1].1.gain), ((4, 64, 0), 30.0, 0.4), "a custom disc from its position in the song");
+        assert!(e.out.record_at_playing((0, 64, 0)));
+    }
+
+    /// Fourteen jukeboxes in a row: the twelve nearest sound, the two farthest are muted; walking along swaps them; a stream that ended leaves the table.
+    #[test]
+    fn the_nearest_twelve_sound_and_the_listener_moving_swaps_them() {
+        let (mut e, seen) = multi_engine();
+        for i in 0..14 {
+            e.play_record(Some("cat"), (i * 10) as f32, 64.0, 0.0);
+        }
+        e.update((0.0, 64.0, 0.0), 0.0, 0.0);
+        let muted = |seen: &std::sync::Arc<std::sync::Mutex<Spied>>| {
+            let mut m: Vec<i32> = seen.lock().unwrap().mutes.iter().filter(|m| m.1).map(|m| (m.0).0).collect();
+            m.sort();
+            m
+        };
+        assert_eq!(muted(&seen), vec![120, 130]);
+        let n = seen.lock().unwrap().mutes.len();
+        e.update((0.0, 64.0, 0.0), 0.0, 0.0);
+        assert_eq!(seen.lock().unwrap().mutes.len(), n, "nothing is asked again while the listener stays");
+        e.update((130.0, 64.0, 0.0), 0.0, 0.0);
+        let last: Vec<((i32, i32, i32), bool)> = seen.lock().unwrap().mutes[n..].to_vec();
+        assert!(last.contains(&((0, 64, 0), true)) && last.contains(&((10, 64, 0), true)));
+        assert!(last.contains(&((120, 64, 0), false)) && last.contains(&((130, 64, 0), false)));
+        // one stream ended by itself: it leaves the table
+        e.out.stop_record_at((20, 64, 0));
+        e.update((130.0, 64.0, 0.0), 0.0, 0.0);
+        assert_eq!(e.record_keys().len(), 13);
+        assert!(!e.record_keys().contains(&(20, 64, 0)));
+    }
+
+    /// A jukebox whose chunk went stops its record only; the table of an unloaded-from-the-start jukebox (a joining player's chunks come later) keeps it.
+    #[test]
+    fn a_chunk_unload_stops_that_jukeboxs_record() {
+        let (mut e, _seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 100.0, 64.0, 0.0);
+        assert!(e.records_chunks(|_| true).is_empty());
+        let gone = e.records_chunks(|k| k.0 >= 16);
+        assert_eq!(gone, vec![(0, 64, 0)]);
+        assert!(!e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((100, 64, 0)));
+    }
+
+    /// The Jukebox level and the Sound slider reach every stream, and a level of 0 silences them without ending the songs; the Music slider does not touch them.
+    #[test]
+    fn the_levels_move_every_stream_and_zero_does_not_end_the_songs() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = multi_engine();
+        e.mix = mix(&[(Jukebox, 50)]);
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        e.mix = mix(&[(Jukebox, 25)]);
+        e.mix_changed();
+        {
+            let s = seen.lock().unwrap();
+            let want = 0.5 * 0.8 * 0.25;
+            assert!(s.keyed_gains.contains(&((0, 64, 0), want)) && s.keyed_gains.contains(&((1, 64, 0), want)));
+        }
+        e.mix = mix(&[(Jukebox, 0)]);
+        e.mix_changed();
+        assert!(!seen.lock().unwrap().stopped.contains(&Kind::Record), "the songs go on silently");
+        assert!(e.out.record_at_playing((0, 64, 0)));
+        e.play_record(Some("cat"), 2.0, 64.0, 0.0);
+        assert_eq!(seen.lock().unwrap().keyed.len(), 2, "a muted jukebox level starts nothing new");
+        e.mix = Mix::default();
+        e.music_volume = 0.4;
+        let before = seen.lock().unwrap().keyed_gains.len();
+        e.volume_changed();
+        assert!(seen.lock().unwrap().keyed_gains[before..].iter().all(|g| g.1 == 0.5 * 0.8), "the Music slider does not move the records");
+    }
+
+    /// Turning the switch on or off mid-song stops what plays (no mixed state), and the world changing stops every stream.
+    #[test]
+    fn the_switch_and_a_world_change_stop_the_streams() {
+        let (mut e, _seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        e.set_multi_records(true);
+        assert_eq!(e.record_keys().len(), 2, "no change, no stop");
+        e.set_multi_records(false);
+        assert!(!e.out.playing(Kind::Record) && e.record_keys().is_empty());
+        e.set_multi_records(true);
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        e.stop_all_records();
+        assert!(!e.out.playing(Kind::Record) && e.record_keys().is_empty());
+    }
+
+    /// The Disc Lathe's preview is a stream of its own: a jukebox starting does not cut it, and stopping it leaves the jukeboxes alone.
+    #[test]
+    fn the_lathe_preview_and_the_jukeboxes_do_not_cut_each_other() {
+        let (mut e, _seen) = multi_engine();
+        e.play_record(Some("cat"), 0.0, 64.0, 0.0);
+        assert!(e.play_preview(Path::new("p.ogg")));
+        assert!(e.preview_playing() && e.out.record_at_playing((0, 64, 0)));
+        e.play_record(Some("13"), 1.0, 64.0, 0.0);
+        assert!(e.preview_playing(), "a jukebox did not stop the preview");
+        e.stop_preview();
+        assert!(!e.preview_playing() && e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((1, 64, 0)));
+    }
+
 }

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 284 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 287 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -332,6 +332,8 @@ Every key of the settings registry: 284 rows on 8 pages, in registry order, one 
 | `bp_sponge` | Modern Sponges | `on` | on / off | - | Next world | - | Sponges soak up water around them and turn wet; a furnace or the Nether dries them. |
 | `bp_dust_dots` | Redstone Dust Dots | `on` | on / off | - | Next world | - | Right-click a lone redstone dust to switch it between a dot, which powers only down, and a cross. |
 | **Gameplay** | | | | | | | |
+| `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power 15 until its song ends; hoppers and droppers put a disc into an empty jukebox, and a hopper below takes it out once the song is over. |
+| `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at the same time, each from its own place; vanilla stops the record that was playing when another starts. |
 | `bp_more_stats` | More Statistics | `on` | on / off | - | Next world | - | Counts items picked up and dropped, mobs killed, and the modern general statistics. |
 | `bp_tempt` | Animals Follow Food | `on` | on / off | - | Next world | - | Animals follow a wider range of foods, as in modern Minecraft. |
 | `bp_arrow_momentum` | Arrow Momentum | `on` | on / off | - | Next world | - | An arrow keeps the shooter's own movement, so shooting while running hits harder. |
