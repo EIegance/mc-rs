@@ -93,6 +93,7 @@ Every key of the settings registry: 286 rows on 8 pages, in registry order, one 
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
+| `entity_parallel` | Parallel Entities | `on` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
 | `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |
@@ -111,7 +112,6 @@ Every key of the settings registry: 286 rows on 8 pages, in registry order, one 
 | **Optimisations** | | | | | | | |
 | `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
 | `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
-| `entity_parallel` | Parallel Entities | `on` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |

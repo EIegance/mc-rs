@@ -405,7 +405,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("entity_parallel", FrameRate, "Parallel Entities", "on", Live)
         .env(&["MC_ENTITY_PAR"])
         .hint("Worker threads draw the plain mobs in view for the emulator thread; the picture is the same.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
+        .at(U::Performance, "Frame Rate").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
