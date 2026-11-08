@@ -25,6 +25,7 @@ chunk_prep_thread=off
 mesh_inline_cap=off
 chunk_apply_cap=off
 hud_cache=off
+entity_parallel=off
 far_chunks=off
 announce_achievements=off
 stats_survival_only=off
