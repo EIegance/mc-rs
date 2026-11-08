@@ -94,7 +94,9 @@ FARM="8.5,9,88.5"
 spot() { # name x y z look
   # FARM_ONLY="spot ...": only those spots (the set-up always runs)
   if [ -n "${FARM_ONLY:-}" ] && [[ " $FARM_ONLY " != *" $1 "* ]]; then return; fi
-  client "$1" "wait:60|say:/tp Bench $2 $3 $4|wait:40|lookat:$5|wait:$FILL|lookat:$5|wait:$MEASURE|quit"
+  # FARM_SHOT=1: a screenshot of the last frame before the client quits (GP-3 C8's picture check of the farm)
+  local shot=""; [ -n "${FARM_SHOT:-}" ] && shot="|shot:$OUT/$1/shot.png|wait:5"
+  client "$1" "wait:60|say:/tp Bench $2 $3 $4|wait:40|lookat:$5|wait:$FILL|lookat:$5|wait:$MEASURE$shot|quit"
 }
 spot plains 8.5 4 28.5 "8.5,5,-50"
 spot buried 200.5 20 -20.5 "200,12,24"
