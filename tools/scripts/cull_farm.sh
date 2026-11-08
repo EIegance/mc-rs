@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CULL-FARM: a farm-like room buried under a stone ground (60 persistent mobs, 42 chests, 14 hoppers, 12 item frames, 24 dropped items, minecarts in a
+# CULL-FARM: a farm-like room buried under a stone ground (60 persistent mobs, 42 chests, 14 hoppers, 24 dropped items, minecarts in a
 # tunnel below, a cave path and a shaft that turn away from the camera) with the camera on the ground 40 blocks off and ~10 above it, on a headless
 # Linux VM (lavapipe: the GPU numbers mean nothing, the main thread's spans do). A dedicated server on 127.0.0.1 with a superflat world; the first
 # client session builds the scene; then one client session per spot (frames of its last MEASURE ticks are the measurement); the `churn` spots toggle a
@@ -56,15 +56,8 @@ for z0 in -40 -20 0 20; do
   S="$S|say:/fill 160 4 $z0 240 19 $((z0 + 19)) stone"
 done
 S="$S|say:/fill 160 4 40 240 19 40 stone|say:/fill 192 8 16 207 17 31 air|say:/fill 192 17 16 207 17 31 glowstone|wait:20"
-# storage: three rows of chests and a row of hoppers along the floor, a pillar of stone with item frames on it
+# storage: three rows of chests and a row of hoppers along the floor (no item frames: /summon has no hanging entities)
 S="$S|say:/fill 193 8 17 206 8 17 chest|say:/fill 193 8 19 206 8 19 chest|say:/fill 193 8 29 206 8 29 chest|say:/fill 193 8 21 206 8 21 hopper"
-S="$S|say:/fill 199 8 24 200 15 25 stone"
-for y in 9 11 13; do
-  for x in 199 200; do
-    S="$S|say:/summon item_frame $x.5 $y.5 23.4 {TileX:$x,TileY:$y,TileZ:24,Direction:2b,Item:{id:stick,Count:1}}"
-    S="$S|say:/summon item_frame $x.5 $y.5 25.6 {TileX:$x,TileY:$y,TileZ:25,Direction:0b,Item:{id:coal,Count:1}}"
-  done
-done
 # the cave path (a tunnel east from the room, a shaft up that opens on the ground at x 235, far off to the side) and a mine below the farm with minecarts
 S="$S|say:/fill 208 9 24 235 10 24 air|say:/fill 235 9 24 235 19 24 air|say:/fill 170 5 10 200 6 10 air"
 S="$S|say:/tp Bench 200.5 9 23.5|wait:200"

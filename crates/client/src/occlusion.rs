@@ -2191,6 +2191,95 @@ mod tests {
         assert_eq!(q.proofs.get(), 30 + EXACT_PER_FRAME, "one coarse proof for each, the exact proof for the first {EXACT_PER_FRAME}");
     }
 
+    /// The terrain of a [`Grid`] with no epoch and no versions (the fresh proof every ask).
+    struct Plain<'a>(&'a Grid);
+
+    impl Source for Plain<'_> {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.0.masks(sx, sy, sz)
+        }
+    }
+
+    /// CULL-FARM: random terrain that is remeshed again and again (sections with other faces and sections with the same faces, now and then the window
+    /// moving), a still eye: every kept verdict (block entities, the coarse boxes of mobs) is what a proof made now gives.
+    #[test]
+    fn kept_verdicts_equal_fresh_proofs_through_random_remeshes() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let mut s = 0xFA12_3456_789A_BCDEu64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut hidden_be, mut hidden_ent, mut asked) = (0, 0, 0);
+        for scene in 0..8u64 {
+            let mut src = Versioned::new(false, 97_000 + scene * 1000);
+            for _ in 0..4 {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(22) as i32);
+                for i in 0..22 {
+                    for j in 0..22 {
+                        if rnd(25) != 0 {
+                            src.grid.face(3, a + i, c, b + j);
+                        }
+                    }
+                }
+            }
+            let eye = [rnd(40) as f64 * 0.7 - 5.0, 26.0 + rnd(6) as f64, rnd(40) as f64 * 0.7 - 5.0];
+            let positions: Vec<(i32, i32, i32)> = (0..24).map(|_| (rnd(50) as i32 - 15, rnd(22) as i32, rnd(50) as i32 - 15)).collect();
+            let boxes: Vec<[f64; 6]> = (0..24)
+                .map(|_| {
+                    let c = [rnd(500) as f64 * 0.1 - 15.0, rnd(220) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0];
+                    [c[0] - 0.5, c[1] - 0.5, c[2] - 0.5, c[0] + 0.5, c[1] + 0.9, c[2] + 0.5]
+                })
+                .collect();
+            for frame in 0..40 {
+                match rnd(5) {
+                    // a section remeshed with other faces (gone, or a patch of floor in it) ...
+                    0 | 1 => {
+                        let key = (rnd(5) as i32 - 1, rnd(2) as i32, rnd(5) as i32 - 1);
+                        if rnd(2) == 0 {
+                            src.grid.0.remove(&key);
+                        } else {
+                            for dx in 0..8 {
+                                for dz in 0..8 {
+                                    src.grid.face(3, key.0 * 16 + 4 + dx, key.1 * 16 + 7, key.2 * 16 + 4 + dz);
+                                }
+                            }
+                        }
+                        src.remesh(key, true);
+                    }
+                    // ... or with the same faces
+                    2 => src.remesh((rnd(5) as i32 - 1, rnd(2) as i32, rnd(5) as i32 - 1), false),
+                    // the window moves
+                    3 if rnd(4) == 0 => {
+                        src.any.set(src.any.get() + 1);
+                        src.win.set(src.win.get() + 1);
+                    }
+                    _ => {}
+                }
+                let kept = Query::new(&src, eye).with_be_cheap(true).with_ent_cheap(true);
+                let plain = Plain(&src.grid);
+                let fresh = Query::new(&plain, eye).with_be_cheap(true).with_ent_cheap(true);
+                for &p in &positions {
+                    let (k, f) = (kept.hides_block_entity(&chest, p), fresh.hides_block_entity(&chest, p));
+                    assert_eq!(k, f, "scene {scene} frame {frame} chest {p:?}");
+                    hidden_be += usize::from(k);
+                    asked += 1;
+                }
+                for &b in &boxes {
+                    let q = quantize_out(b, QUANT_STEP);
+                    let (k, f) = (kept.entity_proof_with(q, QUANT_BUDGET), fresh.entity_proof_with(q, QUANT_BUDGET));
+                    assert_eq!(k, f, "scene {scene} frame {frame} box {b:?}");
+                    hidden_ent += usize::from(k);
+                    asked += 1;
+                }
+            }
+        }
+        assert!(hidden_be >= 200 && hidden_ent >= 200, "{hidden_be} chests and {hidden_ent} boxes hidden of {asked} asked: the scenes prove little");
+    }
+
     const EYE: [f64; 3] = [8.5, 20.5, 8.5];
 
     fn bx(x: f64, y: f64, z: f64, r: f64) -> [f64; 6] {
