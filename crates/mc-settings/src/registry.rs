@@ -486,6 +486,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_GPU_CULLING"])
         .hint("The terrain's frustum and facing tests run in a compute shader.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
+    tog("vk_table_cull", VulkanOptimisations, "Table Culling", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_TABLE_CULL"])
+        .hint("The opaque terrain's compute culling reads the sections it is to draw from a bitmap over the section table, so no list is made and copied per pass; the picture is the same.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("vk_gpu_translucent", VulkanOptimisations, "GPU Translucent", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])

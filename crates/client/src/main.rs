@@ -4016,6 +4016,19 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::translucent_totals,
             exact: true,
         }),
+        // GP-4 T-1: `MC_GFX_DIFF=vk_table_cull:2000:7` draws random cameras with the opaque terrain culled from the game's list and from the section table; the
+        // counts are the opaque passes culled from the table and the sections they listed
+        "vk_table_cull" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "table-culled passes",
+            verb: "sections listed",
+            set: |on| {
+                vk_backend::set_table_cull(on);
+            },
+            counts: vk_backend::table_cull_totals,
+            exact: true,
+        }),
         // SOD-15: `MC_GFX_DIFF=vk_opaque_front_to_back:2000:7` draws random cameras with the GPU-made opaque pass' regions in slot order and nearest first;
         // the counts are the opaque regions drawn and those drawn nearest first
         "vk_opaque_front_to_back" => Some(GfxToggle {
@@ -4091,7 +4104,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_table_cull, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

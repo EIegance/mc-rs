@@ -70,7 +70,13 @@ fn cs_split(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.misc.x) {
         return;
     }
-    let slot = list_in[i];
+    // (GP-4 T-1: `cam_frac.w` = 1 means `list_in` is a bitmap over the table slots, one invocation per slot)
+    var slot = i;
+    if (bitcast<u32>(u.cam_frac.w) == 0u) {
+        slot = list_in[i];
+    } else if (((list_in[i >> 5u] >> (i & 31u)) & 1u) == 0u) {
+        return;
+    }
     let head = slot * ENTRY_WORDS;
     if (slot >= 0x1000000u || head + ENTRY_WORDS > arrayLength(&cull_table)) {
         return;

@@ -819,6 +819,83 @@ fn the_compute_pass_makes_the_commands_its_rust_twin_makes() {
     finish(r, t, "gpu commands");
 }
 
+/// GP-4 T-1: a frame whose opaque pass is given as a bitmap over the table slots (the culling then scans the table) instead of the list.
+fn mask_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64), mv: [f32; 16]) -> render_vk::Frame {
+    let (opaque, water) = world_lists(scene, cam);
+    r.clear_color().set([0.0, 0.0, 0.0, 1.0]);
+    assert!(r.begin_frame().expect("begin_frame"));
+    t.queue_pass_mask(pass_params(0, false, cam, mv), &opaque);
+    t.queue_pass(pass_params(1, true, cam, mv), &water);
+    t.queue_pass(pass_params(1, false, cam, mv), &water);
+    let f = r.read_frame().expect("read_frame");
+    r.end_frame().expect("end_frame");
+    f
+}
+
+#[test]
+fn the_table_culling_draws_what_the_list_draws() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !gpu_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x7AB1_EC01_1CED_0042);
+    let scene = random_scene(&t, &mut rng);
+    t.set_draw_options(GPU);
+    let (mut commands, mut coloured) = (0usize, 0usize);
+    for pose in 0..40 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        let want = world_frame(&mut r, &t, &scene, cam, mv);
+        unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+        let by_list = sorted(t.gpu_commands(0));
+        let got = mask_frame(&mut r, &t, &scene, cam, mv);
+        unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+        let by_table = sorted(t.gpu_commands(0));
+        assert!(got.rgba == want.rgba, "pose {pose} ({cam:?}): the picture changed");
+        assert_eq!(by_table, by_list, "pose {pose} ({cam:?}): the commands changed");
+        assert_eq!(t.stats().frame.gpu_passes, 2, "the opaque and the depth-only pass are the GPU's");
+        commands += by_table.iter().map(|(_, c)| c.len()).sum::<usize>();
+        coloured += usize::from(got.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+    }
+    assert!(commands > 300 && coloured >= 8, "{commands} commands, {coloured} poses show geometry");
+    assert!(t.stats().total_table_passes >= 40);
+    finish(r, t, "table culling");
+}
+
+#[test]
+fn a_mask_over_a_removed_section_and_an_empty_scene_draw_nothing_and_do_not_crash() {
+    let Some((mut r, t)) = setup() else { return };
+    if !gpu_available(&t) {
+        return;
+    }
+    // an empty table: the bitmap has no bits
+    let f = {
+        r.clear_color().set([0.0, 0.0, 0.0, 1.0]);
+        assert!(r.begin_frame().expect("begin_frame"));
+        t.queue_pass_mask(params(0, CAM, NO_FOG, [WHITE; 256]), &[]);
+        let f = r.read_frame().expect("read_frame");
+        r.end_frame().expect("end_frame");
+        f
+    };
+    assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0));
+    // a handle of a section that is gone (and the zero handle) names no slot that draws
+    let h = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let shown = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
+    assert!(near(shown.pixel(W / 2, H / 2), [255, 0, 0], 2));
+    t.remove_section((0, 0, 0), h);
+    let f = {
+        r.clear_color().set([0.0, 0.0, 0.0, 1.0]);
+        assert!(r.begin_frame().expect("begin_frame"));
+        t.queue_pass_mask(params(0, CAM, NO_FOG, [WHITE; 256]), &[h[0], 0, 99]);
+        let f = r.read_frame().expect("read_frame");
+        r.end_frame().expect("end_frame");
+        f
+    };
+    assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0));
+    finish(r, t, "table culling edge cases");
+}
+
 #[test]
 fn a_handle_listed_many_times_cannot_overflow_its_regions_room() {
     let Some((mut r, t)) = setup() else { return };

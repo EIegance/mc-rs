@@ -710,6 +710,8 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// GP-4 T-1: the bitmap over the sink's section ids that the opaque pass hands a sink that `wants_id_mask` (kept from pass to pass).
+    id_mask_scratch: Vec<u32>,
     /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
     #[cfg(test)]
     ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
@@ -820,6 +822,7 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            id_mask_scratch: Vec::new(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -1714,6 +1717,12 @@ impl WorldRenderer {
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
+        // GP-4 T-1: the opaque pass of a sink that culls from its section table gets the ids of the sections to draw as a bitmap, not a list of draws
+        // (the sink's regions are drawn in its own order; a ghost, which only keeps its place in a list, draws nothing and is left out)
+        let by_mask = pass == 0 && !self.depth_only && self.sink.wants_id_mask();
+        let mut id_mask = std::mem::take(&mut self.id_mask_scratch);
+        id_mask.clear();
+        let mut listed = 0usize;
         // (PERF-1: only the slots that have a list in this layer, in the order of `sorted`)
         let order: &[usize] = if draw_lists() {
             if !self.listed.valid {
@@ -1769,10 +1778,23 @@ impl WorldRenderer {
             let fogged = !ghost && self.fog_cull.is_some_and(|p| p.culls(cam, o));
             fog_culled += u64::from(fogged);
             let ghost = ghost || fogged;
-            draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
+            if by_mask {
+                listed += 1;
+                if !ghost {
+                    let (word, bit) = ((list >> 5) as usize, list & 31);
+                    if id_mask.len() <= word {
+                        id_mask.resize(word + 1, 0);
+                    }
+                    id_mask[word] |= 1 << bit;
+                }
+            } else {
+                draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
+            }
         }
+        // (what the pass listed, ghosts included: the F3 counts, the graph's and the fog's figures)
+        let n_listed = if by_mask { listed } else { draws.len() };
         if use_graph {
-            crate::section_graph::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::TESTED.fetch_add(n_listed as u64, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
             if pass == 0 {
                 crate::frame_log::count("#graph_culled", graph_culled);
@@ -1802,23 +1824,25 @@ impl WorldRenderer {
                 cam,
                 atlas: self.atlas,
                 sections: &draws,
+                id_mask: by_mask.then_some(&id_mask[..]),
                 no_depth_write: glass && !self.depth_only,
                 sorted,
             });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
-        let count = draws.len() as i32;
+        let count = n_listed as i32;
         if pass == 0 {
-            self.walk.audit.last = [draws.len() as u64, graph_culled, fog_culled];
+            self.walk.audit.last = [n_listed as u64, graph_culled, fog_culled];
             // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
-            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled - fog_culled);
+            crate::frame_log::count("#terrain_drawn", n_listed as u64 - graph_culled - fog_culled);
             if self.fog_cull.is_some() {
-                crate::fog_cull::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                crate::fog_cull::TESTED.fetch_add(n_listed as u64, std::sync::atomic::Ordering::Relaxed);
                 crate::fog_cull::CULLED.fetch_add(fog_culled, std::sync::atomic::Ordering::Relaxed);
             }
             crate::frame_log::count("#fog_culled", fog_culled);
         }
         self.pass_scratch = draws;
+        self.id_mask_scratch = id_mask;
         count
     }
 
@@ -2705,6 +2729,7 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            id_mask_scratch: Vec::new(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -3016,6 +3041,74 @@ mod tests {
         prepare(&mut r, 7, 7, Some(&[]));
         every_bit(&r);
         assert_eq!(r.vis.full, 4);
+    }
+
+    /// A sink that can be asked for the opaque pass as a bitmap over the section ids (GP-4 T-1): records the pass as the ids it draws and whether it came
+    /// as a list or as a bitmap.
+    #[derive(Clone, Default)]
+    struct MaskRec {
+        mask: std::rc::Rc<std::cell::Cell<bool>>,
+        seen: std::rc::Rc<std::cell::RefCell<Vec<(usize, bool, Vec<u32>)>>>,
+    }
+
+    impl TerrainSink for MaskRec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            let (by_mask, mut ids): (bool, Vec<u32>) = match pass.id_mask {
+                Some(words) => (true, (0..words.len() as u32 * 32).filter(|&i| words[(i >> 5) as usize] >> (i & 31) & 1 != 0).collect()),
+                None => (false, pass.sections.iter().filter(|s| !s.ghost).map(|s| s.handle).collect()),
+            };
+            ids.sort_unstable();
+            self.seen.borrow_mut().push((pass.layer, by_mask, ids));
+        }
+        fn wants_id_mask(&self) -> bool {
+            self.mask.get()
+        }
+    }
+
+    /// GP-4 T-1: the opaque pass of a sink that wants a bitmap gets the ids the list pass draws (the visible flags, the ring, the ghosts left out), the count the
+    /// pass returns is the same, and the translucent passes stay lists.
+    #[test]
+    fn the_opaque_pass_as_a_bitmap_names_the_ids_the_list_names() {
+        let sink = MaskRec::default();
+        let mut r = headless_with(0, Box::new(sink.clone()));
+        let keys = [(0, 4, 0), (1, 4, 0), (2, 5, 0), (3, 4, 0), (0, 4, 1), (1, 6, 1), (3, 3, 3), (4, 0, 2), (0, 15, 0), (2, 4, 2)];
+        for (n, k) in keys.iter().enumerate() {
+            // (ids up and over a word of 32, and a section with a translucent list only)
+            r.sections.insert(*k, SectionHandle([if n == 9 { 0 } else { 7 + n as u32 * 5 }, 20 + n as u32]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let hidden = std::collections::HashSet::from([(1, 4, 0), (2, 5, 0)]);
+        let visible = |k: (i32, i32, i32)| !hidden.contains(&k);
+        let cam = (8.0, 70.0, 8.0);
+        let mut far = crate::lod_ring::Ring::new(1, (0, 0), (-8, 8, -8, 8));
+        far.set_ready(3, 0);
+        let mut want = Vec::new();
+        for ring in [None, Some(std::sync::Arc::new(far))] {
+            r.ring_test = ring;
+            sink.mask.set(false);
+            sink.seen.borrow_mut().clear();
+            let n_list = r.render_pass(cam, cam, 0, 0, &visible);
+            sink.mask.set(true);
+            let n_mask = r.render_pass(cam, cam, 0, 0, &visible);
+            let translucent = r.render_pass(cam, cam, 0, 1, &visible);
+            let seen = sink.seen.borrow().clone();
+            assert_eq!(seen.len(), 3);
+            assert_eq!((seen[0].0, seen[0].1), (0, false));
+            assert_eq!((seen[1].0, seen[1].1), (0, true));
+            assert_eq!((seen[2].0, seen[2].1), (1, false), "the translucent layer stays a list");
+            assert_eq!(seen[1].2, seen[0].2, "the bitmap names the ids of the list");
+            assert_eq!(n_mask, n_list);
+            assert!(translucent > 0);
+            want.push(seen[0].2.len());
+        }
+        assert!(want[0] >= 4 && want[1] < want[0], "the ring takes columns out of both: {want:?}");
     }
 
     /// A sink that wants the view: records what a pass carried.

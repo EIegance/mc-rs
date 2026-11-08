@@ -102,6 +102,9 @@ pub struct TerrainStats {
     /// SOD-10: the opaque passes drawn without the alpha test since the start, the opaque passes the solid quads could not be drawn without it in
     /// (the pass could not be sure), and the quads uploaded to the opaque layer in all and in its solid buckets.
     pub total_solid_passes: u64,
+    /// GP-4 T-1: the opaque passes culled from the section table (given as a bitmap) since the start, and the sections they listed.
+    pub total_table_passes: u64,
+    pub total_table_sections: u64,
     pub total_solid_refused: u64,
     pub total_opaque_quads: u64,
     pub total_solid_quads: u64,
@@ -323,6 +326,8 @@ struct QueuedPass {
     /// The solid pass: no alpha test (pipeline variant [`VARIANT_SOLID`]).
     solid: bool,
     draws: Vec<u32>,
+    /// GP-4 T-1: instead of `draws`, a bitmap over the table slots of the sections the pass draws (bit `s` of word `s / 32`) and the number of its bits.
+    mask: Option<(Vec<u32>, u32)>,
     /// A translucent colour pass without depth writes (pipeline variant [`VARIANT_NO_DEPTH`]).
     no_depth: bool,
     /// With `no_depth`: the back faces are culled too (the translucent sort, pipeline variant [`VARIANT_SORTED`]).
@@ -453,6 +458,11 @@ struct Inner {
     /// The self-check (`check`), when on.
     check: Option<CheckState>,
     opts: DrawOptions,
+    /// GP-4 T-1: the opaque passes may be given as a bitmap of the listed sections ([`Terrain::draw_pass_mask_in_frame`]) and culled from the section table
+    /// by the GPU, without a list made per pass. Needs `gpu_cull`.
+    table_cull: bool,
+    /// [`Terrain::table_cull_active`]'s answer, kept where the game thread reads it without taking the terrain's lock (the render thread holds it while it records).
+    table_flag: Arc<std::sync::atomic::AtomicBool>,
     /// `vk_watertight_seams` (not vanilla): the vertices are placed seam-exact, see `pass::uniform_bytes_mode`.
     watertight: bool,
     /// FADE-IN (`chunk_fade_in`, not vanilla): the seconds a new section takes to fade in (0 = off).
@@ -550,6 +560,7 @@ pub struct Terrain {
     inner: Mutex<Inner>,
     ids: Mutex<IdAlloc>,
     audit: Arc<Mutex<audit::Shared>>,
+    table_flag: Arc<std::sync::atomic::AtomicBool>,
     /// LOD slice L3: the distant-terrain pass of this device, made on first use (`Terrain::lod`).
     lod: Mutex<Option<Option<Arc<crate::lod::LodRenderer>>>>,
 }
@@ -621,7 +632,9 @@ impl Terrain {
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
         let inner = Inner::new(dev, filter)?;
         let audit = Arc::clone(&inner.audit);
-        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit, lod: Mutex::new(None) })
+        let table_flag = Arc::clone(&inner.table_flag);
+        inner.sync_table_flag();
+        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit, table_flag, lod: Mutex::new(None) })
     }
 
     /// The distant-terrain pass (LOD slice L3) of this terrain's device, made on the first call (None if it cannot be made). It draws with the
@@ -794,6 +807,27 @@ impl Terrain {
         self.lock().queue_pass(params, draws);
     }
 
+    /// GP-4 T-1: [`Terrain::queue_pass`] for the opaque layer with the sections given as a bitmap over the table slots (what the GPU culling then tests one slot at
+    /// a time), made here from the handles' slots (a ghost left out). The frame without an emulator (the tests) draws it; needs the GPU culling.
+    pub fn queue_pass_mask(&self, params: PassParams, draws: &[u32]) {
+        let mut g = self.lock();
+        let layer = params.layer;
+        let mut words = vec![0u32; g.book.slot_count().div_ceil(32).max(1)];
+        let waiting: std::collections::HashSet<(u32, usize)> = g.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
+        let mut count = 0u32;
+        for &h in draws {
+            let Some(s) = (h & !GHOST).checked_sub(1) else { continue };
+            if h & GHOST != 0 || g.book.layer_mask(s) & (1 << layer) == 0 || waiting.contains(&(s, layer)) {
+                continue;
+            }
+            if let Some(w) = words.get_mut((s >> 5) as usize) {
+                count += u32::from(*w >> (s & 31) & 1 == 0);
+                *w |= 1 << (s & 31);
+            }
+        }
+        g.queue_pass_with(params, &[], Some((words, count)));
+    }
+
     /// Draws a pass now, inside the GL emulator's frame at `nf` (VK7b): queues it, records the frame's transfers if this is the first pass
     /// of the frame, then the pass' draws into `nf.cmd`, which must be inside the rendering scope. The caller binds its own state again.
     pub fn draw_pass_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, draws: &[u32]) {
@@ -840,6 +874,31 @@ impl Terrain {
         }
     }
 
+    /// GP-4 T-1: [`Terrain::draw_pass_ids_in_frame`] for the opaque layer with the sections as a bitmap over the client ids (bit `id % 32` of word `id / 32`; the
+    /// game sets the bits of the sections it draws, ghosts left out) instead of a list of them. The bits are turned into a bitmap over the table slots (the
+    /// sections that have the layer and are in the arena), which the compute pass tests one table slot at a time: no list is made or copied per pass, and the
+    /// CPU's work per frame is a pass over the set bits. Only for [`Terrain::table_cull_active`] and a pass of layer 0 that is not depth-only.
+    pub fn draw_pass_mask_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, id_words: impl IntoIterator<Item = u32>) {
+        let mut g = self.lock();
+        g.queue_mask_pass(params, id_words.into_iter());
+        if let Err(e) = g.record_pass_in_frame(nf) {
+            eprintln!("[render-vk] terrain: the pass could not be recorded: {e}");
+        }
+    }
+
+    /// GP-4 T-1: turns the table culling on or off, from the next pass on (needs the GPU culling).
+    pub fn set_table_cull(&self, on: bool) {
+        let mut g = self.lock();
+        g.table_cull = on;
+        g.sync_table_flag();
+    }
+
+    /// Whether the opaque passes are to be given as a bitmap ([`Terrain::draw_pass_mask_in_frame`]): the switch on, the GPU culling usable. The game thread
+    /// asks this for every pass, so it reads a flag and does not wait for the terrain's lock.
+    pub fn table_cull_active(&self) -> bool {
+        self.table_flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The atlas image's view and a number that changes when the image is replaced; None until the atlas has been uploaded (the view is in
     /// `SHADER_READ_ONLY_OPTIMAL` whenever a frame draws, see `record_transfers`). The particle pass samples the same pixels.
     pub fn atlas_view(&self) -> Option<(vk::ImageView, u64)> {
@@ -864,7 +923,9 @@ impl Terrain {
 
     /// Changes how the draw lists are made, from the next pass on (the tests and tools; the picture does not change).
     pub fn set_draw_options(&self, opts: DrawOptions) {
-        self.lock().opts = opts;
+        let mut g = self.lock();
+        g.opts = opts;
+        g.sync_table_flag();
     }
 
     /// Seam-exact vertices (`vk_watertight_seams`, not vanilla), from the next pass on: a vertex is placed from its absolute position alone, so the
@@ -914,7 +975,9 @@ impl Terrain {
 
     /// Turns the GPU culling (VK11) on or off, from the next pass on. It needs `drawIndirectCount`; without it the CPU path draws.
     pub fn set_gpu_culling(&self, on: bool) {
-        self.lock().opts.gpu_cull = on;
+        let mut g = self.lock();
+        g.opts.gpu_cull = on;
+        g.sync_table_flag();
     }
 
     /// The two-phase occlusion culling of the opaque terrain (`occlude`), from the next pass on. It needs the GPU culling, `fragmentStoresAndAtomics` and the
@@ -1197,6 +1260,8 @@ impl Inner {
             in_frame: false,
             check: None,
             opts: DrawOptions::from_env(),
+            table_cull: std::env::var("MC_VK_TERRAIN_TABLE_CULL").is_ok_and(|v| v.trim() == "1"),
+            table_flag: Arc::default(),
             watertight: false,
             fade_seconds: 0.0,
             fade_hold: None,
@@ -1653,7 +1718,52 @@ impl Inner {
         a.regions.push(AtlasRegion { level, x, y, w, h, rgba });
     }
 
+    /// [`Terrain::draw_pass_mask_in_frame`]'s queueing: the client ids' bitmap to the table slots' (what [`Terrain::draw_pass_ids_in_frame`] and the
+    /// GPU culling's list make do for a list: the id's handle, the layer's presence, the uploads still waiting, and the RENDER-AUDIT of the listed ids).
+    fn queue_mask_pass(&mut self, params: PassParams, id_words: impl Iterator<Item = u32>) {
+        let layer = params.layer;
+        let bit = 1u8 << layer;
+        let mut words = vec![0u32; self.book.slot_count().div_ceil(32).max(1)];
+        let waiting: std::collections::HashSet<(u32, usize)> = if self.pending.is_empty() { Default::default() } else { self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect() };
+        let audited = !params.depth_only && audit::mode() != audit::Mode::Off;
+        let (mut listed, mut count) = (0u64, 0u32);
+        let mut faults: Vec<(u32, audit::Fault)> = Vec::new();
+        for (at, word) in id_words.enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let id = at * 32 + w.trailing_zeros() as usize;
+                w &= w - 1;
+                let h = self.ids.get(id).map_or(0, |h| h[layer]);
+                if audited && id != 0 {
+                    listed += 1;
+                    let key = (self.id_keys.len() > id).then(|| self.id_keys[id]);
+                    if let Some(f) = audit::judge_handle(&self.book, key, h, layer) {
+                        faults.push((id as u32, f));
+                    }
+                }
+                let Some(s) = h.checked_sub(1) else { continue };
+                if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
+                    continue;
+                }
+                if let Some(slot_word) = words.get_mut((s >> 5) as usize) {
+                    let m = 1u32 << (s & 31);
+                    count += u32::from(*slot_word & m == 0);
+                    *slot_word |= m;
+                }
+            }
+        }
+        if audited {
+            self.audit_listed(layer, listed, &faults);
+        }
+        self.queue_pass_with(params, &[], Some((words, count)));
+    }
+
     fn queue_pass(&mut self, params: PassParams, draws: &[u32]) {
+        self.queue_pass_with(params, draws, None);
+    }
+
+    /// [`Inner::queue_pass`] with the sections as a bitmap over the table slots (and its popcount) instead of a list (`draws` is empty then).
+    fn queue_pass_with(&mut self, params: PassParams, draws: &[u32], mask: Option<(Vec<u32>, u32)>) {
         self.light_pixels = params.lightmap;
         if self.passes.len() >= MAX_PASSES {
             if !self.warned {
@@ -1671,18 +1781,18 @@ impl Inner {
             if self.book.solid_quads() > 0 {
                 // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
                 // The list is copied for the second pass: a pass owns its draws)
-                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), mask: mask.clone(), no_depth: false, cull: false, plan: None });
                 if self.passes.len() < MAX_PASSES {
-                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), mask: mask.clone(), no_depth: false, cull: false, plan: None });
                 }
                 return;
             }
-            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), mask, no_depth: false, cull: false, plan: None });
             return;
         }
         let no_depth = self.translucent_no_depth && params.layer == 1 && !params.depth_only;
         let cull = no_depth && self.translucent_cull;
-        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth, cull, plan: None });
+        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), mask: None, no_depth, cull, plan: None });
     }
 
     /// Whether the fragment shader without `discard` gives the picture of the alpha-tested one for the solid quads in a pass over `params`. The meshing
@@ -2568,6 +2678,7 @@ impl Inner {
             self.passes[i].plan = None;
             let ordered = self.ordered_pass(&self.passes[i].params);
             if !ordered && !self.gpu_pass(&self.passes[i].params) {
+                self.unmask_pass(i);
                 continue;
             }
             match if ordered { self.cull_pass_ordered(cmd, slot, i) } else { self.cull_pass(cmd, slot, i, target) } {
@@ -2575,6 +2686,8 @@ impl Inner {
                 Err(e) => {
                     eprintln!("[render-vk] terrain: the GPU culling failed, the CPU draws from now on: {e}");
                     self.gpu_failed = true;
+                    self.sync_table_flag();
+                    self.unmask_pass(i);
                 }
             }
         }
@@ -2582,6 +2695,27 @@ impl Inner {
             self.retire(Retired::Buf(b));
         }
         self.gpu_record_us = self.gpu_record_us.saturating_add(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
+    }
+
+    /// Refreshes [`Terrain::table_cull_active`]'s flag.
+    fn sync_table_flag(&self) {
+        let on = self.table_cull && self.opts.gpu_cull && !self.gpu_failed && self.dev.has_indirect_count();
+        self.table_flag.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// GP-4 T-1: a pass given as a bitmap that the CPU path has to draw (the GPU culling was switched off or failed after the game made the bitmap): its list
+    /// is the table slots of the bits, in slot order.
+    fn unmask_pass(&mut self, i: usize) {
+        let Some((words, _)) = self.passes[i].mask.take() else { return };
+        let draws = &mut self.passes[i].draws;
+        draws.clear();
+        for (at, &word) in words.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                draws.push((at as u32 * 32 + w.trailing_zeros()) + 1);
+                w &= w - 1;
+            }
+        }
     }
 
     /// One pass' culling: the list, the regions' room, the compute pass, and the region draws that follow.
@@ -2595,30 +2729,43 @@ impl Inner {
             self.gpu = Some(g);
         }
         let layer = self.passes[i].params.layer;
-        // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
+        // GP-4 T-1: a pass given as a bitmap over the table slots is culled from the section table (the sections were checked when the bitmap was made)
+        let mask = self.passes[i].mask.clone();
         let list = &mut self.scratch.list;
         list.clear();
-        let bit = 1u8 << layer;
-        for &handle in &self.passes[i].draws {
-            // (a ghost draws nothing; the GPU's regions are drawn in their slots' order, not the list's)
-            if handle & GHOST != 0 {
-                continue;
+        if mask.is_none() {
+            // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
+            let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
+            let bit = 1u8 << layer;
+            for &handle in &self.passes[i].draws {
+                // (a ghost draws nothing; the GPU's regions are drawn in their slots' order, not the list's)
+                if handle & GHOST != 0 {
+                    continue;
+                }
+                let Some(s) = handle.checked_sub(1) else { continue };
+                if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
+                    continue;
+                }
+                list.push(s);
             }
-            let Some(s) = handle.checked_sub(1) else { continue };
-            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
-                continue;
-            }
-            list.push(s);
         }
-        if list.is_empty() {
+        let listed = mask.as_ref().map_or(list.len(), |m| m.1 as usize);
+        if mask.is_some() {
+            self.stats.total_table_passes += 1;
+            self.stats.total_table_sections += listed as u64;
+        }
+        if listed == 0 {
             return Ok(Some(PassPlan::default()));
         }
+        let src = match &mask {
+            Some((words, _)) => ListSrc::Mask { words, entries: self.book.slot_count() as u32 },
+            None => ListSrc::Host(list),
+        };
         let params = &self.passes[i].params;
         let bucket_test = self.opts.bucket_skip && layer == 0;
         let buckets = self.passes[i].buckets.clone();
         let frustum = Frustum::new(&params.proj, &params.model_view);
-        let mut cull = CullPass::new(params, &frustum, bucket_test, list.len() as u32, self.index_quads).with_buckets(buckets.clone());
+        let mut cull = CullPass::new(params, &frustum, bucket_test, listed as u32, self.index_quads).with_buckets(buckets.clone());
         if !self.opts.cull {
             // (every plane lets everything through)
             cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
@@ -2651,9 +2798,9 @@ impl Inner {
                 }
             }
             let (Some(occ), Some(t)) = (self.occ.as_mut(), target) else { break 'occ };
-            let Some(retest) = occ.decide(self.submitted, self.occ_mode, list.len()) else { break 'occ };
+            let Some(retest) = occ.decide(self.submitted, self.occ_mode, listed) else { break 'occ };
             let clip = occlude::clip_of(params);
-            let began = occ.begin_pass(&self.dev, cmd, slot, i, t, self.cull_table.buffer, &cull, &clip, list, retest, self.table_entries);
+            let began = occ.begin_pass(&self.dev, cmd, slot, i, t, self.cull_table.buffer, &cull, &clip, src, retest, self.table_entries);
             let (o, old_seen) = match began {
                 Ok(x) => x,
                 Err(e) => {
@@ -2680,12 +2827,12 @@ impl Inner {
         }
         let (cmds, counts) = match phase1 {
             Some(p) => (p.cmds, p.counts),
-            None => gpu.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, list, &infos, total)?,
+            None => gpu.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, src, &infos, total)?,
         };
         // the draws: every region that has room for commands and whose box the frustum does not rule out (a section's vertices stay within 32 blocks of its origin)
         let cam = params.cam;
         let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
-        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i, occ: occ_plan };
+        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: listed as u32, regions_out: 0, infos: infos.clone(), keys, ordered: false, made_by: i, occ: occ_plan };
         let mut near: Vec<f64> = Vec::new();
         for (rs, info) in infos.iter().enumerate() {
             if info.cap == 0 {

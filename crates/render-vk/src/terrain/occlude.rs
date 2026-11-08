@@ -26,7 +26,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use super::gpu::Buf;
-use super::gpucull::{CullPass, GpuCull, MAX_PASSES};
+use super::gpucull::{CullPass, GpuCull, ListSrc, MAX_PASSES};
 use super::pass;
 use crate::device::Device;
 use crate::error::{VkCtx, VkError};
@@ -392,13 +392,20 @@ impl Occlusion {
         cull_table: vk::Buffer,
         cull: &CullPass,
         clip: &[f32; 16],
-        list: &[u32],
+        list: ListSrc,
         retest: bool,
         table_entries: usize,
     ) -> Result<(OccPass, Option<Buf>), VkError> {
         self.harvest(slot, index);
         let box_pipeline = self.box_pipeline(dev, target)?;
-        let cap = list.len().max(1);
+        // (the sections the pass lists, which the lists A, B and C and the boxes have room for: the list's length, or the bits set in a bitmap; `invocations`:
+        // the split's threads, a list's length or the table slots a bitmap covers)
+        let (listed, input_words, invocations) = match list {
+            ListSrc::Host(l) => (l.len(), l.len(), l.len()),
+            ListSrc::Mask { words, entries } => (words.iter().map(|w| w.count_ones() as usize).sum(), words.len(), entries as usize),
+            ListSrc::Gpu { .. } => unreachable!("the split reads the game's list"),
+        };
+        let cap = listed.max(1);
         // the flags: one word per table slot, all clear when the buffer is new
         let seen_bytes = (table_entries.max(1) * 4) as u64;
         let mut old_seen = None;
@@ -421,7 +428,7 @@ impl Occlusion {
         let gpu_only = |extra: vk::BufferUsageFlags| vk::BufferUsageFlags::STORAGE_BUFFER | extra;
         let n = cap as u64;
         let p = &mut s.passes[index];
-        GpuCull::ensure(&mut p.list_in, dev, "terrain occlusion list", n * 4, gpu_only(vk::BufferUsageFlags::empty()), MemoryLocation::CpuToGpu)?;
+        GpuCull::ensure(&mut p.list_in, dev, "terrain occlusion list", (input_words.max(cap) as u64) * 4, gpu_only(vk::BufferUsageFlags::empty()), MemoryLocation::CpuToGpu)?;
         GpuCull::ensure(&mut p.list_a, dev, "terrain occlusion list A", n * 4, gpu_only(vk::BufferUsageFlags::TRANSFER_DST), MemoryLocation::GpuOnly)?;
         GpuCull::ensure(&mut p.list_b, dev, "terrain occlusion list B", n * 4, gpu_only(vk::BufferUsageFlags::empty()), MemoryLocation::GpuOnly)?;
         GpuCull::ensure(&mut p.list_c, dev, "terrain occlusion list C", n * 4, gpu_only(vk::BufferUsageFlags::TRANSFER_DST), MemoryLocation::GpuOnly)?;
@@ -445,10 +452,20 @@ impl Occlusion {
         }
         // the host-written inputs: the list and the two uniform blocks
         if let Some(m) = p.list_in.as_mut().and_then(Buf::mapped) {
-            for (i, v) in list.iter().enumerate() {
+            let words: &[u32] = match list {
+                ListSrc::Host(l) => l,
+                ListSrc::Mask { words, .. } => words,
+                ListSrc::Gpu { .. } => &[],
+            };
+            for (i, v) in words.iter().enumerate() {
                 m[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
             }
         }
+        // (the split's uniform blocks say which kind of list the first buffer holds)
+        let mut cull = cull.clone();
+        cull.table_scan = matches!(list, ListSrc::Mask { .. });
+        cull.list_len = invocations as u32;
+        let cull = &cull;
         let uniform_base = index as u64 * 2 * BLOCK_STRIDE;
         if let Some(m) = s.uniforms.as_mut().and_then(Buf::mapped) {
             for mode in 0..2u32 {
@@ -531,7 +548,7 @@ impl Occlusion {
             );
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.split);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[out.set], &[out.uniform_at[0]]);
-            d.cmd_dispatch(cmd, (list.len() as u32).div_ceil(super::gpucull::GROUP_SIZE).max(1), 1, 1);
+            d.cmd_dispatch(cmd, (invocations as u32).div_ceil(super::gpucull::GROUP_SIZE).max(1), 1, 1);
             // the lists for the next compute pass, and the boxes, the flags and the draw commands for the raster later
             let after = vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::SHADER_WRITE)
