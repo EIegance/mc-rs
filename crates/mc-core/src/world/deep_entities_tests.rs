@@ -5,6 +5,7 @@ use super::*;
 use crate::chunk::Chunk;
 use crate::entity::{Entity, ItemEntity, MobKind, XpOrbEntity};
 use crate::item::ItemStack;
+use super::ChunkSource;
 
 const SHIFT: f64 = 128.0;
 
@@ -255,4 +256,113 @@ fn an_entity_below_zero_keeps_its_place_in_its_chunks_list() {
         w.tick_sandbox(vec![at]);
         assert_eq!(order(&w), first, "the list order changed");
     }
+}
+
+/// A water stream carries the items on it as it does at vanilla height (`applyLiquidDrag`, the flow of each block of the stream).
+#[test]
+fn a_water_stream_below_zero_carries_items_as_above() {
+    let mut rows = Vec::new();
+    for (base, deep) in [(64, false), (-64, true)] {
+        let mut w = scene(base, deep);
+        let at = (14.5, f64::from(base), 1.5);
+        add_player(&mut w, at.0, at.1, at.2);
+        // a source at (10, base, 10) that floods the floor
+        w.set_block_with_metadata(10, base, 10, 8, 0, 3);
+        for _ in 0..40 {
+            w.tick_sandbox(vec![at]);
+        }
+        for k in 0..6 {
+            let mut it = ItemEntity::new(11.5 + k as f64 * 0.5, f64::from(base) + 0.3, 10.5 + (k % 2) as f64, ItemStack::new(280 + k, 1, 0));
+            it.velocity_set = true;
+            w.add_entity_id(Entity::Item(it)).unwrap();
+        }
+        rows.push(run(&mut w, 100, if deep { SHIFT } else { 0.0 }, Some(at)));
+    }
+    let (first, last) = (&rows[0][0], rows[0].last().unwrap());
+    let drift: f64 = first.iter().zip(last).map(|(a, b)| (a.2[0] - b.2[0]).abs() + (a.2[2] - b.2[2]).abs()).sum();
+    assert!(drift > 1.0, "the control's items were carried by the water (moved {drift} blocks in all)");
+    assert_same(&rows[0], &rows[1], "a water stream");
+}
+
+fn stored_world(dir: &std::path::Path) -> World {
+    let mut w = World::new(true);
+    w.generator_flat = true;
+    w.source = Some(Box::new(ChunkSource::new_flat(7, "", false)));
+    w.storage = Some(super::storage::RegionStorage::new(dir.to_path_buf()));
+    w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+    w.do_mob_spawning = false;
+    w.spawn_animals = false;
+    w
+}
+
+fn deep_items(w: &World) -> Vec<(i32, i32, [i64; 3])> {
+    let mut v: Vec<(i32, i32, [i64; 3])> = w
+        .entity_map
+        .values()
+        .filter_map(|e| match e {
+            Entity::Item(i) if !i.base.removed => Some((i.stack.id, i.stack.size, [(i.base.x * 1000.0).round() as i64, (i.base.y * 1000.0).round() as i64, (i.base.z * 1000.0).round() as i64])),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Items below 0 are saved with their band and come back where they lay: through the chunk's unload and load while a player is near, and after
+/// the band slept (the player went up to the surface) and the column was unloaded.
+#[test]
+fn items_below_zero_are_saved_and_loaded_with_their_band_awake_or_asleep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = stored_world(tmp.path());
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            w.load_chunk(cx, cz);
+        }
+    }
+    for x in 0..16 {
+        for z in 0..16 {
+            w.set_block_with_metadata(x, -62, z, 1, 0, 2);
+        }
+    }
+    let down = (2.5, -61.0, 2.5);
+    let up = (2.5, 70.0, 2.5);
+    for _ in 0..12 {
+        w.tick_sandbox(vec![down]);
+    }
+    for k in 0..4 {
+        let mut it = ItemEntity::new(10.5 + k as f64, -60.5, 10.5, ItemStack::new(280 + k, 2, 0));
+        it.velocity_set = true;
+        w.add_entity_id(Entity::Item(it)).unwrap();
+    }
+    for _ in 0..40 {
+        w.tick_sandbox(vec![down]);
+    }
+    let lying = deep_items(&w);
+    assert_eq!(lying.len(), 4);
+    assert!(lying.iter().all(|i| i.2[1] < -60_000 && i.2[1] > -62_000), "the items lie on the floor of the Deep: {lying:?}");
+    // awake: unload and load the column
+    w.unload_chunk_for_tests(0, 0);
+    w.tick_sandbox(vec![down]);
+    assert!(deep_items(&w).is_empty(), "the unloaded column's items are gone from the world");
+    w.load_chunk(0, 0);
+    for _ in 0..30 {
+        w.tick_sandbox(vec![down]);
+    }
+    assert_eq!(deep_items(&w), lying, "the items came back where they lay");
+    // asleep: the player goes to the surface, the band sleeps (its items leave the world), then the column is unloaded and loaded
+    for _ in 0..200 {
+        w.tick_sandbox(vec![up]);
+    }
+    assert!(deep_items(&w).is_empty(), "the band with nobody near sleeps: its items are dormant");
+    w.unload_chunk_for_tests(0, 0);
+    w.tick_sandbox(vec![up]);
+    w.load_chunk(0, 0);
+    for _ in 0..30 {
+        w.tick_sandbox(vec![up]);
+    }
+    assert!(deep_items(&w).is_empty());
+    for _ in 0..60 {
+        w.tick_sandbox(vec![down]);
+    }
+    assert_eq!(deep_items(&w), lying, "and they are back when somebody comes down");
 }

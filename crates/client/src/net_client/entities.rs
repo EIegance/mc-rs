@@ -406,7 +406,11 @@ fn place_at_once(world: &mut World, e: &mut Entity, x: f64, y: f64, z: f64, yaw:
     let s = e.base().shape;
     let boxes = world.get_block_collisions(&s.contract(0.03125, 0.0, 0.03125));
     if !boxes.is_empty() {
-        let mut top = 0.0f64;
+        // (`double d3 = 0.0D` in the original: the top of the highest box over 0. Below y 0 - the Deep - every box tops out under 0, `top` stayed 0
+        // and an item or orb placed by a server's move packet that overlapped the floor by the packet's rounding was lifted up to y 0, 50 to 125
+        // blocks, into the rock of the core band: the items that were "invisible", flung "everywhere" in a farm. From the lowest value, the
+        // answer for every box above 0 is the same.)
+        let mut top = f64::NEG_INFINITY;
         for b in &boxes {
             if b.max_y > top {
                 top = b.max_y;
@@ -1847,6 +1851,43 @@ mod tests {
         named.name = mc_net::JString::from("tag");
         assert!(mc_core::world::World::item_nbt_matches(s.nbt.as_ref(), Some(&named)));
         assert_eq!(net_item(&s).nbt.map(|n| n.name.to_string()), Some("tag".to_string()));
+    }
+
+    /// DEEP-ENTITIES: `setPositionAndRotation2` lifts an entity that a server packet put into a block onto the block's top (`d3` starts at 0, the top
+    /// of the highest box over it). Under y 0 that put every item at the Deep's floor into the rock at y 0 (the move packets quantize y down to
+    /// 1/32, so a resting item is a hair into its floor): the item is lifted by the hair, as at the surface.
+    #[test]
+    fn a_move_packet_lifts_an_item_in_the_floor_onto_it_below_zero_as_above() {
+        let mut ys = Vec::new();
+        for (floor, deep) in [(63, false), (-52, true)] {
+            let mut w = World::new(true);
+            if deep {
+                w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+            }
+            for cx in 0..2 {
+                for cz in 0..2 {
+                    w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+                }
+            }
+            for x in 4..14 {
+                for z in 4..14 {
+                    assert!(w.set_block_with_metadata(x, floor, z, 1, 0, 2));
+                }
+            }
+            let mut e = Entities::new();
+            let top = floor + 1;
+            // the spawn, then the server's nil move of an item at rest, and a teleport; y in 1/32, the item's y is its middle (0.125 over its box's bottom)
+            assert!(e.add_object(12, 2, (8 * 32, top * 32 + 3, 8 * 32), 0, 0, (0, 0, 0), 0));
+            e.moved(&mut w, 12, (0, 0, 0), None);
+            let after_move = e.map[&12].entity.base().y;
+            e.teleport(&mut w, 12, (8 * 32, top * 32 + 2, 8 * 32), 0, 0);
+            let after_teleport = e.map[&12].entity.base().y;
+            for y in [after_move, after_teleport] {
+                assert!(y - f64::from(top) > -0.2 && y - f64::from(top) < 0.5, "floor {floor}: the item is on the floor, not {} blocks from it", y - f64::from(top));
+            }
+            ys.push((after_move - f64::from(top), after_teleport - f64::from(top)));
+        }
+        assert!((ys[0].0 - ys[1].0).abs() < 1e-9 && (ys[0].1 - ys[1].1).abs() < 1e-9, "the same lift at the surface and in the Deep: {ys:?}");
     }
 
     fn world() -> World {

@@ -5,7 +5,8 @@
 use crate::Server;
 use mc_core::entity::Entity;
 use mc_core::world::{ChunkSource, World};
-use mc_net::packets_gen::{AddEntity, AddExperienceOrb, EntityMovePosition, EntityMovePositionAndAngles, EntityTeleport};
+use mc_net::packets::AddEntity;
+use mc_net::packets_gen::{AddExperienceOrb, EntityMovePosition, EntityMovePositionAndAngles, EntityTeleport};
 use mc_net::{In, Packet};
 use std::collections::HashMap;
 
