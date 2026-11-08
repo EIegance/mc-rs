@@ -238,6 +238,7 @@ fn a_dropper_puts_a_disc_into_an_empty_jukebox_and_not_into_a_full_one() {
     w.set_block_with_metadata(2, 64, 1, 158, 4, 0);
     w.set_block_metadata(2, 64, 1, 4, 0);
     w.get_block_entity(2, 64, 1);
+    w.pin_dispenser_random(2, 64, 1, 42);
     w.dispenser_set_item(2, 64, 1, 0, disc(1));
     w.dispenser_set_item(2, 64, 1, 1, disc(1));
     w.dispenser_tick(158, 2, 64, 1);
