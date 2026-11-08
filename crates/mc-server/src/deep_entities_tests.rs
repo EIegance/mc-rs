@@ -134,7 +134,10 @@ fn death_scene(deep: bool) {
             for p in s.net().players[b].sent.iter() {
                 *hist.entry(p.id).or_default() += 1;
             }
-            panic!("deep {deep}: b was never told about item {nid}; it knows {:?}; packets sent to b: {hist:?}", k.keys().collect::<Vec<_>>())
+            let pend = s.net().players[b].pending_chunks.len();
+            let beid = s.net().players[b].eid;
+            let holders: Vec<bool> = [(0, 0), (-1, 0), (0, -1)].iter().map(|c| s.net().chunk_map.holders.get(c).is_some_and(|h| h.players.contains(&beid))).collect();
+            panic!("deep {deep}: b was never told about item {nid}; it knows {:?}; packets sent to b: {hist:?}; pending {pend}; holders {holders:?}", k.keys().collect::<Vec<_>>())
         });
         assert_eq!(kind, "item");
         assert!(y > floor_top - 1.0 && y < floor_top + 2.0, "deep {deep}: the item lies on the floor ({y})");
