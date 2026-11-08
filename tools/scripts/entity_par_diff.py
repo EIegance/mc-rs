@@ -39,6 +39,7 @@ def main():
     os.environ["MC_GFX_RENDERER"] = "vulkan"
     os.environ["MC_NO_FOCUS"] = "1"
     os.environ["MC_ENTITY_PAR_MIN"] = "0"
+    os.environ.setdefault("MC_ENTITY_PAR_DEBUG", "1")
     os.environ.setdefault("MC_EMU_THREAD", "1")
     os.environ["MC_GFX_SECTION_GRAPH"] = "on"
     if a.graph_only:
@@ -62,6 +63,8 @@ def main():
             bad.append(name)
             continue
         n, same, differ, skipped, tested = (int(v) for v in m[-1])
+        for line in [l for l in log.splitlines() if l.startswith('[entity_parallel]')][:12]:
+            print('   ', line)
         total[0] += skipped
         total[1] += tested
         ok = differ == 0 and same == n and (skipped > 0 or not a.need_jobs)
