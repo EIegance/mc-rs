@@ -404,63 +404,74 @@ fn push_period_steps() {
     assert_eq!([0u8, 7, 8, 23, 24, 255].map(super::dormant::push_period), [1, 1, 2, 2, 4, 4]);
 }
 
-/// FARM-DROPS: a crowd of `n` zombies (in the pen, or on the open floor), `settle` ticks, then all killed; for 40 ticks every item is tracked by
-/// id. Returns (the fastest mob before the kill, most items at once, the fastest item, the item that went farthest from where it first was).
-fn drops(n: usize, px: f64, walls: bool, perf: MobPerf, settle: usize) -> (f64, usize, f64, f64) {
-    let (mut w, _) = pen(n, px, perf);
-    if !walls {
-        for x in -1..=3 {
-            for z in -1..=3 {
-                for y in 61..=64 {
-                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+/// FARM-DROPS: 12 items (a different item each: none merges) and 6 XP orbs dropped into the middle of `n` crammed zombies in the open-topped pen, the
+/// player 14 blocks off (orbs are drawn to a player within 8). The state of every item and orb, bit for bit, per tick, for 60 ticks.
+fn pinned_drops(n: usize, perf: MobPerf, fused: bool, fill: bool) -> Vec<Vec<u64>> {
+    let (mut w, _) = pen(n, -14.0, perf);
+    w.push_fused = fused;
+    for x in 0..=2 {
+        for z in 0..=2 {
+            w.set_block_with_metadata(x, 64, z, 0, 0, 3);
+        }
+    }
+    if fill {
+        // (the crowd has been at it for a while: the crowd counts are up, the push cap is at its 4x)
+        tick(&mut w, 40);
+    }
+    let mut ids = Vec::new();
+    for k in 0..12usize {
+        let (x, z) = (0.3 + (k % 4) as f64 * 0.7, 0.3 + (k / 4) as f64 * 0.9);
+        let mut it = crate::entity::ItemEntity::new(x, 62.0 + (k % 3) as f64 * 0.4, z, crate::item::ItemStack::new([280, 281, 282, 287, 288, 289, 295, 296, 297, 318, 319, 320][k], 1, 0));
+        it.velocity_set = true;
+        it.base.velocity_x = 0.03 * (k as f64 - 5.0);
+        it.base.velocity_z = 0.02 * (5.0 - k as f64);
+        w.add_loaded_entity(Entity::Item(it));
+        ids.push(w.next_entity_id);
+    }
+    for k in 0..6usize {
+        let (x, z) = (0.5 + (k % 3) as f64 * 0.8, 0.6 + (k / 3) as f64 * 1.2);
+        w.add_loaded_entity(Entity::XpOrb(crate::entity::XpOrbEntity::new(x, 62.5, z, 3, 77 + k as i64)));
+        ids.push(w.next_entity_id);
+    }
+    let mut out = Vec::new();
+    for _ in 0..60 {
+        w.tick_entities();
+        let mut row = Vec::new();
+        for id in &ids {
+            match w.entity_map.get(id) {
+                Some(e) => {
+                    let b = e.base();
+                    for f in [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z] {
+                        row.push(f.to_bits());
+                    }
                 }
+                None => row.push(u64::MAX),
             }
         }
+        out.push(row);
     }
-    let mut mv = 0.0f64;
-    for _ in 0..settle {
-        w.tick_entities();
-        for id in mobs(&w) {
-            let b = &mob(&w, id).base;
-            mv = mv.max(b.velocity_x.hypot(b.velocity_z));
-        }
-    }
-    for id in mobs(&w) {
-        w.kill_entity(id);
-    }
-    let mut first: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
-    let (mut vmax, mut dmax) = (0.0f64, 0.0f64);
-    let mut items = 0;
-    for _ in 0..40 {
-        w.tick_entities();
-        let mut c = 0;
-        for (id, e) in w.entity_map.iter() {
-            if let Entity::Item(i) = e {
-                c += 1;
-                vmax = vmax.max(i.base.velocity_x.hypot(i.base.velocity_z));
-                let f = *first.entry(*id).or_insert((i.base.x, i.base.y, i.base.z));
-                dmax = dmax.max((f.0 - i.base.x).hypot(f.2 - i.base.z));
-            }
-        }
-        items = items.max(c);
-    }
-    (mv, items, vmax, dmax)
+    out
 }
 
+/// Items and XP orbs in a crowd are no part of it: whatever the crowd does and whichever of the mob switches is on (the push cap, the sleeps, the
+/// fused push), they fall and slide exactly as with no mob there at all (`EntityItem.canBePushed` is false; the cap multiplies only the push between
+/// mobs).
 #[test]
-fn farm_drops_probe() {
-    let mut log = String::new();
-    for (name, perf) in [
-        ("off", MobPerf::OFF),
-        ("cap", MobPerf { dormant: false, push_cap: true }),
-        ("dormant", MobPerf { dormant: true, push_cap: false }),
-        ("both", MobPerf::ON),
-    ] {
-        for (scene, n, px, walls, settle) in [("pen", 100usize, -5.0, true, 80usize), ("open", 100, -5.0, false, 5), ("open", 100, -5.0, false, 30), ("sleepers", 60, -14.0, true, 300)] {
-            let r = drops(n, px, walls, perf, settle);
-            log += &format!("
-PROBE {name} {scene} n={n} settle={settle}: mob vmax {:.3} items {} item vmax {:.3} item moved {:.3}", r.0, r.1, r.2, r.3);
+fn a_crowds_drops_move_as_if_the_crowd_were_not_there() {
+    for fill in [false, true] {
+        let alone = pinned_drops(0, MobPerf::OFF, true, fill);
+        assert!(alone.last().unwrap().iter().any(|&v| v != u64::MAX), "the items exist");
+        for (name, perf, fused) in [
+            ("vanilla", MobPerf::OFF, false),
+            ("fused", MobPerf::OFF, true),
+            ("cap", MobPerf { dormant: false, push_cap: true }, true),
+            ("dormant", MobPerf { dormant: true, push_cap: false }, true),
+            ("both", MobPerf::ON, true),
+        ] {
+            let crowd = pinned_drops(100, perf, fused, fill);
+            for (t, (a, c)) in alone.iter().zip(&crowd).enumerate() {
+                assert_eq!(a, c, "{name} (filled {fill}): tick {t}: the drops differ from the drops with no mob");
+            }
         }
     }
-    panic!("{log}");
 }
