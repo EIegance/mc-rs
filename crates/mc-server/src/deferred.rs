@@ -20,7 +20,6 @@ use mc_core::pos_hash::PosMap as HashMap;
 use mc_core::world::World;
 use mc_net::packets::{WorldChunk, WorldChunks};
 use mc_net::{Out, Packet};
-use std::sync::Arc;
 
 /// A packet waiting for its compressed data: where it goes in one player's stream.
 #[derive(Debug)]
@@ -65,7 +64,7 @@ impl DeferredPacket {
 }
 
 /// A compression job's input: the chunk bytes, and whether the memo of shared compressions is asked (SHARED-CHUNK-PACKETS).
-pub(crate) type ZlibJob = (Arc<Vec<u8>>, bool);
+pub(crate) type ZlibJob = (Vec<u8>, bool);
 
 pub(crate) type ZlibPool = mc_core::perf::pool::Pool<u64, ZlibJob, Vec<u8>>;
 
@@ -88,7 +87,7 @@ impl Net {
         }
         let key = self.next_deferred;
         self.next_deferred += 1;
-        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, (Arc::new(all), share));
+        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, (all, share));
         assert!(queued, "a chunk packet's compression is always queued");
         self.deferred_packets.insert(key, packet);
         key
