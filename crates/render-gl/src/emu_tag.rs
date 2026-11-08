@@ -71,16 +71,40 @@ impl Tag {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
+thread_local! {
+    /// GP-3 C8: a worker thread of the entity pool has a tag of its own (the value, or [`NO_LOCAL`]): it records commands for the frame's
+    /// thread, whose tag is the global one, and must not move that.
+    static LOCAL: std::cell::Cell<u8> = const { std::cell::Cell::new(NO_LOCAL) };
+}
+
+/// [`LOCAL`] when this thread has no tag of its own.
+const NO_LOCAL: u8 = 255;
+
+/// This thread (a worker of the entity pool) keeps its own tag from now on (`on`, starting from `start`) instead of the global one, or goes
+/// back to the global one.
+pub fn set_local(on: bool, start: Tag) {
+    LOCAL.with(|l| l.set(if on { start as u8 } else { NO_LOCAL }));
+}
+
 /// The tag in force now.
 #[inline]
 pub fn get() -> Tag {
-    Tag::from_u8(CURRENT.load(Ordering::Relaxed))
+    match LOCAL.with(|l| l.get()) {
+        NO_LOCAL => Tag::from_u8(CURRENT.load(Ordering::Relaxed)),
+        t => Tag::from_u8(t),
+    }
 }
 
 /// Sets the tag and returns the one it replaces.
 #[inline]
 pub fn set(tag: Tag) -> Tag {
-    Tag::from_u8(CURRENT.swap(tag as u8, Ordering::Relaxed))
+    LOCAL.with(|l| match l.get() {
+        NO_LOCAL => Tag::from_u8(CURRENT.swap(tag as u8, Ordering::Relaxed)),
+        old => {
+            l.set(tag as u8);
+            Tag::from_u8(old)
+        }
+    })
 }
 
 /// A span of the frame log enters: the tag of that span name if it has one (else the tag stays). Returns what to give [`restore`].
@@ -95,7 +119,10 @@ pub fn enter_span(name: &str) -> Tag {
 /// Puts a tag back (the value [`enter_span`] or [`set`] returned).
 #[inline]
 pub fn restore(prev: Tag) {
-    CURRENT.store(prev as u8, Ordering::Relaxed);
+    LOCAL.with(|l| match l.get() {
+        NO_LOCAL => CURRENT.store(prev as u8, Ordering::Relaxed),
+        _ => l.set(prev as u8),
+    });
 }
 
 /// Tags the draws made while it lives; the previous tag comes back when it is dropped.
@@ -141,6 +168,19 @@ mod tests {
         restore(prev2);
         restore(prev);
         assert_eq!(get(), Tag::Other);
+    }
+
+    #[test]
+    fn a_thread_with_a_local_tag_leaves_the_global_one_alone() {
+        std::thread::spawn(|| {
+            set_local(true, Tag::Entities);
+            let _a = Scope::new(Tag::Shadows);
+            assert_eq!(get(), Tag::Shadows);
+            drop(_a);
+            assert_eq!(get(), Tag::Entities);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

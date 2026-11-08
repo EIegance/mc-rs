@@ -85,6 +85,7 @@ mod credits;
 mod death;
 mod portal_death;
 mod entity_model;
+mod entity_par;
 mod entity_sink;
 mod gui_sink;
 mod equipment_render;
@@ -3832,6 +3833,18 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
                 occlusion::set_skip_suspended(!on);
             },
             counts: || (occlusion::SKIP_TESTED.load(Ordering::Relaxed), occlusion::SKIPPED.load(Ordering::Relaxed)),
+            exact: true,
+        }),
+        // GP-3 C8: `MC_GFX_DIFF=entity_parallel:2000:7` draws random cameras with every entity drawn by the frame's thread and with the plain mobs' commands made by
+        // worker threads and queued in the drawing order (run it with `MC_ENTITY_PAR_MIN=0`: the workers are used from the first frame). The counts are (jobs handed
+        // to the workers, recordings queued)
+        "entity_parallel" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "entity jobs",
+            verb: "queued from a worker's recording",
+            set: entity_par::force,
+            counts: entity_par::counts,
             exact: true,
         }),
         // SOD-5: `MC_GFX_DIFF=vertex_palette:2000:7` draws random cameras with the 28-byte terrain vertices, then (after meshing the world again) with the

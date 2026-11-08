@@ -402,6 +402,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_HUD_CACHE"])
         .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
+    tog("entity_parallel", Optimisations, "Parallel Entities", "on", Live)
+        .env(&["MC_ENTITY_PAR"])
+        .hint("Worker threads make the commands of the plain mobs in view; the same picture. Needs the Vulkan renderer with the emulator thread.")
+        .at(U::Performance, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")

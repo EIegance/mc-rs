@@ -808,6 +808,48 @@ impl Emu {
         self.thread().is_some_and(|t| t.replay(r))
     }
 
+    /// GP-3 C8: this thread, which is not the emulator's GL thread, records the commands it makes into `rec` (instead of queueing them or
+    /// running them under the lock) until [`Emu::side_end`]; the GL thread queues them later with [`Emu::side_replay`]. A command that needs the
+    /// emulator's state ends the recording by an unwind (`std::panic::catch_unwind`, payload [`thread::SideAbort`]; [`thread::SideRec::aborted`]
+    /// says where). False (nothing recorded) when the emulator is not threaded, no thread has queued yet, or this is the GL thread.
+    pub fn side_begin(&self, rec: &mut thread::SideRec) -> bool {
+        let Some(t) = self.thread() else { return false };
+        if !t.owner_known() || t.is_owner() {
+            return false;
+        }
+        rec.clear();
+        thread::side_set(Some(rec));
+        true
+    }
+
+    /// GP-3 C8: ends this thread's recording (the ops its model walk still holds go into it first). Also after an abort.
+    pub fn side_end(&self) {
+        if thread::side_active() {
+            if thread::side_aborted() {
+                // (it stopped inside a region maybe: what its model walk holds is not a whole region)
+                crate::entities::walk::reset_thread();
+            } else {
+                self.dry_flush();
+            }
+        }
+        thread::side_set(None);
+    }
+
+    /// GP-3 C8: a place of the recording where the GL thread must act before the entries that follow: the ops this thread's model walk holds go
+    /// into the recording, then the place is noted as `(entries so far, what)`.
+    pub fn side_mark(&self, what: u32) {
+        self.dry_flush();
+        thread::side_mark(what);
+    }
+
+    /// GP-3 C8: the GL thread queues the entries `from..to` of a recording, as if it had made the calls (what its own model walk holds comes
+    /// first, as before any command). False (nothing queued) when this is not the queue's thread.
+    pub fn side_replay(&self, rec: &thread::SideRec, from: usize, to: usize) -> bool {
+        self.dry_flush();
+        self.stream_taint();
+        self.thread().is_some_and(|t| t.replay_side(rec, from, to))
+    }
+
     /// C10: what a recording is valid for: this emulator, and the textures and display lists it has made or freed so far.
     pub fn stream_generation(&self) -> (u64, u64) {
         (self.id, self.res_gen.load(std::sync::atomic::Ordering::Relaxed))
@@ -943,6 +985,10 @@ impl Emu {
     /// The state under the lock, after every queued command has run (a sync point when threaded).
     #[track_caller]
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        // (GP-3 C8: a thread that only records its commands cannot ask for the emulator's state)
+        if thread::side_active() {
+            thread::side_abort(std::panic::Location::caller());
+        }
         self.dry_flush();
         if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
@@ -1005,6 +1051,16 @@ impl Emu {
                 }
                 return;
             }
+            // (GP-3 C8: a worker thread of the entity pool records it, for the frame's thread to queue in its place)
+            if thread::side_active() {
+                if self.profiling {
+                    let tag = tag();
+                    thread::side_push(move |i: &mut Inner| Self::run_locked(i, || tag, f));
+                } else {
+                    thread::side_push(f);
+                }
+                return;
+            }
         }
         let mut g = self.lock();
         Self::run_locked(&mut g, tag, f)
@@ -1031,6 +1087,15 @@ impl Emu {
                     t.push_with(payload, move |i, p| Self::run_locked(i, || tag, |i| f(i, p)));
                 } else {
                     t.push_with(payload, f);
+                }
+                return;
+            }
+            if thread::side_active() {
+                if self.profiling {
+                    let tag = tag();
+                    thread::side_push_with(payload, move |i: &mut Inner, p: &[u8]| Self::run_locked(i, || tag, |i| f(i, p)));
+                } else {
+                    thread::side_push_with(payload, f);
                 }
                 return;
             }

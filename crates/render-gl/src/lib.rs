@@ -198,6 +198,11 @@ impl Tesselator {
         self.normals = a & 255 | (b & 255) << 8 | (c & 255) << 16;
     }
 
+    /// The offset in force (see [`Tesselator::offset`]).
+    pub fn current_offset(&self) -> (f64, f64, f64) {
+        self.offset
+    }
+
     /// `offset(x, y, z)`: added to every vertex (in double precision, before the float conversion).
     pub fn offset(&mut self, x: f64, y: f64, z: f64) {
         self.offset = (x, y, z);

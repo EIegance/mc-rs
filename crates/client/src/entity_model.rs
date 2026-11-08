@@ -18,10 +18,17 @@ const HALF_PI: f32 = (std::f64::consts::PI / 2.0) as f32;
 
 pub use mc_model::Part;
 
-thread_local! {
-    /// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the
-    /// parts' own lists. Bounded by the distinct (model part, scale) pairs ever drawn.
-    static SHARED_LISTS: std::cell::RefCell<std::collections::HashMap<Vec<u32>, u32>> = Default::default();
+/// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the parts' own lists. Bounded by
+/// the distinct (model part, scale) pairs ever drawn. (GP-3 C8: one table for every thread: the worker threads of the entity pool find the
+/// lists the frame's thread compiled; they never compile one.)
+static SHARED_LISTS: std::sync::Mutex<Option<std::collections::HashMap<Vec<u32>, u32>>> = std::sync::Mutex::new(None);
+
+fn shared_list(key: &[u32]) -> Option<u32> {
+    SHARED_LISTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(key).copied())
+}
+
+fn shared_list_insert(key: Vec<u32>, id: u32) {
+    SHARED_LISTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key, id);
 }
 
 thread_local! {
@@ -90,7 +97,7 @@ impl PartDraw for Part {
                 let mut key = KEY_BUF.with(|k| std::mem::take(&mut *k.borrow_mut()));
                 self.geometry_key_into(bits, &mut key);
                 key.push(kind);
-                let shared = SHARED_LISTS.with(|m| m.borrow().get(key.as_slice()).copied());
+                let shared = shared_list(key.as_slice());
                 let id = match shared {
                     Some(id) => {
                         // (each of these was a new list compiled, and never deleted, before)
@@ -101,7 +108,7 @@ impl PartDraw for Part {
                         // (N1: the sink compiles the part - a GL display list, or a mesh for the Vulkan renderer's instanced draw)
                         let id = crate::entity_sink::sink().compile(self, scale);
                         crate::frame_log::count("#lists", 1);
-                        SHARED_LISTS.with(|m| m.borrow_mut().insert(key.clone(), id));
+                        shared_list_insert(key.clone(), id);
                         id
                     }
                 };

@@ -84,6 +84,19 @@ fn me(emu: &Emu) -> u64 {
     emu.id()
 }
 
+/// Forgets what this thread's buffer holds and the regions it counts (a recording that was stopped inside a region).
+pub(crate) fn reset_thread() {
+    // SAFETY: the buffer is this thread's; no reference to it outlives the closure
+    BUF.with(|b| unsafe {
+        let b = &mut *b.get();
+        b.len = 0;
+        b.ops = 0;
+        b.depth = 0;
+        b.buffered = false;
+        b.emu = 0;
+    });
+}
+
 /// Ops of this thread wait for `emu`.
 #[inline(always)]
 pub(crate) fn pending(emu: &Emu) -> bool {
