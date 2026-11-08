@@ -17,6 +17,14 @@
    (`crash-DATE-server-hang.txt` after 90 s without a finished tick, `MC_WATCHDOG_SECONDS`, 0 = off; the client then crashes with its own
    report instead of hanging). The "Server thread" now has a 256 MiB stack (it had Rust's 2 MiB; the main thread has 256, the world loader 64).
 
+5. **Chest lids under the bedrock** (coordinator, same area): a client world put no block entity of a row outside 0..255 on its ticking list
+   (`be_list_add` asked whether the band is "awake", which only the server's sweep sets), so chests, ender chests, spawners and beacons in the Deep
+   never ticked on a client. Client worlds (`is_multiplayer`) now list them. A client beacon in the Deep whose pyramid rows are in sections the
+   server did not send (its Deep window is 64 blocks) keeps the server's levels instead of measuring air.
+
 ## Not reproduced
-See the report: the y -2 client crash and the SP TNT freeze did not reproduce in the stress tests (`deep_beacon`, `deep_tnt`, the client's
-`a_client_beacon_in_the_deep...`); what is there now would leave a report and a flight record the next time.
+The y -2 client crash (dedicated server) and the SP TNT freeze did not reproduce: beacons at y -2 / -73 / -125 with and without pyramids and blasts
+at y -128..6, a chain of 50 TNT, TNT falling down a shaft into the Deep, with and without `breakable-bedrock`, all end in time without a panic on
+the integrated server tick in a real Deep world; the client's beacon packet / missing rows / 5e9 world time test passes. Suspects left: a
+stack overflow on the 2 MiB "Server thread" (now 256 MiB) and the beam's V coordinate in an old world (fixed). Whatever it was, the next one leaves
+`crash-reports/*-aborted.txt` / `-fatal.txt` / `-server-hang.txt` and the flight record.
