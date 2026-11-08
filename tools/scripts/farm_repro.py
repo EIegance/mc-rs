@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--perf", default="", help="spots to profile with perf record")
     ap.add_argument("--diff", default="", help="screens scenes for entity_skip_diff.py (space separated), run before the spots")
     ap.add_argument("--diff-n", type=int, default=200)
+    ap.add_argument("--diff-script", default="entity_skip_diff.py", help="the picture gate to run for --diff (entity_par_diff.py: GP-3 C8)")
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
     sha = remote.snapshot_commit()
@@ -38,7 +39,7 @@ def main():
     pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}\n"
     runs = [pre]
     if a.diff:
-        runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+        runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/{a.diff_script} --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
                     f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/farm-diff-{name}.txt")
     labels = []
     for l in a.labels:
