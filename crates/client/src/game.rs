@@ -4584,7 +4584,8 @@ impl Game {
         // (`be_cheap_culling`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
         let vulkan = crate::gfx_options::vulkan_running();
         let (memo, ent_memo) = (crate::occlusion::be_cheap_enabled() && vulkan, crate::occlusion::ent_cheap_enabled() && vulkan);
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
+        // (CULL-FARM: with the kept verdicts the proofs hold for the eye's whole cell of 1 block, so a moving or turning eye keeps them)
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_eye_cell((memo || ent_memo) && crate::occlusion::kept_on()).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
     }
 
     /// A chunk of the live world, or of the viewed one.

@@ -2372,7 +2372,18 @@ impl crate::occlusion::Source for WorldRenderer {
             return false;
         }
         let Some(done) = self.walk.done.as_ref() else { return false };
-        crate::occlusion::bounds_unreached(b, |key| self.slot_of(key).is_none_or(|i| done.touched.get(i).copied().unwrap_or(true)))
+        if !crate::occlusion::kept_on() {
+            return crate::occlusion::bounds_unreached(b, |key| self.slot_of(key).is_none_or(|i| done.touched.get(i).copied().unwrap_or(true)));
+        }
+        // (CULL-FARM: a touched section is not enough: the cells of the box must be among those the walk reached, or in the components it reached)
+        crate::occlusion::bounds_unreached_cells(b, |key, lo, hi| match self.slot_of(key) {
+            None => true,
+            Some(i) => {
+                let Some(&touched) = done.touched.get(i) else { return true };
+                let start = done.starts.iter().find(|s| s.0 == key).map(|s| &s.1);
+                crate::section_graph::cells_reached(touched, start, done.reached.get(i).copied().unwrap_or(!0), done.vis.get(i).and_then(|v| v.as_deref()), lo, hi)
+            }
+        })
     }
 }
 
