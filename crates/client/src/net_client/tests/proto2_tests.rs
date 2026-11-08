@@ -488,3 +488,65 @@ fn the_light_of_band_sections_is_the_servers() {
         .join()
         .unwrap();
 }
+
+/// DEEP-EXPOSED-VIEW: a shaft through the surface and the bedrock into the Deep. A surface player whose client asked for the deep view has the Deep
+/// sections under the opening (and in the columns next to it); one that did not, and one over a world with no opening, gets none. The opening closing
+/// again takes them away.
+#[test]
+fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked_for_it() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut counts = Vec::new();
+            for (hole, ask) in [(false, true), (true, false), (true, true)] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+                g.remote.deep_view_force = Some(ask);
+                if hole {
+                    let w = &mut g.server.host.server.world;
+                    // the shaft: 3 x 3 at (7..=9, 7..=9), from the sky down to y -20, a stone floor under it
+                    for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
+                        for y in (-20..=140).rev() {
+                            assert!(w.set_block_with_metadata(x, y, z, 0, 0, 3));
+                        }
+                        assert!(w.set_block_with_metadata(x, -21, z, STONE, 0, 3));
+                    }
+                    // (a stone in the next column's Deep, so that it has a section to send)
+                    assert!(w.set_block_with_metadata(20, -25, 8, STONE, 0, 3));
+                    let h = w.chunk(0, 0).unwrap().height_map[(8 << 4 | 8) as usize];
+                    assert!(h < 0, "the column is open down to the Deep: height {h}");
+                }
+                g.tp(80);
+                g.run(40);
+                assert_eq!(g.remote.proto2, Some(WorldBounds::TALL));
+                let deep = (-3..0).any(|sy| g.client_has_section(sy));
+                let neighbour = (-3..0).any(|sy| g.world.chunk(1, 0).is_some_and(|c| c.section_at(sy << 4).is_some()));
+                if hole && ask {
+                    assert!(g.client_has_section(-2) && g.client_block(8, -21, 8) == STONE, "the shaft's floor is there");
+                    assert!(neighbour, "the column next to the shaft's has its sections too (a wall may stand in it)");
+                    assert!(!g.client_has_section(-5), "not the whole Deep: only to one section under the floor");
+                    // the opening closes: the sections go
+                    {
+                        let w = &mut g.server.host.server.world;
+                        for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
+                            for y in -5..=5 {
+                                assert!(w.set_block_with_metadata(x, y, z, 7, 0, 3));
+                            }
+                        }
+                    }
+                    g.run(60);
+                    assert!(!g.client_has_section(-2), "a closed bedrock sends no Deep: it was dropped");
+                } else {
+                    assert!(!deep, "hole {hole}, asked {ask}: nothing of the Deep reaches a surface player");
+                }
+                counts.push(g.count(240));
+                g.finish();
+            }
+            // (no opening: asking changes nothing - the same band packets as a client that did not ask)
+            assert!(counts[2] > counts[0], "the opening cost its sections: {counts:?}");
+            assert!(counts[2] - counts[1] <= 27, "a few packets: the sections under the opening, {counts:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

@@ -1415,20 +1415,29 @@ impl MeshQueue {
         self.notify_region((cx * 16, lo, cz * 16), (cx * 16 + 15, hi, cz * 16 + 15));
     }
 
-    /// WG-D6: the band sections of a column came or went: the sections below and above the core band are marked, with the core sections next
-    /// to them (their top and bottom faces read the band's blocks and light). Nothing in a world without bands.
-    pub fn notify_bands(&mut self, cx: i32, cz: i32) {
-        self.with_cause(Cause::Bands, None, |q| q.notify_bands_inner(cx, cz));
+    /// WG-D6: band sections of a column came or went (`mask`: bit `sy + 8` for each, `net_client::chunks::band_mask`): those sections are marked, with
+    /// the sections next to them (their faces read the new blocks and light; the core section under or over a band is one of them). Nothing in a world
+    /// without bands. (DEEP-SLOW-CHUNKS: every packet marked the column's whole band and its neighbours' - a Deep player's far columns arrive a section
+    /// or two at a time, so each packet re-meshed the sections the earlier ones had just made.)
+    pub fn notify_band_sections(&mut self, cx: i32, cz: i32, mask: u64) {
+        self.with_cause(Cause::Bands, None, |q| q.notify_band_sections_inner(cx, cz, mask));
     }
 
-    fn notify_bands_inner(&mut self, cx: i32, cz: i32) {
+    fn notify_band_sections_inner(&mut self, cx: i32, cz: i32, mask: u64) {
         let (x0, z0) = (cx * 16, cz * 16);
-        if self.sy_min < 0 {
-            self.notify_region((x0, self.sy_min * 16, z0), (x0 + 15, -1, z0 + 15));
-        }
-        let top = (self.sy_min + self.sy_count) * 16;
-        if top > 256 {
-            self.notify_region((x0, 256, z0), (x0 + 15, top - 1, z0 + 15));
+        // (a run of neighbouring sections is one region)
+        let mut i = 0;
+        while i < 40 {
+            if mask >> i & 1 == 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < 40 && mask >> i & 1 != 0 {
+                i += 1;
+            }
+            let (lo, hi) = ((start as i32 - 8) * 16, (i as i32 - 8) * 16 - 1);
+            self.notify_region((x0, lo, z0), (x0 + 15, hi, z0 + 15));
         }
     }
 
@@ -2127,19 +2136,34 @@ mod tests {
         assert!(m.chunk_id((5, -8, 9)) < m.chunk_id((5, 31, 9)));
     }
 
-    /// WG-D6: the band notice marks the sections below and above the core band, with the core sections next to them, and nothing else.
+    /// WG-D6 / DEEP-SLOW-CHUNKS: the band notice marks the sections that came or went, with the sections next to them, and nothing else.
     #[test]
-    fn the_band_notice_marks_the_bands_and_their_neighbours_only() {
+    fn the_band_notice_marks_the_sections_that_came_and_their_neighbours_only() {
+        let bit = |sy: i32| 1u64 << (sy + 8);
         let mut m = q();
         m.set_span(-8, 40);
-        m.notify_bands(2, -3);
+        // one deep section (-5): its 3 x 3 x 3 neighbourhood
+        m.notify_band_sections(2, -3, bit(-5));
         let keys = sorted(m.keys());
-        // 3 x 3 columns; per column: the sections -8..=0 (the deep band and the core section above it) and 15..=31 (the core's top and the high band)
-        assert_eq!(keys.len(), 9 * (9 + 17));
-        assert!(keys.iter().all(|k| (k.1 <= 0 || k.1 >= 15) && (1..=3).contains(&k.0) && (-4..=-2).contains(&k.2)));
-        // a world without bands has none
+        assert_eq!(keys.len(), 27);
+        assert!(keys.iter().all(|k| (-6..=-4).contains(&k.1) && (1..=3).contains(&k.0) && (-4..=-2).contains(&k.2)));
+        // the top deep section: the core section over it is a neighbour
         let mut m = q();
-        m.notify_bands(2, -3);
+        m.set_span(-8, 40);
+        m.notify_band_sections(0, 0, bit(-1));
+        assert!(m.is_dirty((0, 0, 0)) && m.is_dirty((0, -1, 0)) && m.is_dirty((0, -2, 0)) && !m.is_dirty((0, 1, 0)) && !m.is_dirty((0, -3, 0)));
+        // a run of sections (-3..=-1) and a high one (20): two regions
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_band_sections(0, 0, bit(-3) | bit(-2) | bit(-1) | bit(20));
+        assert_eq!(m.len(), 9 * 5 + 9 * 3);
+        // nothing came: nothing marked; a world without bands has none
+        let mut m = q();
+        m.set_span(-8, 40);
+        m.notify_band_sections(0, 0, 0);
+        assert!(m.is_empty());
+        let mut m = q();
+        m.notify_band_sections(2, -3, bit(-5) | bit(20));
         assert!(m.is_empty());
         // a new chunk marks the whole tall column
         let mut m = q();

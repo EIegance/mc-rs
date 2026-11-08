@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 282 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 283 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -66,6 +66,7 @@ Every key of the settings registry: 282 rows on 8 pages, in registry order, one 
 | `beacon_beam` | Beacon Beams | `on` | on / off | `MC_GFX_BEACON_BEAM` | Live | No cost | Off leaves out the beam above a beacon. |
 | `chunk_fade_in` | Chunk Fade-In | `off` | on / off | `MC_GFX_CHUNK_FADE_IN` | Live | Low cost | New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again. |
 | `chunk_fade_time` | Fade Time | `0.6` | `0.2` / `0.3` / `0.4` / `0.6` / `0.8` / `1.0` / `1.5` / `2.0` | `MC_GFX_CHUNK_FADE_TIME` | Live | No cost | Seconds a new section takes to fade in. |
+| `deep_view` | Deep View | `on` | on / off | `MC_GFX_DEEP_VIEW` | Live | Low cost | Looking down a hole through the bedrock draws the Deep below it. Off leaves the dark floor there (and the server sends no Deep to a player above it). |
 | **Fixes** | | | | | | | |
 | `slab_shading_fix` | Slab Shading Fix | `off` | on / off | `MC_GFX_SLAB_SHADING_FIX` | Live | No cost | Top slabs and stairs take the light of their open half, also through a slab or stair beside them, as vanilla does not. |
 | `rod_fix` | Fishing Line Fix | gl `off` / vk `on` | on / off | `MC_GFX_ROD_FIX` | Live | No cost | The fishing line leaves the tip of the rod instead of vanilla's approximate place; off with OpenGL, on with Vulkan. |

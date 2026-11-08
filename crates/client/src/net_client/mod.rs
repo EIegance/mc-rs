@@ -208,8 +208,9 @@ pub enum Event {
     /// A partial update of a loaded chunk: the sections of the mask (a bit per section) were rewritten.
     ChunkUpdated(i32, i32, i32),
     ChunkUnloaded(i32, i32),
-    /// WG-D6: the band sections of a column came or went (protocol v2): the render chunks above and below the core band are marked, not the core band's.
-    BandsLoaded(i32, i32),
+    /// WG-D6: band sections of a column came or went (protocol v2; the mask has bit `sy + 8` for each): those render chunks are marked, with the
+    /// ones next to them (DEEP-SLOW-CHUNKS: not the whole band of the column and its neighbours at every packet).
+    BandsLoaded(i32, i32, u64),
     /// `MCRS|Biomes` (WG-E2): the column's 3D biome cells arrived; its meshes read them for the tints.
     BiomesLoaded(i32, i32),
     /// `MCRS|Dust` (`bp_dust_dots`): the redstone dust at the cell became a cross or a dot; the meshes round it are marked.
@@ -375,6 +376,10 @@ pub struct Remote {
     /// `MCRS|Proto2` (WG-D5): the bounds of the world protocol v2 was negotiated for (the server announced them and this client echoed them),
     /// else `None`: the packets are the v1 ones. Reset by a dimension change (the new world starts vanilla).
     pub proto2: Option<mc_net::proto2::WorldBounds>,
+    /// DEEP-EXPOSED-VIEW: the "deep view" flag last told to the server (None: not yet, or no v2 in this world).
+    deep_view_told: Option<bool>,
+    /// A test's say instead of the option (`None`: the option `deep_view`).
+    pub deep_view_force: Option<bool>,
     /// A client that never lists `MCRS|Proto2` (an old Rust client): the server serves it the core band with the v1 packets.
     pub proto2_off: bool,
     /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
@@ -510,6 +515,8 @@ impl Remote {
             backports: mc_backports::Backports::none(),
             proto2: None,
             proto2_off: false,
+            deep_view_told: None,
+            deep_view_force: None,
             last_use: None,
             use_age: 0,
             pace_pending: None,
@@ -851,6 +858,21 @@ impl Remote {
         }
     }
 
+    /// DEEP-EXPOSED-VIEW: tells the server whether this client draws the Deep seen through an opening in the bedrock (the option `deep_view`, live):
+    /// a 2-byte message once v2 is on, and again when the option changes. The server sends the Deep sections under openings only to a client that said yes.
+    fn deep_view_pump(&mut self) {
+        if self.proto2.is_none() {
+            self.deep_view_told = None;
+            return;
+        }
+        let on = self.deep_view_force.unwrap_or_else(crate::gfx_options::deep_view);
+        if self.deep_view_told != Some(on) {
+            self.deep_view_told = Some(on);
+            let msg = vec![mc_net::proto2::VERSION, if on { mc_net::proto2::DEEP_VIEW_FLAG } else { 0 }];
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::proto2::CHANNEL), size: msg.len() as i32, data: Some(msg) });
+        }
+    }
+
     /// `MCRS|Content` of the server (ST-3): its offer of content packs (answered with the ones the cache lacks), then their chunks. Each pack is checked
     /// against its hash and read before it is cached; anything malformed is ignored (the world then plays without the pack data).
     fn content_message(&mut self, data: Option<&[u8]>) {
@@ -982,6 +1004,7 @@ impl Remote {
         self.use_age = self.use_age.saturating_add(1);
         self.pace_answer();
         self.art_pump();
+        self.deep_view_pump();
         let mut budget = 4000;
         let mut apply_us = 0u64;
         self.fetch(world);
@@ -1189,7 +1212,7 @@ impl Remote {
                 self.far.unloaded((x, z));
                 ev.push(Event::ChunkUnloaded(x, z));
             }
-            Ok(chunks::ChunkEvent::Ignored) => {}
+            Ok(chunks::ChunkEvent::Ignored | chunks::ChunkEvent::Bands(..)) => {}
             Err(e) => self.note(format!("chunk {} {}: {e}", p.chunkX, p.chunkZ)),
         }
     }
@@ -1468,15 +1491,15 @@ impl Remote {
             240 if self.proto2.is_some() => {
                 let p: mc_net::proto2::BandSections = raw.parse();
                 match chunks::apply_bands(world, &p) {
-                    Ok(chunks::ChunkEvent::Loaded(x, z)) => ev.push(Event::BandsLoaded(x, z)),
+                    Ok(chunks::ChunkEvent::Bands(x, z, mask)) => ev.push(Event::BandsLoaded(x, z, mask)),
                     Ok(_) => {}
                     Err(e) => self.note(e),
                 }
             }
             241 if self.proto2.is_some() => {
                 let p: mc_net::proto2::BandUnload = raw.parse();
-                if let chunks::ChunkEvent::Loaded(x, z) = chunks::apply_band_unload(world, &p) {
-                    ev.push(Event::BandsLoaded(x, z));
+                if let chunks::ChunkEvent::Bands(x, z, mask) = chunks::apply_band_unload(world, &p) {
+                    ev.push(Event::BandsLoaded(x, z, mask));
                 }
             }
             242 if self.proto2.is_some() => {

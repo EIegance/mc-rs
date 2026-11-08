@@ -11,6 +11,11 @@
 //! * high band (`sy >= 16`): the player stands at y >= [`HIGH_ENTER_Y`] (dropped below [`HIGH_KEEP_Y`]), anywhere in the view distance, so
 //!   the mountains one sees from the surface are there.
 //!
+//! * DEEP-EXPOSED-VIEW (a client that asked for it, [`V2Link::deep_view`]): a player above the Deep also has the Deep sections *under an opening* in
+//!   the bedrock: a column whose height map has a cell under y 0 (a hole dug through the bedrock; [`open_low_of`]) and the 8 columns round it (a
+//!   shaft's wall may stand in the next chunk), from section -1 down to one section under the hole's floor ([`open_bits`]), out to the view's edge.
+//!   A world with no hole sends nothing more.
+//!
 //! The core band is always sent (the v1 packets), so a player in a cave still sees the surface chunks as before.
 
 use mc_core::pos_hash::PosMap as HashMap;
@@ -69,6 +74,32 @@ pub fn wanted_in(sy: i32, py: f64, chunk_dist: i32, was_sent: bool, view: i32) -
     }
 }
 
+/// DEEP-EXPOSED-VIEW: the lowest Deep section a column's opening shows: `heights` is the column's height map; a cell under y 0 means the sky
+/// (or the room above the bedrock) reaches into the Deep there, down to the cell's first opaque block (`height - 1`). The section of that block
+/// and one more under it (a slanted view sees a little to the side) are wanted; `None` for a column whose bedrock is closed.
+pub fn open_low_of(heights: &[i32], min_section: i32) -> Option<i32> {
+    let h = heights.iter().copied().min()?;
+    (h < 0).then(|| (((h - 1) >> 4) - 1).max(min_section))
+}
+
+/// The sent-mask bits of the Deep sections `low..0`.
+pub fn open_bits(low: i32) -> u64 {
+    (low.max(-8)..0).fold(0, |m, sy| m | bit(sy))
+}
+
+/// The lowest Deep section column `(gx, gz)` is wanted down to because it, or one of the 8 columns round it, is open (`open`: per column).
+pub fn open_low_near(open: &HashMap<(i32, i32), i32>, gx: i32, gz: i32) -> Option<i32> {
+    let mut low: Option<i32> = None;
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if let Some(&l) = open.get(&(gx + dx, gz + dz)) {
+                low = Some(low.map_or(l, |m| m.min(l)));
+            }
+        }
+    }
+    low
+}
+
 /// The columns of the view square round (`pcx`, `pcz`), nearest (Chebyshev) first, so the budget of a pass goes to the columns the player
 /// is in and next to before the far ring (a scan in x order spent it on the west edge first: after a fall or a teleport the Deep under the
 /// player came last).
@@ -105,11 +136,13 @@ pub struct V2Link {
     last_pass: i32,
     /// A pass ran out of its per-tick budget.
     backlog: bool,
+    /// DEEP-EXPOSED-VIEW: the client draws the Deep through an opening (its option; false until it says so).
+    pub deep_view: bool,
 }
 
 impl Default for V2Link {
     fn default() -> Self {
-        Self { registered: false, dim: 0, told: WorldBounds::VANILLA, active: None, sent: HashMap::default(), last_key: None, last_pass: i32::MIN / 2, backlog: false }
+        Self { registered: false, dim: 0, told: WorldBounds::VANILLA, active: None, sent: HashMap::default(), last_key: None, last_pass: i32::MIN / 2, backlog: false, deep_view: false }
     }
 }
 
@@ -153,6 +186,14 @@ impl Net {
     /// `MCRS|Proto2` from player `idx`: the echo of the bounds announced; anything else is ignored.
     pub(crate) fn proto2_message(&mut self, idx: usize, data: Option<&[u8]>) {
         let v2 = &mut self.players[idx].v2;
+        if let Some([p2::VERSION, flags]) = data {
+            let on = flags & p2::DEEP_VIEW_FLAG != 0;
+            if v2.registered && v2.deep_view != on {
+                v2.deep_view = on;
+                v2.poke();
+            }
+            return;
+        }
         if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() {
             v2.active = Some(v2.told);
             v2.sent.clear();
@@ -216,6 +257,17 @@ impl Net {
         let v = self.chunk_map.view_distance;
         let (min_s, max_s) = (bounds.min_section(), bounds.max_section());
         let band_sections = || (min_s..0).chain(16..max_s);
+        // (DEEP-EXPOSED-VIEW: the columns of the view with an opening through the bedrock, from the height maps; none unless the client asked)
+        let mut open: HashMap<(i32, i32), i32> = HashMap::default();
+        if self.players[idx].v2.deep_view {
+            for gx in pcx - v - 1..=pcx + v + 1 {
+                for gz in pcz - v - 1..=pcz + v + 1 {
+                    if let Some(low) = world.chunk(gx, gz).and_then(|c| open_low_of(&c.height_map, min_s)) {
+                        open.insert((gx, gz), low);
+                    }
+                }
+            }
+        }
         let mut budget = COLUMNS_PER_TICK;
         for (gx, gz) in columns_nearest_first(pcx, pcz, v) {
             {
@@ -232,6 +284,9 @@ impl Net {
                     if wanted_in(sy, pos.1, dist, had & bit(sy) != 0, v) {
                         window |= bit(sy);
                     }
+                }
+                if let Some(low) = open_low_near(&open, gx, gz) {
+                    window |= open_bits(low);
                 }
                 if window == 0 && had == 0 {
                     continue;
