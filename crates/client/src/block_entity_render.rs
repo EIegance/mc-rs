@@ -1462,7 +1462,7 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE);
     }
     let (var14, var40) = crate::beam_tint::phase(v.time, v.partial);
-    let var16 = 1i32 as f64 * 0.2;
+    let var16 = 0.2f64; // (`var13 * 0.2`, var13 = 1)
     let pi = std::f64::consts::PI;
     let var18 = 0.5 + cos(var14 + (pi * 3.0 / 4.0)) * var16;
     let var20 = 0.5 + sin(var14 + (pi * 3.0 / 4.0)) * var16;
