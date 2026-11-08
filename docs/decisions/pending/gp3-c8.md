@@ -1,27 +1,27 @@
 # D-pending: GP-3 C8 - parallel entity prepare (`entity_parallel`)
 
 Spec: `docs/extensions/perf/ROADMAP.md` C8, `GPU-PLAN.md` GP-3. Code: `crates/client/src/entity_par.rs` + `entity_par/pool.rs`, `render-vk/src/emu/thread.rs` (`SideRec`),
-`entity_render::render_entity_ec` (the one renderer over a game context or a worker's recording).
+`entity_render::render_entity_ec` (the one renderer, over the game's context or a worker's recording).
 
-**What it does.** Worker threads run the unchanged renderer of a plain mob (`render_entity_ec`) while the emulator records the commands the thread makes into a
-`SideRec` (the queue's own entry bytes) instead of queueing them; the frame's thread queues the recordings in the order the entities are drawn, doing at the
-recorded marks what only it can (texture binds, which may load the texture; the flight recorder's entity record). The emulator's worker sees the same commands
-in the same order, so the frame is the same bytes. Setting `entity_parallel` (Performance > Optimisations, default **on**, Live; `MC_ENTITY_PAR=0|1`); needs
-the Vulkan renderer with `emu_thread` + the native entity path, else every entity is drawn as before. Pool: 2 threads, none under 8 logical cores;
-`MC_ENTITY_PAR_THREADS`), used from a frame that follows one with 6+ eligible mobs (`MC_ENTITY_PAR_MIN`).
+**What it does.** 2 worker threads run the unchanged renderer of a plain mob while the emulator records the commands the thread makes into a `SideRec` (the
+queue's own entry bytes) instead of queueing them; the frame's thread queues the recordings in the drawing order as they finish, doing at the recorded marks what only
+it can (texture binds, which may load the texture; the flight record; the item a mob holds). The emulator's worker sees the same commands in the same order: same bytes.
+Setting `entity_parallel` (Performance > Optimisations, default **on**, Live; `MC_ENTITY_PAR=0|1`). Needs the Vulkan renderer with `emu_thread` and the native entity path,
+else every entity is drawn as before. No pool under 8 logical cores (`MC_ENTITY_PAR_THREADS`); used from a frame after one with 6+ eligible mobs (`MC_ENTITY_PAR_MIN`).
 
-**What stays on the frame's thread, and why.**
-- The culling verdicts (`Query::verdict`): the proof budget (`exact_left`), the group proofs and the memo make an answer depend on the order of the questions.
-- Light at the entity (`dyn_lights` frame state is thread-local), the flight recorder, texture binds, the replay, `taau::note_entity`.
-- Every entity the workers may not draw (`entity_par::eligible`): kinds with a shared `Random` (enderman), `GL_NORMALIZE` left on (slimes), animation tracks (horse),
-  boss bars, players, items, vehicles, anything riding / leashed / named / on fire / with stuck arrows (`skip_safe` says which renderers leave nothing a later draw
-  reads: a draw that is not made on the frame's thread changes nothing the next draw sees), and mobs that hold something or wear a helmet block (drawn as items with
-  the game's context: **a skeleton with its bow is drawn by the frame's thread**; a later slice can mark the item draw like a bind).
-- Anything a worker's renderer needs the game for (a mesh to compile at its first use, a read of GL state, the game context) stops its recording by an unwind
-  (`SideAbort`); the entity is then drawn by the frame's thread in its place, and a job no worker has started by the time it is its turn is taken back.
+**Stays on the frame's thread, and why.**
+- The culling verdicts (`Query::verdict`): the proof budget, the group proofs and the memo make an answer depend on the order of the questions (~40 % of a mob's main cost).
+- The light at the entity (`dyn_lights` frame state is thread-local), the flight recorder, texture binds, the replay, `taau::note_entity`.
+- Every entity `entity_par::eligible` refuses: enderman (shared `Random`), slimes (`GL_NORMALIZE`), horse (animation tracks), bosses, players, items, vehicles, anything
+  riding / leashed / named / burning / with stuck arrows (`skip_safe`: a draw that is not made on the frame's thread changes nothing the next draw sees), a skull helmet,
+  mooshroom / witch / snow golem (items drawn with the game's context inside the renderer).
+- Whatever a worker's renderer needs the game for (a mesh to compile at its first use, a GL read, the game context) stops its recording by an unwind (`SideAbort`):
+  the entity is drawn by the frame's thread in its place; so is a job no worker has started when its turn comes.
 
-**Decisions.** (1) Default on: the picture gate `MC_GFX_DIFF=entity_parallel` (tools/scripts/entity_par_diff.py) is byte-identical over every scene tried
-(`docs/extensions/perf/ROADMAP.md` C8 result). (2) The shared mesh table (`SHARED_LISTS`) is one table for all threads; a part's mesh is still made by the frame's thread only.
-(3) Workers have their own models (thread-local `Renderers`): sound because a skip-safe renderer sets every pose from the entity.
-(4) `emu_tag` has a per-thread tag for workers so the profile's global tag is not moved.
-Open: held items / helmet blocks on a worker (skeletons with bows) via a mark; the cull verdicts are the biggest serial part left (~40 % of a mob's main cost).
+**Decisions.** (1) Default **on**: the picture is byte-identical (gate `entity_par_diff.py`: 5 scenes x 60 cameras, 3 445 recordings) and the frame thread's CPU drops
+(user's identical-perf rule). But on this PC the frame time is the emulator thread's and rose ~0-8 % (workers on hyper-threading siblings): your call whether it stays on.
+(2) 2 workers, 8+ logical cores: 4 workers were slower than 2 on the frame's thread (-36 % vs -39 % entities ms) and on the emulator's. (3) One mesh table
+(`SHARED_LISTS`) for all threads; meshes are still made by the frame's thread only. (4) Workers pose their own models (thread-local `Renderers`): sound because a skip-safe
+renderer sets every pose from the entity. (5) `emu_tag` has a per-thread tag so workers do not move the profile's global one. (6) `Game::raw_brightness` is now
+`entity_par::raw_brightness_in` (one function for both threads).
+Open: the verdicts; first-use mesh compiles make the first frame of each kind serial; a GPU-side pose (GP-3 E-2) is a separate, not byte-equal slice.

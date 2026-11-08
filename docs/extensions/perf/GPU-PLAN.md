@@ -144,7 +144,7 @@ in the renderer's loop order, the lid in the client tick). The design keeps thre
   order), so vertices move by ~1 ulp: gated by a frame-compare with a pixel budget and the user's call, default off.
 
 ### GP-3 - Entities (L + M)
-C8 of ROADMAP (parallel prepare on a worker pool, merged in draw order) is the identical route and comes first. **E-2**: for `skip_safe` mob kinds,
+C8 of ROADMAP (parallel prepare on a worker pool, merged in draw order) is the identical route and comes first (**done**, `entity_parallel`: ROADMAP C8 result, `docs/decisions/pending/gp3-c8.md`). **E-2**: for `skip_safe` mob kinds,
 upload per entity the pose numbers (angles, the `MathHelper.sin` table values, scale, colour, light) and compose the part matrices in the vertex
 stage; the CPU skips the model walk. Not byte-equal (FMA, operation order: the same reason `cloud.rs` makes its products on the CPU), so a switch,
 default off, frame-compare + user (D3). GPU occlusion of entities stays rejected (2-3 frames late; PERF-ENT-FARM).

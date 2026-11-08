@@ -90,6 +90,8 @@ struct Shared {
     sleep: Mutex<()>,
     wake: Condvar,
     frame: Mutex<Option<FrameIn>>,
+    // (boxed: the ring holds pointers to the jobs, which must not move)
+    #[allow(clippy::vec_box)]
     free: Mutex<Vec<Box<Job>>>,
     /// Real panics of a worker (not the stops of [`SideAbort`]); after three the pool is off.
     panics: AtomicU32,
@@ -342,6 +344,7 @@ pub struct Frame {
 struct St {
     /// The jobs of the entities not queued yet, in the order they are drawn.
     pending: VecDeque<Box<Job>>,
+    #[allow(clippy::vec_box)]
     spare: Vec<Box<Job>>,
     /// Whether this frame hands entities to the workers (the frame before had enough of them).
     active: bool,
@@ -421,7 +424,7 @@ impl Frame {
             st.pending.push_back(job);
             st.submitted += 1;
             // (a worker that fell asleep while the frame's thread was busy elsewhere: a wake-up every so many jobs)
-            if st.submitted % 32 == 0 {
+            if st.submitted.is_multiple_of(32) {
                 self.shared.wake_all();
             }
         }
@@ -479,7 +482,7 @@ impl Frame {
                 FAILED | TAKEN => return false,
                 state => {
                     n += 1;
-                    if n % 2000 == 0 && state == QUEUED {
+                    if n.is_multiple_of(2000) && state == QUEUED {
                         // (every worker went to sleep before this job came: a wake-up)
                         self.shared.wake_all();
                     }
