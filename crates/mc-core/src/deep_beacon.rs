@@ -8,7 +8,7 @@
 //! vanilla. A beacon at y >= 0 is vanilla's, and so is a column that is open through the bedrock layer (a hole): the real sky is then asked.
 //! The server (activation, effects) and the client (the beam's length) both ask this function, so they agree.
 
-use crate::biome::block;
+use crate::block;
 
 /// The top of the bedrock layer of the core band (rows 0..4).
 const LAYER_TOP: i32 = 4;

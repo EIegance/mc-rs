@@ -60,6 +60,7 @@ def main():
     ap.add_argument("--views", default="close,close2,tint,notint,vanilla_glass,all")
     ap.add_argument("--jar", default=str(ROOT / "vendor-private" / "1.6.4" / "client.jar"))
     ap.add_argument("--tag", default="")
+    ap.add_argument("--world-time", default="", help="level.dat Time of the world in ticks (an old server's world: 5e7 .. 5e8)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -69,7 +70,7 @@ def main():
         if game.exists():
             shutil.rmtree(game)
         (game / "saves").mkdir(parents=True)
-        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "blook", str(game / "saves" / "scene")], check=True)
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "blook", str(game / "saves" / "scene")], check=True, env={**os.environ, "BLOOK_TIME": a.world_time})
         (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 3) for cz in range(0, 2)), encoding="utf-8")
         opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "1",
                 "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
