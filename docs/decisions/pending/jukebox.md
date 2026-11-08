@@ -14,7 +14,7 @@
 - Multi: each jukebox cell has its own positional stream (range 64, same gain and falloff as the one stream; panned only with Directional Music on, as
   before: off = distance gain only, vanilla's behaviour). The nearest 12 sound, the rest are muted but keep their place in the song (not paused, so they are in
   step when you come near). An eject / break / `StopDisc` / song end / chunk unload stops that jukebox's stream only. "Now playing" is the newest record's.
-- Choices to confirm: (1) in this mode the Music slider no longer moves the records (vanilla's quirk): records follow half the Sound slider times Jukebox and
-  Master; a level of 0 keeps the songs running silently instead of stopping them. (2) Chunk unload stops the stream, so with a render distance under 4 chunks a
+- Choices to confirm: (1) each jukebox stream follows the same sliders as the one stream did (Music slider quirk for vanilla records, half the Sound slider for Custom Discs, Jukebox and Master levels, live); a level of 0 keeps the song running silently instead of stopping it.
+  (2) Chunk unload stops the stream, so with a render distance under 4 chunks a
   record stops before 64 blocks and does not come back (the server only re-sends a Custom Disc after the player left 80 blocks). (3) Switching the setting
   mid-song stops the records that play. (4) The Disc Lathe preview has its own key and no longer stops the jukeboxes in this mode.

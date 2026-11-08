@@ -554,8 +554,8 @@ impl SoundEngine {
     /// original), times the Jukebox and Master levels.
     pub fn volume_changed(&mut self) {
         if self.multi {
-            // (several records: they follow their own level, half the Sound slider, never the Music slider's quirk)
-            self.multi_levels();
+            // (several records: each follows what the one record stream follows, quirk included)
+            self.multi_levels(true);
             return;
         }
         if self.custom.is_some() {
@@ -582,7 +582,7 @@ impl SoundEngine {
     /// times the Jukebox and Master levels; a stream whose level is 0 stops.
     pub fn mix_changed(&mut self) {
         if self.multi {
-            self.multi_levels();
+            self.multi_levels(false);
             return;
         }
         let music = self.music_gain();
@@ -591,21 +591,26 @@ impl SoundEngine {
         self.custom_refresh();
     }
 
-    /// JUKEBOX-MULTI: the music takes its slider and levels (a stream whose level is 0 stops); every record takes half the Sound slider times the Jukebox and
-    /// Master levels, and at 0 it goes on silently (the song is not lost, the level may come back).
-    fn multi_levels(&mut self) {
+    /// JUKEBOX-MULTI: a level moved. The music takes its slider and levels (0 stops it), and every jukebox's stream takes the gain the one record stream takes in
+    /// the same case: after the Music slider moved (`volume_changed`, `music_slider`) a vanilla record gets the slider's value times the Jukebox and Master levels
+    /// (vanilla's quirk), a Custom Disc half the Sound slider times those levels; after a category level or the Sound slider moved (`mix_changed`) both get half
+    /// the Sound slider times them. A level of 0 is silence: the stream goes on silently (its place in the song is kept) instead of ending.
+    fn multi_levels(&mut self, music_slider: bool) {
         let music = self.music_gain();
         if music == 0.0 {
             self.out.stop(Kind::Music);
         } else {
             self.out.set_gain(Kind::Music, music);
         }
-        let g = self.custom_gain();
+        let jukebox = self.mix.gain(Category::Jukebox);
+        let half = self.custom_gain();
         for key in self.recs.keys() {
+            let custom = self.recs.get(key).is_some_and(|e| e.custom);
+            let g = if music_slider && !custom { self.music_volume * jukebox } else { half };
             self.out.set_record_gain_at(key, g);
         }
         if self.previewing {
-            self.out.set_record_gain_at(PREVIEW_KEY, g);
+            self.out.set_record_gain_at(PREVIEW_KEY, half);
         }
     }
 
@@ -2065,7 +2070,7 @@ mod tests {
         assert!(!e.out.record_at_playing((0, 64, 0)) && e.out.record_at_playing((100, 64, 0)));
     }
 
-    /// The Jukebox level and the Sound slider reach every stream, and a level of 0 silences them without ending the songs; the Music slider does not touch them.
+    /// The Jukebox level and the Sound slider reach every stream, and a level of 0 silences them without ending the songs; the Music slider moves the vanilla records as it did the one stream (the quirk), live.
     #[test]
     fn the_levels_move_every_stream_and_zero_does_not_end_the_songs() {
         use crate::sound_category::Category::*;
@@ -2090,7 +2095,20 @@ mod tests {
         e.music_volume = 0.4;
         let before = seen.lock().unwrap().keyed_gains.len();
         e.volume_changed();
-        assert!(seen.lock().unwrap().keyed_gains[before..].iter().all(|g| g.1 == 0.5 * 0.8), "the Music slider does not move the records");
+        assert_eq!(seen.lock().unwrap().keyed_gains[before..].len(), 2, "both streams were set");
+        assert!(seen.lock().unwrap().keyed_gains[before..].iter().all(|g| g.1 == 0.4), "the Music slider (as before, at 100 % Jukebox) sets every vanilla record to its value");
+        // with the Jukebox level at 50 % the stream follows it, live, while playing
+        e.mix = mix(&[(Jukebox, 50)]);
+        e.music_volume = 0.6;
+        let before = seen.lock().unwrap().keyed_gains.len();
+        e.volume_changed();
+        assert!(seen.lock().unwrap().keyed_gains[before..].iter().all(|g| g.1 == 0.6 * 0.5));
+        // the Music slider at 0 silences every record (as it stopped the one stream), the song goes on
+        e.music_volume = 0.0;
+        let before = seen.lock().unwrap().keyed_gains.len();
+        e.volume_changed();
+        assert!(seen.lock().unwrap().keyed_gains[before..].iter().all(|g| g.1 == 0.0));
+        assert!(e.out.record_at_playing((0, 64, 0)));
     }
 
     /// Turning the switch on or off mid-song stops what plays (no mixed state), and the world changing stops every stream.
