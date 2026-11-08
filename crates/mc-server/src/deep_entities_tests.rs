@@ -129,7 +129,13 @@ fn death_scene(deep: bool) {
         }).collect();
     assert_eq!(items.len(), 9, "deep {deep}: nine stacks lie in the world");
     for (nid, y, _x) in items {
-        let (kind, _kx, ky, _kz) = k.get(&nid).copied().unwrap_or_else(|| panic!("deep {deep}: b was never told about item {nid}"));
+        let (kind, _kx, ky, _kz) = k.get(&nid).copied().unwrap_or_else(|| {
+            let mut hist: std::collections::BTreeMap<u8, usize> = Default::default();
+            for p in s.net().players[b].sent.iter() {
+                *hist.entry(p.id).or_default() += 1;
+            }
+            panic!("deep {deep}: b was never told about item {nid}; it knows {:?}; packets sent to b: {hist:?}", k.keys().collect::<Vec<_>>())
+        });
         assert_eq!(kind, "item");
         assert!(y > floor_top - 1.0 && y < floor_top + 2.0, "deep {deep}: the item lies on the floor ({y})");
         let want = (y * 32.0).floor() as i32;

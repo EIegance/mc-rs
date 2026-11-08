@@ -145,7 +145,8 @@ fn items_and_orbs_fall_slide_and_are_pushed_out_of_blocks_below_zero_as_above() 
     assert_same(&rows[0], &rows[1], "items and orbs");
 }
 
-/// 12 zombies in the pen are killed (`/kill`); the drops of the mobs and the orbs fall where each died.
+/// 12 zombies in the pen are killed (`/kill`) the moment they stand there (the Deep's hostile mobs hunt a player: their walks differ by design); the
+/// drops of the mobs and the orbs fall where each died.
 fn kill_crowd(base: i32, deep: bool) -> Vec<Row> {
     let mut w = scene(base, deep);
     let at = (14.5, f64::from(base), 1.5);
@@ -158,7 +159,7 @@ fn kill_crowd(base: i32, deep: bool) -> Vec<Row> {
         ids.push(w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded"));
     }
     let shift = if deep { SHIFT } else { 0.0 };
-    let mut rows = run(&mut w, 3, shift, Some(at));
+    let mut rows = Vec::new();
     for id in ids {
         // (a hit by a player: the experience of the 20th tick)
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {

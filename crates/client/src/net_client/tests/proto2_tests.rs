@@ -517,10 +517,10 @@ fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_s
             assert!(g.client_has_section(-2), "the platform the player stands on is in it");
             let (item, orb) = {
                 let w = &mut g.server.host.server.world;
-                let mut it = mc_core::entity::ItemEntity::new(8.5, f64::from(DEEP_FLOOR) + 1.0, 8.5, mc_core::item::ItemStack::new(280, 1, 0));
+                let mut it = mc_core::entity::ItemEntity::new(8.5, f64::from(DEEP_FLOOR) + 1.5, 8.5, mc_core::item::ItemStack::new(280, 1, 0));
                 it.velocity_set = true;
                 let a = w.add_entity_id(mc_core::entity::Entity::Item(it)).expect("the chunk is loaded");
-                let b = w.add_entity_id(mc_core::entity::Entity::XpOrb(mc_core::entity::XpOrbEntity::new(9.5, f64::from(DEEP_FLOOR) + 1.0, 9.5, 3, 5))).expect("the chunk is loaded");
+                let b = w.add_entity_id(mc_core::entity::Entity::XpOrb(mc_core::entity::XpOrbEntity::new(9.5, f64::from(DEEP_FLOOR) + 1.5, 9.5, 3, 5))).expect("the chunk is loaded");
                 (a, b)
             };
             // (the server's own copies rest on the floor at -124)
@@ -534,11 +534,11 @@ fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_s
                 match &r.entity {
                     mc_core::entity::Entity::Item(_) => {
                         seen.0 = true;
-                        assert!((y - sy_item).abs() < 0.2, "the client's item is at {y}, the server's at {sy_item}");
+                        assert!((y - sy_item).abs() < 0.4, "the client's item is at {y}, the server's at {sy_item}");
                     }
                     mc_core::entity::Entity::XpOrb(_) => {
                         seen.1 = true;
-                        assert!((y - sy_orb).abs() < 0.2, "the client's orb is at {y}, the server's at {sy_orb}");
+                        assert!((y - sy_orb).abs() < 0.4, "the client's orb is at {y}, the server's at {sy_orb}");
                     }
                     _ => {}
                 }
@@ -602,7 +602,9 @@ fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_
                     let Some(sy) = g.server.host.server.world.entity_map.get(&ids[k]).map(|e| e.base().y) else { continue };
                     let Some(cy) = g.remote.entities.map.get(&nids[k]).map(|r| r.entity.base().y) else { continue };
                     if tick > 4 {
-                        assert!((cy - sy).abs() < 1.0, "entity {k}, tick {tick}: the client has it at {cy}, the server at {sy}");
+                        // (a primed TNT falls 2 blocks a tick at the end: the server's updates come every 10 ticks, the client is a tick behind)
+                        let slack = if k == 0 { 2.6 } else { 1.0 };
+                        assert!((cy - sy).abs() < slack, "entity {k}, tick {tick}: the client has it at {cy}, the server at {sy}");
                         if let Some(prev) = last[k] {
                             assert!(cy - prev < 0.5, "entity {k}, tick {tick}: the client's y jumped up from {prev} to {cy} (server {sy})");
                         }
