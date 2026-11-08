@@ -518,6 +518,7 @@ impl SoundEngine {
     }
 
     /// JUKEBOX-MULTI: the cells of the jukeboxes whose record is known here (the game stops those whose chunk is gone).
+    #[cfg(test)]
     pub fn record_keys(&self) -> Vec<RecKey> {
         self.recs.keys()
     }

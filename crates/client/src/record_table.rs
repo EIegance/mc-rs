@@ -16,6 +16,7 @@ pub const MAX_AUDIBLE: usize = 12;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecEntry {
     /// A Custom Disc (else one of the twelve records).
+    #[allow(dead_code)] // (read by the tests: the bookkeeping keeps what kind it is)
     pub custom: bool,
     /// Silent now: beyond the nearest [`MAX_AUDIBLE`].
     pub muted: bool,
