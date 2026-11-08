@@ -436,6 +436,7 @@ fn drops(n: usize, perf: MobPerf, fused: bool, settle: usize) -> (usize, f64, f6
 
 #[test]
 fn farm_drops_probe() {
+    let mut log = String::new();
     for (name, perf, fused) in [
         ("off", MobPerf::OFF, false),
         ("fused", MobPerf::OFF, true),
@@ -445,7 +446,9 @@ fn farm_drops_probe() {
     ] {
         for n in [20usize, 100] {
             let r = drops(n, perf, fused, 80);
-            eprintln!("PROBE {name} n={n}: items {} vmax {:.3} dmax {:.3}", r.0, r.1, r.2);
+            log += &format!("
+PROBE {name} n={n}: items {} vmax {:.3} dmax {:.3}", r.0, r.1, r.2);
         }
     }
+    panic!("{log}");
 }
