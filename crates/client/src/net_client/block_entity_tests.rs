@@ -590,3 +590,62 @@ fn a_spawner_event_restarts_the_delay_and_a_packet_resets_the_display_mob() {
     assert!(s.next_entry.is_none() && s.potentials.is_none());
     assert_eq!(s.display_serial, serial.wrapping_add(2));
 }
+
+/// DEEP-BEACON-2: a beacon in the Deep on a client (dedicated server, old world): its block entity packet may come before its block or without
+/// its section, the pyramid's rows may be missing or arrive later, and the world time is huge. Nothing panics, and the client measures the same
+/// sky the server does (the bedrock ceiling), also over the rows it was never sent.
+#[test]
+fn a_client_beacon_in_the_deep_with_missing_rows_and_an_old_world_time_ticks_and_sees_the_ceiling() {
+    for (by, layers) in [(-2, 0), (-2, 1), (-2, 4), (-73, 4), (-125, 4), (-127, 4)] {
+        let mut w = World::new(true);
+        w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+        w.empty_for_missing = true;
+        w.is_multiplayer = true;
+        w.track_dirty = true;
+        w.insert_chunk(Chunk::empty(0, 0));
+        w.insert_chunk(Chunk::empty(-1, 0));
+        let mut nbt = mc_core::nbt::NbtCompound::new();
+        nbt.put("Levels", mc_core::nbt::Nbt::Int(2));
+        nbt.put("Primary", mc_core::nbt::Nbt::Int(1));
+        nbt.put("Secondary", mc_core::nbt::Nbt::Int(0));
+        let packet = BlockEntityUpdate { x: 4, y: by, z: 4, type_: 3, nbt: Some(mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: nbt }) };
+        // the block entity packet before the block (and before any row of the Deep): ignored
+        apply_update(&mut w, &packet);
+        assert!(w.get_block_entity(4, by, 4).is_none());
+        // the beacon block comes, the pyramid not yet; the bedrock ceiling is the layer at y 0 (core band, sent with the chunk)
+        set_block(&mut w, 4, 0, 4, 7, 0);
+        set_block(&mut w, 4, by, 4, 138, 0);
+        apply_update(&mut w, &packet);
+        for t in [79i64, 80, 5_000_000_000 - 80, 5_000_000_000, 500_000_000 * 80] {
+            w.time = t;
+            w.client_tick_block_entities();
+        }
+        assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: false, levels: 0, .. })), "y {by}: no pyramid yet");
+        // the pyramid's rows arrive (the rows under the world's floor are refused); then it is measured at the next multiple of 80
+        for i in 1..=layers {
+            for x in 4 - i..=4 + i {
+                for z in 4 - i..=4 + i {
+                    set_block(&mut w, x, by - i, z, 42, 0);
+                }
+            }
+        }
+        w.time = 5_000_000_000 + 80;
+        w.client_tick_block_entities();
+        let want = if layers == 0 { 0 } else { layers.min(by + 128) };
+        match w.get_block_entity(4, by, 4) {
+            Some(BlockEntity::Beacon { active, levels, .. }) => assert_eq!((*active, *levels), (want > 0, want), "y {by}, {layers} layers"),
+            other => panic!("{other:?}"),
+        }
+        // a block in the column puts it out, taking it away lights it again
+        if by < -2 {
+            set_block(&mut w, 4, by + 1, 4, 1, 0);
+            w.time += 80;
+            w.client_tick_block_entities();
+            assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: false, .. })), "y {by}: stone over it");
+            set_block(&mut w, 4, by + 1, 4, 0, 0);
+            w.time += 80;
+            w.client_tick_block_entities();
+            assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: true, .. })), "y {by}: and it is back");
+        }
+    }
+}

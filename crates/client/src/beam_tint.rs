@@ -87,8 +87,12 @@ pub fn phase(time: i64, partial: f32) -> (f64, f64) {
         (var11 as f64 * 0.025 * (1.0 - 2.5), (-1.0f32 + var12) as f64)
     } else {
         let t = time as f64 + partial as f64;
-        let scroll = -t * 0.2 - (-t * 0.1).floor();
-        (t * 0.025 * (1.0 - 2.5), -1.0 + scroll)
+        // (vanilla's `-t * 0.2 - floor(-t * 0.1)` is no fraction: it falls by 0.1 a tick, to -5e7 at 5e8 ticks, and an `f32` texture coordinate
+        // there has a step of 4 repeats - the beam's stripes were a few lines on a server with an old world. The texture repeats, so the
+        // fraction of it is the same picture; the angle too is cut to one turn for the same reason)
+        let scroll = (-t * 0.2 - (-t * 0.1).floor()).rem_euclid(1.0);
+        let turn = (t * 0.025 * (1.0 - 2.5)).rem_euclid(std::f64::consts::TAU);
+        (turn, -1.0 + scroll)
     }
 }
 
@@ -207,12 +211,46 @@ mod tests {
         }
     }
 
+    /// The V of the beam's bottom edge stays in [-1, 0) at any world age (an `f32` texture coordinate of 5e7 has a step of 4 repeats: the
+    /// beam's stripes were a few lines on a dedicated server with an old world), and its fraction and the angle's are the exact formulas'.
+    #[test]
+    fn the_phase_of_an_old_world_is_a_small_number_with_the_same_picture() {
+        for time in [F32_LIMIT, 1_000_000, 50_000_000, 500_000_000, 5_000_000_000] {
+            for i in 0..10 {
+                let partial = i as f32 / 10.0;
+                let (angle, v) = phase(time, partial);
+                assert!((-1.0..0.0).contains(&v), "time {time}: V {v}");
+                assert!((0.0..std::f64::consts::TAU).contains(&angle), "time {time}: angle {angle}");
+                let t = time as f64 + partial as f64;
+                let exact = -1.0 + (-t * 0.2 - (-t * 0.1).floor());
+                assert!((v - exact).rem_euclid(1.0).min(1.0 - (v - exact).rem_euclid(1.0)) < 1e-6, "time {time}: {v} vs {exact}");
+                let a = t * 0.025 * -1.5;
+                assert!((angle - a).sin().abs() < 1e-6 && (angle - a).cos() > 0.0, "time {time}: the angle is a whole number of turns off");
+                // the V of a stretch 256 blocks up is exact in f32 (a step of 3e-5 at most)
+                assert!(((v + 256.0) as f32 as f64 - (v + 256.0)).abs() < 1e-4);
+            }
+        }
+    }
+
+    /// The close-up beam of a young world and of an old one is the same picture: at the same fraction of the cycle the V (modulo the texture's
+    /// repeat) and the angle (modulo a turn) agree.
+    #[test]
+    fn the_beam_at_time_1000_and_at_5e8_ticks_has_the_same_phase_when_the_cycle_agrees() {
+        // the scroll's cycle is 5 ticks, the angle's 1 / (0.0375 / 2pi) = 167.55 ticks: ticks 5 * 100_000_000 - 1000 apart share the scroll's phase
+        let (_, v1) = phase(1000, 0.3);
+        let (_, v2) = phase(500_000_000 + 1000, 0.3);
+        assert!((v1.rem_euclid(1.0) - v2.rem_euclid(1.0)).abs() < 1e-6, "{v1} {v2}");
+        let (_, w) = phase(F32_LIMIT - 1, 0.5);
+        assert!(w.abs() < 1000.0);
+    }
+
     #[test]
     fn the_phase_is_continuous_across_the_limit() {
         let (a, va) = phase(F32_LIMIT - 1, 0.5);
         let (b, vb) = phase(F32_LIMIT, 0.5);
         // one tick later: the angle turns by -0.0375 rad and the scroll by -0.2 of a repeat
-        assert!((b - a + 0.0375).abs() < 1e-3, "{}", b - a);
+        let turn = (b - a + 0.0375).rem_euclid(std::f64::consts::TAU);
+        assert!(turn.min(std::f64::consts::TAU - turn) < 1e-3, "{}", b - a);
         assert!((vb - va + 0.2).rem_euclid(1.0).min(1.0 - (vb - va + 0.2).rem_euclid(1.0)) < 1e-3);
     }
 }

@@ -41,8 +41,11 @@ pub fn install_panic_hook() {
             };
             let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
             let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            let record = PanicRecord { message, location, backtrace };
+            // (DEEP-BEACON-2: the breadcrumb, for a process that aborts right after: `crash_watch`)
+            crate::crash_watch::note_panic(&record);
             if let Ok(mut last) = LAST.lock() {
-                *last = Some(PanicRecord { message, location, backtrace });
+                *last = Some(record);
             }
             previous(info);
         }));
