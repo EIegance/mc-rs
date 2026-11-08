@@ -14,6 +14,7 @@
 //! in the same order. A packet 51 goes to every player of the chunk's holder: one job, one encoding, the same bytes
 //! in each of their streams.
 
+use crate::shared_chunks::Shared;
 use crate::{data, fnv, Net, Sent};
 use mc_core::pos_hash::PosMap as HashMap;
 use mc_core::world::World;
@@ -62,20 +63,31 @@ impl DeferredPacket {
     }
 }
 
-pub(crate) type ZlibPool = mc_core::perf::pool::Pool<u64, Vec<u8>, Vec<u8>>;
+/// A compression job's input: the chunk bytes, and whether the memo of shared compressions is asked (SHARED-CHUNK-PACKETS).
+pub(crate) type ZlibJob = (Vec<u8>, bool);
+
+pub(crate) type ZlibPool = mc_core::perf::pool::Pool<u64, ZlibJob, Vec<u8>>;
+
+/// The compression of one job: `data::deflate_into_input_sized`, through the memo when another player may have the same bytes.
+fn zlib_job(memo: &Shared, (all, share): &ZlibJob) -> Vec<u8> {
+    if *share {
+        (*memo.compress(all, data::deflate_into_input_sized)).clone()
+    } else {
+        data::deflate_into_input_sized(all)
+    }
+}
 
 impl Net {
     /// Queues the compression of `all` and returns the job's key (the pool is made on first use).
-    fn submit_zlib(&mut self, all: Vec<u8>, packet: DeferredPacket) -> u64 {
+    fn submit_zlib(&mut self, all: Vec<u8>, share: bool, packet: DeferredPacket) -> u64 {
         let cfg = mc_core::perf::config();
         if self.chunk_zlib.is_none() {
-            self.chunk_zlib = Some(Box::new(ZlibPool::new("chunk-zlib", cfg.workers, usize::MAX, cfg.jitter, || (), |_, _, all: Vec<u8>| {
-                data::deflate_into_input_sized(&all)
-            })));
+            let memo = self.chunk_memo.clone();
+            self.chunk_zlib = Some(Box::new(ZlibPool::new("chunk-zlib", cfg.workers, usize::MAX, cfg.jitter, || (), move |_, _, job: ZlibJob| zlib_job(&memo, &job))));
         }
         let key = self.next_deferred;
         self.next_deferred += 1;
-        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, all);
+        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, (all, share));
         assert!(queued, "a chunk packet's compression is always queued");
         self.deferred_packets.insert(key, packet);
         key
@@ -111,7 +123,12 @@ impl Net {
         let (packet, all) = data::chunks_packet_parts(world, list);
         self.chunks_raw_last = all.len();
         let id = packet.id();
-        let key = self.submit_zlib(all, DeferredPacket::Chunks(packet));
+        // (SHARED-CHUNK-PACKETS: with two players or more the worker asks the memo: the players that are sent the same bytes share one deflate)
+        let share = self.memo_on();
+        if share {
+            self.chunk_memo.set_tick(tick);
+        }
+        let key = self.submit_zlib(all, share, DeferredPacket::Chunks(packet));
         self.reserve(idx, tick, key, id);
         true
     }
@@ -135,7 +152,7 @@ impl Net {
             return true;
         }
         let id = packet.id();
-        let job = self.submit_zlib(bytes, DeferredPacket::Chunk(packet));
+        let job = self.submit_zlib(bytes, false, DeferredPacket::Chunk(packet));
         for idx in receivers {
             self.reserve(idx, tick, job, id);
         }
@@ -154,6 +171,7 @@ impl Net {
         // each job's encoded packet (id first), made once and copied into every stream that has a place for it
         let mut encoded: HashMap<u64, Vec<u8>> = HashMap::default();
         let packets = &mut self.deferred_packets;
+        let memo = &self.chunk_memo;
         for p in self.players.iter_mut().chain(self.departed.iter_mut()) {
             let mut shift = 0usize;
             // (`closed_at` is an outbox offset of the stream without these packets: every one placed before it moves it on)
@@ -163,7 +181,7 @@ impl Net {
                 let bytes = encoded.entry(d.key).or_insert_with(|| {
                     let compressed = match pool.take_or_withdraw(&d.key) {
                         Ok(c) => c,
-                        Err(Some(all)) => data::deflate_into_input_sized(&all),
+                        Err(Some(job)) => zlib_job(memo, &job),
                         Err(None) => panic!("chunk packet {} lost (its compression panicked)", d.key),
                     };
                     let packet = packets.remove(&d.key).expect("a deferred packet");

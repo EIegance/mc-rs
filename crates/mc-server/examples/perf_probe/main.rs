@@ -79,6 +79,17 @@ fn cpu() -> f64 {
     c as f64 / hz
 }
 
+/// The whole process's CPU seconds (all threads: the compression and generation workers too; Linux only, 0 on Windows).
+#[cfg(not(windows))]
+fn process_cpu() -> f64 {
+    clock_ns(2) as f64 / 1e9
+}
+
+#[cfg(windows)]
+fn process_cpu() -> f64 {
+    0.0
+}
+
 #[cfg(not(windows))]
 fn cpu() -> f64 {
     clock_ns(CLOCK_THREAD_CPUTIME_ID) as f64 / 1e9
@@ -430,6 +441,7 @@ fn run() {
     let mut no_path_memo = false;
     let mut no_push_fused = false;
     let mut no_dormant = false;
+    let mut no_shared_chunks = false;
     let mut no_push_cap = false;
     let mut far_player = 4.5f64;
     let mut far_boat = false;
@@ -453,6 +465,8 @@ fn run() {
             "--no-push-fused" => no_push_fused = true,
             // DORMANT-MOBS: A/B switches (the shipped server has both on), and how far outside the pen the watching player stands (default 4.5)
             "--no-dormant" => no_dormant = true,
+            // SHARED-CHUNK-PACKETS: the A/B switch (the shipped server shares the compression of chunk packets between players)
+            "--no-shared-chunks" => no_shared_chunks = true,
             "--no-push-cap" => no_push_cap = true,
             "--far-player" => far_player = args.next().unwrap().parse().unwrap(),
             "--far-boat" => far_boat = true,
@@ -471,7 +485,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -501,6 +515,7 @@ fn run() {
     server.world.path_memo.enabled = !no_path_memo;
     server.world.push_fused = !no_push_fused;
     server.set_mob_perf(mc_core::world::MobPerf { dormant: !no_dormant, push_cap: !no_push_cap });
+    server.net().shared_chunk_packets = !no_shared_chunks;
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
     if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&eid) {
@@ -778,6 +793,50 @@ fn run() {
                 }
                 let pending: usize = flyers.iter().map(|&(idx, _)| server.net().players[idx].pending_chunks.len()).sum();
                 p.notes.push(format!("{crowd} players at {crowd_speed} blocks a tick; pending chunks at the end {pending}, loaded chunks {}", server.world.loaded_chunk_count()));
+            }
+            "convoy" => {
+                // SHARED-CHUNK-PACKETS: `--crowd N` creative players log in at the spawn together and fly the SAME line (+x, `--crowd-speed`
+                // blocks a tick, 40 up) for `--fly` ticks: every chunk they load is loaded by all N (the same chunk packets). Reports the tick
+                // thread, the packet encryption (the network thread's work) and the other threads of the process (compression workers, terrain)
+                let mut flyers = Vec::new();
+                for i in 0..crowd {
+                    let idx = server.login(&format!("convoy{i}"));
+                    let eid = server.net().players[idx].eid;
+                    if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                        pl.abilities.creative_mode = true;
+                        pl.abilities.allow_flying = true;
+                        pl.abilities.flying = true;
+                        pl.abilities.invulnerable = true;
+                    }
+                    flyers.push((idx, eid));
+                }
+                net.drain(&mut server);
+                let start_tick = server.net().ticks;
+                for &(idx, eid) in flyers.iter() {
+                    let (x0, y0, z0, yaw, pitch) = player_pos(&server, eid);
+                    server.queue_incoming(idx, start_tick + 1, move_packet(x0, y0, z0, yaw, pitch, true));
+                    for t in 1..=fly_ticks {
+                        let y = y0 + 40.0 + if t % 10 == 0 { -1.0 } else if t % 10 == 5 { 1.0 } else { 0.0 };
+                        let pk = move_packet(x0 + crowd_speed * t as f64, y, z0, ((t * 7) % 360) as f32 - 180.0, 10.0, false);
+                        server.queue_incoming(idx, start_tick + 1 + t as i32, pk);
+                    }
+                }
+                let (pc0, tc0, ec0) = (process_cpu(), cpu(), net.enc_cpu);
+                for _ in 0..=fly_ticks {
+                    let c = mark();
+                    server.tick();
+                    net.drain(&mut server);
+                    p.rec(c);
+                    p.ticks += 1;
+                }
+                let (pc, tc, ec) = (process_cpu() - pc0, cpu() - tc0, net.enc_cpu - ec0);
+                let (chunks, bands) = server.net().shared_chunk_stats();
+                p.notes.push(format!(
+                    "convoy {crowd} players, {crowd_speed} blocks a tick: process cpu {pc:.3} s, tick thread {tc:.3} s, encrypt {ec:.3} s, other threads {:.3} s; loaded chunks {}",
+                    pc - tc,
+                    server.world.loaded_chunk_count()
+                ));
+                p.notes.push(format!("memo chunks {chunks:?} bands {bands:?}"));
             }
             "tnt" => {
                 // explosions (PERF.md 10.3): a 9 x 9 x 9 cube of TNT on the ground 8 blocks east of the spawn, the
