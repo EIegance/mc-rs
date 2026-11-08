@@ -639,6 +639,7 @@ impl Atlas {
             sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order, anim: l.anim, flip_h: false });
         }
         // (generated sprites: the Custom Disc's pattern layers, as large as the record textures)
+        let generated_from = sprites.len();
         for (name, side, px) in generated {
             let side = *side as i32;
             sprites.push(Sprite { name: name.clone(), x: 0, y: 0, width: side, height: side, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![px.clone()], frame_order: Vec::new(), anim: None, flip_h: false });
@@ -689,6 +690,13 @@ impl Atlas {
                 std::cmp::Ordering::Less
             }
         });
+        // The generated sprites are stitched after every other one: the stitcher places the sprites one after the other, so the original's sprites keep the
+        // places (and so the texture coordinates, down to their last float bit) they have in an atlas without them; sorted in among them the generated ones
+        // moved the sword by a few texels and its texel edges by a pixel (the held-item screens).
+        let generated_to = generated_from + generated.len();
+        let (own, extra): (Vec<Holder>, Vec<Holder>) = holders.into_iter().partition(|h| !(generated_from..generated_to).contains(&h.index));
+        let mut holders = own;
+        holders.extend(extra);
         let mut st = Stitcher { regions: Vec::new(), width: 0, height: 0, max_width: max_size, max_height: max_size };
         for h in holders.iter_mut() {
             if !st.add_sprite(h) {
@@ -988,6 +996,26 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, atlas.sprites.len(), "sprite count");
+    }
+
+    /// The game's items atlas (with the Custom Disc's generated sprites) puts every original sprite at the place of the original's atlas: the generated ones are
+    /// stitched after them, so the held-item pictures keep the original's texture coordinates bit for bit.
+    #[test]
+    fn game_items_atlas_keeps_the_places_of_the_original_sprites() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let jar = root.join("vendor-private/1.6.4/client.jar");
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let plain = Atlas::stitch_items(&mut res, 16384);
+        let game = Atlas::stitch_items_game(&mut res, 16384);
+        assert!(game.sprites.len() > plain.sprites.len(), "the generated sprites are in the game's atlas");
+        for s in &plain.sprites {
+            let g = game.sprite(&s.name);
+            assert_eq!((g.x, g.y, g.width, g.height), (s.x, s.y, s.width, s.height), "{}", s.name);
+        }
     }
 
     /// `TextureAtlasSprite.tick`: the frame list and times of the jar's `.mcmeta` files, tick by tick.
