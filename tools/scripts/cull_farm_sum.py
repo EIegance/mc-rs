@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from farm_repro_sum import rows_of, window  # noqa: E402
 
-SPOTS = ["away", "hidden", "hidden_churn", "hidden_walk", "visible"]
+SPOTS = ["away", "hidden", "hidden_churn", "hidden_walk", "hidden_turn", "visible"]
 COLS = ["n", "wall", "cpu_total", "world", "cull", "terrain", "entities", "l_blockent", "#be_cand", "#be_proofs", "#be_skipped", "#be_dry", "#be_drawn",
         "#ent_proofs", "#ent_skipped", "#ent_other", "#occ_tested", "#hang_drawn", "#hang_skipped"]
 

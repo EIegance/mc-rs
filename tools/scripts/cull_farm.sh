@@ -56,8 +56,15 @@ for z0 in -40 -24 -8 8 24; do
   S="$S|say:/fill 160 4 $z0 240 27 $((z0 + 15)) stone"
 done
 S="$S|say:/fill 160 4 40 240 27 40 stone|say:/fill 192 18 16 207 25 31 air|say:/fill 192 25 16 207 25 31 glowstone|wait:20"
-# storage: three rows of chests and a row of hoppers along the floor (no item frames: /summon has no hanging entities)
+# storage: three rows of chests and a row of hoppers along the floor, a stone pillar (x 199..200, z 24..25) with 28 item frames on its north and south faces
 S="$S|say:/fill 193 18 17 206 18 17 chest|say:/fill 193 18 19 206 18 19 chest|say:/fill 193 18 29 206 18 29 chest|say:/fill 193 18 21 206 18 21 hopper"
+S="$S|say:/fill 199 18 24 200 24 25 stone"
+for y in 18 19 20 21 22 23 24; do
+  for x in 199 200; do
+    S="$S|say:/summon item_frame $x $y 23 {TileX:$x,TileY:$y,TileZ:24,Direction:2b,Item:{id:$((y % 2 + 1))}}"
+    S="$S|say:/summon item_frame $x $y 26 {TileX:$x,TileY:$y,TileZ:25,Direction:0b,Item:{id:$((263 + y % 2))}}"
+  done
+done
 # the cave path (a tunnel east from the room, a shaft up that opens on the ground at x 235, far off to the side) and a mine below the farm with minecarts
 S="$S|say:/fill 208 19 24 235 20 24 air|say:/fill 235 19 24 235 27 24 air|say:/fill 170 5 10 200 6 10 air"
 S="$S|say:/tp Bench 200.5 19 23.5|wait:200"
@@ -90,6 +97,11 @@ spot() { # name x y z look [churn]
     for k in $(seq 1 $(( MEASURE / 8 ))); do
       steps="$steps|say:/setblock 203 24 20 glowstone|say:/setblock 205 24 22 water|wait:4|say:/setblock 203 24 20 air|say:/setblock 205 24 22 air|wait:4"
     done
+  elif [ "${6:-}" = turn ]; then
+    # (the head turns every 10 ticks between the room and the side: the eye stays where it is)
+    for k in $(seq 1 $(( MEASURE / 20 ))); do
+      steps="$steps|lookat:230,22,0|wait:10|lookat:$5|wait:10"
+    done
   elif [ "${6:-}" = walk ]; then
     # (strafing right and left with the view bobbing: the eye changes every frame; D = 32, A = 30)
     for k in $(seq 1 $(( MEASURE / 80 ))); do
@@ -104,6 +116,7 @@ spot away 200.5 29 -20.5 "200,29,-80"
 spot hidden 200.5 29 -20.5 "$LOOK"
 spot hidden_churn 200.5 29 -20.5 "$LOOK" churn
 spot hidden_walk 200.5 29 -20.5 "$LOOK" walk
+spot hidden_turn 200.5 29 -20.5 "$LOOK" turn
 spot visible 200.5 19 18.5 "200,20,30"
 
 kill $SPID 2>/dev/null; wait $SPID 2>/dev/null

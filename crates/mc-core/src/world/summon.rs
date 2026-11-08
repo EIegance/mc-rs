@@ -63,6 +63,9 @@ pub const ENTITY_NAMES: &[(&str, &str)] = &[
     ("tnt_minecart", "MinecartTNT"),
     ("spawner_minecart", "MinecartSpawner"),
     ("hopper_minecart", "MinecartHopper"),
+    // (CULL-FARM, the repro's item frames: the wall block is `TileX/Y/Z`, `Direction` 0 +z, 1 -x, 2 -z, 3 +x; the tags are needed)
+    ("item_frame", "ItemFrame"),
+    ("painting", "Painting"),
 ];
 
 /// The save id of an entity name (`minecraft:` optional, case and `-` ignored), or of a save id.
@@ -191,6 +194,8 @@ impl World {
                 "MinecartTNT" => self.new_minecart(3, x, y, z),
                 "MinecartSpawner" => self.new_minecart(4, x, y, z),
                 "MinecartHopper" => self.new_minecart(5, x, y, z),
+                "ItemFrame" => Entity::Hanging(crate::entity::HangingEntity::bare(false, seed)),
+                "Painting" => Entity::Hanging(crate::entity::HangingEntity::bare(true, seed)),
                 other => return Err(format!("this game cannot summon {other}")),
             }
         };
