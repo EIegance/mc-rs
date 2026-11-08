@@ -1374,6 +1374,7 @@ taau_sharpness=30");
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
             want.craft_shift_into_grid = true;
+            want.craft_shift_into_inv_grid = false;
             // (the file below says `modern_trapdoors=on`, the sample has it off)
             want.modern_trapdoors = true;
             // (nor does `content_packs`)
