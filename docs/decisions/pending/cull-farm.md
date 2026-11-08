@@ -50,8 +50,8 @@ hid it before (never the reverse). Items / orbs / vehicles are NOT given a skip 
   ents_misc, occl_zoo2/zoo_open) need worlds that are not built on the GCP VM: not rerun.
   NOT done: players (the name tag shows through walls up to 64 blocks, the renderer queues deferred skins, held items and armour leave state), the
   other block entities (skull, enchanting table, spawner, beacon, portal leave GL state), boats, arrows, TNT, falling blocks.
-- *Repro.* `/summon item_frame {TileX,TileY,TileZ,Direction,ItemRotation,Item:{id:..s}}` (and `painting`) now exists in `modern_commands` (the server
-  change is only the two names and their default entities), so the farm scene has 28 frames on a pillar; spots `hidden_walk` (strafing with bobbing) and
+- *Repro.* `/summon item_frame {TileX,TileY,TileZ,Direction,ItemRotation,Item:{id:..s}}` now exists in `modern_commands` (the server
+  change is the name and its default entity at the summoned block), so the farm scene has 28 frames on a pillar; spots `hidden_walk` (strafing with bobbing) and
   `hidden_turn` (the head turns every 10 ticks).
 
 **Before / after, round 2** (`cull_farm.py after before@MC_CULL_KEPT=off`, one binary, GCP VM lavapipe, RD 16, 426x240; mean per frame over the last 400
