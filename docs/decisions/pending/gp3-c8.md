@@ -7,7 +7,7 @@ Spec: `docs/extensions/perf/ROADMAP.md` C8, `GPU-PLAN.md` GP-3. Code: `crates/cl
 `SideRec` (the queue's own entry bytes) instead of queueing them; the frame's thread queues the recordings in the order the entities are drawn, doing at the
 recorded marks what only it can (texture binds, which may load the texture; the flight recorder's entity record). The emulator's worker sees the same commands
 in the same order, so the frame is the same bytes. Setting `entity_parallel` (Performance > Optimisations, default **on**, Live; `MC_ENTITY_PAR=0|1`); needs
-the Vulkan renderer with `emu_thread` + the native entity path, else every entity is drawn as before. Pool: cores/2 threads (1..4, none under 4 cores;
+the Vulkan renderer with `emu_thread` + the native entity path, else every entity is drawn as before. Pool: 2 threads, none under 8 logical cores;
 `MC_ENTITY_PAR_THREADS`), used from a frame that follows one with 6+ eligible mobs (`MC_ENTITY_PAR_MIN`).
 
 **What stays on the frame's thread, and why.**

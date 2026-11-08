@@ -160,7 +160,9 @@ fn shared() -> Option<&'static Arc<Shared>> {
     static POOL: OnceLock<Option<Arc<Shared>>> = OnceLock::new();
     POOL.get_or_init(|| {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let n = std::env::var("MC_ENTITY_PAR_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(if cores >= 4 { (cores / 2).clamp(1, 4) } else { 0 });
+        // (two workers: the PC's benches had 1.x ms of entities 39 % cheaper on the frame's thread with two, 36 % with four - the more cores the workers take the more the
+        // frame's own threads feel their hyper-threading siblings. A machine with fewer than 8 logical cores keeps the frame's thread and the emulator's worker to themselves.)
+        let n = std::env::var("MC_ENTITY_PAR_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(if cores >= 8 { 2 } else { 0 });
         if n == 0 {
             return None;
         }
