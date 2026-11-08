@@ -242,10 +242,10 @@ pub trait Container {
     fn shift_button(&self, id: i32, button: i32) -> i32 {
         let player = self.player();
         let p = player.borrow();
-        // (the survival inventory screen has no open container: its menu is the player's own, whose main + hotbar slots are 9..45)
+        // only at a crafting table: in the survival inventory screen a shift-click keeps vanilla's hotbar <-> inventory move
+        // (user 2026-11-07: moving items from the hotbar to the inventory "just throws them in the crafting area")
         let range = match p.open.as_ref() {
             Some(o) if matches!(o.menu.kind, mc_core::menu::MenuKind::CraftingTable(..)) => 10..46,
-            None if p.menu_screen && !p.creative => 9..45,
             _ => 0..0,
         };
         if p.net && range.contains(&id) && craft_grid_wanted() {

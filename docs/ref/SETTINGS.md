@@ -185,7 +185,7 @@ Every key of the settings registry: 282 rows on 8 pages, in registry order, one 
 | **Controls** | | | | | | | |
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table, or in the inventory screen, puts it in the crafting grid first; off is vanilla. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
 | `portal_death_screen` | Respawn In Portals | `on` | on / off | - | Live | - | Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on. |
