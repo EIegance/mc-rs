@@ -34,6 +34,11 @@ pub const VERSION: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
 pub const MAX_PAYLOAD: usize = 16 * 1024;
 
+/// DEEP-EXPOSED-VIEW: the flag bit of the client's 2-byte message on this channel (`[VERSION, flags]`; bit 0 = the client draws the Deep seen
+/// through an opening in the bedrock, so the server may send it the Deep sections under one). The 5-byte bounds echo is the other message
+/// the client sends; a server that does not know this one ignores it.
+pub const DEEP_VIEW_FLAG: u8 = 1;
+
 /// Whether a `REGISTER` message lists this channel (NUL separated names).
 pub fn registers(data: &[u8]) -> bool {
     data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())

@@ -121,7 +121,14 @@ pub enum ChunkEvent {
     /// A partial update (a packet with `full` false): the sections of the mask (a bit per section) were rewritten.
     Updated(i32, i32, i32),
     Unloaded(i32, i32),
+    /// WG-D6: band sections of the column came or went (protocol v2); the mask has bit `sy + 8` for each ([`band_mask`]).
+    Bands(i32, i32, u64),
     Ignored,
+}
+
+/// The mask of band sections `sy` (bit `sy + 8`: the deep band's lowest section is bit 0, the world's highest is bit 39).
+pub fn band_mask(sections: impl IntoIterator<Item = i32>) -> u64 {
+    sections.into_iter().filter(|sy| (-8..32).contains(sy)).fold(0, |m, sy| m | 1u64 << (sy + 8))
 }
 
 /// `handleWorldChunk` (`ClientWorld.updateChunk` + `WorldChunk.update`).
@@ -330,13 +337,14 @@ pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Resul
     }
     let chunk = world.chunk_mut(cx, cz).expect("just inserted");
     let Some(ext) = chunk.ext.as_mut() else { return Err("the chunk has no bands".into()) };
+    let mask = band_mask(sections.iter().map(|&(sy, _)| sy));
     for (sy, s) in sections {
         ext.insert_generated(sy, s);
     }
     // (WG-D6: the sections hold the server's light and the client's band engine may write to them: the deep band counts as made)
     ext.meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
     populate_height_map_only(chunk);
-    Ok(ChunkEvent::Loaded(cx, cz))
+    Ok(ChunkEvent::Bands(cx, cz, mask))
 }
 
 /// `BandUnload` (241): the sections the player's vertical window left.
@@ -347,7 +355,7 @@ pub fn apply_band_unload(world: &mut World, p: &mc_net::proto2::BandUnload) -> C
         ext.remove_section(sy as i32);
     }
     populate_height_map_only(chunk);
-    ChunkEvent::Loaded(p.chunk_x, p.chunk_z)
+    ChunkEvent::Bands(p.chunk_x, p.chunk_z, band_mask(p.sections.iter().map(|&sy| sy as i32)))
 }
 
 /// `BlockChangeV2` (242).

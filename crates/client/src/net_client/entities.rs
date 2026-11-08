@@ -332,6 +332,30 @@ fn wrap_degrees(a: f32) -> f32 {
 
 /// The projectiles the client moves itself between the server's packets (`ThrownEntity`, `ArrowEntity`, the fireballs, `FireworksEntity`
 /// tick on the client): their position packets set the place at once (`Entity.lerpPositionAndAngles`) instead of easing towards it.
+/// DEEP-ENTITIES: whether the client has nothing to stand an entity on. In a world with a Deep (or a high band) the server sends the band sections
+/// of a vertical window round the player only (`proto2_net::wanted`), while it tells the player about every entity of the chunk columns in view.
+/// The blocks of a band section the client lacks read as air, so an item or an orb the client moves between the server's packets fell through
+/// the missing floor (at rest the server sends it nothing but a nil move every 60 ticks, which put it back: it was seen at its place for a
+/// tick in 60 and under the world the rest of the time). An entity whose row and the row under it are both band rows (outside 0..256, inside the
+/// world) with no section of the band at either does not move until the server's sections arrive; the server's packets still place it. The core
+/// band (rows 0..255), a world with vanilla bounds and an entity outside the world's rows are the unchanged vanilla paths.
+pub(crate) fn band_rows_unsent(world: &World, b: &mc_core::entity::EntityBase) -> bool {
+    let bounds = world.bounds();
+    if bounds.is_vanilla() {
+        return false;
+    }
+    let feet = b.shape.min_y.floor();
+    if !feet.is_finite() || feet < f64::from(bounds.min_y) || feet >= f64::from(bounds.max_y) {
+        return false;
+    }
+    let feet = feet as i32;
+    if (0..256).contains(&feet) || (0..256).contains(&(feet - 1)) || !bounds.contains_y(feet - 1) {
+        return false;
+    }
+    let Some(c) = world.chunk(b.x.floor() as i32 >> 4, b.z.floor() as i32 >> 4) else { return false };
+    c.section_at(feet).is_none() && c.section_at(feet - 1).is_none()
+}
+
 fn simulated(e: &Entity) -> bool {
     matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_) | Entity::EnderEye(_) | Entity::FallingBlock(_) | Entity::Bobber(_))
 }
@@ -382,7 +406,11 @@ fn place_at_once(world: &mut World, e: &mut Entity, x: f64, y: f64, z: f64, yaw:
     let s = e.base().shape;
     let boxes = world.get_block_collisions(&s.contract(0.03125, 0.0, 0.03125));
     if !boxes.is_empty() {
-        let mut top = 0.0f64;
+        // (`double d3 = 0.0D` in the original: the top of the highest box over 0. Below y 0 - the Deep - every box tops out under 0, `top` stayed 0
+        // and an item or orb placed by a server's move packet that overlapped the floor by the packet's rounding was lifted up to y 0, 50 to 125
+        // blocks, into the rock of the core band: the items that were "invisible", flung "everywhere" in a farm. From the lowest value, the
+        // answer for every box above 0 is the same.)
+        let mut top = f64::NEG_INFINITY;
         for b in &boxes {
             if b.max_y > top {
                 top = b.max_y;
@@ -1404,6 +1432,10 @@ impl Entities {
             if let Entity::Item(it) = &mut r.entity {
                 // World.tickEntity: lastTickPos = pos, then onUpdate
                 (it.base.prev_x, it.base.prev_y, it.base.prev_z) = (it.base.x, it.base.y, it.base.z);
+                // (DEEP-ENTITIES: no rows under it yet - see `band_rows_unsent`)
+                if band_rows_unsent(world, &it.base) {
+                    continue;
+                }
                 if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.client_item_tick(it))) {
                     eprintln!("[client] item tick: {}", crate::player::panic_text(p));
                 }
@@ -1517,11 +1549,18 @@ impl Entities {
             return;
         }
         if let Entity::PrimedTnt(t) = &mut r.entity {
+            if band_rows_unsent(world, &t.base) {
+                return;
+            }
             // PrimedTntEntity.tick: gravity, the move, the friction and the fuse's smoke
             world.client_tnt_tick(t, particles);
             return;
         }
         if let Entity::XpOrb(o) = &mut r.entity {
+            // (DEEP-ENTITIES: an orb over rows the server has not sent yet stays where the server put it)
+            if band_rows_unsent(world, &o.base) {
+                return;
+            }
             // ExperienceOrbEntity.tick: gravity, the pull to the nearest player within 8, the move and the friction (the pickup is the server's)
             let players = self.orb_players();
             // (its lava fizz is silent on a client: `Entity.playSound` only calls the empty listener)
@@ -1812,6 +1851,43 @@ mod tests {
         named.name = mc_net::JString::from("tag");
         assert!(mc_core::world::World::item_nbt_matches(s.nbt.as_ref(), Some(&named)));
         assert_eq!(net_item(&s).nbt.map(|n| n.name.to_string()), Some("tag".to_string()));
+    }
+
+    /// DEEP-ENTITIES: `setPositionAndRotation2` lifts an entity that a server packet put into a block onto the block's top (`d3` starts at 0, the top
+    /// of the highest box over it). Under y 0 that put every item at the Deep's floor into the rock at y 0 (the move packets quantize y down to
+    /// 1/32, so a resting item is a hair into its floor): the item is lifted by the hair, as at the surface.
+    #[test]
+    fn a_move_packet_lifts_an_item_in_the_floor_onto_it_below_zero_as_above() {
+        let mut ys = Vec::new();
+        for (floor, deep) in [(63, false), (-52, true)] {
+            let mut w = World::new(true);
+            if deep {
+                w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+            }
+            for cx in 0..2 {
+                for cz in 0..2 {
+                    w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+                }
+            }
+            for x in 4..14 {
+                for z in 4..14 {
+                    assert!(w.set_block_with_metadata(x, floor, z, 1, 0, 2));
+                }
+            }
+            let mut e = Entities::new();
+            let top = floor + 1;
+            // the spawn, then the server's nil move of an item at rest, and a teleport; y in 1/32, the item's y is its middle (0.125 over its box's bottom)
+            assert!(e.add_object(12, 2, (8 * 32, top * 32 + 3, 8 * 32), 0, 0, (0, 0, 0), 0));
+            e.moved(&mut w, 12, (0, 0, 0), None);
+            let after_move = e.map[&12].entity.base().y;
+            e.teleport(&mut w, 12, (8 * 32, top * 32 + 2, 8 * 32), 0, 0);
+            let after_teleport = e.map[&12].entity.base().y;
+            for y in [after_move, after_teleport] {
+                assert!(y - f64::from(top) > -0.2 && y - f64::from(top) < 0.5, "floor {floor}: the item is on the floor, not {} blocks from it", y - f64::from(top));
+            }
+            ys.push((after_move - f64::from(top), after_teleport - f64::from(top)));
+        }
+        assert!((ys[0].0 - ys[1].0).abs() < 1e-9 && (ys[0].1 - ys[1].1).abs() < 1e-9, "the same lift at the surface and in the Deep: {ys:?}");
     }
 
     fn world() -> World {

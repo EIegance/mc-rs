@@ -827,7 +827,7 @@ pub fn set_bool(key: &str, value: bool) -> bool {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// The Details booleans, in the order of [`DETAIL_LIVE`] and [`Details::flags`]; the second field is the default.
-pub const DETAIL_BOOL_KEYS: [(&str, bool); 8] = [
+pub const DETAIL_BOOL_KEYS: [(&str, bool); 9] = [
     ("sky", true),
     ("stars", true),
     ("sun_moon", true),
@@ -836,6 +836,7 @@ pub const DETAIL_BOOL_KEYS: [(&str, bool); 8] = [
     ("name_tags", true),
     ("beacon_beam", true),
     ("fps_overlay", false),
+    ("deep_view", true),
 ];
 
 /// `fog_scale`: the factor on the fog's start and end (1.0 = vanilla); the accepted range.
@@ -901,6 +902,7 @@ static DETAIL_LIVE: [AtomicBool; DETAIL_BOOL_KEYS.len()] = [
     const { AtomicBool::new(true) },
     const { AtomicBool::new(true) },
     const { AtomicBool::new(false) },
+    const { AtomicBool::new(true) },
 ];
 /// The live `fog_scale` (the bits of an `f32`).
 static FOG_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
@@ -1347,6 +1349,10 @@ pub fn beacon_beam() -> bool {
 /// The FPS counter is drawn.
 pub fn fps_overlay() -> bool {
     detail(7)
+}
+/// DEEP-EXPOSED-VIEW: the Deep seen through an opening in the bedrock is drawn (the client asks the server for those sections); off: the dark floor.
+pub fn deep_view() -> bool {
+    detail(8)
 }
 
 // ---- VK-RD: the render distance in chunks (a separate block; docs/decisions/pending/vk-rd-render-distance.md) ----
@@ -2211,7 +2217,7 @@ lazy_animation=on", &none).lazy_animation);
         set_bool("slab_shading_fix", slab);
         // the Details keys: switchable one by one, they do not share a slot with the others, and the options seed them
         // (the same test: the live values are shared by the process)
-        let all = || [sky(), stars(), sun_moon(), clouds(), animated_textures(), name_tags(), beacon_beam(), fps_overlay()];
+        let all = || [sky(), stars(), sun_moon(), clouds(), animated_textures(), name_tags(), beacon_beam(), fps_overlay(), deep_view()];
         let before_details = all();
         for (i, (key, _)) in DETAIL_BOOL_KEYS.iter().enumerate() {
             assert!(set_bool(key, !before_details[i]), "{key}");
@@ -2221,12 +2227,12 @@ lazy_animation=on", &none).lazy_animation);
             assert!(set_bool(key, before_details[i]));
         }
         assert_eq!((rod_fix(), particle_culling()), (rod, before));
-        let d = Details { flags: [false, false, false, false, false, false, false, true], fog_scale: 0.5 };
+        let d = Details { flags: [false, false, false, false, false, false, false, true, false], fog_scale: 0.5 };
         seed_live(&GfxOptions { details: d, ..GfxOptions::default() });
-        assert_eq!(all(), [false, false, false, false, false, false, false, true]);
+        assert_eq!(all(), [false, false, false, false, false, false, false, true, false]);
         assert_eq!(fog_scale(), 0.5);
         seed_live(&GfxOptions::default());
-        assert_eq!(all(), [true, true, true, true, true, true, true, false]);
+        assert_eq!(all(), [true, true, true, true, true, true, true, false, true]);
         assert_eq!(fog_scale(), 1.0);
     }
 
@@ -2513,16 +2519,16 @@ lazy_animation=on", &none).lazy_animation);
         assert!(w.is_empty());
         assert_eq!(o.details, Details::default());
         assert_eq!(o.details.fog_scale, 1.0);
-        assert_eq!(o.details.flags, [true, true, true, true, true, true, true, false]);
-        assert_eq!(DETAIL_BOOL_KEYS.map(|(k, _)| k), ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"]);
+        assert_eq!(o.details.flags, [true, true, true, true, true, true, true, false, true]);
+        assert_eq!(DETAIL_BOOL_KEYS.map(|(k, _)| k), ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay", "deep_view"]);
     }
 
     #[test]
     fn a_file_and_the_environment_set_the_details() {
-        let file = "# details\nSky = off\nstars=no\nsun_moon=0\nclouds=false\nanimated_textures=off\nname_tags=off\nbeacon_beam=off\nfps_overlay=on\nfog_scale=0.5\n";
+        let file = "# details\nSky = off\nstars=no\nsun_moon=0\nclouds=false\nanimated_textures=off\nname_tags=off\nbeacon_beam=off\nfps_overlay=on\ndeep_view=off\nfog_scale=0.5\n";
         let (o, w) = options(file, &[]);
         assert!(w.is_empty(), "{w:?}");
-        assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
+        assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true, false]);
         assert_eq!(o.details.fog_scale, 0.5);
         // each key alone moves only its own slot
         for (i, (key, default)) in DETAIL_BOOL_KEYS.iter().enumerate() {
@@ -2543,7 +2549,7 @@ lazy_animation=on", &none).lazy_animation);
     #[test]
     fn a_bad_detail_value_warns_once_and_keeps_the_default() {
         let (o, w) = options("sky=maybe\nfps_overlay=2\nfog_scale=thick\nstars=off", &[]);
-        assert_eq!(o.details.flags, [true, false, true, true, true, true, true, false]);
+        assert_eq!(o.details.flags, [true, false, true, true, true, true, true, false, true]);
         assert_eq!(o.details.fog_scale, 1.0);
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w.iter().any(|m| m.contains("sky 'maybe'") && m.contains("using on")));

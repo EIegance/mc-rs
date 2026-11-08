@@ -23,9 +23,13 @@ impl Game {
     /// A world of the given bounds (`None`: vanilla), a client that does (not) list the v2 channel, logged in. Stone platforms at y 299 and
     /// -52 around (8, 8) are written into the server's world before the player joins.
     fn open(tmp: &std::path::Path, bounds: Option<WorldBounds>, proto2_off: bool) -> Game {
+        Game::open_view(tmp, bounds, proto2_off, 3)
+    }
+
+    fn open_view(tmp: &std::path::Path, bounds: Option<WorldBounds>, proto2_off: bool, view: i32) -> Game {
         let pipe = MemoryPipe::new();
         let mut cfg = host_config(tmp);
-        cfg.view_distance = 3;
+        cfg.view_distance = view;
         cfg.worldgen = Some("vanilla".into());
         cfg.worldgen_bounds = bounds;
         let mut server = IntegratedServer::open(IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
@@ -62,6 +66,8 @@ impl Game {
                 self.remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
             }
             self.server.step();
+            // (the game's own order: the items the server told about fall and slide between its packets, `game/remote.rs`)
+            self.remote.entities.tick_items(&mut self.world);
             for e in self.remote.tick(&mut self.world) {
                 if let Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } = e {
                     self.at = Some((x, eye_y, feet_y, z, yaw, pitch));
@@ -482,6 +488,243 @@ fn the_light_of_band_sections_is_the_servers() {
             g.run(5);
             let d = light_diffs(&mut g, 296, 330);
             assert!(d.is_empty(), "high band: {} cells differ, first {:?}", d.len(), &d[..d.len().min(8)]);
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-EXPOSED-VIEW: a shaft through the surface and the bedrock into the Deep. A surface player whose client asked for the deep view has the Deep
+/// sections under the opening (and in the columns next to it); one that did not, and one over a world with no opening, gets none. The opening closing
+/// again takes them away.
+#[test]
+fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked_for_it() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut counts = Vec::new();
+            for (hole, ask) in [(false, true), (true, false), (true, true), (false, false)] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+                g.remote.deep_view_force = Some(ask);
+                if hole {
+                    let w = &mut g.server.host.server.world;
+                    // the shaft: 3 x 3 at (7..=9, 7..=9), from the sky down to y -20, a stone floor under it
+                    for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
+                        for y in (-20..=310).rev() {
+                            w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        }
+                        w.set_block_with_metadata(x, -21, z, STONE, 0, 3);
+                    }
+                    // (a stone in the next column's Deep, so that it has a section to send)
+                    w.set_block_with_metadata(20, -25, 8, STONE, 0, 3);
+                    let h = w.chunk(0, 0).unwrap().height_map[(8 << 4 | 8) as usize];
+                    assert!(h < 0, "the column is open down to the Deep: height {h}");
+                }
+                g.tp(80);
+                g.run(40);
+                assert_eq!(g.remote.proto2, Some(WorldBounds::TALL));
+                let deep = (-3..0).any(|sy| g.client_has_section(sy));
+                let neighbour = (-3..0).any(|sy| g.world.chunk(1, 0).is_some_and(|c| c.section_at(sy << 4).is_some()));
+                if hole && ask {
+                    assert!(g.client_has_section(-2) && g.client_block(8, -21, 8) == STONE, "the shaft's floor is there");
+                    assert!(neighbour, "the column next to the shaft's has its sections too (a wall may stand in it)");
+                    assert!(!g.client_has_section(-4), "not the whole Deep: only to one section under the floor");
+                    // the opening closes: the sections go
+                    {
+                        let w = &mut g.server.host.server.world;
+                        for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
+                            for y in -5..=5 {
+                                w.set_block_with_metadata(x, y, z, 7, 0, 3);
+                            }
+                        }
+                    }
+                    g.run(60);
+                    assert!(!g.client_has_section(-2), "a closed bedrock sends no Deep: it was dropped");
+                } else {
+                    assert!(!deep, "hole {hole}, asked {ask}: nothing of the Deep reaches a surface player");
+                }
+                counts.push(g.count(240));
+                g.finish();
+            }
+            // (no opening: asking changes nothing - the same band packets as a client that did not ask)
+            assert_eq!(counts[0], counts[3], "no opening, no extra band packet: {counts:?}");
+            assert!(counts[2] > counts[0], "the opening cost its sections: {counts:?}");
+            assert!(counts[2] - counts[1] <= 27, "a few packets: the sections under the opening, {counts:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-ENTITIES: the server tells a player about the items and orbs of the Deep round him (the tracker looks at chunk columns), but the Deep
+/// sections come in the vertical window only (64 blocks): the client had nothing under an item 80 blocks below it, so its copy of the item
+/// (the client moves items and orbs between the server's packets) fell through air, and the server's packets - a nil move every 60 ticks for
+/// an item at rest - put it back each time. Now what the client has no rows for does not move.
+#[test]
+fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_server_has_them() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            const DEEP_FLOOR: i32 = -125;
+            const HIGH_UP: i32 = -32;
+            {
+                let w = &mut g.server.host.server.world;
+                for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                    assert!(w.set_block_with_metadata(x, HIGH_UP, z, STONE, 0, 3));
+                    assert!(w.set_block_with_metadata(x, DEEP_FLOOR, z, STONE, 0, 3));
+                }
+            }
+            g.tp(HIGH_UP + 1);
+            g.run(40);
+            assert!(!g.client_has_section(-8), "the floor 90 blocks down is out of the window (the test's premise)");
+            assert!(g.client_has_section(-2), "the platform the player stands on is in it");
+            let (item, orb) = {
+                let w = &mut g.server.host.server.world;
+                let mut it = mc_core::entity::ItemEntity::new(8.5, f64::from(DEEP_FLOOR) + 1.5, 8.5, mc_core::item::ItemStack::new(280, 1, 0));
+                it.velocity_set = true;
+                let a = w.add_entity_id(mc_core::entity::Entity::Item(it)).expect("the chunk is loaded");
+                let b = w.add_entity_id(mc_core::entity::Entity::XpOrb(mc_core::entity::XpOrbEntity::new(9.5, f64::from(DEEP_FLOOR) + 1.5, 9.5, 3, 5))).expect("the chunk is loaded");
+                (a, b)
+            };
+            // (the server's own copies rest on the floor at -124)
+            g.run(250);
+            let server_y = |g: &Game, id: u64| g.server.host.server.world.entity_map.get(&id).map(|e| e.base().y);
+            let (sy_item, sy_orb) = (server_y(&g, item).expect("the item is in the server's world"), server_y(&g, orb).expect("the orb is in the server's world"));
+            assert!(sy_item > f64::from(DEEP_FLOOR), "the server's item rests on the floor: {sy_item}");
+            let mut seen = (false, false);
+            for r in g.remote.entities.map.values() {
+                let y = r.entity.base().y;
+                match &r.entity {
+                    mc_core::entity::Entity::Item(_) => {
+                        seen.0 = true;
+                        assert!((y - sy_item).abs() < 0.4, "the client's item is at {y}, the server's at {sy_item}");
+                    }
+                    mc_core::entity::Entity::XpOrb(_) => {
+                        seen.1 = true;
+                        assert!((y - sy_orb).abs() < 0.4, "the client's orb is at {y}, the server's at {sy_orb}");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, (true, true), "the client knows both");
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-SLOW-CHUNKS: a fast fall from y 80 to y -60 (4 blocks a tick, as `/tp` steps) and the ticks the far Deep takes to arrive after the landing, with
+/// the window of before (`legacy_window`: 8 columns a tick, the far ring only below y -16) and now (16 a tick, the ring started by the fall).
+#[test]
+fn a_fast_fall_into_the_deep_has_the_far_deep_sooner() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut ticks = Vec::new();
+            for legacy in [true, false] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open_view(tmp.path(), Some(WorldBounds::TALL), false, 8);
+                g.server.host.server.world.set_deep_fill(mc_core::world::DeepFill::Stone);
+                g.tp(80);
+                g.run(60);
+                g.server.host.server.net().players[0].v2.legacy_window = legacy;
+                let deep_columns = |g: &Game| g.world.chunk_map().values().filter(|c| c.section_at(-4 << 4).is_some()).count();
+                assert!(deep_columns(&g) < 30, "the surface player has only the near Deep: {}", deep_columns(&g));
+                // the fall: a /tp a tick, 4 blocks each
+                let mut y = 80;
+                while y > -60 {
+                    y -= 4;
+                    g.remote.send_chat(&format!("/tp McLocal 8 {y} 8"));
+                    g.run(1);
+                }
+                let loaded = g.world.chunk_map().len();
+                let mut waited = 0;
+                while deep_columns(&g) + 4 < loaded && waited < 400 {
+                    g.run(1);
+                    waited += 1;
+                }
+                eprintln!("[fall] legacy {legacy}: {} of {loaded} columns have the Deep {waited} ticks after the landing", deep_columns(&g));
+                assert!(waited < 400, "the whole ring arrives");
+                ticks.push(waited);
+                g.finish();
+            }
+            assert!(ticks[1] < ticks[0], "the far Deep is there sooner after the fall (before {} ticks, now {}): {ticks:?}", ticks[0], ticks[1]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-ENTITIES (the user's "TNT that goes up and down" and "laggy ghost items" near y 0): a primed TNT dropped from y 10 to the Deep and items
+/// that start at y 2, -2 and -40 (an explosion's: thrown up) are followed by the client as they are by the server - the client's y is within
+/// a block of the server's every tick and never jumps up while the server's falls - across y 0 and down to a floor at y -60. The client lifted
+/// every entity that a move packet left a hair into a block to y 0 (`setPositionAndRotation2`'s `d3` started at 0), so a landing item went up
+/// to y 0.125 and fell again.
+#[test]
+fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_surface() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            {
+                let w = &mut g.server.host.server.world;
+                for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                    assert!(w.set_block_with_metadata(x, -60, z, STONE, 0, 3));
+                    // (the platform of `Game::open` at -52 is in the way of the shaft)
+                    if !(6..=10).contains(&x) || !(6..=10).contains(&z) {
+                        continue;
+                    }
+                    for y in -59..=40 {
+                        w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    }
+                }
+            }
+            g.remote.send_chat("/tp McLocal 13 -59 13");
+            g.run(40);
+            assert!(g.at.is_some_and(|a| (a.2 + 59.0).abs() < 1.0), "the player stands on the platform at -60");
+            let ids: Vec<u64> = {
+                let w = &mut g.server.host.server.world;
+                let mut v = Vec::new();
+                let mut t = mc_core::entity::PrimedTntEntity::new(8.5, 10.0, 8.5);
+                t.fuse = 400;
+                v.push(w.add_entity_id(mc_core::entity::Entity::PrimedTnt(t)).expect("the chunk is loaded"));
+                for (k, y) in [2.0, -2.0, -40.0].into_iter().enumerate() {
+                    let mut it = mc_core::entity::ItemEntity::new(7.5 + k as f64, y, 7.5 + k as f64, mc_core::item::ItemStack::new(280 + k as i32, 1, 0));
+                    it.velocity_set = true;
+                    it.base.velocity_y = 0.2;
+                    it.base.velocity_x = 0.05;
+                    v.push(w.add_entity_id(mc_core::entity::Entity::Item(it)).expect("the chunk is loaded"));
+                }
+                v
+            };
+            let nids: Vec<i32> = ids.iter().map(|id| g.server.host.server.world.entity_map[id].base().network_id).collect();
+            let mut last: Vec<Option<f64>> = vec![None; 4];
+            for tick in 0..90 {
+                g.run(1);
+                for k in 0..4 {
+                    let Some(sy) = g.server.host.server.world.entity_map.get(&ids[k]).map(|e| e.base().y) else { continue };
+                    let Some(cy) = g.remote.entities.map.get(&nids[k]).map(|r| r.entity.base().y) else { continue };
+                    if tick > 4 {
+                        // (a primed TNT falls 2 blocks a tick at the end: the server's updates come every 10 ticks, the client is a tick behind)
+                        let slack = if k == 0 { 2.6 } else { 1.0 };
+                        assert!((cy - sy).abs() < slack, "entity {k}, tick {tick}: the client has it at {cy}, the server at {sy}");
+                        if let Some(prev) = last[k] {
+                            assert!(cy - prev < 0.5, "entity {k}, tick {tick}: the client's y jumped up from {prev} to {cy} (server {sy})");
+                        }
+                    }
+                    last[k] = Some(cy);
+                }
+            }
+            assert!(last.iter().all(|l| l.is_some()), "the client knew all four");
+            for (k, l) in last.iter().enumerate().skip(1) {
+                assert!(l.unwrap() < -58.0 && l.unwrap() > -60.0, "item {k} lies on the platform: {l:?}");
+            }
             g.finish();
         })
         .unwrap()

@@ -2309,12 +2309,12 @@ impl Game {
                 // (`bp_dust_dots`) the dust's own mesh
                 self.mesh.notify_position(x, y, z);
             }
-            Event::BandsLoaded(x, z) => {
+            Event::BandsLoaded(x, z, mask) => {
                 if let Some(l) = self.lod.as_mut() {
                     l.chunk_changed(x, z, std::time::Instant::now());
                 }
-                // (WG-D6) the band sections of the column, and the core sections next to them
-                self.mesh.notify_bands(x, z);
+                // (WG-D6) the band sections that came or went, and the sections next to them
+                self.mesh.notify_band_sections(x, z, mask);
             }
             Event::BlockAction { x, y, z, block, kind, data } => {
                 if let Some(w) = self.world.as_mut() {
