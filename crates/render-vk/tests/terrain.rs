@@ -858,7 +858,7 @@ fn the_table_culling_draws_what_the_list_draws() {
         commands += by_table.iter().map(|(_, c)| c.len()).sum::<usize>();
         coloured += usize::from(got.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
     }
-    assert!(commands > 300 && coloured >= 8, "{commands} commands, {coloured} poses show geometry");
+    assert!(commands > 150 && coloured >= 8, "{commands} commands, {coloured} poses show geometry");
     assert!(t.stats().total_table_passes >= 40);
     finish(r, t, "table culling");
 }

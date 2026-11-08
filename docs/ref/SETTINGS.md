@@ -105,8 +105,8 @@ Every key of the settings registry: 286 rows on 8 pages, in registry order, one 
 | `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
+| `vk_table_cull` | Table Culling | `on` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
 | `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
-| `vk_table_cull` | Table Culling | `on` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain's compute culling reads the sections it is to draw from a bitmap over the section table, so no list is made and copied per pass; the picture is the same. |
 | `cull_leaves` | Cull Leaves | `off` | `off` / `1` / `2` / `3` / `4` | `MC_CULL_LEAVES` | Live | Saves time | Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front. |
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
 | **Optimisations** | | | | | | | |
