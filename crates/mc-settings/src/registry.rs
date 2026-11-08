@@ -402,7 +402,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_HUD_CACHE"])
         .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    tog("entity_parallel", Performance, "Parallel Entities", "on", Live)
+    tog("entity_parallel", FrameRate, "Parallel Entities", "on", Live)
         .env(&["MC_ENTITY_PAR"])
         .hint("Worker threads draw the plain mobs in view for the emulator thread; the picture is the same.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
