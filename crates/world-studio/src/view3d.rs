@@ -978,19 +978,24 @@ impl View3d {
         }
         ui.checkbox(&mut l.ore_ghost, "Ghost ore view").on_hover_text("The ore view draws the dimmed world as one clear layer with the ores on top");
         ui.checkbox(&mut l.xray, "Cave volume x-ray").on_hover_text("See through the terrain: cave air, water, lava and ores are drawn as volumes inside a ghost of the ground");
-        egui::ComboBox::from_id_salt("look_far")
-            .selected_text(match l.far {
-                0 => "No far view",
-                1 => "Far view 0.5 km",
-                2 => "Far view 1 km",
-                _ => "Far view 2 km",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut l.far, 0, "No far view");
-                ui.selectable_value(&mut l.far, 1, "0.5 km").on_hover_text("The land beyond the area as a heightfield, made by the game's own generator");
-                ui.selectable_value(&mut l.far, 2, "1 km");
-                ui.selectable_value(&mut l.far, 3, "2 km").on_hover_text("Takes a few seconds of generation on all cores");
-            });
+        ui.checkbox(&mut l.far_lod, "Far terrain (LOD)");
+        let far_on = l.far_lod;
+        ui.add_enabled_ui(far_on, |ui| {
+            // (the distance is for the switch on: off, the far field is not built at all)
+            egui::ComboBox::from_id_salt("look_far")
+                .selected_text(match l.far {
+                    0 => "No far view",
+                    1 => "Far view 0.5 km",
+                    2 => "Far view 1 km",
+                    _ => "Far view 2 km",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut l.far, 0, "No far view");
+                    ui.selectable_value(&mut l.far, 1, "0.5 km").on_hover_text("The land beyond the area as a heightfield, made by the game's own generator");
+                    ui.selectable_value(&mut l.far, 2, "1 km");
+                    ui.selectable_value(&mut l.far, 3, "2 km").on_hover_text("Takes a few seconds of generation on all cores");
+                });
+        });
     }
 
     /// The blend preview's row: the switch, the seam highlight, the jump to the edge of the explored land.
@@ -1163,7 +1168,7 @@ impl View3d {
         let aspect = rect.width() / rect.height().max(1.0);
         let mvp = self.cam.mvp(aspect);
         let anchor = (self.region.cx0 * 16, self.region.cz0 * 16);
-        let reach = if self.mode == Mode::Surface { farfeed::reach(self.look.far) } else { 0.0 };
+        let reach = if self.mode == Mode::Surface { farfeed::reach(self.look.far_levels()) } else { 0.0 };
         let mut params = FrameParams::with_far(&self.cam, aspect, anchor, self.look, self.mode == Mode::Ores, self.mode != Mode::Surface, reach * 1.5);
         if reach > 0.0 && self.cam.mode != CamMode::Iso {
             let n = self.region.width();
@@ -1233,7 +1238,7 @@ impl View3d {
     /// Keeps the far field's levels around the camera filled (or forgets them when the far view is off).
     fn feed_far(&mut self, input: &Input, ctx: &egui::Context, anchor: (i32, i32)) {
         // (a preview without the terrain shape is a flat plate: the far field of the real terrain would not belong to it)
-        let want = if self.mode == Mode::Surface && self.cam.mode != CamMode::Iso && self.detail.has(Detail::TERRAIN) { self.look.far } else { 0 };
+        let want = far_want(&self.look, self.mode == Mode::Surface, self.cam.mode == CamMode::Iso, self.detail.has(Detail::TERRAIN));
         if want == 0 {
             if self.far.take().is_some() {
                 self.renderer.clear_far();
@@ -1306,6 +1311,16 @@ impl View3d {
     }
 }
 
+/// The far field's levels this frame: 0 (no far field at all) while the far terrain switch is off, outside the surface view, in the isometric
+/// camera, or without the terrain shape (a flat plate's far field would not belong to it).
+fn far_want(look: &ViewLook, surface: bool, iso: bool, terrain: bool) -> u8 {
+    if surface && !iso && terrain {
+        look.far_levels()
+    } else {
+        0
+    }
+}
+
 /// Whether a chunk message replaces what is held for that chunk: never from an older raw generation, never a raw chunk over a
 /// decorated one of the same generation (a population-only change re-sends the cached raw chunks first).
 fn accept(existing: Option<(Kind, u64)>, kind: Kind, raw_gen: u64) -> bool {
@@ -1337,6 +1352,27 @@ mod tests {
         assert!(accept(Some((Kind::Raw, 3)), Kind::Full, 3));
         assert!(accept(Some((Kind::Far, 3)), Kind::Full, 3));
         assert!(accept(Some((Kind::Full, 3)), Kind::Full, 3), "a population change replaces the finished chunk");
+    }
+
+    #[test]
+    fn the_far_terrain_switch_off_builds_and_draws_no_far_field() {
+        let mut look = ViewLook::default();
+        assert_eq!(far_want(&look, true, false, true), 2, "on by default: the 1 km far field, as before");
+        assert_eq!(farfeed::reach(far_want(&look, true, false, true)), 1024.0);
+        look.far_lod = false;
+        assert_eq!(far_want(&look, true, false, true), 0);
+        assert_eq!(farfeed::reach(look.far_levels()), 0.0, "no far plane and no fog reach");
+        // zero levels queue and upload nothing
+        let gen = mc_worldgen_config::WorldgenConfig::vanilla().gen;
+        let mut feed = FarFeed::new();
+        assert!(!feed.update(&mut |_| panic!("no upload with the switch off"), &farfeed::Want { seed: 4242, hash: "t", gen: &gen, levels: look.far_levels(), cam: [0.0, 0.0], bias: 0.0 }));
+        assert_eq!(feed.pending(), 0, "no chunk queued");
+        // the switch back on asks for the field again (the view makes a new feed then)
+        look.far_lod = true;
+        assert_eq!(far_want(&look, true, false, true), 2);
+        // the other gates were already there: the iso camera and a flat plate have no far field either way
+        assert_eq!(far_want(&ViewLook::default(), true, true, true), 0);
+        assert_eq!(far_want(&ViewLook::default(), true, false, false), 0);
     }
 
     #[test]

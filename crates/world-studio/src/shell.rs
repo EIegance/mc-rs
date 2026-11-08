@@ -188,7 +188,7 @@ pub fn look_spec(l: &crate::vk3d::ViewLook) -> String {
         Outline::Iso => "iso",
         Outline::Always => "always",
     };
-    format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={},xray={},far={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost), b(l.xray), l.far)
+    format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={},xray={},far={},lod={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost), b(l.xray), l.far, b(l.far_lod))
 }
 
 /// Applies a [`look_spec`] on top of `l`.
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn the_look_survives_a_session() {
         use crate::vk3d::{Aa, Outline, ViewLook};
-        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, xray: true, far: 2, ..ViewLook::default() };
+        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, xray: true, far: 2, far_lod: false, ..ViewLook::default() };
         let text = look_spec(&l);
         let mut back = ViewLook::off();
         apply_look_spec(&mut back, &text);

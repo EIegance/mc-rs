@@ -55,18 +55,25 @@ pub struct ViewLook {
     pub xray: bool,
     /// The far field beyond the preview area: 0 off, 1 about 1 km, 2 about 2 km, 3 about 4 km of heightfield.
     pub far: u8,
+    /// The far terrain switch (LOD): off = no far field at all (no work, no meshes, no draw), whatever `far` says.
+    pub far_lod: bool,
 }
 
 impl Default for ViewLook {
     fn default() -> Self {
-        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 2 }
+        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 2, far_lod: true }
     }
 }
 
 impl ViewLook {
     /// Everything off: the plainest picture (for A/B pictures and timings).
     pub fn off() -> Self {
-        Self { aa: Aa::Off, mips: false, aniso: 1.0, fog: false, sky: false, sun: false, grade: false, outline: Outline::Off, ore_ghost: false, xray: false, far: 0 }
+        Self { aa: Aa::Off, mips: false, aniso: 1.0, fog: false, sky: false, sun: false, grade: false, outline: Outline::Off, ore_ghost: false, xray: false, far: 0, far_lod: false }
+    }
+
+    /// The far field's levels the view asks for: 0 while the far terrain switch is off.
+    pub fn far_levels(&self) -> u8 {
+        if self.far_lod { self.far } else { 0 }
     }
 
     /// Applies one `key=value` of the screenshot hook's spec (`aa=off|fxaa|taa`, `fog=0`, `outline=always`, `look=off`, `xray=1`, `far=2` ...).
@@ -103,6 +110,7 @@ impl ViewLook {
             "ghost" => self.ore_ghost = on,
             "xray" => self.xray = on,
             "far" => self.far = v.parse::<u8>().unwrap_or(if on { 2 } else { 0 }).min(3),
+            "lod" => self.far_lod = on,
             _ => {}
         }
     }
@@ -311,6 +319,10 @@ mod tests {
         assert_eq!(l.far, 3, "the far field has three settings");
         l.apply_kv("look", "off");
         assert_eq!(l, ViewLook::off());
+        l.apply_kv("lod", "1");
+        assert!(l.far_lod);
+        l.apply_kv("lod", "0");
+        assert!(!l.far_lod && l.far_levels() == 0, "the switch wins over the distance");
     }
 
     #[test]
