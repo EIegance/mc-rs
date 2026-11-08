@@ -347,12 +347,28 @@ pub struct SectionVis {
     faces: Vec<Layer>,
     /// Per face: the cells whose quad on that face (looking out of the section) blocks an entry.
     blocked: [Layer; 6],
+    /// Per component: its cells (CULL-FARM: which cells a walk that reached the component reached).
+    comps: Vec<Bits>,
 }
 
 impl SectionVis {
     /// The open section: one component everywhere, nothing blocks.
     pub fn open() -> Self {
-        Self { reach: vec![1], faces: vec![FULL; 6], blocked: [NONE; 6] }
+        Self { reach: vec![1], faces: vec![FULL; 6], blocked: [NONE; 6], comps: vec![[!0u64; 64]] }
+    }
+
+    /// The cells of the components `mask` names.
+    fn cells_of_components(&self, mask: u64) -> Bits {
+        let mut out = [0u64; 64];
+        let mut bits = mask;
+        while bits != 0 {
+            let k = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if let Some(c) = self.comps.get(k) {
+                or_into(&mut out, c);
+            }
+        }
+        out
     }
 
     /// Builds the components of a section from its drawn quads (None when it has none).
@@ -433,7 +449,7 @@ impl SectionVis {
         }
         let faces = comps.iter().flat_map(|c| (0..6).map(move |d| layer_of(c, d))).collect();
         let blocked = std::array::from_fn(|d| layer_of(&q[d], d));
-        Self { reach, faces, blocked }
+        Self { reach, faces, blocked, comps }
     }
 
     #[cfg(test)]
@@ -1066,6 +1082,36 @@ pub struct Done {
     pub sources: Vec<[i32; 3]>,
     pub ok: bool,
     pub visited: u32,
+    /// CULL-FARM: per slot the components the walk reached, the cells it reached in the start sections, and the sections' components it went by.
+    pub reached: Vec<u64>,
+    pub starts: Vec<((i32, i32, i32), Bits)>,
+    pub vis: Vec<Option<Arc<SectionVis>>>,
+}
+
+/// CULL-FARM: whether the walk may have reached a cell of the box `lo..=hi` (section-local cell coordinates) of a section: it touched the section and (for a start
+/// section) reached one of the cells, or (else) reached a component that has one of them. `vis` None is the open section (everything).
+pub fn cells_reached(touched: bool, start: Option<&Bits>, reached: u64, vis: Option<&SectionVis>, lo: [i32; 3], hi: [i32; 3]) -> bool {
+    if !touched {
+        return false;
+    }
+    let mut want = [0u64; 64];
+    for y in lo[1].max(0)..=hi[1].min(15) {
+        for z in lo[2].max(0)..=hi[2].min(15) {
+            for x in lo[0].max(0)..=hi[0].min(15) {
+                set(&mut want, cell(x, y, z));
+            }
+        }
+    }
+    if is_empty(&want) {
+        return false;
+    }
+    if let Some(cells) = start {
+        return intersects(cells, &want);
+    }
+    match vis {
+        None => true,
+        Some(v) => intersects(&v.cells_of_components(reached), &want),
+    }
 }
 
 impl Done {
@@ -1111,7 +1157,21 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
         },
     );
     let touched = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
-    Done { seq: job.seq, epoch: job.epoch, eye: job.eye, radius: job.radius, cone: job.cone, touched, sources: walk.sources.clone(), ok, visited: walk.visited }
+    let starts = walk.starts.iter().map(|s| (s.0, s.1)).collect();
+    Done {
+        seq: job.seq,
+        epoch: job.epoch,
+        eye: job.eye,
+        radius: job.radius,
+        cone: job.cone,
+        touched,
+        sources: walk.sources.clone(),
+        ok,
+        visited: walk.visited,
+        reached: walk.reached.clone(),
+        starts,
+        vis: job.vis.clone(),
+    }
 }
 
 /// The thread that walks (one job at a time).
@@ -1612,7 +1672,7 @@ mod tests {
         // (a 16:9 view is no circle: a ray off the top edge by twice the margin is outside, one as far off the side edge too)
         assert!(!cone.holds([0.0, 0.62, 1.0]) && cone.holds([0.0, 0.45, 1.0]));
         let sources: Vec<[i32; 3]> = (-2..=1).flat_map(|x| (-2..=1).flat_map(move |y| (-2..=1).map(move |z| [x, y, z]))).collect();
-        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], sources, ok: true, visited: 0 };
+        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], sources, ok: true, visited: 0, reached: vec![], starts: vec![], vis: vec![] };
         assert!(d.holds(2, [0.5, 0.0, -0.5], 0.2, &corners, &[]));
         // another window, an eye too far for its near reach, a view turned too far
         assert!(!d.holds(3, [0.0; 3], 0.2, &corners, &[]));
@@ -1666,6 +1726,62 @@ mod tests {
         // (with every quad blocking, it would hide all but the 27 sections it spans)
         let walk = w.walk(mid, 0.1, false);
         assert_eq!((0..64).filter(|&i| walk.touched(i)).count(), 27);
+    }
+
+    /// CULL-FARM: a room sealed in rock inside the section the surface is in: the section is touched (the surface's quads are hit), the room's cells are not
+    /// reached; a shaft from the room to the surface makes them reached, and a box in the open above the surface always is.
+    #[test]
+    fn a_sealed_room_in_a_touched_section_is_unreached_at_the_grain_of_cells() {
+        let size = 64usize;
+        let world = |shaft: bool| {
+            let mut solid = vec![false; size * size * size];
+            for x in 0..size {
+                for y in 0..24 {
+                    for z in 0..size {
+                        solid[(x * size + y) * size + z] = true;
+                    }
+                }
+            }
+            // the room: x 26..30, y 17..21, z 26..30 (section (1, 1, 1), the surface's: y 16..31)
+            for x in 26..=30 {
+                for y in 17..=21 {
+                    for z in 26..=30 {
+                        solid[(x * size + y) * size + z] = false;
+                    }
+                }
+            }
+            if shaft {
+                for y in 22..=23 {
+                    solid[(28 * size + y) * size + 28] = false;
+                }
+            }
+            World::from_solid(&mut Rng(1), 4, solid, 0.0, 0.0)
+        };
+        for seams in [true, false] {
+            for shaft in [false, true] {
+                let w = world(shaft);
+                let n = 4;
+                let walk = w.walk([24.5, 28.5, 24.5], 0.1, seams);
+                let slot = |k: (i32, i32, i32)| ((k.0 * n + k.1) * n + k.2) as usize;
+                let vis = if seams { &w.vis } else { &w.vis_closed };
+                let key = (1, 1, 1);
+                let reached = |lo: [i32; 3], hi: [i32; 3]| {
+                    let start = walk.starts.iter().find(|s| s.0 == key).map(|s| &s.1);
+                    cells_reached(walk.touched(slot(key)), start, walk.reached[slot(key)], vis.get(&key), lo, hi)
+                };
+                assert!(walk.touched(slot(key)), "the surface's section is touched (seams {seams}, shaft {shaft})");
+                // the room (section-local cells 10..14, 1..5, 10..14, a margin round it)
+                // (with the seams open the quads along the section's border columns do not block, the rays get into the rock there and the rock flows into the
+                // room: nothing is hidden at this grain, and the rule is only as sound as the walk; with the seams closed, as the player's build has them, it is)
+                if !seams {
+                    assert_eq!(reached([9, 0, 9], [15, 6, 15]), shaft, "the room is reached only through the shaft");
+                } else {
+                    assert!(reached([9, 0, 9], [15, 6, 15]), "open seams leak into the rock");
+                }
+                // the air above the surface (local y 8..12) is reached
+                assert!(reached([2, 8, 2], [4, 12, 4]));
+            }
+        }
     }
 
     #[test]

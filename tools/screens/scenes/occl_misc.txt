@@ -1,0 +1,48 @@
+# CULL-FARM: dropped items, experience orbs and minecarts among mobs in the rooms of the slab, in the camera's room and behind its walls (Rust-only, on occl_caves'
+# world; the camera stands in the room at x 19, z 19 like occl_zoo's): the entity skip diff draws every random camera with the hidden ones skipped and not
+golden=occl_zoo
+rustonly=1
+world=occl_caves
+seed=1
+x=24.5
+y=7.62
+z=19.4
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+e1=item 5.0 6.10 5.6 id=1 count=1
+e2=item 6.9 6.10 5.6 id=35 dmg=14 count=7 hover=1.2
+e3=item 8.8 6.10 5.6 id=263 count=30
+e4=item 10.7 6.10 5.6 id=276 count=1
+e5=xporb 12.6 6.30 5.6 xp=3
+e6=xporb 5.0 6.30 20.6 xp=700
+e7=minecart 6.9 6.00 20.6 yaw=40
+e8=minecart 8.8 6.00 20.6 variant=1
+e9=item 10.7 6.10 20.6 id=358 count=1
+e10=zombie 12.6 6.00 20.6 yaw=90
+e11=item 20.0 6.10 20.6 id=1 count=3
+e12=xporb 21.9 6.30 20.6 xp=37
+e13=minecart 23.8 6.00 20.6 yaw=200
+e14=zombie 25.7 6.00 20.6 yaw=10
+e15=item 20.0 6.10 35.6 id=4 count=12
+e16=minecart 21.9 6.00 35.6
+e17=item 23.8 6.10 35.6 id=263 count=2
+e18=zombie 25.7 6.00 35.6 yaw=300
+e19=xporb 5.0 6.30 35.6 xp=2477
+e20=item 6.9 6.10 35.6 id=5 count=64
+e21=minecart 8.8 6.00 35.6 yaw=310
+e22=zombie 10.7 6.00 35.6
+e23=item 20.0 6.10 5.6 id=263 count=1
+e24=minecart 21.9 6.00 5.6 yaw=15
+e25=xporb 23.8 6.30 5.6 xp=1
+e26=item 25.7 6.10 5.6 id=1 count=1
+e27=itemframe 6 6 7 dir=0 id=1
+e28=itemframe 8 6 7 dir=2 id=263 rot=1
+e29=itemframe 21 6 22 dir=0 id=276
+e30=itemframe 24 6 22 dir=3 id=263 rot=2
+e31=itemframe 6 6 36 dir=1 id=5
+e32=itemframe 22 6 36 dir=0 id=263
+e33=itemframe 9 6 21 dir=2 id=358
+e34=itemframe 11 6 6 dir=1

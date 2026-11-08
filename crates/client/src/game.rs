@@ -4354,6 +4354,8 @@ impl Game {
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
         // (C4: the frame's item frames and paintings, drawn and skipped: the flight recorder's `hang_drawn` / `hang_skipped`)
         let (hang_drawn, hang_skipped) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
+        // (CULL-FARM: the drawn entities no culling judges: not a mob, not hanging)
+        let ent_other = std::cell::Cell::new(0u32);
         let draw = |ctx: &mut Ctx, e: &Entity| {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
@@ -4382,6 +4384,9 @@ impl Game {
                 crate::occlusion_audit::report(&crate::occlusion::describe(e), &dry, &crate::occlusion_audit::snapshot());
             } else {
                 crate::flight::stage_add(crate::flight::Stage::EntWet, 1);
+                if !matches!(e, Entity::PathMob(_) | Entity::Bat(_) | Entity::Hanging(_)) {
+                    ent_other.set(ent_other.get() + 1);
+                }
                 crate::entity_render::render_entity(ctx, e, &view);
             }
         };
@@ -4533,7 +4538,11 @@ impl Game {
             crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
+            crate::frame_log::count("#ent_proofs", q.proofs.get() as u64);
+            crate::flight::stage_add(crate::flight::Stage::EntProofs, q.proofs.get() as u64);
         }
+        crate::frame_log::count("#ent_other", ent_other.get() as u64);
+        crate::flight::stage_add(crate::flight::Stage::EntOther, ent_other.get() as u64);
         crate::frame_log::count("#hang_drawn", hang_drawn.get() as u64);
         crate::frame_log::count("#hang_skipped", hang_skipped.get() as u64);
         crate::flight::stage_add(crate::flight::Stage::HangDrawn, hang_drawn.get() as u64);
@@ -4575,7 +4584,8 @@ impl Game {
         // (`be_cheap_culling`: the Vulkan renderer's; the GL renderer proves every block entity every frame as before)
         let vulkan = crate::gfx_options::vulkan_running();
         let (memo, ent_memo) = (crate::occlusion::be_cheap_enabled() && vulkan, crate::occlusion::ent_cheap_enabled() && vulkan);
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
+        // (CULL-FARM: with the kept verdicts the proofs hold for the eye's whole cell of 1 block, so a moving or turning eye keeps them)
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_eye_cell((memo || ent_memo) && crate::occlusion::kept_on()).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
     }
 
     /// A chunk of the live world, or of the viewed one.

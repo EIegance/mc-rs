@@ -85,11 +85,24 @@ pub const ENT_BUDGET: i32 = 150;
 /// The most verdicts the memo keeps (a world of chests that changes under a still eye starts it over).
 const MEMO_CAP: usize = 1 << 16;
 
-/// The block entities' line-of-sight verdicts for one eye and one [`Source::mask_epoch`].
+/// A kept verdict and what it stands on (CULL-FARM): the sections whose faces the proof read, each with the version it had then. A section remeshed
+/// anywhere else in the window (a farm's water, a chunk streaming in, another player's build) moves `Source::mask_epoch` but not these versions, so the
+/// verdict is still the proof's answer; only a change in one of its own sections (or a move of the window) makes it a new proof.
+struct Kept {
+    hidden: bool,
+    /// `Source::mask_epoch` at the proof, or when the deps were last checked and held.
+    any: u64,
+    deps: Box<[Dep]>,
+}
+
+/// A section the proof read and its [`Source::section_version`] then.
+type Dep = ((i32, i32, i32), u64);
+
+/// The block entities' line-of-sight verdicts for one eye and one window ([`Source::window_epoch`], or [`Source::mask_epoch`] for a source without one).
 struct BeMemo {
     eye: [u64; 3],
     epoch: u64,
-    map: std::collections::HashMap<(i32, i32, i32), bool>,
+    map: std::collections::HashMap<(i32, i32, i32), Kept>,
 }
 
 thread_local! {
@@ -97,18 +110,22 @@ thread_local! {
     static ENT_MEMO: std::cell::RefCell<EntMemo> = std::cell::RefCell::new(EntMemo { eye: [0; 3], epoch: u64::MAX, cur: Default::default(), prev: Default::default() });
 }
 
-/// The mobs' line-of-sight verdicts for one eye and one [`Source::mask_epoch`], by the exact bits of the box that was proven (a proof is a function of the box,
-/// the eye and the sections' faces only, so the same bits give the same answer; a mob that moved has other bits and is proven again). A mover's boxes are never asked
-/// twice, so the table keeps the verdicts of the frame before as well as this frame's, and a verdict asked in the frame after is carried into this frame's.
+/// What a mob's proof was made for: the exact bits of the box and the budget (a proof is a function of the box, the budget, the eye and the faces only).
+type EntKey = ([u64; 6], i32);
+
+/// The mobs' line-of-sight verdicts for one eye and one window, by the exact bits of the box that was proven (a proof is a function of the box,
+/// the eye and the sections' faces only, so the same bits give the same answer; a mob that moved has other bits and is proven again, unless its coarse
+/// box is the one asked, see [`Query::mover_proof`]). A mover's exact boxes are rarely asked twice, so the table keeps the verdicts of the frame before as
+/// well as this frame's, and a verdict asked in the frame after is carried into this frame's.
 struct EntMemo {
     eye: [u64; 3],
     epoch: u64,
-    cur: std::collections::HashMap<[u64; 6], bool>,
-    prev: std::collections::HashMap<[u64; 6], bool>,
+    cur: std::collections::HashMap<EntKey, Kept>,
+    prev: std::collections::HashMap<EntKey, Kept>,
 }
 
 impl EntMemo {
-    /// A new frame's query for this eye and epoch: the tables start over for another eye or epoch, else this frame's verdicts become the previous ones.
+    /// A new frame's query for this eye and window: the tables start over for another eye or window, else this frame's verdicts become the previous ones.
     fn begin(&mut self, eye: [u64; 3], epoch: u64) {
         if self.eye != eye || self.epoch != epoch {
             self.eye = eye;
@@ -121,15 +138,56 @@ impl EntMemo {
         }
     }
 
-    fn get(&mut self, key: &[u64; 6]) -> Option<bool> {
-        if let Some(&h) = self.cur.get(key) {
-            return Some(h);
+    /// The verdict kept for `key` if `valid` says its entry still stands (it is then carried into this frame's table).
+    fn get(&mut self, key: &EntKey, valid: &dyn Fn(&mut Kept) -> bool) -> Option<bool> {
+        if let Some(k) = self.cur.get_mut(key) {
+            if valid(k) {
+                return Some(k.hidden);
+            }
+            self.cur.remove(key);
+            return None;
         }
-        let h = *self.prev.get(key)?;
-        self.cur.insert(*key, h);
+        let mut k = self.prev.remove(key)?;
+        if !valid(&mut k) {
+            return None;
+        }
+        let h = k.hidden;
+        self.cur.insert(*key, k);
         Some(h)
     }
 }
+
+/// A box grown outwards to the grid of `step` (a power of two: the arithmetic is exact). Every box inside the result lies inside what the proof of the
+/// result covers, so a verdict "hidden" for the result holds for each of them.
+fn quantize_out(b: [f64; 6], step: f64) -> [f64; 6] {
+    if b.iter().any(|v| !v.is_finite()) {
+        return b;
+    }
+    let mut r = b;
+    for a in 0..3 {
+        r[a] = (b[a] / step).floor() * step;
+        r[a + 3] = (b[a + 3] / step).ceil() * step;
+    }
+    r
+}
+
+/// `MC_CULL_KEPT=off` (an A/B aid): the kept verdicts stand for one epoch only and a mob's box is proven as it is, as before CULL-FARM.
+pub fn kept_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("MC_CULL_KEPT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")))
+}
+
+/// The edge of the cell of eye positions a kept proof holds for (`Query::with_eye_cell`), blocks.
+pub const EYE_CELL: f64 = 1.0;
+
+/// The grid a mob's box is grown to for the kept proof (blocks).
+const QUANT_STEP: f64 = 0.5;
+/// Plane probes and cells a coarse (kept) proof of a mob may cost: it is made once and read for as long as the mob stays within the box, so it can afford
+/// more than the exact one ([`ENT_BUDGET`]).
+pub const QUANT_BUDGET: i32 = 400;
+/// The exact proofs of mobs whose coarse box was not proven hidden that one frame may make (the rest are drawn: a mob drawn although hidden costs its
+/// draw and no pixel; a failing proof costs its whole budget, every frame).
+const EXACT_PER_FRAME: u32 = 12;
 
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -178,6 +236,33 @@ pub fn bounds_unreached(b: [f64; 6], reached: impl Fn((i32, i32, i32)) -> bool) 
         for y in lo.1..=hi.1 {
             for z in lo.2..=hi.2 {
                 if reached((x as i32, y as i32, z as i32)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// CULL-FARM: [`bounds_unreached`] at the grain of cells: `reached(key, lo, hi)` says whether the walk may have reached a cell of the box in the section `key`
+/// (`lo..=hi`, section-local cell coordinates, the part of the box inside the section; true for a section the caller cannot tell). The box is unreached when
+/// it is in every section it touches, so a room sealed in rock that shares a section with the surface is hidden although the section is touched.
+pub fn bounds_unreached_cells(b: [f64; 6], reached: impl Fn((i32, i32, i32), [i32; 3], [i32; 3]) -> bool) -> bool {
+    if b.iter().any(|v| !v.is_finite()) || (0..3).any(|a| b[a] > b[a + 3]) {
+        return false;
+    }
+    let cellc = |v: f64| v.floor() as i64;
+    let (lo, hi) = ((cellc(b[0]), cellc(b[1]), cellc(b[2])), (cellc(b[3]), cellc(b[4]), cellc(b[5])));
+    let sec = |c: i64| c >> 4;
+    if sec(lo.1) < 0 || sec(hi.1) > 15 || sec(hi.0) - sec(lo.0) > 8 || sec(hi.2) - sec(lo.2) > 8 || lo.0.abs().max(hi.0.abs()).max(lo.2.abs()).max(hi.2.abs()) > i32::MAX as i64 / 2 {
+        return false;
+    }
+    for sx in sec(lo.0)..=sec(hi.0) {
+        for sy in sec(lo.1)..=sec(hi.1) {
+            for sz in sec(lo.2)..=sec(hi.2) {
+                let l = [(lo.0.max(sx * 16) - sx * 16) as i32, (lo.1.max(sy * 16) - sy * 16) as i32, (lo.2.max(sz * 16) - sz * 16) as i32];
+                let h = [(hi.0.min(sx * 16 + 15) - sx * 16) as i32, (hi.1.min(sy * 16 + 15) - sy * 16) as i32, (hi.2.min(sz * 16 + 15) - sz * 16) as i32];
+                if reached((sx as i32, sy as i32, sz as i32), l, h) {
                     return false;
                 }
             }
@@ -289,7 +374,7 @@ impl OpaqueMap {
 /// One bit per cell and face direction: a quad covering the whole face of the cell (a unit square on a cell boundary plane,
 /// opaque texture), drawn in the opaque terrain pass, whose front side looks away from the cell. Directions are
 /// `axis * 2 + positive` (x: 0 / 1 for the -x / +x face, y: 2 / 3, z: 4 / 5). Cell index `(y * 16 + z) * 16 + x`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct FaceMasks {
     /// A direction without a drawn face has no table (most sections have faces in two or three directions: 1.5 KB instead of 3 KB).
     bits: [Option<Box<[u64; 64]>>; 6],
@@ -408,6 +493,19 @@ pub trait Source {
         None
     }
 
+    /// CULL-FARM: a number that changes when the window moves or is made again, the world is replaced or a section's slot is given another section: what
+    /// can change [`Source::masks`] of a section *without* [`Source::section_version`] of that section changing. Some together with `section_version`
+    /// (Some for every key) lets a kept verdict outlive the remeshing of the sections its proof never read; None: a kept verdict stands for one
+    /// `mask_epoch` only.
+    fn window_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    /// CULL-FARM: a number that changes whenever the faces `masks` answers for this section change (its lists made, replaced or dropped).
+    fn section_version(&self, _key: (i32, i32, i32)) -> Option<u64> {
+        None
+    }
+
     /// SOD-9: whether this frame's walk of the section graph left every section the box touches untouched (false when there is no walk).
     fn unreached(&self, _b: [f64; 6]) -> bool {
         false
@@ -474,7 +572,12 @@ enum Cover {
 /// One eye position, one frame: `is_hidden` answers whether a box cannot be seen.
 pub struct Query<'a> {
     src: &'a dyn Source,
+    /// The eye: the point of the frame, or (with [`Query::with_eye_cell`]) the middle of the cell of [`EYE_CELL`] it is in.
     eye: [f64; 3],
+    /// The box of eye positions every proof holds for (`eye` twice for the exact eye), and the cell's index with the cell option (None: the exact eye).
+    elo: [f64; 3],
+    ehi: [f64; 3],
+    cell: Option<[i64; 3]>,
     /// Objects tested and culled this frame (for the frame log).
     pub tested: Cell<u32>,
     pub culled: Cell<u32>,
@@ -505,6 +608,14 @@ pub struct Query<'a> {
     /// ... and the source's epoch when their verdicts may be kept, and whether this query has started the table's frame.
     ent_memo: Option<u64>,
     ent_begun: Cell<bool>,
+    /// CULL-FARM: the source's window epoch when it has versions per section (a kept verdict then stands on the sections its proof read), and the
+    /// sections the proof being made reads (`face` notes them while `recording`).
+    win: Option<u64>,
+    recording: Cell<bool>,
+    rec: std::cell::RefCell<Vec<(i32, i32, i32)>>,
+    /// The exact proofs of mobs this frame may still make ([`EXACT_PER_FRAME`]), and the proofs this query made (for the flight recorder).
+    exact_left: Cell<u32>,
+    pub proofs: Cell<u32>,
 }
 
 /// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
@@ -537,6 +648,9 @@ impl<'a> Query<'a> {
         Self {
             src,
             eye,
+            elo: eye,
+            ehi: eye,
+            cell: None,
             tested: Cell::new(0),
             culled: Cell::new(0),
             ray: true,
@@ -554,6 +668,33 @@ impl<'a> Query<'a> {
             ent_cheap: false,
             ent_memo: None,
             ent_begun: Cell::new(false),
+            win: src.window_epoch().filter(|_| kept_on()),
+            recording: Cell::new(false),
+            rec: Default::default(),
+            exact_left: Cell::new(EXACT_PER_FRAME),
+            proofs: Cell::new(0),
+        }
+    }
+
+    /// CULL-FARM: every proof holds for all eye positions of the cell of [`EYE_CELL`] blocks the eye is in (a target is hidden only if it is hidden from
+    /// the whole cell), and the kept verdicts are keyed on that cell, not on the exact eye: strafing, bobbing and turning the head leave them standing until
+    /// the eye leaves its cell. Must be asked before the first proof. A non-finite eye keeps the exact one.
+    pub fn with_eye_cell(mut self, on: bool) -> Self {
+        if on && self.eye.iter().all(|v| v.is_finite() && v.abs() < 1.0e9) {
+            let idx = self.eye.map(|v| (v / EYE_CELL).floor());
+            self.cell = Some(idx.map(|i| i as i64));
+            self.elo = idx.map(|i| i * EYE_CELL);
+            self.ehi = idx.map(|i| (i + 1.0) * EYE_CELL);
+            self.eye = idx.map(|i| (i + 0.5) * EYE_CELL);
+        }
+        self
+    }
+
+    /// What the memo tables are keyed on: the exact bits of the eye, or the index of its cell.
+    fn eye_key(&self) -> [u64; 3] {
+        match self.cell {
+            Some(c) => c.map(|i| i as u64),
+            None => self.eye.map(f64::to_bits),
         }
     }
 
@@ -626,41 +767,103 @@ impl<'a> Query<'a> {
         }
         // (what `is_hidden` counts)
         self.tested.set(self.tested.get() + 1);
-        let hidden = self.entity_proof(b);
+        let hidden = self.mover_proof(b);
         if hidden {
             self.culled.set(self.culled.get() + 1);
         }
         hidden
     }
 
-    /// The proof of a mob's box (not counted): `proof` as it was with `be_cheap_culling` off; else at most [`ENT_BUDGET`] probes, from the memo when the box bits, the
-    /// eye and the epoch are those it was made for.
-    fn entity_proof(&self, b: [f64; 6]) -> bool {
-        if !self.ent_cheap {
-            return self.proof(b);
+    /// A kept entry still stands: the source's epoch is the one it was made or last checked at, or (a source with versions per section) the window is as it was
+    /// (the tables are made for one) and every section its proof read has the version it had then. An entry that stands is marked with the epoch.
+    fn kept_stands(&self, k: &mut Kept, epoch: u64) -> bool {
+        if k.any == epoch {
+            return true;
         }
+        if self.win.is_none() || !k.deps.iter().all(|&(key, v)| self.src.section_version(key) == Some(v)) {
+            return false;
+        }
+        k.any = epoch;
+        true
+    }
+
+    /// `proof_with`, and the sections it read with their versions (empty for a source without versions: such a verdict stands for one epoch only).
+    fn proof_kept(&self, b: [f64; 6], budget: i32, epoch: u64) -> Kept {
+        self.proofs.set(self.proofs.get() + 1);
+        if self.win.is_none() {
+            return Kept { hidden: self.proof_with(b, budget), any: epoch, deps: Box::new([]) };
+        }
+        self.rec.borrow_mut().clear();
+        self.recording.set(true);
+        let hidden = self.proof_with(b, budget);
+        self.recording.set(false);
+        let mut keys = std::mem::take(&mut *self.rec.borrow_mut());
+        keys.sort_unstable();
+        keys.dedup();
+        let deps = keys.iter().map(|&k| (k, self.src.section_version(k).unwrap_or(0))).collect();
+        *self.rec.borrow_mut() = keys;
+        Kept { hidden, any: epoch, deps }
+    }
+
+    /// The table epoch of the memos: the window's when the source has versions per section, else the source's.
+    fn table_epoch(&self, epoch: u64) -> u64 {
+        self.win.unwrap_or(epoch)
+    }
+
+    /// The proof of a mob's box (not counted): `proof` as it was with `be_cheap_culling` off; else at most `budget` probes, from the memo when the box bits, the
+    /// eye and the terrain it read are those it was made for.
+    fn entity_proof_with(&self, b: [f64; 6], budget: i32) -> bool {
         let Some(epoch) = self.ent_memo else {
-            return self.proof_with(b, ENT_BUDGET);
+            return self.proof_with(b, budget);
         };
-        let (eye, key): ([u64; 3], [u64; 6]) = (self.eye.map(f64::to_bits), b.map(f64::to_bits));
+        let (eye, key): ([u64; 3], EntKey) = (self.eye_key(), (b.map(f64::to_bits), budget));
         let kept = ENT_MEMO.with(|m| {
             let mut m = m.borrow_mut();
             if !self.ent_begun.replace(true) {
-                m.begin(eye, epoch);
+                m.begin(eye, self.table_epoch(epoch));
             }
-            m.get(&key)
+            m.get(&key, &|k| self.kept_stands(k, epoch))
         });
         if let Some(hidden) = kept {
             ENT_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
             if memo_check() {
-                assert_eq!(hidden, self.proof_with(b, ENT_BUDGET), "be_cheap_culling: the kept verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                assert_eq!(hidden, self.proof_with(b, budget), "be_cheap_culling: the kept verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
             }
             return hidden;
         }
         ENT_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
-        let hidden = self.proof_with(b, ENT_BUDGET);
-        ENT_MEMO.with(|m| m.borrow_mut().cur.insert(key, hidden));
+        let k = self.proof_kept(b, budget, epoch);
+        let hidden = k.hidden;
+        ENT_MEMO.with(|m| m.borrow_mut().cur.insert(key, k));
         hidden
+    }
+
+    /// [`Query::entity_proof_with`] at the budget of a mob's proof (`ENT_BUDGET`; the full one with `be_cheap_culling` off).
+    fn entity_proof(&self, b: [f64; 6]) -> bool {
+        if !self.ent_cheap {
+            return self.proof(b);
+        }
+        self.entity_proof_with(b, ENT_BUDGET)
+    }
+
+    /// The proof of a mob's (or a crowd's) box, for a thing that moves (CULL-FARM): a mob in a farm moves a little every frame, so its exact box is never the
+    /// one proven before. The box is grown to the grid of [`QUANT_STEP`] and *that* is proven (kept for the eye and the terrain it read, so it is read again
+    /// for as long as the mob stays in its cell of the grid); what is hidden as a larger box is hidden as a smaller one. A mob whose coarse box cannot be proven
+    /// gets its exact proof only for [`EXACT_PER_FRAME`] of them a frame, the rest are drawn. Without a memo (a source without an epoch, or `be_cheap_culling`
+    /// off) it is [`Query::entity_proof`].
+    fn mover_proof(&self, b: [f64; 6]) -> bool {
+        if !self.ent_cheap || self.ent_memo.is_none() || !kept_on() {
+            return self.entity_proof(b);
+        }
+        if self.entity_proof_with(quantize_out(b, QUANT_STEP), QUANT_BUDGET) {
+            return true;
+        }
+        let left = self.exact_left.get();
+        if left == 0 {
+            return false;
+        }
+        self.exact_left.set(left - 1);
+        self.entity_proof(b)
     }
 
     /// [`Query::hidden_object`] for the block entity at `pos` under `be_cheap_culling`: the small budget, and the memo when there is one.
@@ -686,17 +889,23 @@ impl<'a> Query<'a> {
         hidden
     }
 
-    /// The cheap proof of the block entity at `pos`, from the memo when the eye and the epoch are those it was made for.
+    /// The cheap proof of the block entity at `pos`, from the memo when the eye and the terrain its proof read are those it was made for.
     fn kept_proof(&self, b: [f64; 6], pos: (i32, i32, i32), epoch: u64) -> bool {
-        let eye: [u64; 3] = self.eye.map(f64::to_bits);
+        let eye: [u64; 3] = self.eye_key();
+        let table = self.table_epoch(epoch);
         let kept = BE_MEMO.with(|m| {
             let mut m = m.borrow_mut();
-            if m.eye != eye || m.epoch != epoch || m.map.len() >= MEMO_CAP {
+            if m.eye != eye || m.epoch != table || m.map.len() >= MEMO_CAP {
                 m.eye = eye;
-                m.epoch = epoch;
+                m.epoch = table;
                 m.map.clear();
             }
-            m.map.get(&pos).copied()
+            let k = m.map.get_mut(&pos)?;
+            if self.kept_stands(k, epoch) {
+                Some(k.hidden)
+            } else {
+                None
+            }
         });
         if let Some(hidden) = kept {
             BE_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
@@ -706,8 +915,9 @@ impl<'a> Query<'a> {
             return hidden;
         }
         BE_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
-        let hidden = self.proof_with(b, BE_BUDGET);
-        BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, hidden));
+        let k = self.proof_kept(b, BE_BUDGET, epoch);
+        let hidden = k.hidden;
+        BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, k));
         hidden
     }
 
@@ -717,6 +927,9 @@ impl<'a> Query<'a> {
         let key = (x >> 4, y >> 4, z >> 4);
         if cache.0 != key {
             *cache = (key, self.masks_of(key));
+            if self.recording.get() {
+                self.rec.borrow_mut().push(key);
+            }
         }
         cache.1.is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15))
     }
@@ -757,15 +970,15 @@ impl<'a> Query<'a> {
             let (lo, hi) = (b[a], b[a + 3]);
             // the planes between the eye and the box, nearest to the eye first, and the face that looks at the eye
             let (from, to, step, positive, cell_off): (i64, i64, i64, bool, i64);
-            if e[a] - hi >= gap + NEAR_GAP {
-                let top = (e[a] - NEAR_GAP).floor() as i64;
+            if self.elo[a] - hi >= gap + NEAR_GAP {
+                let top = (self.elo[a] - NEAR_GAP).floor() as i64;
                 let bottom = (hi + gap).ceil() as i64;
                 if top < bottom {
                     continue;
                 }
                 (from, to, step, positive, cell_off) = (top, top.saturating_sub(MAX_PLANES - 1).max(bottom), -1, true, -1);
-            } else if lo - e[a] >= gap + NEAR_GAP {
-                let bottom = (e[a] + NEAR_GAP).ceil() as i64;
+            } else if lo - self.ehi[a] >= gap + NEAR_GAP {
+                let bottom = (self.ehi[a] + NEAR_GAP).ceil() as i64;
                 let top = (lo - gap).floor() as i64;
                 if top < bottom {
                     continue;
@@ -850,13 +1063,20 @@ impl<'a> Query<'a> {
         let e = self.eye;
         let (o1, o2) = ((a + 1) % 3, (a + 2) % 3);
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for corner in 0..8 {
-            let q = [b[(corner & 1) * 3], b[1 + ((corner >> 1) & 1) * 3], b[2 + ((corner >> 2) & 1) * 3]];
-            let t = (p as f64 - e[a]) / (q[a] - e[a]);
-            for (k, o) in [o1, o2].into_iter().enumerate() {
-                let w = e[o] + t * (q[o] - e[o]);
-                lo[k] = lo[k].min(w);
-                hi[k] = hi[k].max(w);
+        // (the point where the line of sight from `E` to `q` crosses the plane is monotone in every coordinate of `E` and of `q` while the plane lies between
+        // them, so over the eye box and the box its extremes are at the corners of both; the exact eye is one corner)
+        let eye_corners = if self.cell.is_some() { 8 } else { 1 };
+        for ec in 0..eye_corners {
+            let pick = |i: usize| if (ec >> i) & 1 == 0 { self.elo[i] } else { self.ehi[i] };
+            let ee = [pick(0), pick(1), pick(2)];
+            for corner in 0..8 {
+                let q = [b[(corner & 1) * 3], b[1 + ((corner >> 1) & 1) * 3], b[2 + ((corner >> 2) & 1) * 3]];
+                let t = (p as f64 - ee[a]) / (q[a] - ee[a]);
+                for (k, o) in [o1, o2].into_iter().enumerate() {
+                    let w = ee[o] + t * (q[o] - ee[o]);
+                    lo[k] = lo[k].min(w);
+                    hi[k] = hi[k].max(w);
+                }
             }
         }
         let (i0, i1) = (floor_i64(lo[0] - FOOT_MARGIN), floor_i64(hi[0] + FOOT_MARGIN));
@@ -978,9 +1198,14 @@ impl<'a> Query<'a> {
         }
         if !self.hides_entity(e, partial) {
             // C4: a hanging entity has no model parts to judge: its own bounds are proven (the graph's walk and the section's group were
-            // asked above)
-            if let (Some(b), mc_core::entity::Entity::Hanging(_), true) = (sb, e, self.ray) {
-                if self.entity_proof(b) {
+            // asked above); so are those of a dropped item, an orb and a cart (CULL-FARM: they move, so as the coarse box)
+            if let (Some(b), true) = (sb, self.ray) {
+                let hidden = match e {
+                    mc_core::entity::Entity::Hanging(_) => self.entity_proof(b),
+                    mc_core::entity::Entity::Item(_) | mc_core::entity::Entity::XpOrb(_) | mc_core::entity::Entity::Minecart(_) => self.mover_proof(b),
+                    _ => false,
+                };
+                if hidden {
                     self.skipped.set(self.skipped.get() + 1);
                     return Verdict::Skip;
                 }
@@ -988,7 +1213,7 @@ impl<'a> Query<'a> {
             return Verdict::Draw;
         }
         if let Some(b) = sb {
-            if self.ray && self.entity_proof(b) {
+            if self.ray && self.mover_proof(b) {
                 self.skipped.set(self.skipped.get() + 1);
                 return Verdict::Skip;
             }
@@ -1031,7 +1256,7 @@ impl<'a> Query<'a> {
         }
         if g.hidden.is_none() {
             let (u, budget) = (g.b, BUDGET);
-            g.hidden = Some(if self.ent_cheap { self.entity_proof(u) } else { self.proof_with(u, budget) });
+            g.hidden = Some(if self.ent_cheap { self.mover_proof(u) } else { self.proof_with(u, budget) });
         }
         g.hidden == Some(true)
     }
@@ -1168,6 +1393,13 @@ pub fn skip_safe(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         Entity::Bat(m) if !m.roosting => (&m.base, &m.living),
         // C4: item frames and paintings (nothing on fire, no shadow, no name: only the model draws)
         Entity::Hanging(h) => return !h.base.removed && !crate::entity_render::is_on_fire(e) && hanging_skip_safe(&h.kind),
+        // CULL-FARM: a dropped item (its renderer is the item frame's: a map, a glint and a translucent block keep their draw), an experience orb and a plain
+        // rideable minecart without a rider (nothing on fire; no name tag: they have no living renderer)
+        Entity::Item(i) => return !i.base.removed && i.base.rider.is_none() && i.base.vehicle.is_none() && !crate::entity_render::is_on_fire(e) && item_skip_safe(&i.stack),
+        Entity::XpOrb(o) => return !o.base.removed && o.base.rider.is_none() && o.base.vehicle.is_none() && !crate::entity_render::is_on_fire(e),
+        Entity::Minecart(m) => {
+            return !m.base.removed && m.variant == 0 && m.display_block().is_none() && m.base.rider.is_none() && m.base.vehicle.is_none() && m.custom_name.is_none() && !crate::entity_render::is_on_fire(e)
+        }
         _ => return false,
     };
     !b.removed && b.rider.is_none() && b.vehicle.is_none() && !l.leashed && l.custom_name.is_empty() && l.stuck_arrows == 0 && target != Some(b.id)
@@ -1182,9 +1414,36 @@ fn hanging_skip_safe(kind: &mc_core::entity::HangingKind) -> bool {
     match kind {
         H::Painting { .. } | H::CustomPainting { .. } => true,
         H::ItemFrame { item: None, .. } => true,
-        H::ItemFrame { item: Some(s), .. } => s.id != 358 && crate::backport_blocks::item_render_pass(s.id) == 0 && !crate::item_render::has_enchantment_glint(s),
+        H::ItemFrame { item: Some(s), .. } => item_skip_safe(s),
         H::LeashKnot => false,
     }
+}
+
+/// Whether the item renderer (the item frame's and the dropped item's), run dry, leaves nothing a later draw reads: not a filled map (its renderer draws the
+/// map sheet and decorations), not anything with the enchantment glint (the glint's blend function and texture matrix stay behind), not a translucent block.
+fn item_skip_safe(s: &mc_core::item::ItemStack) -> bool {
+    s.id != 358 && crate::backport_blocks::item_render_pass(s.id) == 0 && !crate::item_render::has_enchantment_glint(s)
+}
+
+/// CULL-FARM: the bounds of everything the renderer of a dropped item, an experience orb or a rideable minecart draws, round the interpolated position: the
+/// item's spin and bob (up to 0.2 up), its copies (0.2 apart) and its extruded sprite or block; the orb's billboard; the cart's model, turned and set on its
+/// rail (up to a block off the position), with a margin. The shadow is added by [`skip_bounds`].
+fn other_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]> {
+    use mc_core::entity::Entity;
+    let b = e.base();
+    if b.removed {
+        return None;
+    }
+    let (side, down, up) = match e {
+        Entity::Item(_) => (0.8, 0.4, 1.0),
+        Entity::XpOrb(_) => (0.5, 0.4, 0.6),
+        Entity::Minecart(_) => (1.7, 1.0, 1.7),
+        _ => return None,
+    };
+    let p = crate::entity_render::position(e, partial);
+    let s = &b.shape;
+    let r = [s.min_x.min(p.0 - side), p.1 - down, s.min_z.min(p.2 - side), s.max_x.max(p.0 + side), p.1 + up, s.max_z.max(p.2 + side)];
+    r.iter().all(|v| v.is_finite()).then_some(r)
 }
 
 /// C4: the bounds of everything a hanging entity's renderer draws. A painting is drawn inside its box (the sections of its motive, one
@@ -1226,7 +1485,10 @@ pub fn skip_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]
     if let mc_core::entity::Entity::Hanging(h) = e {
         return hanging_bounds(h);
     }
-    let mut r = entity_bounds(e, partial)?;
+    let mut r = match e {
+        mc_core::entity::Entity::Item(_) | mc_core::entity::Entity::XpOrb(_) | mc_core::entity::Entity::Minecart(_) => other_bounds(e, partial)?,
+        _ => entity_bounds(e, partial)?,
+    };
     let (size, _) = crate::entity_render::shadow_of(e);
     if size > 0.0 {
         let p = crate::entity_render::position(e, partial);
@@ -1810,11 +2072,11 @@ mod tests {
                     mobs.iter().map(|m| q.verdict(m, 0.5, None)).collect()
                 };
                 let full = verdicts(&plain, false);
-                let cheap = verdicts(&plain, true);
                 let memo = verdicts(&src, true);
-                assert_eq!(memo, cheap, "scene {scene} round {round}: the memo differs from the cheap proofs");
-                assert_eq!(verdicts(&src, true), cheap, "scene {scene} round {round}: the kept verdicts differ from the cheap proofs");
-                for (k, (&c, &f)) in cheap.iter().zip(&full).enumerate() {
+                // (CULL-FARM: with a memo a mob's box is proven as the coarse box round it, so the memo's answers are no longer the cheap proofs': they are never
+                // more hidden than the full proof's either, and a second frame reads what the first one made)
+                assert_eq!(verdicts(&src, true), memo, "scene {scene} round {round}: the kept verdicts differ from the proofs they were made from");
+                for (k, (&c, &f)) in memo.iter().zip(&full).enumerate() {
                     assert!(rank(c) <= rank(f), "scene {scene} round {round} mob {k}: {c:?} with the cheap proofs, {f:?} with the full ones");
                     full_hidden += usize::from(f != Verdict::Draw);
                     cheap_hidden += usize::from(c != Verdict::Draw);
@@ -1823,6 +2085,428 @@ mod tests {
         }
         assert!(full_hidden >= 20, "{full_hidden} hidden by the full proofs: the scenes prove nothing");
         assert!(cheap_hidden > 0);
+    }
+
+    /// A source with versions per section (CULL-FARM): the faces of `grid`, a number for any change, one for the window, one per section.
+    struct Versioned {
+        grid: Grid,
+        any: Cell<u64>,
+        win: Cell<u64>,
+        ver: std::cell::RefCell<HashMap<(i32, i32, i32), u64>>,
+        lookups: Cell<u32>,
+    }
+
+    impl Source for Versioned {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.lookups.set(self.lookups.get() + 1);
+            self.grid.masks(sx, sy, sz)
+        }
+
+        fn mask_epoch(&self) -> Option<u64> {
+            Some(self.any.get())
+        }
+
+        fn window_epoch(&self) -> Option<u64> {
+            Some(self.win.get())
+        }
+
+        fn section_version(&self, key: (i32, i32, i32)) -> Option<u64> {
+            Some(self.ver.borrow().get(&key).copied().unwrap_or(0))
+        }
+    }
+
+    impl Versioned {
+        /// (`base`: the epochs this source starts from; the memos are per thread, so every test takes numbers of its own)
+        fn new(floor: bool, base: u64) -> Self {
+            let mut grid = Grid::new();
+            if floor {
+                grid.floor(10, -40..60, -40..60);
+            }
+            Versioned { grid, any: Cell::new(base), win: Cell::new(base), ver: Default::default(), lookups: Cell::new(0) }
+        }
+
+        /// What the renderer does when the section is remeshed: the epoch moves and, if its faces changed, its version.
+        fn remesh(&self, key: (i32, i32, i32), faces_changed: bool) {
+            self.any.set(self.any.get() + 1);
+            if faces_changed {
+                self.ver.borrow_mut().insert(key, self.any.get());
+            }
+        }
+    }
+
+    /// CULL-FARM: a kept verdict stands on the sections its proof read. Another section remeshed (the epoch moves) or the same one with the same faces: read, not
+    /// proven; a section it read with other faces, or the window moved: proven again, and the answer follows the terrain.
+    #[test]
+    fn a_kept_verdict_survives_the_remeshing_of_sections_it_never_read() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let (under, above) = ((12, 5, 14), (12, 15, 14));
+        let mut src = Versioned::new(true, 91_000);
+        let hides = |src: &Versioned, pos| Query::new(src, EYE).with_be_cheap(true).hides_block_entity(&chest, pos);
+        assert!(hides(&src, under) && !hides(&src, above));
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        // a section far away is remeshed, with other faces: the epoch moved, the verdicts stand
+        src.remesh((40, 0, 40), true);
+        assert!(hides(&src, under) && !hides(&src, above));
+        assert_eq!(src.lookups.get(), proven, "read, not proven");
+        // a section the proof read is remeshed with the same faces: stands
+        src.remesh((0, 0, 0), false);
+        assert!(hides(&src, under));
+        assert_eq!(src.lookups.get(), proven);
+        // ... with its floor gone: a new proof, and the chest is in view
+        src.grid.0.remove(&(0, 0, 0));
+        src.remesh((0, 0, 0), true);
+        assert!(!hides(&src, under));
+        assert!(src.lookups.get() > proven);
+        // the window moved: every verdict is proven again (the sections' lookups may answer another way), the floor of (0, 0, 0) is still gone
+        let seen = src.lookups.get();
+        src.any.set(src.any.get() + 1);
+        src.win.set(src.win.get() + 1);
+        assert!(!hides(&src, under));
+        assert!(src.lookups.get() > seen);
+        // the mobs' proofs are kept the same way (one query is one frame: a verdict not asked for two frames is dropped)
+        let mut src = Versioned::new(true, 92_000);
+        let (b, far) = (bx(12.0, 5.0, 14.0, 1.0), bx(12.0, 15.0, 14.0, 1.0));
+        let ent = |src: &Versioned| {
+            let q = Query::new(src, EYE).with_ent_cheap(true);
+            (q.entity_proof(b), q.entity_proof(far))
+        };
+        assert_eq!(ent(&src), (true, false));
+        let proven = src.lookups.get();
+        src.remesh((-3, 0, 2), true);
+        assert_eq!(ent(&src), (true, false));
+        assert_eq!(src.lookups.get(), proven, "read, not proven");
+        src.grid.0.remove(&(0, 0, 0));
+        src.remesh((0, 0, 0), true);
+        assert_eq!(ent(&src), (false, false));
+        assert!(src.lookups.get() > proven);
+    }
+
+    /// Whether the segment from the eye to `q` crosses a drawn, opaque quad that faces it (the brute force of the proof: cell by cell along the segment).
+    fn segment_blocked(g: &Grid, eye: [f64; 3], q: [f64; 3]) -> bool {
+        let d = [q[0] - eye[0], q[1] - eye[1], q[2] - eye[2]];
+        let mut hits: Vec<(f64, usize, i32, i32, i32)> = Vec::new();
+        for a in 0..3 {
+            if d[a] == 0.0 {
+                continue;
+            }
+            let (lo, hi) = (eye[a].min(q[a]), eye[a].max(q[a]));
+            for p in (lo.floor() as i64 + 1)..=(hi.ceil() as i64) {
+                let t = (p as f64 - eye[a]) / d[a];
+                if t <= 0.0 || t >= 1.0 {
+                    continue;
+                }
+                // the cell entered through the plane `a = p`, and the direction from it back to the cell before
+                let mut cell = [0i32; 3];
+                for o in 0..3 {
+                    cell[o] = (eye[o] + t * d[o]).floor() as i32;
+                }
+                let dir = if d[a] > 0.0 {
+                    cell[a] = p as i32;
+                    a * 2
+                } else {
+                    cell[a] = p as i32 - 1;
+                    a * 2 + 1
+                };
+                hits.push((t, dir, cell[0], cell[1], cell[2]));
+            }
+        }
+        hits.iter().any(|&(_, dir, x, y, z)| g.masks(x >> 4, y >> 4, z >> 4).is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15)))
+    }
+
+    /// CULL-FARM: a mob's box is proven as the coarse box round it. A mob that walks inside its cell of the grid costs no proof, a box in the open is not
+    /// hidden, and (random terrain, eyes and boxes) whatever is hidden is hidden for real: every sampled point of the exact box has a drawn quad in front of it.
+    #[test]
+    fn a_mover_is_proven_as_its_coarse_box_and_what_is_hidden_is_hidden() {
+        let src = Versioned::new(true, 93_000);
+        let mover = |src: &Versioned, b| Query::new(src, EYE).with_ent_cheap(true).mover_proof(b);
+        assert!(mover(&src, bx(12.3, 5.2, 14.4, 1.0)));
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        for k in 1..10 {
+            let (dx, dz) = (0.01 * k as f64, -0.01 * k as f64);
+            assert!(mover(&src, bx(12.3 + dx, 5.2, 14.4 + dz, 1.0)), "step {k}");
+        }
+        assert_eq!(src.lookups.get(), proven, "a mob inside its cell of the grid is read, not proven");
+        assert!(!mover(&src, bx(12.3, 15.2, 14.4, 1.0)), "above the floor: in view");
+        // the quantized box contains the box, and its corners are on the grid
+        let b = [11.37, 4.1, 13.9, 12.8, 6.2, 15.01];
+        let q = quantize_out(b, QUANT_STEP);
+        assert!((0..3).all(|a| q[a] <= b[a] && q[a + 3] >= b[a + 3] && (q[a] / QUANT_STEP).fract() == 0.0 && (q[a + 3] / QUANT_STEP).fract() == 0.0));
+        assert!((0..3).all(|a| b[a] - q[a] < QUANT_STEP && q[a + 3] - b[a + 3] < QUANT_STEP));
+        // random scenes
+        let mut s = 0xC0DE_FA12_0000_0007u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut hidden, mut asked) = (0, 0);
+        for scene in 0..30u64 {
+            let mut src = Versioned::new(false, 94_000 + scene * 10);
+            for _ in 0..(3 + rnd(5)) {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(24) as i32);
+                let (w, h, kind) = (4 + rnd(24) as i32, 4 + rnd(24) as i32, rnd(3));
+                for i in 0..w {
+                    for j in 0..h {
+                        if rnd(25) == 0 {
+                            continue;
+                        }
+                        let (x, y, z, dirs) = match kind {
+                            0 => (a + i, c, b + j, [2, 3]),
+                            1 => (a + i, c + j, b, [4, 5]),
+                            _ => (a, c + j, b + i, [0, 1]),
+                        };
+                        for d in dirs {
+                            src.grid.face(d, x, y, z);
+                        }
+                    }
+                }
+            }
+            for _ in 0..8 {
+                let eye = [rnd(40) as f64 * 0.7 - 5.0, 8.0 + rnd(20) as f64, rnd(40) as f64 * 0.7 - 5.0];
+                for _ in 0..12 {
+                    let c = [rnd(500) as f64 * 0.1 - 15.0, rnd(240) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0];
+                    let r = [0.3 + rnd(10) as f64 * 0.1, 0.5 + rnd(15) as f64 * 0.1, 0.3 + rnd(10) as f64 * 0.1];
+                    let b = [c[0] - r[0], c[1] - r[1], c[2] - r[2], c[0] + r[0], c[1] + r[1], c[2] + r[2]];
+                    let q = Query::new(&src, eye).with_ent_cheap(true);
+                    asked += 1;
+                    if !q.mover_proof(b) {
+                        continue;
+                    }
+                    hidden += 1;
+                    for k in 0..40 {
+                        let p = if k < 8 {
+                            [b[(k & 1) * 3], b[1 + ((k >> 1) & 1) * 3], b[2 + ((k >> 2) & 1) * 3]]
+                        } else {
+                            [b[0] + (b[3] - b[0]) * rnd(1001) as f64 / 1000.0, b[1] + (b[4] - b[1]) * rnd(1001) as f64 / 1000.0, b[2] + (b[5] - b[2]) * rnd(1001) as f64 / 1000.0]
+                        };
+                        assert!(segment_blocked(&src.grid, eye, p), "scene {scene} eye {eye:?} box {b:?}: hidden by the proof, in view at {p:?}");
+                    }
+                }
+            }
+        }
+        assert!(hidden >= 40, "{hidden} of {asked} hidden: the scenes prove nothing");
+    }
+
+    /// CULL-FARM: a frame makes at most [`EXACT_PER_FRAME`] exact proofs of mobs whose coarse box is not proven hidden; the other mobs are drawn.
+    #[test]
+    fn a_frame_makes_a_few_exact_proofs_of_mobs_whose_coarse_box_fails() {
+        let src = Versioned::new(true, 95_000);
+        let q = Query::new(&src, EYE).with_ent_cheap(true);
+        // thirty mobs above the floor, each in a grid cell of its own: nothing is hidden, thirty coarse proofs and the capped exact ones
+        let boxes: Vec<[f64; 6]> = (0..30).map(|k| bx(12.0 + k as f64, 15.0, 14.0, 0.75)).collect();
+        assert!(boxes.iter().all(|&b| !q.mover_proof(b)));
+        assert_eq!(q.proofs.get(), 30 + EXACT_PER_FRAME, "one coarse proof for each, the exact proof for the first {EXACT_PER_FRAME}");
+    }
+
+    /// The terrain of a [`Grid`] with no epoch and no versions (the fresh proof every ask).
+    struct Plain<'a>(&'a Grid);
+
+    impl Source for Plain<'_> {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.0.masks(sx, sy, sz)
+        }
+    }
+
+    /// CULL-FARM: random terrain that is remeshed again and again (sections with other faces and sections with the same faces, now and then the window
+    /// moving), a still eye: every kept verdict (block entities, the coarse boxes of mobs) is what a proof made now gives.
+    #[test]
+    fn kept_verdicts_equal_fresh_proofs_through_random_remeshes() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let mut s = 0xFA12_3456_789A_BCDEu64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut hidden_be, mut hidden_ent, mut asked) = (0, 0, 0);
+        for scene in 0..8u64 {
+            let mut src = Versioned::new(false, 97_000 + scene * 1000);
+            for _ in 0..4 {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(22) as i32);
+                for i in 0..22 {
+                    for j in 0..22 {
+                        if rnd(25) != 0 {
+                            src.grid.face(3, a + i, c, b + j);
+                        }
+                    }
+                }
+            }
+            let eye = [rnd(40) as f64 * 0.7 - 5.0, 26.0 + rnd(6) as f64, rnd(40) as f64 * 0.7 - 5.0];
+            let positions: Vec<(i32, i32, i32)> = (0..24).map(|_| (rnd(50) as i32 - 15, rnd(22) as i32, rnd(50) as i32 - 15)).collect();
+            let boxes: Vec<[f64; 6]> = (0..24)
+                .map(|_| {
+                    let c = [rnd(500) as f64 * 0.1 - 15.0, rnd(220) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0];
+                    [c[0] - 0.5, c[1] - 0.5, c[2] - 0.5, c[0] + 0.5, c[1] + 0.9, c[2] + 0.5]
+                })
+                .collect();
+            for frame in 0..40 {
+                match rnd(5) {
+                    // a section remeshed with other faces (gone, or a patch of floor in it) ...
+                    0 | 1 => {
+                        let key = (rnd(5) as i32 - 1, rnd(2) as i32, rnd(5) as i32 - 1);
+                        if rnd(2) == 0 {
+                            src.grid.0.remove(&key);
+                        } else {
+                            for dx in 0..8 {
+                                for dz in 0..8 {
+                                    src.grid.face(3, key.0 * 16 + 4 + dx, key.1 * 16 + 7, key.2 * 16 + 4 + dz);
+                                }
+                            }
+                        }
+                        src.remesh(key, true);
+                    }
+                    // ... or with the same faces
+                    2 => src.remesh((rnd(5) as i32 - 1, rnd(2) as i32, rnd(5) as i32 - 1), false),
+                    // the window moves
+                    3 if rnd(4) == 0 => {
+                        src.any.set(src.any.get() + 1);
+                        src.win.set(src.win.get() + 1);
+                    }
+                    _ => {}
+                }
+                let kept = Query::new(&src, eye).with_be_cheap(true).with_ent_cheap(true);
+                let plain = Plain(&src.grid);
+                let fresh = Query::new(&plain, eye).with_be_cheap(true).with_ent_cheap(true);
+                for &p in &positions {
+                    let (k, f) = (kept.hides_block_entity(&chest, p), fresh.hides_block_entity(&chest, p));
+                    assert_eq!(k, f, "scene {scene} frame {frame} chest {p:?}");
+                    hidden_be += usize::from(k);
+                    asked += 1;
+                }
+                for &b in &boxes {
+                    let q = quantize_out(b, QUANT_STEP);
+                    let (k, f) = (kept.entity_proof_with(q, QUANT_BUDGET), fresh.entity_proof_with(q, QUANT_BUDGET));
+                    assert_eq!(k, f, "scene {scene} frame {frame} box {b:?}");
+                    hidden_ent += usize::from(k);
+                    asked += 1;
+                }
+            }
+        }
+        assert!(hidden_be >= 200 && hidden_ent >= 200, "{hidden_be} chests and {hidden_ent} boxes hidden of {asked} asked: the scenes prove little");
+    }
+
+    /// CULL-FARM: with the eye cell the verdicts are kept for every eye of the cell (a strafing, bobbing eye reads them), and a new cell is proven again.
+    #[test]
+    fn kept_verdicts_stand_for_every_eye_of_the_cell() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let (under, above) = ((12, 5, 14), (12, 15, 14));
+        let src = Versioned::new(true, 98_000);
+        let hides = |eye: [f64; 3], pos| Query::new(&src, eye).with_eye_cell(true).with_be_cheap(true).hides_block_entity(&chest, pos);
+        assert!(hides([8.1, 20.2, 8.9], under) && !hides([8.1, 20.2, 8.9], above));
+        let proven = src.lookups.get();
+        assert!(proven > 0);
+        for k in 0..10 {
+            let eye = [8.1 + 0.08 * k as f64, 20.2 + 0.05 * k as f64, 8.9 - 0.08 * k as f64];
+            assert!(hides(eye, under) && !hides(eye, above), "eye {eye:?}");
+        }
+        assert_eq!(src.lookups.get(), proven, "the same cell: read, not proven");
+        assert!(hides([9.2, 20.2, 8.9], under));
+        assert!(src.lookups.get() > proven, "another cell is proven");
+        // a mob that moves a little under a strafing eye is read as well
+        let ent = |eye: [f64; 3], b| Query::new(&src, eye).with_eye_cell(true).with_ent_cheap(true).mover_proof(b);
+        assert!(ent([8.1, 20.2, 8.9], bx(12.3, 5.2, 14.4, 1.0)));
+        let seen = src.lookups.get();
+        assert!(ent([8.6, 20.4, 8.4], bx(12.31, 5.2, 14.39, 1.0)));
+        assert_eq!(src.lookups.get(), seen);
+    }
+
+    /// CULL-FARM: whatever the proof from an eye cell hides, no eye of the cell sees: random terrain, cells and boxes, every box the cell proof hides is blocked
+    /// for sampled points of the box from sampled eyes of the cell (the exact-eye proof is not the reference here: it proves less or more by its own heuristics);
+    /// and the cell proof hides a good part of what the exact one hides.
+    #[test]
+    fn what_the_eye_cell_proof_hides_is_hidden_from_every_eye_of_the_cell() {
+        let mut s = 0xE1E1_CE11_0000_0003u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut cell_hidden, mut exact_hidden, mut asked) = (0, 0, 0);
+        for scene in 0..30u64 {
+            let mut g = Grid::new();
+            for _ in 0..(3 + rnd(5)) {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(24) as i32);
+                let (w, h, kind) = (4 + rnd(24) as i32, 4 + rnd(24) as i32, rnd(3));
+                for i in 0..w {
+                    for j in 0..h {
+                        if rnd(25) == 0 {
+                            continue;
+                        }
+                        let (x, y, z, dirs) = match kind {
+                            0 => (a + i, c, b + j, [2, 3]),
+                            1 => (a + i, c + j, b, [4, 5]),
+                            _ => (a, c + j, b + i, [0, 1]),
+                        };
+                        for d in dirs {
+                            g.face(d, x, y, z);
+                        }
+                    }
+                }
+            }
+            for _ in 0..8 {
+                let eye = [rnd(40) as f64 * 0.7 - 5.0, 8.0 + rnd(20) as f64, rnd(40) as f64 * 0.7 - 5.0];
+                for _ in 0..12 {
+                    let c = [rnd(500) as f64 * 0.1 - 15.0, rnd(240) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0];
+                    let r = [0.3 + rnd(10) as f64 * 0.1, 0.5 + rnd(15) as f64 * 0.1, 0.3 + rnd(10) as f64 * 0.1];
+                    let b = [c[0] - r[0], c[1] - r[1], c[2] - r[2], c[0] + r[0], c[1] + r[1], c[2] + r[2]];
+                    let q = Query::new(&g, eye).with_eye_cell(true);
+                    asked += 1;
+                    exact_hidden += usize::from(Query::new(&g, eye).is_hidden(b));
+                    if !q.is_hidden(b) {
+                        continue;
+                    }
+                    cell_hidden += 1;
+                    let cell_lo = eye.map(|v| (v / EYE_CELL).floor() * EYE_CELL);
+                    for _ in 0..6 {
+                        let e = [cell_lo[0] + EYE_CELL * rnd(1001) as f64 / 1000.0, cell_lo[1] + EYE_CELL * rnd(1001) as f64 / 1000.0, cell_lo[2] + EYE_CELL * rnd(1001) as f64 / 1000.0];
+                        for k in 0..16 {
+                            let p = if k < 8 {
+                                [b[(k & 1) * 3], b[1 + ((k >> 1) & 1) * 3], b[2 + ((k >> 2) & 1) * 3]]
+                            } else {
+                                [b[0] + (b[3] - b[0]) * rnd(1001) as f64 / 1000.0, b[1] + (b[4] - b[1]) * rnd(1001) as f64 / 1000.0, b[2] + (b[5] - b[2]) * rnd(1001) as f64 / 1000.0]
+                            };
+                            assert!(segment_blocked(&g, e, p), "scene {scene} eye cell of {eye:?} box {b:?}: hidden by the cell proof, in view from {e:?} at {p:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cell_hidden >= 30, "{cell_hidden} of {asked} hidden: the scenes prove nothing");
+        assert!(cell_hidden * 2 >= exact_hidden, "the eye cell proof hides {cell_hidden}, the exact eye's {exact_hidden}: too little left");
+    }
+
+    /// CULL-FARM: the cell rule asks every section the box touches for its own part of the box (section-local cells, both ends inclusive), and the box is
+    /// unreached only when none of them says reached.
+    #[test]
+    fn the_cell_rule_asks_each_section_for_its_part_of_the_box() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let b = [14.5, 3.2, -0.5, 17.5, 3.9, 0.5];
+        assert!(bounds_unreached_cells(b, |k, lo, hi| {
+            asked.borrow_mut().push((k, lo, hi));
+            false
+        }));
+        let mut got = asked.into_inner();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ((0, 0, -1), [14, 3, 15], [15, 3, 15]),
+                ((0, 0, 0), [14, 3, 0], [15, 3, 0]),
+                ((1, 0, -1), [0, 3, 15], [1, 3, 15]),
+                ((1, 0, 0), [0, 3, 0], [1, 3, 0]),
+            ]
+        );
+        assert!(!bounds_unreached_cells(b, |k, _, _| k == (1, 0, 0)), "one section that may be reached is enough");
+        assert!(!bounds_unreached_cells([f64::NAN, 0.0, 0.0, 1.0, 1.0, 1.0], |_, _, _| false));
+        assert!(!bounds_unreached_cells([0.0, -20.0, 0.0, 1.0, -19.0, 1.0], |_, _, _| false), "below the world is never unreached");
     }
 
     const EYE: [f64; 3] = [8.5, 20.5, 8.5];
@@ -2066,11 +2750,15 @@ mod tests {
             "horse 10 64 10",            // keeps animation tracks
             "wither 10 64 10",           // the boss bar
             "player 10 64 10",
-            "item 10 64 10 id=1 count=1",
+            "item 10 64 10 id=358 count=1", // a filled map
+            "minecart 10 64 10 variant=1",  // a chest cart: its block
             "pig 10 64 10 cname=Wilbur", // a name that may show through walls
             "bat 10 64 10 roosting=1",   // leaves the wings' angle to the bats drawn after it (the occl_zoo screen)
         ] {
             assert!(!skip_safe(&entity(line), None), "{line} is never skipped");
+        }
+        for line in ["item 10 64 10 id=1 count=1", "item 10 64 10 id=263 count=5", "xporb 10 64 10 xp=3", "minecart 10 64 10"] {
+            assert!(skip_safe(&entity(line), None), "{line} may be skipped");
         }
         let z = entity("zombie 10 64 10");
         let id = z.base().id;
