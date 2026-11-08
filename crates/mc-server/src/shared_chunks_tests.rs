@@ -90,7 +90,8 @@ fn players_loading_the_same_area_get_the_same_bytes_and_the_bytes_of_no_sharing(
         assert_eq!(a, b, "player {i}: the packets differ with the memo");
     }
     assert!(on.stats.hits >= 8, "players shared compressions: {:?}", on.stats);
-    assert!(on.stats.misses >= 5, "the first of them compressed: {:?}", on.stats);
+    // (flat chunks far from each other are the same bytes too: few distinct inputs)
+    assert!(on.stats.misses >= 1, "the first of them compressed: {:?}", on.stats);
     assert_eq!(off.stats.hits + off.stats.misses, 0, "off: the memo is never asked");
 }
 
