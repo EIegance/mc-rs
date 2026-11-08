@@ -2758,7 +2758,8 @@ impl Inner {
             return Ok(Some(PassPlan::default()));
         }
         let src = match &mask {
-            Some((words, _)) => ListSrc::Mask { words, entries: self.book.slot_count() as u32 },
+            // (the bitmap covers the slots the table had when it was made; slots added since are not in it)
+            Some((words, _)) => ListSrc::Mask { words, entries: self.book.slot_count().min(words.len() * 32) as u32 },
             None => ListSrc::Host(list),
         };
         let params = &self.passes[i].params;
