@@ -15,6 +15,9 @@
 //! in its place. What stays on the frame's thread always: the culling verdicts (their proof budget and memo make the answer depend on the order
 //! they are asked in), the light at the entity (the dynamic lights' frame state), the flight recorder, the texture binds and the replay.
 
+// (without the Vulkan renderer there is no emulator queue to record for: only the switch and the eligibility rule are compiled, unused)
+#![cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+
 use render_gl::Tesselator;
 
 use crate::entity_render::PlayerLook;
