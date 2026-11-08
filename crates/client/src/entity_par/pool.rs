@@ -1,6 +1,7 @@
 //! The worker threads of the entity pool and the frame's list of jobs (see the parent module).
 
 use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -338,7 +339,7 @@ pub struct Frame {
 
 struct St {
     /// The jobs of the entities not queued yet, in the order they are drawn.
-    pending: Vec<Box<Job>>,
+    pending: VecDeque<Box<Job>>,
     spare: Vec<Box<Job>>,
     /// Whether this frame hands entities to the workers (the frame before had enough of them).
     active: bool,
@@ -390,74 +391,74 @@ impl Frame {
         let min = std::env::var("MC_ENTITY_PAR_MIN").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(MIN_JOBS);
         let active = PREV_ELIGIBLE.load(Ordering::Relaxed) >= min;
         let spare = if active { std::mem::take(&mut *shared.free.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() };
-        Some(Frame { shared: Arc::clone(shared), emu, st: RefCell::new(St { pending: Vec::new(), spare, active, eligible: 0, target: setup.target, submitted: 0, replayed: 0, redone: 0 }) })
+        Some(Frame { shared: Arc::clone(shared), emu, st: RefCell::new(St { pending: VecDeque::new(), spare, active, eligible: 0, target: setup.target, submitted: 0, replayed: 0, redone: 0 }) })
     }
 
-    /// Hands the entity to a worker, if one may draw it (true: it is drawn when the frame's thread flushes, in this order). `light` is the entity's
-    /// light level as the frame's thread reads it.
-    pub fn offer(&self, e: &Entity, light: i32) -> bool {
-        let mut st = self.st.borrow_mut();
-        if !super::eligible(e, st.target) {
-            return false;
+    /// Hands the entity to a worker, if one may draw it (true: it is drawn here, in this order: when its recording is queued, which is soon after a worker
+    /// has made it). `light` is the entity's light level as the frame's thread reads it. The recordings of the entities offered before that are whole by
+    /// now are queued here too, so that the emulator's worker has commands to run while the frame's thread goes on with the next entity's verdict.
+    pub fn offer(&self, ctx: &mut Ctx, view: &View, e: &Entity, light: i32) -> bool {
+        {
+            let mut st = self.st.borrow_mut();
+            if !super::eligible(e, st.target) {
+                return false;
+            }
+            st.eligible += 1;
+            if !st.active {
+                return false;
+            }
+            let job = st.spare.pop().unwrap_or_else(|| Box::new(Job::new()));
+            job.e.set(e as *const Entity);
+            job.light.set(light);
+            job.state.store(QUEUED, Ordering::Relaxed);
+            let p = &*job as *const Job;
+            if !self.shared.submit(p) {
+                st.spare.push(job);
+                return false;
+            }
+            st.pending.push_back(job);
+            st.submitted += 1;
+            // (a worker that fell asleep while the frame's thread was busy elsewhere: a wake-up every so many jobs)
+            if st.submitted % 32 == 0 {
+                self.shared.wake_all();
+            }
         }
-        st.eligible += 1;
-        if !st.active {
-            return false;
-        }
-        let _t = Instant::now();
-        let job = st.spare.pop().unwrap_or_else(|| Box::new(Job::new()));
-        job.e.set(e as *const Entity);
-        job.light.set(light);
-        job.state.store(QUEUED, Ordering::Relaxed);
-        let p = &*job as *const Job;
-        if !self.shared.submit(p) {
-            st.spare.push(job);
-            return false;
-        }
-        st.pending.push(job);
-        st.submitted += 1;
-        // (a worker that fell asleep while the frame's thread was busy elsewhere: a wake-up every so many jobs)
-        if st.submitted % 32 == 0 {
-            self.shared.wake_all();
-        }
-        crate::frame_log::count("#par_offer_ns", _t.elapsed().as_nanos() as u64);
+        self.drain(ctx, view, false);
         true
     }
 
     /// Draws what the workers were given, in the order it was given: each recording queued, or the entity drawn here when the worker could not
     /// make it. Before anything else the frame's thread draws.
     pub fn flush(&self, ctx: &mut Ctx, view: &View) {
-        let jobs = {
-            let mut st = self.st.borrow_mut();
-            if st.pending.is_empty() {
-                return;
-            }
-            std::mem::take(&mut st.pending)
-        };
-        let (mut replayed, mut redone) = (0u32, 0u32);
-        let mut spare = Vec::with_capacity(jobs.len());
-        for job in jobs {
+        self.drain(ctx, view, true);
+    }
+
+    /// Settles the jobs at the front of the list: those whose worker has finished, or all of them (waiting for the workers).
+    fn drain(&self, ctx: &mut Ctx, view: &View, all: bool) {
+        loop {
+            let job = {
+                let mut st = self.st.borrow_mut();
+                match st.pending.front() {
+                    Some(j) if all || matches!(j.state.load(Ordering::Acquire), DONE | FAILED) => st.pending.pop_front().expect("the job at the front"),
+                    _ => return,
+                }
+            };
             // SAFETY: the job's entity lives as long as the frame
             let e = unsafe { &*job.e.get() };
-            let t0 = Instant::now();
             let ok = self.wait(&job);
-            let t1 = Instant::now();
-            crate::frame_log::count("#par_wait_ns", t1.duration_since(t0).as_nanos() as u64);
             if ok {
                 self.replay(&job, e, ctx, view);
-                replayed += 1;
-                crate::frame_log::count("#par_replay_ns", t1.elapsed().as_nanos() as u64);
             } else {
                 crate::entity_render::render_entity(ctx, e, view);
-                redone += 1;
-                crate::frame_log::count("#par_redo_ns", t1.elapsed().as_nanos() as u64);
             }
-            spare.push(job);
+            let mut st = self.st.borrow_mut();
+            if ok {
+                st.replayed += 1;
+            } else {
+                st.redone += 1;
+            }
+            st.spare.push(job);
         }
-        let mut st = self.st.borrow_mut();
-        st.replayed += replayed;
-        st.redone += redone;
-        st.spare.extend(spare);
     }
 
     /// Whether the job's recording is whole: waits for the worker that has it; a job no worker has started is taken back (false).

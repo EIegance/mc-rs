@@ -4382,7 +4382,7 @@ impl Game {
                     ent_other.set(ent_other.get() + 1);
                 }
                 if let Some(p) = par.as_ref() {
-                    if p.offer(e, (view.light)(e.base())) {
+                    if p.offer(ctx, &view, e, (view.light)(e.base())) {
                         return;
                     }
                     p.flush(ctx, &view);

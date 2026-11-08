@@ -291,7 +291,7 @@ impl Frame {
     pub fn new(_: FrameSetup) -> Option<Frame> {
         None
     }
-    pub fn offer(&self, _: &mc_core::entity::Entity, _: i32) -> bool {
+    pub fn offer(&self, _: &mut Ctx, _: &crate::entity_render::View, _: &mc_core::entity::Entity, _: i32) -> bool {
         false
     }
     pub fn flush(&self, _: &mut Ctx, _: &crate::entity_render::View) {}
