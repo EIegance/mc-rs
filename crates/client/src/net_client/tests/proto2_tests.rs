@@ -550,3 +550,73 @@ fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_s
         .join()
         .unwrap();
 }
+
+/// DEEP-ENTITIES (the user's "TNT that goes up and down" and "laggy ghost items" near y 0): a primed TNT dropped from y 10 to the Deep and items
+/// that start at y 2, -2 and -40 (an explosion's: thrown up) are followed by the client as they are by the server - the client's y is within
+/// a block of the server's every tick and never jumps up while the server's falls - across y 0 and down to a floor at y -60. The client lifted
+/// every entity that a move packet left a hair into a block to y 0 (`setPositionAndRotation2`'s `d3` started at 0), so a landing item went up
+/// to y 0.125 and fell again.
+#[test]
+fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_surface() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            {
+                let w = &mut g.server.host.server.world;
+                for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                    assert!(w.set_block_with_metadata(x, -60, z, STONE, 0, 3));
+                    // (the platform of `Game::open` at -52 is in the way of the shaft)
+                    if !(6..=10).contains(&x) || !(6..=10).contains(&z) {
+                        continue;
+                    }
+                    for y in -59..=40 {
+                        w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    }
+                }
+            }
+            g.remote.send_chat("/tp McLocal 13 -59 13");
+            g.run(40);
+            assert!(g.at.is_some_and(|a| (a.2 + 59.0).abs() < 1.0), "the player stands on the platform at -60");
+            let ids: Vec<u64> = {
+                let w = &mut g.server.host.server.world;
+                let mut v = Vec::new();
+                let mut t = mc_core::entity::PrimedTntEntity::new(8.5, 10.0, 8.5);
+                t.fuse = 400;
+                v.push(w.add_entity_id(mc_core::entity::Entity::PrimedTnt(t)).expect("the chunk is loaded"));
+                for (k, y) in [2.0, -2.0, -40.0].into_iter().enumerate() {
+                    let mut it = mc_core::entity::ItemEntity::new(7.5 + k as f64, y, 7.5 + k as f64, mc_core::item::ItemStack::new(280 + k as i32, 1, 0));
+                    it.velocity_set = true;
+                    it.base.velocity_y = 0.2;
+                    it.base.velocity_x = 0.05;
+                    v.push(w.add_entity_id(mc_core::entity::Entity::Item(it)).expect("the chunk is loaded"));
+                }
+                v
+            };
+            let nids: Vec<i32> = ids.iter().map(|id| g.server.host.server.world.entity_map[id].base().network_id).collect();
+            let mut last: Vec<Option<f64>> = vec![None; 4];
+            for tick in 0..90 {
+                g.run(1);
+                for k in 0..4 {
+                    let Some(sy) = g.server.host.server.world.entity_map.get(&ids[k]).map(|e| e.base().y) else { continue };
+                    let Some(cy) = g.remote.entities.map.get(&nids[k]).map(|r| r.entity.base().y) else { continue };
+                    if tick > 4 {
+                        assert!((cy - sy).abs() < 1.0, "entity {k}, tick {tick}: the client has it at {cy}, the server at {sy}");
+                        if let Some(prev) = last[k] {
+                            assert!(cy - prev < 0.5, "entity {k}, tick {tick}: the client's y jumped up from {prev} to {cy} (server {sy})");
+                        }
+                    }
+                    last[k] = Some(cy);
+                }
+            }
+            assert!(last.iter().all(|l| l.is_some()), "the client knew all four");
+            for k in 1..4 {
+                assert!(last[k].unwrap() < -58.0 && last[k].unwrap() > -60.0, "item {k} lies on the platform: {:?}", last[k]);
+            }
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

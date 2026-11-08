@@ -1862,7 +1862,7 @@ mod tests {
         for (floor, deep) in [(63, false), (-52, true)] {
             let mut w = World::new(true);
             if deep {
-                w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+                w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
             }
             for cx in 0..2 {
                 for cz in 0..2 {
