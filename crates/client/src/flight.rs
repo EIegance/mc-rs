@@ -260,6 +260,12 @@ pub enum Stage {
     /// C4: item frames and paintings, drawn and skipped (counts; the entity counts above hold them too).
     HangDrawn,
     HangSkipped,
+    /// CULL-FARM (counts): the block entities with a renderer in range, the line-of-sight proofs made for them (a kept verdict is no proof), the proofs made
+    /// for mobs, and the drawn entities no culling can judge (items, orbs, vehicles, players, ...).
+    BeCand,
+    BeProofs,
+    EntProofs,
+    EntOther,
     Gui,
     /// The buffer swap: with the render thread, queueing the frame's end and waiting until the frame before it is on the screen.
     Swap,
@@ -302,7 +308,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 

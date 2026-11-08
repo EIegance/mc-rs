@@ -325,7 +325,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
     drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor());
     drawn.sig_fresh = None;
     // C3: the frame's counts: hidden ones skipped (not drawn at all), hidden ones drawn dry, the rest drawn whole
-    let (mut n_skipped, mut n_dry, mut n_drawn) = (0u64, 0u64, 0u64);
+    let (mut n_skipped, mut n_dry, mut n_drawn, mut n_cand) = (0u64, 0u64, 0u64, 0u64);
     // the last block entity skipped after the last one drawn: the light state a drawn one would have left is set after the loop
     let mut owed: Option<(i32, i32, i32)> = None;
     for &(x, y, z) in &drawn.out {
@@ -337,6 +337,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         if !has_renderer(e) {
             continue;
         }
+        n_cand += 1;
         // behind drawn terrain: skipped when its renderer leaves nothing behind, else drawn without its model parts (`entity_model::with_dry`)
         let verdict = v.occlusion.map_or(crate::occlusion::Verdict::Draw, |q| q.block_entity_verdict(e, (x, y, z)));
         if verdict == crate::occlusion::Verdict::Skip {
@@ -378,6 +379,12 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
     crate::frame_log::count("#be_drawn", n_drawn);
     crate::frame_log::count("#be_dry", n_dry);
     crate::frame_log::count("#be_skipped", n_skipped);
+    crate::frame_log::count("#be_cand", n_cand);
+    crate::flight::stage_add(crate::flight::Stage::BeCand, n_cand);
+    if let Some(q) = v.occlusion {
+        crate::frame_log::count("#be_proofs", q.proofs.get() as u64);
+        crate::flight::stage_add(crate::flight::Stage::BeProofs, q.proofs.get() as u64);
+    }
     drawn.give_back();
 }
 

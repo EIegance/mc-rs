@@ -4354,6 +4354,8 @@ impl Game {
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
         // (C4: the frame's item frames and paintings, drawn and skipped: the flight recorder's `hang_drawn` / `hang_skipped`)
         let (hang_drawn, hang_skipped) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
+        // (CULL-FARM: the drawn entities no culling judges: not a mob, not hanging)
+        let ent_other = std::cell::Cell::new(0u32);
         let draw = |ctx: &mut Ctx, e: &Entity| {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
@@ -4382,6 +4384,9 @@ impl Game {
                 crate::occlusion_audit::report(&crate::occlusion::describe(e), &dry, &crate::occlusion_audit::snapshot());
             } else {
                 crate::flight::stage_add(crate::flight::Stage::EntWet, 1);
+                if !matches!(e, Entity::PathMob(_) | Entity::Bat(_) | Entity::Hanging(_)) {
+                    ent_other.set(ent_other.get() + 1);
+                }
                 crate::entity_render::render_entity(ctx, e, &view);
             }
         };
@@ -4533,7 +4538,11 @@ impl Game {
             crate::frame_log::count("#entgraph_culled", q.graph_culled.get() as u64);
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
+            crate::frame_log::count("#ent_proofs", q.proofs.get() as u64);
+            crate::flight::stage_add(crate::flight::Stage::EntProofs, q.proofs.get() as u64);
         }
+        crate::frame_log::count("#ent_other", ent_other.get() as u64);
+        crate::flight::stage_add(crate::flight::Stage::EntOther, ent_other.get() as u64);
         crate::frame_log::count("#hang_drawn", hang_drawn.get() as u64);
         crate::frame_log::count("#hang_skipped", hang_skipped.get() as u64);
         crate::flight::stage_add(crate::flight::Stage::HangDrawn, hang_drawn.get() as u64);
