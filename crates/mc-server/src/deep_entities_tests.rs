@@ -34,24 +34,26 @@ fn server(deep: bool) -> Server {
 fn stage(deep: bool) -> (Server, usize, usize, f64) {
     let mut s = server(deep);
     let floor_top = if deep { -51.0 } else { 4.0 };
+    // (the players stay in the chunk they logged in: the chunk map follows the packets of the client, not a teleport by hand)
+    let (sx, _, sz) = s.world.spawn_point;
     if deep {
-        for cx in -2..=2 {
-            for cz in -2..=2 {
+        for cx in (sx >> 4) - 2..=(sx >> 4) + 2 {
+            for cz in (sz >> 4) - 2..=(sz >> 4) + 2 {
                 s.world.load_chunk(cx, cz);
             }
         }
-        for x in -20..28 {
-            for z in -20..28 {
+        for x in sx - 20..sx + 28 {
+            for z in sz - 20..sz + 28 {
                 s.world.set_block_with_metadata(x, -52, z, 1, 0, 2);
             }
         }
     }
     let a = s.login("a");
     let b = s.login("b");
-    for (i, x) in [(a, 2.5), (b, 6.5)] {
+    for (i, dx) in [(a, 0.5), (b, 3.5)] {
         let eid = s.net().players[i].eid;
         if let Some(Entity::Player(p)) = s.world.entity_map.get_mut(&eid) {
-            World::set_position_and_angles(&mut p.base, &mut p.living, x, floor_top, 2.5, 0.0, 0.0);
+            World::set_position_and_angles(&mut p.base, &mut p.living, f64::from(sx) + dx, floor_top, f64::from(sz) + 0.5, 0.0, 0.0);
             p.base.on_ground = true;
         }
         s.world.sync_player_pos_from_map(eid);
