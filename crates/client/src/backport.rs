@@ -46,6 +46,11 @@ pub fn witch_sounds() -> bool {
     current().is(Feature::WitchSounds)
 }
 
+/// Whether stained glass tints a beacon's beam (`bp_beacon_tint`, live: read when a beam is drawn).
+pub fn beacon_tint() -> bool {
+    current().is(Feature::BeaconTint)
+}
+
 /// The resource root of the backports: `MC_BACKPORTS`, else `vendor-private/backports` beside the 1.6.4 jar's folder, in the game directory or in
 /// the working directory (the first that is a folder).
 pub fn find_root(jar: &Path, game_dir: &Path) -> Option<PathBuf> {

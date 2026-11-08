@@ -1411,6 +1411,25 @@ def world_beacon():
 WORLDS["beacon"] = (world_beacon, (16, 4, 8))
 
 
+def world_blook():
+    """BEACON-LOOK (`tools/scripts/beacon_look_shots.py`): three active beacons on one-layer iron pyramids (x 8, 16, 24 at z 16, the saved level 1 makes
+    them active): a plain one (x 8), one with a red stained glass block at y 10 and a blue stained pane at y 14 in its column (x 16: the beam is
+    white, red, then the average of red and blue), and one with a block of vanilla glass and a stone block in its column (x 24: no tint)."""
+    w = World()
+    for x in (8, 16, 24):
+        w.fill(x - 1, 3, 15, x + 1, 3, 17, 42)
+        w.set(x, 4, 16, 138)
+        w.tile(x, 4, 16, "Beacon", Levels=i(1), Primary=i(0), Secondary=i(0))
+    w.set(16, 10, 16, 201, 14)
+    w.set(16, 14, 16, 202, 11)
+    w.set(24, 10, 16, 20)
+    w.set(24, 14, 16, 1)
+    return w
+
+
+WORLDS["blook"] = (world_blook, (16, 4, 8))
+
+
 def world_inblock(game_type=1):
     """P8-6 (check_p8_6_inside.py): blocks around the player's cell, in a row at z 248 (every x / z is the layout below plus 240 - the region
     file has no negative chunks and the Rust server has no flat generator, so the default one is named and all chunks near the spawn
