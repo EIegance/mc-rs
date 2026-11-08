@@ -11,6 +11,11 @@
 //! * high band (`sy >= 16`): the player stands at y >= [`HIGH_ENTER_Y`] (dropped below [`HIGH_KEEP_Y`]), anywhere in the view distance, so
 //!   the mountains one sees from the surface are there.
 //!
+//! * DEEP-EXPOSED-VIEW (a client that asked for it, [`V2Link::deep_view`]): a player above the Deep also has the Deep sections *under an opening* in
+//!   the bedrock: a column whose height map has a cell under y 0 (a hole dug through the bedrock; [`open_low_of`]) and the 8 columns round it (a
+//!   shaft's wall may stand in the next chunk), from section -1 down to one section under the hole's floor ([`open_bits`]), out to the view's edge.
+//!   A world with no hole sends nothing more.
+//!
 //! The core band is always sent (the v1 packets), so a player in a cave still sees the surface chunks as before.
 
 use mc_core::pos_hash::PosMap as HashMap;
@@ -41,6 +46,16 @@ pub const DEEP_FAR_ENTER_Y: f64 = -16.0;
 pub const DEEP_FAR_KEEP_Y: f64 = 16.0;
 /// Columns whose band sections are sent (or dropped) per player and tick; the rest waits for the next tick.
 pub const COLUMNS_PER_TICK: usize = 8;
+/// DEEP-SLOW-CHUNKS: the same for a player who is down in the Deep or falling into it. The far ring is up to ~1700 columns at view distance 20: at 8 a
+/// tick it took 10 s (20 s on a server under load) after a fall, the far Deep showing as the empty fog the whole time (user's flight recorder "Deep fall
+/// chunk rendering": exactly 8 band packets in every busy tick, still arriving 10 s after the landing).
+pub const DEEP_COLUMNS_PER_TICK: usize = 16;
+/// DEEP-SLOW-CHUNKS: a player who sank at least this many blocks a tick since the last pass, below [`FALL_BELOW_Y`], is falling into the Deep: he has the far
+/// ring from the first pass of the fall, not only below [`DEEP_FAR_ENTER_Y`] (a 40-block drop at terminal speed is 10 ticks: the ring was not started
+/// before the landing).
+pub const FALL_BLOCKS_PER_TICK: f64 = 1.5;
+/// ... and only under this y (a fall from the high band starts nothing).
+pub const FALL_BELOW_Y: f64 = 80.0;
 /// Band sections whose light changed that are sent again per tick (the rest waits for the next tick).
 pub const LIGHT_SECTIONS_PER_TICK: usize = 24;
 /// The window is looked at again at least this often (ticks) when nothing moved.
@@ -55,6 +70,11 @@ pub fn wanted(sy: i32, py: f64, chunk_dist: i32, was_sent: bool) -> bool {
 /// [`wanted`] for a player whose view reaches `view` chunks: a player down in the Deep also has its sections farther out than
 /// [`DEEP_CHUNKS`], out to the view's edge (`view` 0: the fixed radius only).
 pub fn wanted_in(sy: i32, py: f64, chunk_dist: i32, was_sent: bool, view: i32) -> bool {
+    wanted_fall(sy, py, chunk_dist, was_sent, view, false)
+}
+
+/// [`wanted_in`] for a player who may be `falling` into the Deep (the far ring is his from the first pass of the fall).
+pub fn wanted_fall(sy: i32, py: f64, chunk_dist: i32, was_sent: bool, view: i32, falling: bool) -> bool {
     if (0..16).contains(&sy) {
         return true;
     }
@@ -62,11 +82,37 @@ pub fn wanted_in(sy: i32, py: f64, chunk_dist: i32, was_sent: bool, view: i32) -
         let (y0, y1) = ((sy * 16) as f64, (sy * 16 + 16) as f64);
         let gap = if py < y0 { y0 - py } else if py > y1 { py - y1 } else { 0.0 };
         let (blocks, chunks) = if was_sent { (DEEP_KEEP_BLOCKS, DEEP_KEEP_CHUNKS) } else { (DEEP_ENTER_BLOCKS, DEEP_CHUNKS) };
-        let down = py < if was_sent { DEEP_FAR_KEEP_Y } else { DEEP_FAR_ENTER_Y };
+        let down = falling || py < if was_sent { DEEP_FAR_KEEP_Y } else { DEEP_FAR_ENTER_Y };
         gap <= blocks && chunk_dist <= if down { chunks.max(view) } else { chunks }
     } else {
         py >= if was_sent { HIGH_KEEP_Y } else { HIGH_ENTER_Y }
     }
+}
+
+/// DEEP-EXPOSED-VIEW: the lowest Deep section a column's opening shows: `heights` is the column's height map; a cell under y 0 means the sky
+/// (or the room above the bedrock) reaches into the Deep there, down to the cell's first opaque block (`height - 1`). The section of that block
+/// and one more under it (a slanted view sees a little to the side) are wanted; `None` for a column whose bedrock is closed.
+pub fn open_low_of(heights: &[i32], min_section: i32) -> Option<i32> {
+    let h = heights.iter().copied().min()?;
+    (h < 0).then(|| (((h - 1) >> 4) - 1).max(min_section))
+}
+
+/// The sent-mask bits of the Deep sections `low..0`.
+pub fn open_bits(low: i32) -> u64 {
+    (low.max(-8)..0).fold(0, |m, sy| m | bit(sy))
+}
+
+/// The lowest Deep section column `(gx, gz)` is wanted down to because it, or one of the 8 columns round it, is open (`open`: per column).
+pub fn open_low_near(open: &HashMap<(i32, i32), i32>, gx: i32, gz: i32) -> Option<i32> {
+    let mut low: Option<i32> = None;
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if let Some(&l) = open.get(&(gx + dx, gz + dz)) {
+                low = Some(low.map_or(l, |m| m.min(l)));
+            }
+        }
+    }
+    low
 }
 
 /// The columns of the view square round (`pcx`, `pcz`), nearest (Chebyshev) first, so the budget of a pass goes to the columns the player
@@ -105,11 +151,17 @@ pub struct V2Link {
     last_pass: i32,
     /// A pass ran out of its per-tick budget.
     backlog: bool,
+    /// DEEP-EXPOSED-VIEW: the client draws the Deep through an opening (its option; false until it says so).
+    pub deep_view: bool,
+    /// The player's y and the tick of the last window pass (the fall is read from it).
+    prev_pass: Option<(f64, i32)>,
+    /// The window of before DEEP-SLOW-CHUNKS (8 columns a tick, no fall look-ahead): a test's seam for the before / after numbers.
+    pub legacy_window: bool,
 }
 
 impl Default for V2Link {
     fn default() -> Self {
-        Self { registered: false, dim: 0, told: WorldBounds::VANILLA, active: None, sent: HashMap::default(), last_key: None, last_pass: i32::MIN / 2, backlog: false }
+        Self { registered: false, dim: 0, told: WorldBounds::VANILLA, active: None, sent: HashMap::default(), last_key: None, last_pass: i32::MIN / 2, backlog: false, deep_view: false, prev_pass: None, legacy_window: false }
     }
 }
 
@@ -153,6 +205,14 @@ impl Net {
     /// `MCRS|Proto2` from player `idx`: the echo of the bounds announced; anything else is ignored.
     pub(crate) fn proto2_message(&mut self, idx: usize, data: Option<&[u8]>) {
         let v2 = &mut self.players[idx].v2;
+        if let Some([p2::VERSION, flags]) = data {
+            let on = flags & p2::DEEP_VIEW_FLAG != 0;
+            if v2.registered && v2.deep_view != on {
+                v2.deep_view = on;
+                v2.poke();
+            }
+            return;
+        }
         if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() {
             v2.active = Some(v2.told);
             v2.sent.clear();
@@ -216,7 +276,26 @@ impl Net {
         let v = self.chunk_map.view_distance;
         let (min_s, max_s) = (bounds.min_section(), bounds.max_section());
         let band_sections = || (min_s..0).chain(16..max_s);
-        let mut budget = COLUMNS_PER_TICK;
+        // (DEEP-EXPOSED-VIEW: the columns of the view with an opening through the bedrock, from the height maps; none unless the client asked)
+        let mut open: HashMap<(i32, i32), i32> = HashMap::default();
+        if self.players[idx].v2.deep_view {
+            for gx in pcx - v - 1..=pcx + v + 1 {
+                for gz in pcz - v - 1..=pcz + v + 1 {
+                    if let Some(low) = world.chunk(gx, gz).and_then(|c| open_low_of(&c.height_map, min_s)) {
+                        open.insert((gx, gz), low);
+                    }
+                }
+            }
+        }
+        // (DEEP-SLOW-CHUNKS: sinking fast under y 80 is a fall into the Deep; the far ring starts with it, and goes out faster)
+        let falling = {
+            let v2 = &mut self.players[idx].v2;
+            let falling = !v2.legacy_window && pos.1 < FALL_BELOW_Y && v2.prev_pass.is_some_and(|(y, t)| (y - pos.1) / f64::from((tick - t).max(1)) >= FALL_BLOCKS_PER_TICK);
+            v2.prev_pass = Some((pos.1, tick));
+            falling
+        };
+        let deep_fast = !self.players[idx].v2.legacy_window && (falling || pos.1 < DEEP_FAR_KEEP_Y);
+        let mut budget = if deep_fast { DEEP_COLUMNS_PER_TICK } else { COLUMNS_PER_TICK };
         for (gx, gz) in columns_nearest_first(pcx, pcz, v) {
             {
                 let col = (gx, gz);
@@ -229,9 +308,12 @@ impl Net {
                 // the window, by geometry alone
                 let mut window = 0u64;
                 for sy in band_sections() {
-                    if wanted_in(sy, pos.1, dist, had & bit(sy) != 0, v) {
+                    if wanted_fall(sy, pos.1, dist, had & bit(sy) != 0, v, falling) {
                         window |= bit(sy);
                     }
+                }
+                if let Some(low) = open_low_near(&open, gx, gz) {
+                    window |= open_bits(low);
                 }
                 if window == 0 && had == 0 {
                     continue;
