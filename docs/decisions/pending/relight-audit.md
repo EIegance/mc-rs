@@ -17,6 +17,17 @@ world (-128..512) nothing relit rows below 0 or above 255 except `band_light.rs`
    sections (`highest_in_memory_offset`; `highest_offset_all` only counts non-empty ones).
 5. **Clients.** Engine writes in band sections go to the band channel (`band_light_note`, WG-D5b) so v2 players get the section again.
 
+6. **Height map in a Deep world** (found by the fuzz): 0 means "no opaque block", but a first opaque block placed in the Deep (y < 0)
+   never raised an empty column's height (`y >= old` false), so the open shaft above it read as shaded (stale sky light). Fixed in
+   `Chunk::update_column_height_after_write`; `World::update_height_map` now walks down to the world floor (was 0), so emptying a core
+   column over the Deep no longer drops the Deep's solid top from the height. Vanilla bounds: identical code path.
+
+## Evidence
+Fuzz `mc-core/tests/relight_audit.rs` (3 seeds x 90 edits, compared with a from-scratch recompute every 6 edits, heights checked too):
+vanilla-height and deep+tall, option on: 0 wrong cells. Option off in deep+tall: 0 wrong cells in the Deep and above 255 (one seed shows
+280 block-light cells at y~107, vanilla's own core-band quirk: parity). Perf (`the_engine_costs_little`, VM, same load): initial lighting
+0.086 -> 0.094 ms/chunk, block change 0.0196 -> 0.0214 ms (vanilla 0.085 ms).
+
 ## Audited, no change
 - Vanilla engine (option off) in deep + tall worlds: `check_light` routes band rows and rows within 15 of an edge to `band_light.rs`;
   `update_light`'s reads/writes go through `get_light_outside` / `bl_set`; `wg_d9_fuzz` already checks the fixed point there.
