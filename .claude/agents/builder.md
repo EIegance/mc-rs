@@ -57,6 +57,8 @@ Work fast and stay in scope.
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).
+- Big temporary files on the PC (bench worlds, frame dumps, exe copies, captures) go to `D:/mc-offload/scratch/<your agent id>/`,
+  never `%TEMP%` / the C drive (user 2026-11-07); delete that folder when you finish unless the report needs its files.
 - Don't read CLAUDE.md, docs/DECISIONS.md, docs/history/* or docs/PERF.md whole; grep.
 - **Bump `mc_update::COMPAT`** (crates/mc-update/src/lib.rs) when your slice adds a block or item id, a new or changed packet /
   channel, or a world format change: servers offer updates only to clients with a LOWER compat (v0.6.24 shipped new blocks
