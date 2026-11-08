@@ -5,6 +5,7 @@ portal_death_screen=off
 survival_pick_block=off
 bed_chat_history=off
 craft_shift_into_grid=off
+craft_shift_into_inv_grid=on
 stats_per_world=off
 modern_stats_screen=off
 share_skin=off

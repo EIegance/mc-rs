@@ -928,7 +928,10 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied.")
         .at(U::Interface, "Inventory Sorting"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
-        .hint("Shift-clicking an item at a crafting table, or in the inventory screen, puts it in the crafting grid first; off is vanilla.")
+        .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla.")
+        .at(U::Gameplay, "Controls"),
+    tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
+        .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
         .at(U::Gameplay, "Controls"),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()

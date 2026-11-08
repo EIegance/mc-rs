@@ -44,13 +44,14 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 72] = [
+pub const KEYS: [&str; 73] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
     "survival_pick_block",
     "bed_chat_history",
     "craft_shift_into_grid",
+    "craft_shift_into_inv_grid",
     "stats_per_world",
     "modern_stats_screen",
     "share_skin",
@@ -142,6 +143,9 @@ pub struct ExtOptions {
     /// Shift-click into the crafting grid (`craft_shift_into_grid`, QoL, default on): a shift-click of an inventory stack at a crafting table
     /// puts it into the grid first (`mc_core::menu::CRAFT_SHIFT_BUTTON`), when the server announced it. Off is vanilla's move. Applies live.
     pub craft_shift_into_grid: bool,
+    /// The same in the survival inventory screen's 2x2 grid (`craft_shift_into_inv_grid`, default off: vanilla's hotbar <-> inventory move;
+    /// user 2026-11-07). Applies live.
+    pub craft_shift_into_inv_grid: bool,
     /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
     pub stats_per_world: bool,
     /// The Statistics button opens the modern-style statistics screen (tabs General / Items / Mobs, and Blocks with `bp_more_stats`) instead of
@@ -306,6 +310,7 @@ impl Default for ExtOptions {
             portal_death_screen: true,
             bed_chat_history: true,
             craft_shift_into_grid: true,
+            craft_shift_into_inv_grid: false,
             stats_per_world: false,
             modern_stats_screen: true,
             share_skin: true,
@@ -402,6 +407,7 @@ impl ExtOptions {
             "portal_death_screen" => on_off(self.portal_death_screen),
             "bed_chat_history" => on_off(self.bed_chat_history),
             "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
+            "craft_shift_into_inv_grid" => on_off(self.craft_shift_into_inv_grid),
             "stats_per_world" => on_off(self.stats_per_world),
             "modern_stats_screen" => on_off(self.modern_stats_screen),
             "share_skin" => on_off(self.share_skin),
@@ -482,6 +488,7 @@ impl ExtOptions {
             "portal_death_screen" => parse_bool(value).map(|v| self.portal_death_screen = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
             "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
+            "craft_shift_into_inv_grid" => parse_bool(value).map(|v| self.craft_shift_into_inv_grid = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
             "modern_stats_screen" => parse_bool(value).map(|v| self.modern_stats_screen = v).is_some(),
             "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
@@ -841,6 +848,11 @@ pub fn craft_shift_into_grid() -> bool {
     current().craft_shift_into_grid
 }
 
+/// Shift-click into the inventory screen's 2x2 crafting grid (`craft_shift_into_inv_grid`).
+pub fn craft_shift_into_inv_grid() -> bool {
+    current().craft_shift_into_inv_grid
+}
+
 /// The enchanting rework's extra texts are shown (`enchanting_hints`; off: the table and the anvil show only vanilla's texts).
 pub fn enchanting_hints() -> bool {
     current().enchanting_hints
@@ -1006,6 +1018,7 @@ mod tests {
             directional_music: true,
             bed_chat_history: false,
             craft_shift_into_grid: false,
+            craft_shift_into_inv_grid: true,
             stats_per_world: false,
             modern_stats_screen: false,
             share_skin: false,
@@ -1361,6 +1374,7 @@ taau_sharpness=30");
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
             want.craft_shift_into_grid = true;
+            want.craft_shift_into_inv_grid = false;
             // (the file below says `modern_trapdoors=on`, the sample has it off)
             want.modern_trapdoors = true;
             // (nor does `content_packs`)
