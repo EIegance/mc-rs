@@ -30,3 +30,20 @@ the code and checked on the buried-farm repro (`tools/scripts/cull_farm.py`, sce
 **Decided.** The exact-proof cap (12) and the grid (0.5) are guesses from the repro; a mob at the edge of a hiding wall may be drawn where the exact proof
 hid it before (never the reverse). Items / orbs / vehicles are NOT given a skip here (each renderer's GL leftovers need their own audit, see
 `occlusion_audit.rs`); queue them if the next record shows `ent_other` large.
+
+**Before / after** (`cull_farm.py after before@MC_CULL_KEPT=off`, one binary, GCP VM lavapipe, RD 16, 426x240; mean per frame over the last 400 ticks of each
+spot; the room shares the surface's 16-block section, 60 mobs, 42 chests, 24 items, 6 minecarts below; the VM's frame rate swings, read the proof counts):
+
+| spot | be proofs before -> after | mob proofs before -> after | entities ms before -> after | l_blockent ms before -> after |
+|---|---|---|---|---|
+| still, looking at the room | 30.3 -> 0 | 2.85 -> 0.31 | 0.187 -> 0.149 | 0.094 -> 0.079 |
+| still + lamp/water churn in the room | 21.9 -> 0 | 2.02 -> 0.59 | 0.142 -> 0.125 | 0.060 -> 0.057 |
+| strafing (eye changes every frame) | 42 -> 42 | 3.5 -> 4.0 | 0.111 -> 0.140 | 0.084 -> 0.106 |
+
+All 60 mobs and 42 chests are hidden by the section graph here (skipped, 0 drawn), so the repro cannot show the record's 1.2 ms: those proofs are cheap when
+they succeed. The numbers show the mechanism (kept verdicts no longer die with every remesh; movers are not re-proven every frame) not the record's size.
+**Left (open).** (1) A moving eye (walking, view bobbing) still re-proves every block entity and mob each frame: a proof valid for an eye region needs the
+footprint hull over the eye box (sound, about 16x the corner work) - not done. (2) The record's farm probably shares a 16-block section with the surface
+(farm y 56, ground y 63): the section graph then touches the farm's sections and only the per-object proofs can hide it; a cell-level rule (the walk's
+per-section component masks + a cell -> component map, 4 KB a section) would hide a sealed room exactly - not done. (3) Items / orbs / minecarts / players
+(`ent_other`; items beyond 16 blocks are not drawn at all by vanilla's distance rule).
