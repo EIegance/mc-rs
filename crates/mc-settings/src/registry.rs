@@ -447,11 +447,6 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_SECTION_GRAPH_GL"])
         .hint("The same with OpenGL, which then no longer makes the original's exact draw calls.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
-    tog("vk_table_cull", Optimisations, "Table Culling", "on", Live)
-        .vk()
-        .env(&["MC_GFX_VK_TABLE_CULL"])
-        .hint("The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
     // ---- Frame Rate ----
     ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
         .absent()
@@ -485,6 +480,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CHUNK_AUDIT"])
         .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
+    tog("vk_table_cull", Vulkan, "Table Culling", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_TABLE_CULL"])
+        .hint("The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
         .vk()
