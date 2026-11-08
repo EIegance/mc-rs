@@ -1,80 +1,73 @@
 //! SHARED-CHUNK-PACKETS (server performance, no setting: the bytes on the wire are today's): the zlib compression of chunk data is a pure
-//! function of the bytes it is given, and two players that load the same area are given the same bytes. A [`Memo`] keeps what the compression
-//! made for a short while, keyed by the exact input (and the packet head that goes with it), so the second player (and the third ...) to
-//! receive the same data - in the same tick or a few ticks later - gets the first one's compressed bytes instead of a second deflate.
+//! function of the bytes it is given, and two players that load the same area are given the same bytes. A [`Shared`] memo keeps what the
+//! compression made for a short while, keyed by the exact input, so the second player (and the third ...) to be sent the same data - in the same
+//! tick or a few ticks later - gets the first one's compressed bytes instead of a second deflate.
+//!
+//! The memo is asked where the compression runs: on the compression workers (the bulk chunk packet, `deferred.rs`; hashing and comparing
+//! the input stays off the tick thread) or inline (protocol v2 band sections). A job that finds the same input being compressed by another worker waits
+//! for it (one deflate of it, whoever asks first).
 //!
 //! Nothing here needs an invalidation: the key IS the content. A block, light or biome change makes the bytes different, so they hash to
-//! another entry; a lookup also compares the whole input (a hash only picks the slot), so a collision is a miss, never a wrong packet. The
-//! entries are bounded: they leave [`TTL_TICKS`] after their last use and the memo never holds more than [`CAP_BYTES`] (oldest first).
-//! With fewer than two players on the server nothing can be shared and the memo is not touched (no hashing, no copies).
-//!
-//! Two memos live in a [`crate::Net`]: the bulk chunk packet (56; the job may still be compressing on a worker: [`State::Pending`]) and the
-//! protocol v2 band sections (240; compressed inline).
+//! another entry; a hit also compares the whole input (the hash only picks the slot), so a collision is a plain compression, never a wrong
+//! packet. The entries are bounded: they leave [`TTL_TICKS`] after their last use and the memo never holds more than [`CAP_BYTES`] (oldest first).
+//! With fewer than two players on the server nothing can be shared and the memo is not asked at all (no hashing, no copies).
 
+use crate::Net;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// An entry leaves the memo this many ticks after it was last used (10 s: the players that share a load are at it together).
 pub const TTL_TICKS: i32 = 200;
 /// The most input + output bytes the memo holds.
 pub const CAP_BYTES: usize = 48 << 20;
 
-/// What a lookup found.
-pub enum Found {
-    /// The compressed bytes of this exact input.
-    Done(Arc<Vec<u8>>),
-    /// The input is being compressed: the job (its packet is in `Net::deferred_packets`).
-    Pending(u64),
-    /// Nothing: the caller compresses and records the result.
-    Absent,
-    /// The slot holds another input with the same hash: the caller compresses and records nothing.
-    Collision,
+enum Slot {
+    /// Some thread is compressing this input.
+    Busy,
+    Done { raw: Arc<Vec<u8>>, packed: Arc<Vec<u8>>, last: i32 },
 }
 
-enum State {
-    Pending(u64),
-    Done(Arc<Vec<u8>>),
-}
-
-struct Entry {
-    head: Vec<[i32; 4]>,
-    raw: Arc<Vec<u8>>,
-    state: State,
-    last: i32,
-}
-
-impl Entry {
+impl Slot {
     fn bytes(&self) -> usize {
-        self.raw.len() + self.head.len() * 16 + if let State::Done(c) = &self.state { c.len() } else { 0 }
+        match self {
+            Slot::Busy => 0,
+            Slot::Done { raw, packed, .. } => raw.len() + packed.len(),
+        }
     }
 }
 
 /// Counters of one memo (the tests and the bench read them).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoStats {
-    /// Lookups answered with compressed bytes (a copy of a finished compression).
+    /// Inputs answered with compressed bytes made for an earlier (or a running) request of the same input.
     pub hits: u64,
-    /// Lookups that joined a compression still running.
-    pub joined: u64,
-    /// Lookups that found nothing (a compression was made).
+    /// Inputs compressed (nothing for them yet).
     pub misses: u64,
-    /// Slots taken by another input.
+    /// Inputs that found another input in their slot (compressed without the memo).
     pub collisions: u64,
     /// The largest number of bytes held at once.
     pub peak_bytes: usize,
 }
 
 #[derive(Default)]
-pub struct Memo {
-    map: HashMap<u64, Entry>,
-    /// Running jobs: job key -> slot.
-    jobs: HashMap<u64, u64>,
+struct Inner {
+    map: HashMap<u64, Slot>,
     bytes: usize,
-    pub stats: MemoStats,
+    stats: MemoStats,
 }
 
-/// The slot of an input: a fast 4-lane hash over the head and the bytes (only an index: [`Memo::lookup`] compares the contents).
-pub fn key_of(head: &[[i32; 4]], raw: &[u8]) -> u64 {
+/// The memo (see the module). Shared between the tick thread and the compression workers.
+#[derive(Default)]
+pub struct Shared {
+    inner: Mutex<Inner>,
+    ready: Condvar,
+    /// The server tick (set once a tick by the tick thread): the time of the entries.
+    tick: AtomicI32,
+}
+
+/// The slot of an input: a fast 4-lane hash (only an index: [`Shared::compress`] compares the contents).
+pub fn key_of(raw: &[u8]) -> u64 {
     const K: [u64; 4] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9, 0x27D4_EB2F_1656_67C5];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0, 0x082E_FA98_EC4E_6C89];
     let (blocks, rest) = raw.as_chunks::<32>();
@@ -87,148 +80,165 @@ pub fn key_of(head: &[[i32; 4]], raw: &[u8]) -> u64 {
     for (i, &b) in rest.iter().enumerate() {
         h[i & 3] = (h[i & 3] ^ b as u64).wrapping_mul(K[i & 3]).rotate_left(13);
     }
-    for (i, v) in head.iter().enumerate() {
-        for (j, &x) in v.iter().enumerate() {
-            let l = (i + j) & 3;
-            h[l] = (h[l] ^ x as u32 as u64).wrapping_mul(K[l]).rotate_left(27);
-        }
-    }
-    let mut out = raw.len() as u64 ^ (head.len() as u64) << 40;
+    let mut out = raw.len() as u64;
     for (i, h) in h.iter().enumerate() {
         out = (out ^ h).wrapping_mul(K[i]).rotate_left(29);
     }
     out ^ out >> 32
 }
 
-impl Memo {
-    /// Looks the input up (and marks the entry used at `tick`).
-    pub fn lookup(&mut self, key: u64, head: &[[i32; 4]], raw: &Arc<Vec<u8>>, tick: i32) -> Found {
-        let Some(e) = self.map.get_mut(&key) else {
-            self.stats.misses += 1;
-            return Found::Absent;
-        };
-        if e.head != head || !(Arc::ptr_eq(&e.raw, raw) || *e.raw == **raw) {
-            self.stats.collisions += 1;
-            return Found::Collision;
-        }
-        e.last = tick;
-        match &e.state {
-            State::Done(c) => {
-                self.stats.hits += 1;
-                Found::Done(c.clone())
+/// Takes a slot that is being compressed back out when its compressor panics (the waiters then compress it themselves).
+struct BusyGuard<'a> {
+    memo: &'a Shared,
+    key: u64,
+    armed: bool,
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut g = self.memo.lock();
+            if matches!(g.map.get(&self.key), Some(Slot::Busy)) {
+                g.map.remove(&self.key);
             }
-            State::Pending(job) => {
-                self.stats.joined += 1;
-                Found::Pending(*job)
+            drop(g);
+            self.memo.ready.notify_all();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The server tick the entries are dated with.
+    pub fn set_tick(&self, tick: i32) {
+        self.tick.store(tick, Ordering::Relaxed);
+    }
+
+    /// `f(raw)`, the compressed bytes of `raw`: the memo's when this exact input was compressed before (or is being compressed now: this
+    /// call waits for it), otherwise made by `f` and kept.
+    pub fn compress(&self, raw: &Arc<Vec<u8>>, f: impl FnOnce(&[u8]) -> Vec<u8>) -> Arc<Vec<u8>> {
+        let key = key_of(raw);
+        let mut g = self.lock();
+        loop {
+            match g.map.get(&key) {
+                None => {
+                    g.map.insert(key, Slot::Busy);
+                    break;
+                }
+                Some(Slot::Busy) => g = self.ready.wait(g).unwrap_or_else(PoisonError::into_inner),
+                Some(Slot::Done { raw: have, packed, .. }) => {
+                    let (have, packed) = (have.clone(), packed.clone());
+                    drop(g);
+                    // (the whole input is compared outside the lock: the entry is never changed)
+                    let same = Arc::ptr_eq(&have, raw) || *have == **raw;
+                    let mut g = self.lock();
+                    if same {
+                        g.stats.hits += 1;
+                        let now = self.tick.load(Ordering::Relaxed);
+                        if let Some(Slot::Done { last, .. }) = g.map.get_mut(&key) {
+                            *last = now;
+                        }
+                        return packed;
+                    }
+                    g.stats.collisions += 1;
+                    drop(g);
+                    return Arc::new(f(raw));
+                }
+            }
+        }
+        drop(g);
+        let mut guard = BusyGuard { memo: self, key, armed: true };
+        let packed = Arc::new(f(raw));
+        let now = self.tick.load(Ordering::Relaxed);
+        let mut g = self.lock();
+        let slot = Slot::Done { raw: raw.clone(), packed: packed.clone(), last: now };
+        g.bytes += slot.bytes();
+        g.map.insert(key, slot);
+        g.stats.misses += 1;
+        g.stats.peak_bytes = g.stats.peak_bytes.max(g.bytes);
+        Self::trim(&mut g, now);
+        guard.armed = false;
+        drop(g);
+        self.ready.notify_all();
+        packed
+    }
+
+    /// Drops the oldest finished entries while over [`CAP_BYTES`].
+    fn trim(g: &mut Inner, now: i32) {
+        if g.bytes <= CAP_BYTES {
+            return;
+        }
+        let mut order: Vec<(i32, u64)> = g
+            .map
+            .iter()
+            .filter_map(|(&k, s)| if let Slot::Done { last, .. } = s { Some((now.wrapping_sub(*last), k)) } else { None })
+            .collect();
+        order.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        for (_, k) in order {
+            if g.bytes <= CAP_BYTES {
+                break;
+            }
+            if let Some(s) = g.map.remove(&k) {
+                g.bytes -= s.bytes();
             }
         }
     }
 
-    /// Records an input whose compression runs as `job`.
-    pub fn insert_pending(&mut self, key: u64, head: Vec<[i32; 4]>, raw: Arc<Vec<u8>>, job: u64, tick: i32) {
-        self.put(key, Entry { head, raw, state: State::Pending(job), last: tick });
-        self.jobs.insert(job, key);
-    }
-
-    /// Records an input with its compressed bytes.
-    pub fn insert_done(&mut self, key: u64, head: Vec<[i32; 4]>, raw: Arc<Vec<u8>>, compressed: Arc<Vec<u8>>, tick: i32) {
-        self.put(key, Entry { head, raw, state: State::Done(compressed), last: tick });
-    }
-
-    fn put(&mut self, key: u64, e: Entry) {
-        self.bytes += e.bytes();
-        if let Some(old) = self.map.insert(key, e) {
-            self.bytes -= old.bytes();
-        }
-        self.stats.peak_bytes = self.stats.peak_bytes.max(self.bytes);
-    }
-
-    /// Whether an entry waits for job `job`.
-    pub fn waits_for(&self, job: u64) -> bool {
-        self.jobs.contains_key(&job)
-    }
-
-    /// Job `job` finished with `compressed`: its entry (when it is still there) is done.
-    pub fn job_done(&mut self, job: u64, compressed: &Arc<Vec<u8>>) {
-        let Some(key) = self.jobs.remove(&job) else { return };
-        if let Some(e) = self.map.get_mut(&key) {
-            if matches!(e.state, State::Pending(j) if j == job) {
-                self.bytes -= e.bytes();
-                e.state = State::Done(compressed.clone());
-                self.bytes += e.bytes();
-                self.stats.peak_bytes = self.stats.peak_bytes.max(self.bytes);
-            }
-        }
-    }
-
-    /// Drops the entries unused for [`TTL_TICKS`], then the oldest while over [`CAP_BYTES`]. Called once a tick.
-    pub fn sweep(&mut self, tick: i32) {
-        if self.map.is_empty() {
+    /// Drops the entries unused for [`TTL_TICKS`] and moves the memo's clock on. Called once a tick by the tick thread.
+    pub fn sweep(&self, tick: i32) {
+        self.set_tick(tick);
+        let mut g = self.lock();
+        if g.map.is_empty() {
             return;
         }
         let mut freed = 0;
-        self.map.retain(|_, e| {
-            let keep = tick.wrapping_sub(e.last) <= TTL_TICKS;
+        g.map.retain(|_, s| {
+            let keep = match s {
+                Slot::Busy => true,
+                Slot::Done { last, .. } => tick.wrapping_sub(*last) <= TTL_TICKS,
+            };
             if !keep {
-                freed += e.bytes();
+                freed += s.bytes();
             }
             keep
         });
-        self.bytes -= freed;
-        if self.bytes > CAP_BYTES {
-            let mut order: Vec<(i32, u64)> = self.map.iter().map(|(&k, e)| (tick.wrapping_sub(e.last), k)).collect();
-            order.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
-            for (_, k) in order {
-                if self.bytes <= CAP_BYTES {
-                    break;
-                }
-                if let Some(e) = self.map.remove(&k) {
-                    self.bytes -= e.bytes();
-                }
-            }
-        }
-        if self.map.is_empty() {
-            self.jobs.clear();
-        }
+        g.bytes -= freed;
     }
 
-    /// Forgets everything (the players left: nothing is left to share with).
-    pub fn clear(&mut self) {
-        self.map.clear();
-        self.jobs.clear();
-        self.bytes = 0;
+    /// Forgets everything finished (the players left: nothing is left to share with).
+    pub fn clear(&self) {
+        let mut g = self.lock();
+        g.map.retain(|_, s| matches!(s, Slot::Busy));
+        g.bytes = 0;
+    }
+
+    /// The counters.
+    pub fn stats(&self) -> MemoStats {
+        self.lock().stats
     }
 
     /// Bytes held now.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        self.lock().bytes
     }
 
-    /// Entries held now.
+    /// Entries held now (finished or running).
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.lock().map.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.lock().map.is_empty()
     }
-}
-
-use crate::Net;
-use mc_net::packets::WorldChunks;
-
-/// The head of a bulk chunk packet the compressed data goes with: per chunk (x, z, sections, upper sections), and the light flag last.
-pub fn bulk_head(p: &WorldChunks) -> Vec<[i32; 4]> {
-    let (Some(x), Some(z), Some(s), Some(u)) = (&p.chunkX, &p.chunkZ, &p.sections, &p.sectionsWithBlockIdsUpper) else { return Vec::new() };
-    let mut head: Vec<[i32; 4]> = (0..x.len()).map(|i| [x[i], z[i], s[i], u[i]]).collect();
-    head.push([p.light as i32, 0, 0, 0]);
-    head
 }
 
 impl Net {
     /// The counters of the bulk chunk memo and of the band memo (the perf probe's convoy phase prints them).
     pub fn shared_chunk_stats(&self) -> (MemoStats, MemoStats) {
-        (self.chunk_memo.stats, self.band_memo.stats)
+        (self.chunk_memo.stats(), self.band_memo.stats())
     }
 
     /// Whether compressed chunk data is shared: two players or more (with one nothing is, and the memo stays empty and untouched).
@@ -246,31 +256,17 @@ impl Net {
             self.band_memo.clear();
             return;
         }
-        let tick = self.ticks;
-        self.chunk_memo.sweep(tick);
-        self.band_memo.sweep(tick);
+        self.chunk_memo.sweep(self.ticks);
+        self.band_memo.sweep(self.ticks);
     }
 
-    /// `data::deflate_into_input_sized(&all)` for the bulk chunk packet `p` of player `idx`, from the memo when another player had the same
-    /// bytes (a compression still running on a worker is not joined here: the caller is the inline path).
-    pub(crate) fn bulk_compressed_inline(&mut self, p: &WorldChunks, all: Vec<u8>) -> Vec<u8> {
+    /// `data::deflate_into_input_sized(&all)` for the bulk chunk packet of a player, from the memo when another player had the same bytes.
+    pub(crate) fn bulk_compressed_inline(&mut self, all: Vec<u8>) -> Vec<u8> {
         if !self.memo_on() {
             return crate::data::deflate_into_input_sized(&all);
         }
-        let tick = self.ticks;
-        let head = bulk_head(p);
-        let all = Arc::new(all);
-        let key = key_of(&head, &all);
-        match self.chunk_memo.lookup(key, &head, &all, tick) {
-            Found::Done(c) => (*c).clone(),
-            found => {
-                let c = crate::data::deflate_into_input_sized(&all);
-                if matches!(found, Found::Absent) {
-                    self.chunk_memo.insert_done(key, head, all, Arc::new(c.clone()), tick);
-                }
-                c
-            }
-        }
+        self.chunk_memo.set_tick(self.ticks);
+        (*self.chunk_memo.compress(&Arc::new(all), crate::data::deflate_into_input_sized)).clone()
     }
 
     /// `zlib_compress(raw)` for protocol v2 band sections, from the memo when another player was sent the same sections.
@@ -278,78 +274,137 @@ impl Net {
         if !self.memo_on() {
             return mc_core::compression::zlib_compress(raw);
         }
-        let tick = self.ticks;
-        let raw = Arc::new(raw.to_vec());
-        let key = key_of(&[], &raw);
-        match self.band_memo.lookup(key, &[], &raw, tick) {
-            Found::Done(c) => (*c).clone(),
-            found => {
-                let c = mc_core::compression::zlib_compress(&raw);
-                if matches!(found, Found::Absent) {
-                    self.band_memo.insert_done(key, Vec::new(), raw, Arc::new(c.clone()), tick);
-                }
-                c
-            }
-        }
+        self.band_memo.set_tick(self.ticks);
+        (*self.band_memo.compress(&Arc::new(raw.to_vec()), mc_core::compression::zlib_compress)).clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn arc(b: &[u8]) -> Arc<Vec<u8>> {
         Arc::new(b.to_vec())
     }
 
     #[test]
-    fn an_input_is_found_by_content_and_head() {
-        let mut m = Memo::default();
-        let head = vec![[1, 2, 3, 4]];
+    fn an_input_is_compressed_once_and_found_by_content() {
+        let m = Shared::default();
         let raw = arc(b"some chunk bytes that are long enough to hash in lanes and a bit more");
-        let k = key_of(&head, &raw);
-        assert!(matches!(m.lookup(k, &head, &raw, 1), Found::Absent));
-        m.insert_done(k, head.clone(), raw.clone(), arc(b"zz"), 1);
-        assert!(matches!(m.lookup(k, &head, &arc(&raw), 2), Found::Done(c) if *c == b"zz"));
-        // another head: the same bytes are another packet
-        let other = vec![[1, 2, 3, 5]];
-        assert_ne!(key_of(&other, &raw), k);
-        assert!(matches!(m.lookup(k, &other, &raw, 2), Found::Collision));
-        // one byte differs: another slot
+        let calls = AtomicUsize::new(0);
+        let f = |b: &[u8]| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            b.iter().rev().copied().collect()
+        };
+        let a = m.compress(&raw, f);
+        // a copy of the same bytes (another Arc) is the same entry
+        let b = m.compress(&arc(&raw), f);
+        assert_eq!(a, b);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // one byte differs: another entry, another compression
         let mut changed = raw.to_vec();
         changed[40] ^= 1;
-        assert_ne!(key_of(&head, &changed), k);
+        assert_ne!(key_of(&changed), key_of(&raw));
+        let c = m.compress(&Arc::new(changed), f);
+        assert_ne!(a, c);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let s = m.stats();
+        assert_eq!((s.hits, s.misses, s.collisions), (1, 2, 0));
     }
 
     #[test]
-    fn a_running_job_is_joined_and_then_done() {
-        let mut m = Memo::default();
-        let raw = arc(&[7u8; 100]);
-        let k = key_of(&[], &raw);
-        m.insert_pending(k, vec![], raw.clone(), 9, 5);
-        assert!(matches!(m.lookup(k, &[], &raw, 5), Found::Pending(9)));
-        let c = arc(b"packed");
-        m.job_done(9, &c);
-        assert!(matches!(m.lookup(k, &[], &raw, 6), Found::Done(_)));
-        assert_eq!(m.stats.joined, 1);
-        assert_eq!(m.stats.hits, 1);
+    fn a_slot_taken_by_another_input_is_a_plain_compression() {
+        let m = Shared::default();
+        let (a, b) = (arc(&[1u8; 64]), arc(&[2u8; 64]));
+        m.compress(&a, |x| x.to_vec());
+        // plant b's key on a's entry: what a hash collision looks like
+        {
+            let mut g = m.lock();
+            let slot = g.map.remove(&key_of(&a)).unwrap();
+            g.map.insert(key_of(&b), slot);
+        }
+        let out = m.compress(&b, |x| x.iter().map(|v| v + 1).collect());
+        assert_eq!(*out, vec![3u8; 64], "b was compressed itself, not served a's bytes");
+        assert_eq!(m.stats().collisions, 1);
     }
 
     #[test]
-    fn entries_expire_and_the_cap_holds() {
-        let mut m = Memo::default();
+    fn threads_asking_for_the_same_input_share_one_compression() {
+        let m = Arc::new(Shared::default());
+        let raw = Arc::new((0..5000u32).map(|i| (i * 7) as u8).collect::<Vec<u8>>());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (m, raw, calls) = (m.clone(), raw.clone(), calls.clone());
+                std::thread::spawn(move || {
+                    m.compress(&raw, |b| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        b.to_vec()
+                    })
+                })
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(*t.join().unwrap(), *raw);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!((m.stats().hits, m.stats().misses), (7, 1));
+    }
+
+    #[test]
+    fn a_compressor_that_panics_leaves_no_stuck_slot() {
+        let m = Arc::new(Shared::default());
+        let raw = arc(&[9u8; 100]);
+        let (m2, raw2) = (m.clone(), raw.clone());
+        let r = std::thread::spawn(move || m2.compress(&raw2, |_| panic!("deflate failed"))).join();
+        assert!(r.is_err());
+        assert!(m.is_empty());
+        assert_eq!(*m.compress(&raw, |b| b.to_vec()), *raw);
+    }
+
+    #[test]
+    fn entries_expire_and_the_bytes_add_up() {
+        let m = Shared::default();
         for i in 0..4u8 {
-            let raw = arc(&vec![i; 1000]);
-            m.insert_done(key_of(&[], &raw), vec![], raw, arc(&[1; 100]), i as i32 * 100);
+            m.set_tick(i as i32 * 100);
+            m.compress(&arc(&vec![i; 1000]), |_| vec![1; 100]);
         }
         assert_eq!(m.bytes(), 4 * 1100);
+        // the entries last used at 0 and 100 are older than the TTL (200) at tick 301
         m.sweep(301);
-        // the entries last used at 0 and 100 are older than the TTL (200)
         assert_eq!(m.len(), 2);
         assert_eq!(m.bytes(), 2 * 1100);
         m.sweep(1000);
         assert!(m.is_empty());
         assert_eq!(m.bytes(), 0);
-        assert_eq!(m.stats.peak_bytes, 4 * 1100);
+        assert_eq!(m.stats().peak_bytes, 4 * 1100);
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_first() {
+        let m = Shared::default();
+        let big = |i: u8| Arc::new(vec![i; CAP_BYTES / 3]);
+        for i in 0..3u8 {
+            m.set_tick(i as i32);
+            m.compress(&big(i), |_| vec![i; 10]);
+        }
+        assert!(m.bytes() <= CAP_BYTES);
+        m.set_tick(10);
+        m.compress(&big(9), |_| vec![9; 10]);
+        assert!(m.bytes() <= CAP_BYTES, "{} over the cap", m.bytes());
+        // the oldest (tick 0) went; the newest stays
+        let calls = AtomicUsize::new(0);
+        m.compress(&big(9), |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        m.compress(&big(0), |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

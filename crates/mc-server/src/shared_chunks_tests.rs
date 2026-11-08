@@ -73,7 +73,7 @@ fn scenario(share: bool) -> Outcome {
     }
     idxs.push(server.login("e"));
     ticks(&mut server, 16);
-    let stats = server.net().chunk_memo.stats;
+    let stats = server.net().chunk_memo.stats();
     Outcome { logs: idxs.iter().map(|&i| log(&mut server, i)).collect(), bulks: idxs.iter().map(|&i| bulks(&mut server, i)).collect(), stats }
 }
 
@@ -89,9 +89,9 @@ fn players_loading_the_same_area_get_the_same_bytes_and_the_bytes_of_no_sharing(
     for (i, (a, b)) in on.logs.iter().zip(&off.logs).enumerate() {
         assert_eq!(a, b, "player {i}: the packets differ with the memo");
     }
-    assert!(on.stats.hits + on.stats.joined >= 8, "players shared compressions: {:?}", on.stats);
+    assert!(on.stats.hits >= 8, "players shared compressions: {:?}", on.stats);
     assert!(on.stats.misses >= 5, "the first of them compressed: {:?}", on.stats);
-    assert_eq!(off.stats.hits + off.stats.joined + off.stats.misses, 0, "off: the memo is never asked");
+    assert_eq!(off.stats.hits + off.stats.misses, 0, "off: the memo is never asked");
 }
 
 #[test]
@@ -117,12 +117,12 @@ fn a_lone_player_never_touches_the_memo_and_the_memo_lets_go_of_old_entries() {
     ticks(&mut server, 16);
     assert!(!bulks(&mut server, a).is_empty());
     let net = server.net();
-    assert!(net.chunk_memo.is_empty() && net.chunk_memo.stats.misses == 0 && net.chunk_memo.stats.hits == 0);
+    assert!(net.chunk_memo.is_empty() && net.chunk_memo.stats().misses == 0 && net.chunk_memo.stats().hits == 0);
     // a second player: now chunks are recorded
     server.login("two");
     ticks(&mut server, 16);
     assert!(!server.net().chunk_memo.is_empty());
-    let peak = server.net().chunk_memo.stats.peak_bytes;
+    let peak = server.net().chunk_memo.stats().peak_bytes;
     assert!(peak > 0 && peak < crate::shared_chunks::CAP_BYTES, "bounded: {peak}");
     // nothing is sent for a long time: the entries expire
     ticks(&mut server, crate::shared_chunks::TTL_TICKS as usize + 5);
@@ -158,7 +158,7 @@ fn band_sections_are_shared_and_follow_a_change() {
         idxs.push(server.login("d"));
         let d = *idxs.last().unwrap();
         send(&mut server, d);
-        let stats = server.net().band_memo.stats;
+        let stats = server.net().band_memo.stats();
         let mut out = Vec::new();
         for &i in &idxs {
             let p = server.net().players[i].sent.iter().rev().find(|s| s.id == 240).expect("band sections were sent");

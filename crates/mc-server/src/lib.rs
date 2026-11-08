@@ -546,8 +546,8 @@ pub struct Net {
     pub(crate) deferred_packets: mc_core::pos_hash::PosMap<u64, deferred::DeferredPacket>,
     /// SHARED-CHUNK-PACKETS: what the compression of a bulk chunk packet (56) and of protocol v2 band sections (240) made, for the next player
     /// that is sent the same bytes (see `shared_chunks`). Not vanilla, identical on the wire.
-    pub(crate) chunk_memo: shared_chunks::Memo,
-    pub(crate) band_memo: shared_chunks::Memo,
+    pub(crate) chunk_memo: std::sync::Arc<shared_chunks::Shared>,
+    pub(crate) band_memo: std::sync::Arc<shared_chunks::Shared>,
     /// SHARED-CHUNK-PACKETS: false = every packet is compressed again for each player (the bench's A/B arm, `MC_SHARED_CHUNKS=off`).
     pub shared_chunk_packets: bool,
 }
@@ -1181,7 +1181,7 @@ impl Net {
                     let (mut pkt, all) = data::chunks_packet_parts(world, &list);
                     self.chunks_raw_last = all.len();
                     // (HZ-4: a memory connection gets the bytes as they are)
-                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { self.bulk_compressed_inline(&pkt, all) };
+                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { self.bulk_compressed_inline(all) };
                     data::finish_chunks_packet(&mut pkt, body);
                     self.send(idx, tick, &pkt);
                 }
