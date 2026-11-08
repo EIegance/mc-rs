@@ -62,6 +62,8 @@ impl Game {
                 self.remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
             }
             self.server.step();
+            // (the game's own order: the items the server told about fall and slide between its packets, `game/remote.rs`)
+            self.remote.entities.tick_items(&mut self.world);
             for e in self.remote.tick(&mut self.world) {
                 if let Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } = e {
                     self.at = Some((x, eye_y, feet_y, z, yaw, pitch));
@@ -482,6 +484,66 @@ fn the_light_of_band_sections_is_the_servers() {
             g.run(5);
             let d = light_diffs(&mut g, 296, 330);
             assert!(d.is_empty(), "high band: {} cells differ, first {:?}", d.len(), &d[..d.len().min(8)]);
+            g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-ENTITIES: the server tells a player about the items and orbs of the Deep round him (the tracker looks at chunk columns), but the Deep
+/// sections come in the vertical window only (64 blocks): the client had nothing under an item 80 blocks below it, so its copy of the item
+/// (the client moves items and orbs between the server's packets) fell through air, and the server's packets - a nil move every 60 ticks for
+/// an item at rest - put it back each time. Now what the client has no rows for does not move.
+#[test]
+fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_server_has_them() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+            const DEEP_FLOOR: i32 = -125;
+            const HIGH_UP: i32 = -32;
+            {
+                let w = &mut g.server.host.server.world;
+                for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                    assert!(w.set_block_with_metadata(x, HIGH_UP, z, STONE, 0, 3));
+                    assert!(w.set_block_with_metadata(x, DEEP_FLOOR, z, STONE, 0, 3));
+                }
+            }
+            g.tp(HIGH_UP + 1);
+            g.run(40);
+            assert!(!g.client_has_section(-8), "the floor 90 blocks down is out of the window (the test's premise)");
+            assert!(g.client_has_section(-2), "the platform the player stands on is in it");
+            let (item, orb) = {
+                let w = &mut g.server.host.server.world;
+                let mut it = mc_core::entity::ItemEntity::new(8.5, f64::from(DEEP_FLOOR) + 1.0, 8.5, mc_core::item::ItemStack::new(280, 1, 0));
+                it.velocity_set = true;
+                let a = w.add_entity_id(mc_core::entity::Entity::Item(it)).expect("the chunk is loaded");
+                let b = w.add_entity_id(mc_core::entity::Entity::XpOrb(mc_core::entity::XpOrbEntity::new(9.5, f64::from(DEEP_FLOOR) + 1.0, 9.5, 3, 5))).expect("the chunk is loaded");
+                (a, b)
+            };
+            // (the server's own copies rest on the floor at -124)
+            g.run(250);
+            let server_y = |g: &Game, id: u64| g.server.host.server.world.entity_map.get(&id).map(|e| e.base().y);
+            let (sy_item, sy_orb) = (server_y(&g, item).expect("the item is in the server's world"), server_y(&g, orb).expect("the orb is in the server's world"));
+            assert!(sy_item > f64::from(DEEP_FLOOR), "the server's item rests on the floor: {sy_item}");
+            let mut seen = (false, false);
+            for r in g.remote.entities.map.values() {
+                let y = r.entity.base().y;
+                match &r.entity {
+                    mc_core::entity::Entity::Item(_) => {
+                        seen.0 = true;
+                        assert!((y - sy_item).abs() < 0.2, "the client's item is at {y}, the server's at {sy_item}");
+                    }
+                    mc_core::entity::Entity::XpOrb(_) => {
+                        seen.1 = true;
+                        assert!((y - sy_orb).abs() < 0.2, "the client's orb is at {y}, the server's at {sy_orb}");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, (true, true), "the client knows both");
             g.finish();
         })
         .unwrap()

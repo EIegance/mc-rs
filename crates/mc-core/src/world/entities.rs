@@ -970,7 +970,10 @@ impl World {
         }
         let class = section_class::of(&e);
         let b = e.base_mut();
-        let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
+        // (DEEP-ENTITIES: `section_add` stores the row clamped to 0..15, so the row compared with it is the clamped one: an entity below 0 or
+        // above 255 of a world with bands was taken out of its list and put at the end of it every tick. With vanilla bounds it is vanilla's compare)
+        let bands = !self.bounds.is_vanilla();
+        let (cx, cy, cz) = (floor_d(b.x / 16.0), if bands { floor_d(b.y / 16.0).clamp(0, 15) } else { floor_d(b.y / 16.0) }, floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
             if b.in_chunk && self.is_chunk_loaded_at(b.chunk_x, b.chunk_z) {
                 let (ox, oy, oz) = (b.chunk_x, b.chunk_y, b.chunk_z);

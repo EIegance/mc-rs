@@ -17,14 +17,20 @@ fn scene(base: i32, deep: bool) -> World {
     }
     w.difficulty = 2;
     w.do_mob_spawning = false;
-    for cx in -4..=4 {
-        for cz in -4..=4 {
+    for cx in -8..=8 {
+        for cz in -8..=8 {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
     for x in -40..40 {
         for z in -40..40 {
             w.set_block_with_metadata(x, base - 1, z, 1, 0, 2);
+        }
+    }
+    // a roof 5 over the floor: no daylight burns the control's zombies, no sky light differs between the two worlds
+    for x in -40..40 {
+        for z in -40..40 {
+            w.set_block_with_metadata(x, base + 5, z, 1, 0, 2);
         }
     }
     for x in -1..=3 {
@@ -35,6 +41,10 @@ fn scene(base: i32, deep: bool) -> World {
                 }
             }
         }
+    }
+    // (the bands of the Deep wake on the first sweeps; the hopper and the like tick from then on)
+    for _ in 0..12 {
+        w.tick_sandbox(vec![(14.5, f64::from(base), 1.5)]);
     }
     w
 }
@@ -238,10 +248,9 @@ fn an_entity_below_zero_keeps_its_place_in_its_chunks_list() {
     }
     // (the one at y 3 is held by a stone block under it)
     w.set_block_with_metadata(3, 2, 8, 1, 0, 2);
-    w.tick_sandbox(vec![at]);
     let order = |w: &World| -> Vec<u64> { w.entity_sections.get(&(0, 0)).unwrap()[0].iter().map(|e| e.id).filter(|id| ids.contains(id)).collect() };
     let first = order(&w);
-    assert_eq!(first.len(), 3);
+    assert_eq!(first, ids);
     for _ in 0..5 {
         w.tick_sandbox(vec![at]);
         assert_eq!(order(&w), first, "the list order changed");

@@ -332,6 +332,30 @@ fn wrap_degrees(a: f32) -> f32 {
 
 /// The projectiles the client moves itself between the server's packets (`ThrownEntity`, `ArrowEntity`, the fireballs, `FireworksEntity`
 /// tick on the client): their position packets set the place at once (`Entity.lerpPositionAndAngles`) instead of easing towards it.
+/// DEEP-ENTITIES: whether the client has nothing to stand an entity on. In a world with a Deep (or a high band) the server sends the band sections
+/// of a vertical window round the player only (`proto2_net::wanted`), while it tells the player about every entity of the chunk columns in view.
+/// The blocks of a band section the client lacks read as air, so an item or an orb the client moves between the server's packets fell through
+/// the missing floor (at rest the server sends it nothing but a nil move every 60 ticks, which put it back: it was seen at its place for a
+/// tick in 60 and under the world the rest of the time). An entity whose row and the row under it are both band rows (outside 0..256, inside the
+/// world) with no section of the band at either does not move until the server's sections arrive; the server's packets still place it. The core
+/// band (rows 0..255), a world with vanilla bounds and an entity outside the world's rows are the unchanged vanilla paths.
+pub(crate) fn band_rows_unsent(world: &World, b: &mc_core::entity::EntityBase) -> bool {
+    let bounds = world.bounds();
+    if bounds.is_vanilla() {
+        return false;
+    }
+    let feet = b.shape.min_y.floor();
+    if !feet.is_finite() || feet < f64::from(bounds.min_y) || feet >= f64::from(bounds.max_y) {
+        return false;
+    }
+    let feet = feet as i32;
+    if (0..256).contains(&feet) || (0..256).contains(&(feet - 1)) || !bounds.contains_y(feet - 1) {
+        return false;
+    }
+    let Some(c) = world.chunk(b.x.floor() as i32 >> 4, b.z.floor() as i32 >> 4) else { return false };
+    c.section_at(feet).is_none() && c.section_at(feet - 1).is_none()
+}
+
 fn simulated(e: &Entity) -> bool {
     matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_) | Entity::EnderEye(_) | Entity::FallingBlock(_) | Entity::Bobber(_))
 }
@@ -1404,6 +1428,10 @@ impl Entities {
             if let Entity::Item(it) = &mut r.entity {
                 // World.tickEntity: lastTickPos = pos, then onUpdate
                 (it.base.prev_x, it.base.prev_y, it.base.prev_z) = (it.base.x, it.base.y, it.base.z);
+                // (DEEP-ENTITIES: no rows under it yet - see `band_rows_unsent`)
+                if band_rows_unsent(world, &it.base) {
+                    continue;
+                }
                 if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.client_item_tick(it))) {
                     eprintln!("[client] item tick: {}", crate::player::panic_text(p));
                 }
@@ -1517,11 +1545,18 @@ impl Entities {
             return;
         }
         if let Entity::PrimedTnt(t) = &mut r.entity {
+            if band_rows_unsent(world, &t.base) {
+                return;
+            }
             // PrimedTntEntity.tick: gravity, the move, the friction and the fuse's smoke
             world.client_tnt_tick(t, particles);
             return;
         }
         if let Entity::XpOrb(o) = &mut r.entity {
+            // (DEEP-ENTITIES: an orb over rows the server has not sent yet stays where the server put it)
+            if band_rows_unsent(world, &o.base) {
+                return;
+            }
             // ExperienceOrbEntity.tick: gravity, the pull to the nearest player within 8, the move and the friction (the pickup is the server's)
             let players = self.orb_players();
             // (its lava fizz is silent on a client: `Entity.playSound` only calls the empty listener)
