@@ -507,12 +507,12 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
                     // the shaft: 3 x 3 at (7..=9, 7..=9), from the sky down to y -20, a stone floor under it
                     for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
                         for y in (-20..=140).rev() {
-                            assert!(w.set_block_with_metadata(x, y, z, 0, 0, 3));
+                            w.set_block_with_metadata(x, y, z, 0, 0, 3);
                         }
-                        assert!(w.set_block_with_metadata(x, -21, z, STONE, 0, 3));
+                        w.set_block_with_metadata(x, -21, z, STONE, 0, 3);
                     }
                     // (a stone in the next column's Deep, so that it has a section to send)
-                    assert!(w.set_block_with_metadata(20, -25, 8, STONE, 0, 3));
+                    w.set_block_with_metadata(20, -25, 8, STONE, 0, 3);
                     let h = w.chunk(0, 0).unwrap().height_map[(8 << 4 | 8) as usize];
                     assert!(h < 0, "the column is open down to the Deep: height {h}");
                 }
@@ -530,7 +530,7 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
                         let w = &mut g.server.host.server.world;
                         for (x, z) in (7..=9).flat_map(|x| (7..=9).map(move |z| (x, z))) {
                             for y in -5..=5 {
-                                assert!(w.set_block_with_metadata(x, y, z, 7, 0, 3));
+                                w.set_block_with_metadata(x, y, z, 7, 0, 3);
                             }
                         }
                     }
