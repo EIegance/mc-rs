@@ -496,12 +496,13 @@ impl World {
     /// one of them, drawn with `World.random`).
     fn inventory_at_d(&mut self, x: f64, y: f64, z: f64) -> Option<Inv> {
         let (bx, by, bz) = (crate::math_helper::floor_d(x), crate::math_helper::floor_d(y), crate::math_helper::floor_d(z));
+        let jukebox_auto = self.jukebox_auto_on();
         let kind = match self.get_block_entity(bx, by, bz) {
             Some(BlockEntity::Chest(_)) => 1,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) | Some(BlockEntity::Furnace(_)) | Some(BlockEntity::Hopper(_)) => 2,
             Some(BlockEntity::BrewingStand(_)) | Some(BlockEntity::Beacon { .. }) => 2,
             // `bp_jukebox_automation`: the jukebox is an inventory of one slot
-            Some(BlockEntity::RecordPlayer(_)) if self.jukebox_auto_on() => 2,
+            Some(BlockEntity::RecordPlayer(_)) if jukebox_auto => 2,
             _ => 0,
         };
         let found = match kind {
