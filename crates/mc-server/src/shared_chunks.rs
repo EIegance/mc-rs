@@ -226,6 +226,11 @@ pub fn bulk_head(p: &WorldChunks) -> Vec<[i32; 4]> {
 }
 
 impl Net {
+    /// The counters of the bulk chunk memo and of the band memo (the perf probe's convoy phase prints them).
+    pub fn shared_chunk_stats(&self) -> (MemoStats, MemoStats) {
+        (self.chunk_memo.stats, self.band_memo.stats)
+    }
+
     /// Whether compressed chunk data is shared: two players or more (with one nothing is, and the memo stays empty and untouched).
     pub(crate) fn memo_on(&self) -> bool {
         self.shared_chunk_packets && self.players.len() >= 2

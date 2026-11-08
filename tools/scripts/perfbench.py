@@ -64,6 +64,8 @@ INSN_RE = re.compile(
     r"^insn (\S+)\s+ticks\s+(\d+)\s+total Minsn\s+([\d.]+)\s+total Mcyc\s+([\d.]+)\s+ipc\s+([\d.]+)\s+Minsn/tick: mean\s+([\d.]+)"
     r"\s+median\s+([\d.]+)\s+p90\s+([\d.]+)\s+p95\s+([\d.]+)\s+p99\s+([\d.]+)\s+max\s+([\d.]+)\s*$")
 WINDOW_RE = re.compile(r"^window (\S+) (\d+) (\d+)\s*$")
+# the convoy phase's note (SHARED-CHUNK-PACKETS): the process's CPU split into the tick thread, the packet encryption and the other threads
+CONVOY_RE = re.compile(r"process cpu ([\d.]+) s, tick thread ([\d.]+) s, encrypt ([\d.]+) s, other threads ([\d.]+) s")
 THREAD_RE = re.compile(r"^clock .*\(thread (\d+)\)\s*$")
 ENTITIES_RE = re.compile(r"pending block ticks \d+, entities (\d+)")
 # `perf script --ns -F tid,time,ip,sym,dso`: "<tid> <sec>.<9 digits>:  <ip> <symbol> (<dso path>)"
@@ -110,6 +112,9 @@ def parse_probe(text):
         m = ENTITIES_RE.search(line)
         if m and cur is not None and cur in out["phases"]:
             out["phases"][cur]["entities"] = int(m.group(1))
+        m = CONVOY_RE.search(line)
+        if m and cur is not None and cur in out["phases"]:
+            out["phases"][cur].update(proc=float(m.group(1)), enc=float(m.group(3)), other=float(m.group(4)))
     return out
 
 
@@ -237,6 +242,9 @@ def summarise(runs):
                 s["minsn_range"] = [min(tot), max(tot)]
                 s["mcyc_min"] = min(r["mcyc"] for r in rounds)  # the best round: the least disturbed by the other jobs on the VM
                 s["minsn_spread_pct"] = round(100.0 * (max(tot) - min(tot)) / statistics.median(tot), 3) if statistics.median(tot) else 0.0
+            if all("proc" in r for r in rounds):  # the convoy phase: the whole process, the encryption, the other threads (workers)
+                for k in ("proc", "enc", "other"):
+                    s[k] = statistics.median(r[k] for r in rounds)
             out[label][name] = s
     return out
 
@@ -266,6 +274,15 @@ def table(summary, labels, phases, shares=None, top=8):
                     continue
                 lines.append(f"{name:<7} {label:<4} {s['imean']:>14.4f} {s['imedian']:>7.4f} {s['ip95']:>7.4f} {s['minsn']:>14.2f} {s['minsn_spread_pct']:>14.3f} "
                              f"{s['mcyc'] / s['ticks']:>10.4f} {s['ipc']:>5.3f}")
+        lines.append("")
+    if any("proc" in summary.get(label, {}).get(name, {}) for label in labels for name in phases):
+        lines.append("phase   rev  process cpu s  tick thread s  encrypt s  other threads s   (medians of the rounds)")
+        for name in phases:
+            for label in labels:
+                s = summary.get(label, {}).get(name)
+                if s is None or "proc" not in s:
+                    continue
+                lines.append(f"{name:<7} {label:<4} {s['proc']:>13.3f} {s['cpu']:>14.3f} {s['enc']:>10.3f} {s['other']:>16.3f}")
         lines.append("")
     if len(labels) == 2:
         a, b = labels
