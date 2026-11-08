@@ -403,3 +403,75 @@ fn the_push_cap_keeps_the_crowd_the_same_shape_with_fewer_scans() {
 fn push_period_steps() {
     assert_eq!([0u8, 7, 8, 23, 24, 255].map(super::dormant::push_period), [1, 1, 2, 2, 4, 4]);
 }
+
+/// FARM-DROPS: 12 items (a different item each: none merges) and 6 XP orbs dropped into the middle of `n` crammed zombies in the open-topped pen, the
+/// player 14 blocks off (orbs are drawn to a player within 8). The state of every item and orb, bit for bit, per tick, for 60 ticks.
+fn pinned_drops(n: usize, perf: MobPerf, fused: bool, fill: bool) -> Vec<Vec<u64>> {
+    let (mut w, _) = pen(n, -14.0, perf);
+    w.push_fused = fused;
+    for x in 0..=2 {
+        for z in 0..=2 {
+            w.set_block_with_metadata(x, 64, z, 0, 0, 3);
+        }
+    }
+    if fill {
+        // (the crowd has been at it for a while: the crowd counts are up, the push cap is at its 4x)
+        tick(&mut w, 40);
+    }
+    let mut ids = Vec::new();
+    for k in 0..12usize {
+        let (x, z) = (0.3 + (k % 4) as f64 * 0.7, 0.3 + (k / 4) as f64 * 0.9);
+        let mut it = crate::entity::ItemEntity::new(x, 62.0 + (k % 3) as f64 * 0.4, z, crate::item::ItemStack::new([280, 281, 282, 287, 288, 289, 295, 296, 297, 318, 319, 320][k], 1, 0));
+        it.velocity_set = true;
+        it.base.velocity_x = 0.03 * (k as f64 - 5.0);
+        it.base.velocity_z = 0.02 * (5.0 - k as f64);
+        w.add_loaded_entity(Entity::Item(it));
+        ids.push(w.next_entity_id);
+    }
+    for k in 0..6usize {
+        let (x, z) = (0.5 + (k % 3) as f64 * 0.8, 0.6 + (k / 3) as f64 * 1.2);
+        w.add_loaded_entity(Entity::XpOrb(crate::entity::XpOrbEntity::new(x, 62.5, z, 3, 77 + k as i64)));
+        ids.push(w.next_entity_id);
+    }
+    let mut out = Vec::new();
+    for _ in 0..60 {
+        w.tick_entities();
+        let mut row = Vec::new();
+        for id in &ids {
+            match w.entity_map.get(id) {
+                Some(e) => {
+                    let b = e.base();
+                    for f in [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z] {
+                        row.push(f.to_bits());
+                    }
+                }
+                None => row.push(u64::MAX),
+            }
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// Items and XP orbs in a crowd are no part of it: whatever the crowd does and whichever of the mob switches is on (the push cap, the sleeps, the
+/// fused push), they fall and slide exactly as with no mob there at all (`EntityItem.canBePushed` is false; the cap multiplies only the push between
+/// mobs).
+#[test]
+fn a_crowds_drops_move_as_if_the_crowd_were_not_there() {
+    for fill in [false, true] {
+        let alone = pinned_drops(0, MobPerf::OFF, true, fill);
+        assert!(alone.last().unwrap().iter().any(|&v| v != u64::MAX), "the items exist");
+        for (name, perf, fused) in [
+            ("vanilla", MobPerf::OFF, false),
+            ("fused", MobPerf::OFF, true),
+            ("cap", MobPerf { dormant: false, push_cap: true }, true),
+            ("dormant", MobPerf { dormant: true, push_cap: false }, true),
+            ("both", MobPerf::ON, true),
+        ] {
+            let crowd = pinned_drops(100, perf, fused, fill);
+            for (t, (a, c)) in alone.iter().zip(&crowd).enumerate() {
+                assert_eq!(a, c, "{name} (filled {fill}): tick {t}: the drops differ from the drops with no mob");
+            }
+        }
+    }
+}
