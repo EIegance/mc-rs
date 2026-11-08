@@ -338,17 +338,17 @@ mod tests {
         let z = entity("zombie 10 64 10");
         assert!(!eligible(&z, Some(z.base().id)));
         assert!(eligible(&z, Some(z.base().id + 1)));
-        // what a mob holds is drawn as an item, with the game's context
-        let mut held = entity("zombie 10 64 10");
+        // what a mob holds, and a block on its head, is drawn at its place of the recording by the frame's thread; a skull on its head with the game's context
+        let mut held = entity("skeleton 10 64 10");
         if let mc_core::entity::Entity::PathMob(m) = &mut held {
             m.living.equipment[0] = Some(mc_core::item::ItemStack::new(261, 1, 0));
-        }
-        assert!(!eligible(&held, None));
-        let mut helmet = entity("zombie 10 64 10");
-        if let mc_core::entity::Entity::PathMob(m) = &mut helmet {
             m.living.equipment[4] = Some(mc_core::item::ItemStack::new(86, 1, 0));
         }
-        assert!(!eligible(&helmet, None));
+        assert!(eligible(&held, None), "a skeleton with its bow and a pumpkin");
+        if let mc_core::entity::Entity::PathMob(m) = &mut held {
+            m.living.equipment[4] = Some(mc_core::item::ItemStack::new(397, 1, 0));
+        }
+        assert!(!eligible(&held, None), "a skull on the head");
     }
 
     #[test]
