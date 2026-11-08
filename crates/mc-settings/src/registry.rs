@@ -930,6 +930,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
         .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla.")
         .at(U::Gameplay, "Controls"),
+    tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
+        .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
+        .at(U::Gameplay, "Controls"),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
         .absent()
         .hint("Set what each inventory slot should hold, and which slots a deposit leaves alone.")
