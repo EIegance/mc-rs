@@ -57,6 +57,8 @@ Work fast and stay in scope.
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).
+- Before your final report, stop every wait loop, `tail -f` and poll you started (they outlive you: 2026-11-08 loops from finished
+  agents were still polling a week later).
 - Big temporary files on the PC (bench worlds, frame dumps, exe copies, captures) go to `D:/mc-offload/scratch/<your agent id>/`,
   never `%TEMP%` / the C drive (user 2026-11-07); delete that folder when you finish unless the report needs its files.
 - Don't read CLAUDE.md, docs/DECISIONS.md, docs/history/* or docs/PERF.md whole; grep.
