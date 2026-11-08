@@ -197,6 +197,9 @@ pub struct GfxOptions {
     pub vk_solid_split: bool,
     /// `vk_gpu_occlusion` (two-phase GPU occlusion culling of the opaque terrain; only the Vulkan renderer's native terrain reads it).
     pub vk_gpu_occlusion: bool,
+    /// `vk_table_cull` (GP-4 T-1: the opaque terrain is culled from the section table by the GPU without a list made per pass; only the Vulkan renderer's native
+    /// terrain with `gpu_culling` reads it).
+    pub vk_table_cull: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
     pub vk_watertight_seams: bool,
     /// `vk_vertex_palette` (SOD-5; only the Vulkan renderer's native terrain reads it).
@@ -320,6 +323,7 @@ impl Default for GfxOptions {
             vk_opaque_front_to_back: VK_OPAQUE_FRONT_TO_BACK_DEFAULT,
             vk_solid_split: VK_SOLID_SPLIT_DEFAULT,
             vk_gpu_occlusion: VK_GPU_OCCLUSION_DEFAULT,
+            vk_table_cull: VK_TABLE_CULL_DEFAULT,
             vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
@@ -489,6 +493,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
     o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
     o.vk_gpu_occlusion = resolve_switch(&value, "vk_gpu_occlusion", VK_GPU_OCCLUSION_DEFAULT, warnings);
+    o.vk_table_cull = resolve_switch(&value, "vk_table_cull", VK_TABLE_CULL_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
@@ -946,6 +951,10 @@ pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
 /// The default of `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`render-vk` `terrain/occlude.rs`). The picture is the same
 /// (`MC_GFX_DIFF=vk_gpu_occlusion`); see `docs/decisions/pending/gpu-occlusion.md` for the measurements behind the default.
 pub const VK_GPU_OCCLUSION_DEFAULT: bool = true;
+
+/// The default of `vk_table_cull` (GP-4 T-1): the opaque terrain's sections go to the GPU culling as a bitmap over the section table, not as a list made and
+/// copied per pass. The same sections are drawn (the game's choice: frustum flags, section graph, fog, ring), see `docs/decisions/pending/gp4.md`.
+pub const VK_TABLE_CULL_DEFAULT: bool = true;
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
@@ -1467,7 +1476,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "vk_table_cull", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1556,6 +1565,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
     v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
     v.push(("vk_gpu_occlusion".into(), onoff(o.vk_gpu_occlusion)));
+    v.push(("vk_table_cull".into(), onoff(o.vk_table_cull)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("region_cull".into(), onoff(o.region_cull)));

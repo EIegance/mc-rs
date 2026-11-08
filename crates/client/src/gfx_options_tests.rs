@@ -29,6 +29,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.vk_opaque_front_to_back, !VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
     assert_eq!(o.vk_solid_split, !VK_SOLID_SPLIT_DEFAULT);
     assert_eq!(o.vk_gpu_occlusion, !VK_GPU_OCCLUSION_DEFAULT);
+    assert_eq!(o.vk_table_cull, !VK_TABLE_CULL_DEFAULT);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.region_cull, !REGION_CULL_DEFAULT);
@@ -257,6 +258,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_opaque_front_to_back = !start.vk_opaque_front_to_back;
     live.vk_solid_split = !start.vk_solid_split;
     live.vk_gpu_occlusion = !start.vk_gpu_occlusion;
+    live.vk_table_cull = !start.vk_table_cull;
     live.region_cull = !start.region_cull;
     live.draw_lists = !start.draw_lists;
     live.entity_graph_cull = !start.entity_graph_cull;

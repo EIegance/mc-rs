@@ -111,6 +111,10 @@ pub struct PassDraw<'a> {
     /// The blocks atlas the sections sample.
     pub atlas: Texture,
     pub sections: &'a [SectionDraw],
+    /// GP-4 T-1 (only for a sink that [`wants_id_mask`](TerrainSink::wants_id_mask), the opaque pass): the sections to draw as a bitmap over their
+    /// ids (the [`SectionHandle`]'s number: bit `id % 32` of word `id / 32`), ghosts left out, instead of `sections` (which is empty then).
+    #[allow(dead_code)] // read by the native sink
+    pub id_mask: Option<&'a [u32]>,
     /// The colour pass of the translucent layer draws without depth writes (a frame with stained glass: `WorldRenderer::render_pass`).
     pub no_depth_write: bool,
     /// The translucent sort (`translucent_sort`): the sections come far to near and are drawn in exactly that order; the colour pass (not
@@ -130,6 +134,12 @@ pub trait TerrainSink {
     /// what the sink's converter made of it on the sort worker). Returns the section's handle from now on.
     fn resort_translucent(&mut self, _key: SectionKey, handle: SectionHandle, _buf: &TessBuffer, _prepared: Option<&Prepared>) -> SectionHandle {
         handle
+    }
+
+    /// GP-4 T-1: whether the opaque pass is to be given as [`PassDraw::id_mask`], a bitmap over the section ids, not as a list of draws: the sink then culls
+    /// the opaque layer from its section table. False for the GL sink and for a native sink without the table culling.
+    fn wants_id_mask(&self) -> bool {
+        false
     }
 
     /// Whether the sink needs [`PassDraw::view`] and the atlas pixels (the game then reads them from its own state: nothing is read

@@ -136,6 +136,8 @@ pub struct CullPass {
     pub layer: u32,
     /// The buckets of the layer this pass draws (SOD-10: the cut-out ones, the solid ones, or all).
     pub buckets: std::ops::Range<usize>,
+    /// GP-4 T-1: the list is a bitmap over the table slots ([`ListSrc::Mask`]), one invocation per slot up to `list_len`; set where the pass is prepared.
+    pub table_scan: bool,
 }
 
 impl CullPass {
@@ -153,6 +155,7 @@ impl CullPass {
             index_quads,
             layer: params.layer as u32,
             buckets: super::draw::CUTOUT_BUCKETS,
+            table_scan: false,
         }
     }
 
@@ -183,7 +186,8 @@ impl CullPass {
         for v in self.cam_frac {
             put(v.to_bits());
         }
-        put(0);
+        // (the w of `cam_frac` carries the list's kind: 1 = a bitmap over the table slots; the shader reads it with `bitcast<u32>`)
+        put(u32::from(self.table_scan));
         let (eye, flag) = match self.eye {
             Some(e) => (e, 1.0f32),
             None => ([0.0; 3], 0.0),
@@ -337,6 +341,9 @@ pub struct PassPlan {
 pub enum ListSrc<'a> {
     /// The game's list, copied into the pass' buffer.
     Host(&'a [u32]),
+    /// GP-4 T-1: a bitmap over the table slots (bit `s` of word `s / 32`) copied into the pass' buffer; the compute pass runs one invocation per slot below
+    /// `entries` and tests the bit, so no list is made. `entries` is the number of table slots the bitmap covers.
+    Mask { words: &'a [u32], entries: u32 },
     /// A buffer a compute pass filled (the occlusion culling's phases): `cap` entries at most, the tail holds `0xFFFF_FFFF` (the shader skips it).
     Gpu { buffer: vk::Buffer, cap: u32 },
 }
@@ -463,11 +470,11 @@ impl GpuCull {
         index: usize,
         cull_table: vk::Buffer,
         pass: &CullPass,
-        list: &[u32],
+        list: ListSrc,
         infos: &[RegionInfo],
         total_cmds: u32,
     ) -> Result<(vk::Buffer, vk::Buffer), VkError> {
-        let prepared = self.prepare(dev, slot, index, cull_table, pass, ListSrc::Host(list), infos, total_cmds)?;
+        let prepared = self.prepare(dev, slot, index, cull_table, pass, list, infos, total_cmds)?;
         self.dispatch(dev, cmd, &prepared);
         Ok((prepared.cmds, prepared.counts))
     }
@@ -498,8 +505,10 @@ impl GpuCull {
         }
         let p = &mut s.passes[index];
         let regions = infos.len().max(1) as u64;
-        if let ListSrc::Host(list) = src {
-            Self::ensure(&mut p.list, dev, "terrain cull list", (list.len() as u64 * 4).max(16), vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
+        match src {
+            ListSrc::Host(list) => Self::ensure(&mut p.list, dev, "terrain cull list", (list.len() as u64 * 4).max(16), vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
+            ListSrc::Mask { words, .. } => Self::ensure(&mut p.list, dev, "terrain cull list", (words.len() as u64 * 4).max(16), vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
+            ListSrc::Gpu { .. } => {}
         }
         Self::ensure(&mut p.infos, dev, "terrain cull regions", regions * 16, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?;
         Self::ensure(
@@ -522,6 +531,14 @@ impl GpuCull {
                 }
                 (p.list.as_ref().map_or(vk::Buffer::null(), |b| b.buffer), list.len() as u32)
             }
+            ListSrc::Mask { words, entries } => {
+                if let Some(m) = p.list.as_mut().and_then(Buf::mapped) {
+                    for (i, v) in words.iter().enumerate() {
+                        m[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                (p.list.as_ref().map_or(vk::Buffer::null(), |b| b.buffer), entries)
+            }
             ListSrc::Gpu { buffer, cap } => (buffer, cap),
         };
         if let Some(m) = p.infos.as_mut().and_then(Buf::mapped) {
@@ -533,6 +550,7 @@ impl GpuCull {
         let uniform_at = index as u64 * UNIFORM_STRIDE;
         let mut pass = pass.clone();
         pass.list_len = list_len;
+        pass.table_scan = matches!(src, ListSrc::Mask { .. });
         if let Some(m) = s.uniforms.as_mut().and_then(Buf::mapped) {
             let at = uniform_at as usize;
             m[at..at + UNIFORM_BYTES].copy_from_slice(&pass.to_bytes());
@@ -774,12 +792,14 @@ mod tests {
         for (i, p) in planes.iter_mut().enumerate() {
             *p = [i as f32, 1.0 + i as f32, 2.0, 3.5];
         }
-        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1, buckets: 7..13 };
+        let c = CullPass { planes, cam_floor: [-3, 4, 5], cam_frac: [0.25, 0.5, 0.75], eye: Some([1.0, 2.0, 3.0]), list_len: 9, lod: 0, index_quads: 100, layer: 1, buckets: 7..13, table_scan: true };
         let b = c.to_bytes();
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(b.len(), 160);
         assert_eq!(f32::from_bits(w(4 * 2 + 1)), 3.0, "plane 2, y");
         assert_eq!(f32::from_bits(w(23)), 3.5);
+        // (the w of `cam_frac`, word 31, says the list is a bitmap over the table slots)
+        assert_eq!(w(31), 1);
         assert_eq!((w(24) as i32, w(25), w(26), w(27)), (-3, 4, 5, 7 | 13 << 8), "the camera, then the bucket range in w");
         assert_eq!(f32::from_bits(w(29)), 0.5);
         assert_eq!((f32::from_bits(w(32)), f32::from_bits(w(34)), f32::from_bits(w(35))), (1.0, 3.0, 1.0), "the eye, then w = 1 for the back-facing test");

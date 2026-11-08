@@ -1,4 +1,4 @@
-// GPU-driven culling of the native terrain (VK11, docs/CLIENT_PERF_VULKAN.md D4 / 6.1b): one invocation per section of the game's list.
+// GPU-driven culling of the native terrain (VK11, docs/CLIENT_PERF_VULKAN.md D4 / 6.1b): one invocation per section of the game's list (GP-4 T-1: or per table slot, the list being a bitmap).
 // It tests the section's vertex bounds against the pass' frustum (the planes the CPU octree uses, margin 0.25 block), drops the facing
 // buckets that face away from the eye (the opaque layer, margin 0.05 block), and appends the VkDrawIndexedIndirectCommands of what is left to
 // its region's segment of the command buffer. The count of a region is its counter; the draw is vkCmdDrawIndexedIndirectCount over the segment.
@@ -58,7 +58,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= pass_u.misc.x) {
         return;
     }
-    let slot = list[i];
+    // (GP-4 T-1: `cam_frac.w` = 1 means `list` is a bitmap over the table slots, one invocation per slot: bit i of word i / 32)
+    var slot = i;
+    if (bitcast<u32>(pass_u.cam_frac.w) == 0u) {
+        slot = list[i];
+    } else if (((list[i >> 5u] >> (i & 31u)) & 1u) == 0u) {
+        return;
+    }
     let head = slot * ENTRY_WORDS;
     if (slot >= 0x1000000u || head + ENTRY_WORDS > arrayLength(&cull_table)) {
         return;
