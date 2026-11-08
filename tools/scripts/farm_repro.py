@@ -37,7 +37,7 @@ def main():
     remote.sync(a.vm, [sha])
     tgt = f"$HOME/mcwt/target-{name}-farm"
     env = " ".join(shlex.quote(e) for e in a.env)
-    pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}\n"
+    pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}" + (" FARM_SHOT=1" if a.shot else "") + "\n"
     runs = [pre]
     if a.diff:
         runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/{a.diff_script} --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
