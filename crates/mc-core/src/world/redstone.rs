@@ -232,6 +232,10 @@ impl World {
                 let m = self.get_block_metadata(x, y, z);
                 if m & 8 != 0 && crate::bp_ext::blocks::observer_facing(m) == dir { 15 } else { 0 }
             }
+            // `bp_jukebox_automation` (modern `JukeboxBlock.getSignal`): 15 while a song runs, weak (no direct signal)
+            84 => {
+                if direct { 0 } else { self.jukebox_signal_out(x, y, z) }
+            }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
                 if direct { 0 } else { 15 }

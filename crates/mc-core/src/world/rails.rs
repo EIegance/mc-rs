@@ -80,6 +80,10 @@ impl World {
         if id == 203 {
             return self.block_signal(id, x, y, z, dir, false);
         }
+        // `bp_jukebox_automation`: a jukebox that plays gives its own 15 on top of what passes through it (modern `getSignal` of a conductor)
+        if id == 84 && !self.jukebox_play.is_empty() && self.jukebox_signal_out(x, y, z) > 0 {
+            return 15;
+        }
         if block::is_solid(id) {
             return self.get_direct_neighbor_signal(x, y, z);
         }

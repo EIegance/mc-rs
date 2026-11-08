@@ -87,6 +87,7 @@ mod bp_sponge;
 mod bp_blocks;
 mod bp_dust;
 mod bp_observer;
+mod jukebox_auto;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -738,6 +739,8 @@ pub struct World {
     /// `bp_observer` (BP-13): the chunks (server, loaded) that hold an observer. Empty in a world without observers, which is all the change hook below
     /// then costs (one test); filled when an observer is placed or a chunk with one is loaded, emptied by the chunk's unload.
     pub(crate) bp_observer_chunks: std::collections::HashSet<(i32, i32)>,
+    /// `bp_jukebox_automation`: the jukeboxes with a song running and the world time each ends at (empty with the switch off; see `jukebox_auto.rs`).
+    pub(crate) jukebox_play: std::collections::BTreeMap<(i32, i32, i32), i64>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
@@ -1208,6 +1211,7 @@ impl World {
             backports: mc_backports::Backports::none(),
             bp_blocks_used: 0,
             bp_observer_chunks: std::collections::HashSet::new(),
+            jukebox_play: std::collections::BTreeMap::new(),
             sponge_busy: false,
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),
@@ -3486,6 +3490,10 @@ mod bp_air_tests;
 #[cfg(test)]
 #[path = "world/bp_dispenser_jukebox_tests.rs"]
 mod bp_dispenser_jukebox_tests;
+
+#[cfg(test)]
+#[path = "world/bp_jukebox_auto_tests.rs"]
+mod bp_jukebox_auto_tests;
 #[cfg(test)]
 #[path = "world/dispenser_bonemeal_tests.rs"]
 mod dispenser_bonemeal_tests;

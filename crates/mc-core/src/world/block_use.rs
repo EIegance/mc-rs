@@ -99,6 +99,8 @@ impl World {
         }
         self.block_entity_mark_dirty(x, y, z);
         self.set_block_metadata(x, y, z, 0, 2);
+        // `bp_jukebox_automation`: the song stops with the disc
+        self.jukebox_stop_song(x, y, z);
         let f = 0.7f32;
         let dx = (self.random.next_float() * f) as f64 + (1.0f32 - f) as f64 * 0.5;
         let dy = (self.random.next_float() * f) as f64 + (1.0f32 - f) as f64 * 0.2 + 0.6;
@@ -143,6 +145,8 @@ impl World {
             other => panic!("ClassCastException: not a jukebox block entity ({other:?})"),
         }
         self.do_event(None, 1005, x, y, z, stack.id);
+        // `bp_jukebox_automation`: the song runs, and the jukebox powers what is around it until it ends
+        self.jukebox_start_song(x, y, z, stack);
         true
     }
 

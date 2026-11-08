@@ -49,6 +49,8 @@ enum Kind {
     Hopper,
     Brewing,
     Beacon,
+    /// `bp_jukebox_automation`: a jukebox's one slot (the record).
+    Jukebox,
 }
 
 impl World {
@@ -189,6 +191,7 @@ impl World {
             Some(BlockEntity::Hopper(_)) => Kind::Hopper,
             Some(BlockEntity::BrewingStand(_)) => Kind::Brewing,
             Some(BlockEntity::Beacon { .. }) => Kind::Beacon,
+            Some(BlockEntity::RecordPlayer(_)) => Kind::Jukebox,
             other => panic!("not an inventory: {other:?}"),
         }
     }
@@ -214,7 +217,7 @@ impl World {
 
     /// `getSize()` of one container.
     fn slot_count(&mut self, p: (i32, i32, i32)) -> usize {
-        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. })) {
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. }) | Some(BlockEntity::RecordPlayer(_))) {
             return 1;
         }
         self.slots_mut(p).len()
@@ -226,6 +229,13 @@ impl World {
             assert!(s == 0, "a beacon has one slot");
             return match self.get_block_entity(p.0, p.1, p.2) {
                 Some(BlockEntity::Beacon { inventory, .. }) => inventory,
+                _ => unreachable!("checked above"),
+            };
+        }
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::RecordPlayer(_))) {
+            assert!(s == 0, "a jukebox has one slot");
+            return match self.get_block_entity(p.0, p.1, p.2) {
+                Some(BlockEntity::RecordPlayer(r)) => r,
                 _ => unreachable!("checked above"),
             };
         }
@@ -276,6 +286,18 @@ impl World {
     fn inv_set(&mut self, inv: &Inv, slot: usize, item: Option<ItemStack>) {
         let (p, s) = self.inv_locate(inv, slot);
         let kind = self.inv_kind(p);
+        if kind == Kind::Jukebox {
+            // `bp_jukebox_automation`: a disc into the jukebox starts its song like a player's click; None takes the disc out
+            match item {
+                Some(disc) => {
+                    self.jukebox_insert(p.0, p.1, p.2, &disc);
+                }
+                None => {
+                    self.jukebox_take_record(p.0, p.1, p.2);
+                }
+            }
+            return;
+        }
         let mut item = item;
         // (chests, dispensers, furnaces and hoppers cut the size to their max stack size; a brewing stand and a beacon do not)
         if !matches!(kind, Kind::Brewing | Kind::Beacon) {
@@ -295,6 +317,10 @@ impl World {
     fn inv_remove(&mut self, inv: &Inv, slot: usize, amount: i32) -> Option<ItemStack> {
         let (p, s) = self.inv_locate(inv, slot);
         let kind = self.inv_kind(p);
+        if kind == Kind::Jukebox {
+            // (a record stacks to 1: the whole stack comes out)
+            return self.jukebox_take_record(p.0, p.1, p.2);
+        }
         let slot = self.slot_mut(p, s);
         let out = match slot {
             None => return None,
@@ -348,6 +374,11 @@ impl World {
 
     /// `isItemAllowed(slot, item)`: a furnace takes nothing into its output and only fuel into slot 1.
     fn inv_item_allowed(&mut self, inv: &Inv, slot: usize, item: &ItemStack) -> bool {
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Jukebox {
+            // `bp_jukebox_automation` (modern `canPlaceItem`): a disc, into an empty jukebox
+            let (x, y, z) = inv[0];
+            return slot == 0 && crate::bp_ext::jukebox::is_disc(item.id) && self.get_block_metadata(x, y, z) == 0 && self.inv_get(inv, 0).is_none();
+        }
         if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Brewing {
             // BrewingStandBlockEntity.isItemAllowed
             return if slot == 3 { crate::potion::is_potion_ingredient(item.id) } else { item.id == 373 || item.id == 374 };
@@ -375,6 +406,11 @@ impl World {
 
     /// `HopperBlockEntity.canPullItem`: from a furnace's bottom, the fuel slot only gives up empty buckets.
     fn can_pull(&mut self, inv: &Inv, item: &ItemStack, slot: usize, face: i32) -> bool {
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Jukebox {
+            // `bp_jukebox_automation` (modern `canTakeItem`): not while its song is running
+            let (x, y, z) = inv[0];
+            return !self.jukebox_is_playing(x, y, z);
+        }
         if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Furnace { face != 0 || slot != 1 || item.id == 325 } else { true }
     }
 
@@ -464,6 +500,8 @@ impl World {
             Some(BlockEntity::Chest(_)) => 1,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) | Some(BlockEntity::Furnace(_)) | Some(BlockEntity::Hopper(_)) => 2,
             Some(BlockEntity::BrewingStand(_)) | Some(BlockEntity::Beacon { .. }) => 2,
+            // `bp_jukebox_automation`: the jukebox is an inventory of one slot
+            Some(BlockEntity::RecordPlayer(_)) if self.jukebox_auto_on() => 2,
             _ => 0,
         };
         let found = match kind {
@@ -820,6 +858,10 @@ impl World {
     fn hopper_pull_slot(&mut self, me: &Inv, src: &Inv, slot: usize) -> bool {
         let Some(stack) = self.inv_get(src, slot) else { return false };
         if !self.can_pull(src, &stack, slot, 0) {
+            return false;
+        }
+        // (a jukebox's disc goes back in with a song start: the hopper must have a free slot before it leaves)
+        if src.len() == 1 && self.inv_kind(src[0]) == Kind::Jukebox && !(0..self.inv_size(me)).any(|s| self.inv_get(me, s).is_none()) {
             return false;
         }
         let copy = stack.copy();
