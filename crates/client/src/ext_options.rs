@@ -1018,7 +1018,7 @@ mod tests {
             directional_music: true,
             bed_chat_history: false,
             craft_shift_into_grid: false,
-            craft_shift_into_inv_grid: false,
+            craft_shift_into_inv_grid: true,
             stats_per_world: false,
             modern_stats_screen: false,
             share_skin: false,
