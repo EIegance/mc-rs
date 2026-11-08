@@ -498,7 +498,7 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
         .stack_size(64 << 20)
         .spawn(|| {
             let mut counts = Vec::new();
-            for (hole, ask) in [(false, true), (true, false), (true, true)] {
+            for (hole, ask) in [(false, true), (true, false), (true, true), (false, false)] {
                 let tmp = tempfile::tempdir().unwrap();
                 let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
                 g.remote.deep_view_force = Some(ask);
@@ -543,6 +543,7 @@ fn an_opening_through_the_bedrock_sends_the_deep_under_it_to_a_client_that_asked
                 g.finish();
             }
             // (no opening: asking changes nothing - the same band packets as a client that did not ask)
+            assert_eq!(counts[0], counts[3], "no opening, no extra band packet: {counts:?}");
             assert!(counts[2] > counts[0], "the opening cost its sections: {counts:?}");
             assert!(counts[2] - counts[1] <= 27, "a few packets: the sections under the opening, {counts:?}");
         })
