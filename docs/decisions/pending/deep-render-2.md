@@ -23,3 +23,12 @@
   Same meshes, fewer re-meshes; no setting.
 * Not changed: block / light changes of the Deep, the settle logic, the fill budget. Meshing every section of a far Deep that nobody can see (cave
   culling would hide it) is still done once each; skipping those would pop when the view opens, not done.
+
+## Deep fall (user's recording "Deep fall chunk rendering", 0.7.3)
+* The recording (10 s at y -85..-99 after the fall): exactly 8 `BandSections` packets in every busy tick, 707 in 10 s, still arriving after the landing:
+  the far ring (up to ~1700 columns at view 20) went out at `COLUMNS_PER_TICK` = 8, 10 s at 20 TPS and twice that under load, the far Deep empty fog meanwhile.
+* Fix (`proto2_net.rs`): a player down in the Deep or falling into it (>= 1.5 blocks a tick between passes, under y 80) gets 16 columns a tick, and the far ring
+  starts with the fall (`wanted_fall`), not at y -16. Numbers (client test `a_fast_fall_into_the_deep_has_the_far_deep_sooner`, view 8, 4 blocks/tick fall
+  80 -> -60): ticks after the landing until 285 of 289 columns have the Deep: before 35, now 17 (view 20: ~210 -> ~105 ticks). Cost: the Deep of a
+  jumper off a cliff (>= 1.5 blocks/tick under y 80) is sent in a burst and dropped again above y 16; the server reads/generates 16 Deep columns a tick
+  while it lasts (the per-column cost was not measured on a loaded server: if the tick time shows it, lower `DEEP_COLUMNS_PER_TICK`).

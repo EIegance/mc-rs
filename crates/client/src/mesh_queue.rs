@@ -1440,7 +1440,7 @@ impl MeshQueue {
             while i < 40 && mask >> i & 1 != 0 {
                 i += 1;
             }
-            let (lo, hi) = ((start as i32 - 8) * 16, (i as i32 - 8) * 16 - 1);
+            let (lo, hi) = ((start - 8) * 16, (i - 8) * 16 - 1);
             self.notify_region((x0, lo, z0), (x0 + 15, hi, z0 + 15));
         }
     }
