@@ -20,6 +20,9 @@ else every entity is drawn as before. No pool under 8 logical cores (`MC_ENTITY_
 
 **Decisions.** (1) Default **on**: the picture is byte-identical (gate `entity_par_diff.py`: 5 scenes x 60 cameras, 3 445 recordings) and the frame thread's CPU drops
 (user's identical-perf rule). But on this PC the frame time is the emulator thread's and rose ~0-8 % (workers on hyper-threading siblings): your call whether it stays on.
+(1b) On the GCP VM (16 vCPU at load 70, lavapipe: no spare cores) the farm's `entities` span got WORSE (1.7 -> 2.3-2.4 ms, `farm_repro.py vm2*`): workers that do not
+get a core stall the frame's thread. A guard now switches the workers off for 240 frames after 3 frames in a row that waited > 150 us for them (`STRIKES` / `COOLDOWN`);
+the VM number above is with it. A machine whose cores are busy is the case to watch; turn `entity_parallel` off there.
 (2) 2 workers, 8+ logical cores: 4 workers were slower than 2 on the frame's thread (-36 % vs -39 % entities ms) and on the emulator's. (3) One mesh table
 (`SHARED_LISTS`) for all threads; meshes are still made by the frame's thread only. (4) Workers pose their own models (thread-local `Renderers`): sound because a skip-safe
 renderer sets every pose from the entity. (5) `emu_tag` has a per-thread tag so workers do not move the profile's global one. (6) `Game::raw_brightness` is now

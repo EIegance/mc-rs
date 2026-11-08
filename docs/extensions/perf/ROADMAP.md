@@ -166,7 +166,8 @@ Picture gate `MC_GFX_DIFF=entity_parallel` (`tools/scripts/entity_par_diff.py`, 
 frames byte-identical. PC (Ryzen 9 5950X, RTX 4060 Ti, 1280x720, fancy graphics, `entity_par_bench.py`, scenes `par_near_N`: N mobs within 16 blocks, 5 interleaved
 rounds, medians, main thread): entities 50 mobs 0.159 -> 0.103 ms, 150: 0.419 -> 0.251, 360: 0.909 -> 0.564 (-35..-40 %); main cpu 0.386 -> 0.334, 0.690 -> 0.543,
 1.203 -> 0.941. The frame time is the emulator thread's in these scenes and did not drop (0.709 -> 0.699, 1.128 -> 1.155, 1.595 -> 1.727 ms: the workers' hyper-threading
-siblings cost it ~5 %); a frame that is main-thread bound gains the main-cpu difference.
+siblings cost it ~5 %); a frame that is main-thread bound gains the main-cpu difference. On the contended GCP VM (no spare cores) it is slower (1.7 -> 2.3 ms; a guard
+switches the workers off while they wait long).
 
 ### C9 - Self-checks on a rotating sample (S, **user decision**)
 **What.** RENDER-AUDIT's `judge_handle` over every listed id each pass (15 % of the render thread at RD 32), the section
