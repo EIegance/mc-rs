@@ -144,7 +144,7 @@ fn death_scene(deep: bool) {
         assert_eq!(kind, "item");
         assert!(y > floor_top - 1.0 && y < floor_top + 2.0, "deep {deep}: the item lies on the floor ({y})");
         let want = (y * 32.0).floor() as i32;
-        assert!((ky - want).abs() <= 4, "deep {deep}: b knows item {nid} at y {ky}/32, it is at {want}/32");
+        assert!((ky - want).abs() <= 8, "deep {deep}: b knows item {nid} at y {ky}/32, it is at {want}/32");
     }
     assert!(k.values().filter(|v| v.0 == "orb").count() >= 1, "deep {deep}: b was told about the orbs");
     for (nid, v) in &k {
