@@ -168,6 +168,12 @@ fn quantize_out(b: [f64; 6], step: f64) -> [f64; 6] {
     r
 }
 
+/// `MC_CULL_KEPT=off` (an A/B aid): the kept verdicts stand for one epoch only and a mob's box is proven as it is, as before CULL-FARM.
+fn kept_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("MC_CULL_KEPT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")))
+}
+
 /// The grid a mob's box is grown to for the kept proof (blocks).
 const QUANT_STEP: f64 = 0.5;
 /// Plane probes and cells a coarse (kept) proof of a mob may cost: it is made once and read for as long as the mob stays within the box, so it can afford
@@ -621,7 +627,7 @@ impl<'a> Query<'a> {
             ent_cheap: false,
             ent_memo: None,
             ent_begun: Cell::new(false),
-            win: src.window_epoch(),
+            win: src.window_epoch().filter(|_| kept_on()),
             recording: Cell::new(false),
             rec: Default::default(),
             exact_left: Cell::new(EXACT_PER_FRAME),
@@ -783,7 +789,7 @@ impl<'a> Query<'a> {
     /// gets its exact proof only for [`EXACT_PER_FRAME`] of them a frame, the rest are drawn. Without a memo (a source without an epoch, or `be_cheap_culling`
     /// off) it is [`Query::entity_proof`].
     fn mover_proof(&self, b: [f64; 6]) -> bool {
-        if !self.ent_cheap || self.ent_memo.is_none() {
+        if !self.ent_cheap || self.ent_memo.is_none() || !kept_on() {
             return self.entity_proof(b);
         }
         if self.entity_proof_with(quantize_out(b, QUANT_STEP), QUANT_BUDGET) {
@@ -2048,18 +2054,21 @@ mod tests {
         src.win.set(src.win.get() + 1);
         assert!(!hides(&src, under));
         assert!(src.lookups.get() > seen);
-        // the mobs' proofs are kept the same way
+        // the mobs' proofs are kept the same way (one query is one frame: a verdict not asked for two frames is dropped)
         let mut src = Versioned::new(true, 92_000);
         let (b, far) = (bx(12.0, 5.0, 14.0, 1.0), bx(12.0, 15.0, 14.0, 1.0));
-        let ent = |src: &Versioned, b| Query::new(src, EYE).with_ent_cheap(true).entity_proof(b);
-        assert!(ent(&src, b) && !ent(&src, far));
+        let ent = |src: &Versioned| {
+            let q = Query::new(src, EYE).with_ent_cheap(true);
+            (q.entity_proof(b), q.entity_proof(far))
+        };
+        assert_eq!(ent(&src), (true, false));
         let proven = src.lookups.get();
         src.remesh((-3, 0, 2), true);
-        assert!(ent(&src, b) && !ent(&src, far));
+        assert_eq!(ent(&src), (true, false));
         assert_eq!(src.lookups.get(), proven, "read, not proven");
         src.grid.0.remove(&(0, 0, 0));
         src.remesh((0, 0, 0), true);
-        assert!(!ent(&src, b));
+        assert_eq!(ent(&src), (false, false));
         assert!(src.lookups.get() > proven);
     }
 
