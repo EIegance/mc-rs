@@ -46,12 +46,18 @@ pub enum Feature {
     WitchSpawn,
     /// Client-only (`bp_beacon_tint`, live): stained glass and panes in a beacon's column tint the beam above them, each averaging its colour with the beam's.
     BeaconTint,
+    /// Server-only (`bp_jukebox_automation`): a playing jukebox gives redstone power 15 until its song ends, hoppers and droppers put a disc into an empty
+    /// jukebox, and a hopper below takes the disc out once the song is over.
+    JukeboxAutomation,
+    /// Client-only (`bp_jukebox_multi`, live): every jukebox keeps its own record stream, so several play at once (vanilla has one stream that the
+    /// newest record takes over).
+    JukeboxMulti,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill, bed wood and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 37] = [
+const TABLE: [(Feature, &str, Option<u8>); 39] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -89,6 +95,8 @@ const TABLE: [(Feature, &str, Option<u8>); 37] = [
     (Feature::BedWood, "bp_bed_wood", Some(22)),
     (Feature::WitchSpawn, "bp_witch_spawn", None),
     (Feature::BeaconTint, "bp_beacon_tint", None),
+    (Feature::JukeboxAutomation, "bp_jukebox_automation", None),
+    (Feature::JukeboxMulti, "bp_jukebox_multi", None),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -102,10 +110,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 37] = {
-        let mut all = [Feature::GhastAim; 37];
+    pub const ALL: [Feature; 39] = {
+        let mut all = [Feature::GhastAim; 39];
         let mut i = 0;
-        while i < 37 {
+        while i < 39 {
             all[i] = TABLE[i].0;
             i += 1;
         }

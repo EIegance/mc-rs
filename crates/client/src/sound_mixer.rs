@@ -4,8 +4,8 @@
 //! (playback speed), a volume, and the listener's position and orientation; streams (music, records) play beside the
 //! sound effects. Sound files stay the user's own (never committed).
 
-use crate::sound::{Kind, Listener, NewVoice, Output};
-use std::collections::HashMap;
+use crate::sound::{Kind, Listener, NewVoice, Output, RecKey};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::audio_stats::MixerStats;
 use std::sync::atomic::Ordering::Relaxed;
@@ -45,11 +45,15 @@ struct Voice {
     fresh: bool,
     /// Stopped: the gain falls to 0 over the ramp, then the voice goes (a cut mid-waveform is a click).
     stopping: bool,
+    /// JUKEBOX-MULTI: the jukebox a record stream belongs to (`None`: the one vanilla record stream, music, a sound effect).
+    rec: Option<RecKey>,
+    /// JUKEBOX-MULTI: a record beyond the nearest few is silent but goes on (its position advances, so it is in step when it comes near).
+    muted: bool,
 }
 
 impl Voice {
     fn new(key: Option<i32>, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> Self {
-        Self { key, kind, data, pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false }
+        Self { key, kind, data, pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false, rec: None, muted: false }
     }
 }
 
@@ -66,6 +70,11 @@ struct State {
     /// Bumped by every stop of a kind: a stream whose decoding started before the stop is not played when it is ready (CUSTOM-ART: a disc ejected while it
     /// still decodes stays silent).
     stopped: [u32; 3],
+    /// JUKEBOX-MULTI: the record streams being decoded, by jukebox, with the number of the request (a stream whose request was replaced or stopped is not played
+    /// when it is ready), the counter of the requests, and the jukeboxes whose record is muted.
+    rec_pending: HashMap<RecKey, u32>,
+    rec_ctr: u32,
+    rec_muted: HashSet<RecKey>,
     /// `SoundEngine.pause()`: the looping sources hold still.
     loops_paused: bool,
     /// VOICE: the streaming sources (other players' voices, the mic test) and the one small reverb they share.
@@ -189,7 +198,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate, stats: Default::default() })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate, stats: Default::default() })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -215,6 +224,73 @@ impl Mixer {
         let mut v = Voice::new(None, kind, data, pitch, gain, spatial);
         v.pos = pos;
         s.voices.push(v);
+    }
+
+    /// JUKEBOX-MULTI: a record is asked for at jukebox `key`: the one that played there fades out; the number to give back to [`Mixer::add_record_at`].
+    fn request_record(&self, key: RecKey) -> u32 {
+        let mut s = self.state.lock().unwrap();
+        s.rec_ctr = s.rec_ctr.wrapping_add(1);
+        let n = s.rec_ctr;
+        for v in s.voices.iter_mut().filter(|v| v.rec == Some(key)) {
+            v.stopping = true;
+        }
+        s.rec_pending.insert(key, n);
+        n
+    }
+
+    /// JUKEBOX-MULTI: a record that finished decoding, played from `start` seconds in unless its request was replaced or stopped since.
+    #[allow(clippy::too_many_arguments)]
+    fn add_record_at(&self, key: RecKey, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, request: u32) {
+        let mut s = self.state.lock().unwrap();
+        if s.rec_pending.get(&key) != Some(&request) {
+            return;
+        }
+        s.rec_pending.remove(&key);
+        let frames = data.data.len() / data.channels.max(1);
+        let pos = start * data.rate as f64;
+        if pos >= frames as f64 {
+            return;
+        }
+        let mut v = Voice::new(None, Kind::Record, data, pitch, gain, spatial);
+        v.pos = pos;
+        v.rec = Some(key);
+        v.muted = s.rec_muted.contains(&key);
+        s.voices.push(v);
+    }
+
+    /// JUKEBOX-MULTI: the record of jukebox `key` stops (fades out); one still decoding is dropped.
+    fn stop_record_at(&self, key: RecKey) {
+        let mut s = self.state.lock().unwrap();
+        s.rec_pending.remove(&key);
+        s.rec_muted.remove(&key);
+        for v in s.voices.iter_mut().filter(|v| v.rec == Some(key)) {
+            v.stopping = true;
+        }
+    }
+
+    /// JUKEBOX-MULTI: whether the record of jukebox `key` plays or is on its way.
+    fn record_at_playing(&self, key: RecKey) -> bool {
+        let s = self.state.lock().unwrap();
+        s.rec_pending.contains_key(&key) || s.voices.iter().any(|v| v.rec == Some(key) && !v.stopping)
+    }
+
+    /// JUKEBOX-MULTI: silences (or restores) the record of jukebox `key`; it goes on in the background.
+    fn mute_record_at(&self, key: RecKey, muted: bool) {
+        let mut s = self.state.lock().unwrap();
+        if muted {
+            s.rec_muted.insert(key);
+        } else {
+            s.rec_muted.remove(&key);
+        }
+        for v in s.voices.iter_mut().filter(|v| v.rec == Some(key)) {
+            v.muted = muted;
+        }
+    }
+
+    fn set_record_gain_at(&self, key: RecKey, gain: f32) {
+        for v in self.state.lock().unwrap().voices.iter_mut().filter(|v| v.rec == Some(key) && !v.stopping) {
+            v.gain = gain;
+        }
     }
 
     fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
@@ -464,7 +540,7 @@ impl Mixer {
             // (DIRECTIONAL-MUSIC: a placed stereo record is one mono source at the jukebox)
             let downmix = directional && v.kind == Kind::Record && v.spatial.is_some() && v.data.channels >= 2;
             let (gl, gr) = voice_gains(v.spatial, v.gain, v.data.channels, downmix, &l);
-            let (gl, gr) = if v.stopping { (0.0, 0.0) } else { (gl, gr) };
+            let (gl, gr) = if v.stopping || v.muted { (0.0, 0.0) } else { (gl, gr) };
             if v.fresh {
                 v.cur = (gl, gr);
                 v.fresh = false;
@@ -479,6 +555,14 @@ impl Mixer {
                 v.cur.1 += (gr - v.cur.1).clamp(-max_move, max_move);
                 if v.stopping && v.cur == (0.0, 0.0) {
                     return false;
+                }
+                if v.muted && v.cur == (0.0, 0.0) {
+                    // (a muted record: only its place in the song moves on)
+                    v.pos += step;
+                    if v.pos as usize + 1 >= frames {
+                        return false;
+                    }
+                    continue;
                 }
                 if v.key.is_some() && frames > 1 && v.pos >= (frames - 1) as f64 {
                     v.pos -= (frames - 1) as f64;
@@ -660,6 +744,8 @@ impl Output for MixerOutput {
             let mut s = self.mixer.state.lock().unwrap();
             s.voices.clear();
             s.pending = Default::default();
+            s.rec_pending.clear();
+            s.rec_muted.clear();
         }
         self.cache.clear();
         self.packs = packs;
@@ -711,13 +797,17 @@ impl Output for MixerOutput {
 
     fn playing(&self, kind: Kind) -> bool {
         let s = self.mixer.state.lock().unwrap();
-        s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind && !v.stopping)
+        s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind && !v.stopping) || (kind == Kind::Record && !s.rec_pending.is_empty())
     }
 
     fn stop(&mut self, kind: Kind) {
         let mut s = self.mixer.state.lock().unwrap();
         for v in s.voices.iter_mut().filter(|v| v.kind == kind) {
             v.stopping = true;
+        }
+        if kind == Kind::Record {
+            s.rec_pending.clear();
+            s.rec_muted.clear();
         }
         s.pending[kind_index(kind)] = false;
         s.stopped[kind_index(kind)] = s.stopped[kind_index(kind)].wrapping_add(1);
@@ -735,6 +825,39 @@ impl Output for MixerOutput {
 
     fn set_directional_records(&mut self, on: bool) {
         self.mixer.state.lock().unwrap().directional_records = on;
+    }
+
+    fn play_record_at(&mut self, key: RecKey, v: NewVoice) {
+        let request = self.mixer.request_record(key);
+        let mixer = self.mixer.clone();
+        let (root, packs, rel) = (self.root.clone(), self.packs.clone(), v.file.clone());
+        let asked = std::time::Instant::now();
+        std::thread::spawn(move || match read_sound(&root, &packs, &rel).and_then(|b| decode_ogg(&b)) {
+            Ok(d) => {
+                let start = if v.start > 0.0 { v.start + asked.elapsed().as_secs_f64() } else { 0.0 };
+                mixer.add_record_at(key, Arc::new(d), v.pitch, v.gain, v.spatial, start, request)
+            }
+            Err(e) => {
+                eprintln!("record {rel}: {e}");
+                mixer.stop_record_at(key);
+            }
+        });
+    }
+
+    fn stop_record_at(&mut self, key: RecKey) {
+        self.mixer.stop_record_at(key);
+    }
+
+    fn record_at_playing(&self, key: RecKey) -> bool {
+        self.mixer.record_at_playing(key)
+    }
+
+    fn mute_record_at(&mut self, key: RecKey, muted: bool) {
+        self.mixer.mute_record_at(key, muted);
+    }
+
+    fn set_record_gain_at(&mut self, key: RecKey, gain: f32) {
+        self.mixer.set_record_gain_at(key, gain);
     }
 
     fn sfx_voices(&self) -> usize {
@@ -1088,6 +1211,92 @@ mod tests {
         assert!(d.rate >= 8000 && d.channels >= 1 && d.data.len() > 100);
         assert!(d.data.iter().any(|&s| s.abs() > 100), "not silence");
     }
+    // ---- JUKEBOX-MULTI
+
+    fn keyed(o: &MixerOutput, key: RecKey, data: Arc<Decoded>, start: f64) {
+        let request = o.mixer.request_record(key);
+        o.mixer.add_record_at(key, data, 1.0, 1.0, Some(([0.0, 0.0, 0.0], 64.0)), start, request);
+    }
+
+    /// Two jukeboxes play at once and are heard together; stopping one fades that one out and leaves the other.
+    #[test]
+    fn two_records_play_together_and_one_stops_alone() {
+        let o = output();
+        keyed(&o, (0, 64, 0), sine(8000), 0.0);
+        keyed(&o, (5, 64, 0), sine(8000), 0.0);
+        assert!(o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)) && o.playing(Kind::Record));
+        mix(&o, 2000);
+        let both = mix(&o, 100);
+        o.mixer.stop_record_at((0, 64, 0));
+        assert!(!o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)));
+        mix(&o, 2000);
+        assert_eq!(o.mixer.state.lock().unwrap().voices.len(), 1, "the stopped one is gone after its ramp");
+        let one = mix(&o, 100);
+        let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak(&both) > 1.7 * peak(&one), "two voices were louder than one ({} vs {})", peak(&both), peak(&one));
+    }
+
+    /// A record asked for again at a jukebox replaces the one there (which fades), and a decode that was replaced or stopped before it finished plays nothing.
+    #[test]
+    fn a_replaced_or_stopped_request_plays_nothing() {
+        let o = output();
+        let k = (1, 64, 1);
+        let old = o.mixer.request_record(k);
+        let new = o.mixer.request_record(k);
+        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, old);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "the old request was replaced");
+        assert!(o.record_at_playing(k), "the new one is on its way");
+        o.mixer.stop_record_at(k);
+        o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, new);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty() && !o.record_at_playing(k), "stopped while decoding: silent");
+        // a playing one replaced by a new disc fades out beside the new voice
+        keyed(&o, k, sine(8000), 0.0);
+        keyed(&o, k, sine(8000), 0.0);
+        let st = o.mixer.state.lock().unwrap();
+        assert_eq!((st.voices.len(), st.voices.iter().filter(|v| v.stopping).count()), (2, 1));
+    }
+
+    /// A muted record is silent but moves on, so that it is in step when it sounds again; a record that starts after its jukebox was muted starts muted.
+    #[test]
+    fn a_muted_record_goes_on_silently() {
+        let o = output();
+        let k = (0, 64, 0);
+        keyed(&o, k, sine(8000), 0.0);
+        mix(&o, 2000);
+        let audible = mix(&o, 200);
+        assert!(audible.iter().any(|s| s.abs() > 0.01));
+        o.mixer.mute_record_at(k, true);
+        mix(&o, 2000);
+        let pos_before = o.mixer.state.lock().unwrap().voices[0].pos;
+        let silent = mix(&o, 2000);
+        assert!(silent.iter().all(|s| s.abs() < 1.0e-6), "muted: silence");
+        let pos_after = o.mixer.state.lock().unwrap().voices[0].pos;
+        assert!((pos_after - pos_before - 2000.0).abs() < 1.5, "its place in the song moved on by the frames played ({pos_before} -> {pos_after})");
+        o.mixer.mute_record_at(k, false);
+        mix(&o, 2000);
+        assert!(mix(&o, 200).iter().any(|s| s.abs() > 0.01), "audible again");
+        // a record that starts for a muted jukebox is muted from its first frame
+        let k2 = (9, 64, 9);
+        o.mixer.mute_record_at(k2, true);
+        o.mixer.state.lock().unwrap().rec_pending.insert(k2, 1);
+        o.mixer.add_record_at(k2, sine(8000), 1.0, 1.0, None, 0.0, 1);
+        assert!(o.mixer.state.lock().unwrap().voices.iter().any(|v| v.rec == Some(k2) && v.muted));
+    }
+
+    /// A muted record that reaches its end is dropped like any voice, and `stop(Kind::Record)` still ends every record, keyed ones too.
+    #[test]
+    fn stopping_the_record_kind_ends_the_keyed_streams_too() {
+        let o = output();
+        keyed(&o, (0, 64, 0), sine(8000), 0.0);
+        keyed(&o, (1, 64, 0), Arc::new(Decoded { rate: 48000, channels: 1, data: vec![1000; 100] }), 0.0);
+        o.mixer.mute_record_at((1, 64, 0), true);
+        mix(&o, 3000);
+        assert!(!o.record_at_playing((1, 64, 0)), "the muted short record ended while muted");
+        let mut o = o;
+        o.stop(Kind::Record);
+        assert!(!o.playing(Kind::Record) && !o.record_at_playing((0, 64, 0)));
+    }
+
 }
 
 /// RP1: a resource pack's sound replaces the assets folder's file of the same name (`Sounds.getSoundUrl` reads through the resource manager).
@@ -1389,4 +1598,5 @@ mod stream_tests {
             assert!(fill(&m, 300).iter().all(|v| (-1.0..=1.0).contains(v)));
         }
     }
+
 }

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 284 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 287 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -322,6 +322,8 @@ Every key of the settings registry: 284 rows on 8 pages, in registry order, one 
 | `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
+| `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
+| `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at once, each from its own place, instead of the newest stopping the others. |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |
 | `bp_post_mounts` | Buttons on Posts | `on` | on / off | - | Next world | - | Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs. |
 | `bp_pane_post` | Pane Posts | `on` | on / off | - | Next world | - | A glass pane or iron bar with nothing beside it is a thin post instead of a full cross. |

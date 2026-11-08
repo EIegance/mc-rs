@@ -237,6 +237,7 @@ impl World {
                 self.day_time += 1;
             }
         }
+        self.jukebox_play_tick();
         self.do_scheduled_ticks(false);
         self.tick_chunks();
         if self.server_relight {
