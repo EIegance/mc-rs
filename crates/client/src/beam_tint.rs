@@ -239,7 +239,8 @@ mod tests {
         // the scroll's cycle is 5 ticks, the angle's 1 / (0.0375 / 2pi) = 167.55 ticks: ticks 5 * 100_000_000 - 1000 apart share the scroll's phase
         let (_, v1) = phase(1000, 0.3);
         let (_, v2) = phase(500_000_000 + 1000, 0.3);
-        assert!((v1.rem_euclid(1.0) - v2.rem_euclid(1.0)).abs() < 1e-6, "{v1} {v2}");
+        // (the young world's V is vanilla's unwrapped f32 one, -100.06: its fraction is exact to about 1e-5)
+        assert!((v1.rem_euclid(1.0) - v2.rem_euclid(1.0)).abs() < 1e-4, "{v1} {v2}");
         let (_, w) = phase(F32_LIMIT - 1, 0.5);
         assert!(w.abs() < 1000.0);
     }
