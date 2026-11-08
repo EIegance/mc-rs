@@ -44,8 +44,10 @@ impl World {
     /// It also runs on the removed old item in the destination of an end portal ([`World::end_portal_tail`]; `(lx, ly, lz)` is then where
     /// `setPositionAndAngles` put it).
     pub(super) fn item_tick_rest(&mut self, it: &mut ItemEntity, lx: f64, ly: f64, lz: f64) {
-        // (int) casts truncate towards zero
-        let moved = lx as i32 != it.base.x as i32 || ly as i32 != it.base.y as i32 || lz as i32 != it.base.z as i32;
+        // (int) casts truncate towards zero (in a world with rows below 0 they floor: the cell an item at y -3.5 is in is -4, and a cast read
+        // the cell above it, so an item sinking through a block row below 0 was seen to change cells a row late; vanilla bounds: the cast)
+        let cell = |v: f64| if self.bounds.min_y < 0 { floor_d(v) } else { v as i32 };
+        let moved = cell(lx) != cell(it.base.x) || cell(ly) != cell(it.base.y) || cell(lz) != cell(it.base.z);
         if moved || it.base.ticks % 25 == 0 {
             if self.get_material(floor_d(it.base.x), floor_d(it.base.y), floor_d(it.base.z)) == Material::Lava {
                 it.base.velocity_y = 0.2f32 as f64;

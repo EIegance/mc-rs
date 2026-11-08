@@ -2771,6 +2771,16 @@ impl World {
         let mut h = if y > old { y } else { old };
         // (a world with a Deep: the walk goes on below 0 to the floor, where "nothing opaque" is 0 as in `update_column_height_after_write`)
         let lo = self.bounds.min_y;
+        while h > 0 && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
+            h -= 1;
+        }
+        if h == 0 && lo < 0 {
+            // (DEEP-ENTITIES: a column open down to the core band's floor goes on into the Deep, whose rows may still be the stored blob of a chunk that
+            // was loaded from disk - unparsed they read as air, the walk ran to the bottom and left 0: a beacon in the Deep under a hole through the
+            // bedrock lost the sky when a block over it was taken away. The band is made readable first, as any read of its rows does)
+            self.band_ready(cx, cz, crate::chunk_bands::Band::Deep);
+        }
+        let c = self.loaded(cx, cz);
         while h > lo && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
             h -= 1;
         }
@@ -3431,6 +3441,9 @@ mod dormant_tests;
 #[cfg(test)]
 #[path = "world/deep_hunt_tests.rs"]
 mod deep_hunt_tests;
+#[cfg(test)]
+#[path = "world/deep_entities_tests.rs"]
+mod deep_entities_tests;
 #[cfg(test)]
 #[path = "world/deep_portal_tests.rs"]
 mod deep_portal_tests;
