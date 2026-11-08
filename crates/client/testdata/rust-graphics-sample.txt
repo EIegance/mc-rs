@@ -95,6 +95,7 @@ animated_textures=off
 name_tags=off
 beacon_beam=off
 fps_overlay=on
+deep_view=off
 clouds_far=on
 clouds_far_distance=48
 clouds_far_fade=40

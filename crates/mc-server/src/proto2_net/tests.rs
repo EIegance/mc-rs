@@ -88,3 +88,44 @@ fn the_window_pass_visits_the_columns_nearest_first() {
     assert_eq!(ring3, 24);
     assert_eq!(columns_nearest_first(0, 0, 0), vec![(0, 0)]);
 }
+
+#[test]
+fn an_opening_in_the_bedrock_wants_the_deep_sections_under_it() {
+    // DEEP-EXPOSED-VIEW: a column with every cell over y 0 is closed; one cell under 0 opens it down to the section of the hole's floor and one more
+    let mut h = vec![5i32; 256];
+    assert_eq!(open_low_of(&h, -8), None);
+    assert_eq!(open_low_of(&[], -8), None);
+    h[37] = -12; // floor block at y -13: section -1; one more under it
+    assert_eq!(open_low_of(&h, -8), Some(-2));
+    h[200] = -40; // floor block at y -41: section -3, so down to -4
+    assert_eq!(open_low_of(&h, -8), Some(-4));
+    h[1] = -128; // the bottom of the world: never past the lowest section
+    assert_eq!(open_low_of(&h, -8), Some(-8));
+    h[1] = 0;
+    h[200] = 5;
+    h[37] = 5;
+    assert_eq!(open_low_of(&h, -8), None, "height 0 (nothing opaque down to the bottom) is vanilla's end of the walk, not an opening");
+    assert_eq!(open_bits(-2), bit(-1) | bit(-2));
+    assert_eq!(open_bits(-8).count_ones(), 8);
+    assert_eq!(open_bits(0), 0);
+}
+
+#[test]
+fn the_columns_round_an_open_one_share_its_depth() {
+    let mut open: HashMap<(i32, i32), i32> = HashMap::default();
+    assert_eq!(open_low_near(&open, 5, 5), None);
+    open.insert((5, 5), -3);
+    open.insert((7, 5), -6);
+    for (c, want) in [((5, 5), Some(-3)), ((4, 4), Some(-3)), ((6, 6), Some(-6)), ((6, 5), Some(-6)), ((4, 6), Some(-3)), ((3, 5), None), ((5, 7), None), ((8, 4), Some(-6))] {
+        assert_eq!(open_low_near(&open, c.0, c.1), want, "{c:?}");
+    }
+}
+
+#[test]
+fn the_deep_view_message_is_two_bytes_and_never_a_bounds_echo() {
+    // the flag message does not decode as bounds (and a server without it ignores it); the link says no until the client says yes
+    let msg = [p2::VERSION, p2::DEEP_VIEW_FLAG];
+    assert!(p2::decode_bounds(&msg).is_none());
+    assert!(p2::decode_bounds(&p2::encode_bounds(WorldBounds::TALL)).is_some());
+    assert!(!V2Link::default().deep_view);
+}
