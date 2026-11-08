@@ -458,13 +458,10 @@ fn the_height_of_a_column_open_into_the_deep_is_right_after_a_reload_and_a_block
             w.load_chunk(cx, cz);
         }
     }
-    // a stone slab at y 2 over the chunk with a hole at (8, 8), a beacon's pyramid and the beacon in the Deep under it, a block high over the hole
-    for x in 0..16 {
-        for z in 0..16 {
-            if (x, z) != (8, 8) {
-                w.set_block_with_metadata(x, 2, z, 1, 0, 2);
-            }
-        }
+    // the flat world's ground is 4 thick (bedrock, dirt, grass): a hole through it at (8, 8), a beacon's pyramid and the beacon in the Deep under it, a
+    // block high over the hole
+    for y in 0..8 {
+        w.set_block_with_metadata(8, y, 8, 0, 0, 3);
     }
     for x in 7..=9 {
         for z in 7..=9 {
