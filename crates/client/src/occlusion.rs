@@ -1163,7 +1163,9 @@ pub fn skip_safe(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         {
             (&m.base, &m.living)
         }
-        Entity::Bat(m) => (&m.base, &m.living),
+        // (a roosting bat sets the wings' `rotateAngleX` and the flying pose never resets it: the bats drawn after it keep it, so a skipped roosting bat would change
+        // them; a flying one sets everything it draws with and leaves that angle alone)
+        Entity::Bat(m) if !m.roosting => (&m.base, &m.living),
         // C4: item frames and paintings (nothing on fire, no shadow, no name: only the model draws)
         Entity::Hanging(h) => return !h.base.removed && !crate::entity_render::is_on_fire(e) && hanging_skip_safe(&h.kind),
         _ => return false,
@@ -2066,6 +2068,7 @@ mod tests {
             "player 10 64 10",
             "item 10 64 10 id=1 count=1",
             "pig 10 64 10 cname=Wilbur", // a name that may show through walls
+            "bat 10 64 10 roosting=1",   // leaves the wings' angle to the bats drawn after it (the occl_zoo screen)
         ] {
             assert!(!skip_safe(&entity(line), None), "{line} is never skipped");
         }
