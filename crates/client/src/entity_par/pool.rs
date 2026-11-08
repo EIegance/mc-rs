@@ -334,11 +334,20 @@ fn run(shared: &Shared, job: &Job, f: &FrameIn, emu: &Emu) -> bool {
     }
 }
 
+/// `MC_ENTITY_PAR_WAIT=1`, the picture gate's: a job is always made by a worker (never taken back, the guard against slow workers is off), so that every
+/// path of the renderer is compared.
+fn wait_mode() -> bool {
+    static WAIT: OnceLock<bool> = OnceLock::new();
+    *WAIT.get_or_init(|| std::env::var("MC_ENTITY_PAR_WAIT").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// What the frame's thread does with the workers in one `render_entities`.
 pub struct Frame {
     shared: Arc<Shared>,
     emu: Arc<Emu>,
     st: RefCell<St>,
+    /// Nanoseconds the frame's thread spent waiting for a worker that had a job (the guard against workers that do not get a core).
+    waited: Cell<u64>,
 }
 
 struct St {
@@ -354,6 +363,15 @@ struct St {
     replayed: u32,
     redone: u32,
 }
+
+/// Frames in a row in which the frame's thread waited long for the workers, and frames left in which they are not used: a machine whose cores are busy with
+/// other work (the workers are descheduled with a job in their hands) is faster without them.
+static STRIKES: AtomicU32 = AtomicU32::new(0);
+static COOLDOWN: AtomicU32 = AtomicU32::new(0);
+/// A frame that waited this long (ns) for its workers is a strike; this many in a row switch them off for [`COOLDOWN_FRAMES`].
+const WAIT_LIMIT_NS: u64 = 150_000;
+const STRIKE_LIMIT: u32 = 3;
+const COOLDOWN_FRAMES: u32 = 240;
 
 /// The number of entities of the last frame the workers could draw.
 static PREV_ELIGIBLE: AtomicU32 = AtomicU32::new(0);
@@ -394,9 +412,13 @@ impl Frame {
         // (workers that went to sleep since the last frame wake now, one wake-up for all of them, before the first job)
         shared.wake_all();
         let min = std::env::var("MC_ENTITY_PAR_MIN").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(MIN_JOBS);
-        let active = PREV_ELIGIBLE.load(Ordering::Relaxed) >= min;
+        let cooling = COOLDOWN.load(Ordering::Relaxed) > 0;
+        if cooling {
+            COOLDOWN.fetch_sub(1, Ordering::Relaxed);
+        }
+        let active = !cooling && PREV_ELIGIBLE.load(Ordering::Relaxed) >= min;
         let spare = if active { std::mem::take(&mut *shared.free.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() };
-        Some(Frame { shared: Arc::clone(shared), emu, st: RefCell::new(St { pending: VecDeque::new(), spare, active, eligible: 0, target: setup.target, submitted: 0, replayed: 0, redone: 0 }) })
+        Some(Frame { shared: Arc::clone(shared), emu, st: RefCell::new(St { pending: VecDeque::new(), spare, active, eligible: 0, target: setup.target, submitted: 0, replayed: 0, redone: 0 }), waited: Cell::new(0) })
     }
 
     /// Hands the entity to a worker, if one may draw it (true: it is drawn here, in this order: when its recording is queued, which is soon after a worker
@@ -468,19 +490,23 @@ impl Frame {
 
     /// Whether the job's recording is whole: waits for the worker that has it; a job no worker has started is taken back (false).
     fn wait(&self, job: &Job) -> bool {
-        // (`MC_ENTITY_PAR_WAIT=1`, the picture gate's: a job is always made by a worker, so that every path of the renderer is compared)
-        static WAIT: OnceLock<bool> = OnceLock::new();
-        if !*WAIT.get_or_init(|| std::env::var("MC_ENTITY_PAR_WAIT").is_ok_and(|v| v.trim() == "1"))
+        if !wait_mode()
             && job.state.compare_exchange(QUEUED, TAKEN, Ordering::AcqRel, Ordering::Acquire).is_ok()
         {
             return false;
         }
         let mut n = 0u32;
+        let mut since = None;
         loop {
             match job.state.load(Ordering::Acquire) {
-                DONE => return true,
-                FAILED | TAKEN => return false,
+                DONE | FAILED | TAKEN => {
+                    if let Some(t) = since {
+                        self.waited.set(self.waited.get() + Instant::elapsed(&t).as_nanos() as u64);
+                    }
+                    return job.state.load(Ordering::Acquire) == DONE;
+                }
                 state => {
+                    since.get_or_insert_with(Instant::now);
                     n += 1;
                     if n.is_multiple_of(2000) && state == QUEUED {
                         // (every worker went to sleep before this job came: a wake-up)
@@ -531,6 +557,17 @@ impl Drop for Frame {
             st.spare.push(job);
         }
         PREV_ELIGIBLE.store(st.eligible, Ordering::Relaxed);
+        if st.submitted > 0 && !wait_mode() {
+            if self.waited.get() > WAIT_LIMIT_NS {
+                if STRIKES.fetch_add(1, Ordering::Relaxed) + 1 >= STRIKE_LIMIT {
+                    STRIKES.store(0, Ordering::Relaxed);
+                    COOLDOWN.store(COOLDOWN_FRAMES, Ordering::Relaxed);
+                }
+            } else {
+                STRIKES.store(0, Ordering::Relaxed);
+            }
+        }
+        crate::frame_log::count("#par_wait_us", self.waited.get() / 1000);
         SUBMITTED.fetch_add(u64::from(st.submitted), Ordering::Relaxed);
         REPLAYED.fetch_add(u64::from(st.replayed), Ordering::Relaxed);
         REDONE.fetch_add(u64::from(st.redone), Ordering::Relaxed);
