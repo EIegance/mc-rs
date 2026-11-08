@@ -77,14 +77,14 @@ pub struct Memo {
 pub fn key_of(head: &[[i32; 4]], raw: &[u8]) -> u64 {
     const K: [u64; 4] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9, 0x27D4_EB2F_1656_67C5];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0, 0x082E_FA98_EC4E_6C89];
-    let mut chunks = raw.chunks_exact(32);
-    for c in &mut chunks {
+    let (blocks, rest) = raw.as_chunks::<32>();
+    for c in blocks {
         for (i, h) in h.iter_mut().enumerate() {
             let w = u64::from_le_bytes(c[i * 8..i * 8 + 8].try_into().unwrap());
             *h = (*h ^ w).wrapping_mul(K[i]).rotate_left(31);
         }
     }
-    for (i, &b) in chunks.remainder().iter().enumerate() {
+    for (i, &b) in rest.iter().enumerate() {
         h[i & 3] = (h[i & 3] ^ b as u64).wrapping_mul(K[i & 3]).rotate_left(13);
     }
     for (i, v) in head.iter().enumerate() {
@@ -177,7 +177,7 @@ impl Memo {
         self.bytes -= freed;
         if self.bytes > CAP_BYTES {
             let mut order: Vec<(i32, u64)> = self.map.iter().map(|(&k, e)| (tick.wrapping_sub(e.last), k)).collect();
-            order.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            order.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
             for (_, k) in order {
                 if self.bytes <= CAP_BYTES {
                     break;
