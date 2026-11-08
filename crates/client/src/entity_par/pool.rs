@@ -366,6 +366,7 @@ impl Frame {
         if !st.active {
             return false;
         }
+        let _t = Instant::now();
         let job = st.spare.pop().unwrap_or_else(|| Box::new(Job::new()));
         job.e.set(e as *const Entity);
         job.light.set(light);
@@ -375,6 +376,7 @@ impl Frame {
         st.submitted += 1;
         drop(st);
         self.shared.submit(p);
+        crate::frame_log::count("#par_offer_ns", _t.elapsed().as_nanos() as u64);
         true
     }
 
@@ -393,12 +395,18 @@ impl Frame {
         for job in jobs {
             // SAFETY: the job's entity lives as long as the frame
             let e = unsafe { &*job.e.get() };
-            if self.wait(&job) {
+            let t0 = Instant::now();
+            let ok = self.wait(&job);
+            let t1 = Instant::now();
+            crate::frame_log::count("#par_wait_ns", t1.duration_since(t0).as_nanos() as u64);
+            if ok {
                 self.replay(&job, e, ctx, view);
                 replayed += 1;
+                crate::frame_log::count("#par_replay_ns", t1.elapsed().as_nanos() as u64);
             } else {
                 crate::entity_render::render_entity(ctx, e, view);
                 redone += 1;
+                crate::frame_log::count("#par_redo_ns", t1.elapsed().as_nanos() as u64);
             }
             spare.push(job);
         }
