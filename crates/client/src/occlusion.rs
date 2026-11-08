@@ -92,8 +92,11 @@ struct Kept {
     hidden: bool,
     /// `Source::mask_epoch` at the proof, or when the deps were last checked and held.
     any: u64,
-    deps: Box<[((i32, i32, i32), u64)]>,
+    deps: Box<[Dep]>,
 }
+
+/// A section the proof read and its [`Source::section_version`] then.
+type Dep = ((i32, i32, i32), u64);
 
 /// The block entities' line-of-sight verdicts for one eye and one window ([`Source::window_epoch`], or [`Source::mask_epoch`] for a source without one).
 struct BeMemo {
@@ -1960,7 +1963,6 @@ mod tests {
                     mobs.iter().map(|m| q.verdict(m, 0.5, None)).collect()
                 };
                 let full = verdicts(&plain, false);
-                let cheap = verdicts(&plain, true);
                 let memo = verdicts(&src, true);
                 // (CULL-FARM: with a memo a mob's box is proven as the coarse box round it, so the memo's answers are no longer the cheap proofs': they are never
                 // more hidden than the full proof's either, and a second frame reads what the first one made)
