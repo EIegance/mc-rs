@@ -613,8 +613,8 @@ fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_
                 }
             }
             assert!(last.iter().all(|l| l.is_some()), "the client knew all four");
-            for k in 1..4 {
-                assert!(last[k].unwrap() < -58.0 && last[k].unwrap() > -60.0, "item {k} lies on the platform: {:?}", last[k]);
+            for (k, l) in last.iter().enumerate().skip(1) {
+                assert!(l.unwrap() < -58.0 && l.unwrap() > -60.0, "item {k} lies on the platform: {l:?}");
             }
             g.finish();
         })
