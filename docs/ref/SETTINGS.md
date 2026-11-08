@@ -322,6 +322,8 @@ Every key of the settings registry: 287 rows on 8 pages, in registry order, one 
 | `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
+| `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
+| `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at once, each from its own place, instead of the newest stopping the others. |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |
 | `bp_post_mounts` | Buttons on Posts | `on` | on / off | - | Next world | - | Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs. |
 | `bp_pane_post` | Pane Posts | `on` | on / off | - | Next world | - | A glass pane or iron bar with nothing beside it is a thin post instead of a full cross. |
@@ -332,8 +334,6 @@ Every key of the settings registry: 287 rows on 8 pages, in registry order, one 
 | `bp_sponge` | Modern Sponges | `on` | on / off | - | Next world | - | Sponges soak up water around them and turn wet; a furnace or the Nether dries them. |
 | `bp_dust_dots` | Redstone Dust Dots | `on` | on / off | - | Next world | - | Right-click a lone redstone dust to switch it between a dot, which powers only down, and a cross. |
 | **Gameplay** | | | | | | | |
-| `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power 15 until its song ends; hoppers and droppers put a disc into an empty jukebox, and a hopper below takes it out once the song is over. |
-| `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at the same time, each from its own place; vanilla stops the record that was playing when another starts. |
 | `bp_more_stats` | More Statistics | `on` | on / off | - | Next world | - | Counts items picked up and dropped, mobs killed, and the modern general statistics. |
 | `bp_tempt` | Animals Follow Food | `on` | on / off | - | Next world | - | Animals follow a wider range of foods, as in modern Minecraft. |
 | `bp_arrow_momentum` | Arrow Momentum | `on` | on / off | - | Next world | - | An arrow keeps the shooter's own movement, so shooting while running hits harder. |

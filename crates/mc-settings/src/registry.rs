@@ -1110,13 +1110,13 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_witch_sounds", BackportFixes, "Witch Sounds", "Witches make their idle, hurt and death sounds; 1.6.4 has no sound files for them.")
         .apply(Live)
         .at(U::Backports, "Fixes"),
-    bp("bp_jukebox_automation", BackportGameplay, "Jukebox Automation", "A playing jukebox gives redstone power 15 until its song ends; hoppers and droppers put a disc into an empty jukebox, and a hopper below takes it out once the song is over.")
+    bp("bp_jukebox_automation", BackportBuilding, "Jukebox Automation", "A playing jukebox gives redstone power, and hoppers and droppers load and unload it.")
         .integrated("bp-jukebox-automation")
-        .at(U::Backports, "Gameplay"),
+        .at(U::Backports, "Building"),
     // (client only: every jukebox gets its own sound stream)
-    bp("bp_jukebox_multi", BackportGameplay, "Several Jukeboxes", "Several jukeboxes can play at the same time, each from its own place; vanilla stops the record that was playing when another starts.")
+    bp("bp_jukebox_multi", BackportBuilding, "Several Jukeboxes", "Several jukeboxes can play at once, each from its own place, instead of the newest stopping the others.")
         .apply(Live)
-        .at(U::Backports, "Gameplay"),
+        .at(U::Backports, "Building"),
     bp("bp_witch_spawn", BackportFixes, "Witch Spawns", "Witches spawn in the overworld as an uncommon hostile mob, as in modern Minecraft.")
         .integrated("bp-witch-spawn")
         .at(U::Backports, "Fixes"),

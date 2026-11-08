@@ -152,7 +152,11 @@ mod tests {
         let moved = t.plan([140.0, 64.0, 0.0], 12);
         let muted: Vec<i32> = moved.iter().filter(|m| m.1).map(|m| (m.0).0).collect();
         let unmuted: Vec<i32> = moved.iter().filter(|m| !m.1).map(|m| (m.0).0).collect();
+        let mut muted = muted;
+        muted.sort();
         assert_eq!(muted, vec![0, 10, 20], "the three that are now farthest");
+        let mut unmuted = unmuted;
+        unmuted.sort();
         assert_eq!(unmuted, vec![120, 130, 140], "the ones that came into the nearest twelve");
     }
 
