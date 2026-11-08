@@ -31,19 +31,42 @@ the code and checked on the buried-farm repro (`tools/scripts/cull_farm.py`, sce
 hid it before (never the reverse). Items / orbs / vehicles are NOT given a skip here (each renderer's GL leftovers need their own audit, see
 `occlusion_audit.rs`); queue them if the next record shows `ent_other` large.
 
-**Before / after** (`cull_farm.py after before@MC_CULL_KEPT=off`, one binary, GCP VM lavapipe, RD 16, 426x240; mean per frame over the last 400 ticks of each
-spot; the room shares the surface's 16-block section, 60 mobs, 42 chests, 24 items, 6 minecarts below; the VM's frame rate swings, read the proof counts):
+**Round 2 (coordinator: the complaint is steady FPS while the eye moves).**
+- *Eye cell.* A kept proof holds for every eye of the 1-block cell (`EYE_CELL`, `Query::with_eye_cell`) the eye is in: the footprint hull is taken over the
+  8 corners of the eye box x the 8 corners of the target (the crossing point is monotone in every coordinate, so the extremes are at corners), planes keep
+  `NEAR_GAP` from the eye box, the memo tables are keyed on the cell. Strafing, bobbing and turning the head (the eye moves by rounding noise there)
+  keep every verdict until the eye leaves its cell; then one frame re-proves. Test: `what_the_eye_cell_proof_hides_is_hidden_from_every_eye_of_the_cell`
+  (brute-force rays from sampled eyes of the cell to sampled points of every hidden box; the cell proof keeps at least half of the exact eye's hides).
+- *Cell-level graph rule.* `Done` keeps the walk's reached components per slot, the cells it reached in start sections and the sections' `SectionVis` (which
+  now stores its components' cells, ~0.5 KB per component). `unreached` asks `bounds_unreached_cells`: a box is unreached when in every section it touches
+  the cells of the box are not among those the walk reached (touched is no longer enough). A room sealed in rock that shares the surface's section is hidden
+  exactly (`a_sealed_room_in_a_touched_section_is_unreached_at_the_grain_of_cells`). With the seams OPEN (`vk_watertight_seams` off, GL) the border-column
+  quads do not block, the rays get into the rock and the rule hides nothing more than before: sound, not useful there. `MC_CULL_KEPT=off` restores the
+  section rule.
+- *More kinds skipped.* Dropped items (the item frame's safety rule: no map, no glint, no translucent block, not burning), experience orbs and plain empty
+  minecarts, with bounds of their own plus the shadow. Gate: `entity_skip_diff.py` on the new Rust-only scene `occl_misc` (26 entities of those kinds and
+  8 item frames among mobs, hidden and in view) and `occl_zoo`, `ents_paintings`: 150 random cameras each, 0 differing frames (`MC_BE_MEMO_CHECK=1`: every
+  kept verdict also proven again), about 5800 of 11900 judged entities skipped. The other scenes of the old gate (occl_hang, occl_chests, ents_items,
+  ents_misc, occl_zoo2/zoo_open) need worlds that are not built on the GCP VM: not rerun.
+  NOT done: players (the name tag shows through walls up to 64 blocks, the renderer queues deferred skins, held items and armour leave state), the
+  other block entities (skull, enchanting table, spawner, beacon, portal leave GL state), boats, arrows, TNT, falling blocks.
+- *Repro.* `/summon item_frame {TileX,TileY,TileZ,Direction,ItemRotation,Item:{id:..s}}` (and `painting`) now exists in `modern_commands` (the server
+  change is only the two names and their default entities), so the farm scene has 28 frames on a pillar; spots `hidden_walk` (strafing with bobbing) and
+  `hidden_turn` (the head turns every 10 ticks).
 
-| spot | be proofs before -> after | mob proofs before -> after | entities ms before -> after | l_blockent ms before -> after |
+**Before / after, round 2** (`cull_farm.py after before@MC_CULL_KEPT=off`, one binary, GCP VM lavapipe, RD 16, 426x240; mean per frame over the last 400
+ticks; room in the surface's section, 60 mobs, 42 chests, 14 hoppers, 28 item frames, 24 items, 6 minecarts below; "before" = the round-1 state with
+`MC_CULL_KEPT=off`, i.e. the code of the user's 0.7.3 for the proofs; the VM's frame rate swings 2x, read the proof counts, the ms columns are noise level):
+
+| spot | chest proofs/frame | entity proofs/frame | entities ms | l_blockent ms |
 |---|---|---|---|---|
-| still, looking at the room | 30.3 -> 0 | 2.85 -> 0.31 | 0.187 -> 0.149 | 0.094 -> 0.079 |
-| still + lamp/water churn in the room | 21.9 -> 0 | 2.02 -> 0.59 | 0.142 -> 0.125 | 0.060 -> 0.057 |
-| strafing (eye changes every frame) | 42 -> 42 | 3.5 -> 4.0 | 0.111 -> 0.140 | 0.084 -> 0.106 |
+| still | 36.5 -> 0 | 77.2 -> 0 | 0.227 -> 0.148 | 0.116 -> 0.097 |
+| strafing (view bobbing) | 42 -> 3.0 | 86.5 -> 8.3 | 0.226 -> 0.232 | 0.150 -> 0.076 |
+| turning the head | 19.7 -> 0 | 30.4 -> 5.5 | 0.139 -> 0.160 | 0.083 -> 0.085 |
 
-All 60 mobs and 42 chests are hidden by the section graph here (skipped, 0 drawn), so the repro cannot show the record's 1.2 ms: those proofs are cheap when
-they succeed. The numbers show the mechanism (kept verdicts no longer die with every remesh; movers are not re-proven every frame) not the record's size.
-**Left (open).** (1) A moving eye (walking, view bobbing) still re-proves every block entity and mob each frame: a proof valid for an eye region needs the
-footprint hull over the eye box (sound, about 16x the corner work) - not done. (2) The record's farm probably shares a 16-block section with the surface
-(farm y 56, ground y 63): the section graph then touches the farm's sections and only the per-object proofs can hide it; a cell-level rule (the walk's
-per-section component masks + a cell -> component map, 4 KB a section) would hide a sealed room exactly - not done. (3) Items / orbs / minecarts / players
-(`ent_other`; items beyond 16 blocks are not drawn at all by vanilla's distance rule).
+Everything hidden here is hidden by the section graph's walk or one proof per crowd, so the ms are small in absolute terms (the proofs succeed early); a scene
+whose proofs FAIL (visible chests, the record's 1.2 ms) pays the whole budget per object and per frame without the kept verdicts: 36 -> 0 proofs is the
+saving, at 5-20 us each. No GPU numbers (no PC run: the scene needs the Linux driver script; the skipped draws are fewer GPU draws by construction).
+
+**Still open.** Players and the other block entities (above); a mob whose coarse box fails is still re-proven (12 exact proofs a frame at most);
+the eye cell proof hides less than the exact one near walls (the cell is 1 block): `EYE_CELL` 0.5 would hide more and re-prove twice as often.
