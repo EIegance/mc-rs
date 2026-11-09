@@ -16,12 +16,12 @@
 //! | server -> client | 9 `Revoked` | `[count u8: 1..=`[`MAX_REVOKED`]`]` then `[hash][instead u8: 0 or 1][instead hash if 1]` each (ART-MANAGE M2, v2): these files were removed (sent for every one at the `Hello` and on each removal): the client deletes its cached copy, stops what plays and shows the fallback, or the `instead` file when there is one |
 //! | server -> client | 10 `Restored` | `[hash]` (v2): the file is back (out of the trash): the client asks for it again |
 //! | server -> client | 11 `MyList` | `[more u8: 0 or 1][count u8: 0..=`[`MAX_MY_ROWS`]`]` then the rows of the player's own files (ART-MANAGE M3, v3; a reply to `ListMine`, paged: the pages come in order and the last has `more` 0, and an empty list is one page of 0 rows): `[hash][meta][bytes u32][created u64 unix s][flags u8: bit 0 = shared with another player, bit 1 = in the trash][trash days left u16][uses u32: [`USES_UNKNOWN`] when no scan knows][title: u8 length + UTF-8]` |
-| server -> client | 12 `MineResult` | `[hash][action u8: 0 delete, 1 restore][code u8]`: the answer to a `DeleteMine` / `RestoreMine` ([`Code::Ok`] = done; the server then sends a new `Hello` and `MyList`) |
-| server -> client | 13 `OpenMine` | (empty): `/art mine`: the client opens its "My Art" screen |
-| client -> server | 21 `ListMine` | (empty): the player's own files, newest first (the answer is `MyList`) |
-| client -> server | 22 `DeleteMine` | `[hash]`: the player stops owning the file (it goes to the trash when nobody else owns it) |
-| client -> server | 23 `RestoreMine` | `[hash]`: the player brings a file of theirs back out of the trash (their limits apply) |
-| client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
+//! | server -> client | 12 `MineResult` | `[hash][action u8: 0 delete, 1 restore][code u8]`: the answer to a `DeleteMine` / `RestoreMine` ([`Code::Ok`] = done; the server then sends a new `Hello` and `MyList`) |
+//! | server -> client | 13 `OpenMine` | (empty): `/art mine`: the client opens its "My Art" screen |
+//! | client -> server | 21 `ListMine` | (empty): the player's own files, newest first (the answer is `MyList`) |
+//! | client -> server | 22 `DeleteMine` | `[hash]`: the player stops owning the file (it goes to the trash when nobody else owns it) |
+//! | client -> server | 23 `RestoreMine` | `[hash]`: the player brings a file of theirs back out of the trash (their limits apply) |
+//! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
 //! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
 //! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][pattern u8][colour A u8][colour B u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` with its look (A5; the look is LATHE-COLORS, COMPAT 18: a pattern or colour out of range is clamped) |

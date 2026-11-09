@@ -220,6 +220,36 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             player.borrow_mut().open = Some(open);
             Box::new(crate::container_screens::ContainerScreen::new(player))
         }
+        // ART-MANAGE M3: the "My Art" screen with made-up files (`picture=<file>` is every painting's thumbnail, `select=<n>` the chosen row, `near=1` a nearly full server)
+        "my_art" => {
+            use mc_net::art_channel::{ArtUsage, Hello, KindUsage, Meta, MyRow};
+            let picture = spec.keys.get("picture").map_or("", |s| s.as_str());
+            let thumb = |size: (i32, i32)| {
+                crate::custom_painting::scene_picture(std::path::Path::new(picture), size, false)
+                    .and_then(|h| mc_net::art_channel::unhex(&h))
+                    .unwrap_or_else(|| crate::fatal(&format!("--menu: my_art: cannot read picture={picture}")))
+            };
+            let row = |hash, title: &str, meta, bytes, days: u16, shared| MyRow { hash, meta, bytes, created: 1_794_000_000, shared, trashed: days > 0, days_left: days, uses: mc_net::art_channel::USES_UNKNOWN, title: title.into() };
+            let rows = vec![
+                row(thumb((2, 1)), "Sunset over the Bay", Meta::Painting { w: 2, h: 1, px: 16 }, 12_300, 0, false),
+                row(thumb((3, 2)), "Castle", Meta::Painting { w: 3, h: 2, px: 16 }, 48_000, 0, true),
+                row(thumb((1, 2)), "Portrait", Meta::Painting { w: 1, h: 2, px: 16 }, 9_100, 0, false),
+                row([0x41; 32], "Night Drive", Meta::Disc { seconds: 192, signal: 4 }, 3_300_000, 0, false),
+                row([0x42; 32], "Boss Theme", Meta::Disc { seconds: 75, signal: 9 }, 1_200_000, 0, true),
+                row([0x43; 32], "Old Mural", Meta::Painting { w: 4, h: 3, px: 16 }, 70_000, 12, false),
+            ];
+            let near = spec.keys.get("near").is_some_and(|v| v == "1");
+            let usage = ArtUsage {
+                paintings: KindUsage { count: 12, count_limit: 100, bytes: 3_250_000, bytes_limit: 32 << 20 },
+                discs: KindUsage { count: 2, count_limit: 20, bytes: 10_300_000, bytes_limit: 128 << 20 },
+                store_bytes: if near { 1_800 << 20 } else { 300 << 20 },
+                store_cap: 2048 << 20,
+                trash_days: 30,
+            };
+            crate::my_art::scene_set(Hello { enabled: true, may_upload: true, usage, ..Hello::disabled() }, rows);
+            let select = spec.keys.get("select").and_then(|v| v.trim().parse::<usize>().ok());
+            Box::new(crate::my_art_screen::MyArtScreen::scene(select))
+        }
         other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
     }
 }

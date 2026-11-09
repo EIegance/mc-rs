@@ -565,14 +565,15 @@ impl Screen for ContainerScreen {
                 }
             }
         }
+        // (ART-MANAGE M3: the "My Art" button of the Disc Lathe and the Easel opens the player's list)
         if let (Some(l), 0) = (self.lathe.as_mut(), button) {
             if l.click(ctx, &self.player, mouse_x, mouse_y) {
-                return Action::None;
+                return if l.take_open_my_art() { Action::Open(Box::new(crate::my_art_screen::MyArtScreen::new())) } else { Action::None };
             }
         }
         if let (Some(e), 0) = (self.easel.as_mut(), button) {
             if e.click(ctx, &self.player, mouse_x, mouse_y) {
-                return Action::None;
+                return if e.take_open_my_art() { Action::Open(Box::new(crate::my_art_screen::MyArtScreen::new())) } else { Action::None };
             }
         }
         if self.kind == Kind::Stonecutter && button == 0 {

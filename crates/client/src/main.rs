@@ -81,6 +81,8 @@ mod container_screens;
 mod custom_disc;
 mod disc_texture;
 mod custom_painting;
+mod my_art;
+mod my_art_screen;
 mod creative;
 mod credits;
 mod death;
@@ -2145,6 +2147,11 @@ impl App {
         }
         if open_screen {
             self.open_container_screen(event_loop);
+        }
+        // ART-MANAGE M3: `/art mine` opens the player's "My Art" screen
+        if my_art::take_open_request() && self.game.is_some() {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(my_art_screen::MyArtScreen::new())), event_loop);
         }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {
