@@ -52,12 +52,14 @@ pub enum Feature {
     /// Client-only (`bp_jukebox_multi`, live): every jukebox keeps its own record stream, so several play at once (vanilla has one stream that the
     /// newest record takes over).
     JukeboxMulti,
+    /// Client-only (`bp_beacon_tall_beam`, live): a beacon's beam reaches 1024 blocks above the beacon (vanilla 256).
+    BeaconTallBeam,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill, bed wood and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 39] = [
+const TABLE: [(Feature, &str, Option<u8>); 40] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -97,6 +99,7 @@ const TABLE: [(Feature, &str, Option<u8>); 39] = [
     (Feature::BeaconTint, "bp_beacon_tint", None),
     (Feature::JukeboxAutomation, "bp_jukebox_automation", None),
     (Feature::JukeboxMulti, "bp_jukebox_multi", None),
+    (Feature::BeaconTallBeam, "bp_beacon_tall_beam", None),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
