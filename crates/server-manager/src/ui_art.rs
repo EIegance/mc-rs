@@ -336,7 +336,12 @@ pub fn uploads_page(ui: &mut egui::Ui, view: &mut ProfileView, console: Option<A
         }
     }
 
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    // (screenshots: MC_MANAGER_SCROLL=600 shows the page from that offset down)
+    if let Some(y) = std::env::var("MC_MANAGER_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+        area = area.vertical_scroll_offset(y);
+    }
+    area.show(ui, |ui| {
         ui.heading("Uploads");
         ui.weak(if running {
             "The server is running: changes are sent to it as art commands and it saves its files."
@@ -656,6 +661,7 @@ fn file_row(ui: &mut egui::Ui, ctx: &egui::Context, st: &mut State, store: &Stor
         }
     }
     ui.vertical(|ui| {
+        ui.set_min_width(200.0);
         ui.label(&f.title);
         ui.weak(format!("{} - {}", f.kind.name(), f.size_text())).on_hover_text(&f.hash);
         if let Some(i) = &f.instead {
@@ -665,6 +671,7 @@ fn file_row(ui: &mut egui::Ui, ctx: &egui::Context, st: &mut State, store: &Stor
     ui.label(human(f.bytes));
     ui.label(art_data::date_text(f.created));
     ui.vertical(|ui| {
+        ui.set_min_width(110.0);
         ui.label(f.owners.join(", "));
         if f.owners.len() > 1 {
             ui.weak("shared");
