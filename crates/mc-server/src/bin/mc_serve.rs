@@ -394,6 +394,8 @@ fn main() {
     });
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
+    // `lastWarnTime`: "Can't keep up!" at most once in 15 s, as `MinecraftServer.run` (user 2026-11-08: it spammed the console)
+    let mut last_warn: Option<Instant> = None;
     // `MC_TICKSTAT=SECONDS`: the tick times and the memory every SECONDS (a playtest aid; nothing else changes)
     let mut tickstat = mc_server::tickstat::TickStat::from_env();
     loop {
@@ -459,8 +461,10 @@ fn main() {
         if next > now {
             // (the sockets are polled through the wait: a keep-alive answer is stamped when it arrives)
             listener.borrow_mut().poll_until(&mut host.server, next, || {});
-        } else if now - next > Duration::from_secs(2) {
+        } else if now - next > Duration::from_secs(2) && last_warn.is_none_or(|w| now - w >= Duration::from_secs(15)) {
+            // (vanilla caps the gap only when its warning is due: within 15 s of the last one a long gap is ticked in full)
             eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
+            last_warn = Some(now);
             next = now;
         }
     }
