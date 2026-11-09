@@ -786,6 +786,7 @@ mod tests {
         assert_eq!(c.take_events(), vec![ArtEvent::Missing(a), ArtEvent::Removed(b)]);
         c.want(a, Kind::Painting);
         assert!(c.poll().is_empty(), "a missing file is not asked for again on this connection");
+        assert_eq!(c.take_events(), vec![ArtEvent::Missing(a)], "(the game hears about it again, for its fallback)");
         // an absurd total is a refusal, not an allocation
         let big = ch::sha256(b"big");
         c.want(big, Kind::Disc);
