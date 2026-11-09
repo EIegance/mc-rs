@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--only", default="", help="spots to run (space separated; the set-up always runs)")
     ap.add_argument("--diff", default="", help="screens scenes for entity_skip_diff.py (space separated), run before the spots")
     ap.add_argument("--diff-n", type=int, default=200)
+    ap.add_argument("--diff-env", action="append", default=[], help="K=V for the diff run only")
     ap.add_argument("--no-spots", action="store_true", help="only the diff")
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
@@ -37,10 +38,11 @@ def main():
     remote.sync(a.vm, [sha])
     tgt = f"$HOME/mcwt/target-{name}-cull"
     env = " ".join(shlex.quote(e) for e in a.env)
+    denv = " ".join(shlex.quote(e) for e in a.diff_env)
     pre = f"export FARM_ONLY={shlex.quote(a.only)}\n"
     runs = [pre]
     if a.diff:
-        runs.append(f"MC_BE_MEMO_CHECK=1 {env} xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+        runs.append(f"MC_BE_MEMO_CHECK=1 {denv} xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
                     f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/cullfarm-diff-{name}.txt")
     labels = []
     for l in ([] if a.no_spots else a.labels):
