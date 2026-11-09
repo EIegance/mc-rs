@@ -20,8 +20,8 @@ fn room(base: i32, deep: bool) -> World {
     }
     w.difficulty = 2;
     w.do_mob_spawning = false;
-    for cx in -5..=5 {
-        for cz in -5..=5 {
+    for cx in -8..=8 {
+        for cz in -8..=8 {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
