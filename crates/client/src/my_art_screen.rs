@@ -352,6 +352,18 @@ impl Screen for MyArtScreen {
 }
 
 #[cfg(test)]
+impl MyArtScreen {
+    /// `confirm_result` without a `Ctx` (it uses none).
+    fn confirm_result_for_test(&mut self, result: bool) -> Action {
+        if let (true, Some(h)) = (result, self.deleting) {
+            my_art(|m| m.request_delete(h));
+        }
+        self.deleting = None;
+        Action::None
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -386,7 +398,7 @@ mod tests {
         art.on_message(&ch::ToClient::Hello(ch::Hello { enabled: true, may_upload: true, ..ch::Hello::disabled() }).encode().unwrap()).unwrap();
         art.take_events();
         let mut screen = MyArtScreen::new();
-        let rows = vec![row(1, PAINT, false), row(3, PAINT, true)];
+        let rows = [row(1, PAINT, false), row(3, PAINT, true)];
         // (the confirm result needs no window: `Ctx` is not used)
         let sent = |art: &mut ArtClient| {
             let mut out = Vec::new();
@@ -426,17 +438,5 @@ mod tests {
         assert_eq!(list_top(3), 75);
         // the least window (320 x 240) still shows three rows under three bars
         assert!(240 - 44 - list_top(3) >= 3 * ROW_H, "{}", 240 - 44 - list_top(3));
-    }
-}
-
-#[cfg(test)]
-impl MyArtScreen {
-    /// `confirm_result` without a `Ctx` (it uses none).
-    fn confirm_result_for_test(&mut self, result: bool) -> Action {
-        if let (true, Some(h)) = (result, self.deleting) {
-            my_art(|m| m.request_delete(h));
-        }
-        self.deleting = None;
-        Action::None
     }
 }
