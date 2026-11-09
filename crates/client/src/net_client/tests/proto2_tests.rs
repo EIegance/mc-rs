@@ -869,7 +869,7 @@ struct BeaconCase {
     z: i32,
     by: i32,
     /// "real": the column as generated (a gold block under the cell); "shaft": the cells up to -1 cleared (the bedrock layer stays over it);
-    /// "bedrock": bedrock at -1 and clear under it; "open": a 3 x 3 shaft from the beacon's row to y 100, through the bedrock layer, open to the
+    /// "bedrock": bedrock at -1 and clear under it; "open": a 3 x 3 shaft from the beacon's row to y 255, through the bedrock layer, open to the
     /// sky (the user's shaft at -5034, -6263); "pyramid": "open" with a gold layer 3 x 3 and an iron layer 5 x 5 under the beacon.
     variant: &'static str,
     item: i32,
@@ -904,7 +904,7 @@ fn deep_beacon_scene(cases: Vec<BeaconCase>, ticks: usize) -> Vec<(BeaconCase, i
                         if open {
                             for dx in -1..=1 {
                                 for dz in -1..=1 {
-                                    for y in by..=100 {
+                                    for y in by..=255 {
                                         w.set_block_with_metadata(x + dx, y, z + dz, 0, 0, 3);
                                     }
                                 }
