@@ -1021,13 +1021,13 @@ mod tests {
     fn row(n: u8, trashed: bool) -> MyRow {
         MyRow {
             hash: h(n),
-            meta: if n % 2 == 0 { Meta::Painting { w: 3, h: 2, px: 16 } } else { Meta::Disc { seconds: 61, signal: 7 } },
+            meta: if n.is_multiple_of(2) { Meta::Painting { w: 3, h: 2, px: 16 } } else { Meta::Disc { seconds: 61, signal: 7 } },
             bytes: 12_345 + n as u32,
             created: 1_800_000_000 + n as u64,
-            shared: n % 5 == 0,
+            shared: n.is_multiple_of(5),
             trashed,
             days_left: if trashed { 12 } else { 0 },
-            uses: if n % 4 == 0 { 3 } else { USES_UNKNOWN },
+            uses: if n.is_multiple_of(4) { 3 } else { USES_UNKNOWN },
             title: "Sunset \u{e9}".repeat(1 + n as usize % 3),
         }
     }
@@ -1078,7 +1078,7 @@ mod tests {
             ToClient::Hello(Hello { usage: ArtUsage { paintings: KindUsage { count: 0, count_limit: u32::MAX, bytes: 0, bytes_limit: u64::MAX }, store_cap: u64::MAX, ..usage() }, ..hello() }),
             ToClient::MyList { more: false, rows: Vec::new() },
             ToClient::MyList { more: true, rows: vec![row(1, false), row(2, true)] },
-            ToClient::MyList { more: false, rows: (0..MAX_MY_ROWS as u8).map(|i| row(i, i % 3 == 0)).collect() },
+            ToClient::MyList { more: false, rows: (0..MAX_MY_ROWS as u8).map(|i| row(i, i.is_multiple_of(3))).collect() },
             ToClient::MineResult { hash: h(4), restore: false, code: Code::Ok },
             ToClient::MineResult { hash: h(4), restore: true, code: Code::ServerFull },
             ToClient::OpenMine,
