@@ -100,7 +100,7 @@ impl LimitEdit {
         LimitEdit { custom: entry.is_some(), count_unl: l.count.is_none(), count: l.count.unwrap_or(100), mb_unl: l.bytes.is_none(), mb: l.bytes.map_or(64, |b| b >> 20) }
     }
     fn limit(&self) -> Option<Limit> {
-        self.custom.then(|| Limit { count: (!self.count_unl).then_some(self.count), bytes: (!self.mb_unl).then(|| self.mb << 20) })
+        self.custom.then(|| Limit { count: (!self.count_unl).then_some(self.count), bytes: (!self.mb_unl).then_some(self.mb << 20) })
     }
 }
 

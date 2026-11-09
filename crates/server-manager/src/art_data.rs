@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!((f.owners.as_slice(), f.removed_at, f.removed_by.as_deref(), f.title.as_str()), (["alice".to_string(), "bob".to_string()].as_slice(), Some(1_700_000_500), Some("#server"), "Sunset over the sea"));
         let Some(ArtLine::File(d)) = parse_line(&format!("[art] file hash={H3} kind=disc size=95s bytes=9 state=live created=5 owners=bob title=")) else { panic!("a disc line") };
         assert_eq!((d.kind, d.seconds, d.title.as_str()), (Kind::Disc, 95, ""));
-        assert_eq!(parse_line(&format!("[art] file hash=nothash kind=disc size=95s bytes=9 state=live created=5 owners=bob title=x")), None);
+        assert_eq!(parse_line("[art] file hash=nothash kind=disc size=95s bytes=9 state=live created=5 owners=bob title=x"), None);
     }
 
     #[test]
