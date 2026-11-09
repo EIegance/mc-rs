@@ -315,12 +315,13 @@ impl SettingsScreen {
         self.place_bottom_row(show);
         // (the selected tab is yellow, and dark when it is the page shown; none while searching; the Performance tab stays selected on the Advanced page and
         // takes back to the Performance page)
+        let (searching, shown) = (self.searching(), self.page);
         for (i, p) in UI_PAGES.iter().enumerate() {
             let label = tab_label(*p, self.geo.tab(i, UI_PAGES.len()).2, &|t| ctx.font.width(t));
-            let selected = !self.searching() && *p == self.page.tab();
+            let selected = !searching && *p == shown.tab();
             let b = self.base.button(TAB_ID + i as i32);
             b.message = if selected { format!("\u{a7}e{label}") } else { label.to_string() };
-            b.active = self.searching() || *p != self.page;
+            b.active = searching || *p != shown;
         }
     }
 
