@@ -41,19 +41,31 @@ pub fn report_text(secs: u64) -> String {
         samples.push(os::sample(tid));
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
+    // (the other threads: the integrated server's, the mesh workers, the net threads; once each, no thread of this one's)
+    let others = os::sample_others(&[tid, os::current_thread_id()]);
     let exe = std::env::current_exe().ok();
-    let addrs: Vec<u64> = samples.iter().flat_map(|s| s.iter().map(|f| f.rip)).collect();
+    let addrs: Vec<u64> = samples.iter().flatten().chain(others.iter().flat_map(|(_, _, s)| s.iter())).map(|f| f.rip).collect();
     let names = os::resolve(exe.as_deref(), &addrs);
     let mut at_addr = 0;
+    let mut frame_line = |out: &mut String, n: usize, f: &Frame| {
+        let name = names.get(at_addr).cloned().flatten().unwrap_or_default();
+        at_addr += 1;
+        let _ = writeln!(out, "{n:>3}: {:#018x}  {}+{:#x}  {name}", f.rip, f.module, f.offset);
+    };
     for (i, s) in samples.iter().enumerate() {
         let _ = writeln!(out, "\n-- sample {} ({} frames) --", i + 1, s.len());
         if s.is_empty() {
             let _ = writeln!(out, "(the thread could not be sampled)");
         }
         for (n, f) in s.iter().enumerate() {
-            let name = names.get(at_addr).cloned().flatten().unwrap_or_default();
-            at_addr += 1;
-            let _ = writeln!(out, "{n:>3}: {:#018x}  {}+{:#x}  {name}", f.rip, f.module, f.offset);
+            frame_line(&mut out, n, f);
+        }
+    }
+    let _ = writeln!(out, "\n==== the other threads ({}), one sample each ====", others.len());
+    for (id, name, s) in &others {
+        let _ = writeln!(out, "\n-- thread {id} \"{name}\" ({} frames) --", s.len());
+        for (n, f) in s.iter().enumerate() {
+            frame_line(&mut out, n, f);
         }
     }
     out
@@ -78,8 +90,51 @@ pub struct Frame {
     pub offset: u64,
 }
 
-/// `_ZN6client6flight9heartbeat17h0123456789abcdefE` as `client::flight::heartbeat`; other names as they are.
+/// A v0 name (`_RNvNtCs6UYtbRB4Iuq_9mc_client13frame_limiter4pace`) as its identifiers joined by `::` (the crate's disambiguator, the back
+/// references and the generic arguments' types are left out: a hint for a human, not a full demangling).
+fn demangle_v0(name: &str) -> String {
+    let b = name.as_bytes();
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 2;
+    while i < b.len() {
+        let c = b[i];
+        // `Cs<base62>_` (a crate's disambiguator), `Ms<digits>_` (an impl's) and `B<base62>_` (a back reference)
+        if (c == b's' && i > 0 && matches!(b[i - 1], b'C' | b'M' | b'X' | b'Y')) || c == b'B' {
+            while i < b.len() && b[i] != b'_' {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let Ok(n) = name[start..i].parse::<usize>() else { break };
+            // (an identifier that starts with `_` has a `_` separator after its length)
+            if i < b.len() && b[i] == b'_' {
+                i += 1;
+            }
+            let Some(id) = name.get(i..i + n) else { break };
+            parts.push(id);
+            i += n;
+            continue;
+        }
+        i += 1;
+    }
+    if parts.is_empty() {
+        name.to_string()
+    } else {
+        parts.join("::")
+    }
+}
+
+/// `_ZN6client6flight9heartbeat17h0123456789abcdefE` as `client::flight::heartbeat`; a v0 name (`_R...`) as its identifiers; other names as they are.
 pub fn demangle(name: &str) -> String {
+    if name.starts_with("_R") {
+        return demangle_v0(name);
+    }
     let Some(rest) = name.strip_prefix("_ZN").or_else(|| name.strip_prefix("__ZN")) else { return name.to_string() };
     let mut parts: Vec<&str> = Vec::new();
     let mut s = rest;
@@ -257,7 +312,73 @@ mod os {
         }
     }
 
-    pub fn sample(tid: u32) -> Vec<Frame> {
+    /// The ids of the threads of this process (a toolhelp snapshot).
+    fn thread_ids() -> Vec<u32> {
+        extern "system" {
+            fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+            fn Thread32First(snap: *mut c_void, entry: *mut [u32; 7]) -> i32;
+            fn Thread32Next(snap: *mut c_void, entry: *mut [u32; 7]) -> i32;
+            fn GetCurrentProcessId() -> u32;
+        }
+        let mut out = Vec::new();
+        // SAFETY: a snapshot handle this function closes; THREADENTRY32 is seven 32-bit fields (size, usage, thread id, owner id, two priorities, flags).
+        unsafe {
+            let pid = GetCurrentProcessId();
+            let snap = CreateToolhelp32Snapshot(0x4, 0);
+            if snap.is_null() || snap as isize == -1 {
+                return out;
+            }
+            let mut e = [28u32, 0, 0, 0, 0, 0, 0];
+            let mut ok = Thread32First(snap, &mut e);
+            while ok != 0 {
+                if e[3] == pid {
+                    out.push(e[2]);
+                }
+                e[0] = 28;
+                ok = Thread32Next(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// The name a thread was given (`GetThreadDescription`, Windows 10 and up; Rust sets it for a named `std::thread`).
+    fn thread_name(tid: u32) -> String {
+        extern "system" {
+            fn GetThreadDescription(h: *mut c_void, desc: *mut *mut u16) -> i32;
+            fn LocalFree(p: *mut c_void) -> *mut c_void;
+        }
+        // SAFETY: the description is a system-allocated wide string, freed with LocalFree.
+        unsafe {
+            let h = OpenThread(THREAD_ACCESS, 0, tid);
+            if h.is_null() {
+                return String::new();
+            }
+            let mut p: *mut u16 = std::ptr::null_mut();
+            let hr = GetThreadDescription(h, &mut p);
+            let name = if hr >= 0 && !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 256 {
+                    n += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                LocalFree(p as *mut c_void);
+                s
+            } else {
+                String::new()
+            };
+            CloseHandle(h);
+            name
+        }
+    }
+
+    /// One sample of every other thread of the process: (thread id, name, frames).
+    pub fn sample_others(skip: &[u32]) -> Vec<(u32, String, Vec<Frame>)> {
+        thread_ids().into_iter().filter(|t| !skip.contains(t)).map(|t| (t, thread_name(t), sample_once(t))).collect()
+    }
+
+    /// One walk of a thread's stack as frames.
+    fn sample_once(tid: u32) -> Vec<Frame> {
         let (frames, n) = walk(tid);
         frames[..n]
             .iter()
@@ -266,6 +387,10 @@ mod os {
                 None => Frame { rip, module: "?".into(), offset: 0 },
             })
             .collect()
+    }
+
+    pub fn sample(tid: u32) -> Vec<Frame> {
+        sample_once(tid)
     }
 
     /// The symbol names of the frames in the program's own executable (its COFF symbol table), `None` for the others.
@@ -308,6 +433,10 @@ mod os {
         Vec::new()
     }
 
+    pub fn sample_others(_skip: &[u32]) -> Vec<(u32, String, Vec<Frame>)> {
+        Vec::new()
+    }
+
     pub fn resolve(_exe: Option<&Path>, addrs: &[u64]) -> Vec<Option<String>> {
         vec![None; addrs.len()]
     }
@@ -322,6 +451,8 @@ mod tests {
         assert_eq!(demangle("_ZN6client6flight9heartbeat17h0123456789abcdefE"), "client::flight::heartbeat");
         assert_eq!(demangle("_ZN4core3ptr13drop_in_place17h0123456789abcdefE"), "core::ptr::drop_in_place");
         assert_eq!(demangle("main"), "main");
+        assert_eq!(demangle("_RNvMs2_NtCs6UYtbRB4Iuq_9mc_client13frame_limiterINtB5_7LimiterNtB5_9SysWaiterE4paceB7_"), "mc_client::frame_limiter::Limiter::SysWaiter::pace");
+        assert_eq!(demangle("_RNvCs6UYtbRB4Iuq_9mc_client4main"), "mc_client::main");
         assert_eq!(demangle("_ZN"), "_ZN");
     }
 
