@@ -40,7 +40,7 @@ def main():
     pre = f"export FARM_ONLY={shlex.quote(a.only)}\n"
     runs = [pre]
     if a.diff:
-        runs.append(f"MC_BE_MEMO_CHECK=1 xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+        runs.append(f"MC_BE_MEMO_CHECK=1 {env} xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
                     f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/cullfarm-diff-{name}.txt")
     labels = []
     for l in ([] if a.no_spots else a.labels):
