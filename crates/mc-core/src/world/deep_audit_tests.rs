@@ -473,7 +473,7 @@ fn plants_grow_and_die_as_above() {
             put(w, 0, b - 1, 1, 9, 0);
             put(w, 4, b - 1, 0, 9, 0);
             for x in [0, 2] {
-                put(w, x, b - 1, 3, if x == 0 { 12 } else { 12 }, 0);
+                put(w, x, b - 1, 3, 12, 0);
             }
             put(w, 1, b - 1, 3, 9, 0);
             put(w, 3, b - 1, 3, 9, 0);
@@ -492,14 +492,9 @@ fn plants_grow_and_die_as_above() {
             for &(x, dy, z, id) in &cells {
                 if id == 6 {
                     put(w, x, b, z, 6, ((x + 9) / 3).clamp(0, 3));
-                } else if id == 59 || id == 141 || id == 142 {
-                    put(w, x, b, z, id, 0);
-                } else if id == 106 {
-                    put(w, x, b, z, id, 0);
                 } else if dy == 0 && id != 3 && id != 60 {
+                    // (the farmland and the dirt in the list are soil, nothing grows on them)
                     put(w, x, b, z, id, 0);
-                } else if id == 60 {
-                    // (the farmland's own row is the soil; nothing on it)
                 }
             }
             // a grass block next to dirt, lit
@@ -507,7 +502,7 @@ fn plants_grow_and_die_as_above() {
         },
         |w, b, _| {
             for _ in 0..1500 {
-                for &(x, dy, z, id) in &cells {
+                for &(x, dy, z, _) in &cells {
                     let y = b + dy;
                     let here = w.get_block(x, y, z);
                     if here != 0 {
