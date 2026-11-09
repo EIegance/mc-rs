@@ -252,6 +252,169 @@ fn thread_mark() -> usize {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// GP-3 C8: commands recorded by a thread that is not the emulator's GL thread
+
+/// The commands a worker thread of the client's entity pool made while it recorded (see [`super::Emu::side_begin`]): the entries the queue
+/// would have held (a thunk word, the closure, a payload), in order, and the places where the frame's thread has to do something of its own
+/// (a texture bind that may load the texture, the flight recorder) before the entries that follow. The frame's thread queues them with
+/// [`super::Emu::side_replay`], which is the same as if it had made the calls itself: the worker thread that runs the queue sees the same
+/// commands in the same order.
+///
+/// A closure that owns memory is moved by the replay (once); a recording that is dropped or cleared without its replay leaks what its closures
+/// own (the entries are bytes, no drop glue runs).
+#[derive(Default)]
+pub struct SideRec {
+    words: Vec<MaybeUninit<u64>>,
+    lens: Vec<u32>,
+    /// `(entries made before it, what)` of the places the frame's thread acts at.
+    marks: Vec<(u32, u32)>,
+    /// Where a sync point stopped the recording (the first one), when one did.
+    aborted: Option<(&'static str, u32)>,
+}
+
+impl SideRec {
+    /// Forgets everything (the allocations stay).
+    pub fn clear(&mut self) {
+        self.words.clear();
+        self.lens.clear();
+        self.marks.clear();
+        self.aborted = None;
+    }
+
+    /// Entries recorded.
+    pub fn entries(&self) -> usize {
+        self.lens.len()
+    }
+
+    /// The places the frame's thread acts at: `(entries before it, the id the recorder gave)`.
+    pub fn marks(&self) -> &[(u32, u32)] {
+        &self.marks
+    }
+
+    /// Where a sync point ended the recording.
+    pub fn aborted(&self) -> Option<(&'static str, u32)> {
+        self.aborted
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
+    fn reserve(&mut self, words: usize) -> *mut u8 {
+        let at = self.words.len();
+        // (zeroed, so the padding of a closure is the same in two recordings of the same commands: `Capture`'s rule)
+        self.words.resize(at + words, MaybeUninit::new(0));
+        self.lens.push(words as u32);
+        // SAFETY: `at` is within the vector now
+        unsafe { (self.words.as_mut_ptr() as *mut u8).add(at * 8) }
+    }
+
+    fn push<F: FnOnce(&mut Inner) + Send + 'static>(&mut self, f: F) {
+        const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
+        let words = 1 + len_words_of_bytes(std::mem::size_of::<F>());
+        let p = self.reserve(words);
+        // SAFETY: `reserve` gave room for the entry
+        unsafe {
+            std::ptr::write(p as *mut Thunk, thunk::<F> as Thunk);
+            std::ptr::write(p.add(8) as *mut F, f);
+        }
+    }
+
+    fn push_with<F: FnOnce(&mut Inner, &[u8]) + Send + 'static>(&mut self, payload: &[u8], f: F) {
+        const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
+        let words = len_words_of_bytes(std::mem::size_of::<WithPayload<F>>());
+        let total = 1 + words + len_words_of_bytes(payload.len());
+        let p = self.reserve(total);
+        // SAFETY: `reserve` gave room for the entry
+        unsafe {
+            std::ptr::write(p as *mut Thunk, thunk_with::<F> as Thunk);
+            std::ptr::write(p.add(8) as *mut WithPayload<F>, WithPayload { len: payload.len(), f });
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), p.add(8 + words * 8), payload.len());
+        }
+    }
+
+    /// The first word and the number of words of the entries `from..to`.
+    fn span(&self, from: usize, to: usize) -> (usize, usize) {
+        let skip: usize = self.lens[..from].iter().map(|l| *l as usize).sum();
+        let n: usize = self.lens[from..to].iter().map(|l| *l as usize).sum();
+        (skip, n)
+    }
+
+    /// The entries `from..to` as words (a test's view: two recordings of the same commands are the same words).
+    pub fn words(&self, from: usize, to: usize) -> Vec<u64> {
+        let (skip, n) = self.span(from, to);
+        // SAFETY: the words were written by `push` / `push_with`, which zero them first
+        self.words[skip..skip + n].iter().map(|w| unsafe { w.assume_init() }).collect()
+    }
+}
+
+/// What a worker thread's recording stopped for ([`side_abort`]); the payload of the unwind.
+pub struct SideAbort;
+
+thread_local! {
+    /// The recording this thread makes (null: none). Only the thread that set it reads it.
+    static SIDE: Cell<*mut SideRec> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Whether this thread records its commands (a worker thread of the entity pool inside [`super::Emu::side_begin`] .. `side_end`).
+#[inline]
+pub(super) fn side_active() -> bool {
+    SIDE.with(|s| !s.get().is_null())
+}
+
+/// This thread's recording.
+#[inline]
+fn side() -> Option<&'static mut SideRec> {
+    let p = SIDE.with(|s| s.get());
+    // SAFETY: a non-null pointer is the recording `side_begin` was given, which outlives the recording and is touched by this thread only
+    unsafe { p.as_mut() }
+}
+
+/// Whether this thread's recording was stopped by a sync point.
+pub(super) fn side_aborted() -> bool {
+    side().is_some_and(|r| r.aborted.is_some())
+}
+
+pub(super) fn side_set(rec: Option<&mut SideRec>) {
+    SIDE.with(|s| s.set(rec.map_or(std::ptr::null_mut(), |r| r as *mut SideRec)));
+}
+
+/// A command that needs the emulator's state (a read, an upload, a mesh made) was asked for by a thread that only records: nothing that
+/// thread has recorded can be right, so the recording stops by an unwind with [`SideAbort`] for the caller to catch.
+#[cold]
+pub fn side_abort(at: &'static std::panic::Location<'static>) -> ! {
+    if let Some(r) = side() {
+        r.aborted.get_or_insert((at.file(), at.line()));
+    }
+    std::panic::resume_unwind(Box::new(SideAbort))
+}
+
+/// Queues `f` into this thread's recording, when it has one (the command of a thread that is not the emulator's GL thread).
+#[inline]
+pub(super) fn side_push<F: FnOnce(&mut Inner) + Send + 'static>(f: F) {
+    if let Some(r) = side() {
+        r.push(f);
+    }
+}
+
+/// [`side_push`] of a command with a payload.
+#[inline]
+pub(super) fn side_push_with<F: FnOnce(&mut Inner, &[u8]) + Send + 'static>(payload: &[u8], f: F) {
+    if let Some(r) = side() {
+        r.push_with(payload, f);
+    }
+}
+
+/// Notes a place of the recording where the frame's thread acts.
+pub(super) fn side_mark(what: u32) {
+    if let Some(r) = side() {
+        let n = r.lens.len() as u32;
+        r.marks.push((n, what));
+    }
+}
+
 /// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`, `emu_worker_cpu`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadStats {
@@ -343,6 +506,11 @@ impl Threaded {
         let worker = std::thread::Builder::new().name("emu-worker".into()).spawn(move || worker(&s, &inner)).expect("the emulator's worker thread");
         let trace = std::env::var("MC_EMU_SYNC_TRACE").is_ok_and(|v| v.trim() == "1").then(Default::default);
         Threaded { shared, rec: UnsafeCell::new(Recorder { block: None, cap: None }), owner: AtomicUsize::new(0), worker: Some(worker), worker_cycles: AtomicU64::new(0), trace }
+    }
+
+    /// Whether some thread has queued already (so that no other thread can become the queue's by asking).
+    pub(super) fn owner_known(&self) -> bool {
+        self.owner.load(Ordering::Relaxed) != 0
     }
 
     /// Whether this thread is the one that queues (the first to ask becomes it).
@@ -467,6 +635,23 @@ impl Threaded {
             let n = *n as usize;
             let p = self.reserve(n);
             // SAFETY: `reserve` gave room for `n` words; the source is the entry the queue wrote (run from this copy, once each time)
+            unsafe { std::ptr::copy_nonoverlapping(r.words.as_ptr().add(at) as *const u8, p, n * 8) };
+            at += n;
+        }
+        true
+    }
+
+    /// GP-3 C8: queues the entries `from..to` of a worker's recording (the owner thread), in order: moved, not copied (a closure that owns memory
+    /// is run once, from here on). False (nothing queued) when this is not the queue's thread.
+    pub(super) fn replay_side(&self, r: &SideRec, from: usize, to: usize) -> bool {
+        if !self.is_owner() {
+            return false;
+        }
+        let (mut at, _) = r.span(from, from);
+        for n in &r.lens[from..to] {
+            let n = *n as usize;
+            let p = self.reserve(n);
+            // SAFETY: `reserve` gave room for `n` words; the source is the entry `SideRec::push` wrote
             unsafe { std::ptr::copy_nonoverlapping(r.words.as_ptr().add(at) as *const u8, p, n * 8) };
             at += n;
         }
@@ -946,3 +1131,7 @@ mod tests {
         assert_eq!(e.run_pure(|| 0, |i| i.epoch), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "side_tests.rs"]
+mod side_tests;

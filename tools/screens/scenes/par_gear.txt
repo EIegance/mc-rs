@@ -1,0 +1,93 @@
+# GP-3 C8 picture gate: mobs with gear (bows, swords, armour, a pumpkin, a skull), babies, hurt and powered ones, in view of the occl_open camera
+world=ents
+golden=occl_open
+opt.fancyGraphics=true
+seed=1
+x=26.0
+y=9.0
+z=-4.0
+yaw=0
+pitch=35
+time=6000
+weather=clear
+wait=200
+e1=zombie 8.0 4 40.3 yaw=0 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e2=zombie 10.2 4 40.3 yaw=37 baby=1 held=2
+e3=zombie 12.4 4 40.3 yaw=74 villager=1 swing=2.0 amount=0.5
+e4=skeleton 14.6 4 40.3 yaw=111 held=261 helmet=298
+e5=skeleton 16.8 4 40.3 yaw=148 wither=1 held=272
+e6=zombie 19.0 4 40.3 yaw=185 helmet=86
+e7=zombie 21.2 4 40.3 yaw=222 helmet=397
+e8=zombie 23.4 4 40.3 yaw=259 hurt=10
+e9=creeper 25.6 4 40.3 yaw=296
+e10=spider 27.8 4 40.3 yaw=333
+e11=pig 30.0 4 40.3 yaw=10 saddled=1
+e12=sheep 32.2 4 40.3 yaw=47 color=5
+e13=villager 34.4 4 40.3 yaw=84
+e14=chicken 36.6 4 40.3 yaw=121
+e15=wolf 38.8 4 40.3 yaw=158
+e16=cow 41.0 4 40.3 yaw=195 baby=1
+e17=zombie 8.0 4 41.9 yaw=232 baby=1 held=2
+e18=zombie 10.2 4 41.9 yaw=269 villager=1 swing=2.0 amount=0.5
+e19=skeleton 12.4 4 41.9 yaw=306 held=261 helmet=298
+e20=skeleton 14.6 4 41.9 yaw=343 wither=1 held=272
+e21=zombie 16.8 4 41.9 yaw=20 helmet=86
+e22=zombie 19.0 4 41.9 yaw=57 helmet=397
+e23=zombie 21.2 4 41.9 yaw=94 hurt=10
+e24=creeper 23.4 4 41.9 yaw=131
+e25=spider 25.6 4 41.9 yaw=168
+e26=pig 27.8 4 41.9 yaw=205 saddled=1
+e27=sheep 30.0 4 41.9 yaw=242 color=5
+e28=villager 32.2 4 41.9 yaw=279
+e29=chicken 34.4 4 41.9 yaw=316
+e30=wolf 36.6 4 41.9 yaw=353
+e31=cow 38.8 4 41.9 yaw=30 baby=1
+e32=zombie 41.0 4 41.9 yaw=67 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e33=zombie 8.0 4 43.5 yaw=104 villager=1 swing=2.0 amount=0.5
+e34=skeleton 10.2 4 43.5 yaw=141 held=261 helmet=298
+e35=skeleton 12.4 4 43.5 yaw=178 wither=1 held=272
+e36=zombie 14.6 4 43.5 yaw=215 helmet=86
+e37=zombie 16.8 4 43.5 yaw=252 helmet=397
+e38=zombie 19.0 4 43.5 yaw=289 hurt=10
+e39=creeper 21.2 4 43.5 yaw=326
+e40=spider 23.4 4 43.5 yaw=3
+e41=pig 25.6 4 43.5 yaw=40 saddled=1
+e42=sheep 27.8 4 43.5 yaw=77 color=5
+e43=villager 30.0 4 43.5 yaw=114
+e44=chicken 32.2 4 43.5 yaw=151
+e45=wolf 34.4 4 43.5 yaw=188
+e46=cow 36.6 4 43.5 yaw=225 baby=1
+e47=zombie 38.8 4 43.5 yaw=262 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e48=zombie 41.0 4 43.5 yaw=299 baby=1 held=2
+e49=skeleton 8.0 4 45.1 yaw=336 held=261 helmet=298
+e50=skeleton 10.2 4 45.1 yaw=13 wither=1 held=272
+e51=zombie 12.4 4 45.1 yaw=50 helmet=86
+e52=zombie 14.6 4 45.1 yaw=87 helmet=397
+e53=zombie 16.8 4 45.1 yaw=124 hurt=10
+e54=creeper 19.0 4 45.1 yaw=161
+e55=spider 21.2 4 45.1 yaw=198
+e56=pig 23.4 4 45.1 yaw=235 saddled=1
+e57=sheep 25.6 4 45.1 yaw=272 color=5
+e58=villager 27.8 4 45.1 yaw=309
+e59=chicken 30.0 4 45.1 yaw=346
+e60=wolf 32.2 4 45.1 yaw=23
+e61=cow 34.4 4 45.1 yaw=60 baby=1
+e62=zombie 36.6 4 45.1 yaw=97 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e63=zombie 38.8 4 45.1 yaw=134 baby=1 held=2
+e64=zombie 41.0 4 45.1 yaw=171 villager=1 swing=2.0 amount=0.5
+e65=skeleton 8.0 4 46.7 yaw=208 wither=1 held=272
+e66=zombie 10.2 4 46.7 yaw=245 helmet=86
+e67=zombie 12.4 4 46.7 yaw=282 helmet=397
+e68=zombie 14.6 4 46.7 yaw=319 hurt=10
+e69=creeper 16.8 4 46.7 yaw=356
+e70=spider 19.0 4 46.7 yaw=33
+e71=pig 21.2 4 46.7 yaw=70 saddled=1
+e72=sheep 23.4 4 46.7 yaw=107 color=5
+e73=villager 25.6 4 46.7 yaw=144
+e74=chicken 27.8 4 46.7 yaw=181
+e75=wolf 30.0 4 46.7 yaw=218
+e76=cow 32.2 4 46.7 yaw=255 baby=1
+e77=zombie 34.4 4 46.7 yaw=292 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e78=zombie 36.6 4 46.7 yaw=329 baby=1 held=2
+e79=zombie 38.8 4 46.7 yaw=6 villager=1 swing=2.0 amount=0.5
+e80=skeleton 41.0 4 46.7 yaw=43 held=261 helmet=298

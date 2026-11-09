@@ -216,7 +216,7 @@ pub(crate) fn hand_glint(ctx: &mut Ctx, size: i32, fix: Option<&crate::item_mode
 
 /// The helmet of `renderMore` (`UndeadMobRenderer` and `PlayerRenderer`): a block (a pumpkin) on the head, turned and
 /// scaled when it is drawn as a 3D block; a skull item (id 397) is the `SkullRenderer`.
-pub fn render_helmet(ctx: &mut Ctx, head: &Part, stack: &ItemStack) {
+pub fn render_helmet(ctx: &mut crate::entity_par::Ec, head: &Part, stack: &ItemStack) {
     if stack.id >= 256 {
         if stack.id == 397 {
             // `else if (item.id == Item.SKULL.id)`: scaled 1.0625 (flipped), `SkullRenderer.render(-0.5, 0, -0.5, 1, 180, damage, owner)`
@@ -228,7 +228,7 @@ pub fn render_helmet(ctx: &mut Ctx, head: &Part, stack: &ItemStack) {
                 Some(mc_core::nbt::Nbt::String(o)) => o.to_string_lossy(),
                 _ => String::new(),
             };
-            crate::block_entity_render::render_skull(ctx, -0.5, 0.0, -0.5, 1, 180.0, stack.metadata, &owner);
+            crate::block_entity_render::render_skull(ctx.full(), -0.5, 0.0, -0.5, 1, 180.0, stack.metadata, &owner);
             unsafe { gl::PopMatrix() };
         }
         return;
@@ -245,7 +245,8 @@ pub fn render_helmet(ctx: &mut Ctx, head: &Part, stack: &ItemStack) {
             gl::Scalef(s, -s, -s);
         }
     }
-    item_in_hand(ctx, stack, 0, None);
+    // (GP-3 C8: on a worker thread the frame's thread draws the item at this place of the recording)
+    ctx.item_in_hand(stack);
     unsafe { gl::PopMatrix() };
 }
 
@@ -258,7 +259,7 @@ pub enum Holder {
 }
 
 /// The right-hand item of `renderMore`, drawn at the right arm's transform.
-pub fn render_held(ctx: &mut Ctx, arm: &Part, stack: &ItemStack, holder: Holder, eq: &Equip, bright: f32) {
+pub fn render_held(ctx: &mut crate::entity_par::Ec, arm: &Part, stack: &ItemStack, holder: Holder, eq: &Equip, bright: f32) {
     unsafe { gl::PushMatrix() };
     if let Holder::Mob { baby: true, .. } = holder {
         let s = 0.5f32;
@@ -350,13 +351,14 @@ pub fn render_held(ctx: &mut Ctx, arm: &Part, stack: &ItemStack, holder: Holder,
                 let tint = gui.map_or(0xFFFFFF, |g| g.tint[layer]);
                 let (r, g, b) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
                 unsafe { gl::Color4f(r * bright, g * bright, b * bright, 1.0) };
-                item_in_hand(ctx, stack, layer, if layer == 0 { bow_sprite } else { None });
+                item_in_hand(ctx.full(), stack, layer, if layer == 0 { bow_sprite } else { None });
             }
         }
         Holder::Mob { .. } => {
             // UndeadMobRenderer: the current colour (white), layer 0 and, for a layered item, layer 1
             unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-            mob_item_in_hand(ctx, stack);
+            // (GP-3 C8: on a worker thread the frame's thread draws the item at this place of the recording)
+            ctx.mob_item_in_hand(stack);
         }
     }
     unsafe { gl::PopMatrix() };

@@ -29,16 +29,18 @@ def main():
     ap.add_argument("--perf", default="", help="spots to profile with perf record")
     ap.add_argument("--diff", default="", help="screens scenes for entity_skip_diff.py (space separated), run before the spots")
     ap.add_argument("--diff-n", type=int, default=200)
+    ap.add_argument("--shot", action="store_true", help="a screenshot at the end of every spot (fetched next to the summary: farm-LABEL-SPOT.png)")
+    ap.add_argument("--diff-script", default="entity_skip_diff.py", help="the picture gate to run for --diff (entity_par_diff.py: GP-3 C8)")
     a = ap.parse_args()
     name = remote.snapname_for_cwd()
     sha = remote.snapshot_commit()
     remote.sync(a.vm, [sha])
     tgt = f"$HOME/mcwt/target-{name}-farm"
     env = " ".join(shlex.quote(e) for e in a.env)
-    pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}\n"
+    pre = f"export FARM_ONLY={shlex.quote(a.only)} FARM_PERF={shlex.quote(a.perf)}" + (" FARM_SHOT=1" if a.shot else "") + "\n"
     runs = [pre]
     if a.diff:
-        runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/entity_skip_diff.py --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
+        runs.append(f"xvfb-run -a -s '-screen 0 1280x720x24' python3 -I tools/scripts/{a.diff_script} --exe \"{tgt}/release/mc-client\" --n {a.diff_n} "
                     f"{a.diff} 2>&1 | tee $HOME/mcwt/reports/farm-diff-{name}.txt")
     labels = []
     for l in a.labels:
@@ -61,6 +63,13 @@ def main():
             print(f"[farm] {out / f'farm-{l}.txt'}")
         except SystemExit as e:
             print(f"[farm] no summary for {l}: {e}")
+        if a.shot:
+            for spot in (a.only.split() or ["open_visible"]):
+                try:
+                    remote.scp_from(a.vm, f"mcwt/perf-ent-farm/{l}/{spot}/shot.png", out / f"farm-{l}-{spot}.png")
+                    print(f"[farm] {out / f'farm-{l}-{spot}.png'}")
+                except SystemExit as e:
+                    print(f"[farm] no screenshot for {l} {spot}: {e}")
     return rc
 
 

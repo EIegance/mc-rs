@@ -1,0 +1,63 @@
+# GP-3 C8 benchmark: 50 mobs close to the camera (within ~16 blocks: the entity shadows are drawn), fancy graphics
+world=ents
+golden=occl_open
+opt.fancyGraphics=true
+seed=1
+x=26.0
+y=9.0
+z=8.0
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+e1=pig 21.2 4 15.2 yaw=0
+e2=cow 22.4 4 15.2 yaw=37
+e3=zombie 23.6 4 15.2 yaw=74
+e4=skeleton 24.8 4 15.2 yaw=111
+e5=creeper 26.0 4 15.2 yaw=148
+e6=spider 27.2 4 15.2 yaw=185
+e7=sheep 28.4 4 15.2 yaw=222
+e8=villager 29.6 4 15.2 yaw=259
+e9=chicken 21.2 4 16.4 yaw=296
+e10=wolf 22.4 4 16.4 yaw=333
+e11=pig 23.6 4 16.4 yaw=10
+e12=cow 24.8 4 16.4 yaw=47
+e13=zombie 26.0 4 16.4 yaw=84
+e14=skeleton 27.2 4 16.4 yaw=121
+e15=creeper 28.4 4 16.4 yaw=158
+e16=spider 29.6 4 16.4 yaw=195
+e17=sheep 21.2 4 17.6 yaw=232
+e18=villager 22.4 4 17.6 yaw=269
+e19=chicken 23.6 4 17.6 yaw=306
+e20=pig 24.8 4 17.6 yaw=343
+e21=cow 26.0 4 17.6 yaw=20
+e22=zombie 27.2 4 17.6 yaw=57
+e23=skeleton 28.4 4 17.6 yaw=94
+e24=creeper 29.6 4 17.6 yaw=131
+e25=spider 21.2 4 18.8 yaw=168
+e26=sheep 22.4 4 18.8 yaw=205
+e27=villager 23.6 4 18.8 yaw=242
+e28=chicken 24.8 4 18.8 yaw=279
+e29=wolf 26.0 4 18.8 yaw=316
+e30=pig 27.2 4 18.8 yaw=353
+e31=cow 28.4 4 18.8 yaw=30
+e32=zombie 29.6 4 18.8 yaw=67
+e33=skeleton 21.2 4 20.0 yaw=104
+e34=creeper 22.4 4 20.0 yaw=141
+e35=spider 23.6 4 20.0 yaw=178
+e36=sheep 24.8 4 20.0 yaw=215
+e37=villager 26.0 4 20.0 yaw=252
+e38=chicken 27.2 4 20.0 yaw=289
+e39=pig 28.4 4 20.0 yaw=326
+e40=cow 29.6 4 20.0 yaw=3
+e41=zombie 21.2 4 21.2 yaw=40
+e42=skeleton 22.4 4 21.2 yaw=77
+e43=creeper 23.6 4 21.2 yaw=114
+e44=spider 24.8 4 21.2 yaw=151
+e45=sheep 26.0 4 21.2 yaw=188
+e46=villager 27.2 4 21.2 yaw=225
+e47=chicken 28.4 4 21.2 yaw=262
+e48=wolf 29.6 4 21.2 yaw=299
+e49=pig 21.2 4 22.4 yaw=336
+e50=cow 22.4 4 22.4 yaw=13

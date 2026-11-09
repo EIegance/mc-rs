@@ -11,8 +11,8 @@
 //! is always opened here and its ops are queued in order, so the GL thread never waits for the emulator's modelview; the worker decides, as
 //! [`region_begin`] does here otherwise, whether the region is taken or its ops are the GL matrix commands they would have been.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::cell::{Cell, UnsafeCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use render_vk::emu::Emu;
@@ -27,13 +27,16 @@ thread_local! {
     static MATRICES: UnsafeCell<PartMatrices> = const { UnsafeCell::new(PartMatrices::new()) };
 }
 
-/// With `emu_thread`: the regions open (their stack is the worker's; only the emulator's GL thread opens them, the queue checks that, so the
-/// counter is read and written, not added to: no atomic read-modify-write for each of the 9 000 regions of a frame).
-static DEPTH: AtomicU32 = AtomicU32::new(0);
+thread_local! {
+    /// With `emu_thread`: the regions open on this thread (their stack is the worker's; only the emulator's GL thread opens them, or a thread of the
+    /// entity pool that records for it (GP-3 C8): a thread-local, read and written, not added to: no atomic read-modify-write for each of the 9 000
+    /// regions of a frame).
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
 
-/// With `emu_thread`: the outermost region open waits in the emulator's batch (SOD-18), so the regions inside it need no ops: the worker's
-/// region only counts them (`render_vk::entities::walk`).
-static BATCHED: AtomicBool = AtomicBool::new(false);
+    /// With `emu_thread`: the outermost region open on this thread waits in the emulator's batch (SOD-18), so the regions inside it need no ops: the
+    /// worker's region only counts them (`render_vk::entities::walk`).
+    static BATCHED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// The sink's emulator is threaded (`emu_thread`): the regions are queued.
 static THREADED: AtomicBool = AtomicBool::new(false);
@@ -41,7 +44,7 @@ static THREADED: AtomicBool = AtomicBool::new(false);
 /// With `emu_thread` and a region open: queues `op` (true); false otherwise (the caller makes the GL call, queued as well).
 #[inline]
 fn queued(op: RegionOp) -> bool {
-    if !THREADED.load(Ordering::Relaxed) || DEPTH.load(Ordering::Relaxed) == 0 {
+    if !THREADED.load(Ordering::Relaxed) || DEPTH.get() == 0 {
         return false;
     }
     if let Some(emu) = EMU.get() {
@@ -58,6 +61,19 @@ static EMU: OnceLock<Arc<Emu>> = OnceLock::new();
 /// state of an entity draw).
 pub fn threaded_emu() -> Option<Arc<Emu>> {
     EMU.get().filter(|e| e.threaded()).cloned()
+}
+
+/// GP-3 C8: a place of this worker thread's recording where the frame's thread must act (see `render_vk::emu::Emu::side_mark`).
+pub fn side_mark(what: u32) {
+    if let Some(emu) = EMU.get() {
+        emu.side_mark(what);
+    }
+}
+
+/// GP-3 C8: forgets the regions this thread has open (a worker thread of the entity pool whose recording stopped inside one).
+pub fn reset_regions() {
+    DEPTH.set(0);
+    BATCHED.set(false);
 }
 
 /// The emulator's worker started or ended (`emu_thread` changed while the game runs, between frames): the regions are queued or not.
@@ -87,14 +103,14 @@ pub fn region_begin() -> bool {
     }
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
-        let depth = DEPTH.load(Ordering::Relaxed);
-        DEPTH.store(depth + 1, Ordering::Relaxed);
-        if depth > 0 && BATCHED.load(Ordering::Relaxed) {
+        let depth = DEPTH.get();
+        DEPTH.set(depth + 1);
+        if depth > 0 && BATCHED.get() {
             return true;
         }
         let batched = emu.region(RegionOp::Begin, render_gl::emu_tag::get() as usize);
         if depth == 0 {
-            BATCHED.store(batched, Ordering::Relaxed);
+            BATCHED.set(batched);
         }
         return true;
     }
@@ -118,9 +134,9 @@ pub fn region_begin() -> bool {
 #[inline]
 pub fn region_end() {
     if THREADED.load(Ordering::Relaxed) {
-        let depth = DEPTH.load(Ordering::Relaxed);
-        DEPTH.store(depth.saturating_sub(1), Ordering::Relaxed);
-        if depth > 1 && BATCHED.load(Ordering::Relaxed) {
+        let depth = DEPTH.get();
+        DEPTH.set(depth.saturating_sub(1));
+        if depth > 1 && BATCHED.get() {
             return;
         }
         if let Some(emu) = EMU.get() {
