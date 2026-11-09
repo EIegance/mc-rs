@@ -62,6 +62,11 @@ impl Net {
         let Some((meta, state, row_title)) = self.art.store().and_then(|s| s.row(&crate::art_store::key(&hash))).map(|r| (r.meta, r.state, r.title.clone())) else {
             return refuse(self, Code::Invalid);
         };
+        // (ART-MANAGE: only a file the writer owns or co-owns, or an operator's: a modified client could name any hash it saw)
+        let (name, op) = (self.players[idx].name.clone(), self.is_op(&self.players[idx].name));
+        if !self.art.may_write(&crate::art_store::key(&hash), &name, op) {
+            return refuse(self, Code::NotAllowed);
+        }
         let (w, h) = match (meta, state) {
             (Meta::Painting { w, h, .. }, crate::art_store::State::Live) => (w, h),
             (Meta::Painting { .. }, crate::art_store::State::Pending) => return refuse(self, Code::Pending),

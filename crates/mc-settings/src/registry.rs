@@ -1342,9 +1342,36 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored.")
         .at(U::Server, "Custom Art"),
-    slider("ca-quota-mb", CustomArtServer, "Space per Player", 8, 1024, 8, " MB", "64", Restart)
+    // ART-MANAGE M1: the per-player limits replace `ca-quota-mb` (an old explicit value is still read: it feeds both MB keys). Players with an entry in the world's
+    // `custom_art/players.json` (the `art limit` / `art ban` commands) override them. Single player uses the defaults with everyone an operator, so these rows have no
+    // single-player switch (docs/decisions/pending/art-manage-m1.md).
+    slider("ca-max-paintings", CustomArtServer, "Paintings per Player", 10, 1000, 10, "", "100", Restart)
         .dedicated()
-        .hint("How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most).")
+        .hint("How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-paintings-mb", CustomArtServer, "Painting Space", 8, 1024, 8, " MB", "32", Restart)
+        .dedicated()
+        .hint("How much space the custom paintings of one player may take in the world.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-max-discs", CustomArtServer, "Discs per Player", 1, 100, 1, "", "20", Restart)
+        .dedicated()
+        .hint("How many custom discs one player may keep stored in the world.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-discs-mb", CustomArtServer, "Disc Space", 8, 2048, 8, " MB", "128", Restart)
+        .dedicated()
+        .hint("How much space the custom discs of one player may take in the world.")
+        .at(U::Server, "Custom Art"),
+    slider("ca-total-mb", CustomArtServer, "Art Store Cap", 256, 102400, 256, " MB", "2048", Restart)
+        .dedicated()
+        .hint("The most art the whole world may store, every file counted once; applies to operators too.")
+        .at(U::Server, "Custom Art"),
+    tog("ca-ops-unlimited", CustomArtServer, "Operators Unlimited", "true", Restart)
+        .dedicated()
+        .hint("Operators have no per-player art limit (the store cap still applies).")
+        .at(U::Server, "Custom Art"),
+    slider("ca-trash-days", CustomArtServer, "Trash Days", 0, 365, 1, " days", "30", Restart)
+        .dedicated()
+        .hint("Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once).")
         .at(U::Server, "Custom Art"),
     slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
         .dedicated()

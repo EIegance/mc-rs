@@ -170,7 +170,7 @@ fn a_client_that_registers_gets_one_hello_with_its_rights_and_others_get_nothing
     let a = inbox(&mut n, 0);
     assert_eq!(a.len(), 1, "one Hello per connection");
     let ToClient::Hello(h) = &a[0] else { panic!("a Hello") };
-    assert_eq!((h.enabled, h.may_upload, h.max_px, h.max_disc_secs, h.quota_bytes, h.used_bytes, h.rate_kbps), (true, true, 64, 360, 64 << 20, 0, 512));
+    assert_eq!((h.enabled, h.may_upload, h.max_px, h.max_disc_secs, h.quota_bytes, h.used_bytes, h.rate_kbps), (true, true, 64, 360, 160 << 20, 0, 512));
     let ToClient::Hello(hb) = &inbox(&mut n, 1)[0] else { panic!("a Hello") };
     assert_eq!(hb.quota_bytes, u64::MAX, "an operator has no quota");
     assert!(n.players[2].outbox.is_empty(), "a client that did not register gets nothing");
@@ -222,7 +222,7 @@ fn an_upload_over_the_connection_is_stored_by_hash_and_served_to_another_player(
     let blob = art_store::blob_path(&t.0, &ch::hex(&hash), Kind::Painting).unwrap();
     assert_eq!(std::fs::read(&blob).unwrap(), bytes);
     let row = n.art.store().unwrap().row(&ch::hex(&hash)).unwrap();
-    assert_eq!((row.uploader.as_str(), row.title.as_str(), row.bytes, row.state), ("Alice", "Sunset", bytes.len() as u64, State::Live));
+    assert_eq!((row.uploader(), row.title.as_str(), row.bytes, row.state), ("Alice", "Sunset", bytes.len() as u64, State::Live));
     assert!(t.0.join("index.json").exists());
     // Bob asks for it, and for a file nobody has
     let nothing = ch::sha256(b"nothing");
@@ -308,7 +308,7 @@ fn a_file_that_is_not_what_it_says_is_refused_after_the_check() {
 fn the_quota_is_enforced_for_bytes_and_for_counts_and_operators_have_none() {
     let t = Tmp::new("quota");
     let (p1, p2, p3) = (png(1), png(2), png(3));
-    let cfg = ArtConfig { quota_bytes: (p1.len() + p2.len() + 200) as u64, max_paintings: 2, ..ArtConfig::default() };
+    let cfg = ArtConfig { painting_quota_bytes: (p1.len() + p2.len() + 200) as u64, max_paintings: 2, ..ArtConfig::default() };
     let mut a = state(&t, cfg);
     let alice = who("Alice", 1);
     assert_eq!(upload(&mut a, &alice, &p1, PAINTING), Code::Ok);
@@ -328,7 +328,7 @@ fn the_quota_is_enforced_for_bytes_and_for_counts_and_operators_have_none() {
     assert_eq!(upload(&mut a, &alice, &png(20), PAINTING), Code::Ok);
     // the byte quota alone
     let t2 = Tmp::new("quota_bytes");
-    let mut b = state(&t2, ArtConfig { quota_bytes: 100, ..ArtConfig::default() });
+    let mut b = state(&t2, ArtConfig { painting_quota_bytes: 100, ..ArtConfig::default() });
     assert_eq!(upload(&mut b, &alice, &p1, PAINTING), Code::Quota);
     // discs have their own count
     let t3 = Tmp::new("quota_discs");
@@ -504,7 +504,7 @@ fn downloads_are_paced_by_the_rate_and_resume_from_an_offset() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
         let hash = ch::hex(&ch::sha256(&data));
         art_store::write_blob(&t.0, &hash, Kind::Disc, &data).unwrap();
-        a.store_mut().unwrap().add(art_store::Row { hash, meta: Meta::Disc { seconds: 5, signal: 1 }, uploader: "Op".into(), created: 1, bytes: 100_000, title: String::new(), state: State::Live }).unwrap();
+        a.store_mut().unwrap().add(art_store::Row::new(hash, Meta::Disc { seconds: 5, signal: 1 }, "Op", 1, 100_000, String::new())).unwrap();
         data
     };
     assert_eq!(upload(&mut a, &who("Alice", 1), &bytes, Meta::Painting { w: 4, h: 4, px: 16 }), Code::Ok);
@@ -582,4 +582,244 @@ fn malformed_payloads_from_a_registered_client_are_ignored() {
     n.art_message(0, None);
     assert!(n.players[0].outbox.is_empty());
     assert_eq!(n.art.partials(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- ART-MANAGE M1: owners, limits, bans, cap, trash
+
+use crate::art_limits::KindLimit;
+
+fn hex_of(bytes: &[u8]) -> String {
+    ch::hex(&ch::sha256(bytes))
+}
+
+#[test]
+fn the_same_file_uploaded_again_makes_the_second_player_a_charged_co_owner() {
+    let t = Tmp::new("coowner");
+    let mut a = state(&t, ArtConfig::default());
+    let p = png(1);
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    // Bob uploads the same bytes: answered Ok at once, nothing is sent, and the file is his too
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)), (Code::Ok, 0));
+    let row = a.store().unwrap().row(&hex_of(&p)).unwrap();
+    assert_eq!(row.owners, ["Alice", "Bob"]);
+    assert_eq!(a.store().unwrap().usage("bob").bytes, p.len() as u64, "charged");
+    assert_eq!(a.hello(&bob).used_bytes, p.len() as u64);
+    assert_eq!(a.store().unwrap().total_bytes(), p.len() as u64, "stored once");
+    // Alice again: nothing changes
+    assert_eq!(only_result(a.begin(&alice, begin_of(&p, PAINTING), 1)).0, Code::Ok);
+    assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners.len(), 2);
+    // who may write it: the owners and an operator, nobody else
+    let h = hex_of(&p);
+    assert!(a.may_write(&h, "alice", false) && a.may_write(&h, "BOB", false) && !a.may_write(&h, "carol", false) && a.may_write(&h, "carol", true));
+    assert!(!a.may_write(&hex_of(b"unknown"), "alice", false));
+
+    // a co-owner's own limits apply: Bob's count is full, so he cannot claim it
+    let t2 = Tmp::new("coowner_full");
+    let mut b = state(&t2, ArtConfig { max_paintings: 1, ..ArtConfig::default() });
+    assert_eq!(upload(&mut b, &alice, &p, PAINTING), Code::Ok);
+    assert_eq!(upload(&mut b, &bob, &png(2), PAINTING), Code::Ok);
+    assert_eq!(only_result(b.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::Quota);
+    assert_eq!(b.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice"], "not added");
+
+    // two players uploading the same new file at once: the second finds it stored when its last chunk arrives and co-owns it
+    let t3 = Tmp::new("coowner_race");
+    let mut c = state(&t3, ArtConfig::default());
+    let q = png(5);
+    assert_eq!(only_result(c.begin(&alice, begin_of(&q, PAINTING), 1)).0, Code::Continue);
+    assert_eq!(only_result(c.begin(&bob, begin_of(&q, PAINTING), 1)).0, Code::Continue);
+    assert!(send_all(&mut c, &alice, &q, 0, 7000).is_empty());
+    assert_eq!(finish(&mut c).len(), 1);
+    let late = send_all(&mut c, &bob, &q, 0, 7000);
+    assert_eq!(only_result(late), (Code::Ok, 0));
+    assert_eq!(c.store().unwrap().row(&hex_of(&q)).unwrap().owners, ["Alice", "Bob"]);
+}
+
+#[test]
+fn limits_count_per_kind_and_the_bytes_of_each_kind_are_separate() {
+    let t = Tmp::new("kinds");
+    let ogg = &crate::art_validate::sine_44100()[..];
+    let disc = Meta::Disc { seconds: 1, signal: 1 };
+    let cfg = ArtConfig { max_paintings: 1, max_discs: 1, ..ArtConfig::default() };
+    let mut a = state(&t, cfg);
+    let alice = who("Alice", 1);
+    assert_eq!(upload(&mut a, &alice, &png(1), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &alice, &png(2), PAINTING), Code::Quota, "paintings are full");
+    assert_eq!(upload(&mut a, &alice, ogg, disc), Code::Ok, "the discs have their own count");
+    assert_eq!(a.hello(&alice).used_bytes, (png(1).len() + ogg.len()) as u64);
+    // bytes per kind: a painting quota that is too small leaves the disc quota alone
+    let t2 = Tmp::new("kinds_bytes");
+    let mut b = state(&t2, ArtConfig { painting_quota_bytes: 10, disc_quota_bytes: 1 << 20, ..ArtConfig::default() });
+    assert_eq!(upload(&mut b, &alice, &png(1), PAINTING), Code::Quota);
+    assert_eq!(upload(&mut b, &alice, ogg, disc), Code::Ok);
+    // and the other way round
+    let t3 = Tmp::new("kinds_bytes2");
+    let mut c = state(&t3, ArtConfig { painting_quota_bytes: 1 << 20, disc_quota_bytes: 10, ..ArtConfig::default() });
+    assert_eq!(upload(&mut c, &alice, ogg, disc), Code::Quota);
+    assert_eq!(upload(&mut c, &alice, &png(1), PAINTING), Code::Ok);
+    // the hello adds the two kinds for a client that shows one bar
+    assert_eq!(c.hello(&alice).quota_bytes, (1 << 20) + 10);
+}
+
+#[test]
+fn a_player_override_replaces_the_default_and_an_operator_is_unlimited_only_while_the_setting_says_so() {
+    let t = Tmp::new("override");
+    let cfg = ArtConfig { max_paintings: 1, ..ArtConfig::default() };
+    let mut a = state(&t, cfg.clone());
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    assert_eq!(upload(&mut a, &alice, &png(1), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &alice, &png(2), PAINTING), Code::Quota);
+    // an override of 3 paintings for Alice (any spelling of her name); Bob keeps the default
+    a.store_mut().unwrap().players_mut().edit("ALICE", |e| e.paintings = Some(KindLimit { count: Some(3), bytes: None })).unwrap();
+    assert_eq!(upload(&mut a, &alice, &png(2), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &alice, &png(3), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &alice, &png(4), PAINTING), Code::Quota, "the override's count");
+    assert_eq!(upload(&mut a, &bob, &png(5), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &bob, &png(6), PAINTING), Code::Quota);
+    // an unlimited override
+    a.store_mut().unwrap().players_mut().edit("bob", |e| e.paintings = Some(KindLimit::UNLIMITED)).unwrap();
+    for seed in 7..12 {
+        assert_eq!(upload(&mut a, &bob, &png(seed), PAINTING), Code::Ok);
+    }
+    assert_eq!(a.hello(&bob).quota_bytes, u64::MAX, "unlimited paintings: no byte limit to show");
+    // an override of 0 closes one kind for one player
+    a.store_mut().unwrap().players_mut().edit("bob", |e| e.paintings = Some(KindLimit { count: Some(0), bytes: Some(0) })).unwrap();
+    assert_eq!(upload(&mut a, &bob, &png(20), PAINTING), Code::Quota);
+    // the override is removed again: the default is back
+    a.store_mut().unwrap().players_mut().edit("bob", |e| e.paintings = None).unwrap();
+    assert_eq!(a.limits("bob", false).0, KindLimit { count: Some(1), bytes: Some(32 << 20) });
+
+    // operators: unlimited by default, limited when ca-ops-unlimited is off
+    let op = Who { op: true, ..who("Carol", 3) };
+    assert_eq!(a.limits("carol", true), (KindLimit::UNLIMITED, KindLimit::UNLIMITED));
+    let t2 = Tmp::new("override_ops");
+    let mut b = state(&t2, ArtConfig { ops_unlimited: false, ..cfg });
+    assert_eq!(upload(&mut b, &op, &png(1), PAINTING), Code::Ok);
+    assert_eq!(upload(&mut b, &op, &png(2), PAINTING), Code::Quota, "an operator under the limits");
+    assert_ne!(b.hello(&op).quota_bytes, u64::MAX);
+}
+
+#[test]
+fn an_upload_ban_refuses_every_upload_and_the_hello_says_so_until_it_is_lifted() {
+    let t = Tmp::new("ban");
+    let mut a = state(&t, ArtConfig::default());
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    let p = png(1);
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    a.store_mut().unwrap().players_mut().edit("bob", |e| e.uploads_off = true).unwrap();
+    assert!(!a.hello(&bob).may_upload && a.hello(&alice).may_upload);
+    assert_eq!(only_result(a.begin(&bob, begin_of(&png(2), PAINTING), 1)).0, Code::NotAllowed);
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::NotAllowed, "not even a claim of an existing file");
+    assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice"]);
+    // an operator is banned too
+    let op = Who { op: true, ..who("Bob", 2) };
+    assert_eq!(only_result(a.begin(&op, begin_of(&png(2), PAINTING), 1)).0, Code::NotAllowed);
+    a.store_mut().unwrap().players_mut().edit("BOB", |e| e.uploads_off = false).unwrap();
+    assert!(a.hello(&bob).may_upload);
+    assert_eq!(only_result(a.begin(&bob, begin_of(&png(2), PAINTING), 1)).0, Code::Continue);
+}
+
+#[test]
+fn the_global_cap_counts_every_file_once_and_stops_new_bytes_for_everybody_but_not_claims() {
+    let t = Tmp::new("cap");
+    let (p1, p2, p3) = (png(1), png(2), png(3));
+    let cap = (p1.len() + p2.len() + 10) as u64;
+    let mut a = state(&t, ArtConfig { total_bytes: cap, ..ArtConfig::default() });
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    assert_eq!(upload(&mut a, &alice, &p1, PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &bob, &p2, PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &bob, &p3, PAINTING), Code::Quota, "the store is full");
+    let op = Who { op: true, ..who("Carol", 3) };
+    assert_eq!(only_result(a.begin(&op, begin_of(&p3, PAINTING), 1)).0, Code::Quota, "operators are under the cap too");
+    // a claim of a stored file adds no bytes
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p1, PAINTING), 1)).0, Code::Ok);
+    assert_eq!(a.store().unwrap().total_bytes(), (p1.len() + p2.len()) as u64);
+    // deleting frees room
+    a.store_mut().unwrap().remove_owner(&hex_of(&p2), "bob", 1).unwrap();
+    assert_eq!(upload(&mut a, &bob, &p3, PAINTING), Code::Ok);
+}
+
+#[test]
+fn a_file_its_owners_deleted_comes_back_when_one_uploads_it_again_but_an_operators_removal_stays() {
+    let t = Tmp::new("trash_net");
+    let mut a = state(&t, ArtConfig::default());
+    a.clock = Some(1_800_000_000);
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    let (p, q) = (png(1), png(2));
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &alice, &q, PAINTING), Code::Ok);
+    let now = a.now();
+    // Alice deletes p (the last owner): trash
+    assert!(matches!(a.store_mut().unwrap().remove_owner(&hex_of(&p), "alice", now), Ok(crate::art_store::OwnerRemoved::Trashed)));
+    assert_eq!(a.store().unwrap().usage("alice").paintings, 1);
+    // (a download of it is answered Removed meanwhile)
+    a.register(9);
+    a.want(9, &[(ch::sha256(&p), 0)]);
+    assert_eq!(a.poll_downloads(|_| true), vec![(9, ToClient::Removed(ch::sha256(&p)))]);
+    // Bob uploads the same bytes while it is in the trash: it comes back, owned by Alice and Bob
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::Ok);
+    let row = a.store().unwrap().row(&hex_of(&p)).unwrap();
+    assert_eq!((row.state, row.owners.as_slice()), (State::Live, ["Alice".to_string(), "Bob".to_string()].as_slice()));
+    assert!(art_store::blob_path(&t.0, &hex_of(&p), Kind::Painting).unwrap().exists());
+    // an operator's removal: refused, the owners cannot undo it by uploading
+    assert!(a.store_mut().unwrap().trash(&hex_of(&q), art_store::BY_OPERATOR, now).unwrap());
+    assert_eq!(only_result(a.begin(&alice, begin_of(&q, PAINTING), 1)).0, Code::NotAllowed);
+    assert_eq!(a.store().unwrap().row(&hex_of(&q)).unwrap().state, State::Removed);
+    // after the purge the file is simply new again
+    a.clock = Some(now + 30 * 86_400);
+    assert!(a.purge_expired());
+    assert!(a.store().unwrap().row(&hex_of(&q)).is_none());
+    assert_eq!(only_result(a.begin(&alice, begin_of(&q, PAINTING), 1)).0, Code::Continue);
+}
+
+#[test]
+fn the_trash_is_purged_at_open_and_every_hour_by_the_tick_on_a_fake_clock() {
+    let t = Tmp::new("trash_clock");
+    let mut a = state(&t, ArtConfig::default());
+    let p = png(1);
+    assert_eq!(upload(&mut a, &who("Alice", 1), &p, PAINTING), Code::Ok);
+    let removed_at = a.now();
+    a.store_mut().unwrap().trash(&hex_of(&p), "Alice", removed_at).unwrap();
+    // 29 days later: still there
+    a.clock = Some(removed_at + 29 * 86_400);
+    assert!(!a.purge_expired());
+    drop(a);
+    let mut b = state(&t, ArtConfig::default());
+    assert!(b.store().unwrap().row(&hex_of(&p)).is_some());
+    // the world's own tick purges it once the days are over (at the tick of the hour)
+    b.clock = Some(removed_at + 31 * 86_400);
+    let mut n = net(&["Alice"], Some(b));
+    n.ticks = PURGE_EVERY_TICKS - 1;
+    n.art_tick();
+    assert!(n.art.store().unwrap().row(&hex_of(&p)).is_some(), "not at this tick");
+    n.ticks = PURGE_EVERY_TICKS;
+    n.art_tick();
+    assert!(n.art.store().unwrap().row(&hex_of(&p)).is_none());
+    // ca-trash-days = 0: a delete is final at the next purge
+    let t2 = Tmp::new("trash_zero");
+    let mut z = state(&t2, ArtConfig { trash_days: 0, ..ArtConfig::default() });
+    assert_eq!(upload(&mut z, &who("Alice", 1), &p, PAINTING), Code::Ok);
+    let now = z.now();
+    z.store_mut().unwrap().trash(&hex_of(&p), "Alice", now).unwrap();
+    assert!(z.purge_expired());
+    assert!(z.store().unwrap().is_empty());
+}
+
+#[test]
+fn reload_applies_new_settings_and_a_changed_player_table_and_a_broken_table_changes_nothing() {
+    let t = Tmp::new("reload");
+    let mut a = state(&t, ArtConfig::default());
+    assert!(a.hello(&who("Eve", 1)).may_upload);
+    std::fs::write(t.0.join("players.json"), r#"{"version":1,"players":{"Eve":{"uploads_off":true,"note":"x","discs":{"count":2,"mb":null}}}}"#).unwrap();
+    a.reload(ArtConfig { max_paintings: 7, ..ArtConfig::default() }).unwrap();
+    assert_eq!(a.cfg.max_paintings, 7);
+    assert!(!a.hello(&who("eve", 1)).may_upload);
+    assert_eq!(a.limits("EVE", false).1, KindLimit { count: Some(2), bytes: None });
+    // a broken file: an error, the old table and settings stay
+    std::fs::write(t.0.join("players.json"), "{{{").unwrap();
+    assert!(a.reload(ArtConfig { max_paintings: 9, ..ArtConfig::default() }).is_err());
+    assert_eq!(a.cfg.max_paintings, 7);
+    assert!(!a.hello(&who("eve", 1)).may_upload, "still banned");
+    // a disabled state has nothing to reload
+    assert!(ArtState::disabled().reload(ArtConfig::default()).is_ok());
 }

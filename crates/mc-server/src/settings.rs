@@ -217,6 +217,56 @@ pub struct CommandLine {
     pub world_given: bool,
 }
 
+/// The `ca-*` keys of `server.properties` (CUSTOM-ART A2, ART-MANAGE M1; not vanilla properties) as an [`ArtConfig`](crate::art_net::ArtConfig): a missing key keeps the
+/// default and is never added to the file; a value out of range is clamped. `art reload` calls it on a fresh read of the file. The old `ca-quota-mb` (before M1: one
+/// number for both kinds) is copied into both MB keys when they are absent.
+pub fn art_config(p: &mut ServerProperties) -> crate::art_net::ArtConfig {
+    let mut c = crate::art_net::ArtConfig::default();
+    if p.contains("ca-uploads") {
+        c.uploads = crate::art_net::Uploads::parse(&p.get_string("ca-uploads", "everyone")).unwrap_or(c.uploads);
+    }
+    if p.contains("ca-quota-mb") {
+        let old = (p.get_int("ca-quota-mb", 64).clamp(8, 1024) as u64) << 20;
+        c.painting_quota_bytes = old;
+        c.disc_quota_bytes = old;
+    }
+    if p.contains("ca-max-paintings") {
+        c.max_paintings = p.get_int("ca-max-paintings", 100).clamp(10, 1000) as u32;
+    }
+    if p.contains("ca-paintings-mb") {
+        c.painting_quota_bytes = (p.get_int("ca-paintings-mb", 32).clamp(8, 1024) as u64) << 20;
+    }
+    if p.contains("ca-max-discs") {
+        c.max_discs = p.get_int("ca-max-discs", 20).clamp(1, 100) as u32;
+    }
+    if p.contains("ca-discs-mb") {
+        c.disc_quota_bytes = (p.get_int("ca-discs-mb", 128).clamp(8, 2048) as u64) << 20;
+    }
+    if p.contains("ca-total-mb") {
+        c.total_bytes = (p.get_int("ca-total-mb", 2048).clamp(256, 102_400) as u64) << 20;
+    }
+    if p.contains("ca-ops-unlimited") {
+        c.ops_unlimited = p.get_bool("ca-ops-unlimited", true);
+    }
+    if p.contains("ca-trash-days") {
+        c.trash_days = p.get_int("ca-trash-days", 30).clamp(0, 365) as u32;
+    }
+    if p.contains("ca-rate-kbps") {
+        c.rate_kbps = p.get_int("ca-rate-kbps", 512).clamp(64, 4096) as u32;
+    }
+    if p.contains("ca-max-px") {
+        c.max_px = match p.get_int("ca-max-px", 64) {
+            ..=16 => 16,
+            17..=32 => 32,
+            _ => 64,
+        };
+    }
+    if p.contains("ca-max-disc-secs") {
+        c.max_disc_secs = p.get_int("ca-max-disc-secs", 360).clamp(60, 900) as u32;
+    }
+    c
+}
+
 impl DedicatedSettings {
     /// The reads of `init()`, in order, each adding a missing property to the file (see [`ServerProperties`]). `default_level_name`
     /// is what a missing `level-name` becomes (vanilla: "world"); `default_online_mode` what a missing `online-mode` becomes
@@ -333,29 +383,7 @@ impl DedicatedSettings {
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
-        let art = {
-            let mut c = crate::art_net::ArtConfig::default();
-            if p.contains("ca-uploads") {
-                c.uploads = crate::art_net::Uploads::parse(&p.get_string("ca-uploads", "everyone")).unwrap_or(c.uploads);
-            }
-            if p.contains("ca-quota-mb") {
-                c.quota_bytes = (p.get_int("ca-quota-mb", 64).clamp(8, 1024) as u64) << 20;
-            }
-            if p.contains("ca-rate-kbps") {
-                c.rate_kbps = p.get_int("ca-rate-kbps", 512).clamp(64, 4096) as u32;
-            }
-            if p.contains("ca-max-px") {
-                c.max_px = match p.get_int("ca-max-px", 64) {
-                    ..=16 => 16,
-                    17..=32 => 32,
-                    _ => 64,
-                };
-            }
-            if p.contains("ca-max-disc-secs") {
-                c.max_disc_secs = p.get_int("ca-max-disc-secs", 360).clamp(60, 900) as u32;
-            }
-            c
-        };
+        let art = art_config(p);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -745,7 +773,7 @@ worldgen-preset=rare-diamonds
         use crate::art_net::{ArtConfig, Uploads};
         let (s, file) = read_text(b"");
         assert_eq!(s.art, ArtConfig::default());
-        assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate") && !file.contains("ca-max-disc"), "{file}");
+        assert!(!file.contains("ca-uploads") && !file.contains("ca-quota") && !file.contains("ca-rate") && !file.contains("ca-max-") && !file.contains("ca-total") && !file.contains("ca-trash"), "{file}");
         assert_eq!(read_text(b"ca-max-px=16\n").0.art.max_px, 16);
         assert_eq!(read_text(b"ca-max-px=1000\n").0.art.max_px, 64);
         assert_eq!(read_text(b"ca-max-px=24\n").0.art.max_px, 32);
@@ -756,12 +784,26 @@ worldgen-preset=rare-diamonds
 ca-quota-mb=100000
 ca-rate-kbps=1
 ").0.art;
-        assert_eq!((a.uploads, a.quota_bytes, a.rate_kbps), (Uploads::Ops, 1024 << 20, 64));
+        assert_eq!((a.uploads, a.painting_quota_bytes, a.disc_quota_bytes, a.rate_kbps), (Uploads::Ops, 1024 << 20, 1024 << 20, 64), "the old key feeds both kinds");
         let b = read_text(b"ca-uploads=nobody
 ca-quota-mb=2
 ca-rate-kbps=99999
 ").0.art;
-        assert_eq!((b.uploads, b.quota_bytes, b.rate_kbps), (Uploads::Nobody, 8 << 20, 4096));
+        assert_eq!((b.uploads, b.painting_quota_bytes, b.rate_kbps), (Uploads::Nobody, 8 << 20, 4096));
+        // the M1 keys: read, clamped, and winning over the old one
+        let c = read_text(b"ca-quota-mb=64
+ca-max-paintings=5
+ca-paintings-mb=40
+ca-max-discs=500
+ca-discs-mb=256
+ca-total-mb=1
+ca-ops-unlimited=false
+ca-trash-days=9999
+").0.art;
+        assert_eq!((c.max_paintings, c.painting_quota_bytes, c.max_discs, c.disc_quota_bytes), (10, 40 << 20, 100, 256 << 20));
+        assert_eq!((c.total_bytes, c.ops_unlimited, c.trash_days), (256 << 20, false, 365));
+        let d = ArtConfig::default();
+        assert_eq!((d.max_paintings, d.painting_quota_bytes, d.max_discs, d.disc_quota_bytes, d.total_bytes, d.ops_unlimited, d.trash_days), (100, 32 << 20, 20, 128 << 20, 2048 << 20, true, 30));
         assert_eq!(read_text(b"ca-uploads=everybody
 ").0.art.uploads, Uploads::Everyone, "an unknown word keeps the default");
     }
