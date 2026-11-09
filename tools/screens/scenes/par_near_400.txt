@@ -1,6 +1,7 @@
 # GP-3 C8 benchmark: 400 mobs close to the camera (within ~16 blocks: the entity shadows are drawn), fancy graphics
 world=ents
 golden=occl_open
+rustonly=1
 opt.fancyGraphics=true
 seed=1
 x=26.0
