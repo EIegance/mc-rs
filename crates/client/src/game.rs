@@ -3336,6 +3336,9 @@ impl Game {
             let (rp, ry) = (view_pitch * std::f32::consts::PI / 180.0, (view_yaw + 180.0) * std::f32::consts::PI / 180.0);
             let unproject = (-0.05 * rp.cos() * ry.sin(), 0.05 * rp.sin(), 0.05 * rp.cos() * ry.cos());
             let time = self.world.as_ref().map_or(0, |w| w.time);
+            // (`MC_SCENE_WORLD_TIME=<ticks>`: a viewed scene draws the beacon's beam at the world time of an old server, BEACON-LOOK / DEEP-BEACON-2)
+            static SCENE_TIME: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+            let time = SCENE_TIME.get_or_init(|| std::env::var("MC_SCENE_WORLD_TIME").ok().and_then(|v| v.trim().parse().ok())).unwrap_or(time);
             crate::block_entity_render::render_all(
                 ctx,
                 &crate::block_entity_render::View {

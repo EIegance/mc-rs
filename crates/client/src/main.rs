@@ -4955,6 +4955,7 @@ fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Se
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
         Ok(()) => {
             eprintln!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+            mc_server::crash_watch::end_session(game_dir, "client");
             std::process::exit(-1)
         }
         Err(_) => {
@@ -5226,12 +5227,21 @@ fn main() {
     // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
     // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
     mc_server::crash::install_panic_hook();
+    // DEEP-BEACON-2: a crash that leaves no panic to catch (stack overflow, an abort after a panic, the process killed) left no report: the
+    // breadcrumb of the last panic, a fatal-exception filter (Windows), and for a run started for a human a session marker that the next start
+    // turns into `crash-DATE-client-aborted.txt` if this run did not end cleanly
+    mc_server::crash_watch::install_fatal_filter(&game_dir_for_scene, "client");
+    if !oracle && !test_window {
+        for report in mc_server::crash_watch::begin_session(&game_dir_for_scene, "client") {
+            eprintln!("[client] the earlier run ended without a clean exit; report: {}", report.display());
+        }
+    }
     // the flight recorder (not vanilla, on unless MC_FLIGHT_RECORDER=0): a panic anywhere saves it (see flight.rs)
     flight::init_with(&game_dir_for_scene, ext.flight_recorder, ext.flight_seconds, ext.flight_key);
     install_flight_panic_hook();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
     match ran {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => mc_server::crash_watch::end_session(&game_dir_for_scene, "client"),
         Ok(Err(e)) => fatal(&e.to_string()),
         Err(payload) => client_panicked(&game_dir_for_scene, &payload),
     }

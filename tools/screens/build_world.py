@@ -9,6 +9,7 @@ server loads the save (a scene with `world=NAME`), the Rust client reads the sam
 import gzip
 import struct
 import sys
+import os
 import time
 import zlib
 from pathlib import Path
@@ -127,6 +128,8 @@ class World:
         self.generator = "flat"
         # the time of day of level.dat (a Rust-only scene reads it from the save)
         self.day_time = 6000
+        # the world's total time (level.dat `Time`), None: 0 (or the time of day when that is set); `BLOOK_TIME` is the old-world beam check's
+        self.total_time = None
 
     def set(self, x, y, z, bid, meta=0):
         self.blocks[(x, y, z)] = (bid, meta)
@@ -307,7 +310,7 @@ class World:
         data = comp(
             RandomSeed=lo(0), generatorName=s(self.generator), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
             version=i(19133), initialized=b_(1), LevelName=s("scene"), SpawnX=i(spawn[0]), SpawnY=i(spawn[1]),
-            SpawnZ=i(spawn[2]), Time=lo(self.day_time if self.day_time != 6000 else 0), DayTime=lo(self.day_time), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
+            SpawnZ=i(spawn[2]), Time=lo(self.total_time if self.total_time is not None else (self.day_time if self.day_time != 6000 else 0)), DayTime=lo(self.day_time), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
             hardcore=b_(0), allowCommands=b_(1), raining=b_(0), rainTime=i(1000000), thundering=b_(0), thunderTime=i(1000000),
         )
         (dest / "level.dat").write_bytes(gzip.compress(nbt_bytes("", {"Data": data})))
@@ -1416,6 +1419,8 @@ def world_blook():
     them active): a plain one (x 8), one with a red stained glass block at y 10 and a blue stained pane at y 14 in its column (x 16: the beam is
     white, red, then the average of red and blue), and one with a block of vanilla glass and a stone block in its column (x 24: no tint)."""
     w = World()
+    if os.environ.get("BLOOK_TIME"):
+        w.total_time = int(os.environ["BLOOK_TIME"])
     for x in (8, 16, 24):
         w.fill(x - 1, 3, 15, x + 1, 3, 17, 42)
         w.set(x, 4, 16, 138)

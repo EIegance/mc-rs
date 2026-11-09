@@ -343,7 +343,11 @@ impl App {
     /// `-2` when the report could not be saved). There is no way back to the title screen. A panic that says "not ported" is not this:
     /// it is a gap of this port and shows as a lost connection ([`crate::net_client::Failure::from_closed`]).
     pub(crate) fn game_crashed(&mut self, message: &str) -> ! {
-        self.stop_integrated();
+        // (DEEP-TNT-FREEZE: a server thread that hangs - the watchdog's crash - cannot be joined; the program ends without it)
+        if self.integrated.as_ref().is_none_or(|i| i.pipe.is_finished()) {
+            self.stop_integrated();
+        }
+        mc_server::crash_watch::end_session(&self.game_dir, "client");
         let record = mc_server::crash::last_panic().filter(|r| r.message == message).unwrap_or(mc_server::crash::PanicRecord { message: message.to_string(), ..Default::default() });
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let text = mc_server::crash::crash_report_text(secs, "Exception in server tick loop", &record, -1);

@@ -61,7 +61,9 @@ impl World {
     pub(super) fn be_list_add(&mut self, x: i32, y: i32, z: i32) {
         self.be_list.retain(|&p| p != (x, y, z));
         // (WG-D4: a block entity in a band that is not awake does not tick; waking the band lists it)
-        if (y as u32) >= 256 && !self.band_awake_at(x >> 4, z >> 4, y) {
+        // (DEEP-BEACON-2: a client world has no sleeping bands - only the server's sweep wakes them - and its chests, spawners and beacons in the
+        // rows outside 0..255 tick as any: the lids under the bedrock never opened)
+        if (y as u32) >= 256 && !self.is_multiplayer && !self.band_awake_at(x >> 4, z >> 4, y) {
             return;
         }
         self.be_list.push((x, y, z));

@@ -293,10 +293,12 @@ impl World {
 
     /// A block changed at (x, y, z), or its sky access did: both light types are made right again (see the module docs).
     pub(super) fn band_relight_cell(&mut self, x: i32, y: i32, z: i32) {
+        let before = crate::hang_note::set_at(crate::hang_note::Note::BandRelight, x, y, z);
         if self.has_sky_light {
             self.bl_relight_type(LightType::Sky, x, y, z);
         }
         self.bl_relight_type(LightType::Block, x, y, z);
+        crate::hang_note::set(before);
     }
 
     /// The height of column (x, z) changed from `old` to `new` (a band write): the cells between changed their sky access.

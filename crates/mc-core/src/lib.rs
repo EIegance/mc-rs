@@ -11,6 +11,8 @@ pub mod block_logic;
 mod block_table;
 pub mod chunk;
 pub mod chunk_bands;
+pub mod deep_beacon;
+pub mod hang_note;
 pub mod deep_gen;
 #[cfg(test)]
 mod chunk_bands_tests;

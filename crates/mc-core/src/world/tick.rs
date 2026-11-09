@@ -197,6 +197,7 @@ impl World {
 
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
+        crate::hang_note::set(crate::hang_note::Note::WorldTick);
         // MinecraftServer.tickWorlds: "pools" first
         self.vec3_pool.tick();
         for &id in &self.player_ids {
