@@ -4544,7 +4544,9 @@ impl Game {
             crate::frame_log::count("#ent_proofs", q.proofs.get() as u64);
             crate::frame_log::count("#ent_pending", q.asy_pending.get() as u64);
             crate::frame_log::count("#ent_ready", q.asy_ready.get() as u64);
-            crate::frame_log::count("#cull_main_us", crate::cull_async::take_main_us());
+            for (name, ns) in crate::cull_async::PARTS.iter().zip(crate::cull_async::take_main_ns()) {
+                crate::frame_log::count(name, ns / 1000);
+            }
             // (the proofs the worker made since the last frame: they cost this thread nothing)
             static ASYNC_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let made = crate::cull_async::ASYNC_PROOFS.load(std::sync::atomic::Ordering::Relaxed);

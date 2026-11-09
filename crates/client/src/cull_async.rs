@@ -22,10 +22,63 @@
 
 use crate::occlusion::{quantize_out, EntKey, FaceMasks, Kept, Query, Source, BE_BUDGET, ENT_BUDGET, EXACT_PER_FRAME, QUANT_BUDGET, QUANT_STEP};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
+
+/// The hasher of the verdict tables (the keys are a few machine words of box bits: SipHash costs more than the lookup is worth on the frame's thread).
+#[derive(Default, Clone, Copy)]
+struct Fx(u64);
+
+impl Fx {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
+impl Hasher for Fx {
+    #[inline]
+    fn finish(&self) -> u64 {
+        // (hashbrown takes its bucket from the low bits and its control byte from the top ones: both mixed)
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        h ^= h >> 33;
+        h
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        for &b in chunks.remainder() {
+            self.add(b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.add(v as u32 as u64);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fx>>;
+type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Fx>>;
 
 /// Proofs the worker has made since the start (the benches read it; the main thread's own are `Query::proofs`).
 pub static ASYNC_PROOFS: AtomicU64 = AtomicU64::new(0);
@@ -137,25 +190,31 @@ struct FromWorker {
 // ---------------------------------------------------------------------------------------------------------------------
 // the main thread's side
 
-/// The time the main thread spent in this module since the last [`take_main_us`] (the farm bench's `#cull_main_us`).
-static MAIN_NS: AtomicU64 = AtomicU64::new(0);
+/// The time the main thread spent in each part of this module since the last [`take_main_ns`] (the farm bench's `#cull_ns_*`; only while `MC_FRAME_LOG` is on).
+static MAIN_NS: [AtomicU64; 5] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
-/// Microseconds the main thread has spent in the verdict tables since the last call.
-pub fn take_main_us() -> u64 {
-    MAIN_NS.swap(0, Ordering::Relaxed) / 1000
+/// The names of [`take_main_ns`]'s parts.
+pub const PARTS: [&str; 5] = ["#cull_ns_begin", "#cull_ns_get", "#cull_ns_ask", "#cull_ns_note", "#cull_ns_end"];
+
+/// Nanoseconds the main thread has spent in each part of the verdict tables since the last call.
+pub fn take_main_ns() -> [u64; 5] {
+    [0, 1, 2, 3, 4].map(|i| MAIN_NS[i].swap(0, Ordering::Relaxed))
 }
 
-struct Timed(std::time::Instant);
+struct Timed(usize, Option<std::time::Instant>);
 
 impl Timed {
-    fn new() -> Self {
-        Self(std::time::Instant::now())
+    #[inline]
+    fn new(part: usize) -> Self {
+        Self(part, crate::frame_log::enabled().then(std::time::Instant::now))
     }
 }
 
 impl Drop for Timed {
     fn drop(&mut self) {
-        MAIN_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        if let Some(t) = self.1 {
+            MAIN_NS[self.0].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
     }
 }
 
@@ -183,7 +242,7 @@ struct CellTable {
 
 impl CellTable {
     fn new(cell: EyeCell, tick: u64) -> Self {
-        Self { cell, used: tick, be: HashMap::new(), ent: HashMap::new(), asked: HashMap::new() }
+        Self { cell, used: tick, be: HashMap::default(), ent: HashMap::default(), asked: HashMap::default() }
     }
 }
 
@@ -244,7 +303,7 @@ impl Handle {
                 full: [false; 2],
                 used: [false; 2],
                 jobs: Vec::new(),
-                seen: HashSet::new(),
+                seen: HashSet::default(),
                 ticket: 0,
             }),
             active: Cell::new(false),
@@ -350,7 +409,7 @@ impl Handle {
 
     /// A query of the frame for the eye cell `cell` and window epoch `win` starts: the answers that came are taken in. False when there is no worker.
     pub(crate) fn begin(&self, cell: EyeCell, win: u64, eye: [f64; 3]) -> bool {
-        let _t = Timed::new();
+        let _t = Timed::new(0);
         if !self.active.get() {
             return false;
         }
@@ -401,7 +460,7 @@ impl Handle {
 
     /// The verdict of the block entity at `pos` for the frame's cell, if one is ready and `valid` says it still stands.
     pub(crate) fn be_get(&self, pos: SecKey, valid: &dyn Fn(&mut Kept) -> bool) -> Option<bool> {
-        let _t = Timed::new();
+        let _t = Timed::new(1);
         let mut st = self.st.borrow_mut();
         let (cell, tick) = (st.cell, st.tick);
         let t = st.cells.iter_mut().find(|t| t.cell == cell)?;
@@ -417,7 +476,7 @@ impl Handle {
 
     /// The verdict of the mob box `key` for the frame's cell, if one is ready and `valid` says it still stands.
     pub(crate) fn ent_get(&self, key: EntKey, valid: &dyn Fn(&mut Kept) -> bool) -> Option<bool> {
-        let _t = Timed::new();
+        let _t = Timed::new(1);
         let mut st = self.st.borrow_mut();
         let (cell, tick) = (st.cell, st.tick);
         let t = st.cells.iter_mut().find(|t| t.cell == cell)?;
@@ -433,7 +492,7 @@ impl Handle {
 
     /// The frame has no verdict for `job`: the worker is asked (once while the answer is on its way).
     pub(crate) fn ask(&self, class: Class, job: Job) {
-        let _t = Timed::new();
+        let _t = Timed::new(2);
         let mut st = self.st.borrow_mut();
         if st.tx.is_none() {
             return;
@@ -457,7 +516,7 @@ impl Handle {
 
     /// The frame has a verdict for `job`: when the whole list is being sent (a new cell or direction) the worker learns of it for its prefetch.
     pub(crate) fn note(&self, class: Class, job: Job) {
-        let _t = Timed::new();
+        let _t = Timed::new(3);
         let mut st = self.st.borrow_mut();
         if !st.full[class as usize] || st.tx.is_none() {
             return;
@@ -498,7 +557,7 @@ impl Handle {
 
     /// The frame's query is over: what it asked, and (a new cell or direction) the objects it found answered, go to the worker.
     pub(crate) fn end(&self) {
-        let _t = Timed::new();
+        let _t = Timed::new(4);
         let mut st = self.st.borrow_mut();
         if st.tx.is_none() {
             return;
@@ -644,10 +703,10 @@ impl Work {
             dir: b.dir,
             ticket: b.ticket,
             need: VecDeque::new(),
-            queued: HashSet::new(),
+            queued: HashSet::default(),
             exact_left: if wait { u32::MAX } else { EXACT_PER_FRAME },
             pf: Vec::new(),
-            pf_seen: HashSet::new(),
+            pf_seen: HashSet::default(),
             pf_cells: if wait { Vec::new() } else { ahead(b.cell, b.dir) },
             pf_pos: Vec::new(),
         };
