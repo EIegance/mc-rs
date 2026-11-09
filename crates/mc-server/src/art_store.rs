@@ -322,6 +322,14 @@ impl ArtStore {
         Ok(true)
     }
 
+    /// "Show instead" (ART-MANAGE M4): names another stored file shown in place of this one when it is removed (`None` clears it); false for an unknown hash.
+    pub fn set_instead(&mut self, hash_hex: &str, instead: Option<String>) -> std::io::Result<bool> {
+        let Some(r) = self.rows.get_mut(hash_hex) else { return Ok(false) };
+        r.instead = instead;
+        self.save()?;
+        Ok(true)
+    }
+
     /// Changes a file's state (an operator's removal, a later slice's approval); false for an unknown hash. Does not move the blob: see [`ArtStore::trash`].
     pub fn set_state(&mut self, hash_hex: &str, state: State) -> std::io::Result<bool> {
         let Some(r) = self.rows.get_mut(hash_hex) else { return Ok(false) };

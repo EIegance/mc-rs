@@ -7,6 +7,8 @@
 
 #![windows_subsystem = "windows"]
 
+mod art_audio;
+mod art_data;
 mod build_host;
 mod builds;
 mod client_update;
@@ -21,6 +23,7 @@ mod lists;
 mod profiles;
 mod prop_tree;
 mod props;
+mod ui_art;
 mod ui_builds;
 mod ui_content;
 mod ui_ext;
@@ -49,6 +52,11 @@ fn main() -> eframe::Result {
         .with_title("Minecraft 1.6.4 Remake - Server Manager")
         .with_inner_size([1040.0, 680.0])
         .with_min_inner_size([640.0, 400.0]);
+    // (screenshots: MC_MANAGER_SIZE=1040x1400 makes a taller window)
+    let viewport = match std::env::var("MC_MANAGER_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))) {
+        Some(size) => viewport.with_inner_size(size),
+        None => viewport,
+    };
     #[cfg(mcrs_window_icon)]
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
@@ -176,6 +184,13 @@ impl App {
         // MC_MANAGER_EXT=enchanting-rework.properties opens that Extensions page; MC_MANAGER_HOVER=<key> shows that key's tooltip (screenshots)
         if let (Ok(f), Some(v)) = (std::env::var("MC_MANAGER_EXT"), app.view.as_mut()) {
             v.ext_selected = f;
+        }
+        // MC_MANAGER_UPLOADS=1 (or a player name): the Players tab opens on its Uploads page (screenshots)
+        if let (Ok(who), Some(v)) = (std::env::var("MC_MANAGER_UPLOADS"), app.view.as_mut()) {
+            v.uploads_page = true;
+            if who != "1" {
+                v.art.select(&who);
+            }
         }
         if std::env::var_os("MC_MANAGER_AUTOSTART").is_some() {
             if let Some(n) = app.selected.clone() {
@@ -360,6 +375,7 @@ impl App {
                 }
             }
             Action::Ask(c) => self.confirm = Some(c),
+            Action::OpenProperties => self.tab = Tab::Properties,
             Action::OpenWorldStudio => match launch::studio_command(&self.layout, &self.layout.profile_dir(&name)) {
                 Ok(mut cmd) => {
                     if let Err(e) = cmd.spawn() {
@@ -857,6 +873,7 @@ impl eframe::App for App {
             } else {
                 None
             };
+            let console = if running { self.console_of(&name) } else { None };
             let busy = !self.tasks.is_empty();
             let mut actions = Vec::new();
             match self.tab {
@@ -875,7 +892,7 @@ impl eframe::App for App {
                 }
                 Tab::Players => {
                     if let Some(v) = self.view.as_mut() {
-                        actions = ui_misc::players_tab(ui, v, online, now);
+                        actions = ui_misc::players_tab(ui, v, online, console, now);
                     }
                 }
                 Tab::Worlds => {
