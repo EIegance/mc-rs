@@ -121,6 +121,7 @@ mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
+mod face_cull;
 mod leaf_cull;
 mod biome_blend;
 mod render_scale;
@@ -3879,6 +3880,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (0, 0),
             exact: true,
         }),
+        // CULL-FACES: `MC_GFX_DIFF=cull_faces:2000:7` draws random cameras with every face meshed, then (after meshing the world again) with the hidden
+        // faces left out, and compares the frames (a switch costs a remesh, so the two runs are not interleaved: see `palette_diff`)
+        "cull_faces" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "frames",
+            verb: "skipped",
+            set: |on| gfx_options::edit("cull_faces", Some(if on { "on" } else { "off" })),
+            counts: || (0, 0),
+            exact: true,
+        }),
         // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
         // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
         "entity_indirect" => Some(GfxToggle {
@@ -4191,7 +4203,7 @@ fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &G
     let (mut same, mut differ) = (0u32, 0u32);
     let (mut bad_total, mut worst) = (0u64, 0u64);
     let only: Option<u32> = std::env::var("MC_GFX_DIFF_ONLY").ok().and_then(|v| v.trim().parse().ok());
-    if toggle.key == "vertex_palette" || toggle.key == "vk_solid_split" {
+    if toggle.key == "vertex_palette" || toggle.key == "vk_solid_split" || toggle.key == "cull_faces" {
         // the cameras of the other keys' loop below, made first
         let mut cams = Vec::new();
         for i in 0..n {
@@ -4445,6 +4457,10 @@ fn palette_diff(
         eprintln!("[{tag}] split: {}", stats[1]);
         eprintln!("[{tag}] vk_solid_split {} cameras: {same} identical, {differ} differ; {} of {} opaque quads solid", same + differ, second.1, second.0);
         return differ == 0 && same > 0 && (forms != [false, true] || (first.0 > 0 && first.1 == 0 && second.1 > 0));
+    }
+    if toggle.key == "cull_faces" {
+        eprintln!("[{tag}] cull_faces {} cameras: {same} identical, {differ} differ", same + differ);
+        return differ == 0 && same > 0;
     }
     eprintln!("[{tag}] 28-byte vertices: {}", stats[0]);
     eprintln!("[{tag}] palette vertices: {}", stats[1]);
