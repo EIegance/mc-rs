@@ -31,13 +31,14 @@ fn sample_map() -> HashMap<String, String> {
     m
 }
 
-/// What the migration must write for the samples: every key, except the three the samples spell with the game's default (`stats_per_world=off`,
-/// `announce_achievements=off` and `entity_parallel=off`, which are not the launcher's default but are the game's: a default is not written).
+/// What the migration must write for the samples: every key, except the four the samples spell with the game's default (`stats_per_world=off`,
+/// `announce_achievements=off` and `entity_parallel=off`, which are not the launcher's default but are the game's, and `renderer=vulkan`, the default
+/// since VULKAN-DEFAULT: a default is not written).
 /// The files alone write `stats_survival_only=off` (not the game's default, which is on); a launcher json that lacks it gets the game's on,
 /// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["stats_per_world", "announce_achievements", "entity_parallel"] {
+    for k in ["stats_per_world", "announce_achievements", "entity_parallel", "renderer"] {
         assert!(m.remove(k).is_some());
     }
     m
@@ -205,7 +206,9 @@ fn the_launcher_written_files_migrate_into_format_2_without_losing_a_value() {
     let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
     assert!(text.starts_with(FORMAT_HEADER), "{text}");
     assert_eq!(diff(&expected(), &read_map(dir.path())), "");
-    assert_eq!(store.get("renderer"), Some("vulkan"));
+    // (renderer=vulkan is the default: not written, and still what the store reports)
+    assert_eq!(store.get("renderer"), None);
+    assert_eq!(store.effective(mc_settings::setting("renderer").unwrap()).as_deref(), Some("vulkan"));
     // nothing is deleted: the old files are kept as `.old`, the graphics file is renamed
     assert_eq!(std::fs::read_to_string(dir.path().join("rust-extensions.txt.old")).unwrap(), EXTENSIONS_SAMPLE);
     assert_eq!(std::fs::read_to_string(dir.path().join("rust-graphics.txt.old")).unwrap(), GRAPHICS_SAMPLE);
@@ -324,21 +327,38 @@ fn the_defaults_that_follow_the_renderer_and_the_build() {
     let vk = BuildFeatures { found: true, vulkan: true, perf_layer: true };
     let mut store = ExtStore::new(dir.path().join(FILE_NAME), HashMap::new(), vk);
     let rod = mc_settings::setting("rod_fix").unwrap();
-    assert_eq!(store.effective(rod).as_deref(), Some("off"), "OpenGL is the default renderer");
-    store.set("renderer", Some("vulkan"));
+    let renderer = mc_settings::setting("renderer").unwrap();
+    // (VULKAN-DEFAULT: a file that names no renderer has Vulkan)
     assert!(store.vulkan());
+    assert_eq!(store.effective(renderer).as_deref(), Some("vulkan"));
     assert_eq!(store.effective(rod).as_deref(), Some("on"));
     // `rod_fix=off` is not the default under Vulkan: it is kept, and an explicit `on` is dropped
     store.set("rod_fix", Some("off"));
     assert_eq!(store.get("rod_fix"), Some("off"));
     store.set("rod_fix", Some("on"));
     assert_eq!(store.get("rod_fix"), None);
-    // a build without Vulkan starts OpenGL whatever the file names: its `on` is not the default there
+    // an explicit gl is not the default: it is written, and OpenGL's defaults follow it
+    assert!(store.set("renderer", Some("gl")));
+    assert_eq!(store.get("renderer"), Some("gl"));
+    assert!(std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap().contains("renderer=gl\n"));
+    assert!(!store.vulkan());
+    assert_eq!(store.effective(renderer).as_deref(), Some("gl"));
+    assert_eq!(store.effective(rod).as_deref(), Some("off"), "OpenGL's default");
+    // read again from the disk: still gl
+    let (again, _) = ExtStore::open(dir.path(), None, vk);
+    assert_eq!(again.get("renderer"), Some("gl"));
+    // a build without Vulkan starts OpenGL whatever the file names (and says gl where it names nothing): its `on` is not the default there
     let mut plain = ExtStore::new(dir.path().join("other.txt"), HashMap::new(), BuildFeatures { found: true, vulkan: false, perf_layer: true });
+    assert!(!plain.vulkan());
+    assert_eq!(plain.effective(renderer).as_deref(), Some("gl"));
+    assert_eq!(plain.effective(rod).as_deref(), Some("off"));
     plain.set("renderer", Some("vulkan"));
     plain.set("rod_fix", Some("on"));
     assert_eq!(plain.get("rod_fix"), Some("on"));
     assert!(!plain.vulkan());
+    // no client found at all: the registry's default, Vulkan
+    let unknown_build = ExtStore::new(dir.path().join("third.txt"), HashMap::new(), unknown());
+    assert_eq!(unknown_build.effective(renderer).as_deref(), Some("vulkan"));
 }
 
 #[test]

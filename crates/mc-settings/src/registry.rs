@@ -378,7 +378,7 @@ pub static SETTINGS: &[Setting] = &[
     // (VULKAN-DEFAULT, user 2026-11-09: Vulkan is the default; a build without the `vulkan` feature, or a machine without a usable Vulkan 1.2 card, starts OpenGL)
     choice("renderer", Performance, "Renderer", RENDERERS, "vulkan", Restart)
         .env(&["MC_GFX_RENDERER"])
-        .hint("Vulkan is the fast renderer and needs a Vulkan 1.2 graphics card (without one the game starts OpenGL); OpenGL is the original-exact one.")
+        .hint("Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .env(&["MC_PERF_LAYER"])
