@@ -393,7 +393,7 @@ mod tests {
         assert_eq!(bar_texts("Paintings", &u.paintings), ("Paintings 12 / 100".to_string(), "3.1 / 32 MB".to_string()));
         assert_eq!(bar_texts("Discs", &u.discs), ("Discs 2 / 20".to_string(), "9.3 / 128 MB".to_string()));
         assert!((fill(&u.paintings) - 0.12).abs() < 1e-6, "the count's share is the larger one");
-        assert!(fill(&u.discs) > 0.07 && fill(&u.discs) < 0.1, "the bytes' share is the larger one here");
+        assert!((fill(&u.discs) - 0.1).abs() < 1e-6, "the count's share (2 of 20) is larger than the bytes' (9.3 of 128 MB)");
         // no limit: an empty bar and plain numbers
         let none = ch::KindUsage { count: 5, count_limit: u32::MAX, bytes: 2 << 20, bytes_limit: u64::MAX };
         assert_eq!((bar_texts("Paintings", &none), fill(&none)), (("Paintings 5".to_string(), "2.0 MB".to_string()), 0.0));
