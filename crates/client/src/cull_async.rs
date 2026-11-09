@@ -137,6 +137,28 @@ struct FromWorker {
 // ---------------------------------------------------------------------------------------------------------------------
 // the main thread's side
 
+/// The time the main thread spent in this module since the last [`take_main_us`] (the farm bench's `#cull_main_us`).
+static MAIN_NS: AtomicU64 = AtomicU64::new(0);
+
+/// Microseconds the main thread has spent in the verdict tables since the last call.
+pub fn take_main_us() -> u64 {
+    MAIN_NS.swap(0, Ordering::Relaxed) / 1000
+}
+
+struct Timed(std::time::Instant);
+
+impl Timed {
+    fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        MAIN_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
 /// The most eye cells whose verdicts are kept (the cell of the frame, the ones ahead and the ones just left).
 const MAX_CELLS: usize = 8;
 /// Frames' worth of ticks (a query is a tick) a question is not asked again while its answer is on the way.
@@ -328,6 +350,7 @@ impl Handle {
 
     /// A query of the frame for the eye cell `cell` and window epoch `win` starts: the answers that came are taken in. False when there is no worker.
     pub(crate) fn begin(&self, cell: EyeCell, win: u64, eye: [f64; 3]) -> bool {
+        let _t = Timed::new();
         if !self.active.get() {
             return false;
         }
@@ -378,6 +401,7 @@ impl Handle {
 
     /// The verdict of the block entity at `pos` for the frame's cell, if one is ready and `valid` says it still stands.
     pub(crate) fn be_get(&self, pos: SecKey, valid: &dyn Fn(&mut Kept) -> bool) -> Option<bool> {
+        let _t = Timed::new();
         let mut st = self.st.borrow_mut();
         let (cell, tick) = (st.cell, st.tick);
         let t = st.cells.iter_mut().find(|t| t.cell == cell)?;
@@ -393,6 +417,7 @@ impl Handle {
 
     /// The verdict of the mob box `key` for the frame's cell, if one is ready and `valid` says it still stands.
     pub(crate) fn ent_get(&self, key: EntKey, valid: &dyn Fn(&mut Kept) -> bool) -> Option<bool> {
+        let _t = Timed::new();
         let mut st = self.st.borrow_mut();
         let (cell, tick) = (st.cell, st.tick);
         let t = st.cells.iter_mut().find(|t| t.cell == cell)?;
@@ -408,6 +433,7 @@ impl Handle {
 
     /// The frame has no verdict for `job`: the worker is asked (once while the answer is on its way).
     pub(crate) fn ask(&self, class: Class, job: Job) {
+        let _t = Timed::new();
         let mut st = self.st.borrow_mut();
         if st.tx.is_none() {
             return;
@@ -431,6 +457,7 @@ impl Handle {
 
     /// The frame has a verdict for `job`: when the whole list is being sent (a new cell or direction) the worker learns of it for its prefetch.
     pub(crate) fn note(&self, class: Class, job: Job) {
+        let _t = Timed::new();
         let mut st = self.st.borrow_mut();
         if !st.full[class as usize] || st.tx.is_none() {
             return;
@@ -471,6 +498,7 @@ impl Handle {
 
     /// The frame's query is over: what it asked, and (a new cell or direction) the objects it found answered, go to the worker.
     pub(crate) fn end(&self) {
+        let _t = Timed::new();
         let mut st = self.st.borrow_mut();
         if st.tx.is_none() {
             return;
