@@ -87,7 +87,9 @@ impl ParticleManager {
             let y = py + self.wrnd.next_int_bounded(16) - self.wrnd.next_int_bounded(16);
             let z = pz + self.wrnd.next_int_bounded(16) - self.wrnd.next_int_bounded(16);
             let id = world.get_block(x, y, z);
-            if id == 0 && self.wrnd.next_int_bounded(8) > y && has_fog(world) {
+            // (DEEP-AUDIT: the void dust is for the bottom rows of the world, `nextInt(8) > y` over the world's own bottom: in a world with a Deep every
+            // air cell of the Deep, 128 rows of caves, would have shown it)
+            if id == 0 && self.wrnd.next_int_bounded(8) > y - world.min_y().min(0) && has_fog(world) {
                 let a = cell_f(x, self.wrnd.next_float());
                 let b = cell_f(y, self.wrnd.next_float());
                 let c = cell_f(z, self.wrnd.next_float());

@@ -678,7 +678,10 @@ impl LargeOakTreeFeature {
                         if tip[1] as f64 - drop > trunk_top as f64 {
                             base[1] = trunk_top;
                         } else {
-                            base[1] = (tip[1] as f64 - drop) as i32;
+                            // (`(int)` of an absolute row: a floor in a world with rows below 0, where the truncation toward zero would move the branch's
+                            // base a row up under y 0; the same cast for every row above)
+                            let v = tip[1] as f64 - drop;
+                            base[1] = if world.bounds().min_y < 0 { floor_d(v) } else { v as i32 };
                         }
                         if self.try_branch(world, base, tip) == -1 {
                             assert!(list.len() < capacity, "ArrayIndexOutOfBoundsException in makeBranches");
