@@ -3272,7 +3272,7 @@ mod tests {
             s % n
         };
         let (mut be_hidden, mut ent_hidden, mut compared) = (0, 0, 0);
-        for scene in 0..6 {
+        for scene in 0..12 {
             let mut src = Asy::new(false);
             for _ in 0..4 {
                 let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(22) as i32);
