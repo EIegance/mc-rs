@@ -136,7 +136,7 @@ pub fn category_of(key: &str) -> &'static str {
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
         Some(PageId::VoiceServer) => "voice-chat",
-        Some(PageId::CustomArtServer) => "custom-art",
+        Some(PageId::CustomArtServer) | Some(PageId::CustomArtFallbacks) => "custom-art",
         Some(PageId::Backports) => "backports",
         Some(PageId::BackportFixes) => "backport-fixes",
         Some(PageId::BackportBuilding) => "backport-building",

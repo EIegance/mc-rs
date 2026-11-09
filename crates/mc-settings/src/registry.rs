@@ -70,6 +70,7 @@ pub static PAGES: &[Page] = &[
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
     Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
     Page { id: CustomArtServer, title: "Custom Art", parent: None, nav: "Custom Art...", dedicated_only: true },
+    Page { id: CustomArtFallbacks, title: "Art Fallbacks", parent: Some(CustomArtServer), nav: "Art Fallbacks...", dedicated_only: true },
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -112,7 +113,7 @@ const LOD_QUALITIES: &[(&str, &str)] = &[("fast", "Fast"), ("balanced", "Balance
 const LOD_FOGS: &[(&str, &str)] = &[("far", "Far"), ("scaled", "Scaled"), ("off", "Off")];
 const CA_UPLOADS: &[(&str, &str)] = &[("everyone", "Everyone"), ("ops", "Ops"), ("nobody", "Nobody")];
 const CA_MAX_PX: &[(&str, &str)] = &[("16", "16 px"), ("32", "32 px"), ("64", "64 px")];
-const CA_FALLBACK_PAINTING: &[(&str, &str)] = &[("canvas", "Blank Canvas"), ("placeholder", "Canvas with ?"), ("vanilla", "Vanilla Painting")];
+const CA_FALLBACK_PAINTING: &[(&str, &str)] = &[("canvas", "Blank Canvas"), ("placeholder", "Canvas with ?"), ("vanilla", "Vanilla Art")];
 const CA_FALLBACK_DISC: &[(&str, &str)] = &[
     ("silent", "Silence"),
     ("13", "Record 13"),
@@ -1403,15 +1404,15 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Custom Art"),
     // ART-MANAGE M2: what the clients show for art that was removed, is missing or is slow to arrive. An image or sound of the owner's own is set with `art fallback`
     // (the world's custom_art/fallbacks.json), which overrides these two defaults. No single-player switch (docs/decisions/pending/art-manage-m2.md).
-    slider("ca-fetch-timeout", CustomArtServer, "Art Fetch Timeout", 0, 120, 5, " s", "20", Restart)
+    slider("ca-fetch-timeout", CustomArtFallbacks, "Fetch Timeout", 0, 120, 5, " s", "20", Restart)
         .dedicated()
         .hint("Seconds a client waits for art to download before showing the fallback; the art replaces it on arrival (0: never).")
         .at(U::Server, "Custom Art"),
-    choice("ca-fallback-painting", CustomArtServer, "Missing Painting", CA_FALLBACK_PAINTING, "canvas", Restart)
+    choice("ca-fallback-painting", CustomArtFallbacks, "Lost Painting", CA_FALLBACK_PAINTING, "canvas", Restart)
         .dedicated()
         .hint("What a painting shows when its picture is removed, missing or slow: the blank canvas, a canvas with ?, or a vanilla one.")
         .at(U::Server, "Custom Art"),
-    choice("ca-fallback-disc", CustomArtServer, "Missing Disc", CA_FALLBACK_DISC, "silent", Restart)
+    choice("ca-fallback-disc", CustomArtFallbacks, "Lost Disc", CA_FALLBACK_DISC, "silent", Restart)
         .dedicated()
         .hint("What a disc plays when its sound is removed, missing or slow: silence (the name still shows) or a vanilla record.")
         .at(U::Server, "Custom Art"),
