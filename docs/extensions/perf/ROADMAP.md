@@ -149,7 +149,7 @@ is checked against the scan every frame in the test build (PERF-1's check); (b) 
 main-thread computation (`chunk_decode_tests`). **Measure.** `load_hitch_bench.py run` (fly 25 s and tp), max / p99 / frames
 > 5 ms at RD 16/24/32. Files: `render_world.rs` (window), `mesh_queue.rs`, `net_client/chunks.rs`, `chunk_decode.rs`.
 
-### C8 - Parallel entity prepare (L)
+### C8 - Parallel entity prepare (L) - DONE (setting `entity_parallel`, default on; decisions: `docs/decisions/pending/gp3-c8.md`)
 **What.** For `skip_safe` kinds (they start from a known GL state and leave none), run each visible entity's verdict and
 model walk on a worker pool into a per-entity op buffer (the SOD-18 region-op format), then hand the buffers to the
 emulator in the original draw order. **Why.** A visible farm still costs ~1.5 us a mob on main (`hidden_box` 16 %, part walk
@@ -158,6 +158,16 @@ reordering inside an entity), the same ops in the same order to the worker; anyt
 (the enderman's Random, slimes' GL_NORMALIZE, boss bars) stays serial, as `skip_safe` already decides. **Measure.**
 `farm_repro.py` open farm, `occl_open` (500 mobs), `n1_mobs`; `MC_GFX_DIFF` on the parallel switch. Files: `entity_render.rs`,
 `render-vk/src/entities/walk.rs`, `emu/thread.rs`.
+**Result.** Not the model walk alone (the emulator thread already walks the matrices, SOD-18; it was 22 % of a mob's main cost): the whole renderer of a plain
+mob (`entity_par::eligible`: `skip_safe` kinds; held items and block helmets are drawn by the frame's thread at a mark) runs on 2 worker threads into the emulator's
+queue-entry format (`Emu::side_begin`, `SideRec`), and the frame's thread queues the recordings in the drawing order as they finish (`Emu::side_replay`; texture
+binds and the flight record happen at marks). The verdicts stay serial (their proof budget and memo make an answer depend on the order of the questions).
+Picture gate `MC_GFX_DIFF=entity_parallel` (`tools/scripts/entity_par_diff.py`, `MC_ENTITY_PAR_WAIT=1`): 5 scenes x 60 random cameras, 3 445 recordings replayed, all
+frames byte-identical. PC (Ryzen 9 5950X, RTX 4060 Ti, 1280x720, fancy graphics, `entity_par_bench.py`, scenes `par_near_N`: N mobs within 16 blocks, 5 interleaved
+rounds, medians, main thread): entities 50 mobs 0.159 -> 0.103 ms, 150: 0.419 -> 0.251, 360: 0.909 -> 0.564 (-35..-40 %); main cpu 0.386 -> 0.334, 0.690 -> 0.543,
+1.203 -> 0.941. The frame time is the emulator thread's in these scenes and did not drop (0.709 -> 0.699, 1.128 -> 1.155, 1.595 -> 1.727 ms: the workers' hyper-threading
+siblings cost it ~5 %); a frame that is main-thread bound gains the main-cpu difference. On the contended GCP VM (no spare cores) it is slower (1.7 -> 2.3 ms; a guard
+switches the workers off while they wait long).
 
 ### C9 - Self-checks on a rotating sample (S, **user decision**)
 **What.** RENDER-AUDIT's `judge_handle` over every listed id each pass (15 % of the render thread at RD 32), the section

@@ -402,6 +402,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_HUD_CACHE"])
         .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
         .at(U::Performance, "Optimisations").cost(C::SavesTime),
+    tog("entity_parallel", FrameRate, "Parallel Entities", "off", Live)
+        .env(&["MC_ENTITY_PAR"])
+        .hint("Worker threads draw the plain mobs in view for the emulator thread; the picture is the same.")
+        .at(U::Performance, "Frame Rate").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
@@ -427,6 +431,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("region_cull", Optimisations, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
+    tog("cull_faces", LowEnd, "Cull Hidden Faces", "on", Live)
+        .env(&["MC_GFX_CULL_FACES"])
+        .hint("Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("entity_graph_cull", Optimisations, "Entity Graph Culling", "on", Live)
         .env(&["MC_GFX_ENTITY_GRAPH_CULL"])

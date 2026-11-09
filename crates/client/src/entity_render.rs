@@ -17,6 +17,7 @@ use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, Oce
 use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::entity_sink::mx;
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
+use crate::entity_par::Ec;
 use crate::skins;
 use crate::Ctx;
 use mc_core::entity::{Entity, EntityBase, LivingBase, Loot, MobKind};
@@ -629,7 +630,7 @@ fn flight_gl_text(on: impl Fn(u32) -> u8, color: [f32; 4], active: i32, bound: i
 /// The flight recorder's record of an entity draw: the entity, where it is drawn (relative to the camera too), the light level and the
 /// lightmap coordinates it was drawn with. A compact copy of values the renderer has at hand (no GL read, no text); the GL state only in
 /// the capture frame. Only the first entities of a frame are kept.
-fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
+pub(crate) fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
     let Some(order) = crate::flight::entity_slot() else { return };
     let b = e.base();
     let body_yaw = match e {
@@ -709,12 +710,17 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         };
         crate::occlusion_audit::leak::entity(what);
     }
-    render_entity_with(ctx, e, v, None);
+    render_entity_ec(&mut Ec::Main(ctx), e, v, None);
 }
 
 /// `EntityRenderDispatcher.render(entity, tickDelta)`, or with `at` the six-argument `render(entity, dx, dy, dz, 0, tickDelta)`
 /// at that offset from the current matrix (the mob a spawner shows: the light level is whatever the block set).
 pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, f64, f64)>) {
+    render_entity_ec(&mut Ec::Main(ctx), e, v, at);
+}
+
+/// [`render_entity_with`] over either kind of context (GP-3 C8: the entity pool's worker threads run the same code, recording into a [`Ec::Side`]).
+pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f64, f64, f64)>) {
     let p = position(e, v.partial);
     let d = at.unwrap_or((p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2));
     // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
@@ -724,7 +730,12 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
     let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     if let (Some(level), true) = (light_level, crate::flight::enabled()) {
-        flight_entity_draw(e, v, level, p);
+        // (a worker thread of the entity pool: the frame's thread records it when it queues this entity's commands, at this place of them)
+        if ctx.is_side() {
+            ctx.mark_flight(level);
+        } else {
+            flight_entity_draw(e, v, level, p);
+        }
     }
     match e {
         Entity::PathMob(m) => {
@@ -777,7 +788,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                         // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
                         boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", false);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
-                        crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
+                        crate::vehicle_render::render_dragon(ctx.full(), &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
                     return;
                 }
@@ -872,7 +883,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             // MobRenderer.render: renderRiders draws the lead after the model
             if let Some(h) = m.living.leashed.then_some(m.living.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
                 let l = &m.living;
-                render_leash(ctx, LeashEnd { width: m.base.width, height: m.base.height, pos: (m.base.x, m.base.y, m.base.z), last: (l.last_x, l.last_y, l.last_z), body_yaw: (l.last_body_yaw, l.body_yaw), foot_dy: 0.0 }, &h, d, v.partial);
+                render_leash(ctx.full(), LeashEnd { width: m.base.width, height: m.base.height, pos: (m.base.x, m.base.y, m.base.z), last: (l.last_x, l.last_y, l.last_z), body_yaw: (l.last_body_yaw, l.body_yaw), foot_dy: 0.0 }, &h, d, v.partial);
             }
         }
         Entity::Bat(b) => {
@@ -884,45 +895,45 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             // the blended ones after the batch; a spawner's or a menu's player (`at`), an invisible one and a hidden (dry) one are not split)
             let split = crate::skin_alpha::enabled() && at.is_none() && !pl.base.invisible && !crate::entity_model::is_dry();
             SKIN_SPLIT.with(|c| c.set(split));
-            render_player(ctx, pl, p, d, v, bright);
+            render_player(ctx.full(), pl, p, d, v, bright);
             SKIN_SPLIT.with(|c| c.set(false));
             if split {
                 let own = CAMERA_ENTITY.with(|c| c.get());
                 DEFERRED_SKINS.with(|q| q.borrow_mut().push(DeferredSkin { player: pl.clone(), own, dist2: d.0 * d.0 + d.1 * d.1 + d.2 * d.2 }));
             }
         }
-        Entity::Item(it) => render_item(ctx, it, d, v, bright),
-        Entity::XpOrb(o) => render_xp_orb(ctx, o, d, v, bright),
-        Entity::Arrow(a) => render_arrow(ctx, a, d, v),
-        Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v),
-        Entity::Thrown(t) => render_thrown(ctx, t, d, v),
-        Entity::Bobber(b) => render_bobber(ctx, b, d, v),
+        Entity::Item(it) => render_item(ctx.full(), it, d, v, bright),
+        Entity::XpOrb(o) => render_xp_orb(ctx.full(), o, d, v, bright),
+        Entity::Arrow(a) => render_arrow(ctx.full(), a, d, v),
+        Entity::PrimedTnt(t) => render_tnt(ctx.full(), t, d, v),
+        Entity::Thrown(t) => render_thrown(ctx.full(), t, d, v),
+        Entity::Bobber(b) => render_bobber(ctx.full(), b, d, v),
         Entity::FallingBlock(f) => render_falling_block(f, d, v),
-        Entity::Fireball(f) if f.wither => render_wither_skull(ctx, f, d, v),
-        Entity::Fireball(f) => render_fireball(ctx, f, d, v),
-        Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
-        Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
+        Entity::Fireball(f) if f.wither => render_wither_skull(ctx.full(), f, d, v),
+        Entity::Fireball(f) => render_fireball(ctx.full(), f, d, v),
+        Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx.full(), "ender_eye", d, v),
+        Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx.full(), c, d, v),
         Entity::Hanging(h) => match h.kind {
-            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright, v),
-            mc_core::entity::HangingKind::CustomPainting { ref art } => render_custom_painting(ctx, h, art, d, bright, v),
-            mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
-            mc_core::entity::HangingKind::LeashKnot => render_leash_knot(ctx, d),
+            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx.full(), h, m, d, bright, v),
+            mc_core::entity::HangingKind::CustomPainting { ref art } => render_custom_painting(ctx.full(), h, art, d, bright, v),
+            mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx.full(), h, d, v),
+            mc_core::entity::HangingKind::LeashKnot => render_leash_knot(ctx.full(), d),
             _ => {}
         },
         Entity::Minecart(m) => {
             let yaw = lerp_f(m.last_yaw, m.base.yaw, v.partial);
-            crate::vehicle_render::render_minecart(ctx, m, p, yaw, d, v);
+            crate::vehicle_render::render_minecart(ctx.full(), m, p, yaw, d, v);
         }
         Entity::Boat(b) => {
             let yaw = lerp_f(b.last_yaw, b.base.yaw, v.partial);
-            crate::vehicle_render::render_boat(ctx, b, yaw, d, v);
+            crate::vehicle_render::render_boat(ctx.full(), b, yaw, d, v);
             // (`bp_leads`: the lead of a led boat, the mob renderer's rope from the boat's side; the boat's y is the middle of its box)
             if let Some(h) = b.leashed.then_some(b.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
                 let end = LeashEnd { width: b.base.width, height: 0.0, pos: (b.base.x, b.base.y, b.base.z), last: (b.last_x, b.last_y, b.last_z), body_yaw: (b.last_yaw, b.base.yaw), foot_dy: -(b.base.height as f64) * 0.5 };
-                render_leash(ctx, end, &h, d, v.partial);
+                render_leash(ctx.full(), end, &h, d, v.partial);
             }
         }
-        Entity::Firework(_) => crate::vehicle_render::render_item_sprite(ctx, "fireworks", d, v),
+        Entity::Firework(_) => crate::vehicle_render::render_item_sprite(ctx.full(), "fireworks", d, v),
     }
     post_render(ctx, e, d, v);
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -959,7 +970,7 @@ fn render_player(ctx: &mut Ctx, pl: &mc_core::entity::PlayerEntity, p: (f64, f64
         info.hides_cape = pl.player_flags & 2 != 0;
         info.player = true;
     });
-    render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
+    render_living(&mut Ec::Main(ctx), Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
     ctx.look = None;
 }
 
@@ -1033,7 +1044,7 @@ fn shadow_drawn(shadow: Option<(f32, f32)>, option_on: bool) -> Option<(f32, f32
 
 /// The state `render_shadow` leaves behind, without its quads (`entity_shadows` off): blend off with the blend func it set, the shadow
 /// texture bound, depth mask on, colour white. The next draw sees the same state as with the shadows on.
-fn shadow_net_state(ctx: &mut Ctx) {
+fn shadow_net_state(ctx: &mut Ec) {
     ctx.bind("textures/misc/shadow.png");
     unsafe {
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
@@ -1044,7 +1055,7 @@ fn shadow_net_state(ctx: &mut Ctx) {
 }
 
 /// `EntityRenderer.postRender`: the shadow (fancy graphics) and the fire.
-fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
+fn post_render(ctx: &mut Ec, e: &Entity, d: (f64, f64, f64), v: &View) {
     let shadow = shadow_to_draw(e, v);
     if let Some((size, strength)) = shadow_drawn(shadow, crate::gfx_options::entity_shadows()) {
         render_shadow(ctx, e, d, strength, size, v);
@@ -1052,7 +1063,7 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
         shadow_net_state(ctx);
     }
     if is_on_fire(e) {
-        render_on_fire(ctx, e, d, v);
+        render_on_fire(ctx.full(), e, d, v);
     }
 }
 
@@ -1165,7 +1176,7 @@ fn render_on_fire(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
 
 /// `EntityRenderer.renderShadow` / `renderShadowOnBlock`: a quad of the shadow texture on top of every cube block under the
 /// entity within the shadow's reach, darker the closer the entity is to it and the brighter the block.
-fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, size: f32, v: &View) {
+fn render_shadow(ctx: &mut Ec, e: &Entity, d: (f64, f64, f64), strength: f32, size: f32, v: &View) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Shadows);
     unsafe {
         gl::Enable(gl::BLEND);
@@ -1181,7 +1192,7 @@ fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, s
     let (y0, y1) = (floor_d(py - size as f64), floor_d(py));
     let (z0, z1) = (floor_d(pz - size as f64), floor_d(pz + size as f64));
     let (cx, cy, cz) = (d.0 - px, d.1 - py, d.2 - pz);
-    ctx.tess.begin();
+    ctx.tess().begin();
     for x in x0..=x1 {
         for y in y0..=y1 {
             for z in z0..=z1 {
@@ -1192,7 +1203,7 @@ fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, s
             }
         }
     }
-    ctx.tess.end();
+    ctx.tess().end();
     unsafe {
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
         gl::Disable(gl::BLEND);
@@ -1201,7 +1212,7 @@ fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, s
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shadow_on_block(ctx: &mut Ctx, id: i32, dx: f64, dy: f64, dz: f64, at: (i32, i32, i32), strength: f32, size: f32, c: (f64, f64, f64), v: &View) {
+fn shadow_on_block(ctx: &mut Ec, id: i32, dx: f64, dy: f64, dz: f64, at: (i32, i32, i32), strength: f32, size: f32, c: (f64, f64, f64), v: &View) {
     let Some(props) = mc_core::block::by_id(id) else { return };
     if !props.is_cube {
         return;
@@ -1214,7 +1225,7 @@ fn shadow_on_block(ctx: &mut Ctx, id: i32, dx: f64, dy: f64, dz: f64, at: (i32, 
     if a > 1.0 {
         a = 1.0;
     }
-    let t = &mut ctx.tess;
+    let t = ctx.tess();
     t.color_f(1.0, 1.0, 1.0, a as f32);
     let s = props.shape;
     let x0 = x as f64 + s[0] + c.0;
@@ -1625,7 +1636,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
 
 /// `bindTexture(mob, layer, tickDelta)` and the decoration model's render for one layer, in the normal pass.
 #[allow(clippy::too_many_arguments)]
-fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, entity_bright: f32, eq: &Equip) {
+fn draw_layer(ctx: &mut Ec, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, entity_bright: f32, eq: &Equip) {
     if armored(k) && draw_armor_layer(ctx, r, k, layer, a, ticks, bright, eq) {
         unsafe {
             gl::Disable(gl::BLEND);
@@ -1866,7 +1877,7 @@ fn armor_model<'a>(r: &'a mut Renderers, k: &Kind, layer: i32, eq: &Equip) -> Op
 /// One armour layer in the normal pass: the material's texture, the cloth colour, the model; a leather piece then
 /// draws its overlay texture uncoloured. True when something was drawn.
 #[allow(clippy::too_many_arguments)]
-fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) -> bool {
+fn draw_armor_layer(ctx: &mut Ec, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) -> bool {
     if layer > 3 {
         return false;
     }
@@ -1972,7 +1983,7 @@ fn zombie_shake(k: &Kind, ticks: i32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
+fn render_living(ctx: &mut Ec, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     RENDERERS.with(|cell| {
         let mut guard = cell.borrow_mut();
         let r = guard.get_or_insert_with(Renderers::new);
@@ -1981,7 +1992,7 @@ fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby
 }
 
 #[allow(clippy::too_many_arguments, clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
-fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
+fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     let t = v.partial;
     // `Entity.getBrightness(tickDelta)` (the hurt / dying overlay's red, a wet wolf's shade); BlazeEntity and MagmaCubeEntity answer 1
     let entity_bright = living_brightness(&k, || (v.brightness)(base));
@@ -2010,7 +2021,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
-    let sleep = if matches!(k, Kind::Player) { ctx.look.and_then(|l| l.sleeping) } else { None };
+    let sleep = if matches!(k, Kind::Player) { ctx.look().and_then(|l| l.sleeping) } else { None };
     let so = sleep.map_or((0.0f32, 0.0f32, 0.0f32), |s| s.offset);
     unsafe { gl::Translatef((d.0 + so.0 as f64) as f32, (dy + so.1 as f64) as f32, (d.2 + so.2 as f64) as f32) };
     let ticks = base.ticks as f32 + t;
@@ -2245,9 +2256,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     if let Some(key) = variant_texture {
         ctx.bind(&key);
     } else {
-        match (k, ctx.look) {
+        match (k, ctx.look()) {
             (Kind::Player, Some(look)) => ctx.bind(look.skin),
-            (Kind::Horse(h), _) => bind_horse(ctx, &h),
+            (Kind::Horse(h), _) => bind_horse(ctx.full(), &h),
             _ => ctx.bind(k.texture()),
         }
     }
@@ -2289,24 +2300,24 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         draw_layer(ctx, r, &k, layer, &a, ticks, bright, entity_bright, eq);
     }
     // PlayerRenderer.renderSpecials: the cape
-    if let (Kind::Player, Some(look)) = (k, ctx.look) {
+    if let (Kind::Player, Some(look)) = (k, ctx.look()) {
         if look.cape && !base.invisible {
-            draw_cape(ctx, r, &look, l, base.sneaking, t);
+            draw_cape(ctx.full(), r, &look, l, base.sneaking, t);
         }
     }
     unsafe { gl::DepthMask(gl::TRUE) };
     // renderMore
     if let Kind::Mooshroom = k {
         if !baby {
-            render_mooshroom_mushrooms(ctx, &r.cow.head, bright);
+            render_mooshroom_mushrooms(ctx.full(), &r.cow.head, bright);
         }
     }
     if let (Kind::Witch { .. }, Some(item)) = (k, &eq.held) {
-        render_witch_item(ctx, &r.witch, item, baby);
+        render_witch_item(ctx.full(), &r.witch, item, baby);
     }
     if let Kind::Player = k {
         // PlayerRenderer.renderMore: the arrows stuck in the player come first
-        render_stuck_arrows(ctx, r, base, l.stuck_arrows, v);
+        render_stuck_arrows(ctx.full(), r, base, l.stuck_arrows, v);
     }
     if armored(&k) {
         // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
@@ -2346,7 +2357,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 gl::Scalef(s, -s, s);
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
-            item_render::render_block_as_item(ctx, 38, 0, 1.0);
+            item_render::render_block_as_item(ctx.full(), 38, 0, 1.0);
             unsafe {
                 gl::PopMatrix();
                 gl::Disable(RESCALE_NORMAL);
@@ -2364,7 +2375,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             gl::Scalef(s, -s, s);
             gl::Color4f(bright, bright, bright, 1.0);
         }
-        crate::equipment_render::item_in_hand(ctx, &mc_core::item::ItemStack::new(86, 1, 0), 0, None);
+        crate::equipment_render::item_in_hand(ctx.full(), &mc_core::item::ItemStack::new(86, 1, 0), 0, None);
         unsafe { gl::PopMatrix() };
     }
     if let Kind::Enderman { block, meta, .. } = k {
@@ -2383,7 +2394,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             // (EndermanRenderer.renderMore: `renderBlockAsItem(Block.BY_ID[carried], carriedBlockMetadata, 1.0F)`)
-            item_render::render_block_as_item(ctx, block, meta, 1.0);
+            item_render::render_block_as_item(ctx.full(), block, meta, 1.0);
             unsafe {
                 gl::PopMatrix();
                 gl::Disable(RESCALE_NORMAL);
@@ -2450,7 +2461,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 let below = if info.player { below_name_text(&info.raw_name) } else { None };
                 // (VOICE: a speaker beside the name of a player who talks, a red one for a player the listener muted)
                 let icon = if info.player { crate::voice::head_icon(&info.raw_name) } else { None };
-                render_name_tag(ctx, base, l.sleeping, &info.name, (below.as_deref(), icon), (d.0, dy, d.2), v);
+                render_name_tag(ctx.full(), base, l.sleeping, &info.name, (below.as_deref(), icon), (d.0, dy, d.2), v);
             }
         }
     });

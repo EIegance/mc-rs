@@ -24,6 +24,8 @@
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
 //! - `region_cull=on|off` (SOD-19, both renderers; the flags and the picture are the same): the chunk frustum flags of `cullChunks` are decided per region, column and
 //!   quarter column where a whole box is inside or outside the view, and only the boxes a plane cuts run vanilla's per-chunk test. Default [`REGION_CULL_DEFAULT`] (on). Applies at once.
+//! - `cull_faces=on|off` (CULL-FACES, both renderers; the picture is the same): the mesher leaves out the faces of a partial block (slab, stair, fence, door ...) that
+//!   lie on the wall of their cell and look into a solid neighbour. Default [`CULL_FACES_DEFAULT`] (on). Applies at once (the sections are meshed again).
 //! - `entity_graph_cull=on|off` (SOD-9, both renderers, needs the section graph; the picture is the same): the entities and chests that occlusion culling judges are also
 //!   drawn without their models when every section their bounds touch is one the section graph's walk did not reach. Default [`ENTITY_GRAPH_CULL_DEFAULT`] (on). Applies at once.
 //! - `vk_opaque_front_to_back=on|off` (SOD-15, `renderer=vulkan` with the native terrain and `gpu_culling`; the picture is the same): the opaque terrain's regions are
@@ -186,6 +188,8 @@ pub struct GfxOptions {
     pub section_graph_gl: bool,
     /// `region_cull` (SOD-19; both renderers): the chunk frustum flags are set per region where a whole box is surely in or out.
     pub region_cull: bool,
+    /// `cull_faces` (CULL-FACES; both renderers): the mesher leaves out the faces of a partial block that look into a solid neighbour (`face_cull.rs`).
+    pub cull_faces: bool,
     /// `draw_lists` (PERF-1 / PERF-2; both renderers): the terrain passes walk per-layer lists of the sections that have geometry and the F3 counts are made only
     /// while shown. The draws and the numbers are the same.
     pub draw_lists: bool,
@@ -328,6 +332,7 @@ impl Default for GfxOptions {
             vk_vertex_palette: VK_VERTEX_PALETTE_DEFAULT,
             section_graph_gl: false,
             region_cull: REGION_CULL_DEFAULT,
+            cull_faces: CULL_FACES_DEFAULT,
             draw_lists: DRAW_LISTS_DEFAULT,
             entity_graph_cull: ENTITY_GRAPH_CULL_DEFAULT,
             emu_thread: EMU_THREAD_DEFAULT,
@@ -488,6 +493,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
     o.gl_no_error_context = resolve_switch(&value, "gl_no_error_context", false, warnings);
     o.region_cull = resolve_switch(&value, "region_cull", REGION_CULL_DEFAULT, warnings);
+    o.cull_faces = resolve_switch(&value, "cull_faces", CULL_FACES_DEFAULT, warnings);
     o.draw_lists = resolve_switch(&value, "draw_lists", DRAW_LISTS_DEFAULT, warnings);
     o.entity_graph_cull = resolve_switch(&value, "entity_graph_cull", ENTITY_GRAPH_CULL_DEFAULT, warnings);
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
@@ -710,6 +716,7 @@ fn apply_live(o: &GfxOptions) {
     CTM_LIVE.store(o.connected_textures as u8, Ordering::Relaxed);
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     crate::region_cull::set_enabled(o.region_cull);
+    crate::face_cull::set_enabled(o.cull_faces);
     crate::render_world::set_draw_lists(o.draw_lists);
     crate::occlusion::set_graph_enabled(o.entity_graph_cull);
     crate::occlusion::set_be_cheap(o.be_cheap_culling);
@@ -1008,6 +1015,10 @@ fn resolve_entity_path(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
 /// The default of `region_cull` (SOD-19): on. `cullChunks` sets a render chunk's frustum flag without its own test where the region, the column or a
 /// quarter of it is wholly inside or outside the frustum (with a margin); the flags are the per-chunk test's (`region_cull.rs` tests them against it).
 pub const REGION_CULL_DEFAULT: bool = true;
+
+/// The default of `cull_faces` (CULL-FACES): on. A face on the wall of its cell that looks into a solid neighbour is not meshed; the faces are back faces to every
+/// viewer outside the blocks, so no pixel changes (`face_cull.rs`; `MC_GFX_DIFF=cull_faces` and the mesh tests prove it).
+pub const CULL_FACES_DEFAULT: bool = true;
 
 /// The default of `draw_lists` (PERF-1, PERF-2): on. The same sections are drawn in the same order and the F3 numbers are the same; only the scans of the whole window and the
 /// counts of frames that show none are gone.
@@ -1476,7 +1487,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "vk_table_cull", "section_graph", "section_graph_gl", "region_cull", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "vk_table_cull", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1569,6 +1580,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
     v.push(("region_cull".into(), onoff(o.region_cull)));
+    v.push(("cull_faces".into(), onoff(o.cull_faces)));
     v.push(("draw_lists".into(), onoff(o.draw_lists)));
     v.push(("entity_graph_cull".into(), onoff(o.entity_graph_cull)));
     v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));

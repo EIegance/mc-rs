@@ -1,0 +1,63 @@
+# GP-3 C8 benchmark: 50 mobs in the open, the far end of occl_open's field (all in view)
+world=ents
+golden=occl_open
+opt.fancyGraphics=true
+seed=1
+x=26.0
+y=9.0
+z=-4.0
+yaw=0
+pitch=35
+time=6000
+weather=clear
+wait=200
+e1=spider 6.0 4 40.3 yaw=332
+e2=sheep 7.6 4 40.3 yaw=9
+e3=villager 9.2 4 40.3 yaw=46
+e4=chicken 10.8 4 40.3 yaw=83
+e5=wolf 12.4 4 40.3 yaw=120
+e6=pig 14.0 4 40.3 yaw=157
+e7=cow 15.6 4 40.3 yaw=194
+e8=zombie 17.2 4 40.3 yaw=231
+e9=skeleton 18.8 4 40.3 yaw=268
+e10=creeper 20.4 4 40.3 yaw=305
+e11=spider 22.0 4 40.3 yaw=342
+e12=sheep 23.6 4 40.3 yaw=19
+e13=villager 25.2 4 40.3 yaw=56
+e14=chicken 26.8 4 40.3 yaw=93
+e15=wolf 28.4 4 40.3 yaw=130
+e16=pig 30.0 4 40.3 yaw=167
+e17=cow 31.6 4 40.3 yaw=204
+e18=zombie 33.2 4 40.3 yaw=241
+e19=skeleton 34.8 4 40.3 yaw=278
+e20=creeper 36.4 4 40.3 yaw=315
+e21=spider 38.0 4 40.3 yaw=352
+e22=sheep 39.6 4 40.3 yaw=29
+e23=villager 41.2 4 40.3 yaw=66
+e24=chicken 42.8 4 40.3 yaw=103
+e25=wolf 44.4 4 40.3 yaw=140
+e26=pig 6.0 4 38.6 yaw=127
+e27=cow 7.6 4 38.6 yaw=164
+e28=zombie 9.2 4 38.6 yaw=201
+e29=skeleton 10.8 4 38.6 yaw=238
+e30=creeper 12.4 4 38.6 yaw=275
+e31=spider 14.0 4 38.6 yaw=312
+e32=sheep 15.6 4 38.6 yaw=349
+e33=villager 17.2 4 38.6 yaw=26
+e34=chicken 18.8 4 38.6 yaw=63
+e35=wolf 20.4 4 38.6 yaw=100
+e36=pig 22.0 4 38.6 yaw=137
+e37=cow 23.6 4 38.6 yaw=174
+e38=zombie 25.2 4 38.6 yaw=211
+e39=skeleton 26.8 4 38.6 yaw=248
+e40=creeper 28.4 4 38.6 yaw=285
+e41=spider 30.0 4 38.6 yaw=322
+e42=sheep 31.6 4 38.6 yaw=359
+e43=villager 33.2 4 38.6 yaw=36
+e44=chicken 34.8 4 38.6 yaw=73
+e45=wolf 36.4 4 38.6 yaw=110
+e46=pig 38.0 4 38.6 yaw=147
+e47=cow 39.6 4 38.6 yaw=184
+e48=zombie 41.2 4 38.6 yaw=221
+e49=skeleton 42.8 4 38.6 yaw=258
+e50=creeper 44.4 4 38.6 yaw=295

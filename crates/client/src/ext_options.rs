@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 73] = [
+pub const KEYS: [&str; 74] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -71,6 +71,7 @@ pub const KEYS: [&str; 73] = [
     "mesh_inline_cap",
     "chunk_apply_cap",
     "hud_cache",
+    "entity_parallel",
     "far_chunks",
     "announce_achievements",
     "stats_survival_only",
@@ -193,6 +194,10 @@ pub struct ExtOptions {
     /// HUD Cache (C10, `hud_cache`, not vanilla, default on): the hotbar, crosshair, status bars, items and experience bar are recorded as the
     /// emulator thread's commands once and queued again byte for byte while what they read is unchanged (`hud_cache.rs`). The same picture. Live.
     pub hud_cache: bool,
+    /// Parallel Entities (GP-3 C8, `entity_parallel`, not vanilla, default off): worker threads run the renderer of the plain mobs in view and record the
+    /// emulator commands it makes; the frame's thread queues the recordings in the order the entities are drawn (`entity_par.rs`). The same picture.
+    /// Needs the Vulkan renderer with `emu_thread`. Live.
+    pub entity_parallel: bool,
     /// Far Chunks (SRV-RD, `far_chunks`, default on): a server (or the single-player server) with a far ring sends the saved chunks past its view
     /// distance, up to this client's render distance; they are drawn, never simulated. Off lists no channel and the single-player server runs no ring.
     pub far_chunks: bool,
@@ -330,6 +335,7 @@ impl Default for ExtOptions {
             mesh_inline_cap: true,
             chunk_apply_cap: true,
             hud_cache: true,
+            entity_parallel: false,
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
@@ -427,6 +433,7 @@ impl ExtOptions {
             "mesh_inline_cap" => on_off(self.mesh_inline_cap),
             "chunk_apply_cap" => on_off(self.chunk_apply_cap),
             "hud_cache" => on_off(self.hud_cache),
+            "entity_parallel" => on_off(self.entity_parallel),
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
@@ -518,6 +525,7 @@ impl ExtOptions {
             "mesh_inline_cap" => parse_bool(value).map(|v| self.mesh_inline_cap = v).is_some(),
             "chunk_apply_cap" => parse_bool(value).map(|v| self.chunk_apply_cap = v).is_some(),
             "hud_cache" => parse_bool(value).map(|v| self.hud_cache = v).is_some(),
+            "entity_parallel" => parse_bool(value).map(|v| self.entity_parallel = v).is_some(),
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
@@ -713,6 +721,9 @@ pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &Has
     if let Some(on) = env("MC_HUD_CACHE").and_then(|e| parse_bool(&e)) {
         o.hud_cache = on;
     }
+    if let Some(on) = env("MC_ENTITY_PAR").and_then(|e| parse_bool(&e)) {
+        o.entity_parallel = on;
+    }
     if let Some(e) = env("MC_FAR_CHUNKS") {
         o.far_chunks = !matches!(e.as_str(), "0" | "off" | "false");
     }
@@ -816,6 +827,11 @@ pub fn chunk_apply_cap() -> bool {
 /// HUD Cache (`hud_cache`): the HUD's command stream is replayed while its inputs are unchanged.
 pub fn hud_cache() -> bool {
     current().hud_cache
+}
+
+/// Parallel Entities (`entity_parallel`): worker threads make the commands of the plain mobs in view.
+pub fn entity_parallel() -> bool {
+    current().entity_parallel
 }
 
 /// Survival Pick Block (`survival_pick_block`): the middle click in survival and adventure brings the picked item from the main inventory.
@@ -1038,6 +1054,7 @@ mod tests {
             mesh_inline_cap: false,
             chunk_apply_cap: false,
             hud_cache: false,
+            entity_parallel: false,
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,

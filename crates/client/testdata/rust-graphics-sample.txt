@@ -18,6 +18,7 @@ vk_table_cull=off
 section_graph=off
 section_graph_gl=on
 region_cull=off
+cull_faces=off
 draw_lists=off
 entity_graph_cull=off
 vk_watertight_seams=off

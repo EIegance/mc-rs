@@ -33,6 +33,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
     assert_eq!(o.region_cull, !REGION_CULL_DEFAULT);
+    assert_eq!(o.cull_faces, !CULL_FACES_DEFAULT);
     assert_eq!(o.draw_lists, !DRAW_LISTS_DEFAULT);
     assert_eq!(o.entity_graph_cull, !ENTITY_GRAPH_CULL_DEFAULT);
     assert_eq!(o.dynamic_lights, crate::dyn_lights::Mode::Fancy);
@@ -260,6 +261,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_gpu_occlusion = !start.vk_gpu_occlusion;
     live.vk_table_cull = !start.vk_table_cull;
     live.region_cull = !start.region_cull;
+    live.cull_faces = !start.cull_faces;
     live.draw_lists = !start.draw_lists;
     live.entity_graph_cull = !start.entity_graph_cull;
     live.emu_thread = !start.emu_thread;

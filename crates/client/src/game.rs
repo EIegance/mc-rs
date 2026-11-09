@@ -603,6 +603,8 @@ pub struct Game {
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
+    /// CULL-FACES: the `face_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the switch changed).
+    face_gen: u64,
     /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
     leaf_gen: u64,
     /// `mc_core::bp_ext::render::generation()` as the sections were last meshed under.
@@ -942,6 +944,7 @@ impl Game {
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
+            face_gen: crate::face_cull::generation(),
             bp_render_gen: mc_core::bp_ext::render::generation(),
             blend_gen: crate::biome_blend::generation(),
             palette_gen: crate::vk_backend::vertex_palette_generation(),
@@ -1583,6 +1586,12 @@ impl Game {
         let leaf_gen = crate::leaf_cull::generation();
         if leaf_gen != self.leaf_gen {
             self.leaf_gen = leaf_gen;
+            remesh = true;
+        }
+        // CULL-FACES: the switch changed (Video > Performance > Cull Hidden Faces): every section is meshed again
+        let face_gen = crate::face_cull::generation();
+        if face_gen != self.face_gen {
+            self.face_gen = face_gen;
             remesh = true;
         }
         // the backports the mesher reads changed (a server's announcement after the first chunks of a join): the sections meshed before it are meshed again
@@ -4019,41 +4028,8 @@ impl Game {
     fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
         let dark = self.world.as_ref().map_or(self.sky.ambient_darkness, |w| w.ambient_darkness);
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
-        // (the client relight's light, when the option is on and it has the chunk)
-        let overlay = crate::client_light::read();
-        let bounds = self.bounds();
-        let raw = |x: i32, y: i32, z: i32| -> i32 {
-            if y < bounds.min_y {
-                return 0;
-            }
-            if y >= bounds.max_y {
-                return if has_sky && dark < 15 { 15 - dark } else { 0 };
-            }
-            let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 0 };
-            if let Some((sky, blk)) = overlay.as_ref().and_then(|o| o.cell(x, y, z)) {
-                return (if has_sky { sky - dark } else { 0 }).max(blk);
-            }
-            match c.section_at(y) {
-                None => {
-                    // (WG-D6: a missing section below the core band is dark)
-                    if has_sky && dark < 15 && y >= 0 {
-                        15 - dark
-                    } else {
-                        0
-                    }
-                }
-                Some(sec) => {
-                    let sky = if has_sky { sec.get_sky_light(x & 15, y & 15, z & 15) - dark } else { 0 };
-                    sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
-                }
-            }
-        };
-        let id = if bounds.contains_y(y) { self.chunk_at(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15)) } else { 0 };
-        if matches!(id, 44 | 126 | 60 | 53 | 67) {
-            [raw(x, y + 1, z), raw(x + 1, y, z), raw(x - 1, y, z), raw(x, y, z + 1), raw(x, y, z - 1)].into_iter().max().unwrap()
-        } else {
-            raw(x, y, z)
-        }
+        // (GP-3 C8: one function for this thread and the entity pool's workers)
+        crate::entity_par::raw_brightness_in(|cx, cz| self.chunk_at(cx, cz), self.bounds(), dark, has_sky, x, y, z)
     }
 
     /// The smoothed fog brightness's target (`GameRenderer.tick`): the brightness of the camera's cell weighted by
@@ -4359,6 +4335,31 @@ impl Game {
         let (hang_drawn, hang_skipped) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
         // (CULL-FARM: the drawn entities no culling judges: not a mob, not hanging)
         let ent_other = std::cell::Cell::new(0u32);
+        // (GP-3 C8, `entity_parallel`: the commands of the plain mobs are made by worker threads and queued here, in the order the entities are drawn)
+        let par = {
+            crate::entity_par::Frame::new(crate::entity_par::FrameSetup {
+                chunks,
+                has_sky,
+                dark: self.world.as_ref().map_or(self.sky.ambient_darkness, |w| w.ambient_darkness),
+                bounds: self.bounds(),
+                dimension,
+                cam,
+                partial,
+                yaw: billboard.0,
+                pitch: billboard.1,
+                fancy: ctx.options.fancy_graphics,
+                display_gui: view.display_gui,
+                camera: self.pos,
+                target,
+                perspective: self.perspective,
+                tess_offset: ctx.tess.current_offset(),
+            })
+        };
+        let flush = |ctx: &mut Ctx| {
+            if let Some(p) = par.as_ref() {
+                p.flush(ctx, &view);
+            }
+        };
         let draw = |ctx: &mut Ctx, e: &Entity| {
             // (TAAU, not vanilla: the entity's screen rectangle, where the history is not used)
             crate::taau::note_entity(e, partial);
@@ -4376,9 +4377,11 @@ impl Game {
             if verdict == crate::occlusion::Verdict::Dry {
                 // (hidden: drawn without its model parts; everything else the renderer does it still does)
                 crate::flight::stage_add(crate::flight::Stage::EntDry, 1);
+                flush(ctx);
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
             } else if crate::occlusion_audit::enabled() && crate::occlusion::entity_bounds(e, partial).is_some() {
                 // (the audit: does the dry draw of this entity leave the GL state as the real one?)
+                flush(ctx);
                 crate::entity_render::audit_reset();
                 crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
                 let dry = crate::occlusion_audit::snapshot();
@@ -4389,6 +4392,12 @@ impl Game {
                 crate::flight::stage_add(crate::flight::Stage::EntWet, 1);
                 if !matches!(e, Entity::PathMob(_) | Entity::Bat(_) | Entity::Hanging(_)) {
                     ent_other.set(ent_other.get() + 1);
+                }
+                if let Some(p) = par.as_ref() {
+                    if p.offer(ctx, &view, e, (view.light)(e.base())) {
+                        return;
+                    }
+                    p.flush(ctx, &view);
                 }
                 crate::entity_render::render_entity(ctx, e, &view);
             }
@@ -4441,6 +4450,7 @@ impl Game {
                         draw(ctx, e);
                     }
                 }
+                flush(ctx);
             });
             // a `sleep=` scene: the camera's own player in its bed (drawn when the camera sleeps)
             if let Some(bed) = self.scene_hand.and_then(|h| h.sleep) {
@@ -4470,6 +4480,7 @@ impl Game {
         // the sandbox's inventory) (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is
         // out of the view, so the body is never seen from inside)
         let draw_body = |ctx: &mut Ctx| {
+            flush(ctx);
             if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
                 let mut copy = b.clone();
                 copy.inventory = self.player.borrow().inv.clone();
@@ -4505,6 +4516,7 @@ impl Game {
                         draw(ctx, &re.entity);
                     }
                 }
+                flush(ctx);
             });
             if !body_drawn {
                 draw_body(ctx);
@@ -4524,11 +4536,13 @@ impl Game {
                     draw(ctx, e);
                 }
             }
+            flush(ctx);
         });
         // (the sandbox: its own body after its entities)
         if !body_drawn {
             draw_body(ctx);
         }
+        flush(ctx);
         // the particles of picked-up entities (`EntityPickupParticle`: `ParticleManager.renderLit`, after `renderEntities`)
         self.render_pickups(ctx, &view, cam, partial);
         // (EXT-SKINA: the players' semi-transparent skin pixels, over everything the batch drew)

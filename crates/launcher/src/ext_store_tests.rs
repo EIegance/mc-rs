@@ -31,13 +31,13 @@ fn sample_map() -> HashMap<String, String> {
     m
 }
 
-/// What the migration must write for the samples: every key, except the two the samples spell with the game's default (`stats_per_world=off`
-/// and `announce_achievements=off`, which are not the launcher's default but are the game's: a default is not written).
+/// What the migration must write for the samples: every key, except the three the samples spell with the game's default (`stats_per_world=off`,
+/// `announce_achievements=off` and `entity_parallel=off`, which are not the launcher's default but are the game's: a default is not written).
 /// The files alone write `stats_survival_only=off` (not the game's default, which is on); a launcher json that lacks it gets the game's on,
 /// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["stats_per_world", "announce_achievements"] {
+    for k in ["stats_per_world", "announce_achievements", "entity_parallel"] {
         assert!(m.remove(k).is_some());
     }
     m

@@ -382,6 +382,9 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// Option `cull_leaves` (LOWEND-1, not vanilla): with fancy leaves a leaf face is not made when this many blocks in front of it are all
     /// leaves (0 = off: vanilla's faces, byte for byte; see `leaf_cull.rs`). Taken from the option when the renderer is made.
     pub cull_leaves: u8,
+    /// Option `cull_faces` (CULL-FACES, not vanilla): a face on the wall of its cell that looks into a solid neighbour is not made (see `face_cull.rs`;
+    /// off: vanilla's faces, byte for byte). Taken from the option when the renderer is made.
+    pub cull_faces: bool,
     /// Option `biome_blend` (GFXFIX-2, not vanilla unless 1): the radius of the square of biome columns whose colours grass, leaves and water
     /// average (1 = vanilla's 3 x 3, byte for byte; 0 = the column's own; see `biome_blend.rs`). Taken from the option when the renderer is made.
     pub biome_blend: u8,
@@ -809,6 +812,20 @@ fn biome_blend_now() -> u8 {
     crate::biome_blend::radius()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The `cull_faces` switch as a test sets it for its own thread, in place of the option (which is global to the test process).
+    pub static CULL_FACES_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn cull_faces_now() -> bool {
+    #[cfg(test)]
+    if let Some(v) = CULL_FACES_TEST.with(|c| c.get()) {
+        return v;
+    }
+    crate::face_cull::enabled()
+}
+
 fn cull_leaves_now() -> u8 {
     #[cfg(test)]
     if let Some(v) = CULL_LEAVES_TEST.with(|c| c.get()) {
@@ -828,6 +845,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             tess: Tesselator::new(),
             slab_fix: slab_fix_now(),
             cull_leaves: cull_leaves_now(),
+            cull_faces: cull_faces_now(),
             biome_blend: biome_blend_now(),
             light_cache: None,
             tint_cache: None,
@@ -1926,6 +1944,50 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             && self.is_solid_render_at(x + 1, y, z)
     }
 
+    /// CULL-FACES (`face_cull.rs`): whether the face `face` of the box being drawn for the block `id` is made for nothing: it lies on the wall of its cell,
+    /// so it looks into the neighbour at (nx, ny, nz), and that neighbour is an opaque cube. Back faces are culled, so the quad could only be seen from inside
+    /// the neighbour. False when the option is off, while every face is forced (falling blocks, pistons) or a sprite is, for a full cube (vanilla's own test
+    /// decided it), for a cell on a section's wall and for fences, gates and doors.
+    fn face_hidden(&self, id: i32, face: i32, nx: i32, ny: i32, nz: i32) -> bool {
+        if !self.cull_faces || self.render_face_always || self.forced_sprite.is_some() {
+            return false;
+        }
+        let b = [self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z];
+        if b == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] {
+            return false;
+        }
+        let flush = match face {
+            0 => b[1] == 0.0,
+            1 => b[4] == 1.0,
+            2 => b[2] == 0.0,
+            3 => b[5] == 1.0,
+            4 => b[0] == 0.0,
+            _ => b[3] == 1.0,
+        };
+        if !flush {
+            return false;
+        }
+        // (the cell of the block: the neighbour stepped back. A cell that touches a section's wall keeps its faces: the sections' quads are joined by float
+        // translates that differ, so a hairline can open between them and show what the quad behind it plugs)
+        let (dx, dy, dz) = match face {
+            0 => (0, -1, 0),
+            1 => (0, 1, 0),
+            2 => (0, 0, -1),
+            3 => (0, 0, 1),
+            4 => (-1, 0, 0),
+            _ => (1, 0, 0),
+        };
+        let edge = |c: i32| matches!(c & 15, 0 | 15);
+        if edge(nx - dx) || edge(ny - dy) || edge(nz - dz) {
+            return false;
+        }
+        // (fences, fence gates and doors keep their faces: in the picture gate a few random cameras in a village saw a hairline through them)
+        if info(id).is_some_and(|r| matches!(r.render_type, 7 | 11 | 21)) {
+            return false;
+        }
+        self.is_solid_render_id(self.world.get_block(nx, ny, nz))
+    }
+
     /// `tesselateBlock(block, x, y, z)`.
     fn tesselate_block(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         let var5 = self.color_tint(id, x, y, z);
@@ -2022,7 +2084,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
         let var26 = self.light_color(x, y, z);
         let (xd, yd, zd) = (x as f64, y as f64, z as f64);
-        if self.render_face_always || self.should_render_face(id, x, y - 1, z, 0) {
+        if self.render_face_always || (self.should_render_face(id, x, y - 1, z, 0) && !self.face_hidden(id, 0, x, y - 1, z)) {
             let l = if self.min_y > 0.0 { var26 } else { self.light_color(x, y - 1, z) };
             self.tess.brightness(l);
             self.tess.color_f3(var17, var20, var23);
@@ -2030,7 +2092,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_bottom_face(xd, yd, zd, s);
             var9 = true;
         }
-        if self.render_face_always || self.should_render_face(id, x, y + 1, z, 1) {
+        if self.render_face_always || (self.should_render_face(id, x, y + 1, z, 1) && !self.face_hidden(id, 1, x, y + 1, z)) {
             let l = if self.max_y < 1.0 { var26 } else { self.light_color(x, y + 1, z) };
             self.tess.brightness(l);
             self.tess.color_f3(var14, var15, var16);
@@ -2038,7 +2100,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tesselate_top_face(xd, yd, zd, s);
             var9 = true;
         }
-        if self.render_face_always || self.should_render_face(id, x, y, z - 1, 2) {
+        if self.render_face_always || (self.should_render_face(id, x, y, z - 1, 2) && !self.face_hidden(id, 2, x, y, z - 1)) {
             let l = if self.min_z > 0.0 { var26 } else { self.light_color(x, y, z - 1) };
             self.tess.brightness(l);
             self.tess.color_f3(var18, var21, var24);
@@ -2051,7 +2113,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             var9 = true;
         }
-        if self.render_face_always || self.should_render_face(id, x, y, z + 1, 3) {
+        if self.render_face_always || (self.should_render_face(id, x, y, z + 1, 3) && !self.face_hidden(id, 3, x, y, z + 1)) {
             let l = if self.max_z < 1.0 { var26 } else { self.light_color(x, y, z + 1) };
             self.tess.brightness(l);
             self.tess.color_f3(var18, var21, var24);
@@ -2064,7 +2126,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             var9 = true;
         }
-        if self.render_face_always || self.should_render_face(id, x - 1, y, z, 4) {
+        if self.render_face_always || (self.should_render_face(id, x - 1, y, z, 4) && !self.face_hidden(id, 4, x - 1, y, z)) {
             let l = if self.min_x > 0.0 { var26 } else { self.light_color(x - 1, y, z) };
             self.tess.brightness(l);
             self.tess.color_f3(var19, var22, var25);
@@ -2077,7 +2139,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             var9 = true;
         }
-        if self.render_face_always || self.should_render_face(id, x + 1, y, z, 5) {
+        if self.render_face_always || (self.should_render_face(id, x + 1, y, z, 5) && !self.face_hidden(id, 5, x + 1, y, z)) {
             let l = if self.max_x < 1.0 { var26 } else { self.light_color(x + 1, y, z) };
             self.tess.brightness(l);
             self.tess.color_f3(var19, var22, var25);
@@ -2157,7 +2219,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let (xd, yd, zd) = (x as f64, y as f64, z as f64);
 
         // bottom
-        if self.render_face_always || self.should_render_face(id, x, y - 1, z, 0) {
+        if self.render_face_always || (self.should_render_face(id, x, y - 1, z, 0) && !self.face_hidden(id, 0, x, y - 1, z)) {
             let yy = if self.min_y <= 0.0 { y - 1 } else { y };
             let west = self.sample(x - 1, yy, z);
             let north = self.sample(x, yy, z - 1);
@@ -2191,7 +2253,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
 
         // top
-        if self.render_face_always || self.should_render_face(id, x, y + 1, z, 1) {
+        if self.render_face_always || (self.should_render_face(id, x, y + 1, z, 1) && !self.face_hidden(id, 1, x, y + 1, z)) {
             let yy = if self.max_y >= 1.0 { y + 1 } else { y };
             let west = self.sample(x - 1, yy, z);
             let east = self.sample(x + 1, yy, z);
@@ -2225,7 +2287,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
 
         // north
-        if self.render_face_always || self.should_render_face(id, x, y, z - 1, 2) {
+        if self.render_face_always || (self.should_render_face(id, x, y, z - 1, 2) && !self.face_hidden(id, 2, x, y, z - 1)) {
             let zz = if self.min_z <= 0.0 { z - 1 } else { z };
             let west = self.sample(x - 1, y, zz);
             let bottom = self.sample(x, y - 1, zz);
@@ -2281,7 +2343,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
 
         // south
-        if self.render_face_always || self.should_render_face(id, x, y, z + 1, 3) {
+        if self.render_face_always || (self.should_render_face(id, x, y, z + 1, 3) && !self.face_hidden(id, 3, x, y, z + 1)) {
             let zz = if self.max_z >= 1.0 { z + 1 } else { z };
             let west = self.sample(x - 1, y, zz);
             let east = self.sample(x + 1, y, zz);
@@ -2338,7 +2400,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
 
         // west
-        if self.render_face_always || self.should_render_face(id, x - 1, y, z, 4) {
+        if self.render_face_always || (self.should_render_face(id, x - 1, y, z, 4) && !self.face_hidden(id, 4, x - 1, y, z)) {
             let xx = if self.min_x <= 0.0 { x - 1 } else { x };
             let bottom = self.sample(xx, y - 1, z);
             let north = self.sample(xx, y, z - 1);
@@ -2395,7 +2457,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
 
         // east
-        if self.render_face_always || self.should_render_face(id, x + 1, y, z, 5) {
+        if self.render_face_always || (self.should_render_face(id, x + 1, y, z, 5) && !self.face_hidden(id, 5, x + 1, y, z)) {
             let xx = if self.max_x >= 1.0 { x + 1 } else { x };
             let bottom = self.sample(xx, y - 1, z);
             let north = self.sample(xx, y, z - 1);
@@ -3998,6 +4060,10 @@ mod piston_sprite_tests {
 /// VK-S: the slab shading fix reads the light under a hanging half block, and only there.
 #[cfg(test)]
 mod buried_tests;
+
+/// CULL-FACES: the faces on the wall of a cell that look into a solid neighbour.
+#[cfg(test)]
+mod face_cull_tests;
 
 #[cfg(test)]
 mod slab_shading_tests {
