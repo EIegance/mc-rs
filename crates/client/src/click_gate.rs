@@ -49,6 +49,22 @@ impl Batch {
 mod tests {
     use super::*;
 
+    /// (0.7.5: `held_after` also blanked what the screens read, so the world and server lists, scroll bars and sliders never saw the button.)
+    #[test]
+    fn screens_read_the_button_itself_and_not_the_games_held_state() {
+        for (name, src) in [
+            ("widgets", include_str!("widgets.rs")),
+            ("creative", include_str!("creative.rs")),
+            ("inv_sort_pickers", include_str!("inv_sort_pickers.rs")),
+            ("modern_stats", include_str!("modern_stats.rs")),
+            ("stats_screens", include_str!("stats_screens.rs")),
+            ("easel", include_str!("container_screens/easel.rs")),
+            ("container_screens", include_str!("container_screens/mod.rs")),
+        ] {
+            assert!(!src.contains("ctx.mouse_down"), "{name} reads the game's held state");
+        }
+    }
+
     /// A model of the window's events and a tick, built from the same functions `main.rs` uses: what the game sees of a click that closes a screen.
     #[derive(Default)]
     struct Sim {
