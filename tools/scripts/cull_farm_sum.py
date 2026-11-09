@@ -11,7 +11,7 @@ from farm_repro_sum import rows_of, window  # noqa: E402
 
 SPOTS = ["away", "hidden", "hidden_churn", "hidden_walk", "hidden_turn", "visible"]
 COLS = ["n", "wall", "cpu_total", "world", "cull", "terrain", "entities", "l_blockent", "#be_cand", "#be_proofs", "#be_skipped", "#be_dry", "#be_drawn",
-        "#ent_proofs", "#ent_skipped", "#ent_other", "#occ_tested", "#hang_drawn", "#hang_skipped"]
+        "#ent_proofs", "#be_pending", "#ent_pending", "#cull_worker_proofs", "#ent_skipped", "#ent_other", "#occ_tested", "#hang_drawn", "#hang_skipped"]
 
 
 def main():

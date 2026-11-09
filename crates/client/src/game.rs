@@ -4542,6 +4542,12 @@ impl Game {
             crate::frame_log::count("#ent_skip_tested", q.skip_tested.get() as u64);
             crate::frame_log::count("#ent_skipped", q.skipped.get() as u64);
             crate::frame_log::count("#ent_proofs", q.proofs.get() as u64);
+            crate::frame_log::count("#ent_pending", q.asy_pending.get() as u64);
+            crate::frame_log::count("#ent_ready", q.asy_ready.get() as u64);
+            // (the proofs the worker made since the last frame: they cost this thread nothing)
+            static ASYNC_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let made = crate::cull_async::ASYNC_PROOFS.load(std::sync::atomic::Ordering::Relaxed);
+            crate::frame_log::count("#cull_worker_proofs", made.saturating_sub(ASYNC_SEEN.swap(made, std::sync::atomic::Ordering::Relaxed)));
             crate::flight::stage_add(crate::flight::Stage::EntProofs, q.proofs.get() as u64);
         }
         crate::frame_log::count("#ent_other", ent_other.get() as u64);
@@ -4588,7 +4594,16 @@ impl Game {
         let vulkan = crate::gfx_options::vulkan_running();
         let (memo, ent_memo) = (crate::occlusion::be_cheap_enabled() && vulkan, crate::occlusion::ent_cheap_enabled() && vulkan);
         // (CULL-FARM: with the kept verdicts the proofs hold for the eye's whole cell of 1 block, so a moving or turning eye keeps them)
-        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye).with_eye_cell((memo || ent_memo) && crate::occlusion::kept_on()).with_rules(ray, graph).with_be_cheap(memo).with_ent_cheap(ent_memo))
+        // (CULL-ASYNC: the proofs are made on a worker thread; this frame only reads the verdicts that are ready, `MC_CULL_ASYNC=0` keeps them on this thread)
+        let async_cull = (memo || ent_memo) && crate::occlusion::kept_on() && crate::cull_async::enabled();
+        Some(
+            crate::occlusion::Query::new(self.renderer.occlusion_source_for(async_cull), eye)
+                .with_eye_cell((memo || ent_memo) && crate::occlusion::kept_on())
+                .with_rules(ray, graph)
+                .with_be_cheap(memo)
+                .with_ent_cheap(ent_memo)
+                .with_async(),
+        )
     }
 
     /// A chunk of the live world, or of the viewed one.
