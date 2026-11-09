@@ -16,7 +16,10 @@ Decisions (nothing in the spec settled these, closest to the spec picked):
 - The 12 exact proofs per frame of moving mobs (`EXACT_PER_FRAME`) is the worker's budget per batch now, so the answer does not depend on question order. The
   exact verdict of a mob that moved is ready a frame late and its bits are new by then, so it only pays for mobs that stand still; moving mobs rely on the
   coarse (0.5 grid) box, which is kept across frames.
-- Prefetch: the cells the eye heads into (one step per moving axis and the diagonal, at most 4) are proven for the frame's objects (coarse boxes only), sent
-  when the cell or the direction of travel changes. Thresholds for "moving": 0.01 block per frame on x and z, 0.04 on y (a bobbing eye is not a moving one).
+- Prefetch: the cells the eye heads into (one step along each moving axis, x and z first, at most 2 cells) are proven for the frame's objects (coarse boxes
+  only), sent when the cell or the direction of travel changes. Thresholds for "moving": 0.01 block per frame on x and z, 0.04 on y (a bobbing eye is not a
+  moving one). The first version also proved the diagonal cell: too much for a loaded machine, the worker fell behind.
+- The frame never wakes the worker: a channel's `send` is a futex call on the frame's thread (measured 100-800 us per frame on the busy VM). The inbox is a
+  mutex-guarded list the worker takes whole; the worker naps 1 ms (4 ms after 100 ms without work) between looks, so a verdict can be up to a few ms later.
 - Up to 8 eye cells' tables are kept (LRU), so crossing a cell edge back and forth does not start over.
 - Not done: the GL renderer's block entities (full proof every frame, `occlusion_culling`); the SOD-9 graph rule stays on the main thread (a few slot reads).

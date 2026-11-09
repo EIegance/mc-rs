@@ -713,22 +713,19 @@ struct Work {
     pf_pos: Vec<usize>,
 }
 
-/// The cells an eye in `cell` moving in `dir` enters next: one step along each axis it moves on, and all of them together.
+/// The cells an eye in `cell` moving in `dir` enters next: one step along each axis it moves on (x and z first, at most two cells: the worker's time is better
+/// spent on the cells the eye is certain to enter than on the diagonal one, which it reaches through one of these).
 fn ahead(cell: EyeCell, dir: [i8; 3]) -> Vec<EyeCell> {
-    let axes: Vec<usize> = [0, 2, 1].into_iter().filter(|&a| dir[a] != 0).collect();
-    let mut v: Vec<EyeCell> = axes
-        .iter()
-        .map(|&a| {
+    [0, 2, 1]
+        .into_iter()
+        .filter(|&a| dir[a] != 0)
+        .take(2)
+        .map(|a| {
             let mut c = cell;
             c[a] += dir[a] as i64;
             c
         })
-        .collect();
-    if axes.len() >= 2 {
-        v.push([0, 1, 2].map(|a| cell[a] + dir[a] as i64));
-    }
-    v.truncate(4);
-    v
+        .collect()
 }
 
 impl Work {
@@ -905,7 +902,8 @@ mod tests {
     fn the_cells_ahead_follow_the_axes_of_travel() {
         assert!(ahead([0, 0, 0], [0, 0, 0]).is_empty());
         assert_eq!(ahead([5, 2, 5], [1, 0, 0]), vec![[6, 2, 5]]);
-        assert_eq!(ahead([5, 2, 5], [-1, 0, 1]), vec![[4, 2, 5], [5, 2, 6], [4, 2, 6]]);
-        assert_eq!(ahead([5, 2, 5], [1, 1, 1]).len(), 4);
+        assert_eq!(ahead([5, 2, 5], [-1, 0, 1]), vec![[4, 2, 5], [5, 2, 6]]);
+        assert_eq!(ahead([5, 2, 5], [1, 1, 1]), vec![[6, 2, 5], [5, 2, 6]]);
+        assert_eq!(ahead([5, 2, 5], [0, -1, 0]), vec![[5, 1, 5]]);
     }
 }
