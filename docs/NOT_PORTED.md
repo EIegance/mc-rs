@@ -4,7 +4,7 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 162 game-path sites, 15 open, 147 D (kept).
+Counts: 160 game-path sites, 14 open, 146 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
@@ -15,11 +15,11 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | projectiles | 0 | 12 | 12 |
 | vehicles | 0 | 10 | 10 |
 | redstone | 0 | 8 | 8 |
-| spawning | 1 | 5 | 6 |
 | entities | 1 | 3 | 4 |
 | server/commands | 0 | 4 | 4 |
 | server/dimension | 0 | 4 | 4 |
 | server/menu_net | 0 | 4 | 4 |
+| spawning | 0 | 4 | 4 |
 | server/interact | 0 | 3 | 3 |
 | core/flat | 2 | 0 | 2 |
 | core/mod | 2 | 0 | 2 |
@@ -33,7 +33,7 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | server/netio | 0 | 1 | 1 |
 | server/tracker | 0 | 1 | 1 |
 
-## Open (15)
+## Open (14)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
@@ -48,12 +48,11 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/maps.rs:127` | guard | D? | ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported | update |
 | `crates/mc-core/src/world/maps.rs:141` | guard | D? | ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported | update |
 | `crates/mc-core/src/world/maps.rs:362` | guard | D? | FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported | map_on_result |
-| `crates/mc-core/src/world/mob_spawner.rs:237` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:285` | guard | S1 | a synced id outside 0..31 is not ported | put |
 | `crates/mc-server/src/host.rs:419` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
 
-## D (kept) (147): the panic stays
+## D (kept) (146): the panic stays
 
 | site | message | reason | note |
 |---|---|---|---|
@@ -126,9 +125,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/mining.rs:849` | a beacon over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1531` | a command block over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1869` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/mob_spawner.rs:229` | a spawner of {kind_name} is not ported | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:352` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:365` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/world/mob_spawner.rs:356` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
+| `crates/mc-core/src/world/mob_spawner.rs:369` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/mobs.rs:1734` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1829` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1832` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
