@@ -22,12 +22,12 @@ pub fn register_main_thread() {
     MAIN_TID.store(os::current_thread_id(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The text of the report for a stall of `secs` seconds: the hang note of the core, then the samples.
-pub fn report_text(secs: u64) -> String {
+/// The text of the report: why it is made (`why`), the hang note of the core, then the samples.
+pub fn report_text(why: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "---- the main thread's stack at a stall ----");
-    let _ = writeln!(out, "// the main thread has not started a frame for {secs} s; three samples of its call stack, 150 ms apart, innermost frame first");
+    let _ = writeln!(out, "// {why}; three samples of the main thread's call stack, 150 ms apart, innermost frame first");
     let (note, at) = mc_core::hang_note::get();
     let _ = writeln!(out, "last note of the world code: {} at {:?} (a hint: it is set for the relights, explosions and saves only)", note.name(), at);
     let tid = MAIN_TID.load(std::sync::atomic::Ordering::Relaxed);
@@ -71,9 +71,14 @@ pub fn report_text(secs: u64) -> String {
     out
 }
 
+/// The text for the integrated server's hang report (`mc_server::crash_watch::set_stacks_hook`).
+pub fn server_hang_text() -> String {
+    report_text("the integrated server did not finish a tick")
+}
+
 /// Writes [`report_text`] to `crash-reports/stall-DATE-client-stack.txt` of the game folder; the path, or None when it could not be written.
-pub fn write_report(game_dir: &Path, secs: u64) -> Option<std::path::PathBuf> {
-    let text = report_text(secs);
+pub fn write_report(game_dir: &Path, why: &str) -> Option<std::path::PathBuf> {
+    let text = report_text(why);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let dir = game_dir.join("crash-reports");
     let file = dir.join(format!("stall-{}-client-stack.txt", mc_server::crash::file_stamp(now)));
@@ -504,7 +509,7 @@ mod tests {
 
     #[test]
     fn the_report_of_a_process_that_never_registered_says_so() {
-        let t = report_text(20);
+        let t = report_text("the main thread has not started a frame for 20 s");
         assert!(t.contains("the main thread has not started a frame for 20 s"));
         // (another test may have registered a thread: then three samples follow instead)
         assert!(t.contains("main thread id:"));
