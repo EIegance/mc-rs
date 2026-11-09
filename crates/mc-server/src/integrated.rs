@@ -211,7 +211,7 @@ impl MemoryPipe {
     }
 
     /// `fail` for an exception of the thread (a panic).
-    fn fail_crash(&self, message: String) {
+    pub(crate) fn fail_crash(&self, message: String) {
         self.0.crashed.store(true, Ordering::SeqCst);
         self.fail(message);
     }
@@ -786,8 +786,12 @@ impl IntegratedServer {
         let mut rl = RunLoop::new(clock.millis());
         let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             while !self.link.pipe.stop_requested() {
+                // (DEEP-TNT-FREEZE: the watchdog's sign of life)
+                crate::crash_watch::beat();
                 let now = clock.millis();
                 rl.pass(now, self);
+                crate::crash_watch::beat();
+                mc_core::hang_note::set(mc_core::hang_note::Note::Idle);
                 clock.sleep(1);
                 self.link.pipe.0.ready.store(true, Ordering::SeqCst);
             }
@@ -819,6 +823,8 @@ impl IntegratedServer {
         let mine = pipe.clone();
         let join = std::thread::Builder::new()
             .name("Server thread".into())
+            // (the default 2 MiB is small for the port's frames: worldgen, nested explosions, light floods; the main thread has 256 MiB, the world loader 64)
+            .stack_size(256 << 20)
             .spawn(move || {
                 struct Done(MemoryPipe);
                 impl Drop for Done {
@@ -829,7 +835,27 @@ impl IntegratedServer {
                 let _done = Done(pipe.clone());
                 let mut clock = clock;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let files = cfg.host.files.clone();
                     let mut server = IntegratedServer::open(cfg, pipe.clone())?;
+                    // DEEP-TNT-FREEZE: a tick that never ends (no panic, so no report) is written up after 90 s and ends the game as a crash
+                    // of the server thread; `MC_WATCHDOG_SECONDS` changes the limit, 0 turns it off
+                    let limit = std::env::var("MC_WATCHDOG_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(90);
+                    if limit > 0 {
+                        let (p_done, p_stop, p_fail) = (pipe.clone(), pipe.clone(), pipe.clone());
+                        crate::crash_watch::beat();
+                        crate::crash_watch::spawn_watchdog(
+                            files,
+                            std::time::Duration::from_secs(limit),
+                            move || p_done.is_finished(),
+                            move || p_stop.stop_requested(),
+                            move |message| {
+                                p_fail.set_stage(None);
+                                p_fail.fail_crash(message);
+                                // (the client reads the end of the connection: its game crashes with the report)
+                                p_fail.0.server_closed.store(true, Ordering::SeqCst);
+                            },
+                        );
+                    }
                     server.run(&mut clock)
                 }));
                 match result {

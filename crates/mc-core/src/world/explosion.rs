@@ -192,6 +192,8 @@ impl World {
         // (The JVM needs about a kilobyte a level; a thousand nested explosions overflow its stack too.)
         const LEVELS_PER_STACK: u32 = 4;
         const STACK_BYTES: usize = 4 << 20;
+        // (the server's watchdog names the blast if a tick never ends)
+        let note_before = crate::hang_note::set_at(crate::hang_note::Note::Explosion, x.floor() as i32, y.floor() as i32, z.floor() as i32);
         self.explosion_depth += 1;
         if self.explosion_depth.is_multiple_of(LEVELS_PER_STACK) {
             // (the world is not `Send`: it holds `Rc`s and hooks. The thread works alone, the caller waits for it in `join`: nothing
@@ -221,6 +223,7 @@ impl World {
             self.explode_full_body(source, x, y, z, power, destructive, create_fire, drop_all);
         }
         self.explosion_depth -= 1;
+        crate::hang_note::set(note_before);
     }
 
     #[allow(clippy::too_many_arguments)]

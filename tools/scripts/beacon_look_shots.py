@@ -60,6 +60,7 @@ def main():
     ap.add_argument("--views", default="close,close2,tint,notint,vanilla_glass,all")
     ap.add_argument("--jar", default=str(ROOT / "vendor-private" / "1.6.4" / "client.jar"))
     ap.add_argument("--tag", default="")
+    ap.add_argument("--world-time", default="", help="level.dat Time of the world in ticks (an old server's world: 5e7 .. 5e8)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -69,7 +70,7 @@ def main():
         if game.exists():
             shutil.rmtree(game)
         (game / "saves").mkdir(parents=True)
-        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "blook", str(game / "saves" / "scene")], check=True)
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "blook", str(game / "saves" / "scene")], check=True, env={**os.environ, "BLOOK_TIME": a.world_time})
         (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 3) for cz in range(0, 2)), encoding="utf-8")
         opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "1",
                 "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
@@ -79,7 +80,7 @@ def main():
         scene = game / "scene.txt"
         scene.write_text(f"seed=1\nx={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\ntime=6000\nweather=clear\nwait=200\npartial={a.partial}\n", encoding="utf-8")
         png_out = out / f"{a.tag}{view}_{a.renderer}_p{a.partial}.png"
-        env = {**os.environ, "MC_NO_FOCUS": "1", "MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1", **extra}
+        env = {**os.environ, "MC_NO_FOCUS": "1", "MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1", **({"MC_SCENE_WORLD_TIME": a.world_time} if a.world_time else {}), **extra}
         cmd = [a.exe, "--jar", a.jar, "--gameDir", str(game), "--scene", str(scene), "--screenshot", str(png_out), "--width", "854", "--height", "480"]
         r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         (out / f"{a.tag}{view}_{a.renderer}.log").write_text(r.stdout, encoding="utf-8")
