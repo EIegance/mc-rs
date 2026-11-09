@@ -123,7 +123,11 @@ restore re-fetches, timeout -> fallback -> real art; live (`mc-server/tests/`, 1
 -> B and A get the fallback, `art restore` -> back, A's `DeleteMine` of a co-owned file keeps it live for B; scan finds a
 painting entity, an item in a chest and one in a player file; Manager: file edits while stopped round-trip with the server.
 
-## 7. Open decisions (recommendation first)
+## 7. Decisions
+
+**Decided (user 2026-11-08: "Yes, all ten"): option (a) of every item below.** Build M1 -> M5 with these.
+
+The options as they were put to the user (recommendation first):
 
 1. **Limits per player**: (a) paintings 100 / 32 MB, discs 20 / 128 MB, global cap 2 GB, ops unlimited (rec.); (b) keep today's
    64 MB for both kinds together; (c) other numbers.
