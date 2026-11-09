@@ -1945,10 +1945,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     }
 
     /// CULL-FACES (`face_cull.rs`): whether the face `face` of the box being drawn for the block `id` is made for nothing: it lies on the wall of its cell,
-    /// so it looks into the neighbour at (nx, ny, nz), and that neighbour is solid in front of the whole of it (an opaque cube, or the box of a slab, a
-    /// stair's base or a fence's rail that holds its rectangle). Back faces are culled, so the quad could only be seen from inside the neighbour.
-    /// False when the option is off, while every face is forced (falling blocks, pistons) or a sprite is, and for a full cube (vanilla's own test
-    /// decided it).
+    /// so it looks into the neighbour at (nx, ny, nz), and that neighbour is an opaque cube. Back faces are culled, so the quad could only be seen from inside
+    /// the neighbour. False when the option is off, while every face is forced (falling blocks, pistons) or a sprite is, for a full cube (vanilla's own test
+    /// decided it), for a cell on a section's wall and for fences, gates and doors.
     fn face_hidden(&self, id: i32, face: i32, nx: i32, ny: i32, nz: i32) -> bool {
         if !self.cull_faces || self.render_face_always || self.forced_sprite.is_some() {
             return false;
@@ -1968,12 +1967,25 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if !flush {
             return false;
         }
-        let nid = self.world.get_block(nx, ny, nz);
-        if self.is_solid_render_id(nid) {
-            return true;
+        // (the cell of the block: the neighbour stepped back. A cell that touches a section's wall keeps its faces: the sections' quads are joined by float
+        // translates that differ, so a hairline can open between them and show what the quad behind it plugs)
+        let (dx, dy, dz) = match face {
+            0 => (0, -1, 0),
+            1 => (0, 1, 0),
+            2 => (0, 0, -1),
+            3 => (0, 0, 1),
+            4 => (-1, 0, 0),
+            _ => (1, 0, 0),
+        };
+        let edge = |c: i32| matches!(c & 15, 0 | 15);
+        if edge(nx - dx) || edge(ny - dy) || edge(nz - dz) {
+            return false;
         }
-        let (boxes, n) = crate::face_cull::neighbour_boxes(id, nid, if matches!(nid, 44 | 126 | 53 | 67 | 108 | 109 | 114 | 128 | 134..=136 | 156) { self.world.get_metadata(nx, ny, nz) } else { 0 }, face);
-        boxes[..n].iter().any(|nb| crate::face_cull::box_covers(nb, face, &b))
+        // (fences, fence gates and doors keep their faces: in the picture gate a few random cameras in a village saw a hairline through them)
+        if info(id).is_some_and(|r| matches!(r.render_type, 7 | 11 | 21)) {
+            return false;
+        }
+        self.is_solid_render_id(self.world.get_block(nx, ny, nz))
     }
 
     /// `tesselateBlock(block, x, y, z)`.

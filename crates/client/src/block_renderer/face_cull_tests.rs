@@ -299,7 +299,7 @@ fn a_slab_on_stone_loses_its_underside_and_a_hanging_one_its_top() {
     // a hanging slab with a bottom slab on it: the two faces on their shared wall look into each other
     let mut g = Grid::new();
     g.set(5, 5, 5, 44, 8).set(5, 6, 5, 44, 0);
-    assert_eq!(gone(&g).len(), 2);
+    assert!(gone(&g).is_empty(), "slabs against slabs are vanilla's");
     // a bottom slab on a bottom slab leaves a gap of half a block between them: nothing is hidden
     let mut g = Grid::new();
     g.set(5, 5, 5, 44, 0).set(5, 6, 5, 44, 0);
@@ -307,38 +307,43 @@ fn a_slab_on_stone_loses_its_underside_and_a_hanging_one_its_top() {
 }
 
 #[test]
-fn a_fence_loses_its_caps_against_stone_and_the_rail_ends_that_meet() {
-    let mut g = Grid::new();
-    g.set(5, 5, 5, 85, 0);
-    stone_around(&mut g, 5, 5, 5, &[(0, 1, 0), (0, -1, 0)]);
-    assert_eq!(gone(&g).len(), 2, "the post's top and bottom");
-    // two fences side by side: the rail ends at the shared wall go, 4 of them (2 rails each side)
+fn fences_and_doors_keep_their_faces() {
     let mut g = Grid::new();
     g.set(5, 5, 5, 85, 0).set(6, 5, 5, 85, 0);
-    let q = gone(&g);
-    assert_eq!(q.len(), 4, "{:?}", q.iter().map(flat).collect::<Vec<_>>());
-    assert!(q.iter().all(|q| flat(q).is_some_and(|f| f.0 == 0 && f.1 == 6.0)));
-    // an oak fence and a nether fence do not connect: nothing to leave out
-    let mut g = Grid::new();
-    g.set(5, 5, 5, 85, 0).set(6, 5, 5, 113, 0);
+    stone_around(&mut g, 5, 5, 5, &[(0, 1, 0), (0, -1, 0), (-1, 0, 0)]);
     assert!(gone(&g).is_empty());
-    // a fence against stone beside it: its rail end
     let mut g = Grid::new();
-    g.set(5, 5, 5, 85, 0).set(6, 5, 5, 1, 0);
-    assert_eq!(gone(&g).len(), 2);
+    g.set(5, 5, 5, 64, 0).set(5, 6, 5, 64, 8);
+    stone_around(&mut g, 5, 5, 5, &[(0, 0, -1), (0, 0, 1), (0, 1, -1), (0, 1, 1), (0, -1, 0), (0, 2, 0)]);
+    assert!(gone(&g).is_empty());
 }
 
 #[test]
-fn stairs_side_by_side_lose_the_sides_of_their_base() {
+fn a_cell_on_a_sections_wall_keeps_its_faces() {
+    // the slab of the first test, moved so that it is the cell at local x 0, then local y 15, then local z 0
+    for (x, y, z) in [(16, 6, 5), (5, 15, 5), (5, 6, 32)] {
+        let mut g = Grid::new();
+        g.set(x, y - 1, z, 1, 0).set(x, y, z, 44, 0);
+        assert!(gone(&g).is_empty(), "{x} {y} {z}");
+    }
+    let mut g = Grid::new();
+    g.set(17, 6, 5, 1, 0).set(17, 7, 5, 44, 0);
+    assert_eq!(gone(&g).len(), 1, "one cell in is not on the wall");
+}
+
+#[test]
+fn stairs_keep_their_sides_next_to_stairs_and_slabs_and_lose_their_base_on_stone() {
     let mut g = Grid::new();
     g.set(5, 5, 5, 53, 0).set(6, 5, 5, 53, 0);
-    let q = gone(&g);
-    // each stair's base slab side at the shared wall (the step's side is kept: its shape depends on cells two blocks away)
-    assert_eq!(q.len(), 2, "{:?}", q.iter().map(flat).collect::<Vec<_>>());
-    // a stair beside a bottom slab loses its base side too (the slab's own side is covered by the base of the stair)
+    // (vanilla's own faces: the sides of stairs and slabs that meet each other showed through a hairline in the picture gate)
+    assert!(gone(&g).is_empty());
     let mut g = Grid::new();
     g.set(5, 5, 5, 53, 0).set(6, 5, 5, 44, 0);
-    assert_eq!(gone(&g).len(), 2);
+    assert!(gone(&g).is_empty());
+    // against stone a stair loses its back and its base
+    let mut g = Grid::new();
+    g.set(5, 5, 5, 53, 0).set(5, 4, 5, 1, 0);
+    assert_eq!(gone(&g).len(), 1);
 }
 
 #[test]
@@ -368,11 +373,10 @@ fn what_vanilla_shows_stays() {
     let mut g = Grid::new();
     g.set(5, 5, 5, 44, 8).set(5, 5, 7, 53, 4);
     assert!(gone(&g).is_empty());
-    // a block whose own wall is not on the cell's wall (a cactus-like inset: a fence post's sides) is kept
     let mut g = Grid::new();
     g.set(5, 5, 5, 85, 0);
     stone_around(&mut g, 5, 5, 5, &[(-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1)]);
-    assert_eq!(gone(&g).len(), 8, "the rail ends (two rails, both ends, along x and along z); the post's sides are not on the wall");
+    assert!(gone(&g).is_empty(), "fences are left alone");
 }
 
 #[test]

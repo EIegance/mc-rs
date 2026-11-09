@@ -722,47 +722,35 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.tess.brightness(l);
         self.tess.color_f3(var8, var8, var8);
         let s = self.door_sprite(id, x, y, z, 0);
-        if !self.face_hidden(id, 0, x, y - 1, z) {
-            self.tesselate_bottom_face(xd, yd, zd, &s);
-        }
+        self.tesselate_bottom_face(xd, yd, zd, &s);
         let l = if self.max_y < 1.0 { var12 } else { self.light_color(x, y + 1, z) };
         self.tess.brightness(l);
         self.tess.color_f3(var9, var9, var9);
         let s = self.door_sprite(id, x, y, z, 1);
-        if !self.face_hidden(id, 1, x, y + 1, z) {
-            self.tesselate_top_face(xd, yd, zd, &s);
-        }
+        self.tesselate_top_face(xd, yd, zd, &s);
         let l = if self.min_z > 0.0 { var12 } else { self.light_color(x, y, z - 1) };
         self.tess.brightness(l);
         self.tess.color_f3(var10, var10, var10);
         let s = self.door_sprite(id, x, y, z, 2);
-        if !self.face_hidden(id, 2, x, y, z - 1) {
-            self.tesselate_north_face(xd, yd, zd, &s);
-        }
+        self.tesselate_north_face(xd, yd, zd, &s);
         self.render_flipped = false;
         let l = if self.max_z < 1.0 { var12 } else { self.light_color(x, y, z + 1) };
         self.tess.brightness(l);
         self.tess.color_f3(var10, var10, var10);
         let s = self.door_sprite(id, x, y, z, 3);
-        if !self.face_hidden(id, 3, x, y, z + 1) {
-            self.tesselate_south_face(xd, yd, zd, &s);
-        }
+        self.tesselate_south_face(xd, yd, zd, &s);
         self.render_flipped = false;
         let l = if self.min_x > 0.0 { var12 } else { self.light_color(x - 1, y, z) };
         self.tess.brightness(l);
         self.tess.color_f3(var11, var11, var11);
         let s = self.door_sprite(id, x, y, z, 4);
-        if !self.face_hidden(id, 4, x - 1, y, z) {
-            self.tesselate_west_face(xd, yd, zd, &s);
-        }
+        self.tesselate_west_face(xd, yd, zd, &s);
         self.render_flipped = false;
         let l = if self.max_x < 1.0 { var12 } else { self.light_color(x + 1, y, z) };
         self.tess.brightness(l);
         self.tess.color_f3(var11, var11, var11);
         let s = self.door_sprite(id, x, y, z, 5);
-        if !self.face_hidden(id, 5, x + 1, y, z) {
-            self.tesselate_east_face(xd, yd, zd, &s);
-        }
+        self.tesselate_east_face(xd, yd, zd, &s);
         self.render_flipped = false;
         true
     }
