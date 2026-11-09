@@ -1287,12 +1287,7 @@ impl WorldRenderer {
         o.0 == cx.wrapping_mul(16) && o.2 == cz.wrapping_mul(16)
     }
 
-    /// The drawn faces of the sections `render_pass` draws (see `occlusion`).
-    pub fn occlusion_source(&self) -> &dyn crate::occlusion::Source {
-        self
-    }
-
-    /// [`WorldRenderer::occlusion_source`] for a frame that wants its proofs made on the worker thread (`cull_async`) or not: the worker is started
+    /// The drawn faces of the sections `render_pass` draws (see `occlusion`), for a frame that wants its proofs made on the worker thread (`cull_async`) or not: the worker is started
     /// (with the faces, versions and window as they are now) or stopped, and told where the window is.
     pub fn occlusion_source_for(&self, async_cull: bool) -> &dyn crate::occlusion::Source {
         if let Some(h) = self.cull.as_ref() {
