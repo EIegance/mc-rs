@@ -4,6 +4,8 @@
 //! front of it on graphics and performance rows a coloured cost tag (`No cost`, `Low cost`, `Saves time` green, `Medium cost` yellow, `High cost`
 //! red). A search box above the list filters the rows of all the pages by label and description. Music & Sounds is a window of its own (`sound_screen.rs`), opened from Options
 //! (decision 5b.2); Video Settings' "Rust Graphics..." opens the Graphics page. The vanilla Options and Video Settings screens stay vanilla.
+//! PERF-ADVANCED: the Performance page keeps what trades quality for speed; every option that gives the same picture faster is on Performance > Advanced
+//! (`UiPage::PerfAdvanced`), opened by the Advanced... button between Defaults and Done (its Performance button goes back); it is no tab of its own.
 //!
 //! The screen is built from the `mc-settings` registry, the one table of the non-vanilla options (`settings_model.rs` holds what a row shows and
 //! does, `settings_layout.rs` the geometry and the scrolling, this file the drawing and the live options). Defaults, left of Done, asks "Reset

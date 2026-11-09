@@ -349,7 +349,11 @@ fn toggles_and_choices_cycle_and_the_renderer_skips_a_missing_vulkan() {
     }
     assert_eq!(seen, ["0.8", "0.6", "0.4", "0.2", "off", "0.8"]);
     // the renderer
-    let v = Values::defaults(OPENGL_RUNS);
+    // (Vulkan is the default: from there a click goes to OpenGL; from OpenGL it goes back; a build without Vulkan never offers it)
+    let mut v = Values::defaults(OPENGL_RUNS);
+    assert_eq!(v.get("renderer"), Some("vulkan"));
+    assert_eq!(click(row("renderer"), OPENGL_RUNS, &v).unwrap().1, Edit::Set("gl".into()));
+    v.apply(row("renderer"), &Edit::Set("gl".into()), OPENGL_RUNS);
     assert_eq!(click(row("renderer"), OPENGL_RUNS, &v).unwrap().1, Edit::Set("vulkan".into()));
     assert_eq!(click(row("renderer"), NO_VULKAN, &v).unwrap().1, Edit::Set("gl".into()));
     // sliders and the curve editor are not clicks

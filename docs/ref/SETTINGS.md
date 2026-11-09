@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 299 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 299 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -78,59 +78,22 @@ Every key of the settings registry: 299 rows on 8 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Renderer** | | | | | | | |
-| `renderer` | Renderer | `gl` | `gl` / `vulkan` | `MC_GFX_RENDERER` | Restart | Saves time | OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card. |
+| `renderer` | Renderer | `vulkan` | `gl` / `vulkan` | `MC_GFX_RENDERER` | Restart | Saves time | Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer. |
 | `perf_layer` | Performance Layer | `on` | on / off | `MC_PERF_LAYER` | Restart | Saves time | Chunk generation, meshing and saving run on several threads; the game behaves the same. |
 | `vk_tier` | Vulkan Tier | `auto` | `auto` / `baseline` / `modern` | `MC_GFX_VK_TIER` | Restart | No cost | Auto uses the modern paths where the card can; Baseline never does; Modern insists. |
 | `chunk_audit` | Chunk Self-Check | `light` | `off` / `light` / `full` | `MC_GFX_CHUNK_AUDIT` | Live | Low cost | Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost. |
 | **Chunk Loading** | | | | | | | |
 | `fill_order` | Chunk Fill | `vanilla` | `vanilla` / `fast` | `MC_FILL_ORDER` | Next world | Saves time | Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you. |
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
-| `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
-| `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
-| `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
-| `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
-| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
-| `entity_parallel` | Parallel Entities | `off` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
-| `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
-| `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |
 | `background_fps` | Background FPS | `0` | 1..60 fps step 1; extra notch left: Off | `MC_BG_FPS` | Live | Saves time | While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times. |
 | `uncapped_fps` | Uncapped FPS | `off` | on / off | `MC_UNCAPPED_FPS` | Live | High cost | No vsync and no frame limit, for performance testing. |
 | **Culling** | | | | | | | |
-| `occlusion_culling` | Occlusion Culling | faithful `off` / perf layer `on` | on / off | `MC_OCCLUSION_CULLING` | Live | Saves time | Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical. |
-| `particle_culling` | Particle Culling | `on` | on / off | `MC_GFX_PARTICLE_CULLING` | Live | Saves time | Particles wholly outside the view are not built; every frame stays pixel-identical. |
-| `region_cull` | Region Culling | `on` | on / off | `MC_GFX_REGION_CULL` | Live | Saves time | Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical. |
-| `cull_faces` | Cull Hidden Faces | `on` | on / off | `MC_GFX_CULL_FACES` | Live | Saves time | Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical. |
-| `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
-| `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
-| `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
-| `vk_table_cull` | Table Culling | `on` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
-| `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
 | `cull_leaves` | Cull Leaves | `off` | `off` / `1` / `2` / `3` / `4` | `MC_CULL_LEAVES` | Live | Saves time | Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front. |
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
-| **Optimisations** | | | | | | | |
-| `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
-| `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
-| `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
-| `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
-| `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |
-| **Vulkan Optimisations** | | | | | | | |
-| `vk_gpu_translucent` | GPU Translucent | `on` | on / off | `MC_GFX_VK_GPU_TRANSLUCENT` | Live | Saves time | The water, ice and glass pass is made by the compute shader too, in the same near-to-far order. |
-| `vk_opaque_front_to_back` | Near-to-Far Terrain | `on` | on / off | `MC_GFX_VK_OPAQUE_FRONT_TO_BACK` | Live | Saves time | The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same. |
-| `vk_solid_split` | Early-Z Terrain | `off` | on / off | `MC_GFX_VK_SOLID_SPLIT` | Live | Saves time | Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same. |
-| `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same. |
-| `vk_vertex_palette` | Compact Vertices | `on` | on / off | `MC_GFX_VK_VERTEX_PALETTE` | Live | Saves time | Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again. |
-| `entity_indirect` | Indirect Entities | `on` | on / off | `MC_GFX_ENTITY_INDIRECT` | Live | Saves time | A batch of mobs, items and item frames is one indirect draw instead of one per mesh. |
-| `emu_thread` | Emulator Thread | `on` | on / off | `MC_GFX_EMU_THREAD` | Live | Saves time | The GL emulator's work runs on a worker thread while the main thread goes on to the next frame. |
-| `vk_native_model_walk` | Native Model Walk | `on` | on / off | `MC_GFX_VK_NATIVE_MODEL_WALK` | Live | Saves time | The matrix calls of a mob's model parts reach the emulator thread as one command per batch. |
-| `vk_dry_entities_sink` | Cheap Hidden Entities | `on` | on / off | `MC_GFX_VK_DRY_ENTITIES_SINK` | Live | Saves time | A mob hidden behind terrain passes only what it changes on to the emulator, in one command. |
-| `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
-| `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
-| `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
-| `be_cheap_culling` | Cheap Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same. |
 | **Resolution** | | | | | | | |
 | `non_native_rendering` | Non-Native Rendering | `off` | on / off | `MC_NON_NATIVE_RENDERING` | Live | Saves time | Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply. |
 | `render_scale` | Render Scale | `100` | 25..100% step 5 | `MC_RENDER_SCALE` | Live | Saves time | The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture. |
@@ -152,6 +115,56 @@ Every key of the settings registry: 299 rows on 8 pages, in registry order, one 
 | `far_block_particles` | Far Block Chips | `on` | on / off | `MC_GFX_FAR_BLOCK_PARTICLES` | Live | Saves time | Off drops the block-break chips farther than 8 blocks from the camera. |
 | `potion_particles` | Potion Swirls | `on` | on / off | `MC_GFX_POTION_PARTICLES` | Live | Saves time | Off drops the swirls of mobs and witches that have a potion effect. |
 | `rain_radius` | Rain | `fancy` | `fancy` / `fast` | `MC_GFX_RAIN_RADIUS` | Live | Saves time | Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay. |
+| **Diagnostics** | | | | | | | |
+| `client_relight` | Client Relight | `off` | on / off | `MC_GFX_CLIENT_RELIGHT` | Live | - | The client repairs stale light itself on servers that do not (the server's server-relight does it better). |
+| `flight_recorder` | Flight Recorder | `on` | on / off | `MC_FLIGHT_RECORDER` | Live | Low cost | Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file. |
+| `flight_seconds` | Seconds Kept | `30` | 5..120 s step 5 | `MC_FLIGHT_SECONDS` | Live | Low cost | How much history a capture holds; the memory grows with it. |
+| `flight_key` | Capture Key | `R` | `E` / `G` / `I` / `J` / `K` / `L` / `M` / `N` / `O` / `Q` / `R` / `U` / `V` / `W` / `X` / `Y` / `Z` | `MC_FLIGHT_KEY` | Live | - | The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered. |
+
+## Advanced Performance
+
+| key | label | default | values/range | env var | Live/restart | cost | description |
+|---|---|---|---|---|---|---|---|
+| **Chunk Loading** | | | | | | | |
+| `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
+| `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
+| `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
+| `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
+| `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
+| **Culling** | | | | | | | |
+| `occlusion_culling` | Occlusion Culling | faithful `off` / perf layer `on` | on / off | `MC_OCCLUSION_CULLING` | Live | Saves time | Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical. |
+| `particle_culling` | Particle Culling | `on` | on / off | `MC_GFX_PARTICLE_CULLING` | Live | Saves time | Particles wholly outside the view are not built; every frame stays pixel-identical. |
+| `region_cull` | Region Culling | `on` | on / off | `MC_GFX_REGION_CULL` | Live | Saves time | Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical. |
+| `cull_faces` | Cull Hidden Faces | `on` | on / off | `MC_GFX_CULL_FACES` | Live | Saves time | Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical. |
+| `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
+| `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
+| `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
+| `vk_table_cull` | Table Culling | `on` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
+| `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
+| `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same. |
+| `be_cheap_culling` | Cheap Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same. |
+| **Frame Rate** | | | | | | | |
+| `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
+| `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |
+| **Optimisations** | | | | | | | |
+| `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
+| `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
+| `entity_parallel` | Parallel Entities | `off` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
+| `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
+| `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
+| `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |
+| **Vulkan Optimisations** | | | | | | | |
+| `vk_gpu_translucent` | GPU Translucent | `on` | on / off | `MC_GFX_VK_GPU_TRANSLUCENT` | Live | Saves time | The water, ice and glass pass is made by the compute shader too, in the same near-to-far order. |
+| `vk_opaque_front_to_back` | Near-to-Far Terrain | `on` | on / off | `MC_GFX_VK_OPAQUE_FRONT_TO_BACK` | Live | Saves time | The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same. |
+| `vk_solid_split` | Early-Z Terrain | `off` | on / off | `MC_GFX_VK_SOLID_SPLIT` | Live | Saves time | Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same. |
+| `vk_vertex_palette` | Compact Vertices | `on` | on / off | `MC_GFX_VK_VERTEX_PALETTE` | Live | Saves time | Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again. |
+| `entity_indirect` | Indirect Entities | `on` | on / off | `MC_GFX_ENTITY_INDIRECT` | Live | Saves time | A batch of mobs, items and item frames is one indirect draw instead of one per mesh. |
+| `emu_thread` | Emulator Thread | `on` | on / off | `MC_GFX_EMU_THREAD` | Live | Saves time | The GL emulator's work runs on a worker thread while the main thread goes on to the next frame. |
+| `vk_native_model_walk` | Native Model Walk | `on` | on / off | `MC_GFX_VK_NATIVE_MODEL_WALK` | Live | Saves time | The matrix calls of a mob's model parts reach the emulator thread as one command per batch. |
+| `vk_dry_entities_sink` | Cheap Hidden Entities | `on` | on / off | `MC_GFX_VK_DRY_ENTITIES_SINK` | Live | Saves time | A mob hidden behind terrain passes only what it changes on to the emulator, in one command. |
+| `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
+| `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
+| `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
 | **Render Paths** | | | | | | | |
 | `terrain_path` | Terrain | `native` | `native` / `emulated` | `MC_GFX_TERRAIN_PATH` | Live | - | Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison. |
 | `particle_path` | Particles | `native` | `native` / `emulated` | `MC_GFX_PARTICLE_PATH` | Live | - | Native draws particles as instanced billboards; Emulated goes through the GL emulator. |
@@ -159,11 +172,6 @@ Every key of the settings registry: 299 rows on 8 pages, in registry order, one 
 | `gui_path` | GUI and Text | `native` | `native` / `emulated` | `MC_GFX_GUI_PATH` | Live | - | Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call. |
 | `sky_path` | Sky | `native` | `native` / `emulated` | `MC_GFX_SKY_PATH` | Live | - | Native draws the sky's display lists as a few draws; Emulated draws one per tile. |
 | `item_path` | Items | `native` | `native` / `emulated` | `MC_GFX_ITEM_PATH` | Live | - | Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them. |
-| **Diagnostics** | | | | | | | |
-| `client_relight` | Client Relight | `off` | on / off | `MC_GFX_CLIENT_RELIGHT` | Live | - | The client repairs stale light itself on servers that do not (the server's server-relight does it better). |
-| `flight_recorder` | Flight Recorder | `on` | on / off | `MC_FLIGHT_RECORDER` | Live | Low cost | Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file. |
-| `flight_seconds` | Seconds Kept | `30` | 5..120 s step 5 | `MC_FLIGHT_SECONDS` | Live | Low cost | How much history a capture holds; the memory grows with it. |
-| `flight_key` | Capture Key | `R` | `E` / `G` / `I` / `J` / `K` / `L` / `M` / `N` / `O` / `Q` / `R` / `U` / `V` / `W` / `X` / `Y` / `Z` | `MC_FLIGHT_KEY` | Live | - | The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered. |
 
 ## Music & Sounds
 

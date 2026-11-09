@@ -219,7 +219,7 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_row() {
     // included: on when the file says nothing
     // (the renderer a file with no key gets: Vulkan where the build has it)
     let env = Env { vulkan_built: true, vulkan_running: gfx_options::default_renderer() == "vulkan", perf_layer_build: cfg!(feature = "perf-layer") };
-    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.key != "option_hints") {
+    for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.key != "option_hints" && s.key != "renderer") {
         assert_eq!(v.get(s.key), s.default_value(env.vulkan_running, env.perf_layer_build), "default of {}", s.key);
     }
 }

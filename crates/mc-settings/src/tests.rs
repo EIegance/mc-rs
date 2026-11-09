@@ -426,7 +426,7 @@ fn the_same_picture_rows_are_on_the_advanced_page_and_the_trade_offs_on_the_perf
     for key in SAME_PICTURE {
         let s = setting(key).unwrap_or_else(|| panic!("{key}"));
         assert_eq!(s.ui, UiPage::PerfAdvanced, "{key} is a same-picture row");
-        assert!(s.cost.is_some() || key.ends_with("_path"), "{key}: a tag says what it saves (the render paths carry none)");
+        assert!(s.cost.is_some() || key.ends_with("_path") || key.starts_with("limiter_") || key.starts_with("frame_limiter"), "{key}: a tag says what it saves (the render paths and the limiter rows carry none)");
     }
     for key in TRADE_OFFS {
         assert_eq!(setting(key).unwrap().ui, UiPage::Performance, "{key} trades quality for speed");

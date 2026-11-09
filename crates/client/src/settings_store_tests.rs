@@ -251,7 +251,8 @@ fn the_store_writes_only_what_differs_from_the_default() {
 fn a_default_that_follows_the_renderer_is_dropped_only_where_it_is_the_default() {
     // rod_fix: off with gl, on with vulkan (the file names the renderer)
     let gl = Store::new(parse("renderer=gl\nrod_fix=off\nlazy_animation=off"), None);
-    assert!(keys_of(&gl.text()).is_empty(), "off is the GL default of both: {}", gl.text());
+    // (an explicit gl is not the default renderer since VULKAN-DEFAULT, so it is written; the two off words are GL's defaults and are not)
+    assert_eq!(keys_of(&gl.text()), ["renderer"], "off is the GL default of both: {}", gl.text());
     let vk = Store::new(parse("renderer=vulkan\nrod_fix=off\nlazy_animation=off"), None);
     let written = keys_of(&vk.text());
     assert!(written.contains(&"rod_fix".to_string()) && written.contains(&"lazy_animation".to_string()), "off is not the Vulkan default: {written:?}");
