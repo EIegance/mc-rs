@@ -434,7 +434,7 @@ fn an_upload_resumes_after_the_connection_is_lost() {
 fn the_quota_a_bad_hash_and_garbage_are_refused_over_the_wire_and_the_connection_survives() {
     let (world, ca) = (Tmp::new("q_world"), Tmp::new("q_ca"));
     let small = picture(1, 1, 16, 1);
-    let cfg = ArtConfig { quota_bytes: small.len() as u64 + 10, ..ArtConfig::default() };
+    let cfg = ArtConfig { painting_quota_bytes: small.len() as u64 + 10, disc_quota_bytes: 0, ..ArtConfig::default() };
     let mut rig = Rig::new(ArtState::open(&world.0, cfg).unwrap());
     let mut a = rig.login("alice", &ca.0);
     let mut other = rig.login("bob", &ca.0);

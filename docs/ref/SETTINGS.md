@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 290 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 294 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -93,7 +93,6 @@ Every key of the settings registry: 290 rows on 8 pages, in registry order, one 
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
-| `entity_parallel` | Parallel Entities | `off` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
 | `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |
@@ -103,7 +102,6 @@ Every key of the settings registry: 290 rows on 8 pages, in registry order, one 
 | `occlusion_culling` | Occlusion Culling | faithful `off` / perf layer `on` | on / off | `MC_OCCLUSION_CULLING` | Live | Saves time | Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical. |
 | `particle_culling` | Particle Culling | `on` | on / off | `MC_GFX_PARTICLE_CULLING` | Live | Saves time | Particles wholly outside the view are not built; every frame stays pixel-identical. |
 | `region_cull` | Region Culling | `on` | on / off | `MC_GFX_REGION_CULL` | Live | Saves time | Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical. |
-| `cull_faces` | Cull Hidden Faces | `on` | on / off | `MC_GFX_CULL_FACES` | Live | Saves time | Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical. |
 | `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
@@ -380,7 +378,13 @@ Every key of the settings registry: 290 rows on 8 pages, in registry order, one 
 | `voice-group-cross-dimension` | Cross-Dim Groups | `false` | on / off | - | Restart | - | Members of a group hear each other even when one is in the Nether or the End. |
 | **Custom Art** | | | | | | | |
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
-| `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |
+| `ca-max-paintings` | Paintings per Player | `100` | 10..1000 step 10 | - | Restart | - | How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both. |
+| `ca-paintings-mb` | Painting Space | `32` | 8..1024 MB step 8 | - | Restart | - | How much space the custom paintings of one player may take in the world. |
+| `ca-max-discs` | Discs per Player | `20` | 1..100 step 1 | - | Restart | - | How many custom discs one player may keep stored in the world. |
+| `ca-discs-mb` | Disc Space | `128` | 8..2048 MB step 8 | - | Restart | - | How much space the custom discs of one player may take in the world. |
+| `ca-total-mb` | Art Store Cap | `2048` | 256..102400 MB step 256 | - | Restart | - | The most art the whole world may store, every file counted once; applies to operators too. |
+| `ca-ops-unlimited` | Operators Unlimited | `true` | on / off | - | Restart | - | Operators have no per-player art limit (the store cap still applies). |
+| `ca-trash-days` | Trash Days | `30` | 0..365 days step 1 | - | Restart | - | Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once). |
 | `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
 | `ca-max-px` | Painting Detail | `64` | `16` / `32` / `64` | - | Restart | - | The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting. |
 | `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |
