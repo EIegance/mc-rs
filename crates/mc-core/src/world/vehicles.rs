@@ -197,12 +197,14 @@ impl World {
                     let bz = (p.base.z + dz) as i32;
                     let b = p.base.shape.moved(dx, 1.0, dz);
                     if self.get_block_collisions(&b).is_empty() {
-                        if self.has_solid_top(bx, p.base.y as i32, bz) {
+                        // (`(int) posY`: a floor in a world with rows below 0, DEEP-AUDIT)
+                        let by = self.path_trunc(p.base.y);
+                        if self.has_solid_top(bx, by, bz) {
                             let (tx, ty, tz) = (p.base.x + dx, p.base.y + 1.0, p.base.z + dz);
                             self.player_teleport(p, tx, ty, tz);
                             return;
                         }
-                        if self.has_solid_top(bx, p.base.y as i32 - 1, bz) || self.get_material(bx, p.base.y as i32 - 1, bz) == Material::Water {
+                        if self.has_solid_top(bx, by - 1, bz) || self.get_material(bx, by - 1, bz) == Material::Water {
                             x3 = p.base.x + dx;
                             y5 = p.base.y + 1.0;
                             z7 = p.base.z + dz;

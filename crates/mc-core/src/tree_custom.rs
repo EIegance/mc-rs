@@ -13,7 +13,7 @@
 #![allow(clippy::int_plus_one, clippy::too_many_arguments, clippy::needless_range_loop, clippy::if_same_then_else)]
 
 use crate::block::{self, Material};
-use crate::tree::{hanging_vines, set, top, LargeOakTreeFeature};
+use crate::tree::{bottom, hanging_vines, set, top, LargeOakTreeFeature};
 use crate::world::World;
 use mc_jvm::JavaRandom;
 use mc_worldgen_config::{CustomTree, MushroomVariant, TreeBase};
@@ -119,7 +119,7 @@ fn oak_like(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i3
     let vines = p.t.vines();
     let height = random.next_int_bounded(span) + base;
     let mut clear = true;
-    if !(y >= 1 && y + height + 1 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 256)) {
         return false;
     }
     for yy in y..=y + 1 + height {
@@ -134,7 +134,7 @@ fn oak_like(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i3
         while xx <= x + r && clear {
             let mut zz = z - r;
             while zz <= z + r && clear {
-                if (0..top(world, 256)).contains(&yy) {
+                if (bottom(world)..top(world, 256)).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if b != 0 && !p.is_leaf(b) && b != GRASS && b != DIRT && !p.is_log(b) {
                         clear = false;
@@ -244,7 +244,7 @@ fn clear_box(world: &mut World, x: i32, y: i32, z: i32, height: i32, top_r: i32,
         while xx <= x + r && clear {
             let mut zz = z - r;
             while zz <= z + r && clear {
-                if (0..max_y).contains(&yy) {
+                if (bottom(world)..max_y).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if !ok(b, yy) {
                         clear = false;
@@ -264,7 +264,7 @@ fn birch(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) 
     let h = p.t.height();
     let height = random.next_int_bounded(h[1] - h[0] + 1) + h[0];
     let lr = p.t.leaf_radius();
-    if !(y >= 1 && y + height + 1 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 256)) {
         return false;
     }
     if !clear_box(world, x, y, z, height, lr, top(world, 256), |b, _| b == 0 || p.is_leaf(b)) {
@@ -310,7 +310,7 @@ fn conifer_box(world: &mut World, p: &P, x: i32, y: i32, z: i32, height: i32, tr
         while xx <= x + rr && clear {
             let mut zz = z - rr;
             while zz <= z + rr && clear {
-                if (0..max_y).contains(&yy) {
+                if (bottom(world)..max_y).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if b != 0 && !p.is_leaf(b) {
                         clear = false;
@@ -333,7 +333,7 @@ fn spruce(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32)
     let bare = roll(random, p.t.bare());
     let leafy = height - bare;
     let max_r = roll(random, p.t.radius());
-    if !(y >= 1 && y + height + 1 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 256)) {
         return false;
     }
     if !conifer_box(world, p, x, y, z, height, bare, max_r, top(world, 256)) {
@@ -385,7 +385,7 @@ fn pine(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) -
     let leafy = roll(random, p.t.crown());
     let bare = height - leafy;
     let max_r = 1 + random.next_int_bounded(leafy + 1);
-    if !(y >= 1 && y + height + 1 <= top(world, 128)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 128)) {
         return false;
     }
     if !conifer_box(world, p, x, y, z, height, bare, max_r, top(world, 128)) {
@@ -431,7 +431,7 @@ fn swamp(world: &mut World, random: &JavaRandom, p: &P, x: i32, mut y: i32, z: i
     while world.get_material(x, y - 1, z) == Material::Water {
         y -= 1;
     }
-    if !(y >= 1 && y + height + 1 <= top(world, 128)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 128)) {
         return false;
     }
     let base = y;
@@ -503,7 +503,7 @@ fn bush(world: &mut World, random: &JavaRandom, p: &P, x: i32, mut y: i32, z: i3
     let lr = p.t.leaf_radius();
     loop {
         let b = world.get_block(x, y, z);
-        if !((b == 0 || p.is_leaf(b)) && y > 0) {
+        if !((b == 0 || p.is_leaf(b)) && y > bottom(world)) {
             break;
         }
         y -= 1;
@@ -535,7 +535,7 @@ fn giant(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) 
     let vines = p.t.vines();
     let height = random.next_int_bounded(3) + size;
     let mut clear = true;
-    if !(y >= 1 && y + height + 1 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 256)) {
         return false;
     }
     for yy in y..=y + 1 + height {
@@ -550,7 +550,7 @@ fn giant(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) 
         while xx <= x + r && clear {
             let mut zz = z - r;
             while zz <= z + r && clear {
-                if (0..top(world, 256)).contains(&yy) {
+                if (bottom(world)..top(world, 256)).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if b != 0 && !p.is_leaf(b) && b != GRASS && b != DIRT && !p.is_log(b) && b != SAPLING {
                         clear = false;
@@ -681,7 +681,7 @@ fn huge_mushroom(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, 
     let h = p.t.height();
     let height = random.next_int_bounded(h[1] - h[0] + 1) + h[0];
     let mut clear = true;
-    if !(y >= 1 && y + height + 1 < top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 < top(world, 256)) {
         return false;
     }
     for yy in y..=y + 1 + height {
@@ -693,7 +693,7 @@ fn huge_mushroom(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, 
         while xx <= x + r && clear {
             let mut zz = z - r;
             while zz <= z + r && clear {
-                if (0..top(world, 256)).contains(&yy) {
+                if (bottom(world)..top(world, 256)).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if b != 0 && b != LEAVES {
                         clear = false;
@@ -793,7 +793,7 @@ fn huge_mushroom(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, 
 fn mega_spruce(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) -> bool {
     let height = roll(random, p.t.height());
     let max_r = roll(random, p.t.radius());
-    if !(y >= 1 && y + height + 1 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 1 <= top(world, 256)) {
         return false;
     }
     let mut clear = true;
@@ -803,7 +803,7 @@ fn mega_spruce(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z:
         while xx <= x + r + 1 && clear {
             let mut zz = z - r;
             while zz <= z + r + 1 && clear {
-                if (0..top(world, 256)).contains(&yy) {
+                if (bottom(world)..top(world, 256)).contains(&yy) {
                     let b = world.get_block(xx, yy, zz);
                     if b != 0 && !p.is_leaf(b) && b != GRASS && b != DIRT && !p.is_log(b) && b != SAPLING {
                         clear = false;
@@ -879,7 +879,7 @@ fn fallen_log(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: 
         2 => (0, 1, 8),
         _ => (0, -1, 8),
     };
-    if y < 1 || y + 2 > top(world, 256) {
+    if y <= bottom(world) || y + 2 > top(world, 256) {
         return false;
     }
     // the run of logs: air above ground that holds a log up
@@ -915,7 +915,7 @@ fn fallen_log(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: 
 /// New: a bare trunk (default 4 to 7 tall) with one to three short log branches in its upper half.
 fn dead_tree(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i32) -> bool {
     let height = roll(random, p.t.height());
-    if !(y >= 1 && y + height + 2 <= top(world, 256)) {
+    if !(y > bottom(world) && y + height + 2 <= top(world, 256)) {
         return false;
     }
     for k in 0..=height {

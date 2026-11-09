@@ -3449,6 +3449,9 @@ mod deep_hunt_tests;
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
 #[cfg(test)]
+#[path = "world/deep_audit_tests.rs"]
+mod deep_audit_tests;
+#[cfg(test)]
 #[path = "world/deep_portal_tests.rs"]
 mod deep_portal_tests;
 #[cfg(test)]
