@@ -52,6 +52,11 @@ fn main() -> eframe::Result {
         .with_title("Minecraft 1.6.4 Remake - Server Manager")
         .with_inner_size([1040.0, 680.0])
         .with_min_inner_size([640.0, 400.0]);
+    // (screenshots: MC_MANAGER_SIZE=1040x1400 makes a taller window)
+    let viewport = match std::env::var("MC_MANAGER_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))) {
+        Some(size) => viewport.with_inner_size(size),
+        None => viewport,
+    };
     #[cfg(mcrs_window_icon)]
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
@@ -180,9 +185,12 @@ impl App {
         if let (Ok(f), Some(v)) = (std::env::var("MC_MANAGER_EXT"), app.view.as_mut()) {
             v.ext_selected = f;
         }
-        // MC_MANAGER_UPLOADS=1: the Players tab opens on its Uploads page (screenshots)
-        if let (Some(_), Some(v)) = (std::env::var_os("MC_MANAGER_UPLOADS"), app.view.as_mut()) {
+        // MC_MANAGER_UPLOADS=1 (or a player name): the Players tab opens on its Uploads page (screenshots)
+        if let (Ok(who), Some(v)) = (std::env::var("MC_MANAGER_UPLOADS"), app.view.as_mut()) {
             v.uploads_page = true;
+            if who != "1" {
+                v.art.select(&who);
+            }
         }
         if std::env::var_os("MC_MANAGER_AUTOSTART").is_some() {
             if let Some(n) = app.selected.clone() {

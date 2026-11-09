@@ -146,6 +146,11 @@ pub struct State {
 }
 
 impl State {
+    /// Opens a player's detail (the screenshot hook).
+    pub fn select(&mut self, name: &str) {
+        self.selected = Some(name.to_string());
+    }
+
     fn reload(&mut self, dir: &std::path::Path) {
         match Store::load(dir) {
             Ok(s) => {
@@ -166,7 +171,8 @@ impl State {
     fn refresh(&mut self, dir: &std::path::Path, now: f64) {
         let other = self.dir.as_deref() != Some(dir);
         if other {
-            *self = State { dir: Some(dir.to_path_buf()), ..State::default() };
+            let selected = self.selected.take();
+            *self = State { dir: Some(dir.to_path_buf()), selected, ..State::default() };
             self.reload(dir);
             self.checked = Some(now);
             return;
