@@ -1188,7 +1188,7 @@ thread_local! {
     /// `BeaconBlockEntity.lastBeamRenderTime` and `beamAngle` (`getBeamAngle` is called by every frame's render).
     static BEACONS: RefCell<HashMap<Pos, (i64, f32)>> = RefCell::new(HashMap::new());
     /// The tinted segments of each beacon's beam, with the world time they were read at (`beam_segments`).
-    static BEAM_SEGMENTS: RefCell<HashMap<Pos, (i64, Vec<crate::beam_tint::Segment>)>> = RefCell::new(HashMap::new());
+    static BEAM_SEGMENTS: RefCell<HashMap<Pos, (i64, BeamInfo)>> = RefCell::new(HashMap::new());
 }
 
 /// `MobSpawner.getDisplayEntity()`: `Entities.createSilently(getType(), null)` then `prepareEntityForSpawning` (no world: nothing is
@@ -1427,23 +1427,36 @@ fn beam_angle(pos: (i32, i32, i32), active: bool, time: i64) -> f32 {
     })
 }
 
-/// The segments of the beam of the beacon at `pos` (`beam_tint::segments` from the blocks the client has above it): read again each tick.
-fn beam_segments(v: &View, pos: Pos) -> Vec<crate::beam_tint::Segment> {
-    if !crate::backport::beacon_tint() {
-        return vec![crate::beam_tint::Segment { from: 0, rgb: crate::beam_tint::WHITE }];
-    }
+/// What a beacon's beam is made of: its coloured segments (`beam_tint::segments` from the blocks the client has above it; read again each
+/// tick) and, for a beacon in the Deep, how far up the bedrock ceiling is (`deep_beacon`, DEEP-BEACON-2: the beam ends there).
+struct BeamInfo {
+    segs: Vec<crate::beam_tint::Segment>,
+    /// Blocks from the beacon block's base up to the bottom of the bedrock ceiling.
+    ceiling: Option<i32>,
+}
+
+fn beam_info(v: &View, pos: Pos) -> BeamInfo {
     BEAM_SEGMENTS.with(|cell| {
         let mut map = cell.borrow_mut();
-        if let Some((time, segs)) = map.get(&pos) {
+        if let Some((time, info)) = map.get(&pos) {
             if *time == v.time {
-                return segs.clone();
+                return BeamInfo { segs: info.segs.clone(), ceiling: info.ceiling };
             }
         }
         let view = ChunkMapView::new(v.chunks, v.has_sky);
-        let top = view.y_span(pos.0, pos.2).1 + 1;
-        let segs = crate::beam_tint::segments(pos.1, top, true, &|y| (view.get_block(pos.0, y, pos.2), view.get_metadata(pos.0, y, pos.2)));
-        map.insert(pos, (v.time, segs.clone()));
-        segs
+        let ceiling = match mc_core::deep_beacon::deep_sky(pos.1, |y| view.get_block(pos.0, y, pos.2)) {
+            mc_core::deep_beacon::DeepSky::Open { ceiling } => Some(ceiling - pos.1),
+            _ => None,
+        };
+        let segs = if crate::backport::beacon_tint() {
+            let top = view.y_span(pos.0, pos.2).1 + 1;
+            let top = ceiling.map_or(top, |c| top.min(pos.1 + c));
+            crate::beam_tint::segments(pos.1, top, true, &|y| (view.get_block(pos.0, y, pos.2), view.get_metadata(pos.0, y, pos.2)))
+        } else {
+            vec![crate::beam_tint::Segment { from: 0, rgb: crate::beam_tint::WHITE }]
+        };
+        map.insert(pos, (v.time, BeamInfo { segs: segs.clone(), ceiling }));
+        BeamInfo { segs, ceiling }
     })
 }
 
@@ -1456,7 +1469,7 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
     if var9 <= 0.0 {
         return;
     }
-    let segs = beam_segments(v, pos);
+    let BeamInfo { segs, ceiling } = beam_info(v, pos);
     let (dx, dy, dz) = d;
     ctx.bind("textures/entity/beacon_beam.png");
     unsafe {
@@ -1481,7 +1494,8 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
     let var32 = 0.5 + sin(var14 + (pi * 7.0 / 4.0)) * var16;
     // the beam's height, and for a stretch from `y0` to `y1` the V of its ends: the texture runs `k` repeats a block up from `var40`
     // (the inner beam 0.5 / 0.2, the outer one 1), over the stretches' joins as over one beam
-    let height = (256.0f32 * var9) as f64;
+    // (the Deep's beam ends at the bedrock ceiling)
+    let height = ((256.0f32 * var9) as f64).min(ceiling.map_or(f64::MAX, f64::from));
     let (var36, var38) = (0.0f64, 1.0f64);
     let ends = |i: usize| {
         let y0 = segs[i].from as f64;

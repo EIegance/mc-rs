@@ -7,6 +7,7 @@
 
 pub mod chunk_map;
 pub mod crash;
+pub mod crash_watch;
 pub mod data;
 #[cfg(feature = "perf-layer")]
 pub mod deferred;

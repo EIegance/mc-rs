@@ -590,3 +590,116 @@ fn a_spawner_event_restarts_the_delay_and_a_packet_resets_the_display_mob() {
     assert!(s.next_entry.is_none() && s.potentials.is_none());
     assert_eq!(s.display_serial, serial.wrapping_add(2));
 }
+
+fn tall_client() -> World {
+    let mut w = World::new(true);
+    w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+    w.empty_for_missing = true;
+    w.is_multiplayer = true;
+    w.track_dirty = true;
+    w.insert_chunk(Chunk::empty(0, 0));
+    w.insert_chunk(Chunk::empty(-1, 0));
+    w
+}
+
+/// DEEP-BEACON-2 (chests under the bedrock played no lid animation): the block entities of a client's rows below y 0 were never put on the ticking
+/// list (`be_list_add` asked whether the band was "awake", which only the server's sweep sets), so their lids, spawners and beacons never ticked.
+/// A chest, an ender chest and a piston at y -60 do what the same blocks at y 64 do on a client: the lid opens and closes with the server's block
+/// event 54 (`add_block_event` of the viewers), the piston pushes its block.
+#[test]
+fn chests_ender_chests_and_pistons_below_zero_animate_on_a_client_as_above() {
+    let mut seen = Vec::new();
+    for base in [64, -60] {
+        let mut w = if base < 0 { tall_client() } else { client() };
+        w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(7));
+        set_block(&mut w, 5, base, 5, CHEST, 3);
+        set_block(&mut w, 8, base, 8, ENDER, 3);
+        set_block(&mut w, 11, base, 11, 33, 1);
+        set_block(&mut w, 11, base + 1, 11, 1, 0);
+        w.client_tick_block_entities();
+        assert!(w.client_block_event(5, base, 5, CHEST, 1, 1));
+        assert!(w.client_block_event(8, base, 8, ENDER, 1, 2));
+        assert!(w.client_block_event(11, base, 11, 33, 0, 1));
+        let mut lids = Vec::new();
+        for _ in 0..12 {
+            w.client_tick_block_entities();
+            let ender = match w.chunk(0, 0).unwrap().block_entities.get(&BlockPos { x: 8, y: base, z: 8 }) {
+                Some(BlockEntity::EnderChest(c)) => c.progress,
+                other => panic!("base {base}: {other:?}"),
+            };
+            lids.push((chest_of(&w, 5, base, 5).progress, ender));
+        }
+        assert_eq!(lids[4], (0.5, 0.5), "base {base}: the lids are half open after five ticks");
+        assert_eq!(lids[11].0, 1.0, "base {base}: and the chest's is open");
+        // the lid closes again with the next event
+        assert!(w.client_block_event(5, base, 5, CHEST, 1, 0));
+        for _ in 0..12 {
+            w.client_tick_block_entities();
+        }
+        assert_eq!(chest_of(&w, 5, base, 5).progress, 0.0, "base {base}: closed again");
+        // the piston: the head at base + 1, the stone pushed to base + 2
+        let column: Vec<i32> = (0..4).map(|dy| w.get_block(11, base + dy, 11)).collect();
+        seen.push((lids, column));
+    }
+    assert_eq!(seen[0], seen[1], "the same lids and the same pistons below zero");
+    assert_eq!(seen[1].1[2], 1, "the pushed stone is at base + 2");
+}
+
+/// DEEP-BEACON-2: a beacon in the Deep on a client (dedicated server, old world): its block entity packet may come before its block or without
+/// its section, the pyramid's rows may be missing or arrive later, and the world time is huge. Nothing panics, and the client measures the same
+/// sky the server does (the bedrock ceiling), also over the rows it was never sent.
+#[test]
+fn a_client_beacon_in_the_deep_with_missing_rows_and_an_old_world_time_ticks_and_sees_the_ceiling() {
+    for (by, layers) in [(-2, 0), (-2, 1), (-2, 4), (-73, 4), (-125, 4), (-127, 4)] {
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.empty_for_missing = true;
+        w.is_multiplayer = true;
+        w.track_dirty = true;
+        w.insert_chunk(Chunk::empty(0, 0));
+        w.insert_chunk(Chunk::empty(-1, 0));
+        let mut nbt = mc_core::nbt::NbtCompound::new();
+        nbt.put("Levels", mc_core::nbt::Nbt::Int(2));
+        nbt.put("Primary", mc_core::nbt::Nbt::Int(1));
+        nbt.put("Secondary", mc_core::nbt::Nbt::Int(0));
+        let packet = BlockEntityUpdate { x: 4, y: by, z: 4, type_: 3, nbt: Some(mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: nbt }) };
+        // the block entity packet before the block (and before any row of the Deep): ignored
+        apply_update(&mut w, &packet);
+        assert!(w.get_block_entity(4, by, 4).is_none());
+        // the beacon block comes, the pyramid not yet; the bedrock ceiling is the layer at y 0 (core band, sent with the chunk)
+        set_block(&mut w, 4, 0, 4, 7, 0);
+        set_block(&mut w, 4, by, 4, 138, 0);
+        apply_update(&mut w, &packet);
+        for t in [79i64, 80, 5_000_000_000 - 80, 5_000_000_000, 500_000_000 * 80] {
+            w.time = t;
+            w.client_tick_block_entities();
+        }
+        assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: false, levels: 0, .. })), "y {by}: no pyramid yet");
+        // the pyramid's rows arrive (the rows under the world's floor are refused); then it is measured at the next multiple of 80
+        for i in 1..=layers {
+            for x in 4 - i..=4 + i {
+                for z in 4 - i..=4 + i {
+                    set_block(&mut w, x, by - i, z, 42, 0);
+                }
+            }
+        }
+        w.time = 5_000_000_000 + 80;
+        w.client_tick_block_entities();
+        let want = if layers == 0 { 0 } else { layers.min(by + 128) };
+        match w.get_block_entity(4, by, 4) {
+            Some(BlockEntity::Beacon { active, levels, .. }) => assert_eq!((*active, *levels), (want > 0, want), "y {by}, {layers} layers"),
+            other => panic!("{other:?}"),
+        }
+        // a block in the column puts it out, taking it away lights it again
+        if by < -2 {
+            set_block(&mut w, 4, by + 1, 4, 1, 0);
+            w.time += 80;
+            w.client_tick_block_entities();
+            assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: false, .. })), "y {by}: stone over it");
+            set_block(&mut w, 4, by + 1, 4, 0, 0);
+            w.time += 80;
+            w.client_tick_block_entities();
+            assert!(matches!(w.get_block_entity(4, by, 4), Some(BlockEntity::Beacon { active: true, .. })), "y {by}: and it is back");
+        }
+    }
+}

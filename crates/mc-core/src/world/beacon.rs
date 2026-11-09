@@ -35,7 +35,22 @@ impl World {
     /// `updateLevels()`: no sky access above means inactive with 0 levels; else the layers below (a full square of the
     /// four materials at distance `i` around the column, to four) are counted.
     fn beacon_update_levels(&mut self, x: i32, y: i32, z: i32) {
-        let (active, levels) = if !self.has_sky_access(x, y + 1, z) {
+        // (DEEP-BEACON-2: a client in the Deep: the server sends the Deep's sections in a vertical window, and a pyramid row in a section it did not
+        // send reads as air - the beacon then keeps what the server's block entity packet said instead of putting itself out)
+        if self.is_multiplayer && y < 0 && self.bounds.min_y < 0 {
+            let missing = (1..=4).any(|i| y - i >= self.bounds.min_y && !self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| c.section_at(y - i).is_some()));
+            if missing {
+                return;
+            }
+        }
+        // (DEEP-BEACON-2: in the Deep of a tall world the sky is the bedrock ceiling, see `deep_beacon`; everywhere else vanilla's test)
+        let deep = if self.bounds.min_y < 0 { crate::deep_beacon::deep_sky(y, |row| self.get_block(x, row, z)) } else { crate::deep_beacon::DeepSky::Vanilla };
+        let sky = match deep {
+            crate::deep_beacon::DeepSky::Open { .. } => true,
+            crate::deep_beacon::DeepSky::Blocked => false,
+            crate::deep_beacon::DeepSky::Vanilla => self.has_sky_access(x, y + 1, z),
+        };
+        let (active, levels) = if !sky {
             (false, 0)
         } else {
             let mut levels = 0;
