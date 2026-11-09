@@ -19,6 +19,7 @@
 //! | 245 | [`PlaceV2`] | C2S | `PlayerUse` with `i32` y |
 //! | 246 | [`UseBedV2`] | S2C | `PlayerSleep` with `i32` y |
 //! | 247 | [`EffectV2`] | S2C | `WorldEvent` with `i32` y |
+//! | 249 | [`BandLight`] | S2C | the light alone of band sections the client holds (a light write must not carry blocks) |
 //!
 //! The fields that already carry the range stay as they are: positions are `double`s (packets 10 to 13, 60), entity positions fixed-point
 //! `int`s (20, 23, 24, 34, ...), moves relative bytes, `short` y of the block entity packets (130, 132, 54).
@@ -167,6 +168,112 @@ impl BandSections {
 impl Packet for BandSections {
     fn id(&self) -> u8 {
         240
+    }
+    fn read(&mut self, r: &mut In) -> Result<(), NetError> {
+        self.chunk_x = r.int()?;
+        self.chunk_z = r.int()?;
+        self.has_sky = r.boolean()?;
+        self.count = r.ubyte()? as u8;
+        if self.count as usize > MAX_SECTIONS {
+            return Err(NetError::Io);
+        }
+        self.raw_len = r.int()?;
+        let n = r.int()?;
+        if !(0..=MAX_COMPRESSED).contains(&n) || self.raw_len < 0 || self.raw_len as usize > MAX_RAW {
+            return Err(NetError::Io);
+        }
+        self.compressed = r.fully(n)?;
+        Ok(())
+    }
+    fn write(&self, w: &mut Out) -> Result<(), NetError> {
+        w.int(self.chunk_x);
+        w.int(self.chunk_z);
+        w.boolean(self.has_sky);
+        w.byte(self.count as i8);
+        w.int(self.raw_len);
+        w.int(self.compressed.len() as i32);
+        w.bytes(&self.compressed);
+        Ok(())
+    }
+    fn size(&self) -> Result<i32, NetError> {
+        Ok(18 + self.compressed.len() as i32)
+    }
+    fn dump(&self) -> String {
+        format!("chunk_x={};chunk_z={};has_sky={};count={};raw_len={};compressed={};", self.chunk_x, self.chunk_z, self.has_sky, self.count, self.raw_len, crate::hex(&self.compressed))
+    }
+}
+
+/// The light of a band section as [`BandLight`] carries it.
+pub type SectionLight = (i32, Vec<u8>, Option<Vec<u8>>);
+
+/// 249: only the light (block light, and sky light when the world has it) of band sections the client holds (DEEP-BLOCK-LAG). The light a
+/// block change writes in a band used to go as a whole [`BandSections`], and that copy also carried the blocks: it reached a client that had
+/// placed or broken more blocks since, and put the old ones back (the Deep "rubber band"). The light alone cannot undo a block.
+#[derive(Clone, Debug, Default)]
+pub struct BandLight {
+    pub chunk_x: i32,
+    pub chunk_z: i32,
+    pub has_sky: bool,
+    pub count: u8,
+    /// The length of the uncompressed records (`i8 sy, block light 2048, [sky light 2048]` each).
+    pub raw_len: i32,
+    pub compressed: Vec<u8>,
+}
+
+impl BandLight {
+    /// The packet for the sections (at most [`MAX_SECTIONS`]).
+    pub fn build(chunk_x: i32, chunk_z: i32, sections: &[(i32, &Section)], has_sky: bool) -> Self {
+        assert!(sections.len() <= MAX_SECTIONS);
+        let mut raw = Vec::with_capacity(sections.len() * (1 + 2048 * 2));
+        for &(sy, s) in sections {
+            raw.push(sy as i8 as u8);
+            raw.extend_from_slice(&s.block_light);
+            if has_sky {
+                match &s.sky_light {
+                    Some(sky) => raw.extend_from_slice(sky),
+                    None => raw.resize(raw.len() + 2048, if sy >= 16 { 0xFF } else { 0 }),
+                }
+            }
+        }
+        Self { chunk_x, chunk_z, has_sky, count: sections.len() as u8, raw_len: raw.len() as i32, compressed: mc_core::compression::zlib_compress(&raw) }
+    }
+
+    /// The light the packet carries: signed section index, block light, sky light. `Err` for data cut short, a core band index or a repeat.
+    pub fn light(&self) -> Result<Vec<SectionLight>, NetError> {
+        if self.raw_len < 0 || self.raw_len as usize > MAX_RAW {
+            return Err(NetError::Io);
+        }
+        let mut raw = vec![0u8; self.raw_len as usize];
+        let n = mc_core::compression::inflate_once(&self.compressed, &mut raw).map_err(|_| NetError::Io)?;
+        if n != raw.len() {
+            return Err(NetError::Eof);
+        }
+        let mut at = 0usize;
+        let mut out: Vec<SectionLight> = Vec::with_capacity(self.count as usize);
+        for _ in 0..self.count {
+            let sy = *raw.get(at).ok_or(NetError::Eof)? as i8 as i32;
+            at += 1;
+            if !is_band_section(sy) || out.iter().any(|(o, _, _)| *o == sy) {
+                return Err(NetError::Io);
+            }
+            let block = raw.get(at..at + 2048).ok_or(NetError::Eof)?.to_vec();
+            at += 2048;
+            let sky = if self.has_sky {
+                let v = raw.get(at..at + 2048).ok_or(NetError::Eof)?.to_vec();
+                at += 2048;
+                Some(v)
+            } else {
+                None
+            };
+            out.push((sy, block, sky));
+        }
+        Ok(out)
+    }
+}
+
+impl Packet for BandLight {
+    fn id(&self) -> u8 {
+        249
     }
     fn read(&mut self, r: &mut In) -> Result<(), NetError> {
         self.chunk_x = r.int()?;

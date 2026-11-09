@@ -74,6 +74,8 @@ impl Game {
                 }
                 self.events.push(e);
             }
+            // (a delayed link, `set_lag`: what is due crosses at the end of the tick)
+            self.server.pipe().lag_step();
         }
     }
 
@@ -214,6 +216,94 @@ fn a_player_moving_vertically_in_a_tall_world_gets_and_drops_band_sections_and_c
             let _ = dug;
             assert!(g.events.iter().all(|e| !matches!(e, Event::Disconnected(_))), "the server accepts the v2 input of a negotiated client");
             g.finish();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// DEEP-BLOCK-LAG: placing and breaking 20 blocks, one a tick, over a link with a 100 ms ping (1 tick each way), at y 100 (the core band, v1 packets) and
+/// on a floor at y -52 (the Deep, v2 packets) with a torch next to the row (so every block changes light too). The light of a band used to go as a whole
+/// section, blocks included: it reached the client after the next blocks were placed (and broken) and put the old ones back. Now no block of the
+/// client's own is ever reverted, the client's blocks equal the server's when it settles, and the Deep sends about the packets the surface does.
+#[test]
+fn placing_and_breaking_fast_over_a_laggy_link_never_reverts_a_newer_change_in_the_deep() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut counts = Vec::new();
+            for floor in [100, FLOOR_DEEP] {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open(tmp.path(), Some(WorldBounds::TALL), false);
+                {
+                    let w = &mut g.server.host.server.world;
+                    for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                        assert!(w.set_block_with_metadata(x, floor, z, STONE, 0, 3));
+                        for y in floor + 1..floor + 6 {
+                            w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        }
+                    }
+                    // a torch next to the row
+                    assert!(w.set_block_with_metadata(7, floor + 1, 9, 50, 5, 3));
+                }
+                g.tp(floor + 2);
+                g.remote.send_chat("/gamemode 1");
+                g.run(5);
+                {
+                    let net = g.server.host.server.net();
+                    net.players[0].teleported = true;
+                    let eid = net.players[0].eid;
+                    if let Some(mc_core::entity::Entity::Player(p)) = g.server.host.server.world.entity_map.get_mut(&eid) {
+                        p.inventory.items[p.selected_slot as usize] = Some(mc_core::item::ItemStack::new(STONE, 64, 0));
+                    } else {
+                        panic!("the player");
+                    }
+                }
+                g.run(10);
+                let cells: Vec<(i32, i32)> = (10..=12).flat_map(|z| (5..=11).map(move |x| (x, z))).take(20).collect();
+                let item = Some(mc_core::item::ItemStack::new(STONE, 1, 0));
+                g.server.pipe().set_lag(1);
+                let before: std::collections::BTreeMap<u8, u32> = [52u8, 53, 240, 242, 243, 249].iter().map(|&id| (id, g.count(id))).collect();
+                for breaking in [false, true] {
+                    for (i, &(x, z)) in cells.iter().enumerate() {
+                        let (y, want) = (floor + 1, if breaking { 0 } else { STONE });
+                        // the client's own change at once (the prediction), the packet on its way
+                        g.world.set_block_with_metadata(x, y, z, want, 0, 3);
+                        if breaking {
+                            g.remote.send_dig(0, x, y, z, 1);
+                        } else {
+                            g.remote.send_use(x, floor, z, 1, &item, (0.5, 1.0, 0.5));
+                        }
+                        g.run(1);
+                        for &(px, pz) in &cells[..=i] {
+                            assert_eq!(
+                                g.client_block(px, y, pz),
+                                want,
+                                "floor {floor}, {}: the block at ({px}, {y}, {pz}) was put back after block {i}",
+                                if breaking { "breaking" } else { "placing" }
+                            );
+                        }
+                    }
+                    g.run(12);
+                    for &(x, z) in &cells {
+                        let (s, c) = (g.server.host.server.world.get_block(x, floor + 1, z), g.client_block(x, floor + 1, z));
+                        assert_eq!(s, if breaking { 0 } else { STONE }, "floor {floor}: the server did the change at ({x}, {z})");
+                        assert_eq!(c, s, "floor {floor}: the client's world is the server's at ({x}, {z})");
+                    }
+                }
+                let d = light_diffs(&mut g, floor - 2, floor + 8);
+                assert!(d.is_empty(), "floor {floor}: light differs in {} cells, first {:?}", d.len(), &d[..d.len().min(6)]);
+                let delta: std::collections::BTreeMap<u8, u32> = before.iter().map(|(&id, &n)| (id, g.count(id) - n)).collect();
+                eprintln!("floor {floor}: packets during 40 changes at 100 ms: {delta:?}");
+                counts.push(delta);
+                g.finish();
+            }
+            let (surface, deep) = (&counts[0], &counts[1]);
+            assert_eq!(deep[&240], 0, "no whole section is sent for a block change in the Deep");
+            assert!(deep[&242] + deep[&243] > 0 && surface[&52] + surface[&53] > 0);
+            let (s, d) = (surface[&52] + surface[&53], deep[&242] + deep[&243]);
+            assert!(d <= s + 4, "the Deep sends about the block packets of the surface ({d} against {s})");
+            assert!(deep[&249] <= 40, "at most one light packet per change ({})", deep[&249]);
         })
         .unwrap()
         .join()

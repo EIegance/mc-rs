@@ -347,6 +347,29 @@ pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Resul
     Ok(ChunkEvent::Bands(cx, cz, mask))
 }
 
+/// `BandLight` (249): the light of band sections the client holds is the server's; blocks stay as they are (the client's own placed and broken blocks
+/// are not undone by an older copy). A section the client does not hold is skipped (the window pass sends it whole).
+pub fn apply_band_light(world: &mut World, p: &mc_net::proto2::BandLight) -> Result<ChunkEvent, String> {
+    if world.bounds().is_vanilla() {
+        return Err("band light for a world without bands".into());
+    }
+    let light = p.light().map_err(|e| format!("band light {} {}: {e:?}", p.chunk_x, p.chunk_z))?;
+    let Some(ext) = world.chunk_mut(p.chunk_x, p.chunk_z).and_then(|c| c.ext.as_mut()) else { return Ok(ChunkEvent::Ignored) };
+    let mut done = Vec::new();
+    for (sy, block, sky) in light {
+        let Some(s) = ext.section_light_mut(sy) else { continue };
+        s.block_light.copy_from_slice(&block);
+        if let (Some(dst), Some(src)) = (s.sky_light.as_mut(), sky) {
+            dst.copy_from_slice(&src);
+        }
+        done.push(sy);
+    }
+    if done.is_empty() {
+        return Ok(ChunkEvent::Ignored);
+    }
+    Ok(ChunkEvent::Bands(p.chunk_x, p.chunk_z, band_mask(done)))
+}
+
 /// `BandUnload` (241): the sections the player's vertical window left.
 pub fn apply_band_unload(world: &mut World, p: &mc_net::proto2::BandUnload) -> ChunkEvent {
     let Some(chunk) = world.chunk_mut(p.chunk_x, p.chunk_z) else { return ChunkEvent::Ignored };
