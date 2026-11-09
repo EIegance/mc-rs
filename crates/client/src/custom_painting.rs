@@ -6,12 +6,15 @@
 //!   starts the `MCRS|Art` upload, and when the server says it is stored, sends `WritePainting`; the server then puts the Custom Painting in the easel's output.
 //! - **The pictures on walls** ([`wanted`], [`on_ready`], [`texture_key`]): a Custom Painting entity names its picture by hash; it is downloaded on demand (the
 //!   `MCRS|Art` cache, shared between servers), decoded once and kept here for the renderer, which binds it as a texture named `ca:<hash>` (see `Ctx::bind`).
-//!   Until it is there, or when the server says it is gone, the front shows the painting's blank back.
+//!   Until it is there the front shows the painting's blank back. When the server says it is gone (removed, missing, damaged, or pushed as `Revoked`, which also
+//!   deletes the cached copy) or the picture has not arrived within the server's fetch timeout, the front shows the server's **fallback** ([`front`], ART-MANAGE M2):
+//!   the blank canvas, the canvas with a "?", a vanilla painting of the same size or the owner's picture; the real picture replaces it the moment it arrives, a
+//!   restored one is asked for again, and a removal with a "show instead" file shows that file.
 //!
 //! All of it is process-wide (one connection, one Easel screen at a time); a new connection resets it ([`new_connection`]).
 
 use mc_art_image::{Background, Filter, Fit, Frame, Image as ArtImage, Options, Palette, View};
-use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta};
+use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta, PaintingFallback};
 use mc_net::art_client::{ArtClient, ArtEvent};
 use render_gl::Image as GlImage;
 use std::collections::BTreeMap;
@@ -463,17 +466,27 @@ enum Art {
     Loading,
     /// Decoded, ready for the renderer.
     Ready(Arc<GlImage>),
-    /// The server does not have it, an operator removed it, or the file is damaged: the blank back stays.
+    /// The fetch timeout passed: the fallback shows; the picture is still on its way and replaces it.
+    Slow,
+    /// The server does not have it, it was removed, or the file is damaged: the fallback shows.
     Gone,
+    /// Removed, and the server says to show this other file in its place.
+    Instead(Hash),
 }
 
 struct Pictures {
     by_hash: BTreeMap<Hash, Art>,
     /// The Easel's preview: its number and the image.
     preview: Option<(u64, Arc<GlImage>)>,
+    /// The server's painting fallback (its `Hello`) and, for an owner's image, the picture (its hash's first 8 digits and the decoded image).
+    fallback: PaintingFallback,
+    fallback_img: Option<(String, Arc<GlImage>)>,
+    /// Removed pictures the server says to show another file for (kept for paintings that come into view later).
+    instead: BTreeMap<Hash, Hash>,
 }
 
-static PICTURES: Mutex<Pictures> = Mutex::new(Pictures { by_hash: BTreeMap::new(), preview: None });
+static PICTURES: Mutex<Pictures> =
+    Mutex::new(Pictures { by_hash: BTreeMap::new(), preview: None, fallback: PaintingFallback::Canvas, fallback_img: None, instead: BTreeMap::new() });
 
 fn pictures<R>(f: impl FnOnce(&mut Pictures) -> R) -> R {
     f(&mut PICTURES.lock().unwrap_or_else(|e| e.into_inner()))
@@ -497,14 +510,26 @@ pub fn preview_key() -> Option<String> {
 pub fn wanted(art: &mut ArtClient, hash: Hash) {
     let ask = pictures(|p| match p.by_hash.get(&hash) {
         // (asked already, or here: keep what it is)
-        Some(Art::Loading | Art::Ready(_)) => false,
-        _ => {
-            p.by_hash.insert(hash, Art::Loading);
-            true
-        }
+        Some(Art::Loading | Art::Slow | Art::Ready(_) | Art::Instead(_)) => None,
+        _ => match p.instead.get(&hash).copied() {
+            // (removed with another file to show: that one is asked for)
+            Some(i) => {
+                p.by_hash.insert(hash, Art::Instead(i));
+                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_))) {
+                    None
+                } else {
+                    p.by_hash.insert(i, Art::Loading);
+                    Some(i)
+                }
+            }
+            None => {
+                p.by_hash.insert(hash, Art::Loading);
+                Some(hash)
+            }
+        },
     });
-    if ask {
-        art.want(hash, Kind::Painting);
+    if let Some(h) = ask {
+        art.want(h, Kind::Painting);
     }
 }
 
@@ -513,7 +538,11 @@ pub fn on_ready(art: &ArtClient, hash: Hash) {
     let img = art.cache().get(&hash, Kind::Painting).and_then(|bytes| mc_art_image::decode_canonical(&bytes));
     pictures(|p| match img {
         Some(i) => {
-            p.by_hash.insert(hash, Art::Ready(Arc::new(to_gl(&i))));
+            let gl = Arc::new(to_gl(&i));
+            if p.fallback == PaintingFallback::Image(hash) {
+                p.fallback_img = Some((ch::hex(&hash)[..8].to_string(), gl.clone()));
+            }
+            p.by_hash.insert(hash, Art::Ready(gl));
         }
         None => {
             p.by_hash.insert(hash, Art::Gone);
@@ -523,11 +552,178 @@ pub fn on_ready(art: &ArtClient, hash: Hash) {
 
 fn gone(hash: Hash) {
     pictures(|p| {
-        p.by_hash.insert(hash, Art::Gone);
+        // (a removal with a file to show instead keeps it)
+        if !matches!(p.by_hash.get(&hash), Some(Art::Instead(_))) {
+            p.by_hash.insert(hash, Art::Gone);
+        }
     });
 }
 
-/// The texture key to bind for the picture `hash_hex` of a painting, once it is there (`None`: draw the blank back).
+/// The server's `Hello`: its painting fallback; an owner's image is fetched ahead.
+fn set_fallback(art: &mut ArtClient, h: &Hello) {
+    let fb = if h.enabled { h.painting_fallback } else { PaintingFallback::Canvas };
+    pictures(|p| {
+        p.fallback = fb;
+        if !matches!(fb, PaintingFallback::Image(_)) {
+            p.fallback_img = None;
+        }
+    });
+    if let PaintingFallback::Image(hash) = fb {
+        art.want(hash, Kind::Painting);
+    }
+}
+
+/// The server pushed the removal of `hash` (its cached copy is deleted): a painting of it shows the fallback, or the `instead` file.
+fn revoked(art: &mut ArtClient, hash: Hash, instead: Option<Hash>) {
+    let ask = pictures(|p| {
+        match instead {
+            Some(i) => p.instead.insert(hash, i),
+            None => p.instead.remove(&hash),
+        };
+        if !p.by_hash.contains_key(&hash) {
+            // (not one of ours, or no such painting in view yet: `wanted` finds the removal when one comes)
+            return None;
+        }
+        match instead {
+            Some(i) => {
+                p.by_hash.insert(hash, Art::Instead(i));
+                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_))) {
+                    None
+                } else {
+                    p.by_hash.insert(i, Art::Loading);
+                    Some(i)
+                }
+            }
+            None => {
+                p.by_hash.insert(hash, Art::Gone);
+                None
+            }
+        }
+    });
+    if let Some(i) = ask {
+        art.want(i, Kind::Painting);
+    }
+}
+
+/// The server restored `hash`: a painting that showed the fallback for it asks for the picture again.
+fn restored(art: &mut ArtClient, hash: Hash) {
+    let ask = pictures(|p| {
+        p.instead.remove(&hash);
+        if matches!(p.by_hash.get(&hash), Some(Art::Gone | Art::Slow | Art::Instead(_))) {
+            p.by_hash.insert(hash, Art::Loading);
+            true
+        } else {
+            false
+        }
+    });
+    if ask {
+        art.want(hash, Kind::Painting);
+    }
+}
+
+/// What the front of a custom painting shows (ART-MANAGE M2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Front {
+    /// The picture is on its way: the blank back as the front (a transparent painting draws nothing yet).
+    Loading,
+    /// The picture: one texture over the whole painting.
+    Picture(String),
+    /// The fallback is the blank canvas (also for a transparent painting, so it stays findable on the wall).
+    Canvas,
+    /// The blank canvas with this transparent texture (a "?" mark) in front of it.
+    Overlay(String),
+    /// A region of the vanilla painting sheet, in pixels (x, y, w, h).
+    Sheet { x: i32, y: i32, w: i32, h: i32 },
+}
+
+/// A vanilla motive of `w` x `h` blocks, picked by the hash (`None`: vanilla has none of that size): its region of the painting sheet.
+pub fn vanilla_motive(hash: &Hash, w: i32, h: i32) -> Option<(i32, i32, i32, i32)> {
+    let fits: Vec<&(&str, i32, i32, i32, i32)> = mc_core::entity::MOTIVES.iter().filter(|m| m.1 == w * 16 && m.2 == h * 16).collect();
+    if fits.is_empty() {
+        return None;
+    }
+    let n = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) as usize % fits.len();
+    let m = fits[n];
+    Some((m.3, m.4, m.1, m.2))
+}
+
+fn fallback_front(p: &Pictures, hash: &Hash, w: i32, h: i32) -> Front {
+    match p.fallback {
+        PaintingFallback::Canvas => Front::Canvas,
+        PaintingFallback::Placeholder => Front::Overlay(format!("ca:fb/q/{w}x{h}")),
+        PaintingFallback::Vanilla => vanilla_motive(hash, w, h).map_or(Front::Canvas, |(x, y, w, h)| Front::Sheet { x, y, w, h }),
+        PaintingFallback::Image(_) => match &p.fallback_img {
+            Some((tag, _)) => Front::Picture(format!("ca:fb/i/{tag}/{w}x{h}")),
+            None => Front::Canvas,
+        },
+    }
+}
+
+fn front_of(p: &Pictures, hash: &Hash, w: i32, h: i32, depth: u8) -> Front {
+    match p.by_hash.get(hash) {
+        Some(Art::Ready(_)) => Front::Picture(format!("ca:{}", ch::hex(hash))),
+        Some(Art::Instead(i)) if depth == 0 => front_of(p, i, w, h, 1),
+        Some(Art::Slow | Art::Gone | Art::Instead(_)) => fallback_front(p, hash, w, h),
+        Some(Art::Loading) | None => Front::Loading,
+    }
+}
+
+/// What the front of the Custom Painting of picture `hash_hex` (w x h blocks) shows now.
+pub fn front(hash_hex: &str, w: i32, h: i32) -> Front {
+    let Some(hash) = ch::unhex(hash_hex) else { return Front::Loading };
+    pictures(|p| front_of(p, &hash, w, h, 0))
+}
+
+/// The "?" overlay of a placeholder painting of w x h blocks: transparent, a dark question mark in the middle (16 pixels per block).
+pub fn placeholder_image(w: u32, h: u32) -> GlImage {
+    const GLYPH: [&str; 7] = [".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."];
+    let (iw, ih) = (w * 16, h * 16);
+    let mut rgba = vec![0u8; (iw * ih * 4) as usize];
+    let s = (w.min(h) * 2).clamp(2, 8);
+    let (x0, y0) = ((iw - 5 * s) / 2, (ih - 7 * s) / 2);
+    for (gy, row) in GLYPH.iter().enumerate() {
+        for (gx, c) in row.bytes().enumerate() {
+            if c != b'#' {
+                continue;
+            }
+            for dy in 0..s {
+                for dx in 0..s {
+                    let (x, y) = (x0 + gx as u32 * s + dx, y0 + gy as u32 * s + dy);
+                    let i = ((y * iw + x) * 4) as usize;
+                    rgba[i..i + 4].copy_from_slice(&[0x3b, 0x2a, 0x1a, 0xff]);
+                }
+            }
+        }
+    }
+    GlImage { width: iw, height: ih, rgba }
+}
+
+/// The picture cut to the shape of `tw` x `th` pixels: scaled until it covers that, the middle kept, nearest pixels.
+pub fn cover_crop(src: &GlImage, tw: u32, th: u32) -> GlImage {
+    let (sw, sh) = (src.width.max(1) as f64, src.height.max(1) as f64);
+    let scale = (tw as f64 / sw).max(th as f64 / sh);
+    let (ox, oy) = ((sw - tw as f64 / scale) / 2.0, (sh - th as f64 / scale) / 2.0);
+    let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+    for y in 0..th {
+        let sy = ((oy + (y as f64 + 0.5) / scale).floor().max(0.0) as u32).min(src.height.saturating_sub(1));
+        for x in 0..tw {
+            let sx = ((ox + (x as f64 + 0.5) / scale).floor().max(0.0) as u32).min(src.width.saturating_sub(1));
+            let i = ((sy * src.width + sx) * 4) as usize;
+            rgba.extend_from_slice(src.rgba.get(i..i + 4).unwrap_or(&[0, 0, 0, 255]));
+        }
+    }
+    GlImage { width: tw, height: th, rgba }
+}
+
+fn parse_dims(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.split_once('x')?;
+    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+    ((1..=16).contains(&w) && (1..=16).contains(&h)).then_some((w, h))
+}
+
+/// The texture key to bind for the picture `hash_hex` of a painting, once it is there (`None`: draw the blank back). (The renderer asks [`front`], which also knows the
+/// fallbacks.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn texture_key(hash_hex: &str) -> Option<String> {
     let hash = ch::unhex(hash_hex)?;
     pictures(|p| matches!(p.by_hash.get(&hash), Some(Art::Ready(_)))).then(|| format!("ca:{hash_hex}"))
@@ -538,6 +734,16 @@ pub fn texture_image(rest: &str) -> Option<Arc<GlImage>> {
     if let Some(n) = rest.strip_prefix("preview/") {
         let n: u64 = n.parse().ok()?;
         return pictures(|p| p.preview.as_ref().filter(|(s, _)| *s == n).map(|(_, i)| i.clone()));
+    }
+    if let Some(dims) = rest.strip_prefix("fb/q/") {
+        let (w, h) = parse_dims(dims)?;
+        return Some(Arc::new(placeholder_image(w, h)));
+    }
+    if let Some(r) = rest.strip_prefix("fb/i/") {
+        let (tag, dims) = r.split_once('/')?;
+        let (w, h) = parse_dims(dims)?;
+        let src = pictures(|p| p.fallback_img.as_ref().filter(|(t, _)| t == tag).map(|(_, i)| i.clone()))?;
+        return Some(Arc::new(cover_crop(&src, w * 16, h * 16)));
     }
     let hash = ch::unhex(rest)?;
     pictures(|p| match p.by_hash.get(&hash) {
@@ -562,7 +768,12 @@ pub fn scene_picture(path: &Path, size: (i32, i32), clear: bool) -> Option<Strin
 
 /// A new connection: no pictures, and the Easel forgets the old server.
 pub fn new_connection() {
-    pictures(|p| p.by_hash.clear());
+    pictures(|p| {
+        p.by_hash.clear();
+        p.fallback = PaintingFallback::Canvas;
+        p.fallback_img = None;
+        p.instead.clear();
+    });
     easel(|e| {
         e.hello = None;
         if matches!(e.status, Status::Uploading(..) | Status::Writing(_)) {
@@ -575,10 +786,13 @@ pub fn new_connection() {
 /// The `MCRS|Art` events of the connection (called each tick with what `take_events` returned). The payloads to send go into `out`.
 pub fn on_event(art: &mut ArtClient, ev: &ArtEvent, out: &mut Vec<Vec<u8>>) {
     match ev {
-        ArtEvent::Hello(h) => easel(|e| {
-            e.hello = Some(*h);
-            e.opts.px = e.opts.px.min(e.max_px());
-        }),
+        ArtEvent::Hello(h) => {
+            easel(|e| {
+                e.hello = Some(*h);
+                e.opts.px = e.opts.px.min(e.max_px());
+            });
+            set_fallback(art, h);
+        }
         ArtEvent::Upload { hash, code } => easel(|e| {
             if e.hash != Some(*hash) {
                 return;
@@ -597,6 +811,13 @@ pub fn on_event(art: &mut ArtClient, ev: &ArtEvent, out: &mut Vec<Vec<u8>>) {
         }),
         ArtEvent::Ready { hash, kind: Kind::Painting } => on_ready(art, *hash),
         ArtEvent::Missing(h) | ArtEvent::Removed(h) | ArtEvent::Damaged(h) => gone(*h),
+        ArtEvent::Revoked { hash, instead } => revoked(art, *hash, *instead),
+        ArtEvent::Restored(h) => restored(art, *h),
+        ArtEvent::TimedOut { hash, kind: Kind::Painting } => pictures(|p| {
+            if matches!(p.by_hash.get(hash), Some(Art::Loading)) {
+                p.by_hash.insert(*hash, Art::Slow);
+            }
+        }),
         _ => {}
     }
 }

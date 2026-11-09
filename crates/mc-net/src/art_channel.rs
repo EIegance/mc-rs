@@ -8,11 +8,13 @@
 //!
 //! | direction | kind | body |
 //! |---|---|---|
-//! | server -> client | 1 `Hello` | `[flags u8: bit 0 = Custom Art on, bit 1 = this player may upload][max px per block u8][max disc seconds u16][max painting bytes u32][max disc bytes u32][quota bytes u64][used bytes u64][download kB/s u16]` |
+//! | server -> client | 1 `Hello` | `[flags u8: bit 0 = Custom Art on, bit 1 = this player may upload][max px per block u8][max disc seconds u16][max painting bytes u32][max disc bytes u32][quota bytes u64][used bytes u64][download kB/s u16][fetch timeout s u8: 0 = never][painting fallback][disc fallback]` (v2 added the last three; a painting fallback is `0` canvas, `1` placeholder, `2` vanilla motive, `3` + hash an owner's image; a disc fallback is `0` silence, `1` + record index a vanilla record, `2` + hash an owner's sound) |
 //! | server -> client | 2 `Result` | `[hash][code u8][offset u32]`: the answer to a `Begin` / the end of an upload (see [`Code`]; `Continue` carries the offset the server holds) |
 //! | server -> client | 3 `Chunk` | `[hash][total u32][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | server -> client | 4 `Missing` | `[hash]`: the server has no such file |
-//! | server -> client | 5 `Removed` | `[hash]`: an operator removed the file (show the placeholder) |
+//! | server -> client | 5 `Removed` | `[hash]`: the file is removed (the answer to a `Want`; show the fallback) |
+//! | server -> client | 9 `Revoked` | `[count u8: 1..=`[`MAX_REVOKED`]`]` then `[hash][instead u8: 0 or 1][instead hash if 1]` each (ART-MANAGE M2, v2): these files were removed (sent for every one at the `Hello` and on each removal): the client deletes its cached copy, stops what plays and shows the fallback, or the `instead` file when there is one |
+//! | server -> client | 10 `Restored` | `[hash]` (v2): the file is back (out of the trash): the client asks for it again |
 //! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
 //! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
@@ -32,13 +34,19 @@ use std::fmt;
 pub const CHANNEL: &str = "MCRS|Art";
 pub const REGISTER: &str = "REGISTER";
 /// The payload format.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// The most bytes of file data in one chunk (packet 250 holds 32 767 bytes).
 pub const CHUNK: usize = 30_000;
 /// Any payload over this is refused before it is looked at.
 pub const MAX_PAYLOAD: usize = 32_000;
 /// The most files in one `Want`.
 pub const MAX_WANT: usize = 16;
+/// The most files in one `Revoked`.
+pub const MAX_REVOKED: usize = 64;
+/// The vanilla records a disc fallback may name (the index goes in the `Hello`), the names of their sound files `records/<name>.ogg`.
+pub const RECORDS: [&str; 12] = ["13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait"];
+/// The fetch timeout of a server that does not say (seconds).
+pub const DEFAULT_FETCH_TIMEOUT: u8 = 20;
 /// The longest title in bytes (32 characters of up to 4 bytes).
 pub const MAX_TITLE_BYTES: usize = 128;
 
@@ -53,6 +61,8 @@ const K_REMOVED: u8 = 5;
 const K_PLAY_DISC: u8 = 6;
 const K_STOP_DISC: u8 = 7;
 const K_ADD_CUSTOM_PAINTING: u8 = 8;
+const K_REVOKED: u8 = 9;
+const K_RESTORED: u8 = 10;
 const K_BEGIN: u8 = 16;
 const K_UPLOAD_CHUNK: u8 = 17;
 const K_WANT: u8 = 18;
@@ -125,6 +135,8 @@ pub enum Code {
     Disabled = 8,
     /// The bytes received do not hash to the declared hash.
     Mismatch = 9,
+    /// The server's art store is full (`ca-total-mb`, v2): not this player's quota, nobody can add a new file.
+    ServerFull = 10,
 }
 
 impl Code {
@@ -140,6 +152,7 @@ impl Code {
             7 => Code::Busy,
             8 => Code::Disabled,
             9 => Code::Mismatch,
+            10 => Code::ServerFull,
             _ => return None,
         })
     }
@@ -157,6 +170,7 @@ impl Code {
             Code::Busy => "server busy, try again",
             Code::Disabled => "Custom Art is off on this server",
             Code::Mismatch => "the file arrived damaged",
+            Code::ServerFull => "the server's art storage is full",
         }
     }
 }
@@ -177,6 +191,33 @@ impl Kind {
     }
 }
 
+/// What a painting shows when its file is removed, missing, or has not arrived within the fetch timeout (set by the owner; the real picture replaces it the moment it
+/// arrives).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintingFallback {
+    /// The blank canvas (the painting's back), as before.
+    #[default]
+    Canvas,
+    /// The canvas with a "?" mark.
+    Placeholder,
+    /// A vanilla motive of the same size, picked by the picture's hash (a size vanilla lacks: the canvas).
+    Vanilla,
+    /// One stored picture of the owner's, cropped to the painting's shape.
+    Image(Hash),
+}
+
+/// What a disc does when its file is removed, missing, or has not arrived within the fetch timeout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiscFallback {
+    /// Silence; "Now playing: <title>" shows as usual.
+    #[default]
+    Silent,
+    /// A vanilla record, [`RECORDS`]`[index]`, cut at the disc's length.
+    Record(u8),
+    /// One stored sound of the owner's, cut at the disc's length.
+    Sound(Hash),
+}
+
 /// The server's limits and this player's rights, sent at the `REGISTER`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hello {
@@ -192,12 +233,29 @@ pub struct Hello {
     pub quota_bytes: u64,
     pub used_bytes: u64,
     pub rate_kbps: u16,
+    /// Seconds a download may take before the fallback shows (0: never; the download goes on and replaces the fallback when it ends).
+    pub fetch_timeout_secs: u8,
+    pub painting_fallback: PaintingFallback,
+    pub disc_fallback: DiscFallback,
 }
 
 impl Hello {
     /// The Hello of a server with Custom Art off.
     pub fn disabled() -> Hello {
-        Hello { enabled: false, may_upload: false, max_px: 0, max_disc_secs: 0, max_painting_bytes: 0, max_disc_bytes: 0, quota_bytes: 0, used_bytes: 0, rate_kbps: 0 }
+        Hello {
+            enabled: false,
+            may_upload: false,
+            max_px: 0,
+            max_disc_secs: 0,
+            max_painting_bytes: 0,
+            max_disc_bytes: 0,
+            quota_bytes: 0,
+            used_bytes: 0,
+            rate_kbps: 0,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT,
+            painting_fallback: PaintingFallback::Canvas,
+            disc_fallback: DiscFallback::Silent,
+        }
     }
 }
 
@@ -280,6 +338,10 @@ pub enum ToClient {
     Chunk { hash: Hash, total: u32, offset: u32, data: Vec<u8> },
     Missing(Hash),
     Removed(Hash),
+    /// Files that were removed, each with the file to show instead when there is one (v2).
+    Revoked(Vec<(Hash, Option<Hash>)>),
+    /// A removed file is back (v2).
+    Restored(Hash),
     PlayDisc(PlayDisc),
     StopDisc { x: i32, y: i32, z: i32 },
     AddCustomPainting(AddPainting),
@@ -536,6 +598,27 @@ impl ToClient {
                 w.u64(h.quota_bytes);
                 w.u64(h.used_bytes);
                 w.u16(h.rate_kbps);
+                w.u8(h.fetch_timeout_secs);
+                match h.painting_fallback {
+                    PaintingFallback::Canvas => w.u8(0),
+                    PaintingFallback::Placeholder => w.u8(1),
+                    PaintingFallback::Vanilla => w.u8(2),
+                    PaintingFallback::Image(hash) => {
+                        w.u8(3);
+                        w.bytes(&hash);
+                    }
+                }
+                match h.disc_fallback {
+                    DiscFallback::Silent => w.u8(0),
+                    DiscFallback::Record(i) => {
+                        w.u8(1);
+                        w.u8(i);
+                    }
+                    DiscFallback::Sound(hash) => {
+                        w.u8(2);
+                        w.bytes(&hash);
+                    }
+                }
                 w.0
             }
             ToClient::Result { hash, code, offset } => {
@@ -564,6 +647,29 @@ impl ToClient {
             }
             ToClient::Removed(h) => {
                 let mut w = Writer::new(K_REMOVED);
+                w.bytes(h);
+                w.0
+            }
+            ToClient::Revoked(list) => {
+                if list.is_empty() || list.len() > MAX_REVOKED {
+                    return Err(ArtError::Value);
+                }
+                let mut w = Writer::new(K_REVOKED);
+                w.u8(list.len() as u8);
+                for (hash, instead) in list {
+                    w.bytes(hash);
+                    match instead {
+                        None => w.u8(0),
+                        Some(i) => {
+                            w.u8(1);
+                            w.bytes(i);
+                        }
+                    }
+                }
+                w.0
+            }
+            ToClient::Restored(h) => {
+                let mut w = Writer::new(K_RESTORED);
                 w.bytes(h);
                 w.0
             }
@@ -620,6 +726,26 @@ impl ToClient {
                     quota_bytes: r.u64()?,
                     used_bytes: r.u64()?,
                     rate_kbps: r.u16()?,
+                    fetch_timeout_secs: r.u8()?,
+                    painting_fallback: match r.u8()? {
+                        0 => PaintingFallback::Canvas,
+                        1 => PaintingFallback::Placeholder,
+                        2 => PaintingFallback::Vanilla,
+                        3 => PaintingFallback::Image(r.hash()?),
+                        _ => return Err(ArtError::Value),
+                    },
+                    disc_fallback: match r.u8()? {
+                        0 => DiscFallback::Silent,
+                        1 => {
+                            let i = r.u8()?;
+                            if i as usize >= RECORDS.len() {
+                                return Err(ArtError::Value);
+                            }
+                            DiscFallback::Record(i)
+                        }
+                        2 => DiscFallback::Sound(r.hash()?),
+                        _ => return Err(ArtError::Value),
+                    },
                 })
             }
             K_RESULT => {
@@ -643,6 +769,24 @@ impl ToClient {
             }
             K_MISSING => ToClient::Missing(r.hash()?),
             K_REMOVED => ToClient::Removed(r.hash()?),
+            K_REVOKED => {
+                let n = r.u8()? as usize;
+                if n == 0 || n > MAX_REVOKED {
+                    return Err(ArtError::Value);
+                }
+                let mut list = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let hash = r.hash()?;
+                    let instead = match r.u8()? {
+                        0 => None,
+                        1 => Some(r.hash()?),
+                        _ => return Err(ArtError::Value),
+                    };
+                    list.push((hash, instead));
+                }
+                ToClient::Revoked(list)
+            }
+            K_RESTORED => ToClient::Restored(r.hash()?),
             K_PLAY_DISC => {
                 let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
                 let hash = r.hash()?;
@@ -676,7 +820,7 @@ mod tests {
     }
 
     fn hello() -> Hello {
-        Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 1234, rate_kbps: 512 }
+        Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 1234, rate_kbps: 512, ..Hello::disabled() }
     }
 
     fn begin() -> Begin {
@@ -715,6 +859,13 @@ mod tests {
             ToClient::Hello(hello()),
             ToClient::Hello(Hello::disabled()),
             ToClient::Hello(Hello { may_upload: false, quota_bytes: u64::MAX, ..hello() }),
+            ToClient::Hello(Hello { fetch_timeout_secs: 0, painting_fallback: PaintingFallback::Image(h(9)), disc_fallback: DiscFallback::Sound(h(8)), ..hello() }),
+            ToClient::Hello(Hello { fetch_timeout_secs: 255, painting_fallback: PaintingFallback::Vanilla, disc_fallback: DiscFallback::Record(11), ..hello() }),
+            ToClient::Hello(Hello { painting_fallback: PaintingFallback::Placeholder, ..hello() }),
+            ToClient::Revoked(vec![(h(1), None)]),
+            ToClient::Revoked(vec![(h(1), Some(h(2))), (h(3), None)]),
+            ToClient::Revoked((0..MAX_REVOKED as u8).map(|i| (h(i), (i % 2 == 0).then(|| h(i + 100)))).collect()),
+            ToClient::Restored(h(6)),
             ToClient::Result { hash: h(5), code: Code::Continue, offset: 90_000 },
             ToClient::Result { hash: h(5), code: Code::Mismatch, offset: 0 },
             ToClient::Chunk { hash: h(6), total: 70_000, offset: 30_000, data: vec![1; CHUNK] },
@@ -729,10 +880,11 @@ mod tests {
             let d = m.encode().unwrap();
             assert_eq!(ToClient::decode(&d).unwrap(), m);
         }
-        for code in 0..=9u8 {
+        for code in 0..=10u8 {
             assert_eq!(Code::from_u8(code).unwrap() as u8, code);
         }
-        assert!(Code::from_u8(10).is_none());
+        assert_eq!(Code::from_u8(10), Some(Code::ServerFull));
+        assert!(Code::from_u8(11).is_none());
     }
 
     #[test]
@@ -844,6 +996,60 @@ mod tests {
         t[n - 1] = 0xff;
         t[n - 2] = 0xfe;
         assert_eq!(ToServer::decode(&t), Err(ArtError::Text));
+    }
+
+    #[test]
+    fn the_v2_messages_refuse_every_cut_and_bad_value() {
+        for m in [
+            ToClient::Revoked(vec![(h(1), Some(h(2))), (h(3), None)]).encode().unwrap(),
+            ToClient::Restored(h(4)).encode().unwrap(),
+            ToClient::Hello(Hello { painting_fallback: PaintingFallback::Image(h(9)), disc_fallback: DiscFallback::Sound(h(8)), ..hello() }).encode().unwrap(),
+        ] {
+            for cut in 0..m.len() {
+                assert!(ToClient::decode(&m[..cut]).is_err(), "cut at {cut} of kind {}", m[1]);
+            }
+            let mut long = m.clone();
+            long.push(0);
+            assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
+        }
+        assert_eq!(ToClient::Revoked(Vec::new()).encode(), Err(ArtError::Value));
+        assert_eq!(ToClient::Revoked(vec![(h(1), None); MAX_REVOKED + 1]).encode(), Err(ArtError::Value));
+        assert_eq!(ToClient::decode(&[VERSION, K_REVOKED, 0]), Err(ArtError::Value));
+        assert_eq!(ToClient::decode(&[VERSION, K_REVOKED, (MAX_REVOKED + 1) as u8]), Err(ArtError::Value));
+        let mut bad = ToClient::Revoked(vec![(h(1), None)]).encode().unwrap();
+        bad[2 + 1 + 32] = 2;
+        assert_eq!(ToClient::decode(&bad), Err(ArtError::Value), "the instead flag is 0 or 1");
+        // a hello with an unknown painting mode, an unknown disc mode, a record that does not exist
+        let ok = ToClient::Hello(hello()).encode().unwrap();
+        let n = ok.len();
+        let mut b = ok.clone();
+        b[n - 2] = 4;
+        assert_eq!(ToClient::decode(&b), Err(ArtError::Value));
+        let mut b = ok.clone();
+        b[n - 1] = 3;
+        assert_eq!(ToClient::decode(&b), Err(ArtError::Value));
+        let mut b = ok;
+        b[n - 1] = 1;
+        b.push(RECORDS.len() as u8);
+        assert_eq!(ToClient::decode(&b), Err(ArtError::Value), "record {} of {}", RECORDS.len(), RECORDS.len());
+    }
+
+    /// A peer of the first version of the channel (a build before ART-MANAGE M2): its messages and ours are refused as a whole, never half understood, so the two
+    /// sides simply do not talk (no `Hello` arrives, the client sends nothing and the world is unharmed). Both sides are our own builds; `mc_update::COMPAT` makes the
+    /// older one update.
+    #[test]
+    fn a_version_1_peer_is_refused_whole() {
+        assert_eq!(VERSION, 2);
+        let mut v1_hello = ToClient::Hello(hello()).encode().unwrap();
+        v1_hello[0] = 1;
+        assert_eq!(ToClient::decode(&v1_hello), Err(ArtError::Version));
+        let mut v1_want = ToServer::Want(vec![(h(1), 0)]).encode().unwrap();
+        v1_want[0] = 1;
+        assert_eq!(ToServer::decode(&v1_want), Err(ArtError::Version));
+        // (and a v1 Hello without the v2 tail would not parse as a v2 one either)
+        let mut short = ToClient::Hello(hello()).encode().unwrap();
+        short.truncate(short.len() - 3);
+        assert!(ToClient::decode(&short).is_err());
     }
 
     #[test]

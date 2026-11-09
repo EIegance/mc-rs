@@ -930,6 +930,12 @@ impl SoundEngine {
         self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
     }
 
+    /// ART-MANAGE M2: "Now playing: <title>" for a Custom Disc that makes no sound (its file is removed or missing and the fallback is silence), or that plays a
+    /// vanilla record in its place; the game takes the text like a jukebox's.
+    pub fn now_playing_silent(&mut self, title: &str) {
+        self.overlay = Some(format!("Now playing: {}", if title.is_empty() { "Custom Disc" } else { title }));
+    }
+
     /// LATHE-UI: the Disc Lathe's preview of the chosen range, `file` an Ogg on disk: plays on the record stream (replacing a record), not positioned, at the gain
     /// of a Custom Disc (half the Sound slider times the Jukebox and Master levels). False when nothing plays (that gain is 0).
     pub fn play_preview(&mut self, file: &Path) -> bool {

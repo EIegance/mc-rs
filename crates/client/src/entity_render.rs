@@ -3316,12 +3316,24 @@ pub(crate) fn painting_parts(clear: bool, picture_ready: bool) -> PaintingParts 
     PaintingParts { frame: !clear, blank_front: !clear && !picture_ready, picture: picture_ready }
 }
 
+/// [`painting_parts`] for what the front shows (ART-MANAGE M2): a fallback is drawn with its frame and canvas even for a transparent painting, so it stays findable.
+pub(crate) fn painting_parts_for(clear: bool, front: &crate::custom_painting::Front) -> PaintingParts {
+    use crate::custom_painting::Front;
+    match front {
+        Front::Loading => painting_parts(clear, false),
+        Front::Picture(_) => painting_parts(clear, true),
+        Front::Canvas => PaintingParts { frame: true, blank_front: true, picture: false },
+        Front::Overlay(_) => PaintingParts { frame: true, blank_front: true, picture: true },
+        Front::Sheet { .. } => PaintingParts { frame: true, blank_front: false, picture: true },
+    }
+}
+
 /// CUSTOM-ART: a Custom Painting (`HangingKind::CustomPainting`). The frame - the sides and the back, and the front too while the picture is not here yet - is
 /// the vanilla sheet's, laid out exactly as `render_painting` does; the front is the picture itself, one texture over the whole painting (so any size is one
 /// image, 16 pixels per block by default), nearest filtering like every painting.
 fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art: &mc_core::custom_art::tag::PaintingTag, d: (f64, f64, f64), bright: f32, view: &View) {
     let (width, height) = (art.w * 16, art.h * 16);
-    let picture = crate::custom_painting::texture_key(&art.hash);
+    let front = crate::custom_painting::front(&art.hash, art.w, art.h);
     ctx.bind("textures/painting/paintings_kristoffer_zetterstrand.png");
     let (var8, var9, var10, var11, var12) = (0.5f32, 0.75f32, 0.8125f32, 0.0f32, 0.0625f32);
     let (var13, var14, var15, var16) = (0.75f32, 0.8125f32, 0.001953125f32, 0.001953125f32);
@@ -3338,7 +3350,7 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
         gl::Color3f(bright, bright, bright);
         // (a transparent painting has no frame, no sides and no back: only its picture, cut out by the alpha test of the batch - alpha is 0 or 255, nearest filtering;
         // until the picture is here there is nothing to draw)
-        let parts = painting_parts(art.clear, picture.is_some());
+        let parts = painting_parts_for(art.clear, &front);
         let frame_cells = if parts.frame { width / 16 } else { 0 };
         for var21 in 0..frame_cells {
             for var22 in 0..height / 16 {
@@ -3385,7 +3397,15 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
                 tb_end();
             }
         }
-        if let Some(key) = picture {
+        // the front's texture, the part of it that covers the painting (u0, v0, u1, v1) and how far in front of the blank back it is drawn (a "?" overlay)
+        let sheet = "textures/painting/paintings_kristoffer_zetterstrand.png";
+        let drawn = match &front {
+            crate::custom_painting::Front::Picture(k) => Some((k.clone(), [0.0f32, 0.0, 1.0, 1.0], 0.0f32)),
+            crate::custom_painting::Front::Overlay(k) => Some((k.clone(), [0.0, 0.0, 1.0, 1.0], 0.05)),
+            crate::custom_painting::Front::Sheet { x, y, w, h } => Some((sheet.to_string(), [*x as f32 / 256.0, *y as f32 / 256.0, (*x + *w) as f32 / 256.0, (*y + *h) as f32 / 256.0], 0.0)),
+            _ => None,
+        };
+        if let Some((key, [u0, v0, u1, v1], zoff)) = drawn {
             // the front: the whole picture over the painting, mirrored in x like the sheet's tiles (the front faces -z)
             ctx.bind(&key);
             let (wt, ht) = (art.w as f32, art.h as f32);
@@ -3396,16 +3416,16 @@ fn render_custom_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, art
                     let var25 = var7 + ((var22 + 1) * 16) as f32;
                     let var26 = var7 + (var22 * 16) as f32;
                     apply_painting_brightness(view, h, (var23 + var24) / 2.0, (var25 + var26) / 2.0);
-                    let var27 = 1.0 - var21 as f32 / wt;
-                    let var28 = 1.0 - (var21 + 1) as f32 / wt;
-                    let var29 = 1.0 - var22 as f32 / ht;
-                    let var30 = 1.0 - (var22 + 1) as f32 / ht;
+                    let var27 = u0 + (1.0 - var21 as f32 / wt) * (u1 - u0);
+                    let var28 = u0 + (1.0 - (var21 + 1) as f32 / wt) * (u1 - u0);
+                    let var29 = v0 + (1.0 - var22 as f32 / ht) * (v1 - v0);
+                    let var30 = v0 + (1.0 - (var22 + 1) as f32 / ht) * (v1 - v0);
                     tb_begin();
                     tb_normal(0.0, 0.0, -1.0);
-                    tv(var23, var26, -var8, var28, var29);
-                    tv(var24, var26, -var8, var27, var29);
-                    tv(var24, var25, -var8, var27, var30);
-                    tv(var23, var25, -var8, var28, var30);
+                    tv(var23, var26, -var8 - zoff, var28, var29);
+                    tv(var24, var26, -var8 - zoff, var27, var29);
+                    tv(var24, var25, -var8 - zoff, var27, var30);
+                    tv(var23, var25, -var8 - zoff, var28, var30);
                     tb_end();
                 }
             }

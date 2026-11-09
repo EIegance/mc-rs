@@ -666,6 +666,8 @@ impl Remote {
     fn art_pump(&mut self) {
         // (CUSTOM-ART discs: the Disc Lathe's upload and write, the jukeboxes' Custom Discs; `crate::custom_disc`)
         crate::custom_disc::pump(&mut self.art);
+        // (ART-MANAGE: a fallback record is cut when the disc's song is over)
+        crate::custom_disc::tick();
         // (CUSTOM-ART paintings: the Easel's upload and write, the pictures of the paintings on walls; `crate::custom_painting`)
         crate::custom_painting::pump(&mut self.art);
         let mut out = self.art.poll();

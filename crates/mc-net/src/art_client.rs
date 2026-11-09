@@ -6,12 +6,16 @@
 //! **Cache**: `<game dir>/cache/custom_art/<sha256>.<png|ogg>`, content addressed (shared between servers: the same file from two servers downloads once),
 //! verified on every read (a damaged file is deleted and downloaded again), least recently used evicted past the byte limit. A download in progress is
 //! `<sha256>.<ext>.part`; it survives a lost connection, and the next `Want` asks for the rest from the length it has.
+//!
+//! **ART-MANAGE M2**: `Revoked` (a file was removed) deletes the cached copy and any partial download and answers with a [`ArtEvent::Revoked`] event for the game to
+//! show the fallback; `Restored` forgets the removal ([`ArtEvent::Restored`]). A wanted file that has not arrived after the server's fetch timeout gets one
+//! [`ArtEvent::TimedOut`] (the download goes on; `Ready` replaces the fallback when it ends) and is asked for again every [`RETRY_AFTER`] until it does.
 
 use crate::art_channel::{self as ch, ArtError, Begin, Code, Hash, Hello, Kind, Meta, ToClient, ToServer};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The default cache limit (the plan's `ca_cache_mb`, 512 MB).
 pub const DEFAULT_CACHE_BYTES: u64 = 512 << 20;
@@ -19,6 +23,8 @@ pub const DEFAULT_CACHE_BYTES: u64 = 512 << 20;
 pub const MAX_FILE: u32 = 16 << 20;
 /// Chunks of an upload sent by one [`ArtClient::poll`].
 pub const CHUNKS_PER_POLL: usize = 4;
+/// A file that timed out is asked for again this often.
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// A `.part` file nobody touched for this long is deleted.
 const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 
@@ -81,6 +87,17 @@ impl ArtCache {
         std::fs::rename(&tmp, self.file(hash, kind))?;
         self.evict(Some(&self.file(hash, kind)));
         Ok(())
+    }
+
+    /// Deletes the cached copy of `hash` (either kind) and its partial download; true when a file was there. (A removal pushed by the server: the shared cache
+    /// forgets the file for every server.)
+    pub fn remove(&self, hash: &Hash) -> bool {
+        let mut had = false;
+        for kind in [Kind::Painting, Kind::Disc] {
+            had |= std::fs::remove_file(self.file(hash, kind)).is_ok();
+            self.drop_part(hash, kind);
+        }
+        had
     }
 
     /// The bytes of the partial download.
@@ -167,8 +184,14 @@ pub enum ArtEvent {
     Ready { hash: Hash, kind: Kind },
     /// The server does not have the file.
     Missing(Hash),
-    /// An operator removed the file: show the placeholder.
+    /// The server answered a `Want` for a removed file: show the fallback.
     Removed(Hash),
+    /// The server pushed the removal of the file (ART-MANAGE M2): its cached copy is deleted; show the fallback, or the `instead` file when there is one.
+    Revoked { hash: Hash, instead: Option<Hash> },
+    /// A removed file is back: [`ArtClient::want`] it again.
+    Restored(Hash),
+    /// The file has not arrived within the server's fetch timeout: show the fallback until `Ready`.
+    TimedOut { hash: Hash, kind: Kind },
     /// The bytes that arrived did not hash to the name (the download was dropped).
     Damaged(Hash),
     /// The upload ended: `Code::Ok` is stored; anything else is the reason it was not.
@@ -217,6 +240,18 @@ struct Pending {
     kind: Kind,
     /// The `Want` is on the wire (cleared by a reconnect or a gap).
     sent: bool,
+    /// When the wait began (again after a reconnect), for the fetch timeout.
+    since: Instant,
+    /// The timeout fired (once); `retry_at` is when it is asked for again.
+    timed_out: bool,
+    retry_at: Instant,
+}
+
+/// Why a file is not coming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    Missing,
+    Removed,
 }
 
 /// The client's `MCRS|Art` session state (one per connection; the cache outlives it).
@@ -224,19 +259,30 @@ pub struct ArtClient {
     cache: ArtCache,
     hello: Option<Hello>,
     wants: BTreeMap<Hash, Pending>,
-    /// Files the server answered `Missing` / `Removed` for in this connection (asking again is pointless).
-    gone: BTreeSet<Hash>,
+    /// Files the server answered `Missing` / `Removed` for in this connection (asking again is pointless; wanting one again repeats the event).
+    gone: BTreeMap<Hash, Gone>,
     events: VecDeque<ArtEvent>,
     upload: Option<Upload>,
+    /// Added to the clock (tests move time with [`ArtClient::advance_clock`]).
+    skew: Duration,
 }
 
 impl ArtClient {
     pub fn new(cache: ArtCache) -> ArtClient {
-        ArtClient { cache, hello: None, wants: BTreeMap::new(), gone: BTreeSet::new(), events: VecDeque::new(), upload: None }
+        ArtClient { cache, hello: None, wants: BTreeMap::new(), gone: BTreeMap::new(), events: VecDeque::new(), upload: None, skew: Duration::ZERO }
     }
 
     pub fn cache(&self) -> &ArtCache {
         &self.cache
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + self.skew
+    }
+
+    /// Moves this client's clock forward (tests of the fetch timeout).
+    pub fn advance_clock(&mut self, d: Duration) {
+        self.skew += d;
     }
 
     /// The server's `Hello` of this connection, if it came.
@@ -254,8 +300,11 @@ impl ArtClient {
     pub fn reset_connection(&mut self) {
         self.hello = None;
         self.gone.clear();
+        let now = self.now();
         for w in self.wants.values_mut() {
             w.sent = false;
+            w.since = now;
+            w.retry_at = now + RETRY_AFTER;
         }
         if let Some(u) = &mut self.upload {
             u.state = UploadState::NeedBegin;
@@ -271,10 +320,45 @@ impl ArtClient {
             self.events.push_back(ArtEvent::Ready { hash, kind });
             return;
         }
-        if self.gone.contains(&hash) {
+        if let Some(why) = self.gone.get(&hash) {
+            // (the game still needs to know, to show its fallback for this one too)
+            self.events.push_back(match why {
+                Gone::Missing => ArtEvent::Missing(hash),
+                Gone::Removed => ArtEvent::Removed(hash),
+            });
             return;
         }
-        self.wants.insert(hash, Pending { kind, sent: false });
+        let now = self.now();
+        self.wants.insert(hash, Pending { kind, sent: false, since: now, timed_out: false, retry_at: now + RETRY_AFTER });
+    }
+
+    /// Whether the download of `hash` is past the server's fetch timeout (the fallback shows; it is still on its way).
+    pub fn is_slow(&self, hash: &Hash) -> bool {
+        self.wants.get(hash).is_some_and(|w| w.timed_out)
+    }
+
+    /// Whether `hash` is known to be gone (removed or missing) on this connection.
+    pub fn is_gone(&self, hash: &Hash) -> bool {
+        self.gone.contains_key(hash)
+    }
+
+    /// The fetch timeout: a download that has waited longer than the server's `fetch_timeout_secs` gets one `TimedOut` event; after [`RETRY_AFTER`] it is asked for again
+    /// (from the length it holds), and again every [`RETRY_AFTER`].
+    fn check_timeouts(&mut self) {
+        let Some(secs) = self.hello.filter(|h| h.enabled).map(|h| h.fetch_timeout_secs).filter(|s| *s > 0) else { return };
+        let now = self.now();
+        for (hash, w) in self.wants.iter_mut() {
+            if !w.timed_out {
+                if now.saturating_duration_since(w.since) >= Duration::from_secs(secs as u64) {
+                    w.timed_out = true;
+                    w.retry_at = now + RETRY_AFTER;
+                    self.events.push_back(ArtEvent::TimedOut { hash: *hash, kind: w.kind });
+                }
+            } else if now >= w.retry_at {
+                w.sent = false;
+                w.retry_at = now + RETRY_AFTER;
+            }
+        }
     }
 
     /// Whether a download of `hash` is waiting or running.
@@ -349,6 +433,7 @@ impl ArtClient {
     pub fn poll(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let Some(h) = self.hello.filter(|h| h.enabled) else { return out };
+        self.check_timeouts();
         let mut list: Vec<(Hash, u32)> = Vec::new();
         let mut asked = Vec::new();
         for (hash, w) in &self.wants {
@@ -407,16 +492,28 @@ impl ArtClient {
             ToClient::Result { hash, code, offset } => self.on_result(hash, code, offset),
             ToClient::Missing(hash) => {
                 if self.wants.remove(&hash).is_some() {
-                    self.gone.insert(hash);
+                    self.gone.insert(hash, Gone::Missing);
                     self.events.push_back(ArtEvent::Missing(hash));
                 }
             }
             ToClient::Removed(hash) => {
                 if let Some(w) = self.wants.remove(&hash) {
                     self.cache.drop_part(&hash, w.kind);
-                    self.gone.insert(hash);
+                    self.gone.insert(hash, Gone::Removed);
                     self.events.push_back(ArtEvent::Removed(hash));
                 }
+            }
+            ToClient::Revoked(list) => {
+                for (hash, instead) in list {
+                    self.wants.remove(&hash);
+                    self.cache.remove(&hash);
+                    self.gone.insert(hash, Gone::Removed);
+                    self.events.push_back(ArtEvent::Revoked { hash, instead });
+                }
+            }
+            ToClient::Restored(hash) => {
+                self.gone.remove(&hash);
+                self.events.push_back(ArtEvent::Restored(hash));
             }
             ToClient::Chunk { hash, total, offset, data } => self.on_chunk(hash, total, offset, &data),
             ToClient::PlayDisc(p) => self.events.push_back(ArtEvent::PlayDisc(p)),
@@ -524,7 +621,7 @@ mod tests {
     }
 
     fn hello() -> Hello {
-        Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 0, rate_kbps: 512 }
+        Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 0, rate_kbps: 512, ..Hello::disabled() }
     }
 
     fn client(t: &Tmp) -> ArtClient {
@@ -718,6 +815,117 @@ mod tests {
         let tiny = ArtCache::new(&t.0, 10);
         tiny.put(&hashes[1], Kind::Painting, &files[1]).unwrap();
         assert!(tiny.has(&hashes[1], Kind::Painting));
+    }
+
+    fn stored(c: &ArtClient, kind: Kind, seed: u8) -> (Hash, Vec<u8>) {
+        let bytes = data(600, seed);
+        let hash = ch::sha256(&bytes);
+        c.cache().put(&hash, kind, &bytes).unwrap();
+        (hash, bytes)
+    }
+
+    #[test]
+    fn a_pushed_removal_deletes_the_cached_copy_and_the_partial_download() {
+        let t = Tmp::new();
+        let mut c = client(&t);
+        let (hash, bytes) = stored(&c, Kind::Painting, 20);
+        let (disc, _) = stored(&c, Kind::Disc, 21);
+        let half = data(40_000, 22);
+        let partial = ch::sha256(&half);
+        c.want(partial, Kind::Disc);
+        c.poll();
+        c.on_message(&chunk(partial, half.len(), 0, &half[..30_000])).unwrap();
+        assert!(c.cache().part_len(&partial, Kind::Disc) > 0);
+        c.on_message(&ToClient::Revoked(vec![(hash, None), (disc, Some(ch::sha256(b"other"))), (partial, None)]).encode().unwrap()).unwrap();
+        assert!(!c.cache().has(&hash, Kind::Painting) && !c.cache().has(&disc, Kind::Disc), "the shared cache lost both files");
+        assert_eq!(c.cache().part_len(&partial, Kind::Disc), 0);
+        assert!(!c.is_wanted(&partial), "the running download stopped");
+        assert_eq!(
+            c.take_events(),
+            vec![
+                ArtEvent::Revoked { hash, instead: None },
+                ArtEvent::Revoked { hash: disc, instead: Some(ch::sha256(b"other")) },
+                ArtEvent::Revoked { hash: partial, instead: None },
+            ]
+        );
+        // asking for it now does not touch the server and says it is gone, every time
+        c.want(hash, Kind::Painting);
+        assert!(c.poll().is_empty());
+        assert_eq!(c.take_events(), vec![ArtEvent::Removed(hash)]);
+        c.want(hash, Kind::Painting);
+        assert_eq!(c.take_events(), vec![ArtEvent::Removed(hash)]);
+        // a hash nobody had is harmless
+        c.on_message(&ToClient::Revoked(vec![(ch::sha256(b"never seen"), None)]).encode().unwrap()).unwrap();
+        // the file is back: the removal is forgotten, the cache is empty so it is downloaded again
+        c.on_message(&ToClient::Restored(hash).encode().unwrap()).unwrap();
+        assert_eq!(c.take_events().len(), 2, "the revoked of the stranger and the restore");
+        c.want(hash, Kind::Painting);
+        assert_eq!(wants_of(&c.poll()), vec![(hash, 0)]);
+        c.on_message(&chunk(hash, bytes.len(), 0, &bytes)).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::Ready { hash, kind: Kind::Painting }]);
+    }
+
+    #[test]
+    fn a_missing_file_repeats_its_event_when_wanted_again() {
+        let t = Tmp::new();
+        let mut c = client(&t);
+        let a = ch::sha256(b"a");
+        c.want(a, Kind::Disc);
+        c.poll();
+        c.on_message(&ToClient::Missing(a).encode().unwrap()).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::Missing(a)]);
+        c.want(a, Kind::Disc);
+        assert_eq!(c.take_events(), vec![ArtEvent::Missing(a)]);
+        assert!(c.is_gone(&a));
+        c.reset_connection();
+        assert!(!c.is_gone(&a), "a new connection asks again");
+    }
+
+    #[test]
+    fn a_slow_download_times_out_once_is_asked_again_and_then_arrives() {
+        let t = Tmp::new();
+        let mut c = client(&t);
+        let bytes = data(65_000, 30);
+        let hash = ch::sha256(&bytes);
+        c.want(hash, Kind::Painting);
+        assert_eq!(wants_of(&c.poll()).len(), 1);
+        c.on_message(&chunk(hash, bytes.len(), 0, &bytes[..30_000])).unwrap();
+        c.advance_clock(Duration::from_secs(19));
+        assert!(c.poll().is_empty());
+        assert!(c.take_events().is_empty(), "inside the 20 s");
+        c.advance_clock(Duration::from_secs(2));
+        assert!(c.poll().is_empty());
+        assert_eq!(c.take_events(), vec![ArtEvent::TimedOut { hash, kind: Kind::Painting }]);
+        assert!(c.poll().is_empty() && c.take_events().is_empty(), "once");
+        assert!(c.is_wanted(&hash), "the download is still wanted");
+        // 60 s later it is asked for again, from the bytes it holds
+        c.advance_clock(Duration::from_secs(59));
+        assert!(c.poll().is_empty());
+        c.advance_clock(Duration::from_secs(2));
+        assert_eq!(wants_of(&c.poll()), vec![(hash, 30_000)]);
+        c.on_message(&chunk(hash, bytes.len(), 30_000, &bytes[30_000..60_000])).unwrap();
+        c.on_message(&chunk(hash, bytes.len(), 60_000, &bytes[60_000..])).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::Ready { hash, kind: Kind::Painting }]);
+        c.advance_clock(Duration::from_secs(500));
+        assert!(c.poll().is_empty() && c.take_events().is_empty(), "arrived: nothing more");
+    }
+
+    #[test]
+    fn a_server_that_says_never_never_times_out() {
+        let t = Tmp::new();
+        let mut c = client(&t);
+        c.on_message(&ToClient::Hello(Hello { fetch_timeout_secs: 0, ..hello() }).encode().unwrap()).unwrap();
+        c.take_events();
+        let hash = ch::sha256(b"slow");
+        c.want(hash, Kind::Disc);
+        c.poll();
+        c.advance_clock(Duration::from_secs(3600));
+        assert!(c.poll().is_empty() && c.take_events().is_empty());
+        // and a server with a shorter timeout
+        c.on_message(&ToClient::Hello(Hello { fetch_timeout_secs: 5, ..hello() }).encode().unwrap()).unwrap();
+        c.take_events();
+        c.poll();
+        assert_eq!(c.take_events(), vec![ArtEvent::TimedOut { hash, kind: Kind::Disc }]);
     }
 
     fn painting() -> Meta {

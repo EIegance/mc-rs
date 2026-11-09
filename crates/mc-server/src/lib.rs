@@ -54,6 +54,7 @@ pub mod biome_net;
 pub mod chunk_pace_net;
 pub mod voice_net;
 pub mod art_admin;
+pub mod art_fallback;
 pub mod art_limits;
 pub mod art_net;
 pub mod art_store;

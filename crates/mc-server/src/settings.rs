@@ -264,6 +264,15 @@ pub fn art_config(p: &mut ServerProperties) -> crate::art_net::ArtConfig {
     if p.contains("ca-max-disc-secs") {
         c.max_disc_secs = p.get_int("ca-max-disc-secs", 360).clamp(60, 900) as u32;
     }
+    if p.contains("ca-fetch-timeout") {
+        c.fetch_timeout_secs = p.get_int("ca-fetch-timeout", 20).clamp(0, 120) as u8;
+    }
+    if p.contains("ca-fallback-painting") {
+        c.fallback_painting = crate::art_fallback::parse_painting_setting(&p.get_string("ca-fallback-painting", "canvas")).unwrap_or(c.fallback_painting);
+    }
+    if p.contains("ca-fallback-disc") {
+        c.fallback_disc = crate::art_fallback::parse_disc_setting(&p.get_string("ca-fallback-disc", "silent")).unwrap_or(c.fallback_disc);
+    }
     c
 }
 

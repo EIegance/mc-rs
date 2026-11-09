@@ -18,7 +18,7 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 fn hello() -> Hello {
-    Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 0, rate_kbps: 512 }
+    Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 0, rate_kbps: 512, ..Hello::disabled() }
 }
 
 fn client(dir: &Path) -> ArtClient {
@@ -412,4 +412,193 @@ fn a_transparent_painting_draws_no_frame_and_no_blank_back() {
     // transparent: nothing but the picture - no sides, no back tile, not even the blank front while it downloads
     assert_eq!(painting_parts(true, false), PaintingParts { frame: false, blank_front: false, picture: false });
     assert_eq!(painting_parts(true, true), PaintingParts { frame: false, blank_front: false, picture: true });
+}
+
+// ---------------------------------------------------------------------------------------------------------------- ART-MANAGE M2: removal, restore, timeout, fallbacks
+
+/// Feeds the events to the painting layer until there are none (a handled event may want a file, which answers with another).
+fn drain(art: &mut ArtClient) {
+    let mut out = Vec::new();
+    loop {
+        let events = art.take_events();
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            on_event(art, &ev, &mut out);
+        }
+    }
+}
+
+fn say(art: &mut ArtClient, m: ToClient) {
+    art.on_message(&m.encode().unwrap()).unwrap();
+    drain(art);
+}
+
+fn set_fallback_mode(art: &mut ArtClient, mode: PaintingFallback) {
+    say(art, ToClient::Hello(Hello { painting_fallback: mode, ..hello() }));
+}
+
+fn store_picture(art: &ArtClient, w: u32, h: u32, seed: u8) -> (Hash, String, Vec<u8>) {
+    let png = mc_art_image::encode_png(&mc_art_image::render(&picture(40 + seed as u32, 30), (w, h), &Options::default()).unwrap());
+    let hash = ch::sha256(&png);
+    art.cache().put(&hash, Kind::Painting, &png).unwrap();
+    (hash, ch::hex(&hash), png)
+}
+
+#[test]
+fn a_pushed_removal_deletes_the_cached_copy_shows_the_fallback_and_a_restore_brings_the_picture_back() {
+    let _g = turn();
+    new_connection();
+    let dir = tmp("revoke");
+    let mut art = client(&dir);
+    let (hash, hex, png) = store_picture(&art, 2, 2, 1);
+    wanted(&mut art, hash);
+    assert_eq!(front(&hex, 2, 2), Front::Loading, "not decoded yet");
+    drain(&mut art);
+    assert_eq!(front(&hex, 2, 2), Front::Picture(format!("ca:{hex}")));
+    // the server removes it: the cache file is deleted, the picture is dropped
+    say(&mut art, ToClient::Revoked(vec![(hash, None)]));
+    assert!(!art.cache().has(&hash, Kind::Painting), "the cached copy is deleted");
+    assert_eq!(front(&hex, 2, 2), Front::Canvas, "the default fallback is the blank canvas");
+    assert!(texture_image(&hex).is_none() && texture_key(&hex).is_none());
+    // the owner's fallback modes
+    set_fallback_mode(&mut art, PaintingFallback::Placeholder);
+    assert_eq!(front(&hex, 2, 2), Front::Overlay("ca:fb/q/2x2".into()));
+    let q = texture_image("fb/q/2x2").expect("the placeholder");
+    assert_eq!((q.width, q.height), (32, 32));
+    let px = |x: usize, y: usize| q.rgba[(y * 32 + x) * 4 + 3];
+    assert_eq!((px(0, 0), px(31, 31)), (0, 0), "transparent around the mark");
+    assert!(q.rgba.chunks(4).any(|p| p[3] == 255), "and a mark in the middle");
+    set_fallback_mode(&mut art, PaintingFallback::Vanilla);
+    let (x, y, w, h) = vanilla_motive(&hash, 2, 2).expect("vanilla has 2x2 motives");
+    assert_eq!(front(&hex, 2, 2), Front::Sheet { x, y, w: 32, h: 32 });
+    assert!(mc_core::entity::MOTIVES.iter().any(|m| (m.1, m.2, m.3, m.4) == (w, h, x, y)));
+    assert_eq!(front(&hex, 3, 1), Front::Canvas, "vanilla has no 3x1: the canvas");
+    // an owner's picture, fetched ahead and cropped to the painting's shape
+    let (img_hash, _, _) = store_picture(&art, 4, 2, 2);
+    set_fallback_mode(&mut art, PaintingFallback::Image(img_hash));
+    let tag = &ch::hex(&img_hash)[..8];
+    assert_eq!(front(&hex, 2, 2), Front::Picture(format!("ca:fb/i/{tag}/2x2")));
+    assert_eq!(front(&hex, 4, 1), Front::Picture(format!("ca:fb/i/{tag}/4x1")));
+    let cropped = texture_image(&format!("fb/i/{tag}/4x1")).expect("the cropped picture");
+    assert_eq!((cropped.width, cropped.height), (64, 16));
+    assert!(texture_image("fb/i/zzzzzzzz/4x1").is_none() && texture_image("fb/i/x/0x1").is_none() && texture_image("fb/q/99x1").is_none());
+    // a server that changes its mind: the next Hello changes what is shown
+    set_fallback_mode(&mut art, PaintingFallback::Canvas);
+    assert_eq!(front(&hex, 2, 2), Front::Canvas);
+    // a painting that comes into view later, after the removal, shows the fallback too (asked once, answered Removed from the removed set)
+    let late_hash = ch::sha256(b"late");
+    say(&mut art, ToClient::Revoked(vec![(late_hash, None)]));
+    wanted(&mut art, late_hash);
+    drain(&mut art);
+    assert_eq!(front(&ch::hex(&late_hash), 1, 1), Front::Canvas);
+    // the restore: the picture is asked for again from the server and replaces the fallback when it arrives
+    say(&mut art, ToClient::Restored(hash));
+    assert_eq!(front(&hex, 2, 2), Front::Loading);
+    assert!(art.is_wanted(&hash));
+    assert_eq!(art.poll().len(), 1, "one Want");
+    say(&mut art, ToClient::Chunk { hash, total: png.len() as u32, offset: 0, data: png.clone() });
+    assert_eq!(front(&hex, 2, 2), Front::Picture(format!("ca:{hex}")));
+    assert_eq!(art.cache().get(&hash, Kind::Painting).unwrap(), png);
+    new_connection();
+    assert_eq!(front(&hex, 2, 2), Front::Loading, "a new connection forgets all of it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_slow_download_shows_the_fallback_after_the_timeout_and_the_picture_replaces_it() {
+    let _g = turn();
+    new_connection();
+    let dir = tmp("slow");
+    let mut art = client(&dir);
+    set_fallback_mode(&mut art, PaintingFallback::Placeholder);
+    let png = mc_art_image::encode_png(&mc_art_image::render(&picture(40, 30), (1, 1), &Options::default()).unwrap());
+    let hash = ch::sha256(&png);
+    let hex = ch::hex(&hash);
+    wanted(&mut art, hash);
+    art.poll();
+    assert_eq!(front(&hex, 1, 1), Front::Loading, "before the timeout: today's blank back");
+    art.advance_clock(Duration::from_secs(19));
+    art.poll();
+    drain(&mut art);
+    assert_eq!(front(&hex, 1, 1), Front::Loading);
+    art.advance_clock(Duration::from_secs(2));
+    art.poll();
+    drain(&mut art);
+    assert_eq!(front(&hex, 1, 1), Front::Overlay("ca:fb/q/1x1".into()), "the fallback after 20 s");
+    assert!(art.is_wanted(&hash) && art.is_slow(&hash), "the download goes on");
+    // a second painting of the same picture comes into view meanwhile: it shows the fallback at once (it is not a new want, so no new event)
+    wanted(&mut art, hash);
+    assert_eq!(front(&hex, 1, 1), Front::Overlay("ca:fb/q/1x1".into()));
+    // it arrives: the real picture
+    say(&mut art, ToClient::Chunk { hash, total: png.len() as u32, offset: 0, data: png });
+    assert_eq!(front(&hex, 1, 1), Front::Picture(format!("ca:{hex}")));
+    new_connection();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_removal_with_a_file_to_show_instead_shows_that_file_also_for_paintings_that_appear_later() {
+    let _g = turn();
+    new_connection();
+    let dir = tmp("instead");
+    let mut art = client(&dir);
+    let (hash, hex, _) = store_picture(&art, 2, 1, 3);
+    let (other, other_hex, _) = store_picture(&art, 2, 1, 4);
+    wanted(&mut art, hash);
+    drain(&mut art);
+    say(&mut art, ToClient::Revoked(vec![(hash, Some(other))]));
+    drain(&mut art);
+    assert_eq!(front(&hex, 2, 1), Front::Picture(format!("ca:{other_hex}")), "the other file's picture");
+    // a removal that names a file that is not there: the fallback, not a hole
+    let missing = ch::sha256(b"not there");
+    say(&mut art, ToClient::Revoked(vec![(hash, Some(missing))]));
+    say(&mut art, ToClient::Missing(missing));
+    assert_eq!(front(&hex, 2, 1), Front::Canvas);
+    // a painting of a removed picture that was not in view when the removal came
+    let later = ch::sha256(b"later");
+    say(&mut art, ToClient::Revoked(vec![(later, Some(other))]));
+    wanted(&mut art, later);
+    drain(&mut art);
+    assert_eq!(front(&ch::hex(&later), 2, 1), Front::Picture(format!("ca:{other_hex}")));
+    // a restore puts the real file back
+    say(&mut art, ToClient::Restored(later));
+    assert_eq!(front(&ch::hex(&later), 2, 1), Front::Loading);
+    new_connection();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_fallback_front_is_drawn_with_a_frame_even_for_a_transparent_painting() {
+    use crate::entity_render::{painting_parts_for, PaintingParts};
+    let p = |clear, f: &Front| painting_parts_for(clear, f);
+    assert_eq!(p(false, &Front::Loading), PaintingParts { frame: true, blank_front: true, picture: false });
+    assert_eq!(p(true, &Front::Loading), PaintingParts { frame: false, blank_front: false, picture: false }, "loading: as before");
+    assert_eq!(p(true, &Front::Picture("ca:x".into())), PaintingParts { frame: false, blank_front: false, picture: true });
+    // the fallbacks: a removed transparent painting stays findable
+    assert_eq!(p(true, &Front::Canvas), PaintingParts { frame: true, blank_front: true, picture: false });
+    assert_eq!(p(false, &Front::Overlay("ca:fb/q/1x1".into())), PaintingParts { frame: true, blank_front: true, picture: true });
+    assert_eq!(p(true, &Front::Sheet { x: 0, y: 0, w: 16, h: 16 }), PaintingParts { frame: true, blank_front: false, picture: true });
+}
+
+#[test]
+fn cropping_to_a_shape_keeps_the_middle_of_the_picture() {
+    // a 4x2 picture: columns red, green, blue, white; cut to a square: the middle two columns
+    let cols = [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]];
+    let mut rgba = Vec::new();
+    for _ in 0..2 {
+        for c in cols {
+            rgba.extend_from_slice(&c);
+        }
+    }
+    let src = GlImage { width: 4, height: 2, rgba };
+    let sq = cover_crop(&src, 2, 2);
+    assert_eq!(sq.rgba[..8], [0, 255, 0, 255, 0, 0, 255, 255]);
+    // the same shape: unchanged; a narrower shape keeps the middle
+    assert_eq!(cover_crop(&src, 4, 2).rgba, src.rgba);
+    let tall = cover_crop(&src, 1, 2);
+    assert_eq!((tall.width, tall.height), (1, 2));
+    // an empty-looking source never panics
+    let _ = cover_crop(&GlImage { width: 0, height: 0, rgba: Vec::new() }, 2, 2);
 }
