@@ -87,6 +87,10 @@ GOLD_SHARED = golden_paths.shared_dir(s.ROOT) / "screens"  # a scene without an 
 RUN = s.ROOT / "run" / "screens"
 VERBOSE = False
 
+# The renderer default is Vulkan since VULKAN-DEFAULT (2026-11-09): the scenes compare against the original's OpenGL pictures, so they name gl.
+# A caller's own MC_GFX_RENDERER (the vk_*.py scripts set it in os.environ) and a scene's `env.MC_GFX_RENDERER=` line still win.
+GL_REFERENCE_ENV = {"MC_GFX_RENDERER": "gl"}
+
 # Look-changing options that are ON by default in the Rust client: every scene runs with them off (before its own `env.` lines), so a parity
 # scene still compares vanilla against vanilla. The scenes of the option itself set `env.<name>=on` (GFXFIX-1: Item Model Fix). One entry
 # per such option, in both spellings (MC_OPT_<KEY> beats the old variable).
@@ -299,7 +303,7 @@ def render_rust_menu(name, path, keys, opts, exe):
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--menu", str(path),
            "--screenshot", str(out), "--frames", keys.get("frames", "6"), "--width", keys.get("width", "854"), "--height", keys.get("height", "480"),
            "--username", keys.get("username", "Oracle")]
-    env = {**os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
+    env = {**GL_REFERENCE_ENV, **os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
@@ -347,7 +351,7 @@ def render_rust(name, exe):
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
-    env = {**os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
+    env = {**GL_REFERENCE_ENV, **os.environ, "MC_NO_FOCUS": "1", **VANILLA_LOOK_ENV}
     # `env.<NAME>=<value>` lines: environment variables of the Rust client only (e.g. env.MC_GFX_WEATHER_OPACITY=50; the original ignores them)
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):

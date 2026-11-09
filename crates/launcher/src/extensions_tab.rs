@@ -79,15 +79,16 @@ fn page_visible(id: PageId, build: &BuildFeatures) -> bool {
 
 /// The category list: every page of the game's Extensions screens, the sub-pages right after their parent. `(page, indent level)`.
 pub fn page_list(build: &BuildFeatures) -> Vec<(PageId, usize)> {
+    // (the tree is three deep at most: Performance > Advanced Performance > Optimisations)
+    fn push(out: &mut Vec<(PageId, usize)>, id: PageId, level: usize, build: &BuildFeatures) {
+        out.push((id, level));
+        for child in mc_settings::children(id).filter(|c| page_visible(c.id, build)) {
+            push(out, child.id, level + 1, build);
+        }
+    }
     let mut out = Vec::new();
-    for top in mc_settings::top_pages().filter(|p| !p.dedicated_only) {
-        if !page_visible(top.id, build) {
-            continue;
-        }
-        out.push((top.id, 0));
-        for child in mc_settings::children(top.id).filter(|c| page_visible(c.id, build)) {
-            out.push((child.id, 1));
-        }
+    for top in mc_settings::top_pages().filter(|p| !p.dedicated_only && page_visible(p.id, build)) {
+        push(&mut out, top.id, 0, build);
     }
     out
 }

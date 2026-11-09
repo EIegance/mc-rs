@@ -53,9 +53,15 @@ pub enum PageId {
     Performance,
     FrameRate,
     Vulkan,
-    /// Performance > Optimisations: the same picture, faster, for both renderers and OpenGL (the rows that are not Vulkan-only).
+    /// Performance > Advanced Performance (PERF-ADVANCED, user 2026-11-09): everything that gives the same picture faster is behind this page, not on the
+    /// main Performance pages, which keep only what trades quality for speed. Its sub-pages are Optimisations, Culling and Vulkan Optimisations.
+    PerfAdvanced,
+    /// Performance > Advanced Performance > Optimisations: the same picture, faster, for both renderers and OpenGL (the rows that are not Vulkan-only): chunk
+    /// loading threads and caps, the HUD cache, lazy animation, draw lists, parallel entities.
     Optimisations,
-    /// Performance > Vulkan Optimisations: the Vulkan renderer's same-picture rows (the page holds twelve already).
+    /// Performance > Advanced Performance > Culling: the culling rows that leave the picture as it is (occlusion, graph, region, particle, face and GPU culling).
+    PerfCulling,
+    /// Performance > Advanced Performance > Vulkan Optimisations: the Vulkan renderer's same-picture rows (the page holds eleven already).
     VulkanOptimisations,
     LowEnd,
     Particles,
@@ -113,6 +119,9 @@ pub enum PageId {
 pub enum UiPage {
     Graphics,
     Performance,
+    /// Performance > Advanced (PERF-ADVANCED, user 2026-11-09): the same-picture options (optimisations, culling, render paths, Vulkan optimisations). Not a
+    /// tab: the Performance page has an Advanced button that opens it, and the Performance tab stays the selected one ([`UiPage::tab`]).
+    PerfAdvanced,
     Gameplay,
     Interface,
     Backports,
@@ -126,12 +135,16 @@ pub enum UiPage {
 /// The pages of the game's screen, in the order of its tabs (Music & Sounds is a window of its own, `UiPage::Sounds`).
 pub const UI_PAGES: [UiPage; 6] = [UiPage::Graphics, UiPage::Performance, UiPage::Gameplay, UiPage::Interface, UiPage::Backports, UiPage::World];
 
+/// The pages the search looks through and the order it lists them in: the tabs, with Performance > Advanced right after Performance.
+pub const SEARCH_PAGES: [UiPage; 7] = [UiPage::Graphics, UiPage::Performance, UiPage::PerfAdvanced, UiPage::Gameplay, UiPage::Interface, UiPage::Backports, UiPage::World];
+
 impl UiPage {
     /// The tab's text and the screen's title.
     pub const fn title(self) -> &'static str {
         match self {
             UiPage::Graphics => "Graphics",
             UiPage::Performance => "Performance",
+            UiPage::PerfAdvanced => "Advanced Performance",
             UiPage::Gameplay => "Gameplay",
             UiPage::Interface => "Interface",
             UiPage::Backports => "Backports",
@@ -145,6 +158,7 @@ impl UiPage {
     pub const fn short(self) -> &'static str {
         match self {
             UiPage::Performance => "Perf.",
+            UiPage::PerfAdvanced => "Advanced",
             UiPage::Interface => "Interf.",
             UiPage::Backports => "Backp.",
             other => other.title(),
@@ -160,7 +174,8 @@ impl UiPage {
     pub const fn categories(self) -> &'static [&'static str] {
         match self {
             UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Distant Terrain", "Shine", "Details", "Fixes"],
-            UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Optimisations", "Vulkan Optimisations", "Resolution", "Particles", "Low-End", "Render Paths", "Diagnostics"],
+            UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Resolution", "Particles", "Low-End", "Diagnostics"],
+            UiPage::PerfAdvanced => &["Chunk Loading", "Culling", "Frame Rate", "Optimisations", "Vulkan Optimisations", "Render Paths"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
@@ -172,7 +187,15 @@ impl UiPage {
 
     /// Whether rows of this page may carry a [`Cost`] tag: only the graphics and performance pages.
     pub const fn has_costs(self) -> bool {
-        matches!(self, UiPage::Graphics | UiPage::Performance)
+        matches!(self, UiPage::Graphics | UiPage::Performance | UiPage::PerfAdvanced)
+    }
+
+    /// The tab that stands for the page: Performance > Advanced is reached from the Performance tab and keeps it marked.
+    pub const fn tab(self) -> UiPage {
+        match self {
+            UiPage::PerfAdvanced => UiPage::Performance,
+            other => other,
+        }
     }
 }
 

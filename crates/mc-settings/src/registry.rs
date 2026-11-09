@@ -40,9 +40,12 @@ pub static PAGES: &[Page] = &[
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
     page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),
-    page(Optimisations, "Optimisations", Some(Performance), "Optimisations..."),
     page(Vulkan, "Vulkan", Some(Performance), "Vulkan..."),
-    page(VulkanOptimisations, "Vulkan Optimisations", Some(Performance), "Vulkan Optimisations..."),
+    // (PERF-ADVANCED: the same-picture options are behind Performance > Advanced Performance; its sub-pages sort them)
+    page(PerfAdvanced, "Advanced Performance", Some(Performance), "Advanced Performance..."),
+    page(Optimisations, "Optimisations", Some(PerfAdvanced), "Optimisations..."),
+    page(PerfCulling, "Culling", Some(PerfAdvanced), "Culling..."),
+    page(VulkanOptimisations, "Vulkan Optimisations", Some(PerfAdvanced), "Vulkan Optimisations..."),
     page(LowEnd, "Low-End", None, "Low-End..."),
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
@@ -372,9 +375,10 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Held and dropped items are built without the thin gaps along their edges.")
         .at(U::Graphics, "Fixes").cost(C::NoCost),
     // ---- Performance ----
-    choice("renderer", Performance, "Renderer", RENDERERS, "gl", Restart)
+    // (VULKAN-DEFAULT, user 2026-11-09: Vulkan is the default; a build without the `vulkan` feature, or a machine without a usable Vulkan 1.2 card, starts OpenGL)
+    choice("renderer", Performance, "Renderer", RENDERERS, "vulkan", Restart)
         .env(&["MC_GFX_RENDERER"])
-        .hint("OpenGL is the original-exact renderer; Vulkan is the fast one and needs a Vulkan 1.2 graphics card.")
+        .hint("Vulkan is the fast renderer and needs a Vulkan 1.2 graphics card (without one the game starts OpenGL); OpenGL is the original-exact one.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .env(&["MC_PERF_LAYER"])
@@ -391,38 +395,38 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CHUNK_SEND_RATE"])
         .hint("Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
-    tog("local_chunks_raw", Performance, "Raw Local Chunks", "on", NextWorld)
+    tog("local_chunks_raw", Optimisations, "Raw Local Chunks", "on", NextWorld)
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
-        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
-    tog("net_decode_thread", Performance, "Network Decode Thread", "on", NextWorld)
+        .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
+    tog("net_decode_thread", Optimisations, "Network Decode Thread", "on", NextWorld)
         .env(&["MC_NET_DECODE_THREAD"])
         .hint("Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    tog("toroidal_window", Performance, "Toroidal Window", "on", Live)
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
+    tog("toroidal_window", Optimisations, "Toroidal Window", "on", Live)
         .env(&["MC_TOROIDAL_WINDOW"])
         .hint("Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running.")
-        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
-    tog("chunk_prep_thread", Performance, "Chunk Prep Thread", "on", NextWorld)
+        .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
+    tog("chunk_prep_thread", Optimisations, "Chunk Prep Thread", "on", NextWorld)
         .env(&["MC_CHUNK_PREP_THREAD"])
         .hint("What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive.")
-        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("mesh_inline_cap", Optimisations, "Mesh Inline Cap", "on", Live)
         .env(&["MC_MESH_INLINE_CAP"])
         .hint("If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain.")
-        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("chunk_apply_cap", Optimisations, "Chunk Apply Cap", "on", Live)
         .env(&["MC_CHUNK_APPLY_CAP"])
         .hint("A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order.")
-        .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("hud_cache", Optimisations, "HUD Cache", "on", Live)
         .env(&["MC_HUD_CACHE"])
         .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    tog("entity_parallel", FrameRate, "Parallel Entities", "off", Live)
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
+    tog("entity_parallel", PerfAdvanced, "Parallel Entities", "off", Live)
         .env(&["MC_ENTITY_PAR"])
         .hint("Worker threads draw the plain mobs in view for the emulator thread; the picture is the same.")
-        .at(U::Performance, "Frame Rate").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
@@ -432,60 +436,60 @@ pub static SETTINGS: &[Setting] = &[
         .gl()
         .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
         .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    Setting::new("occlusion_culling", Optimisations, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
+    Setting::new("occlusion_culling", PerfCulling, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
         .env(&["MC_OCCLUSION_CULLING"])
         .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
-    tog("particle_culling", Optimisations, "Particle Culling", "on", Live)
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
+    tog("particle_culling", PerfCulling, "Particle Culling", "on", Live)
         .env(&["MC_GFX_PARTICLE_CULLING"])
         .hint("Particles wholly outside the view are not built; every frame stays pixel-identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     Setting::new("lazy_animation", Optimisations, "Lazy Animation", Control::Toggle, ByRenderer { gl: "off", vk: "on" }, Live)
         .env(&["MC_GFX_LAZY_ANIMATION", "MC_LAZY_ANIMATION"])
         .hint("An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    tog("region_cull", Optimisations, "Region Culling", "on", Live)
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
+    tog("region_cull", PerfCulling, "Region Culling", "on", Live)
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
-    tog("cull_faces", LowEnd, "Cull Hidden Faces", "on", Live)
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
+    tog("cull_faces", PerfCulling, "Cull Hidden Faces", "on", Live)
         .env(&["MC_GFX_CULL_FACES"])
         .hint("Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
-    tog("entity_graph_cull", Optimisations, "Entity Graph Culling", "on", Live)
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
+    tog("entity_graph_cull", PerfCulling, "Entity Graph Culling", "on", Live)
         .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
         .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     tog("draw_lists", Optimisations, "Draw Lists", "on", Live)
         .env(&["MC_GFX_DRAW_LISTS"])
         .hint("Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical.")
-        .at(U::Performance, "Optimisations").cost(C::SavesTime),
-    tog("section_graph", Optimisations, "Graph Culling", "on", Live)
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
+    tog("section_graph", PerfCulling, "Graph Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_SECTION_GRAPH"])
         .hint("Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
-    tog("section_graph_gl", Optimisations, "Graph Culling", "off", Live)
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
+    tog("section_graph_gl", PerfCulling, "Graph Culling", "off", Live)
         .gl()
         .shown(Shown::With("section_graph"))
         .env(&["MC_GFX_SECTION_GRAPH_GL"])
         .hint("The same with OpenGL, which then no longer makes the original's exact draw calls.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     // ---- Frame Rate ----
     ends(slider("fps_limit", FrameRate, "Max FPS", 10, 260, 10, "", "", Live), Some(End::GameSetting), Some(End::Unlimited))
         .absent()
         .env(&["MC_GFX_FPS_LIMIT"])
         .hint("10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap.")
         .at(U::Performance, "Frame Rate"),
-    choice("frame_limiter", FrameRate, "Frame Limiter", LIMITERS, "smooth", Live)
+    choice("frame_limiter", PerfAdvanced, "Frame Limiter", LIMITERS, "smooth", Live)
         .env(&["MC_GFX_FRAME_LIMITER"])
         .hint("Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep.")
-        .at(U::Performance, "Frame Rate"),
-    choice("limiter_point", FrameRate, "Limiter Point", LIMITER_POINTS, "before_present", Live)
+        .at(U::PerfAdvanced, "Frame Rate"),
+    choice("limiter_point", PerfAdvanced, "Limiter Point", LIMITER_POINTS, "before_present", Live)
         .env(&["MC_GFX_LIMITER_POINT"])
         .hint("Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap.")
-        .at(U::Performance, "Frame Rate"),
+        .at(U::PerfAdvanced, "Frame Rate"),
     ends(slider("background_fps", FrameRate, "Background FPS", 1, 60, 1, " fps", "0", Live), Some(End::Off), None)
         .env(&["MC_BG_FPS"])
         .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times.")
@@ -505,83 +509,83 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CHUNK_AUDIT"])
         .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
-    tog("vk_table_cull", Vulkan, "Table Culling", "on", Live)
+    tog("vk_table_cull", PerfCulling, "Table Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_TABLE_CULL"])
         .hint("The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
-    tog("gpu_culling", VulkanOptimisations, "GPU Culling", "on", Live)
+    tog("gpu_culling", PerfCulling, "GPU Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_GPU_CULLING"])
         .hint("The terrain's frustum and facing tests run in a compute shader.")
-        .at(U::Performance, "Culling").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     tog("vk_gpu_translucent", VulkanOptimisations, "GPU Translucent", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_TRANSLUCENT"])
         .hint("The water, ice and glass pass is made by the compute shader too, in the same near-to-far order.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_opaque_front_to_back", VulkanOptimisations, "Near-to-Far Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
         .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", "off", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
         .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("vk_gpu_occlusion", Optimisations, "GPU Occlusion Culling", "on", Live)
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
+    tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_OCCLUSION"])
         .hint("Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_VERTEX_PALETTE"])
         .hint("Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("entity_indirect", VulkanOptimisations, "Indirect Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_ENTITY_INDIRECT"])
         .hint("A batch of mobs, items and item frames is one indirect draw instead of one per mesh.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("emu_thread", VulkanOptimisations, "Emulator Thread", "on", Live)
         .vk()
         .env(&["MC_GFX_EMU_THREAD"])
         .hint("The GL emulator's work runs on a worker thread while the main thread goes on to the next frame.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_native_model_walk", VulkanOptimisations, "Native Model Walk", "on", Live)
         .vk()
         .needs("emu_thread")
         .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
         .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_dry_entities_sink", VulkanOptimisations, "Cheap Hidden Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])
         .hint("A mob hidden behind terrain passes only what it changes on to the emulator, in one command.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_cached_clouds", VulkanOptimisations, "Cached Clouds", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_CACHED_CLOUDS"])
         .hint("The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_sky_after_opaque", VulkanOptimisations, "Sky After Terrain", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_SKY_AFTER_OPAQUE"])
         .hint("The sky is drawn after the terrain, only where it is visible; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_early_alpha", VulkanOptimisations, "Early Alpha", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
         .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("be_cheap_culling", Vulkan, "Cheap Culling", "on", Live)
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
+    tog("be_cheap_culling", PerfCulling, "Cheap Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_BE_CHEAP_CULLING"])
         .hint("Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same.")
-        .at(U::Performance, "Vulkan Optimisations").cost(C::SavesTime),
+        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
         .env(&["MC_CULL_LEAVES"])
@@ -1252,32 +1256,32 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .env(&["MC_GFX_TERRAIN_PATH"])
         .hint("Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     choice("particle_path", Advanced, "Particles", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_PARTICLE_PATH"])
         .hint("Native draws particles as instanced billboards; Emulated goes through the GL emulator.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     choice("entity_path", Advanced, "Entities", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_ENTITY_PATH"])
         .hint("Native draws model parts as instances of device meshes; Emulated uses one display list per part.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     choice("gui_path", Advanced, "GUI and Text", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_GUI_PATH"])
         .hint("Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     choice("sky_path", Advanced, "Sky", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_SKY_PATH"])
         .hint("Native draws the sky's display lists as a few draws; Emulated draws one per tile.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     choice("item_path", Advanced, "Items", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_ITEM_PATH"])
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them.")
-        .at(U::Performance, "Render Paths"),
+        .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
         .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks.")

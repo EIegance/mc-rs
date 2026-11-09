@@ -146,8 +146,13 @@ impl ExtStore {
         if let Some(v) = self.map.get(s.key) {
             return Some(v.clone());
         }
-        let named_vulkan = file::renderers(&self.map, true).0;
-        s.default_value(named_vulkan, if self.build.found { self.build.perf_layer } else { true }).map(str::to_string)
+        // (VULKAN-DEFAULT: a file that names no renderer has Vulkan; a client found without it starts OpenGL, so the defaults and the Renderer row say gl)
+        let vulkan_client = self.build.vulkan || !self.build.found;
+        let runs_vulkan = file::renderers(&self.map, vulkan_client).1;
+        if s.key == "renderer" {
+            return Some(if runs_vulkan { "vulkan" } else { "gl" }.to_string());
+        }
+        s.default_value(runs_vulkan, if self.build.found { self.build.perf_layer } else { true }).map(str::to_string)
     }
 
     /// Whether a toggle key is on (its word, else its default).

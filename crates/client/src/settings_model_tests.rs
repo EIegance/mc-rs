@@ -1,7 +1,7 @@
 //! SET-3 / SET-UI: the big pages against the registry, search, Defaults, the greyed / hidden rules, the descriptions, the controls.
 
 use super::*;
-use mc_settings::{setting, PAGES};
+use mc_settings::{setting, PAGES, SEARCH_PAGES};
 
 const NO_VULKAN: Env = Env { vulkan_built: false, vulkan_running: false, perf_layer_build: true };
 const OPENGL_RUNS: Env = Env { vulkan_built: true, vulkan_running: false, perf_layer_build: true };
@@ -16,7 +16,7 @@ fn row(key: &str) -> &'static Setting {
 fn the_six_pages_and_the_sound_window_list_every_visible_row_once() {
     for env in ENVS {
         let mut keys = Vec::new();
-        for p in UI_PAGES.into_iter().chain([UiPage::Sounds]) {
+        for p in SEARCH_PAGES.into_iter().chain([UiPage::Sounds]) {
             let rows = ui_rows(p, env);
             assert!(!rows.is_empty(), "{p:?} is empty in {env:?}");
             for s in rows {
@@ -35,7 +35,7 @@ fn the_six_pages_and_the_sound_window_list_every_visible_row_once() {
 #[test]
 fn the_dedicated_servers_rows_are_not_in_the_game() {
     for env in ENVS {
-        assert!(UI_PAGES.iter().flat_map(|p| ui_rows(*p, env)).all(|s| s.side != mc_settings::Side::Dedicated));
+        assert!(SEARCH_PAGES.iter().flat_map(|p| ui_rows(*p, env)).all(|s| s.side != mc_settings::Side::Dedicated));
         assert!(search("cap", env).iter().all(|s| s.side != mc_settings::Side::Dedicated));
     }
 }
@@ -60,7 +60,7 @@ fn the_rows_of_the_vulkan_renderer_are_hidden_without_it_and_greyed_while_opengl
     // a page keeps its rows without Vulkan, the Vulkan rows are gone from it
     assert!(ui_rows(UiPage::Performance, NO_VULKAN).len() < ui_rows(UiPage::Performance, OPENGL_RUNS).len());
     assert!(ui_rows(UiPage::Performance, NO_VULKAN).iter().any(|s| s.key == "perf_layer"));
-    assert!(!ui_rows(UiPage::Performance, NO_VULKAN).iter().any(|s| s.key == "gpu_culling") && ui_rows(UiPage::Performance, OPENGL_RUNS).iter().any(|s| s.key == "gpu_culling"));
+    assert!(!ui_rows(UiPage::PerfAdvanced, NO_VULKAN).iter().any(|s| s.key == "gpu_culling") && ui_rows(UiPage::PerfAdvanced, OPENGL_RUNS).iter().any(|s| s.key == "gpu_culling"));
     // a row for both renderers is never greyed for the renderer
     for key in ["particle_culling", "frame_limiter", "sky", "renderer"] {
         assert!(!wrong_renderer(row(key), OPENGL_RUNS) && !wrong_renderer(row(key), VULKAN_RUNS), "{key}");
@@ -101,15 +101,16 @@ fn restart_and_next_world_lines_name_the_rows_shown_only() {
     assert_eq!(status_lines(&world, VULKAN_RUNS, &[], &["simulation_distance", "share_skin"]), ["Applies to the next world: Simulation"]);
     assert!(status_lines(&play, VULKAN_RUNS, &[], &[]).is_empty());
     // (the pair's button names the running renderer's key)
-    assert_eq!(status_lines(&perf, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
-    assert!(status_lines(&perf, VULKAN_RUNS, &["section_graph_gl"], &[]).is_empty(), "the Vulkan key is not changed");
+    let advanced = ui_rows(UiPage::PerfAdvanced, VULKAN_RUNS);
+    assert_eq!(status_lines(&advanced, OPENGL_RUNS, &["section_graph_gl"], &[]), ["Restart to apply: Graph Culling"]);
+    assert!(status_lines(&advanced, VULKAN_RUNS, &["section_graph_gl"], &[]).is_empty(), "the Vulkan key is not changed");
 }
 
 #[test]
 fn every_visible_row_has_a_description_a_tag_only_on_graphics_and_performance() {
     for env in ENVS {
         let v = Values::defaults(env);
-        for p in UI_PAGES {
+        for p in SEARCH_PAGES {
             for s in ui_rows(p, env) {
                 assert!(!description(s, env, &v).is_empty(), "{}", s.key);
                 assert!(s.cost.is_none() || p.has_costs(), "{}", s.key);
@@ -133,7 +134,7 @@ fn search_matches_label_and_description_across_the_pages() {
     assert!(keys("line fishing", VULKAN_RUNS).contains(&"rod_fix") && !keys("fishing zoom", VULKAN_RUNS).contains(&"rod_fix"));
     // across the pages, in the order of the pages (Music & Sounds is a window of its own, so "sound" finds the big pages' rows only)
     let hits = search("sound", VULKAN_RUNS);
-    assert!(!hits.is_empty() && hits.iter().all(|s| s.ui != UiPage::Sounds) && hits.windows(2).all(|w| UI_PAGES.iter().position(|p| *p == w[0].ui) <= UI_PAGES.iter().position(|p| *p == w[1].ui)));
+    assert!(!hits.is_empty() && hits.iter().all(|s| s.ui != UiPage::Sounds) && hits.windows(2).all(|w| SEARCH_PAGES.iter().position(|p| *p == w[0].ui) <= SEARCH_PAGES.iter().position(|p| *p == w[1].ui)));
     // an empty query matches nothing, a query nothing has matches nothing
     assert!(search("", VULKAN_RUNS).is_empty() && search("   ", VULKAN_RUNS).is_empty() && search("qqqzzz", VULKAN_RUNS).is_empty());
     // the Vulkan rows are not found in a build without Vulkan
@@ -187,7 +188,7 @@ fn defaults_resets_the_rows_of_its_page_and_nothing_else() {
         for &s in &all {
             start.apply(s, &changed(s, env), env);
         }
-        for p in UI_PAGES {
+        for p in SEARCH_PAGES {
             let rows = ui_rows(p, env);
             let edits = reset_edits(&rows, env);
             let page_keys: Vec<&str> = edits.iter().map(|(s, _)| s.key).collect();
@@ -217,7 +218,7 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     for (env, lazy) in [(OPENGL_RUNS, "off"), (VULKAN_RUNS, "on")] {
         let mut v = Values::defaults(env);
         v.apply(row("lazy_animation"), &Edit::Set(if lazy == "on" { "off" } else { "on" }.into()), env);
-        for (s, e) in reset_edits(&ui_rows(UiPage::Performance, env), env) {
+        for (s, e) in reset_edits(&ui_rows(UiPage::PerfAdvanced, env), env) {
             v.apply(s, &e, env);
         }
         assert_eq!(v.get("lazy_animation"), Some(lazy), "{env:?}");
@@ -225,7 +226,7 @@ fn defaults_follow_the_running_renderer_and_the_build() {
     let faithful = Env { perf_layer_build: false, ..OPENGL_RUNS };
     let mut v = Values::defaults(faithful);
     v.apply(row("occlusion_culling"), &Edit::Set("on".into()), faithful);
-    for (s, e) in reset_edits(&ui_rows(UiPage::Performance, faithful), faithful) {
+    for (s, e) in reset_edits(&ui_rows(UiPage::PerfAdvanced, faithful), faithful) {
         v.apply(s, &e, faithful);
     }
     assert_eq!(v.get("occlusion_culling"), Some("off"));
@@ -247,7 +248,7 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     let graphics: Vec<&str> = ui_rows(UiPage::Graphics, OPENGL_RUNS).iter().map(|s| s.key).collect();
     assert_eq!(graphics.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
     assert_eq!(graphics.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
-    assert_eq!(ui_rows(UiPage::Performance, OPENGL_RUNS).iter().filter(|s| s.key.starts_with("section_graph")).count(), 1);
+    assert_eq!(ui_rows(UiPage::PerfAdvanced, OPENGL_RUNS).iter().filter(|s| s.key.starts_with("section_graph")).count(), 1);
     // the range is the running renderer's: 2 to 32 with Vulkan, 2 to 16 with OpenGL; the left notch removes the key
     let v = Values::defaults(VULKAN_RUNS);
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: Game Setting");
@@ -386,4 +387,34 @@ fn page_names_for_open() {
     }
     assert_eq!(parse_page("server"), None);
     assert_eq!(parse_page("nope"), None);
+}
+
+/// PERF-ADVANCED: the Advanced page is `UiPage::PerfAdvanced`: the old Optimisations / Culling / Vulkan pages open it, a search finds its rows, and its
+/// Defaults reset its rows only (Parallel Entities back to off, the renderer row untouched).
+#[test]
+fn the_advanced_page_is_found_by_its_old_names_by_search_and_resets_its_own_rows() {
+    assert_eq!(place_of(PageId::PerfAdvanced).map(|(p, _)| p), Some(UiPage::PerfAdvanced));
+    for id in [PageId::Optimisations, PageId::PerfCulling, PageId::VulkanOptimisations, PageId::Advanced] {
+        assert_eq!(place_of(id).map(|(p, _)| p), Some(UiPage::PerfAdvanced), "{id:?}");
+    }
+    assert_eq!(place_of(PageId::Performance).map(|(p, _)| p), Some(UiPage::Performance));
+    assert_eq!(place_of(PageId::Vulkan).map(|(p, _)| p), Some(UiPage::Performance));
+    assert_eq!(parse_page("culling"), Some(PageId::PerfCulling));
+    assert_eq!(parse_page("optimisations"), Some(PageId::Optimisations));
+    assert_eq!(parse_page("advanced performance"), Some(PageId::PerfAdvanced));
+    assert_eq!(parse_page("perfadvanced"), Some(PageId::PerfAdvanced));
+    for env in ENVS {
+        let hit = search("occlusion", env);
+        assert!(hit.iter().any(|s| s.key == "occlusion_culling" && s.ui == UiPage::PerfAdvanced), "{env:?}");
+        let rows = ui_rows(UiPage::PerfAdvanced, env);
+        assert!(rows.iter().any(|s| s.key == "entity_parallel") && !rows.iter().any(|s| s.key == "renderer"));
+        let mut v = Values::defaults(env);
+        v.apply(row("entity_parallel"), &Edit::Set("on".into()), env);
+        v.apply(row("renderer"), &Edit::Set("gl".into()), env);
+        for (s, e) in reset_edits(&rows, env) {
+            v.apply(s, &e, env);
+        }
+        assert_eq!(v.get("entity_parallel"), Some("off"), "stays off by default: it was measured slower");
+        assert_eq!(v.get("renderer"), Some("gl"), "the Performance page's row is not reset by the Advanced page");
+    }
 }

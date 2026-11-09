@@ -87,7 +87,7 @@ fn tab_labels_use_the_short_form_only_when_the_title_does_not_fit() {
 fn the_sections_follow_the_categories_and_a_search_names_the_page() {
     for env in ENVS {
         let v = Values::defaults(env);
-        for p in UI_PAGES {
+        for p in mc_settings::SEARCH_PAGES {
             let rows = model::ui_rows(p, env);
             let sections = sections_of(&rows, false, env, &v);
             let headers: Vec<&str> = sections.iter().map(|s| s.header.as_str()).collect();
@@ -114,7 +114,7 @@ fn every_page_lays_out_in_rows_that_fit_their_text_and_scrolls_to_its_end() {
         let v = Values::defaults(env);
         for (w, h) in SIZES {
             let g = layout::geometry(w, h);
-            for p in UI_PAGES {
+            for p in mc_settings::SEARCH_PAGES {
                 let rows = model::ui_rows(p, env);
                 let l = layout::build(&g, &sections_of(&rows, false, env, &v), &measure);
                 // every row once, in order, below each other without a gap or overlap
@@ -195,10 +195,10 @@ fn the_cost_tags_are_green_yellow_and_red() {
 
 #[test]
 fn the_ids_do_not_clash_with_the_games_options_or_each_other() {
-    for id in [DONE, DEFAULTS, TAB_ID, TAB_ID + 5, ITEM_ID, ITEM_ID + SETTINGS.len() as i32] {
+    for id in [DONE, DEFAULTS, ADVANCED, TAB_ID, TAB_ID + 5, ITEM_ID, ITEM_ID + SETTINGS.len() as i32] {
         assert!(Opt::by_id(id).is_none(), "{id} is an option's id");
     }
-    const { assert!(DONE != DEFAULTS && DEFAULTS < TAB_ID && TAB_ID + 6 <= ITEM_ID) };
+    const { assert!(DONE != DEFAULTS && DEFAULTS < TAB_ID && ADVANCED > DEFAULTS && ADVANCED < TAB_ID && TAB_ID + 6 <= ITEM_ID) };
     // (a list of every setting still ends before the id of the reset question)
     assert!(ITEM_ID + (SETTINGS.len() as i32) < RESET_ID);
 }
@@ -217,7 +217,8 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_row() {
     assert!(SETTINGS.iter().find(|s| s.key == "fog_curve").unwrap().accepts(v.get("fog_curve").unwrap()));
     // the game's defaults are the registry's (SET-1 pins it for the typed options; here for the words the screens read), the Backports switches
     // included: on when the file says nothing
-    let env = Env { vulkan_built: true, vulkan_running: false, perf_layer_build: cfg!(feature = "perf-layer") };
+    // (the renderer a file with no key gets: Vulkan where the build has it)
+    let env = Env { vulkan_built: true, vulkan_running: gfx_options::default_renderer() == "vulkan", perf_layer_build: cfg!(feature = "perf-layer") };
     for s in SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Dedicated && s.key != "option_hints") {
         assert_eq!(v.get(s.key), s.default_value(env.vulkan_running, env.perf_layer_build), "default of {}", s.key);
     }
@@ -226,8 +227,8 @@ fn the_snapshot_has_a_word_the_registry_accepts_for_every_row() {
 #[test]
 fn every_screen_can_be_opened_by_name() {
     assert!(SettingsScreen::named("").is_some() && SettingsScreen::named("hub").is_some() && SettingsScreen::named("curve").is_some());
-    // the six pages by title, any case
-    for p in UI_PAGES {
+    // the six pages by title, any case, and the Advanced page of Performance
+    for p in mc_settings::SEARCH_PAGES {
         assert!(SettingsScreen::named(p.title()).is_some(), "{}", p.title());
         assert!(SettingsScreen::named(&p.title().to_ascii_uppercase()).is_some());
     }
@@ -246,4 +247,30 @@ fn a_named_page_is_the_page_and_the_jump_the_old_pages_category() {
     let hub = SettingsScreen::page(UiPage::Gameplay);
     assert_eq!((hub.page, hub.jump), (UiPage::Gameplay, None));
     assert!(!hub.searching());
+}
+
+/// PERF-ADVANCED: the bottom row of the Performance page and of its Advanced page is three buttons (Defaults, Advanced... / Performance, Done) that fit the
+/// 310 px of the row of two and do not overlap, in every window.
+#[test]
+fn the_row_of_three_of_the_performance_pages_fits_where_the_row_of_two_does() {
+    for (w, h) in SIZES {
+        let g = layout::geometry(w, h);
+        let row = g.bottom_row3();
+        let (d, done) = g.bottom_row(true);
+        let (d, done) = (d.unwrap(), done);
+        assert_eq!((row[0].0, row[2].0 + row[2].2), (d.0, done.0 + done.2), "{w}x{h}: the same width as the row of two");
+        for i in 0..3 {
+            let (x, y, bw) = row[i];
+            assert!(x >= 0 && x + bw <= w && y == g.bottom_y && bw >= 100, "{w}x{h}: {row:?}");
+            if i > 0 {
+                assert!(row[i - 1].0 + row[i - 1].2 < x, "{w}x{h}: {row:?} overlap");
+            }
+        }
+    }
+    // the Advanced page opens by name and by its old pages' names, on the Performance tab
+    assert_eq!(SettingsScreen::page(UiPage::PerfAdvanced).page.tab(), UiPage::Performance);
+    for name in ["advanced performance", "advanced", "culling", "optimisations", "vulkan optimisations"] {
+        assert!(SettingsScreen::named(name).is_some(), "{name}");
+    }
+    assert_eq!(super::page_index(UiPage::PerfAdvanced), super::page_index(UiPage::Performance));
 }

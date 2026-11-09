@@ -257,6 +257,12 @@ impl TitleScreen {
         let copyright = "Copyright Mojang AB. Do not distribute!";
         let cw = ctx.font.width(copyright);
         gui::draw_string(ctx, copyright, self.width - cw - 2, self.height - 10, 16777215);
+        // (VULKAN-DEFAULT: the game started on OpenGL because the Vulkan renderer could not; said where the player looks first)
+        if let Some(note) = crate::gfx_options::fallback_note() {
+            for (i, line) in crate::options_screens::wrap(&ctx.font, &note, self.width - 8).iter().take(3).enumerate() {
+                gui::draw_centered_string(ctx, line, self.width / 2, 1 + 10 * i as i32, 16755200);
+            }
+        }
         // Screen.render: the buttons
         let mut buttons = std::mem::take(&mut self.buttons);
         for b in buttons.iter_mut() {

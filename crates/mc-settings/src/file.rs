@@ -98,10 +98,14 @@ pub fn is_default(setting: &Setting, value: &str, vulkan: bool, perf_layer_build
     setting.default_value(vulkan, perf_layer_build).is_some_and(|d| same_value(setting, value, d))
 }
 
-/// Whether the file names the Vulkan renderer (the defaults of `rod_fix` and `lazy_animation` follow the renderer), and whether the build that
-/// reads it runs it (`vulkan_build`: a build without the Vulkan renderer starts `gl` whatever the file says).
+/// Whether the file's renderer is Vulkan (the defaults of `rod_fix` and `lazy_animation` follow the renderer), and whether the build that reads it
+/// runs it (`vulkan_build`: a build without the Vulkan renderer starts `gl` whatever the file says). A file that never named a renderer has the
+/// registry's default (Vulkan since 2026-11-09); an explicit `gl` is not the default, so the store writes it.
 pub fn renderers(file: &HashMap<String, String>, vulkan_build: bool) -> (bool, bool) {
-    let named = file.get("renderer").is_some_and(|v| v.trim().eq_ignore_ascii_case("vulkan"));
+    let named = match file.get("renderer") {
+        Some(v) => v.trim().eq_ignore_ascii_case("vulkan"),
+        None => crate::setting("renderer").and_then(|s| s.default_value(false, false)) == Some("vulkan"),
+    };
     (named, named && vulkan_build)
 }
 
@@ -233,7 +237,9 @@ mod tests {
     #[test]
     fn a_default_that_follows_the_renderer_is_dropped_only_where_the_reading_build_agrees() {
         let m = map(&[("renderer", "vulkan"), ("rod_fix", "on")]);
-        assert!(text_of(&m, true, &rule).contains("renderer=vulkan\n") && !text_of(&m, true, &rule).contains("rod_fix"));
+        // (Vulkan is the default renderer: not listed; an explicit gl is)
+        assert!(!text_of(&m, true, &rule).contains("renderer") && !text_of(&m, true, &rule).contains("rod_fix"));
+        assert!(text_of(&map(&[("renderer", "gl")]), true, &rule).contains("renderer=gl\n"));
         // a build without Vulkan starts OpenGL, where `on` is not the default
         assert!(text_of(&m, false, &rule).contains("rod_fix=on"));
         assert_eq!(renderers(&m, true), (true, true));
