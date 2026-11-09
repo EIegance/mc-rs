@@ -287,8 +287,10 @@ pub struct Ctx {
     /// A world is open (screens draw the dark gradient instead of the dirt background).
     pub in_world: bool,
     pub world_hardcore: bool,
-    /// `Mouse.isButtonDown(0)`.
+    /// `Mouse.isButtonDown(0)` for the game: a press that lands on a screen is never held here (GUI-CLICK-LEAK).
     pub mouse_down: bool,
+    /// `Mouse.isButtonDown(0)` as a screen reads it (`GuiSlot`'s lists, scroll bars, sliders, drags): the button itself, whatever is open.
+    pub ui_mouse_down: bool,
     /// `Mouse.isButtonDown(1)` (holding food eats it).
     pub mouse_right: bool,
     /// `Mouse.isButtonDown(2)`: held, the orbit camera (ORBIT-CAM) turns round the player.
@@ -2337,6 +2339,7 @@ impl App {
                     let (hold, click) = m.split_once(',').unwrap_or((m, "0"));
                     if let Some(ctx) = self.ctx.as_mut() {
                         ctx.mouse_down = hold == "1";
+                        ctx.ui_mouse_down = ctx.mouse_down;
                     }
                     // (the click is an input like the window's: the next tick picks first, then runs it)
                     if click == "1" {
@@ -2349,11 +2352,13 @@ impl App {
             "leftdown" => {
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.mouse_down = true;
+                    ctx.ui_mouse_down = true;
                 }
             }
             "leftup" => {
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.mouse_down = false;
+                    ctx.ui_mouse_down = false;
                 }
             }
             // rightdown / rightup: the right mouse button is held / let go (eating, drinking, a drawn bow)
@@ -4829,6 +4834,7 @@ impl ApplicationHandler for App {
             in_world: false,
             world_hardcore: false,
             mouse_down: false,
+            ui_mouse_down: false,
             mouse_right: false,
             mouse_middle: false,
             respawn: false,
@@ -4894,6 +4900,7 @@ impl ApplicationHandler for App {
                 if b == 0 {
                     if let Some(ctx) = self.ctx.as_mut() {
                         ctx.mouse_down = held;
+                        ctx.ui_mouse_down = pressed;
                     }
                 }
                 if b == 1 {

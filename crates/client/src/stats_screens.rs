@@ -95,7 +95,7 @@ impl AchievementsScreen {
     /// The part of `render` that moves the map with the mouse (a press inside the window drags it).
     fn drag(&mut self, ctx: &Ctx, mouse_x: i32, mouse_y: i32) {
         let (min_c, min_r, max_c, max_r) = scroll_limits();
-        if ctx.mouse_down {
+        if ctx.ui_mouse_down {
             let var4 = (self.base.width - self.icon_width) / 2;
             let var5 = (self.base.height - self.icon_height) / 2;
             let var6 = var4 + 8;
@@ -667,7 +667,7 @@ impl StatsScreen {
         let content = count as i32 * 20 + 20;
         let _ = l.list.input(ctx, mouse_x, mouse_y, count, content);
         // (`renderHeader` forgets the pressed icon when the button is up)
-        if !ctx.mouse_down {
+        if !ctx.ui_mouse_down {
             l.st.clicked_icon = -1;
         }
         if let Some((x, _y)) = l.list.header_click.take() {

@@ -911,7 +911,7 @@ impl Screen for CreativeScreen {
                 self.scroll_items(self.scroll_position);
             }
         }
-        let down = ctx.mouse_down;
+        let down = ctx.ui_mouse_down;
         let (x0, y0) = (self.st.x + 175, self.st.y + 18);
         let (x1, y1) = (x0 + 14, y0 + 112);
         if !self.is_mouse_button_down && down && mouse_x >= x0 && mouse_y >= y0 && mouse_x < x1 && mouse_y < y1 {

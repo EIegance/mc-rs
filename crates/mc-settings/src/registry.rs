@@ -509,7 +509,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CHUNK_AUDIT"])
         .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
-    tog("vk_table_cull", PerfCulling, "Table Culling", "on", Live)
+    tog("vk_table_cull", PerfCulling, "Table Culling", "off", Live)
         .vk()
         .env(&["MC_GFX_VK_TABLE_CULL"])
         .hint("The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same.")
