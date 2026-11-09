@@ -1496,6 +1496,14 @@ impl Remote {
                     Err(e) => self.note(e),
                 }
             }
+            249 if self.proto2.is_some() => {
+                let p: mc_net::proto2::BandLight = raw.parse();
+                match chunks::apply_band_light(world, &p) {
+                    Ok(chunks::ChunkEvent::Bands(x, z, mask)) => ev.push(Event::BandsLoaded(x, z, mask)),
+                    Ok(_) => {}
+                    Err(e) => self.note(e),
+                }
+            }
             241 if self.proto2.is_some() => {
                 let p: mc_net::proto2::BandUnload = raw.parse();
                 if let chunks::ChunkEvent::Bands(x, z, mask) = chunks::apply_band_unload(world, &p) {

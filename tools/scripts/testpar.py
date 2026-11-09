@@ -58,8 +58,9 @@ RESERVE_MB = 3000  # free physical memory kept before starting another test
 # hard wall-clock limit per test process, seconds (a test that runs past it is killed with its process tree)
 TEST_TIMEOUT_S = {"release": 600, "checked": 1200}
 # the long tests by name (substring of "package/binary::test"): the soaks ~560 s checked, ~520 s release, when run alone;
-# the client's mesh_bench tests (level_slice, light_cache, fluid_cache ...) 250-500 s alone, past 600 s under load
-LONG_TEST_TIMEOUT_S = [("soak", 2400), ("mesh_bench::", 1500)]  # (spawnprot: 8 s since its per-tick scans were indexed, T9)
+# the client's mesh_bench tests (level_slice, light_cache, fluid_cache ...) 250-500 s alone, past 600 s under load; the doctests job
+# (each doctest is compiled) passed 600 s twice on the gcp VM at load 80-110 (2026-11-08)
+LONG_TEST_TIMEOUT_S = [("soak", 2400), ("mesh_bench::", 1500), ("doctests", 1800)]  # (spawnprot: 8 s since its per-tick scans were indexed, T9)
 
 
 def timeout_for(name, profile, override=None):

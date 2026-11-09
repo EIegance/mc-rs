@@ -166,6 +166,35 @@ fn band_sections_round_trip_with_light_and_the_add_array() {
 }
 
 #[test]
+fn band_light_round_trips_and_carries_no_blocks() {
+    for has_sky in [true, false] {
+        let a = some_section(-3, 1, false, has_sky);
+        let b = some_section(17, 2, true, has_sky);
+        let p = BandLight::build(7, -2, &[(-3, &a), (17, &b)], has_sky);
+        let (bytes, back) = round_trip(&p);
+        assert_eq!(p.dump(), back.dump());
+        let mut again = BandLight::default();
+        again.read(&mut In::new(&bytes)).unwrap();
+        let got = again.light().unwrap();
+        assert_eq!(got.iter().map(|(sy, _, _)| *sy).collect::<Vec<_>>(), vec![-3, 17]);
+        for ((_, block, sky), want) in got.iter().zip([&a, &b]) {
+            assert_eq!(block, &want.block_light);
+            assert_eq!(sky, &want.sky_light);
+        }
+        // the packet is the light only: much shorter than the same sections whole
+        assert!(p.raw_len < BandSections::build(7, -2, &[(-3, &a), (17, &b)], has_sky).raw_len);
+    }
+    let core = some_section(5, 1, false, true);
+    assert!(BandLight::build(0, 0, &[(5, &core)], true).light().is_err(), "section 5 is the core band's");
+    let s = some_section(-1, 1, false, true);
+    assert!(BandLight::build(0, 0, &[(-1, &s), (-1, &s)], true).light().is_err(), "a repeat");
+    let mut cut = BandLight::build(0, 0, &[(-1, &s)], true);
+    cut.raw_len -= 1;
+    assert!(cut.light().is_err(), "data cut short");
+    assert!(BandLight::build(0, 0, &[], true).light().unwrap().is_empty());
+}
+
+#[test]
 fn unload_round_trips() {
     assert_same(&BandUnload { chunk_x: 4, chunk_z: -4, sections: vec![-8, -1, 16, 31] });
     assert_same(&BandUnload::default());
@@ -186,11 +215,11 @@ fn the_v1_packets_keep_their_bytes_and_the_v2_ids_are_registered() {
     let mut o = Out::new();
     WorldEvent { event: 2001, data: 1, x: 1, y: 64, z: 2, global: false }.write(&mut o).unwrap();
     assert_eq!(o.buf.len(), 18);
-    for id in 240..=247u8 {
+    for id in (240..=247u8).chain([249]) {
         assert_eq!(crate::create(id).expect("registered").id(), id);
     }
     // (248 is the voice chat's `VoiceFrame`, not a proto2 packet)
-    assert!(crate::create(249).is_none() && crate::create(239).is_none());
+    assert!(crate::create(239).is_none());
 }
 
 /// The packets whose y already has the range (doubles, fixed-point ints, relative bytes) need no v2 version: they carry y 300 and y -50 as they are.

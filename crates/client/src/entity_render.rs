@@ -644,6 +644,7 @@ fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
         #[cfg(feature = "vulkan")]
         if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
             let frame = crate::flight::frame_number();
+            crate::flight::detail_posted();
             emu.post_pure(|| 0, move |i| {
                 let on = |cap: u32| i.c_is_enabled(cap);
                 let get = |pname: u32| i.c_get(pname).unwrap_or_default();

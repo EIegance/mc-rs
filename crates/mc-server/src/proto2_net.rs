@@ -392,8 +392,22 @@ impl Net {
         }
     }
 
+    /// DEEP-BLOCK-LAG: the light alone of band sections of a column the player holds (`BandLight`). The sections' blocks are not sent: the player's own
+    /// placed / broken blocks (and every change still on its way) are newer than the server's state at this tick, and a whole section would put them back.
+    pub(crate) fn send_band_light(&mut self, world: &mut World, idx: usize, col: (i32, i32), list: &[i32]) {
+        let tick = self.ticks;
+        let Some(chunk) = world.chunk(col.0, col.1) else { return };
+        let secs: Vec<(i32, &mc_core::chunk::Section)> = list.iter().filter_map(|&sy| chunk.section_at(sy << 4).map(|s| (sy, s))).collect();
+        if secs.is_empty() {
+            return;
+        }
+        assert!(secs.len() <= p2::MAX_SECTIONS);
+        let pkt = p2::BandLight::build(col.0, col.1, &secs, world.has_sky_light);
+        self.send(idx, tick, &pkt);
+    }
+
     /// WG-D5b: the band sections whose light was written this tick (a torch, a roof over the high band's sky, the light that spilled across a
-    /// section edge) go whole to the players that have them. The client relights a block change itself, but it cannot know the light of a
+    /// section edge) go (as `BandLight`, the light alone) to the players that have them. The client relights a block change itself, but it cannot know the light of a
     /// section it lacks or of one next to a section that arrived with the change, so the server's values are the truth. Players that
     /// do not have a section yet get it with the window pass (an air section that carries light counts as existing). Called once a tick
     /// after the block changes went out; with no v2 player the record is dropped.
@@ -426,7 +440,7 @@ impl Net {
                 }
                 let have: Vec<i32> = sections.iter().copied().filter(|&sy| self.players[idx].v2.has_section(col, sy)).collect();
                 if !have.is_empty() {
-                    self.send_band_sections(world, idx, col, &have);
+                    self.send_band_light(world, idx, col, &have);
                 }
             }
         }

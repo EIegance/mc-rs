@@ -23,11 +23,19 @@ use mc_core::level::NewLevel;
 use mc_net::{In, NetError};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The packets held back by a simulated link delay ([`MemoryPipe::set_lag`]).
+#[derive(Default)]
+struct Lag {
+    clock: u64,
+    up: VecDeque<(u64, Vec<u8>)>,
+    down: VecDeque<(u64, Vec<u8>)>,
 }
 
 #[derive(Default)]
@@ -41,6 +49,9 @@ struct Shared {
     exact_use: Mutex<VecDeque<[f32; 3]>>,
     /// What the server sent, in order.
     to_client: Mutex<VecDeque<Vec<u8>>>,
+    /// Test harness (DEEP-BLOCK-LAG): a simulated link delay in ticks each way (0 = the pipe hands over at once, the shipped behaviour).
+    lag_ticks: AtomicU32,
+    lag: Mutex<Lag>,
     /// `IntegratedConnectionListener.setConnection(connection, name)`: a login waiting for the next tick's connection phase.
     login: Mutex<Option<String>>,
     /// `LocalConnection.paused` of the client's end: set by the client's game loop, read by the server thread.
@@ -95,7 +106,36 @@ impl MemoryPipe {
     /// Client: sends packets (whole packets, each the id then the body).
     pub fn send(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() {
+            let ticks = self.0.lag_ticks.load(Ordering::Relaxed);
+            if ticks > 0 {
+                let mut lag = lock(&self.0.lag);
+                let due = lag.clock + u64::from(ticks);
+                lag.up.push_back((due, bytes));
+                return;
+            }
             lock(&self.0.to_server).push_back(bytes);
+        }
+    }
+
+    /// Test harness: delays every packet by `ticks` ticks each way (a ping of `2 * ticks` ticks; 0 = none). Call [`MemoryPipe::lag_step`] once a tick.
+    #[doc(hidden)]
+    pub fn set_lag(&self, ticks: u32) {
+        self.0.lag_ticks.store(ticks, Ordering::Relaxed);
+    }
+
+    /// Test harness: one tick passes on the delayed link; what is due is handed over (in order).
+    #[doc(hidden)]
+    pub fn lag_step(&self) {
+        let mut lag = lock(&self.0.lag);
+        lag.clock += 1;
+        let now = lag.clock;
+        while lag.up.front().is_some_and(|(d, _)| *d <= now) {
+            let (_, b) = lag.up.pop_front().expect("checked");
+            lock(&self.0.to_server).push_back(b);
+        }
+        while lag.down.front().is_some_and(|(d, _)| *d <= now) {
+            let (_, b) = lag.down.pop_front().expect("checked");
+            lock(&self.0.to_client).push_back(b);
         }
     }
 
@@ -237,6 +277,13 @@ impl MemoryPipe {
     }
 
     fn push_to_client(&self, bytes: Vec<u8>) {
+        let ticks = self.0.lag_ticks.load(Ordering::Relaxed);
+        if ticks > 0 {
+            let mut lag = lock(&self.0.lag);
+            let due = lag.clock + u64::from(ticks);
+            lag.down.push_back((due, bytes));
+            return;
+        }
         lock(&self.0.to_client).push_back(bytes);
     }
 }
