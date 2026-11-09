@@ -14,7 +14,8 @@ const R: i32 = 14;
 /// A room: stone floor at the row `base - 1` and a stone roof at `base + 15` (no sky: the same light in both worlds), x, z -30..30, the chunks
 /// -5..=5 loaded.
 fn room(base: i32, deep: bool) -> World {
-    let mut w = World::new(true);
+    // (no sky: the same light in both worlds, whatever the vanilla-bounds world's lazy sky light says of the roof)
+    let mut w = World::new(false);
     if deep {
         w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
     }
@@ -119,7 +120,15 @@ fn run(base: i32, deep: bool, ticks: usize, with_player: bool, setup: &dyn Fn(&m
 
 fn assert_same(a: &Run, b: &Run, what: &str) {
     for (t, (ra, rb)) in a.ents.iter().zip(&b.ents).enumerate() {
-        assert_eq!(ra.len(), rb.len(), "{what}: tick {t}: {} entities at vanilla height, {} in the Deep", ra.len(), rb.len());
+        assert_eq!(
+            ra.len(),
+            rb.len(),
+            "{what}: tick {t}: {} entities at vanilla height, {} in the Deep: {:?} against {:?}",
+            ra.len(),
+            rb.len(),
+            ra.iter().map(|e| (e.0, e.1.clone(), e.3)).collect::<Vec<_>>(),
+            rb.iter().map(|e| (e.0, e.1.clone(), e.3)).collect::<Vec<_>>()
+        );
         for (ea, eb) in ra.iter().zip(rb) {
             assert_eq!((ea.0, &ea.1, ea.3), (eb.0, &eb.1, eb.3), "{what}: tick {t}: the entity set differs");
             for k in 0..7 {
@@ -127,10 +136,17 @@ fn assert_same(a: &Run, b: &Run, what: &str) {
             }
         }
     }
+    // (the blocks first, then the light)
+    let solid = |r: &Run| r.cells.iter().filter(|c| c.3 != 0).cloned().collect::<Vec<_>>();
+    let (sa, sb) = (solid(a), solid(b));
+    if sa != sb {
+        let first = sa.iter().zip(&sb).position(|(x, y)| x != y).unwrap_or(sa.len().min(sb.len()));
+        panic!("{what}: the blocks differ ({} at vanilla height, {} in the Deep); the first difference at index {first}: {:?} against {:?}", sa.len(), sb.len(), sa.get(first), sb.get(first));
+    }
     if a.cells != b.cells {
         let first = a.cells.iter().zip(&b.cells).position(|(x, y)| x != y).unwrap_or(a.cells.len().min(b.cells.len()));
         panic!(
-            "{what}: the blocks differ ({} cells at vanilla height, {} in the Deep); the first difference at index {first}: {:?} against {:?}",
+            "{what}: the LIGHT differs ({} cells at vanilla height, {} in the Deep); the first difference at index {first}: {:?} against {:?}",
             a.cells.len(),
             b.cells.len(),
             a.cells.get(first),
