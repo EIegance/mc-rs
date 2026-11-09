@@ -961,7 +961,7 @@ pub const VK_GPU_OCCLUSION_DEFAULT: bool = true;
 
 /// The default of `vk_table_cull` (GP-4 T-1): the opaque terrain's sections go to the GPU culling as a bitmap over the section table, not as a list made and
 /// copied per pass. The same sections are drawn (the game's choice: frustum flags, section graph, fog, ring), see `docs/decisions/pending/gp4.md`.
-pub const VK_TABLE_CULL_DEFAULT: bool = true;
+pub const VK_TABLE_CULL_DEFAULT: bool = false; // (off: user 2026-11-09, on it you see through walls for an instant when a door opens)
 
 // ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
 
