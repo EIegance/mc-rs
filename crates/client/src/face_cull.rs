@@ -4,9 +4,9 @@
 //! **The rule.** A face on the wall of its cell (the bound of the box it belongs to is 0 or 1 on that axis) faces the neighbour. Terrain is drawn with
 //! back faces culled, so the face can only be seen from inside the neighbour; when that is an opaque cube no viewer outside the blocks is there, and the
 //! quad can go. Vanilla's own `shouldSideBeRendered` reasons the same way, but only for the blocks whose rule is the plain one; what it still draws
-//! and this leaves out: the underside of a slab on the ground and the top of a hanging slab, a stair's base on the floor or its back against a wall,
-//! the caps of a wall post, an anvil or a hopper against a floor or ceiling, the sides of a repeater or comparator between blocks, the edge of a
-//! snow layer or a trapdoor against a block, and so on, every block drawn through `tesselate_block` with a box that is not the whole cube.
+//! and this leaves out: the underside of a slab on the ground and the top of a hanging slab, the caps of a wall post, an anvil or a hopper against a
+//! floor or ceiling, the sides of a repeater or comparator between blocks: the blocks whose rule answers "draw"
+//! whatever is beside them (stairs, trapdoors, plates and the like are culled by vanilla's box rule already).
 //!
 //! **Where it does not apply** (the picture gate, `tools/scripts/cull_faces_diff.py`, decides: any removal that changed a pixel was dropped):
 //! - cells that touch a section's wall (local x, y or z 0 or 15): the quads of two sections are joined by different float translates, so a hairline can

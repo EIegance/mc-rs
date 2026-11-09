@@ -332,7 +332,7 @@ fn a_cell_on_a_sections_wall_keeps_its_faces() {
 }
 
 #[test]
-fn stairs_keep_their_sides_next_to_stairs_and_slabs_and_lose_their_base_on_stone() {
+fn stairs_are_left_to_vanillas_rule() {
     let mut g = Grid::new();
     g.set(5, 5, 5, 53, 0).set(6, 5, 5, 53, 0);
     // (vanilla's own faces: the sides of stairs and slabs that meet each other showed through a hairline in the picture gate)
@@ -340,10 +340,10 @@ fn stairs_keep_their_sides_next_to_stairs_and_slabs_and_lose_their_base_on_stone
     let mut g = Grid::new();
     g.set(5, 5, 5, 53, 0).set(6, 5, 5, 44, 0);
     assert!(gone(&g).is_empty());
-    // against stone a stair loses its back and its base
+    // a stair on stone or against it: vanilla's own rule (the base box's bounds) leaves those faces out already
     let mut g = Grid::new();
-    g.set(5, 5, 5, 53, 0).set(5, 4, 5, 1, 0);
-    assert_eq!(gone(&g).len(), 1);
+    g.set(5, 5, 5, 53, 0).set(5, 4, 5, 1, 0).set(6, 5, 5, 1, 0);
+    assert!(gone(&g).is_empty());
 }
 
 #[test]

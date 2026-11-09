@@ -5,8 +5,8 @@
 `MC_GFX_CULL_FACES`; gates `tools/scripts/cull_faces_diff.py` (scenes A/B, or `--n N` random cameras = `MC_GFX_DIFF=cull_faces:N:seed`).
 
 **Rule.** A quad on the wall of its cell (box bound 0 / 1) looks into the neighbour; terrain is drawn with back faces culled, so it is seen only from inside the
-neighbour; with an opaque cube there it is left out. Removes what vanilla still draws: slab undersides / hanging slab tops, stair bases and backs, wall-post /
-anvil / hopper caps, repeater and comparator sides, snow-layer and trapdoor edges against blocks. Proof in tests: the culled mesh is a part of the full one and
+neighbour; with an opaque cube there it is left out. Removes what vanilla still draws: slab undersides / hanging slab tops, wall-post / anvil / hopper caps,
+repeater and comparator sides (stairs, trapdoors, plates: vanilla's box rule culls those already). Setting row is on the Low-End page (Optimisations is full). Proof in tests: the culled mesh is a part of the full one and
 rays from the air meet the same first surface (`face_cull_tests`).
 
 **Dropped (picture gate: any pixel change drops the removal).** Faces against another partial block (stairs / slabs / fence rails that meet: 1 px in
