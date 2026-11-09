@@ -423,7 +423,9 @@ impl Net {
         let mut ran = 0;
         let result: R<()> = (|| {
             let Some(d) = def else { return Err(CmdErr::cmd("commands.generic.notFound", Vec::new())) };
-            if !self.command_can_use(src, d) {
+            // ART-MANAGE M3: `/art mine` is every player's own (the rest of `art` is for operators)
+            let own_art = d.name == "art" && args.len() == 1 && args[0].eq_ignore_ascii_case("mine") && matches!(src, Source::Player(_));
+            if !own_art && !self.command_can_use(src, d) {
                 self.source_message(src, &Tx::key("commands.generic.permission").red());
                 return Ok(());
             }

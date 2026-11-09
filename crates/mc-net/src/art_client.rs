@@ -25,6 +25,8 @@ pub const MAX_FILE: u32 = 16 << 20;
 pub const CHUNKS_PER_POLL: usize = 4;
 /// A file that timed out is asked for again this often.
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// The most rows of a player's list the client keeps (the server sends at most this many).
+pub const MAX_MY_ROWS_TOTAL: usize = 1000;
 /// A `.part` file nobody touched for this long is deleted.
 const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 
@@ -202,6 +204,12 @@ pub enum ArtEvent {
     StopDisc { x: i32, y: i32, z: i32 },
     /// A Custom Painting hangs in the world: the game makes the entity and wants the picture.
     AddCustomPainting(ch::AddPainting),
+    /// The player's own files, every page of the server's `MyList` together (ART-MANAGE M3).
+    MyList(Vec<ch::MyRow>),
+    /// The server answered a delete / restore of one of the player's files (`Code::Ok`: done).
+    Mine { hash: Hash, restore: bool, code: Code },
+    /// `/art mine`: the game opens the "My Art" screen.
+    OpenMine,
 }
 
 /// Why an upload cannot start.
@@ -265,11 +273,13 @@ pub struct ArtClient {
     upload: Option<Upload>,
     /// Added to the clock (tests move time with [`ArtClient::advance_clock`]).
     skew: Duration,
+    /// The pages of a `MyList` received so far (the last page ends the list).
+    my_rows: Vec<ch::MyRow>,
 }
 
 impl ArtClient {
     pub fn new(cache: ArtCache) -> ArtClient {
-        ArtClient { cache, hello: None, wants: BTreeMap::new(), gone: BTreeMap::new(), events: VecDeque::new(), upload: None, skew: Duration::ZERO }
+        ArtClient { cache, hello: None, wants: BTreeMap::new(), gone: BTreeMap::new(), events: VecDeque::new(), upload: None, skew: Duration::ZERO, my_rows: Vec::new() }
     }
 
     pub fn cache(&self) -> &ArtCache {
@@ -299,6 +309,7 @@ impl ArtClient {
     /// and a running upload begins again (the server tells where it holds the file) once the new `Hello` arrives.
     pub fn reset_connection(&mut self) {
         self.hello = None;
+        self.my_rows.clear();
         self.gone.clear();
         let now = self.now();
         for w in self.wants.values_mut() {
@@ -423,6 +434,24 @@ impl ArtClient {
         ToServer::WritePainting { window, hash, w, h, clear, title: clean_title(title) }.encode().ok()
     }
 
+    /// The request for the player's own files (ART-MANAGE M3); `None` without a server with Custom Art on.
+    pub fn list_mine(&self) -> Option<Vec<u8>> {
+        self.hello.filter(|h| h.enabled)?;
+        ToServer::ListMine.encode().ok()
+    }
+
+    /// The request to delete one of the player's own files (it goes to the trash when nobody else owns it).
+    pub fn delete_mine(&self, hash: Hash) -> Option<Vec<u8>> {
+        self.hello.filter(|h| h.enabled)?;
+        ToServer::DeleteMine(hash).encode().ok()
+    }
+
+    /// The request to bring a trashed file of the player's back.
+    pub fn restore_mine(&self, hash: Hash) -> Option<Vec<u8>> {
+        self.hello.filter(|h| h.enabled)?;
+        ToServer::RestoreMine(hash).encode().ok()
+    }
+
     /// Gives up the running upload (the server keeps what it received for a while; starting the same file again continues it).
     pub fn cancel_upload(&mut self) {
         self.upload = None;
@@ -519,6 +548,17 @@ impl ArtClient {
             ToClient::PlayDisc(p) => self.events.push_back(ArtEvent::PlayDisc(p)),
             ToClient::StopDisc { x, y, z } => self.events.push_back(ArtEvent::StopDisc { x, y, z }),
             ToClient::AddCustomPainting(p) => self.events.push_back(ArtEvent::AddCustomPainting(p)),
+            ToClient::MyList { more, rows } => {
+                // (a list is bounded by what a server would send; a server that never ends one cannot make this grow without limit)
+                if self.my_rows.len() + rows.len() <= MAX_MY_ROWS_TOTAL {
+                    self.my_rows.extend(rows);
+                }
+                if !more {
+                    self.events.push_back(ArtEvent::MyList(std::mem::take(&mut self.my_rows)));
+                }
+            }
+            ToClient::MineResult { hash, restore, code } => self.events.push_back(ArtEvent::Mine { hash, restore, code }),
+            ToClient::OpenMine => self.events.push_back(ArtEvent::OpenMine),
         }
         Ok(Vec::new())
     }
@@ -1008,5 +1048,40 @@ mod tests {
         // an answer about another file is ignored
         c.on_message(&ToClient::Result { hash: ch::sha256(b"other"), code: Code::Invalid, offset: 0 }.encode().unwrap()).unwrap();
         assert!(c.take_events().is_empty());
+    }
+    fn my_row(n: u8) -> ch::MyRow {
+        ch::MyRow { hash: [n; 32], meta: painting(), bytes: 100, created: 5, shared: false, trashed: false, days_left: 0, uses: ch::USES_UNKNOWN, title: format!("t{n}") }
+    }
+
+    #[test]
+    fn my_art_requests_need_a_server_and_the_list_pages_join_into_one_event() {
+        let t = Tmp::new();
+        let mut c = ArtClient::new(ArtCache::new(&t.0, DEFAULT_CACHE_BYTES));
+        assert!(c.list_mine().is_none() && c.delete_mine([1; 32]).is_none() && c.restore_mine([1; 32]).is_none(), "no Hello yet");
+        c.on_message(&ToClient::Hello(Hello::disabled()).encode().unwrap()).unwrap();
+        assert!(c.list_mine().is_none(), "Custom Art off at the server");
+        let mut c = client(&t);
+        assert_eq!(ToServer::decode(&c.list_mine().unwrap()), Ok(ToServer::ListMine));
+        assert_eq!(ToServer::decode(&c.delete_mine([2; 32]).unwrap()), Ok(ToServer::DeleteMine([2; 32])));
+        assert_eq!(ToServer::decode(&c.restore_mine([3; 32]).unwrap()), Ok(ToServer::RestoreMine([3; 32])));
+        // two pages: one event, at the last
+        c.on_message(&ToClient::MyList { more: true, rows: vec![my_row(1), my_row(2)] }.encode().unwrap()).unwrap();
+        assert!(c.take_events().is_empty(), "the list is not complete");
+        c.on_message(&ToClient::MyList { more: false, rows: vec![my_row(3)] }.encode().unwrap()).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::MyList(vec![my_row(1), my_row(2), my_row(3)])]);
+        // an empty list is one empty page; the next list starts clean
+        c.on_message(&ToClient::MyList { more: false, rows: Vec::new() }.encode().unwrap()).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::MyList(Vec::new())]);
+        // a list cut off by a lost connection does not leak into the next one
+        c.on_message(&ToClient::MyList { more: true, rows: vec![my_row(9)] }.encode().unwrap()).unwrap();
+        c.reset_connection();
+        c.on_message(&ToClient::Hello(hello()).encode().unwrap()).unwrap();
+        c.take_events();
+        c.on_message(&ToClient::MyList { more: false, rows: vec![my_row(4)] }.encode().unwrap()).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::MyList(vec![my_row(4)])]);
+        // the answers
+        c.on_message(&ToClient::MineResult { hash: [5; 32], restore: true, code: Code::Quota }.encode().unwrap()).unwrap();
+        c.on_message(&ToClient::OpenMine.encode().unwrap()).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::Mine { hash: [5; 32], restore: true, code: Code::Quota }, ArtEvent::OpenMine]);
     }
 }

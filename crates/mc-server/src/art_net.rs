@@ -12,7 +12,7 @@ use crate::art_store::{self, key, ArtStore, Row, State, BY_OPERATOR};
 use crate::art_validate;
 use crate::Net;
 use mc_core::custom_art::{size_allowed, tag::clean_text};
-use mc_net::art_channel::{self as ch, Begin, Code, DiscFallback, Hash, Hello, Kind, Meta, PaintingFallback, ToClient, ToServer};
+use mc_net::art_channel::{self as ch, ArtUsage, Begin, Code, DiscFallback, Hash, Hello, Kind, KindUsage, Meta, MyRow, PaintingFallback, ToClient, ToServer};
 use mc_net::packets::CustomPayload;
 use mc_net::JString;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -118,6 +118,8 @@ pub const MAX_QUEUE: usize = 64;
 pub const CHUNKS_PER_TICK: usize = 4;
 /// A client whose outbox holds more than this many bytes is sent no art this tick.
 pub const OUTBOX_LIMIT: usize = 256 * 1024;
+/// The most files `MyList` names for one player.
+pub const MAX_MINE: usize = 1000;
 /// The most removed files a joining client is told about.
 pub const MAX_REVOKED_AT_JOIN: usize = 4096;
 /// Ticks between the purges of the trash (an hour).
@@ -398,9 +400,122 @@ impl ArtState {
             used_bytes: store.usage(who.name).bytes,
             rate_kbps: self.cfg.rate_kbps.min(u16::MAX as u32) as u16,
             fetch_timeout_secs: self.cfg.fetch_timeout_secs,
+            usage: self.usage(who),
             painting_fallback: self.painting_fallback(),
             disc_fallback: self.disc_fallback(),
         }
+    }
+
+    /// What the player keeps against their limits, and the store against its cap (the "My Art" bars; ART-MANAGE M3).
+    pub fn usage(&self, who: &Who) -> ArtUsage {
+        let Some(store) = &self.store else { return ArtUsage::default() };
+        let u = store.usage(who.name);
+        let (lp, ld) = self.limits(who.name, who.op);
+        let kind = |count: u32, bytes: u64, l: KindLimit| KindUsage { count, count_limit: l.count.unwrap_or(u32::MAX), bytes, bytes_limit: l.bytes.unwrap_or(u64::MAX) };
+        ArtUsage {
+            paintings: kind(u.paintings, u.painting_bytes, lp),
+            discs: kind(u.discs, u.disc_bytes, ld),
+            store_bytes: store.total_bytes(),
+            store_cap: self.cfg.total_bytes,
+            trash_days: self.cfg.trash_days.min(u16::MAX as u32) as u16,
+        }
+    }
+
+    /// The player's own files, newest first, then what they deleted that is still in the trash (and theirs to restore), paged for the wire. An operator's removal is not
+    /// listed: the player cannot bring it back. At most [`MAX_MINE`] files.
+    pub fn my_list(&self, who: &Who) -> Vec<ToClient> {
+        let Some(store) = &self.store else { return vec![ToClient::MyList { more: false, rows: Vec::new() }] };
+        let mut mine: Vec<&Row> = store
+            .rows()
+            .filter(|r| r.owned_by(who.name) && (r.state != State::Removed || r.removed_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(who.name))))
+            .collect();
+        mine.sort_by(|a, b| {
+            (a.state == State::Removed).cmp(&(b.state == State::Removed)).then_with(|| {
+                if a.state == State::Removed {
+                    b.removed_at.cmp(&a.removed_at)
+                } else {
+                    b.created.cmp(&a.created)
+                }
+            }).then_with(|| a.hash.cmp(&b.hash))
+        });
+        let (now, days) = (self.now(), self.cfg.trash_days as u64);
+        let rows: Vec<MyRow> = mine
+            .into_iter()
+            .take(MAX_MINE)
+            .filter_map(|r| {
+                let trashed = r.state == State::Removed;
+                let days_left = match (trashed, r.removed_at) {
+                    (true, Some(t)) => (t.saturating_add(days * art_store::DAY_SECS).saturating_sub(now)).div_ceil(art_store::DAY_SECS).min(u16::MAX as u64) as u16,
+                    _ => 0,
+                };
+                Some(MyRow {
+                    hash: ch::unhex(&r.hash)?,
+                    meta: r.meta,
+                    bytes: r.bytes.min(u32::MAX as u64) as u32,
+                    created: r.created,
+                    shared: !trashed && r.owners.len() > 1,
+                    trashed,
+                    days_left,
+                    uses: ch::USES_UNKNOWN,
+                    title: r.title.clone(),
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            return vec![ToClient::MyList { more: false, rows }];
+        }
+        let pages: Vec<&[MyRow]> = rows.chunks(ch::MAX_MY_ROWS).collect();
+        let last = pages.len() - 1;
+        pages.into_iter().enumerate().map(|(i, p)| ToClient::MyList { more: i < last, rows: p.to_vec() }).collect()
+    }
+
+    /// The player deletes a file of theirs (`DeleteMine`): they stop owning it, and with no owner left it goes to the trash (every client is told to drop it). Deleting a
+    /// file that is in the trash already, and theirs, is `Ok` again. Returns the answer and whether the store changed.
+    pub fn delete_mine(&mut self, who: &Who, hash: &Hash) -> (Code, bool) {
+        let now = self.now();
+        let hex = ch::hex(hash);
+        let Some(store) = self.store.as_mut() else { return (Code::Disabled, false) };
+        let Some(row) = store.row(&hex) else { return (Code::Invalid, false) };
+        if !row.owned_by(who.name) {
+            return (Code::NotAllowed, false);
+        }
+        if row.state == State::Removed {
+            return (Code::Ok, false);
+        }
+        match store.remove_owner(&hex, who.name, now) {
+            Ok(art_store::OwnerRemoved::Trashed) => {
+                self.push_revoked(&hex);
+                (Code::Ok, true)
+            }
+            Ok(art_store::OwnerRemoved::Shared { .. }) => (Code::Ok, true),
+            Ok(art_store::OwnerRemoved::NotOwner) => (Code::NotAllowed, false),
+            Err(e) => {
+                eprintln!("[art] could not delete {hex}: {e}");
+                (Code::Invalid, false)
+            }
+        }
+    }
+
+    /// The player brings a file of theirs back out of the trash (`RestoreMine`): only what they deleted themselves (an operator's removal stays), within their limits and the
+    /// server's cap, and only while they may upload. Returns the answer and whether the store changed.
+    pub fn restore_mine(&mut self, who: &Who, hash: &Hash) -> (Code, bool) {
+        let hex = ch::hex(hash);
+        let Some(store) = &self.store else { return (Code::Disabled, false) };
+        let Some(row) = store.row(&hex) else { return (Code::Invalid, false) };
+        if !row.owned_by(who.name) {
+            return (Code::NotAllowed, false);
+        }
+        match row.state {
+            // (restored already: a double click)
+            State::Live | State::Pending => return (Code::Ok, false),
+            State::Removed => {}
+        }
+        if !row.removed_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(who.name)) || !self.may_upload(who) {
+            return (Code::NotAllowed, false);
+        }
+        let kind = row.kind();
+        let code = self.claim_existing(who, &hex, kind);
+        (code, matches!(code, Code::Ok | Code::Pending))
     }
 
     /// A client registered the channel: true the first time for this connection.
@@ -687,6 +802,11 @@ impl Net {
         self.send(idx, tick, &CustomPayload { channel: JString::from(ch::CHANNEL), size: data.len() as i32, data: Some(data) });
     }
 
+    /// `/art mine`: the player's client opens its "My Art" screen.
+    pub(crate) fn art_send_open(&mut self, idx: usize) {
+        self.art_send(idx, &ToClient::OpenMine);
+    }
+
     fn art_hello(&mut self, idx: usize) {
         let name = self.players[idx].name.clone();
         let op = self.is_op(&name);
@@ -741,10 +861,36 @@ impl Net {
             }
             // (the handler gives it to `disc_lathe_write`, which needs the world)
             ToServer::WriteDisc { .. } | ToServer::WritePainting { .. } => return,
+            ToServer::ListMine => self.art.my_list(&who),
+            ToServer::DeleteMine(hash) => {
+                self.art_mine_action(idx, &who, hash, false);
+                return;
+            }
+            ToServer::RestoreMine(hash) => {
+                self.art_mine_action(idx, &who, hash, true);
+                return;
+            }
         };
         for m in out {
             self.art_send(idx, &m);
         }
+    }
+
+    /// `DeleteMine` / `RestoreMine` from player `idx`: the answer, then the bars (`Hello`) and the list as they are now (whatever the answer was).
+    fn art_mine_action(&mut self, idx: usize, who: &Who, hash: Hash, restore: bool) {
+        if !self.art.enabled() {
+            return;
+        }
+        let (code, changed) = if restore { self.art.restore_mine(who, &hash) } else { self.art.delete_mine(who, &hash) };
+        if changed {
+            println!("[art] saved");
+        }
+        let mut out = vec![ToClient::MineResult { hash, restore, code }];
+        out.extend(self.art.my_list(who));
+        for m in out {
+            self.art_send(idx, &m);
+        }
+        self.art_hello(idx);
     }
 
     /// Once a tick: expires old partial uploads, answers the uploads whose check finished and sends the queued download chunks.

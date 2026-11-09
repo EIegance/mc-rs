@@ -263,6 +263,27 @@ fn a_non_operator_is_refused_and_an_operator_is_not() {
 }
 
 #[test]
+fn art_mine_is_every_players_own_while_the_rest_of_art_stays_for_operators() {
+    let tmp = Temp::new("mine");
+    let mut host = open(&tmp.0, true);
+    seed(&mut host, 1, &["carol"], PAINTING, 1, "x");
+    let idx = host.server.login("carol");
+    let conn = host.server.net().players[idx].conn;
+    assert_eq!(as_player(&mut host, conn, "art mine"), 1, "a player without the operator level may");
+    assert_eq!(as_player(&mut host, conn, "/art MINE"), 1);
+    assert_eq!(as_player(&mut host, conn, "art list"), 0, "the rest is refused");
+    assert_eq!(as_player(&mut host, conn, "art mine carol"), 0, "only the bare form is open to everybody");
+    // the console says it has no art of its own
+    assert!(console(&mut host, "art mine")[0].contains("art list <player>"));
+    // with Custom Art off it says so
+    let off = Temp::new("mine_off");
+    let mut host = open(&off.0, false);
+    let idx = host.server.login("carol");
+    let conn = host.server.net().players[idx].conn;
+    assert_eq!(as_player(&mut host, conn, "art mine"), 1);
+}
+
+#[test]
 fn an_operator_is_shown_unlimited_while_ca_ops_unlimited_is_on() {
     let tmp = Temp::new("opsunlimited");
     let mut host = open(&tmp.0, true);

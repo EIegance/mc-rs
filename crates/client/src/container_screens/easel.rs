@@ -30,6 +30,7 @@ const DETAIL: i32 = 4;
 const FIT: i32 = 5;
 const LOOK: i32 = 6;
 const CANVAS: i32 = 7;
+const MY_ART: i32 = 8;
 
 /// The preview's box.
 const PREVIEW: (i32, i32, i32, i32) = (8, 16, 88, 56);
@@ -66,6 +67,9 @@ pub struct State {
     origin: (i32, i32),
     /// A drag of the picture in the preview is running: the cursor's position at the last frame.
     drag: Option<(i32, i32)>,
+    /// The "My Art" button (ART-MANAGE M3) and whether it was pressed (the container screen opens the list).
+    my_art: Button,
+    open_my_art: bool,
 }
 
 /// The canvas choices, in the Canvas button's order.
@@ -155,7 +159,14 @@ impl State {
             shown,
             origin: (x, y),
             drag: None,
+            my_art: Button::sized(MY_ART, x + WIDTH - 62, y + 2, 54, 12, "My Art"),
+            open_my_art: false,
         }
+    }
+
+    /// Whether "My Art" was pressed since the last call.
+    pub fn take_open_my_art(&mut self) -> bool {
+        std::mem::take(&mut self.open_my_art)
     }
 
     /// Each frame / tick: the buttons follow the Easel, a new file names the title, the output tells whether the paint happened.
@@ -217,6 +228,11 @@ impl State {
 
     /// A left click: the buttons (true when one took it), then the field.
     pub fn click(&mut self, ctx: &mut Ctx, player: &SharedPlayer, mouse_x: i32, mouse_y: i32) -> bool {
+        if self.my_art.mouse_clicked(ctx, mouse_x, mouse_y) {
+            crate::sound::click();
+            self.open_my_art = true;
+            return true;
+        }
         if self.choose.mouse_clicked(ctx, mouse_x, mouse_y) {
             crate::sound::click();
             custom_painting::pick_file();
@@ -304,7 +320,7 @@ impl State {
     }
 
     pub fn render_buttons(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
-        for b in [&mut self.choose, &mut self.paint, &mut self.size, &mut self.detail, &mut self.fit, &mut self.look, &mut self.canvas] {
+        for b in [&mut self.choose, &mut self.paint, &mut self.size, &mut self.detail, &mut self.fit, &mut self.look, &mut self.canvas, &mut self.my_art] {
             b.render(ctx, mouse_x, mouse_y);
         }
     }

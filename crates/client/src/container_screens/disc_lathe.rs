@@ -28,6 +28,7 @@ pub const HEIGHT: i32 = 240;
 const CHOOSE: i32 = 1;
 const WRITE: i32 = 2;
 const PREVIEW: i32 = 3;
+const MY_ART: i32 = 4;
 
 /// The waveform box (outer, with its border) and the part inside it that maps to time.
 pub const WAVE: (i32, i32, i32, i32) = (8, 58, 240, 24);
@@ -112,6 +113,9 @@ pub struct State {
     pub look: DiscLook,
     /// The handle being dragged.
     drag: Option<Handle>,
+    /// The "My Art" button (ART-MANAGE M3) and whether it was pressed (the container screen opens the list).
+    my_art: Button,
+    open_my_art: bool,
     /// The waveform's columns and the file (its `source_id`) they were made for.
     cols: Vec<f32>,
     cols_for: u64,
@@ -141,9 +145,16 @@ impl State {
             titled_from,
             look,
             drag: None,
+            my_art: Button::sized(MY_ART, x + WIDTH - 62, y + 3, 54, 12, "My Art"),
+            open_my_art: false,
             cols: Vec::new(),
             cols_for: 0,
         }
+    }
+
+    /// Whether "My Art" was pressed since the last call.
+    pub fn take_open_my_art(&mut self) -> bool {
+        std::mem::take(&mut self.open_my_art)
     }
 
     /// Each frame / tick: the buttons follow the lathe, a new file names the title, the output tells whether the write happened, the waveform follows the file.
@@ -174,6 +185,11 @@ impl State {
 
     /// A left click: the buttons (true when one took it), the waveform, the builder, then the field.
     pub fn click(&mut self, ctx: &mut Ctx, player: &SharedPlayer, mouse_x: i32, mouse_y: i32) -> bool {
+        if self.my_art.mouse_clicked(ctx, mouse_x, mouse_y) {
+            crate::sound::click();
+            self.open_my_art = true;
+            return true;
+        }
         if self.choose.mouse_clicked(ctx, mouse_x, mouse_y) {
             crate::sound::click();
             custom_disc::pick_file();
@@ -248,6 +264,7 @@ impl State {
         self.choose.render(ctx, mouse_x, mouse_y);
         self.preview.render(ctx, mouse_x, mouse_y);
         self.write.render(ctx, mouse_x, mouse_y);
+        self.my_art.render(ctx, mouse_x, mouse_y);
     }
 
     /// The name of what the mouse is over in the builder (it replaces the text line while the mouse is there).
