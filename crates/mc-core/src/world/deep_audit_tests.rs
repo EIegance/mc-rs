@@ -32,6 +32,8 @@ fn room(base: i32, deep: bool) -> World {
             w.set_block_with_metadata(x, base + 15, z, 1, 0, 2);
         }
     }
+    // (the cave sounds draw the world's Random where the Deep has no row to look at, see the test of the sounds; none here)
+    w.ambient_sound_cooldown = 1 << 30;
     // (the bands of the Deep wake on the first sweeps)
     for _ in 0..12 {
         w.tick_sandbox(vec![(0.5, f64::from(base), 0.5)]);
@@ -529,4 +531,24 @@ fn the_world_random_is_drawn_alike_at_both_heights() {
     }
     let first = firsts[0].iter().zip(&firsts[1]).position(|(a, b)| a != b);
     assert_eq!(first, None, "the world's Random is drawn differently from tick {first:?} on");
+}
+
+/// `tickAmbienceAndLight` only looked at the rows 0..127: the dark caves of the Deep were silent. A player in a dark room at y 64 and at y -64 hears
+/// the cave sound within a few hundred ticks.
+#[test]
+fn the_cave_sound_plays_below_zero_as_above() {
+    for (base, deep) in [(64, false), (-64, true)] {
+        let mut w = room(base, deep);
+        w.ambient_sound_cooldown = 0;
+        add_player(&mut w, 8.5, f64::from(base), 8.5);
+        let mut played = false;
+        for _ in 0..1500 {
+            w.tick_sandbox(vec![(8.5, f64::from(base), 8.5)]);
+            if w.ambient_sound_cooldown > 0 {
+                played = true;
+                break;
+            }
+        }
+        assert!(played, "base {base}: the cave sound played");
+    }
 }
