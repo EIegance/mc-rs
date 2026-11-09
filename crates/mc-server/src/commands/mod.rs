@@ -5,6 +5,7 @@
 //! `debug` answers as vanilla does; its report file has no profile dump (the server has no profiler sections): see NOT_PORTED.
 
 pub mod admin;
+mod art;
 mod basic;
 mod dmd;
 mod modern;
@@ -152,6 +153,8 @@ const EXTENSION_COMMANDS: &[CmdDef] = &[
     CmdDef { name: "setworldspawn", aliases: &[], level: 2, usage: "commands.setworldspawn.usage" },
     // DMD-3 (Dynamic Mob Difficulty): operators only; answers that it is off when the extension is
     CmdDef { name: "mobdifficulty", aliases: &[], level: 3, usage: "commands.mobdifficulty.usage" },
+    // ART-MANAGE (Custom Art): the art store's operator commands; answers that Custom Art is off when it is
+    CmdDef { name: "art", aliases: &[], level: 3, usage: "commands.art.usage" },
     // WG-UPG (the worldgen extension): upgrade an existing world to the deep & tall range; answers that it is off when the extension is
     CmdDef { name: "worldgen", aliases: &[], level: 4, usage: "commands.worldgen.usage" },
     // ST-5 (content packs): a mob of an entity variant of the world's packs
@@ -521,6 +524,7 @@ impl Net {
             "spawnpoint" => self.cmd_spawnpoint(world, src, args),
             "setworldspawn" => self.cmd_setworldspawn(world, src, args),
             "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
+            "art" => self.cmd_art(world, src, args),
             "worldgen" => self.cmd_worldgen(world, src, args),
             "summon" => self.cmd_summon(world, src, args),
             "locate" => self.cmd_locate(world, src, args),
