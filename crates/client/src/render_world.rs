@@ -3498,6 +3498,34 @@ mod tests {
         assert!(!seen.contains(&other.mask_epoch().unwrap()));
     }
 
+    /// CULL-ASYNC: the worker is told the window as the rectangle `window_chunks` gives; it must hold exactly the columns `in_window` says (the torus' slots
+    /// are consecutive columns), through steps and teleports.
+    #[test]
+    fn the_windows_rectangle_is_the_columns_in_window_holds() {
+        for view in [2, 8] {
+            let mut r = headless(view);
+            assert_eq!(r.window_chunks(), None, "not placed yet");
+            let mut rng = Lcg(0xC011 + view as u64);
+            let (mut cx, mut cz) = (8, 8);
+            for _ in 0..60 {
+                if rng.below(8) == 0 {
+                    cx = rng.below(60000) - 30000;
+                    cz = rng.below(60000) - 30000;
+                } else {
+                    cx += rng.below(41) - 20;
+                    cz += rng.below(41) - 20;
+                }
+                r.sort_chunks(cx, 70, cz);
+                let (x0, x1, z0, z1) = r.window_chunks().expect("placed");
+                for x in x0 - 2..=x1 + 2 {
+                    for z in z0 - 2..=z1 + 2 {
+                        assert_eq!(r.in_window(x, z), (x0..=x1).contains(&x) && (z0..=z1).contains(&z), "view {view} column ({x}, {z}) of ({x0}..{x1}, {z0}..{z1})");
+                    }
+                }
+            }
+        }
+    }
+
     /// C7's tests: a small generator (the walks are the same on every run).
     struct Lcg(u64);
 
