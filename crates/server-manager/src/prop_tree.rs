@@ -42,6 +42,8 @@ pub fn tree() -> Vec<Node> {
         node("backport-gameplay", PageId::BackportGameplay),
         node("new-blocks", PageId::NewBlocks),
     ];
+    let mut custom_art = node("custom-art", PageId::CustomArtServer);
+    custom_art.children = vec![node("art-fallbacks", PageId::CustomArtFallbacks)];
     let mut world_gen = node("world-gen", PageId::WorldGen);
     world_gen.title = "World Generation";
     vec![
@@ -54,7 +56,7 @@ pub fn tree() -> Vec<Node> {
         backports,
         node("client-updates", PageId::ClientUpdates),
         node("voice-chat", PageId::VoiceServer),
-        node("custom-art", PageId::CustomArtServer),
+        custom_art,
         node("advanced", PageId::Advanced),
     ]
 }
@@ -136,7 +138,8 @@ pub fn category_of(key: &str) -> &'static str {
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
         Some(PageId::VoiceServer) => "voice-chat",
-        Some(PageId::CustomArtServer) | Some(PageId::CustomArtFallbacks) => "custom-art",
+        Some(PageId::CustomArtServer) => "custom-art",
+        Some(PageId::CustomArtFallbacks) => "art-fallbacks",
         Some(PageId::Backports) => "backports",
         Some(PageId::BackportFixes) => "backport-fixes",
         Some(PageId::BackportBuilding) => "backport-building",
