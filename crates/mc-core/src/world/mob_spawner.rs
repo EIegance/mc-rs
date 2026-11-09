@@ -226,15 +226,19 @@ impl World {
         for _ in 0..s.spawn_count {
             let kind_name = s.get_type();
             let Some(kind) = kind_of_name(&kind_name) else {
-                assert!(!unported_entity_name(&kind_name), "a spawner of {kind_name} is not ported");
+                // (a spawner of an entity the port does not spawn this way spawns nothing; it must never take the server down: user
+                // 2026-11-08, a bat spawner's panic kicked every player who came near it, so the world could not be entered to break it)
+                static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if unported_entity_name(&kind_name) && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("A spawner of {kind_name} at {x} {y} {z} spawns nothing (not ported)");
+                }
                 // Entities.createSilently: no such entity (or an abstract class) gives null: `return`, the delay and the spawner stay as they are
                 // (nothing was drawn, and without a spawn there is no new delay: the next tick tries again)
                 self.spawner_persist(s, x, y, z, owner);
                 return;
             };
-            // a bat's spawn draws one world-random step fewer than the original (SPWN2: the tick-8 seed differs by two steps):
-            // the path is kept for the hunt, not used by a server until it matches
-            assert!(kind != SpawnKind::Bat, "a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original)");
+            // a bat's spawn draws two world-random steps fewer than the original (SPWN2): the bat spawns all the same (the world's
+            // random sequence after it differs from vanilla's; user 2026-11-08: a bat spawner must work, not stop the server)
             // Entities.createSilently(type, world) (a mob's constructor draws Math.random(); a cart's nothing)
             let mut e = match kind {
                 SpawnKind::Mob(k) => Entity::PathMob(self.new_animal(k, 0.0, 0.0, 0.0)),
