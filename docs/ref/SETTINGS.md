@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 289 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 290 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -103,6 +103,7 @@ Every key of the settings registry: 289 rows on 8 pages, in registry order, one 
 | `occlusion_culling` | Occlusion Culling | faithful `off` / perf layer `on` | on / off | `MC_OCCLUSION_CULLING` | Live | Saves time | Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical. |
 | `particle_culling` | Particle Culling | `on` | on / off | `MC_GFX_PARTICLE_CULLING` | Live | Saves time | Particles wholly outside the view are not built; every frame stays pixel-identical. |
 | `region_cull` | Region Culling | `on` | on / off | `MC_GFX_REGION_CULL` | Live | Saves time | Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical. |
+| `cull_faces` | Cull Hidden Faces | `on` | on / off | `MC_GFX_CULL_FACES` | Live | Saves time | Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical. |
 | `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
