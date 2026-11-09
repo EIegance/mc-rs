@@ -52,6 +52,12 @@ fn the_registry_keeps_the_games_defaults() {
     for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated && !registry_only(s)) {
         let in_code = if ext::KEYS.contains(&s.key) { e.get(s.key) } else { gfx::entry(&g, s.key) };
         let want = s.default_value(false, cfg!(feature = "perf-layer")).map(str::to_string);
+        if s.key == "renderer" {
+            // (VULKAN-DEFAULT: the registry's default is Vulkan; a build without the feature starts gl)
+            assert_eq!(want.as_deref(), Some("vulkan"));
+            assert_eq!(in_code.as_deref(), Some(gfx::default_renderer()));
+            continue;
+        }
         assert_eq!(in_code, want, "default of {}", s.key);
     }
     // the defaults that follow the renderer

@@ -1054,7 +1054,8 @@ impl App {
         }
     }
 
-    /// `renderer=vulkan`: the window and the Vulkan renderer, or `None` (GL, the default; or this build / machine has no Vulkan, said in the log).
+    /// `renderer=vulkan` (the default): the window and the Vulkan renderer, or `None` (`renderer=gl`; or this build / machine has no Vulkan, said in the log and
+    /// on the title screen).
     fn create_vk(&self, event_loop: &ActiveEventLoop, attrs: &winit::window::WindowAttributes) -> Option<vk_backend::VkState> {
         if gfx_options::get().renderer != "vulkan" {
             return None;
@@ -1067,7 +1068,7 @@ impl App {
             }
             Err(e) => {
                 eprintln!("[client] the Vulkan renderer cannot start ({e}); using OpenGL");
-                gfx_options::fall_back_to_gl();
+                gfx_options::fall_back_to_gl(&e);
                 // (SOD-8: `fall_back_to_gl` re-resolves `lazy_animation` with the renderer at GL, which sets the lazy uploads)
                 None
             }

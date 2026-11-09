@@ -167,9 +167,13 @@ fn keys_the_game_does_not_know_survive_a_save_and_come_last() {
 
 #[test]
 fn the_renderer_of_a_file_is_kept_as_written_even_if_this_build_cannot_draw_it() {
-    let mut store = Store::new(parse_file("renderer=vulkan\n", &mut Vec::new()), None);
+    // (VULKAN-DEFAULT: an explicit gl is not the default, so it is written and stays gl; vulkan is the default and is not listed)
+    let mut store = Store::new(parse_file("renderer=gl\n", &mut Vec::new()), None);
     store.set("sky", Some("off"));
-    assert!(store.text().contains("renderer=vulkan\n"));
+    assert!(store.text().contains("renderer=gl\n"));
+    let mut vk = Store::new(parse_file("renderer=vulkan\n", &mut Vec::new()), None);
+    vk.set("sky", Some("off"));
+    assert!(!vk.text().contains("renderer"), "{}", vk.text());
 }
 
 #[test]

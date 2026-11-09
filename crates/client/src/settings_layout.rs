@@ -92,6 +92,13 @@ impl Geometry {
         (left + i as i32 * (w + 2), self.tabs_y, w, self.tabs_h)
     }
 
+    /// Defaults, the page's own button (Advanced on Performance, Performance on Advanced) and Done of a bottom row of three, `(x, y, width)` each: the same 310 px
+    /// as the row of two, in thirds.
+    pub fn bottom_row3(&self) -> [Rect; 3] {
+        let left = self.width / 2 - 155;
+        [(left, self.bottom_y, 100), (left + 105, self.bottom_y, 100), (left + 210, self.bottom_y, 100)]
+    }
+
     /// Defaults (left) and Done (right) of the bottom row, `(x, y, width)` each.
     pub fn bottom_row(&self, defaults: bool) -> (Option<Rect>, Rect) {
         if defaults {

@@ -16,10 +16,15 @@ fn gl_build() -> BuildFeatures {
 fn the_page_list_is_the_registry_tree_with_the_sub_pages_after_their_parent() {
     let list = page_list(&vulkan_build());
     let want: Vec<(PageId, usize)> = {
+        fn walk(v: &mut Vec<(PageId, usize)>, id: PageId, level: usize) {
+            v.push((id, level));
+            for c in PAGES.iter().filter(|c| c.parent == Some(id)) {
+                walk(v, c.id, level + 1);
+            }
+        }
         let mut v = Vec::new();
         for top in PAGES.iter().filter(|p| p.parent.is_none() && !p.dedicated_only) {
-            v.push((top.id, 0));
-            v.extend(PAGES.iter().filter(|c| c.parent == Some(top.id)).map(|c| (c.id, 1)));
+            walk(&mut v, top.id, 0);
         }
         v
     };
@@ -61,7 +66,7 @@ fn the_vulkan_rows_are_hidden_when_no_vulkan_client_is_in_the_build_list() {
     }
     // Render Distance and Graph Culling keep their row (one key per renderer)
     assert!(page_rows(PageId::Video, &gl_build()).iter().any(|s| s.label == "Render Dist."));
-    assert!(page_rows(PageId::Optimisations, &gl_build()).iter().any(|s| s.label == "Graph Culling"));
+    assert!(page_rows(PageId::PerfCulling, &gl_build()).iter().any(|s| s.label == "Graph Culling"));
     // no client found at all: no Vulkan client either
     assert!(!page_list(&BuildFeatures::default()).iter().any(|(id, _)| *id == PageId::Vulkan));
 }

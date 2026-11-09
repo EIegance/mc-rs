@@ -7,8 +7,9 @@
 //! use (`init_from_args` at start-up); the in-game screens and a launcher edit of the file change them while the client runs ([`edit_many`]).
 //!
 //! Keys (the defaults keep the vanilla look):
-//! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
-//!   device that meets the baseline, else the client says why and starts `gl` ([`fall_back_to_gl`]). Anything else warns and means `gl`.
+//! - `renderer=gl|vulkan`: `vulkan` (the default since VULKAN-DEFAULT, 2026-11-09) needs a build with the cargo feature `vulkan` and a device that meets
+//!   the baseline, else the client says why (log and title screen) and starts `gl` ([`fall_back_to_gl`]); a build without the feature starts `gl` too
+//!   ([`default_renderer`]). `gl` is the vanilla-exact renderer, kept only when the file says so. Anything else warns and means `gl`.
 //! - `gl_no_error_context=on|off` (SOD-14, `renderer=gl`, applies at start; not vanilla in speed only, the picture is the same): the OpenGL context is
 //!   made with the driver's "no error" flag when the driver has the extension (`gl_no_error.rs`). Default off.
 //! - `terrain_path=native|emulated` (VK7b, `renderer=vulkan` only): `native` (default) draws the terrain with `render-vk`'s own pass at the
@@ -312,7 +313,7 @@ pub struct GfxOptions {
 impl Default for GfxOptions {
     fn default() -> Self {
         Self {
-            renderer: "gl".into(),
+            renderer: default_renderer().into(),
             gl_no_error_context: false,
             terrain_path: DrawPath::Native,
             particle_path: DrawPath::Native,
@@ -345,8 +346,8 @@ impl Default for GfxOptions {
             be_cheap_culling: BE_CHEAP_CULLING_DEFAULT,
             chunk_audit: CHUNK_AUDIT_DEFAULT,
             vk_tier: VkTier::Auto,
-            rod_fix: default_rod_fix("gl"),
-            lazy_animation: default_lazy_animation("gl"),
+            rod_fix: default_rod_fix(default_renderer()),
+            lazy_animation: default_lazy_animation(default_renderer()),
             client_relight: false,
             slab_shading_fix: false,
             weather_opacity: 100,
@@ -383,6 +384,15 @@ impl Default for GfxOptions {
             chunk_fade: crate::chunk_fade::FadeOptions::default(),
             shine: crate::shine::ShineOptions::default(),
         }
+    }
+}
+
+/// The renderer a file that never names one gets: the registry's default (Vulkan) in a build that has the Vulkan renderer, else `gl`.
+pub fn default_renderer() -> &'static str {
+    if cfg!(feature = "vulkan") {
+        "vulkan"
+    } else {
+        "gl"
     }
 }
 
@@ -760,8 +770,9 @@ pub fn init_from_args(args: &[String]) -> &'static GfxOptions {
 
 /// The Vulkan renderer could not start and the client runs on GL: the live values whose default follows the renderer (`rod_fix`) take
 /// the GL defaults, as if the file had said `renderer=gl` (an explicit key of the file or the environment still wins).
-pub fn fall_back_to_gl() {
+pub fn fall_back_to_gl(reason: &str) {
     FALLEN_BACK.store(true, Ordering::Relaxed);
+    *FALLBACK_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(fallback_message(reason));
     get();
     let mut g = global();
     let eff = effective(true);
@@ -772,6 +783,19 @@ pub fn fall_back_to_gl() {
 
 /// Whether [`fall_back_to_gl`] ran (the options are then resolved with `renderer=gl` forced).
 static FALLEN_BACK: AtomicBool = AtomicBool::new(false);
+
+/// What the player is told when the Vulkan renderer (the default) could not start (VULKAN-DEFAULT): the title screen shows it.
+static FALLBACK_NOTE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The text of the notice for the reason the Vulkan renderer gave.
+pub fn fallback_message(reason: &str) -> String {
+    format!("Vulkan could not start on this computer ({reason}), so the game runs on OpenGL. To hide this, set Renderer to OpenGL in Options > Extensions > Performance.")
+}
+
+/// The notice to show the player when the game fell back from Vulkan to OpenGL, else `None`.
+pub fn fallback_note() -> Option<String> {
+    FALLBACK_NOTE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// The options of the file map `file` with `renderer=gl` forced over everything (the environment `env` included).
 fn resolve_gl(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>) -> GfxOptions {
@@ -1850,7 +1874,8 @@ mod tests {
     fn no_file_gives_the_defaults() {
         let (o, w) = options("", &[]);
         assert_eq!(o, GfxOptions::default());
-        assert_eq!((o.renderer.as_str(), o.particle_culling, o.client_relight), ("gl", true, false));
+        // (VULKAN-DEFAULT: a file that names no renderer gets Vulkan in a build that has it, else gl)
+        assert_eq!((o.renderer.as_str(), o.particle_culling, o.client_relight), (if cfg!(feature = "vulkan") { "vulkan" } else { "gl" }, true, false));
         assert!(w.is_empty());
     }
 
@@ -2189,8 +2214,28 @@ lazy_animation=on", &none).lazy_animation);
         };
         let o = gl_fallback("", &env);
         assert!(o.rod_fix && o.renderer == "gl");
-        // without a file: the plain defaults
-        assert_eq!(gl_fallback("", &none), GfxOptions::default());
+        // without a file: the plain defaults, with OpenGL's own for what follows the renderer
+        assert_eq!(gl_fallback("", &none), GfxOptions { renderer: "gl".into(), rod_fix: false, lazy_animation: false, ..GfxOptions::default() });
+    }
+
+    /// VULKAN-DEFAULT: a file that never named a renderer runs Vulkan in a build that has it and gl in one that has not; an explicit `gl` stays gl; and
+    /// what the player is told when the device cannot run Vulkan names the reason and the way to stop the notice.
+    #[test]
+    fn the_default_renderer_is_vulkan_where_the_build_has_it_and_an_explicit_gl_stays_gl() {
+        let want = if cfg!(feature = "vulkan") { "vulkan" } else { "gl" };
+        assert_eq!(default_renderer(), want);
+        assert_eq!(GfxOptions::default().renderer, want);
+        assert_eq!(options("", &[]).0.renderer, want);
+        assert_eq!(options("particle_culling=off", &[]).0.renderer, want, "a file that names other keys only");
+        let (o, w) = options("renderer=gl", &[]);
+        assert_eq!((o.renderer.as_str(), o.rod_fix, o.lazy_animation), ("gl", false, false));
+        assert!(w.is_empty(), "{w:?}");
+        // the defaults that follow the renderer follow the default one
+        assert_eq!(options("", &[]).0.rod_fix, default_rod_fix(want));
+        // the fallback: OpenGL whatever the file says (an explicit gl needs none), and the notice
+        assert_eq!(gl_fallback("", &|_: &str| None).renderer, "gl");
+        let note = fallback_message("no Vulkan 1.2 device");
+        assert!(note.contains("no Vulkan 1.2 device") && note.contains("OpenGL") && note.contains("Extensions"), "{note}");
     }
 
     #[test]
@@ -2715,7 +2760,7 @@ particle_culling=off", &[]);
 potion_particles=off", &mut Vec::new()), &env_of(&[]), &mut Vec::new());
         assert_eq!(o.particles.amounts[6], 10);
         assert!(!o.particles.potion_particles);
-        assert_eq!(o.rod_fix, default_rod_fix("gl"));
+        assert_eq!(o.rod_fix, default_rod_fix(default_renderer()));
     }
 }
 

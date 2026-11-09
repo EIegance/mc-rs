@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use mc_settings::{Control, End, PageId, Renderer, Setting, Shown, UiPage, SETTINGS, UI_PAGES};
+use mc_settings::{Control, End, PageId, Renderer, Setting, Shown, UiPage, SEARCH_PAGES, SETTINGS};
 
 /// Which renderer this build has and runs, and whether the build has the performance layer (defaults depend on all three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +131,7 @@ pub fn search(query: &str, env: Env) -> Vec<&'static Setting> {
     if query.trim().is_empty() {
         return Vec::new();
     }
-    UI_PAGES.iter().flat_map(|p| ui_rows(*p, env)).filter(|s| matches_query(s, query)).collect()
+    SEARCH_PAGES.iter().flat_map(|p| ui_rows(*p, env)).filter(|s| matches_query(s, query)).collect()
 }
 
 /// The registry's description of a row and, when it is greyed, why: `Needs the Vulkan renderer.`, `Needs the OpenGL renderer.`, `Needs <label> on.`

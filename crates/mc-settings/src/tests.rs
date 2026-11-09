@@ -320,7 +320,7 @@ fn every_row_has_a_ui_page_and_a_category_of_that_page() {
     }
     assert!(UI_PAGES.iter().all(|p| p.in_game()) && !UiPage::Server.in_game());
     // no header without a row, no category twice
-    for page in UI_PAGES.iter().copied().chain([UiPage::Sounds, UiPage::Server]) {
+    for page in SEARCH_PAGES.iter().copied().chain([UiPage::Sounds, UiPage::Server]) {
         let cats = page.categories();
         let unique: HashSet<_> = cats.iter().collect();
         assert_eq!(unique.len(), cats.len(), "{page:?} lists a category twice");
@@ -338,7 +338,7 @@ fn music_and_sounds_is_its_own_window_with_only_its_page_rows() {
     let sounds: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Sounds && s.has_ui_row()).map(|s| s.key).collect();
     assert!(!sounds.is_empty());
     assert_eq!(window, sounds);
-    for page in UI_PAGES {
+    for page in SEARCH_PAGES {
         assert!(ui_page_settings(page).iter().all(|s| !window.contains(&s.key)), "{page:?} lists a sound row");
     }
 }
@@ -354,7 +354,7 @@ fn cost_tags_are_on_graphics_and_performance_rows_only() {
             assert!(s.cost.is_some(), "{} is a graphics row without a cost tag", s.key);
         }
     }
-    let tagged = SETTINGS.iter().filter(|s| s.ui == UiPage::Performance && s.cost.is_some()).count();
+    let tagged = SETTINGS.iter().filter(|s| matches!(s.ui, UiPage::Performance | UiPage::PerfAdvanced) && s.cost.is_some()).count();
     assert!(tagged >= 30, "only {tagged} performance rows are tagged");
     assert!(SETTINGS.iter().any(|s| s.cost == Some(Cost::HighCost)) && SETTINGS.iter().any(|s| s.cost == Some(Cost::SavesTime)));
     assert_eq!([Cost::NoCost.label(), Cost::LowCost.label(), Cost::MediumCost.label(), Cost::HighCost.label(), Cost::SavesTime.label()], ["No cost", "Low cost", "Medium cost", "High cost", "Saves time"]);
@@ -364,7 +364,7 @@ fn cost_tags_are_on_graphics_and_performance_rows_only() {
 #[test]
 fn the_ui_pages_list_every_game_row_once_in_category_order() {
     let mut seen = HashSet::new();
-    for page in UI_PAGES.into_iter().chain([UiPage::Sounds]) {
+    for page in SEARCH_PAGES.into_iter().chain([UiPage::Sounds]) {
         let rows = ui_page_settings(page);
         assert!(!rows.is_empty(), "{page:?} is empty");
         let cats = page.categories();
@@ -401,4 +401,134 @@ fn a_needed_toggle_is_on_the_same_ui_page() {
             assert_eq!(n.ui, s.ui, "{} needs {need}", s.key);
         }
     }
+}
+
+// ---- PERF-ADVANCED (user 2026-11-09): the same-picture options are behind Performance > Advanced ----------------------------------------------------
+
+/// The keys that leave the picture as it is: they are on the Advanced page of the game, none on the Performance page.
+const SAME_PICTURE: &[&str] = &[
+    "net_decode_thread", "toroidal_window", "chunk_prep_thread", "local_chunks_raw", "mesh_inline_cap", "chunk_apply_cap", "hud_cache", "gl_no_error_context",
+    "lazy_animation", "draw_lists", "entity_parallel", "frame_limiter", "limiter_point", "occlusion_culling", "particle_culling", "region_cull", "cull_faces",
+    "entity_graph_cull", "section_graph", "section_graph_gl", "vk_table_cull", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
+    "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_dry_entities_sink",
+    "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
+];
+
+/// What stays on the Performance page: the rows that trade quality or looks for speed (and the renderer and the diagnostics).
+const TRADE_OFFS: &[&str] = &[
+    "renderer", "perf_layer", "vk_tier", "chunk_audit", "fill_order", "chunk_send_rate", "far_chunks", "lod_cache_mb", "fps_limit", "background_fps", "uncapped_fps",
+    "cull_leaves", "fog_cull", "non_native_rendering", "render_scale", "upscaler", "upscale_sharpness", "taau_sharpness", "far_block_particles", "potion_particles",
+    "rain_radius", "flight_recorder", "flight_seconds", "flight_key",
+];
+
+#[test]
+fn the_same_picture_rows_are_on_the_advanced_page_and_the_trade_offs_on_the_performance_page() {
+    for key in SAME_PICTURE {
+        let s = setting(key).unwrap_or_else(|| panic!("{key}"));
+        assert_eq!(s.ui, UiPage::PerfAdvanced, "{key} is a same-picture row");
+        assert!(s.cost.is_some() || key.ends_with("_path") || key.starts_with("limiter_") || key.starts_with("frame_limiter"), "{key}: a tag says what it saves (the render paths and the limiter rows carry none)");
+    }
+    for key in TRADE_OFFS {
+        assert_eq!(setting(key).unwrap().ui, UiPage::Performance, "{key} trades quality for speed");
+    }
+    // every row of the Advanced page is in the list above (a new row has to be sorted on purpose), and every particle amount stays on the main page
+    for s in ui_page_settings(UiPage::PerfAdvanced) {
+        assert!(SAME_PICTURE.contains(&s.key), "{} is on the Advanced page but not in the list", s.key);
+    }
+    assert!(ui_page_settings(UiPage::Performance).iter().all(|s| !SAME_PICTURE.contains(&s.key)));
+    assert!(SETTINGS.iter().filter(|s| s.key.starts_with("particle_amount_")).all(|s| s.ui == UiPage::Performance));
+    // (Parallel Entities stays off: it was measured slower; nothing else changed its default here)
+    assert_eq!(setting("entity_parallel").unwrap().default_value(true, true), Some("off"));
+}
+
+/// The Advanced branch of the launcher's tree: Performance > Advanced Performance > Optimisations, Culling and Vulkan Optimisations, each page within the
+/// limit, every same-picture row on a page that can be reached from the hub.
+#[test]
+fn the_advanced_branch_of_the_tree_holds_every_same_picture_row_within_the_limit() {
+    assert_eq!(page(PageId::PerfAdvanced).parent, Some(PageId::Performance));
+    for id in [PageId::Optimisations, PageId::PerfCulling, PageId::VulkanOptimisations] {
+        assert_eq!(page(id).parent, Some(PageId::PerfAdvanced), "{id:?}");
+    }
+    for id in [PageId::Performance, PageId::PerfAdvanced, PageId::Optimisations, PageId::PerfCulling, PageId::VulkanOptimisations, PageId::Vulkan, PageId::FrameRate] {
+        let n = launcher_page_settings(id).count() + children(id).count();
+        assert!(n <= MAX_CONTROLS, "{id:?} has {n}");
+    }
+    // the same-picture rows of the tree are under Advanced Performance (the render paths keep the hub's page Advanced, which is the game's Advanced page too)
+    let under_advanced = |mut id: PageId| loop {
+        if id == PageId::PerfAdvanced {
+            return true;
+        }
+        match page(id).parent {
+            Some(p) => id = p,
+            None => return false,
+        }
+    };
+    for key in SAME_PICTURE {
+        let s = setting(key).unwrap();
+        assert!(under_advanced(s.page) || s.page == PageId::Advanced, "{key} is on {:?}", s.page);
+    }
+    // and the rows of the main pages are not
+    for key in TRADE_OFFS.iter().filter(|k| !k.starts_with("flight")) {
+        assert!(!under_advanced(setting(key).unwrap().page), "{key}");
+    }
+}
+
+/// The search finds a row of the Advanced page, listed after the Performance page, and the Advanced page has no tab of its own (the Performance one).
+#[test]
+fn the_advanced_page_is_searched_and_has_no_tab_of_its_own() {
+    assert!(!UI_PAGES.contains(&UiPage::PerfAdvanced));
+    assert_eq!(UiPage::PerfAdvanced.tab(), UiPage::Performance);
+    assert_eq!(UiPage::Performance.tab(), UiPage::Performance);
+    assert!(UiPage::PerfAdvanced.in_game() && UiPage::PerfAdvanced.has_costs());
+    let at = |p: UiPage| SEARCH_PAGES.iter().position(|q| *q == p).unwrap();
+    assert_eq!(at(UiPage::PerfAdvanced), at(UiPage::Performance) + 1);
+    assert_eq!(SEARCH_PAGES.len(), UI_PAGES.len() + 1);
+    assert!(UI_PAGES.iter().all(|p| SEARCH_PAGES.contains(p)));
+}
+
+/// A settings file written before the change keeps its values: the keys and their words are the same, and a value that is not the default is
+/// still written.
+#[test]
+fn a_file_written_before_the_advanced_page_keeps_its_values() {
+    let old = "# Rust client extensions (format 2)\n# [Optimisations]\nocclusion_culling=off\nhud_cache=off\n# [Frame Rate]\nentity_parallel=on\nframe_limiter=vanilla\n# [Vulkan]\nvk_table_cull=off\nbe_cheap_culling=off\n# [Performance]\nrenderer=vulkan\n";
+    let map = file::parse_file(old, &mut Vec::new());
+    assert_eq!(map.len(), 7);
+    let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
+    let back = file::parse_file(&text, &mut Vec::new());
+    for key in ["occlusion_culling", "hud_cache", "entity_parallel", "frame_limiter", "vk_table_cull", "be_cheap_culling"] {
+        assert_eq!(back.get(key), map.get(key), "{key}");
+    }
+    // (renderer=vulkan is the default now, so it is no longer listed; it reads the same)
+    assert!(!back.contains_key("renderer") && file::renderers(&back, true) == (true, true));
+}
+
+/// VULKAN-DEFAULT: the registry's renderer default is Vulkan; a file that never named one has it, an explicit `gl` is written and stays gl across a
+/// save and a read, and a build without Vulkan runs gl whatever the file says.
+#[test]
+fn the_default_renderer_is_vulkan_and_an_explicit_gl_is_written_and_kept() {
+    let s = setting("renderer").unwrap();
+    assert_eq!(s.default_values(), ["vulkan"]);
+    assert!(file::is_default(s, "vulkan", true, true) && !file::is_default(s, "gl", true, true) && !file::is_default(s, "gl", false, false));
+    let none = file::parse_file("", &mut Vec::new());
+    assert_eq!(file::renderers(&none, true), (true, true));
+    assert_eq!(file::renderers(&none, false), (true, false), "a build without Vulkan runs gl");
+    let rule = |s: &Setting, v: &str, vk: bool| file::is_default(s, v, vk, true);
+    let gl: std::collections::HashMap<String, String> = [("renderer".to_string(), "gl".to_string())].into();
+    for vulkan_build in [true, false] {
+        let text = file::text_of(&gl, vulkan_build, &rule);
+        assert!(text.contains("renderer=gl\n"), "{text}");
+        let back = file::parse_file(&text, &mut Vec::new());
+        assert_eq!(back, gl);
+        assert_eq!(file::renderers(&back, vulkan_build), (false, false));
+        // (what follows the renderer follows the explicit gl: rod_fix off is the default there and is not written)
+        let mut m = back.clone();
+        m.insert("rod_fix".into(), "off".into());
+        assert!(!file::text_of(&m, vulkan_build, &rule).contains("rod_fix"));
+    }
+    // a file that names no renderer: rod_fix on is the Vulkan default, dropped in a Vulkan build, kept where the build runs gl
+    let m: std::collections::HashMap<String, String> = [("rod_fix".to_string(), "on".to_string())].into();
+    assert!(!file::text_of(&m, true, &rule).contains("rod_fix"));
+    assert!(file::text_of(&m, false, &rule).contains("rod_fix=on"));
+    // the default is spelled out nowhere else: no ByRenderer / ByBuild row is the renderer
+    assert!(matches!(s.default, DefaultValue::Fixed("vulkan")));
 }

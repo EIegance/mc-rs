@@ -4,6 +4,8 @@
 //! front of it on graphics and performance rows a coloured cost tag (`No cost`, `Low cost`, `Saves time` green, `Medium cost` yellow, `High cost`
 //! red). A search box above the list filters the rows of all the pages by label and description. Music & Sounds is a window of its own (`sound_screen.rs`), opened from Options
 //! (decision 5b.2); Video Settings' "Rust Graphics..." opens the Graphics page. The vanilla Options and Video Settings screens stay vanilla.
+//! PERF-ADVANCED: the Performance page keeps what trades quality for speed; every option that gives the same picture faster is on Performance > Advanced
+//! (`UiPage::PerfAdvanced`), opened by the Advanced... button between Defaults and Done (its Performance button goes back); it is no tab of its own.
 //!
 //! The screen is built from the `mc-settings` registry, the one table of the non-vanilla options (`settings_model.rs` holds what a row shows and
 //! does, `settings_layout.rs` the geometry and the scrolling, this file the drawing and the live options). Defaults, left of Done, asks "Reset
@@ -16,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mc_settings::{Apply, Control, Cost, Setting, Shown, UiPage, UI_PAGES};
+use mc_settings::{Apply, Control, Cost, Setting, Shown, UiPage, SEARCH_PAGES, UI_PAGES};
 use render_gl::gl;
 
 use crate::gui::{self, Button};
@@ -30,6 +32,8 @@ use crate::{ext_options, gfx_options, keys, settings_store, Ctx};
 const DONE: i32 = 200;
 /// The Defaults button of a page.
 const DEFAULTS: i32 = 201;
+/// The button between Defaults and Done of the Performance page (Advanced...) and of the Advanced page (Performance): PERF-ADVANCED.
+const ADVANCED: i32 = 202;
 /// The tabs are `TAB_ID + index`.
 const TAB_ID: i32 = 300;
 /// The controls of the list are `ITEM_ID + index` (clear of the ids of the game's options, `Opt::by_id`).
@@ -137,9 +141,9 @@ pub fn done_action() -> Action {
 /// The last page the screen showed this run (the hub opens it again).
 static LAST_PAGE: AtomicUsize = AtomicUsize::new(0);
 
-/// The page index in [`UI_PAGES`].
+/// The page index in [`UI_PAGES`] (the tab of the page: Performance > Advanced is reached from the Performance tab).
 fn page_index(page: UiPage) -> usize {
-    UI_PAGES.iter().position(|p| *p == page).unwrap_or(0)
+    UI_PAGES.iter().position(|p| *p == page.tab()).unwrap_or(0)
 }
 
 /// The tab text that fits `width` px: the title, else the short form.
@@ -247,7 +251,7 @@ impl SettingsScreen {
             "curve" => return Some(Box::new(crate::fog_curve_screen::FogCurveScreen::new())),
             _ => {}
         }
-        if let Some(page) = UI_PAGES.iter().find(|p| p.title().to_ascii_lowercase() == n) {
+        if let Some(page) = SEARCH_PAGES.iter().find(|p| p.title().to_ascii_lowercase() == n) {
             return Some(Box::new(Self::page(*page)));
         }
         if let Some(q) = n.strip_prefix("search:") {
@@ -310,13 +314,40 @@ impl SettingsScreen {
             b.visible = show;
             b.active = show;
         }
-        // (the selected tab is dark and yellow; none while searching)
+        self.place_bottom_row(show);
+        // (the selected tab is yellow, and dark when it is the page shown; none while searching; the Performance tab stays selected on the Advanced page and
+        // takes back to the Performance page)
+        let (searching, shown) = (self.searching(), self.page);
         for (i, p) in UI_PAGES.iter().enumerate() {
             let label = tab_label(*p, self.geo.tab(i, UI_PAGES.len()).2, &|t| ctx.font.width(t));
-            let selected = !self.searching() && *p == self.page;
+            let selected = !searching && *p == shown.tab();
             let b = self.base.button(TAB_ID + i as i32);
             b.message = if selected { format!("\u{a7}e{label}") } else { label.to_string() };
-            b.active = !selected;
+            b.active = searching || *p != shown;
+        }
+    }
+
+    /// Defaults, the Advanced / Performance button and Done: a row of three on the Performance page and its Advanced page (PERF-ADVANCED), else Defaults and
+    /// Done as everywhere. The button is hidden while a search shows (its results are not of one page).
+    fn place_bottom_row(&mut self, show: bool) {
+        let nav = show && matches!(self.page, UiPage::Performance | UiPage::PerfAdvanced);
+        let (defaults, done) = self.geo.bottom_row(true);
+        let [d3, a3, n3] = self.geo.bottom_row3();
+        let (d, n) = if nav { (d3, n3) } else { (defaults.unwrap_or(d3), done) };
+        let text = if self.page == UiPage::PerfAdvanced { "Performance" } else { "Advanced..." };
+        for b in &mut self.base.buttons {
+            let rect = match b.id {
+                DEFAULTS => d,
+                DONE => n,
+                ADVANCED => a3,
+                _ => continue,
+            };
+            (b.x, b.y, b.width) = rect;
+            if b.id == ADVANCED {
+                b.visible = nav;
+                b.active = nav;
+                b.message = text.to_string();
+            }
         }
     }
 
@@ -529,6 +560,7 @@ impl Screen for SettingsScreen {
             self.base.buttons.push(Button::sized(DEFAULTS, x, y, w, 20, "Defaults"));
         }
         self.base.buttons.push(Button::sized(DONE, done.0, done.1, done.2, 20, &ctx.lang.translate("gui.done")));
+        self.base.buttons.push(Button::sized(ADVANCED, 0, g.bottom_y, 100, 20, ""));
         let (sx, sy, sw, sh) = g.search;
         let text = self.query.clone();
         self.search = TextField::new(sx, sy, sw, sh);
@@ -607,6 +639,7 @@ impl Screen for SettingsScreen {
                     let t = |k: &str| ctx.lang.translate(k);
                     return Action::Open(Box::new(ConfirmScreen::new(format!("Reset {} to the defaults?", self.page.title()), String::new(), t("gui.yes"), t("gui.cancel"), RESET_ID)));
                 }
+                ADVANCED => self.show_page(ctx, if self.page == UiPage::PerfAdvanced { UiPage::Performance } else { UiPage::PerfAdvanced }),
                 id if (TAB_ID..TAB_ID + UI_PAGES.len() as i32).contains(&id) => self.show_page(ctx, UI_PAGES[(id - TAB_ID) as usize]),
                 _ => {}
             }
