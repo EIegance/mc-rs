@@ -662,7 +662,7 @@ mod tests {
         // a v1 removal (set_state): the blob never moved, no time: it restores and is not purged by age
         let g = stored(&mut s, 2, "A", PAINTING);
         s.set_state(&g, State::Removed).unwrap();
-        assert!(s.purge_trash(NOW + 1000 * DAY_SECS, Some(30)).unwrap().is_empty());
+        assert_eq!(s.purge_trash(NOW + 1000 * DAY_SECS, Some(30)).unwrap(), [h.clone()], "only the timed removal expires");
         assert!(s.restore(&g).unwrap());
         assert_eq!(s.row(&g).unwrap().state, State::Live);
     }
