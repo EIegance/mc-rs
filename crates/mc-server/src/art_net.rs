@@ -6,7 +6,8 @@
 //! **Off** (`ca-enabled=false`, or a process that never opened a store): [`ArtState::enabled`] is false, a registering client is told so by its `Hello` and every other
 //! message is ignored. Nothing here runs for a client that did not register the channel.
 
-use crate::art_store::{self, key, ArtStore, Row, State};
+use crate::art_limits::KindLimit;
+use crate::art_store::{self, key, ArtStore, Row, State, BY_OPERATOR};
 use crate::art_validate;
 use crate::Net;
 use mc_core::custom_art::{size_allowed, tag::clean_text};
@@ -38,14 +39,25 @@ impl Uploads {
     }
 }
 
-/// The server's art settings (`ca-uploads`, `ca-quota-mb`, `ca-rate-kbps` in `server.properties`; the rest are the plan's fixed limits for now).
+/// The server's art settings (`ca-*` in `server.properties`, read by [`crate::settings::art_config`]; `art reload` applies a changed file while the server runs). The limits
+/// are the defaults of a player without an entry in `players.json` ([`crate::art_limits`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtConfig {
     pub uploads: Uploads,
-    /// Bytes a player may keep (an operator has no quota).
-    pub quota_bytes: u64,
+    /// Paintings a player may keep (`ca-max-paintings`).
     pub max_paintings: u32,
+    /// Discs a player may keep (`ca-max-discs`).
     pub max_discs: u32,
+    /// Bytes of paintings a player may keep (`ca-paintings-mb`).
+    pub painting_quota_bytes: u64,
+    /// Bytes of discs a player may keep (`ca-discs-mb`).
+    pub disc_quota_bytes: u64,
+    /// The cap of the whole store, every file counted once (`ca-total-mb`); applies to everybody, operators too.
+    pub total_bytes: u64,
+    /// Operators have no per-player limit (`ca-ops-unlimited`; single player: everyone is an operator).
+    pub ops_unlimited: bool,
+    /// Days a deleted file stays restorable in the trash (`ca-trash-days`; 0: deleted for good at once).
+    pub trash_days: u32,
     /// Download speed per client in kB/s.
     pub rate_kbps: u32,
     pub max_px: u8,
@@ -58,9 +70,13 @@ impl Default for ArtConfig {
     fn default() -> Self {
         ArtConfig {
             uploads: Uploads::Everyone,
-            quota_bytes: 64 << 20,
             max_paintings: 100,
             max_discs: 20,
+            painting_quota_bytes: 32 << 20,
+            disc_quota_bytes: 128 << 20,
+            total_bytes: 2048 << 20,
+            ops_unlimited: true,
+            trash_days: 30,
             rate_kbps: 512,
             max_px: 64,
             max_disc_secs: 360,
@@ -92,6 +108,8 @@ pub const MAX_QUEUE: usize = 64;
 pub const CHUNKS_PER_TICK: usize = 4;
 /// A client whose outbox holds more than this many bytes is sent no art this tick.
 pub const OUTBOX_LIMIT: usize = 256 * 1024;
+/// Ticks between the purges of the trash (an hour).
+pub const PURGE_EVERY_TICKS: i32 = 72_000;
 /// A validation that has not answered after this long is dropped.
 const VALIDATION_TIMEOUT_SECS: u64 = 60;
 
@@ -144,6 +162,8 @@ pub struct ArtState {
     links: HashMap<u32, Link>,
     partial: HashMap<String, Partial>,
     validating: Vec<Validation>,
+    /// A fixed "now" in unix seconds (tests); the system clock when `None`.
+    pub clock: Option<u64>,
 }
 
 impl Default for ArtState {
@@ -155,12 +175,58 @@ impl Default for ArtState {
 impl ArtState {
     /// Custom Art off.
     pub fn disabled() -> ArtState {
-        ArtState { store: None, cfg: ArtConfig::default(), links: HashMap::new(), partial: HashMap::new(), validating: Vec::new() }
+        ArtState { store: None, cfg: ArtConfig::default(), links: HashMap::new(), partial: HashMap::new(), validating: Vec::new(), clock: None }
     }
 
     /// Custom Art on, with the store in `dir` (`<world>/custom_art`).
     pub fn open(dir: impl Into<PathBuf>, cfg: ArtConfig) -> std::io::Result<ArtState> {
-        Ok(ArtState { store: Some(ArtStore::open(dir)?), cfg, ..ArtState::disabled() })
+        let mut a = ArtState { store: Some(ArtStore::open(dir)?), cfg, ..ArtState::disabled() };
+        a.purge_expired();
+        Ok(a)
+    }
+
+    /// Unix seconds (the fake clock of a test, else the system clock).
+    pub fn now(&self) -> u64 {
+        self.clock.unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    }
+
+    /// Purges the trashed files older than `ca-trash-days`; true when the index changed. A failure is logged and tried again at the next purge.
+    pub fn purge_expired(&mut self) -> bool {
+        let (now, days) = (self.now(), self.cfg.trash_days);
+        let Some(store) = self.store.as_mut() else { return false };
+        match store.purge_trash(now, Some(days)) {
+            Ok(done) => !done.is_empty(),
+            Err(e) => {
+                eprintln!("[art] could not purge the trash: {e}");
+                false
+            }
+        }
+    }
+
+    /// Applies a changed `server.properties` / `players.json` (`art reload`): the table is re-read from disk (a broken file is an error and changes nothing), then the
+    /// settings are replaced.
+    pub fn reload(&mut self, cfg: ArtConfig) -> std::io::Result<()> {
+        if let Some(store) = self.store.as_mut() {
+            store.players_mut().reload()?;
+        }
+        self.cfg = cfg;
+        Ok(())
+    }
+
+    /// The limits that apply to a player, `(paintings, discs)`: none for an operator when `ca-ops-unlimited`, else the player's override or the server default.
+    pub fn limits(&self, name: &str, op: bool) -> (KindLimit, KindLimit) {
+        if op && self.cfg.ops_unlimited {
+            return (KindLimit::UNLIMITED, KindLimit::UNLIMITED);
+        }
+        let entry = self.store.as_ref().and_then(|s| s.players().get(name));
+        let paintings = entry.and_then(|e| e.paintings).unwrap_or(KindLimit { count: Some(self.cfg.max_paintings), bytes: Some(self.cfg.painting_quota_bytes) });
+        let discs = entry.and_then(|e| e.discs).unwrap_or(KindLimit { count: Some(self.cfg.max_discs), bytes: Some(self.cfg.disc_quota_bytes) });
+        (paintings, discs)
+    }
+
+    /// Whether the player may use the stored file in an Easel / Disc Lathe: an owner or co-owner of it, or an operator.
+    pub fn may_write(&self, hash_hex: &str, name: &str, op: bool) -> bool {
+        op || self.store.as_ref().and_then(|s| s.row(hash_hex)).is_some_and(|r| r.owned_by(name))
     }
 
     pub fn enabled(&self) -> bool {
@@ -195,7 +261,11 @@ impl ArtState {
         self.partial.get(&name.to_ascii_lowercase()).map(|p| p.buf.len())
     }
 
+    /// `ca-uploads`, and no upload ban (`art ban`) for the player.
     fn may_upload(&self, who: &Who) -> bool {
+        if self.store.as_ref().is_some_and(|s| s.players().uploads_off(who.name)) {
+            return false;
+        }
         match self.cfg.uploads {
             Uploads::Everyone => true,
             Uploads::Ops => who.op,
@@ -213,7 +283,13 @@ impl ArtState {
             max_disc_secs: self.cfg.max_disc_secs.min(u16::MAX as u32) as u16,
             max_painting_bytes: self.cfg.max_painting_bytes,
             max_disc_bytes: self.cfg.max_disc_bytes,
-            quota_bytes: if who.op { u64::MAX } else { self.cfg.quota_bytes },
+            quota_bytes: {
+                let (p, d) = self.limits(who.name, who.op);
+                match (p.bytes, d.bytes) {
+                    (Some(p), Some(d)) => p.saturating_add(d),
+                    _ => u64::MAX,
+                }
+            },
             used_bytes: store.usage(who.name).bytes,
             rate_kbps: self.cfg.rate_kbps.min(u16::MAX as u32) as u16,
         }
@@ -250,18 +326,53 @@ impl ArtState {
         Ok(())
     }
 
-    /// Whether a new file of `total` bytes of `kind` fits in the uploader's quota.
-    fn fits_quota(&self, who: &Who, kind: Kind, total: u64) -> bool {
-        if who.op {
-            return true;
-        }
-        let Some(store) = &self.store else { return false };
+    /// Whether a file of `total` bytes of `kind` may be charged to the player: their count and bytes of that kind within their limits, and (`new_bytes`: the file is not
+    /// stored live yet) the whole store within `ca-total-mb`. `Err` is the code to answer (`Quota`; a later protocol version tells the cap apart).
+    fn check_quota(&self, who: &Who, kind: Kind, total: u64, new_bytes: bool) -> Result<(), Code> {
+        let Some(store) = &self.store else { return Err(Code::Disabled) };
         let u = store.usage(who.name);
-        let (count, max) = match kind {
-            Kind::Painting => (u.paintings, self.cfg.max_paintings),
-            Kind::Disc => (u.discs, self.cfg.max_discs),
+        let (lp, ld) = self.limits(who.name, who.op);
+        let (lim, count, bytes) = match kind {
+            Kind::Painting => (lp, u.paintings, u.painting_bytes),
+            Kind::Disc => (ld, u.discs, u.disc_bytes),
         };
-        u.bytes + total <= self.cfg.quota_bytes && count < max
+        if lim.count.is_some_and(|max| count >= max) || lim.bytes.is_some_and(|max| bytes.saturating_add(total) > max) {
+            return Err(Code::Quota);
+        }
+        if new_bytes && store.total_bytes().saturating_add(total) > self.cfg.total_bytes {
+            return Err(Code::Quota);
+        }
+        Ok(())
+    }
+
+    /// The player uploads a file the server has: they become an owner (charged to their limits) and nothing is sent. `Ok` (or `Pending`); `NotAllowed` for a file an operator
+    /// removed; a file that its own owners deleted comes back from the trash.
+    fn claim_existing(&mut self, who: &Who, hex: &str, kind: Kind) -> Code {
+        let Some(row) = self.store.as_ref().and_then(|s| s.row(hex)) else { return Code::Invalid };
+        if row.kind() != kind {
+            return Code::Invalid;
+        }
+        let (state, bytes) = (row.state, row.bytes);
+        let reply = if state == State::Pending { Code::Pending } else { Code::Ok };
+        if state == State::Removed {
+            // (a v1 removal has no `removed_by`: it was an operator's)
+            if row.removed_by.as_deref().is_none_or(|b| b == BY_OPERATOR) {
+                return Code::NotAllowed;
+            }
+        } else if row.owned_by(who.name) {
+            return reply;
+        }
+        if let Err(code) = self.check_quota(who, kind, bytes, state == State::Removed) {
+            return code;
+        }
+        let store = self.store.as_mut().expect("the store");
+        if state == State::Removed && !matches!(store.restore(hex), Ok(true)) {
+            return Code::Invalid;
+        }
+        match store.add_owner(hex, who.name) {
+            Ok(true) => reply,
+            _ => Code::Invalid,
+        }
     }
 
     /// `Begin`: the answers for the sender (a `Result`: `Ok` for a file the server has, `Continue` with the offset to send from, or a refusal).
@@ -272,14 +383,10 @@ impl ArtState {
         if !self.may_upload(who) {
             return reply(Code::NotAllowed, 0);
         }
-        // a file the server has: nothing to send (dedup) - unless an operator removed it
-        if let Some(row) = store.row(&key(&b.hash)) {
-            return match row.state {
-                State::Removed => reply(Code::NotAllowed, 0),
-                _ if row.kind() != b.meta.kind() => reply(Code::Invalid, 0),
-                State::Pending => reply(Code::Pending, 0),
-                State::Live => reply(Code::Ok, 0),
-            };
+        // a file the server has: nothing to send (dedup); the uploader co-owns it and is charged - unless an operator removed it
+        if store.row(&key(&b.hash)).is_some() {
+            let code = self.claim_existing(who, &key(&b.hash), b.meta.kind());
+            return reply(code, 0);
         }
         if let Err(code) = self.check_begin(&b) {
             return reply(code, 0);
@@ -288,8 +395,8 @@ impl ArtState {
         if self.validating.iter().any(|v| v.name_key == name_key) {
             return reply(Code::Busy, 0);
         }
-        if !self.fits_quota(who, b.meta.kind(), b.total as u64) {
-            return reply(Code::Quota, 0);
+        if let Err(code) = self.check_quota(who, b.meta.kind(), b.total as u64, true) {
+            return reply(code, 0);
         }
         if let Some(p) = self.partial.get_mut(&name_key) {
             if p.begin.hash == b.hash && p.begin.total == b.total {
@@ -335,24 +442,17 @@ impl ArtState {
         if ch::sha256(&p.buf) != hash {
             return fail(Code::Mismatch);
         }
-        if !self.fits_quota(who, p.begin.meta.kind(), p.begin.total as u64) {
-            return fail(Code::Quota);
-        }
         if self.store.as_ref().is_some_and(|s| s.row(&key(&hash)).is_some()) {
-            // (another player stored the same file while this one was coming)
-            return fail(Code::Ok);
+            // (another player stored the same file while this one was coming: this one co-owns it)
+            let code = self.claim_existing(who, &key(&hash), p.begin.meta.kind());
+            return fail(code);
+        }
+        if let Err(code) = self.check_quota(who, p.begin.meta.kind(), p.begin.total as u64, true) {
+            return fail(code);
         }
         let Some(store) = &self.store else { return fail(Code::Disabled) };
         let dir = store.dir().to_path_buf();
-        let row = Row {
-            hash: key(&hash),
-            meta: p.begin.meta,
-            uploader: who.name.to_string(),
-            created: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-            bytes: p.begin.total as u64,
-            title: p.begin.title.clone(),
-            state: State::Live,
-        };
+        let row = Row::new(key(&hash), p.begin.meta, who.name, self.now(), p.begin.total as u64, p.begin.title.clone());
         let (tx, rx) = mpsc::channel();
         let (meta, max_secs, hex) = (p.begin.meta, self.cfg.max_disc_secs, row.hash.clone());
         let bytes = p.buf;
@@ -407,7 +507,7 @@ impl ArtState {
                 },
                 Err(_) => Code::Invalid,
             };
-            done.push(Finished { conn: v.conn, hash: v.hash, code, name: v.row.uploader });
+            done.push(Finished { conn: v.conn, hash: v.hash, code, name: v.row.uploader().to_string() });
         }
         done
     }
@@ -533,10 +633,14 @@ impl Net {
         let live: HashSet<u32> = self.players.iter().filter(|p| !p.disconnected).map(|p| p.conn).collect();
         let tick = self.ticks;
         self.art.housekeeping(tick, &live);
+        if tick % PURGE_EVERY_TICKS == 0 && self.art.purge_expired() {
+            println!("[art] saved");
+        }
         for f in self.art.poll_validations() {
             if let Some(idx) = self.players.iter().position(|p| p.conn == f.conn && !p.disconnected) {
                 self.art_send(idx, &ToClient::Result { hash: f.hash, code: f.code, offset: 0 });
                 if f.code == Code::Ok {
+                    println!("[art] saved");
                     self.art_hello(idx);
                 }
             }

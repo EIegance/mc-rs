@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 288 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 294 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -378,7 +378,13 @@ Every key of the settings registry: 288 rows on 8 pages, in registry order, one 
 | `voice-group-cross-dimension` | Cross-Dim Groups | `false` | on / off | - | Restart | - | Members of a group hear each other even when one is in the Nether or the End. |
 | **Custom Art** | | | | | | | |
 | `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
-| `ca-quota-mb` | Space per Player | `64` | 8..1024 MB step 8 | - | Restart | - | How much art one player may keep stored in the world (operators have no limit; 100 paintings and 20 discs at most). |
+| `ca-max-paintings` | Paintings per Player | `100` | 10..1000 step 10 | - | Restart | - | How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both. |
+| `ca-paintings-mb` | Painting Space | `32` | 8..1024 MB step 8 | - | Restart | - | How much space the custom paintings of one player may take in the world. |
+| `ca-max-discs` | Discs per Player | `20` | 1..100 step 1 | - | Restart | - | How many custom discs one player may keep stored in the world. |
+| `ca-discs-mb` | Disc Space | `128` | 8..2048 MB step 8 | - | Restart | - | How much space the custom discs of one player may take in the world. |
+| `ca-total-mb` | Art Store Cap | `2048` | 256..102400 MB step 256 | - | Restart | - | The most art the whole world may store, every file counted once; applies to operators too. |
+| `ca-ops-unlimited` | Operators Unlimited | `true` | on / off | - | Restart | - | Operators have no per-player art limit (the store cap still applies). |
+| `ca-trash-days` | Trash Days | `30` | 0..365 days step 1 | - | Restart | - | Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once). |
 | `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
 | `ca-max-px` | Painting Detail | `64` | `16` / `32` / `64` | - | Restart | - | The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting. |
 | `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |

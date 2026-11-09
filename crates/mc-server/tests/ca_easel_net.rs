@@ -134,7 +134,10 @@ const HASH: [u8; 32] = [0xab; 32];
 
 /// A stored painting of `w` x `h` blocks (the row is what the Easel reads; the bytes are not looked at).
 fn store_painting(server: &mut Server, hash: [u8; 32], w: u8, h: u8, state: State) {
-    let row = Row { hash: ch::hex(&hash), meta: Meta::Painting { w, h, px: 16 }, uploader: "someone".into(), created: 0, bytes: 10, title: "Stored title".into(), state };
+    let mut row = Row::new(ch::hex(&hash), Meta::Painting { w, h, px: 16 }, "someone", 0, 10, "Stored title".into());
+    // (every player of these tests owns it: the Easel only writes files its player owns or co-owns)
+    row.owners.extend(["painter", "maker", "plain", "unregistered", "closer", "viewer"].map(String::from));
+    row.state = state;
     server.net().art.store_mut().unwrap().add(row).unwrap();
 }
 
@@ -232,7 +235,13 @@ fn the_easel_writes_a_stored_picture_into_a_custom_painting_and_charges_a_painti
     store_painting(&mut server, [5; 32], 1, 1, State::Pending);
     assert_eq!(write(&mut server, idx, [5; 32], (1, 1), ""), vec![ToClient::Result { hash: [5; 32], code: Code::Pending, offset: 0 }]);
     // a disc is not a painting
-    server.net().art.store_mut().unwrap().add(Row { hash: ch::hex(&[6; 32]), meta: Meta::Disc { seconds: 3, signal: 1 }, uploader: "x".into(), created: 0, bytes: 1, title: String::new(), state: State::Live }).unwrap();
+    let mut disc = Row::new(ch::hex(&[6; 32]), Meta::Disc { seconds: 3, signal: 1 }, "x", 0, 1, String::new());
+    disc.owners.push("painter".into());
+    server.net().art.store_mut().unwrap().add(disc).unwrap();
+    // a painting somebody else owns is refused (ART-MANAGE: the writer must own or co-own the file), however well it fits
+    server.net().art.store_mut().unwrap().add(Row::new(ch::hex(&[7; 32]), Meta::Painting { w: 1, h: 1, px: 16 }, "stranger", 0, 10, String::new())).unwrap();
+    assert_eq!(write(&mut server, idx, [7; 32], (1, 1), ""), vec![ToClient::Result { hash: [7; 32], code: Code::NotAllowed, offset: 0 }]);
+
     assert_eq!(write(&mut server, idx, [6; 32], (1, 1), ""), vec![ToClient::Result { hash: [6; 32], code: Code::Invalid, offset: 0 }]);
     // an empty title takes the stored one
     assert!(write(&mut server, idx, HASH, (2, 1), "").is_empty());

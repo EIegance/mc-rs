@@ -140,7 +140,10 @@ const HASH: [u8; 32] = [0xab; 32];
 
 /// A stored disc of 3 s (the row is what the lathe reads; the bytes are not looked at).
 fn store_disc(server: &mut Server, hash: [u8; 32], state: State) {
-    let row = Row { hash: ch::hex(&hash), meta: Meta::Disc { seconds: 3, signal: 1 }, uploader: "someone".into(), created: 0, bytes: 10, title: "Stored title".into(), state };
+    let mut row = Row::new(ch::hex(&hash), Meta::Disc { seconds: 3, signal: 1 }, "someone", 0, 10, "Stored title".into());
+    // (every player of these tests owns it: the lathe only writes files its player owns or co-owns)
+    row.owners.extend(["lathe", "plain", "near", "late", "walker", "vanilla"].map(String::from));
+    row.state = state;
     server.net().art.store_mut().unwrap().add(row).unwrap();
 }
 
