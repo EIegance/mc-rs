@@ -6,12 +6,13 @@
 //! **Off** (`ca-enabled=false`, or a process that never opened a store): [`ArtState::enabled`] is false, a registering client is told so by its `Hello` and every other
 //! message is ignored. Nothing here runs for a client that did not register the channel.
 
+use crate::art_fallback::Fallbacks;
 use crate::art_limits::KindLimit;
 use crate::art_store::{self, key, ArtStore, Row, State, BY_OPERATOR};
 use crate::art_validate;
 use crate::Net;
 use mc_core::custom_art::{size_allowed, tag::clean_text};
-use mc_net::art_channel::{self as ch, Begin, Code, Hash, Hello, Kind, Meta, ToClient, ToServer};
+use mc_net::art_channel::{self as ch, Begin, Code, DiscFallback, Hash, Hello, Kind, Meta, PaintingFallback, ToClient, ToServer};
 use mc_net::packets::CustomPayload;
 use mc_net::JString;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -64,6 +65,12 @@ pub struct ArtConfig {
     pub max_disc_secs: u32,
     pub max_painting_bytes: u32,
     pub max_disc_bytes: u32,
+    /// Seconds a client waits for a download before it shows the fallback (`ca-fetch-timeout`; 0: never).
+    pub fetch_timeout_secs: u8,
+    /// What a removed, missing or slow painting shows (`ca-fallback-painting`; `fallbacks.json` may override it, also with an image).
+    pub fallback_painting: PaintingFallback,
+    /// What a removed, missing or slow disc plays (`ca-fallback-disc`; `fallbacks.json` may override it, also with a sound).
+    pub fallback_disc: DiscFallback,
 }
 
 impl Default for ArtConfig {
@@ -82,6 +89,9 @@ impl Default for ArtConfig {
             max_disc_secs: 360,
             max_painting_bytes: 1 << 20,
             max_disc_bytes: 12 << 20,
+            fetch_timeout_secs: ch::DEFAULT_FETCH_TIMEOUT,
+            fallback_painting: PaintingFallback::Canvas,
+            fallback_disc: DiscFallback::Silent,
         }
     }
 }
@@ -108,6 +118,8 @@ pub const MAX_QUEUE: usize = 64;
 pub const CHUNKS_PER_TICK: usize = 4;
 /// A client whose outbox holds more than this many bytes is sent no art this tick.
 pub const OUTBOX_LIMIT: usize = 256 * 1024;
+/// The most removed files a joining client is told about.
+pub const MAX_REVOKED_AT_JOIN: usize = 4096;
 /// Ticks between the purges of the trash (an hour).
 pub const PURGE_EVERY_TICKS: i32 = 72_000;
 /// A validation that has not answered after this long is dropped.
@@ -164,6 +176,12 @@ pub struct ArtState {
     validating: Vec<Validation>,
     /// A fixed "now" in unix seconds (tests); the system clock when `None`.
     pub clock: Option<u64>,
+    /// `custom_art/fallbacks.json`: what the owner chose, over the settings' defaults.
+    fallbacks: Fallbacks,
+    /// Messages for every registered client, sent by the next tick: a removed file is revoked, a restored one is back (ART-MANAGE M2).
+    pushes: Vec<ToClient>,
+    /// The `Hello` every registered client holds is out of date (a changed fallback): sent again by the next tick.
+    hello_dirty: bool,
 }
 
 impl Default for ArtState {
@@ -175,12 +193,29 @@ impl Default for ArtState {
 impl ArtState {
     /// Custom Art off.
     pub fn disabled() -> ArtState {
-        ArtState { store: None, cfg: ArtConfig::default(), links: HashMap::new(), partial: HashMap::new(), validating: Vec::new(), clock: None }
+        ArtState {
+            store: None,
+            cfg: ArtConfig::default(),
+            links: HashMap::new(),
+            partial: HashMap::new(),
+            validating: Vec::new(),
+            clock: None,
+            fallbacks: Fallbacks::default(),
+            pushes: Vec::new(),
+            hello_dirty: false,
+        }
     }
 
     /// Custom Art on, with the store in `dir` (`<world>/custom_art`).
     pub fn open(dir: impl Into<PathBuf>, cfg: ArtConfig) -> std::io::Result<ArtState> {
         let mut a = ArtState { store: Some(ArtStore::open(dir)?), cfg, ..ArtState::disabled() };
+        if let Some(store) = &a.store {
+            // (a broken file is reported and the settings' defaults are used; the file is never overwritten by a load)
+            match Fallbacks::load(store.dir()) {
+                Ok(f) => a.fallbacks = f,
+                Err(e) => eprintln!("[art] {e}: using the settings' fallbacks"),
+            }
+        }
         a.purge_expired();
         Ok(a)
     }
@@ -208,9 +243,79 @@ impl ArtState {
     pub fn reload(&mut self, cfg: ArtConfig) -> std::io::Result<()> {
         if let Some(store) = self.store.as_mut() {
             store.players_mut().reload()?;
+            self.fallbacks = Fallbacks::load(store.dir())?;
         }
         self.cfg = cfg;
+        self.hello_dirty = true;
         Ok(())
+    }
+
+    /// What painting fallback the clients are told (the world's `fallbacks.json`, else the setting).
+    pub fn painting_fallback(&self) -> PaintingFallback {
+        self.fallbacks.painting.unwrap_or(self.cfg.fallback_painting)
+    }
+
+    /// What disc fallback the clients are told.
+    pub fn disc_fallback(&self) -> DiscFallback {
+        self.fallbacks.disc.unwrap_or(self.cfg.fallback_disc)
+    }
+
+    /// The owner's overrides (`art fallback`): `None` leaves a kind as it is, `Some(None)` drops its override, `Some(Some(f))` sets it. Saved; every client is told.
+    pub fn set_fallbacks(&mut self, painting: Option<Option<PaintingFallback>>, disc: Option<Option<DiscFallback>>) -> std::io::Result<()> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let mut f = self.fallbacks.clone();
+        if let Some(p) = painting {
+            f.painting = p;
+        }
+        if let Some(d) = disc {
+            f.disc = d;
+        }
+        f.save(store.dir())?;
+        self.fallbacks = f;
+        self.hello_dirty = true;
+        Ok(())
+    }
+
+    /// The file `hash_hex` was removed (to the trash): every registered client is told to drop it, with the file to show instead when the row names one.
+    pub fn push_revoked(&mut self, hash_hex: &str) {
+        let Some(row) = self.store.as_ref().and_then(|s| s.row(hash_hex)) else { return };
+        let (Some(hash), instead) = (ch::unhex(hash_hex), row.instead.as_deref().and_then(ch::unhex)) else { return };
+        self.pushes.push(ToClient::Revoked(vec![(hash, instead)]));
+    }
+
+    /// The file `hash_hex` is back: every registered client asks for it again.
+    pub fn push_restored(&mut self, hash_hex: &str) {
+        if let Some(hash) = ch::unhex(hash_hex) {
+            self.pushes.push(ToClient::Restored(hash));
+        }
+    }
+
+    /// The pushes of the registered clients since the last call.
+    pub fn take_pushes(&mut self) -> Vec<ToClient> {
+        std::mem::take(&mut self.pushes)
+    }
+
+    /// Whether a changed `Hello` is to go to everybody (cleared by the call).
+    pub fn take_hello_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.hello_dirty)
+    }
+
+    /// The files that are removed now, newest removal first, at most [`MAX_REVOKED_AT_JOIN`], paged for the wire: what a joining client is told, so a copy it cached
+    /// earlier (from this server or another one) is dropped.
+    pub fn revoked_pages(&self) -> Vec<ToClient> {
+        let Some(store) = &self.store else { return Vec::new() };
+        let mut rows: Vec<&Row> = store.rows().filter(|r| r.state == State::Removed).collect();
+        rows.sort_by(|a, b| b.removed_at.cmp(&a.removed_at).then_with(|| a.hash.cmp(&b.hash)));
+        let list: Vec<(Hash, Option<Hash>)> =
+            rows.into_iter().take(MAX_REVOKED_AT_JOIN).filter_map(|r| Some((ch::unhex(&r.hash)?, r.instead.as_deref().and_then(ch::unhex)))).collect();
+        list.chunks(ch::MAX_REVOKED).map(|c| ToClient::Revoked(c.to_vec())).collect()
+    }
+
+    /// The connections that registered the channel.
+    pub fn registered(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.links.keys().copied().collect();
+        v.sort_unstable();
+        v
     }
 
     /// The limits that apply to a player, `(paintings, discs)`: none for an operator when `ca-ops-unlimited`, else the player's override or the server default.
@@ -292,6 +397,9 @@ impl ArtState {
             },
             used_bytes: store.usage(who.name).bytes,
             rate_kbps: self.cfg.rate_kbps.min(u16::MAX as u32) as u16,
+            fetch_timeout_secs: self.cfg.fetch_timeout_secs,
+            painting_fallback: self.painting_fallback(),
+            disc_fallback: self.disc_fallback(),
         }
     }
 
@@ -327,7 +435,7 @@ impl ArtState {
     }
 
     /// Whether a file of `total` bytes of `kind` may be charged to the player: their count and bytes of that kind within their limits, and (`new_bytes`: the file is not
-    /// stored live yet) the whole store within `ca-total-mb`. `Err` is the code to answer (`Quota`; a later protocol version tells the cap apart).
+    /// stored live yet) the whole store within `ca-total-mb`. `Err` is the code to answer: `Quota` for the player's limits, `ServerFull` for the cap.
     fn check_quota(&self, who: &Who, kind: Kind, total: u64, new_bytes: bool) -> Result<(), Code> {
         let Some(store) = &self.store else { return Err(Code::Disabled) };
         let u = store.usage(who.name);
@@ -340,7 +448,7 @@ impl ArtState {
             return Err(Code::Quota);
         }
         if new_bytes && store.total_bytes().saturating_add(total) > self.cfg.total_bytes {
-            return Err(Code::Quota);
+            return Err(Code::ServerFull);
         }
         Ok(())
     }
@@ -366,9 +474,13 @@ impl ArtState {
             return code;
         }
         let store = self.store.as_mut().expect("the store");
-        if state == State::Removed && !matches!(store.restore(hex), Ok(true)) {
-            return Code::Invalid;
+        if state == State::Removed {
+            if !matches!(store.restore(hex), Ok(true)) {
+                return Code::Invalid;
+            }
+            self.push_restored(hex);
         }
+        let store = self.store.as_mut().expect("the store");
         match store.add_owner(hex, who.name) {
             Ok(true) => reply,
             _ => Code::Invalid,
@@ -583,6 +695,13 @@ impl Net {
         self.art_send(idx, &ToClient::Hello(hello));
     }
 
+    /// The removed files, told to a client that just registered (a copy of one in its cache is dropped, a painting of one shows the fallback).
+    fn art_revoked(&mut self, idx: usize) {
+        for page in self.art.revoked_pages() {
+            self.art_send(idx, &page);
+        }
+    }
+
     /// `REGISTER` from player `idx`: when it lists `MCRS|Art` it gets the `Hello` (once per connection; a server with Custom Art off says so in it).
     pub(crate) fn art_register(&mut self, idx: usize, data: Option<&[u8]>) {
         if !data.is_some_and(ch::registers) {
@@ -591,6 +710,9 @@ impl Net {
         let conn = self.players[idx].conn;
         if self.art.register(conn) {
             self.art_hello(idx);
+            if self.art.enabled() {
+                self.art_revoked(idx);
+            }
         }
     }
 
@@ -633,6 +755,20 @@ impl Net {
         let live: HashSet<u32> = self.players.iter().filter(|p| !p.disconnected).map(|p| p.conn).collect();
         let tick = self.ticks;
         self.art.housekeeping(tick, &live);
+        // (a removal or restore of the operator or another player, and a changed fallback, reach every registered client)
+        let pushes = self.art.take_pushes();
+        let hello_again = self.art.take_hello_dirty();
+        if !pushes.is_empty() || hello_again {
+            for conn in self.art.registered() {
+                let Some(idx) = self.players.iter().position(|p| p.conn == conn && !p.disconnected) else { continue };
+                if hello_again {
+                    self.art_hello(idx);
+                }
+                for m in &pushes {
+                    self.art_send(idx, m);
+                }
+            }
+        }
         if tick % PURGE_EVERY_TICKS == 0 && self.art.purge_expired() {
             println!("[art] saved");
         }

@@ -478,3 +478,57 @@ fn the_quota_a_bad_hash_and_garbage_are_refused_over_the_wire_and_the_connection
     assert!(matches!(upload_until_done(&mut rig, &mut other, &mut a), ArtEvent::Upload { code: Code::Ok, .. }));
     assert_eq!(rig.server.net().art.store().unwrap().len(), 2);
 }
+
+#[test]
+fn a_removal_is_pushed_to_clients_that_cached_the_file_a_restore_brings_it_back_and_a_late_joiner_is_told() {
+    let (world, ca, cb, cc) = (Tmp::new("rv_world"), Tmp::new("rv_ca"), Tmp::new("rv_cb"), Tmp::new("rv_cc"));
+    let mut rig = Rig::new(ArtState::open(&world.0, ArtConfig::default()).unwrap());
+    let mut a = rig.login("alice", &ca.0);
+    let mut b = rig.login("bob", &cb.0);
+    let bytes = picture(2, 2, 16, 7);
+    let hash = a.art.start_upload(Meta::Painting { w: 2, h: 2, px: 16 }, "Pic", 13, bytes.clone()).unwrap();
+    assert_eq!(upload_until_done(&mut rig, &mut a, &mut b), ArtEvent::Upload { hash, code: Code::Ok });
+    b.art.want(hash, Kind::Painting);
+    wait("bob has the file", || {
+        rig.round(&mut [&mut a, &mut b]);
+        b.event(|e| matches!(e, ArtEvent::Ready { .. })).is_some()
+    });
+    assert!(a.art.cache().has(&hash, Kind::Painting) && b.art.cache().has(&hash, Kind::Painting), "both cached it");
+    // the operator removes it: both clients delete their copy and are told to show the fallback
+    mc_server::console::run(&mut rig.server, &format!("art delete {}", ch::hex(&hash)), 0);
+    let (mut a_told, mut b_told) = (false, false);
+    wait("the removal reaches both", || {
+        rig.round(&mut [&mut a, &mut b]);
+        a_told |= a.event(|e| matches!(e, ArtEvent::Revoked { .. })).is_some();
+        b_told |= b.event(|e| matches!(e, ArtEvent::Revoked { .. })).is_some();
+        a_told && b_told
+    });
+    assert!(!a.art.cache().has(&hash, Kind::Painting) && !b.art.cache().has(&hash, Kind::Painting), "the cached copies are deleted");
+    b.art.want(hash, Kind::Painting);
+    assert!(b.art.poll().is_empty(), "a removed file is not asked for");
+    assert_eq!(b.art.take_events(), vec![ArtEvent::Removed(hash)]);
+    // the operator restores it: both clients hear it, and a want downloads it again
+    mc_server::console::run(&mut rig.server, &format!("art restore {}", ch::hex(&hash)), 0);
+    let (mut a_back, mut b_back) = (false, false);
+    wait("the restore reaches both", || {
+        rig.round(&mut [&mut a, &mut b]);
+        a_back |= a.event(|e| matches!(e, ArtEvent::Restored(_))).is_some();
+        b_back |= b.event(|e| matches!(e, ArtEvent::Restored(_))).is_some();
+        a_back && b_back
+    });
+    b.art.want(hash, Kind::Painting);
+    wait("bob downloads it again", || {
+        rig.round(&mut [&mut a, &mut b]);
+        b.event(|e| matches!(e, ArtEvent::Ready { .. })).is_some()
+    });
+    assert_eq!(b.art.cache().get(&hash, Kind::Painting).unwrap(), bytes);
+    // removed again; carol joins afterwards with the file in her cache (from another server): the Hello is followed by the removal
+    mc_server::console::run(&mut rig.server, &format!("art delete {}", ch::hex(&hash)), 0);
+    ArtCache::new(&cc.0, DEFAULT_CACHE_BYTES).put(&hash, Kind::Painting, &bytes).unwrap();
+    let mut c = rig.login("carol", &cc.0);
+    wait("carol is told at the join", || {
+        rig.round(&mut [&mut a, &mut b, &mut c]);
+        c.event(|e| matches!(e, ArtEvent::Revoked { hash: h, .. } if *h == hash)).is_some()
+    });
+    assert!(!c.art.cache().has(&hash, Kind::Painting), "her cached copy is deleted at the join");
+}

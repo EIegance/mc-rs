@@ -14,6 +14,12 @@
 //! art purge [all|<hash>]   deletes the trash for good (default: what is older than ca-trash-days; all; or one trashed file)   [art] purged count=2 bytes=3000
 //! art limit <player> <paintings|discs> <count|unlimited> <MB|unlimited>   an override; <count> = default drops it     [art] limit name=alice kind=paintings count=200 mb=64
 //! art ban <player> / art unban <player>      the upload ban                                   [art] ban name=alice uploads=off
+//! art fallback             the fallbacks the clients are told                                [art] fallback painting=canvas disc=silent [painting_hash=..] [disc_record=..] [disc_hash=..]
+//! art fallback painting <canvas|placeholder|vanilla|default>   what a removed, missing or slow painting shows (default: the setting)
+//! art fallback painting image <hash>                  a stored live painting, cropped to the painting's shape
+//! art fallback disc <silent|default>                  silence that keeps "Now playing"
+//! art fallback disc record <name>                     a vanilla record (13 cat blocks chirp far mall mellohi stal strad ward 11 wait), cut at the disc's length
+//! art fallback disc sound <hash>                      a stored live disc, cut at the disc's length          (each: [art] fallback kind=painting mode=image hash=..)
 //! art reload               re-reads the ca-* keys of server.properties and players.json (the console layer, which has the properties)    [art] reloaded
 //! ```
 //! A limit of `unlimited` is printed as `unlimited`.
@@ -21,10 +27,10 @@
 use crate::art_limits::KindLimit;
 use crate::art_net::ArtState;
 use crate::art_store::{OwnerRemoved, Row, State, BY_OPERATOR};
-use mc_net::art_channel::{Kind, Meta};
+use mc_net::art_channel::{DiscFallback, Kind, Meta, PaintingFallback, RECORDS};
 use std::collections::BTreeMap;
 
-pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|reload>";
+pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
 const OFF: &str = "Custom Art is off: turn on ca-enabled to use art.";
 
 /// What a command printed and whether it changed the store (the caller then logs `[art] saved`).
@@ -159,6 +165,7 @@ impl ArtState {
                     return Err(format!("{h} is already in the trash"));
                 }
                 out.lines.push(format!("[art] deleted hash={h} by={BY_OPERATOR} trashed=1"));
+                self.push_revoked(&h);
                 out.changed = true;
             }
             ["delete", hash, player] => {
@@ -168,7 +175,10 @@ impl ArtState {
                 match store.remove_owner(&h, player, now).map_err(|e| e.to_string())? {
                     OwnerRemoved::NotOwner => return Err(format!("{player} does not own {h} (or it is in the trash already)")),
                     OwnerRemoved::Shared { remaining } => out.lines.push(format!("[art] deleted hash={h} owner={} remaining={remaining} trashed=0", owner.unwrap_or_default())),
-                    OwnerRemoved::Trashed => out.lines.push(format!("[art] deleted hash={h} owner={} remaining=0 trashed=1", owner.unwrap_or_default())),
+                    OwnerRemoved::Trashed => {
+                        out.lines.push(format!("[art] deleted hash={h} owner={} remaining=0 trashed=1", owner.unwrap_or_default()));
+                        self.push_revoked(&h);
+                    }
                 }
                 out.changed = true;
             }
@@ -182,6 +192,7 @@ impl ArtState {
                 }
                 let owners = store.row(&h).map_or(0, |r| r.owners.len());
                 out.lines.push(format!("[art] restored hash={h} owners={owners}"));
+                self.push_restored(&h);
                 out.changed = true;
             }
             ["purge", rest @ ..] if rest.len() <= 1 => {
@@ -240,9 +251,70 @@ impl ArtState {
                 out.lines.push(format!("[art] ban name={player} uploads={}", if off { "off" } else { "on" }));
                 out.changed = true;
             }
+            ["fallback"] => out.lines.push(self.fallback_line()),
+            ["fallback", "painting", mode @ ("canvas" | "placeholder" | "vanilla" | "default")] => {
+                let f = if *mode == "default" { None } else { crate::art_fallback::parse_painting_setting(mode) };
+                self.set_fallbacks(Some(f), None).map_err(|e| e.to_string())?;
+                out.lines.push(format!("[art] fallback kind=painting mode={}", if f.is_none() { "default" } else { mode }));
+                out.changed = true;
+            }
+            ["fallback", "painting", "image", hash] => {
+                let h = self.resolve_live(hash, Kind::Painting)?;
+                let f = PaintingFallback::Image(mc_net::art_channel::unhex(&h).expect("a resolved hash"));
+                self.set_fallbacks(Some(Some(f)), None).map_err(|e| e.to_string())?;
+                out.lines.push(format!("[art] fallback kind=painting mode=image hash={h}"));
+                out.changed = true;
+            }
+            ["fallback", "disc", mode @ ("silent" | "default")] => {
+                let f = if *mode == "default" { None } else { Some(DiscFallback::Silent) };
+                self.set_fallbacks(None, Some(f)).map_err(|e| e.to_string())?;
+                out.lines.push(format!("[art] fallback kind=disc mode={}", if f.is_none() { "default" } else { mode }));
+                out.changed = true;
+            }
+            ["fallback", "disc", "record", name] => {
+                let Some(i) = crate::art_fallback::record_index(name) else {
+                    return Err(format!("'{name}' is not a vanilla record ({})", RECORDS.join(" ")));
+                };
+                self.set_fallbacks(None, Some(Some(DiscFallback::Record(i)))).map_err(|e| e.to_string())?;
+                out.lines.push(format!("[art] fallback kind=disc mode=record record={}", RECORDS[i as usize]));
+                out.changed = true;
+            }
+            ["fallback", "disc", "sound", hash] => {
+                let h = self.resolve_live(hash, Kind::Disc)?;
+                let f = DiscFallback::Sound(mc_net::art_channel::unhex(&h).expect("a resolved hash"));
+                self.set_fallbacks(None, Some(Some(f))).map_err(|e| e.to_string())?;
+                out.lines.push(format!("[art] fallback kind=disc mode=sound hash={h}"));
+                out.changed = true;
+            }
             _ => return Err(USAGE.to_string()),
         }
         Ok(out)
+    }
+
+    /// A stored live file of `kind` (a full hash, or a unique prefix): what a fallback picture or sound may be.
+    fn resolve_live(&self, s: &str, kind: Kind) -> Result<String, String> {
+        let h = self.resolve(s)?;
+        let row = self.store().expect("the store").row(&h).expect("resolved");
+        if row.kind() != kind || row.state != State::Live {
+            return Err(format!("{h} is not a stored, live {}", if kind == Kind::Painting { "painting" } else { "disc" }));
+        }
+        Ok(h)
+    }
+
+    /// The `[art] fallback ...` line: what the clients are told now.
+    fn fallback_line(&self) -> String {
+        use crate::art_fallback::{disc_name, painting_name};
+        let (p, d) = (self.painting_fallback(), self.disc_fallback());
+        let mut s = format!("[art] fallback painting={} disc={}", painting_name(p), disc_name(d));
+        if let PaintingFallback::Image(h) = p {
+            s += &format!(" painting_hash={}", mc_net::art_channel::hex(&h));
+        }
+        match d {
+            DiscFallback::Record(i) => s += &format!(" disc_record={}", RECORDS[(i as usize).min(RECORDS.len() - 1)]),
+            DiscFallback::Sound(h) => s += &format!(" disc_hash={}", mc_net::art_channel::hex(&h)),
+            DiscFallback::Silent => {}
+        }
+        s
     }
 
     fn limit_target<'a>(&self, player: &'a str, kind: &str) -> Result<(&'a str, Kind), String> {

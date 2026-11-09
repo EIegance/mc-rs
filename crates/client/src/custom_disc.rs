@@ -13,8 +13,9 @@
 
 use mc_core::custom_art::tag::DiscLook;
 use mc_disc_audio::{Disc, Options, Stage, Waveform};
-use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta, PlayDisc};
+use mc_net::art_channel::{self as ch, Code, DiscFallback, Hash, Hello, Kind, Meta, PlayDisc};
 use mc_net::art_client::{ArtClient, ArtEvent};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -455,14 +456,36 @@ pub fn pump(art: &mut ArtClient) {
 
 // ---------------------------------------------------------------------------------------------------------------- playback
 
+type Pos = (i32, i32, i32);
+
+/// A disc that plays in a jukebox.
+struct Cur {
+    pos: Pos,
+    /// The disc as the server named it.
+    hash: Hash,
+    /// Its own file plays (not a fallback): only then a removal of `hash` stops it.
+    real: bool,
+    play: PlayDisc,
+    since: Instant,
+}
+
 struct Playback {
     /// The discs waiting for their file: the message and when it came. One, or (JUKEBOX-MULTI) one per jukebox.
     pending: Vec<(PlayDisc, Instant)>,
     /// The jukeboxes whose disc plays. One, or (JUKEBOX-MULTI) several.
-    current: Vec<(i32, i32, i32)>,
+    current: Vec<Cur>,
+    /// ART-MANAGE M2: discs whose fallback is an owner's sound that is on its way: (the server's disc, the message with the sound's hash, when the disc began).
+    fb_wait: Vec<(Hash, PlayDisc, Instant)>,
+    /// Vanilla-record fallbacks that are cut when the disc's song is over: the jukebox and that moment.
+    cuts: Vec<(Pos, Instant)>,
+    /// The server's disc fallback (its `Hello`).
+    fallback: DiscFallback,
+    /// Removed discs the server says to play another file for.
+    instead: BTreeMap<Hash, Hash>,
 }
 
-static PLAYBACK: Mutex<Playback> = Mutex::new(Playback { pending: Vec::new(), current: Vec::new() });
+static PLAYBACK: Mutex<Playback> =
+    Mutex::new(Playback { pending: Vec::new(), current: Vec::new(), fb_wait: Vec::new(), cuts: Vec::new(), fallback: DiscFallback::Silent, instead: BTreeMap::new() });
 
 fn playback<R>(f: impl FnOnce(&mut Playback) -> R) -> R {
     f(&mut PLAYBACK.lock().unwrap_or_else(|e| e.into_inner()))
@@ -473,6 +496,10 @@ pub fn new_connection() {
     playback(|p| {
         p.pending.clear();
         p.current.clear();
+        p.fb_wait.clear();
+        p.cuts.clear();
+        p.fallback = DiscFallback::Silent;
+        p.instead.clear();
     });
     lathe(|l| {
         l.hello = None;
@@ -505,10 +532,101 @@ pub struct Start {
     pub title: String,
 }
 
+/// What a disc does when its own file cannot play (removed, missing, damaged, or slower than the server's fetch timeout).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fx {
+    /// Silence; "Now playing: <title>" shows as for any disc.
+    Silent { title: String },
+    /// A vanilla record, cut when the song is over (`remaining` seconds from now).
+    Record { name: &'static str, pos: Pos, title: String, remaining: f64 },
+    /// An owner's sound: fetched, then played from where the song is by [`ready`].
+    Sound { hash: Hash },
+    /// The song is over: nothing to do.
+    Nothing,
+}
+
+/// The fallback for the disc `p`, announced `since` ago.
+pub fn fallback_fx(fb: DiscFallback, p: &PlayDisc, since: Duration) -> Fx {
+    let Some(t) = start_at(p, since) else { return Fx::Nothing };
+    match fb {
+        DiscFallback::Silent => Fx::Silent { title: p.title.clone() },
+        DiscFallback::Record(i) => Fx::Record { name: ch::RECORDS[(i as usize).min(ch::RECORDS.len() - 1)], pos: (p.x, p.y, p.z), title: p.title.clone(), remaining: (p.seconds as f64 - t).max(0.0) },
+        DiscFallback::Sound(hash) => Fx::Sound { hash },
+    }
+}
+
+/// Carries out a fallback. The silent one and the vanilla record act on the sound engine now; an owner's sound waits for its file ([`ready`] starts it).
+fn run_fx(art: &mut ArtClient, fx: Fx, p: &PlayDisc, since: Duration, multi: bool) {
+    match fx {
+        Fx::Nothing => {}
+        Fx::Silent { title } => {
+            crate::sound::with(|e| e.now_playing_silent(&title));
+        }
+        Fx::Record { name, pos, title, remaining } => {
+            playback(|pb| {
+                if !multi {
+                    pb.current.clear();
+                    pb.cuts.clear();
+                }
+                pb.current.retain(|c| c.pos != pos);
+                pb.cuts.retain(|(q, _)| *q != pos);
+                pb.current.push(Cur { pos, hash: p.hash, real: false, play: p.clone(), since: Instant::now().checked_sub(since).unwrap_or_else(Instant::now) });
+                pb.cuts.push((pos, Instant::now() + Duration::from_secs_f64(remaining)));
+            });
+            crate::sound::with(|e| {
+                e.play_record(Some(name), pos.0 as f32, pos.1 as f32, pos.2 as f32);
+                e.now_playing_silent(&title);
+            });
+        }
+        Fx::Sound { hash } => {
+            let when = Instant::now().checked_sub(since).unwrap_or_else(Instant::now);
+            playback(|pb| {
+                if multi {
+                    pb.fb_wait.retain(|(_, q, _)| (q.x, q.y, q.z) != (p.x, p.y, p.z));
+                } else {
+                    pb.fb_wait.clear();
+                }
+                pb.fb_wait.push((p.hash, PlayDisc { hash, ..p.clone() }, when));
+            });
+            // (a file in the cache answers with `Ready` at the next events; a removed one with `Removed`, which turns this into the silent fallback)
+            art.want(hash, Kind::Disc);
+        }
+    }
+}
+
+/// The records cut at the end of their song: the jukeboxes whose vanilla-record fallback is over at `now` (removed from the bookkeeping; the caller stops the stream).
+pub fn due_cuts(now: Instant) -> Vec<Pos> {
+    playback(|pb| {
+        let due: Vec<Pos> = pb.cuts.iter().filter(|(_, end)| *end <= now).map(|(p, _)| *p).collect();
+        pb.cuts.retain(|(_, end)| *end > now);
+        for pos in &due {
+            pb.current.retain(|c| c.pos != *pos);
+        }
+        due
+    })
+}
+
+/// Each tick: the fallback records whose song is over stop.
+pub fn tick() {
+    for pos in due_cuts(Instant::now()) {
+        crate::sound::with(|e| e.play_record(None, pos.0 as f32, pos.1 as f32, pos.2 as f32));
+    }
+}
+
 /// The `MCRS|Art` events of the connection (called each tick with what `take_events` returned). The payloads to send go into `out`.
 pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
+    let multi = crate::backport::jukebox_multi();
     match ev {
-        ArtEvent::Hello(h) => lathe(|l| l.hello = Some(h)),
+        ArtEvent::Hello(h) => {
+            lathe(|l| l.hello = Some(h));
+            if h.enabled {
+                playback(|pb| pb.fallback = h.disc_fallback);
+                if let DiscFallback::Sound(hash) = h.disc_fallback {
+                    // (fetched ahead, so the fallback plays at once when it is needed)
+                    art.want(hash, Kind::Disc);
+                }
+            }
+        }
         ArtEvent::Upload { hash, code } => lathe(|l| {
             if l.hash != Some(hash) {
                 return;
@@ -526,13 +644,20 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
             }
         }),
         ArtEvent::PlayDisc(p) => {
+            // (a removed disc the server wants another file for plays that file)
+            let p = playback(|pb| pb.instead.get(&p.hash).map(|i| PlayDisc { hash: *i, ..p.clone() })).unwrap_or(p);
             let hash = p.hash;
-            disc_offered(p, crate::backport::jukebox_multi());
-            // (a file in the cache answers at once with `Ready`, handled with the next events)
+            disc_offered(p.clone(), multi);
+            // (a file in the cache answers at once with `Ready`, handled with the next events; a removed one with `Removed`)
             art.want(hash, Kind::Disc);
+            if art.is_slow(&hash) {
+                // (already past the fetch timeout: the fallback plays now, the real disc joins when it arrives)
+                let fb = playback(|pb| pb.fallback);
+                run_fx(art, fallback_fx(fb, &p, Duration::ZERO), &p, Duration::ZERO, multi);
+            }
         }
         ArtEvent::Ready { hash, kind: Kind::Disc } => {
-            for s in ready(art.cache().dir(), hash, crate::backport::jukebox_multi()) {
+            for s in ready(art.cache().dir(), hash, multi) {
                 crate::sound::with(|e| e.play_custom_record(&s.file, s.pos.0 as f32, s.pos.1 as f32, s.pos.2 as f32, s.at, s.seconds, &s.title));
             }
         }
@@ -541,11 +666,80 @@ pub fn on_event(art: &mut ArtClient, ev: ArtEvent, out: &mut Vec<Vec<u8>>) {
                 crate::sound::with(|e| e.play_record(None, x as f32, y as f32, z as f32));
             }
         }
-        ArtEvent::Missing(h) | ArtEvent::Removed(h) | ArtEvent::Damaged(h) => playback(|pb| {
-            pb.pending.retain(|(p, _)| p.hash != h);
+        ArtEvent::Missing(h) | ArtEvent::Removed(h) | ArtEvent::Damaged(h) => {
+            // (nothing will come: the waiting discs show the fallback; a fallback sound that is gone too is silence)
+            let (waiting, sounds, fb) = playback(|pb| {
+                let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.pending).into_iter().partition(|(p, _)| p.hash == h);
+                pb.pending = rest;
+                let (sounds, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.fb_wait).into_iter().partition(|(_, q, _)| q.hash == h);
+                pb.fb_wait = rest;
+                (mine, sounds, pb.fallback)
+            });
+            for (p, when) in waiting {
+                let since = when.elapsed();
+                run_fx(art, fallback_fx(fb, &p, since), &p, since, multi);
+            }
+            for (orig, q, when) in sounds {
+                let since = when.elapsed();
+                let p = PlayDisc { hash: orig, ..q };
+                run_fx(art, fallback_fx(DiscFallback::Silent, &p, since), &p, since, multi);
+            }
+        }
+        ArtEvent::TimedOut { hash, kind: Kind::Disc } => {
+            // (the real file goes on downloading; the fallback fills the wait and `ready` replaces it)
+            let (waiting, fb) = playback(|pb| (pb.pending.iter().filter(|(p, _)| p.hash == hash).cloned().collect::<Vec<_>>(), pb.fallback));
+            for (p, when) in waiting {
+                let since = when.elapsed();
+                run_fx(art, fallback_fx(fb, &p, since), &p, since, multi);
+            }
+        }
+        ArtEvent::Revoked { hash, instead } => {
+            let acts = playback(|pb| revoke(pb, hash, instead));
+            let fb = playback(|pb| pb.fallback);
+            for (p, since, playing) in acts {
+                if playing {
+                    crate::sound::with(|e| e.play_record(None, p.x as f32, p.y as f32, p.z as f32));
+                }
+                match instead {
+                    Some(i) => {
+                        // (the song goes on from where it is, from the other file)
+                        let q = PlayDisc { hash: i, at_ms: p.at_ms.saturating_add(since.as_millis().min(u32::MAX as u128) as u32), ..p.clone() };
+                        disc_offered(q, multi);
+                        art.want(i, Kind::Disc);
+                    }
+                    None => run_fx(art, fallback_fx(fb, &p, since), &p, since, multi),
+                }
+            }
+        }
+        ArtEvent::Restored(hash) => playback(|pb| {
+            pb.instead.remove(&hash);
         }),
         _ => {}
     }
+}
+
+/// The server removed the disc `hash` (`instead`: play that file for it from now on): the discs that wait for it, and the ones that play it, with how long they have
+/// been going and whether their stream is running. The ones that play are forgotten; the caller stops their stream.
+fn revoke(pb: &mut Playback, hash: Hash, instead: Option<Hash>) -> Vec<(PlayDisc, Duration, bool)> {
+    match instead {
+        Some(i) => {
+            pb.instead.insert(hash, i);
+        }
+        None => {
+            pb.instead.remove(&hash);
+        }
+    }
+    let mut acts = Vec::new();
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.pending).into_iter().partition(|(p, _)| p.hash == hash);
+    pb.pending = rest;
+    acts.extend(mine.into_iter().map(|(p, when)| (p, when.elapsed(), false)));
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.current).into_iter().partition(|c| c.hash == hash && c.real);
+    pb.current = rest;
+    for c in mine {
+        pb.cuts.retain(|(q, _)| *q != c.pos);
+        acts.push((c.play, c.since.elapsed(), true));
+    }
+    acts
 }
 
 /// The server says a Custom Disc plays (`PlayDisc`): it waits for its file. With one record stream (`multi` false) it takes the place of any other that waits;
@@ -554,28 +748,43 @@ pub fn disc_offered(p: PlayDisc, multi: bool) {
     playback(|pb| {
         if multi {
             pb.pending.retain(|(q, _)| (q.x, q.y, q.z) != (p.x, p.y, p.z));
+            pb.fb_wait.retain(|(_, q, _)| (q.x, q.y, q.z) != (p.x, p.y, p.z));
         } else {
             pb.pending.clear();
+            pb.fb_wait.clear();
         }
         pb.pending.push((p, Instant::now()));
     });
 }
 
 /// The file of the waiting disc `hash` is ready: what to play (each of them is a current one now: a disc that waits in several jukeboxes starts in all of them);
-/// nothing when none waits for it or its song is over. With one record stream (`multi` false) a new one replaces the one that played.
+/// nothing when none waits for it or its song is over. With one record stream (`multi` false) a new one replaces the one that played. The file of a fallback sound
+/// (ART-MANAGE M2) starts the same way, unless the disc's own file plays there already; a disc's own file that arrives later replaces its fallback.
 pub fn ready(cache_dir: &Path, hash: Hash, multi: bool) -> Vec<Start> {
     playback(|pb| {
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.pending).into_iter().partition(|(p, _)| p.hash == hash);
         pb.pending = rest;
+        // the fallback sounds that wait for this file, and the ones that waited for this disc (its own file is here: they are not needed)
+        let (fbs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pb.fb_wait).into_iter().partition(|(_, q, _)| q.hash == hash);
+        pb.fb_wait = rest.into_iter().filter(|(orig, _, _)| *orig != hash).collect();
+        let mut starts: Vec<(Hash, bool, PlayDisc, Instant)> = mine.into_iter().map(|(p, when)| (p.hash, true, p, when)).collect();
+        for (orig, q, when) in fbs {
+            let (pos, real_here) = ((q.x, q.y, q.z), pb.current.iter().any(|c| (c.pos.0, c.pos.1, c.pos.2) == (q.x, q.y, q.z) && c.real && c.hash == orig));
+            if !real_here && pb.pending.iter().all(|(p, _)| (p.x, p.y, p.z) != pos || p.hash == orig) {
+                starts.push((orig, false, q, when));
+            }
+        }
         let mut out = Vec::new();
-        for (p, when) in mine {
+        for (orig, real, p, when) in starts {
             let Some(at) = start_at(&p, when.elapsed()) else { continue };
             let pos = (p.x, p.y, p.z);
             if !multi {
                 pb.current.clear();
+                pb.cuts.clear();
             }
-            pb.current.retain(|c| *c != pos);
-            pb.current.push(pos);
+            pb.current.retain(|c| c.pos != pos);
+            pb.cuts.retain(|(q, _)| *q != pos);
+            pb.current.push(Cur { pos, hash: orig, real, play: PlayDisc { hash: orig, ..p.clone() }, since: when });
             out.push(Start { file: disc_path(cache_dir, &hash), pos, at, seconds: p.seconds as f64, title: p.title });
         }
         out
@@ -589,10 +798,14 @@ pub fn record_event(at: Option<(i32, i32, i32)>) {
         None => {
             pb.current.clear();
             pb.pending.clear();
+            pb.fb_wait.clear();
+            pb.cuts.clear();
         }
         Some(pos) => {
-            pb.current.retain(|c| *c != pos);
+            pb.current.retain(|c| c.pos != pos);
             pb.pending.retain(|(p, _)| (p.x, p.y, p.z) != pos);
+            pb.fb_wait.retain(|(_, q, _)| (q.x, q.y, q.z) != pos);
+            pb.cuts.retain(|(q, _)| *q != pos);
         }
     });
 }
@@ -601,8 +814,10 @@ pub fn record_event(at: Option<(i32, i32, i32)>) {
 pub fn stop(pos: (i32, i32, i32)) -> bool {
     playback(|pb| {
         pb.pending.retain(|(p, _)| (p.x, p.y, p.z) != pos);
+        pb.fb_wait.retain(|(_, q, _)| (q.x, q.y, q.z) != pos);
+        pb.cuts.retain(|(q, _)| *q != pos);
         let n = pb.current.len();
-        pb.current.retain(|c| *c != pos);
+        pb.current.retain(|c| c.pos != pos);
         pb.current.len() != n
     })
 }
@@ -700,7 +915,7 @@ mod tests {
         lathe_opened();
         lathe(|l| {
             assert_eq!(l.options().max_secs, 360);
-            l.hello = Some(Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 120, max_painting_bytes: 1, max_disc_bytes: 5000, quota_bytes: 1, used_bytes: 0, rate_kbps: 1 });
+            l.hello = Some(Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 120, max_painting_bytes: 1, max_disc_bytes: 5000, quota_bytes: 1, used_bytes: 0, rate_kbps: 1, ..Hello::disabled() });
             assert_eq!((l.options().max_secs, l.options().max_bytes), (120, 5000));
             assert_eq!(l.line(), ("Choose a sound file".to_string(), false));
             l.status = Status::Uploading(50, 200);
@@ -746,7 +961,7 @@ mod tests {
             l.set_end(5000.0);
             assert!(l.range.1 <= 719.0 && l.range.1 - l.range.0 <= 360.0);
             // a server with a shorter limit
-            l.hello = Some(Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 60, max_painting_bytes: 1, max_disc_bytes: 5000, quota_bytes: 1, used_bytes: 0, rate_kbps: 1 });
+            l.hello = Some(Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 60, max_painting_bytes: 1, max_disc_bytes: 5000, quota_bytes: 1, used_bytes: 0, rate_kbps: 1, ..Hello::disabled() });
             l.set_start(0.0);
             l.set_end(1000.0);
             assert!(l.range.1 - l.range.0 <= 60.0, "{:?}", l.range);
@@ -848,5 +1063,198 @@ mod tests {
         load_path(Path::new("mcrs-no-such-file.ogg"), stale);
         lathe(|l| assert!(l.source.is_none()));
         lathe_opened();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ ART-MANAGE M2: fallbacks, removal, timeout
+
+    use mc_net::art_channel::ToClient;
+    use mc_net::art_client::ArtCache;
+
+    fn art_client(tag: &str) -> (ArtClient, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mc_custom_disc_{}_{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = ArtClient::new(ArtCache::new(&dir, 1 << 30));
+        let hello = Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 1 << 30, used_bytes: 0, rate_kbps: 512, ..Hello::disabled() };
+        c.on_message(&ToClient::Hello(hello).encode().unwrap()).unwrap();
+        c.take_events();
+        (c, dir)
+    }
+
+    /// Feeds the events to the disc layer until there are none.
+    fn drain_events(art: &mut ArtClient) {
+        let mut out = Vec::new();
+        loop {
+            let events = art.take_events();
+            if events.is_empty() {
+                return;
+            }
+            for ev in events {
+                on_event(art, ev, &mut out);
+            }
+        }
+    }
+
+    fn tell(art: &mut ArtClient, m: ToClient) {
+        art.on_message(&m.encode().unwrap()).unwrap();
+        drain_events(art);
+    }
+
+    fn with_fallback(art: &mut ArtClient, fb: DiscFallback) {
+        let hello = Hello { enabled: true, disc_fallback: fb, ..*art.hello().unwrap() };
+        tell(art, ToClient::Hello(hello));
+    }
+
+    fn song(hash: u8, at_ms: u32, seconds: u16) -> PlayDisc {
+        PlayDisc { x: 1, y: 64, z: -3, hash: [hash; 32], seconds, at_ms, title: "Song".into() }
+    }
+
+    #[test]
+    fn the_fallback_of_each_mode_keeps_the_name_and_is_cut_at_the_discs_length() {
+        let p = song(7, 10_000, 60);
+        assert_eq!(fallback_fx(DiscFallback::Silent, &p, Duration::from_secs(2)), Fx::Silent { title: "Song".into() });
+        assert_eq!(
+            fallback_fx(DiscFallback::Record(1), &p, Duration::from_secs(2)),
+            Fx::Record { name: "cat", pos: (1, 64, -3), title: "Song".into(), remaining: 48.0 },
+            "the vanilla record plays on for the rest of the song"
+        );
+        assert_eq!(fallback_fx(DiscFallback::Sound([9; 32]), &p, Duration::ZERO), Fx::Sound { hash: [9; 32] });
+        // over: nothing in any mode
+        for fb in [DiscFallback::Silent, DiscFallback::Record(0), DiscFallback::Sound([9; 32])] {
+            assert_eq!(fallback_fx(fb, &song(7, 59_000, 60), Duration::from_secs(5)), Fx::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_removed_disc_plays_the_fallback_a_vanilla_record_is_cut_and_the_real_disc_joins_when_it_comes() {
+        let _g = turn();
+        new_connection();
+        let (mut art, dir) = art_client("record");
+        with_fallback(&mut art, DiscFallback::Record(3));
+        // the server removed the disc; the PlayDisc finds it gone: the pending disc is dropped and the fallback record starts
+        let hash = [7u8; 32];
+        tell(&mut art, ToClient::Revoked(vec![(hash, None)]));
+        tell(&mut art, ToClient::PlayDisc(song(7, 0, 30)));
+        assert!(playback(|pb| pb.pending.is_empty()), "nothing waits for a removed file");
+        let (cuts, cur) = playback(|pb| (pb.cuts.clone(), pb.current.iter().map(|c| (c.pos, c.hash, c.real)).collect::<Vec<_>>()));
+        assert_eq!(cur, vec![((1, 64, -3), hash, false)], "the fallback plays in that jukebox");
+        assert_eq!(cuts.len(), 1);
+        // it is cut when the song is over
+        assert!(due_cuts(Instant::now()).is_empty());
+        assert_eq!(due_cuts(Instant::now() + Duration::from_secs(31)), vec![(1, 64, -3)]);
+        assert!(playback(|pb| pb.current.is_empty() && pb.cuts.is_empty()));
+        // a stop (eject) cancels the cut too
+        tell(&mut art, ToClient::PlayDisc(song(7, 0, 30)));
+        assert!(stop((1, 64, -3)));
+        assert!(playback(|pb| pb.cuts.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_disc_plays_the_fallback_after_the_timeout_and_the_real_disc_replaces_it() {
+        let _g = turn();
+        new_connection();
+        let (mut art, dir) = art_client("slow");
+        with_fallback(&mut art, DiscFallback::Record(2));
+        tell(&mut art, ToClient::PlayDisc(song(5, 0, 120)));
+        art.poll();
+        assert!(playback(|pb| pb.cuts.is_empty() && pb.current.is_empty()), "before the timeout: waiting, as today");
+        art.advance_clock(Duration::from_secs(21));
+        art.poll();
+        drain_events(&mut art);
+        assert_eq!(playback(|pb| pb.cuts.len()), 1, "the fallback record plays after 20 s");
+        assert_eq!(playback(|pb| pb.pending.len()), 1, "the real disc still waits");
+        // the real file arrives: it starts mid-song in that jukebox and takes the fallback's place
+        let starts = ready(Path::new("cache"), [5; 32], false);
+        assert_eq!(starts.len(), 1);
+        assert!(playback(|pb| pb.cuts.is_empty() && pb.current.len() == 1 && pb.current[0].real), "the fallback's cut is gone");
+        // a PlayDisc of a file that already timed out plays the fallback at once
+        new_connection();
+        with_fallback(&mut art, DiscFallback::Record(2));
+        tell(&mut art, ToClient::PlayDisc(song(5, 0, 120)));
+        assert_eq!(playback(|pb| pb.cuts.len()), 1, "already past the timeout");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_owners_sound_is_fetched_then_played_from_where_the_song_is_and_the_real_disc_takes_over() {
+        let _g = turn();
+        new_connection();
+        let (mut art, dir) = art_client("sound");
+        let sound = vec![3u8; 64];
+        let sound_hash = ch::sha256(&sound);
+        art.cache().put(&sound_hash, Kind::Disc, &sound).unwrap();
+        with_fallback(&mut art, DiscFallback::Sound(sound_hash));
+        let real = [8u8; 32];
+        tell(&mut art, ToClient::Revoked(vec![(real, None)]));
+        // the disc is removed: the sound is wanted (it is in the cache: Ready at once) and ready() hands it to the engine like any disc
+        let mut p = song(8, 4_000, 90);
+        p.hash = real;
+        let mut out = Vec::new();
+        on_event(&mut art, ArtEvent::PlayDisc(p.clone()), &mut out);
+        assert_eq!(playback(|pb| pb.fb_wait.len()), 0, "the removal is answered at the next events");
+        drain_events(&mut art);
+        // (`on_event` for Ready ran `ready` and started the sound: nothing waits any more)
+        assert_eq!(playback(|pb| (pb.pending.len(), pb.fb_wait.len())), (0, 0));
+        let cur = playback(|pb| pb.current.iter().map(|c| (c.hash, c.real)).collect::<Vec<_>>());
+        assert_eq!(cur, vec![(real, false)], "the owner's sound plays in the jukebox, as the fallback of the disc");
+        // the same through the pure functions: the file of the fallback sound is what starts
+        new_connection();
+        let when = Instant::now();
+        playback(|pb| {
+            pb.fb_wait.push((real, PlayDisc { hash: sound_hash, ..p.clone() }, when));
+            pb.pending.push((p.clone(), when));
+        });
+        let starts = ready(art.cache().dir(), sound_hash, false);
+        assert_eq!(starts.len(), 1);
+        assert_eq!((starts[0].file.clone(), starts[0].pos, starts[0].title.as_str(), starts[0].seconds), (disc_path(art.cache().dir(), &sound_hash), (1, 64, -3), "Song", 90.0));
+        assert!(starts[0].at >= 4.0 && starts[0].at < 5.0);
+        // the real file arrives later and replaces it; the fallback sound that waited for another disc is dropped
+        assert_eq!(playback(|pb| pb.pending.len()), 1);
+        let again = ready(art.cache().dir(), real, false);
+        assert_eq!(again.len(), 1);
+        assert!(playback(|pb| pb.current.len() == 1 && pb.current[0].real));
+        // a fallback sound that is gone as well is silence, not a loop
+        new_connection();
+        let gone_sound = [2u8; 32];
+        let mut out = Vec::new();
+        with_fallback(&mut art, DiscFallback::Sound(gone_sound));
+        tell(&mut art, ToClient::Removed(gone_sound));
+        on_event(&mut art, ArtEvent::PlayDisc(p.clone()), &mut out);
+        tell(&mut art, ToClient::Revoked(vec![(real, None)]));
+        drain_events(&mut art);
+        assert_eq!(playback(|pb| (pb.pending.len(), pb.fb_wait.len())), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_disc_that_plays_when_it_is_removed_stops_and_shows_the_fallback_and_an_instead_file_plays_from_where_the_song_is() {
+        let _g = turn();
+        new_connection();
+        let (mut art, dir) = art_client("playing");
+        // a disc plays (its own file): the server removes it
+        let hash = [4u8; 32];
+        let play = song(4, 0, 100);
+        playback(|pb| pb.current.push(Cur { pos: (1, 64, -3), hash, real: true, play: play.clone(), since: Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now) }));
+        let acts = playback(|pb| revoke(pb, hash, None));
+        assert_eq!(acts.len(), 1);
+        assert!(acts[0].2, "it was playing: its stream stops");
+        assert!(acts[0].1 >= Duration::from_secs(10), "and it knows how far the song is");
+        assert!(playback(|pb| pb.current.is_empty()));
+        // a fallback record playing for the disc is not "the real file": a removal of the hash leaves it alone
+        playback(|pb| pb.current.push(Cur { pos: (1, 64, -3), hash, real: false, play: play.clone(), since: Instant::now() }));
+        assert!(playback(|pb| revoke(pb, hash, None)).is_empty());
+        playback(|pb| pb.current.clear());
+        // "show instead": the pending disc and a later PlayDisc of the removed hash wait for the other file instead
+        let other = [6u8; 32];
+        disc_offered(song(4, 0, 100), false);
+        tell(&mut art, ToClient::Revoked(vec![(hash, Some(other))]));
+        assert_eq!(playback(|pb| pb.pending.iter().map(|(p, _)| p.hash).collect::<Vec<_>>()), vec![other]);
+        assert!(art.is_wanted(&other), "and the other file is asked for");
+        tell(&mut art, ToClient::PlayDisc(song(4, 0, 100)));
+        assert_eq!(playback(|pb| pb.pending.iter().map(|(p, _)| p.hash).collect::<Vec<_>>()), vec![other]);
+        // a restore: later discs play their own file again
+        tell(&mut art, ToClient::Restored(hash));
+        assert!(playback(|pb| pb.instead.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 296 rows on 8 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 299 rows on 8 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -390,3 +390,6 @@ Every key of the settings registry: 296 rows on 8 pages, in registry order, one 
 | `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
 | `ca-max-px` | Painting Detail | `64` | `16` / `32` / `64` | - | Restart | - | The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting. |
 | `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |
+| `ca-fetch-timeout` | Fetch Timeout | `20` | 0..120 s step 5 | - | Restart | - | Seconds a client waits for art to download before showing the fallback; the art replaces it on arrival (0: never). |
+| `ca-fallback-painting` | Lost Painting | `canvas` | `canvas` / `placeholder` / `vanilla` | - | Restart | - | What a painting shows when its picture is removed, missing or slow: the blank canvas, a canvas with ?, or a vanilla one. |
+| `ca-fallback-disc` | Lost Disc | `silent` | `silent` / `13` / `cat` / `blocks` / `chirp` / `far` / `mall` / `mellohi` / `stal` / `strad` / `ward` / `11` / `wait` | - | Restart | - | What a disc plays when its sound is removed, missing or slow: silence (the name still shows) or a vanilla record. |

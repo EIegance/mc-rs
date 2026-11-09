@@ -102,6 +102,9 @@ pub enum PageId {
     VoiceServer,
     /// The dedicated server's Custom Art service (Server Manager only): who may upload, the space per player and the download speed.
     CustomArtServer,
+    /// Custom Art > Art Fallbacks (ART-MANAGE M2, Server Manager only; the Custom Art page holds twelve controls and navs already): the fetch timeout and what a
+    /// removed, missing or slow painting and disc show.
+    CustomArtFallbacks,
 }
 
 /// A big scrolling page of the game's settings screen (SET-UI): the user's grouping of every extension setting. The old [`PageId`] tree stays

@@ -4,6 +4,7 @@
 use super::*;
 use crate::art_validate::encode_png;
 use crate::ServerPlayer;
+use crate::art_fallback;
 use mc_net::art_channel::{ToClient, ToServer};
 use mc_net::Packet;
 
@@ -728,9 +729,9 @@ fn the_global_cap_counts_every_file_once_and_stops_new_bytes_for_everybody_but_n
     let (alice, bob) = (who("Alice", 1), who("Bob", 2));
     assert_eq!(upload(&mut a, &alice, &p1, PAINTING), Code::Ok);
     assert_eq!(upload(&mut a, &bob, &p2, PAINTING), Code::Ok);
-    assert_eq!(upload(&mut a, &bob, &p3, PAINTING), Code::Quota, "the store is full");
+    assert_eq!(upload(&mut a, &bob, &p3, PAINTING), Code::ServerFull, "the store is full");
     let op = Who { op: true, ..who("Carol", 3) };
-    assert_eq!(only_result(a.begin(&op, begin_of(&p3, PAINTING), 1)).0, Code::Quota, "operators are under the cap too");
+    assert_eq!(only_result(a.begin(&op, begin_of(&p3, PAINTING), 1)).0, Code::ServerFull, "operators are under the cap too");
     // a claim of a stored file adds no bytes
     assert_eq!(only_result(a.begin(&bob, begin_of(&p1, PAINTING), 1)).0, Code::Ok);
     assert_eq!(a.store().unwrap().total_bytes(), (p1.len() + p2.len()) as u64);
@@ -822,4 +823,184 @@ fn reload_applies_new_settings_and_a_changed_player_table_and_a_broken_table_cha
     assert!(!a.hello(&who("eve", 1)).may_upload, "still banned");
     // a disabled state has nothing to reload
     assert!(ArtState::disabled().reload(ArtConfig::default()).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------------------------- ART-MANAGE M2: pushed removals, fallbacks, codes
+
+fn run(a: &mut ArtState, line: &str) -> Result<crate::art_admin::Outcome, String> {
+    let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    a.command(&args, &|_| false)
+}
+
+/// Stores a file of `bytes` (a blob on disk) owned by `owner`, without the upload check.
+fn put(a: &mut ArtState, bytes: &[u8], meta: Meta, owner: &str) -> String {
+    let hex = hex_of(bytes);
+    let dir = a.store().unwrap().dir().to_path_buf();
+    art_store::write_blob(&dir, &hex, meta.kind(), bytes).unwrap();
+    a.store_mut().unwrap().add(Row::new(hex.clone(), meta, owner, 1_000, bytes.len() as u64, "t".into())).unwrap();
+    hex
+}
+
+fn tick(n: &mut Net) {
+    n.ticks += 1;
+    n.art_tick();
+}
+
+#[test]
+fn a_removal_and_a_restore_are_pushed_to_every_registered_client() {
+    let t = Tmp::new("push");
+    let mut a = state(&t, ArtConfig::default());
+    let p = png(1);
+    assert_eq!(upload(&mut a, &who("Alice", 1), &p, PAINTING), Code::Ok);
+    let hash = ch::sha256(&p);
+    let mut n = net(&["Alice", "Bob", "Vanilla"], Some(a));
+    register(&mut n, 0);
+    register(&mut n, 1);
+    n.art_register(2, Some(b"MC|Other"));
+    for i in 0..3 {
+        inbox(&mut n, i);
+    }
+    // the operator removes it: both Rust clients are told (the one that never registered is not)
+    run(&mut n.art, &format!("delete {}", ch::hex(&hash))).unwrap();
+    assert!(n.players[0].outbox.is_empty(), "nothing goes out before the tick");
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 0), vec![ToClient::Revoked(vec![(hash, None)])]);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Revoked(vec![(hash, None)])]);
+    assert!(n.players[2].outbox.is_empty());
+    tick(&mut n);
+    assert!(n.players[0].outbox.is_empty(), "once");
+    // the last owner's own delete is a removal too; a co-owner's is not
+    run(&mut n.art, &format!("restore {}", ch::hex(&hash))).unwrap();
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 0), vec![ToClient::Restored(hash)]);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Restored(hash)]);
+    run(&mut n.art, &format!("delete {} Bob", ch::hex(&hash))).unwrap_err();
+    run(&mut n.art, &format!("delete {} Alice", ch::hex(&hash))).unwrap();
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Revoked(vec![(hash, None)])], "the last owner deleted it: removed for everybody");
+    // a re-upload of the bytes by its former owner brings it back from the trash, and tells everybody
+    let alice = who("Alice", 1);
+    assert_eq!(only_result(n.art.begin(&alice, begin_of(&p, PAINTING), 1)).0, Code::Ok);
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Restored(hash)]);
+    // a co-owner leaving a shared file removes nothing
+    assert_eq!(only_result(n.art.begin(&who("Bob", 2), begin_of(&p, PAINTING), 1)).0, Code::Ok);
+    run(&mut n.art, &format!("delete {} Bob", ch::hex(&hash))).unwrap();
+    tick(&mut n);
+    assert!(n.players[1].outbox.is_empty());
+    // a purge sends nothing: the files were revoked when they were removed
+    run(&mut n.art, &format!("delete {}", ch::hex(&hash))).unwrap();
+    tick(&mut n);
+    inbox(&mut n, 1);
+    run(&mut n.art, "purge all").unwrap();
+    tick(&mut n);
+    assert!(n.players[1].outbox.is_empty());
+}
+
+#[test]
+fn a_client_that_joins_later_is_told_every_removed_file_in_pages() {
+    let t = Tmp::new("revoked_join");
+    let mut a = state(&t, ArtConfig::default());
+    let kept = put(&mut a, b"kept", PAINTING, "alice");
+    let mut gone = Vec::new();
+    for i in 0..(ch::MAX_REVOKED + 6) {
+        let hex = put(&mut a, format!("gone {i}").as_bytes(), PAINTING, "alice");
+        a.store_mut().unwrap().trash(&hex, art_store::BY_OPERATOR, 2_000 + i as u64).unwrap();
+        gone.push(ch::unhex(&hex).unwrap());
+    }
+    let mut n = net(&["Alice"], Some(a));
+    register(&mut n, 0);
+    let msgs = inbox(&mut n, 0);
+    assert!(matches!(msgs[0], ToClient::Hello(_)));
+    let pages: Vec<&Vec<(Hash, Option<Hash>)>> = msgs[1..].iter().map(|m| if let ToClient::Revoked(l) = m { l } else { panic!("a Revoked page: {m:?}") }).collect();
+    assert_eq!(pages.iter().map(|p| p.len()).collect::<Vec<_>>(), vec![ch::MAX_REVOKED, 6]);
+    let told: HashSet<Hash> = pages.iter().flat_map(|p| p.iter().map(|(h, _)| *h)).collect();
+    assert_eq!(told, gone.iter().copied().collect::<HashSet<_>>());
+    assert!(!told.contains(&ch::unhex(&kept).unwrap()), "a live file is not revoked");
+    // nothing removed: just the Hello
+    let t2 = Tmp::new("revoked_none");
+    let mut m = net(&["Alice"], Some(state(&t2, ArtConfig::default())));
+    register(&mut m, 0);
+    assert_eq!(inbox(&mut m, 0).len(), 1);
+}
+
+#[test]
+fn the_hello_carries_the_timeout_and_the_fallbacks_and_a_change_reaches_everybody() {
+    let t = Tmp::new("fallbacks");
+    let cfg = ArtConfig { fetch_timeout_secs: 7, fallback_painting: PaintingFallback::Placeholder, fallback_disc: DiscFallback::Record(1), ..ArtConfig::default() };
+    let mut a = state(&t, cfg.clone());
+    let img = put(&mut a, b"an image", PAINTING, "#server");
+    let snd = put(&mut a, b"a sound", Meta::Disc { seconds: 5, signal: 3 }, "#server");
+    let h = a.hello(&who("Alice", 1));
+    assert_eq!((h.fetch_timeout_secs, h.painting_fallback, h.disc_fallback), (7, PaintingFallback::Placeholder, DiscFallback::Record(1)));
+    assert_eq!(run(&mut a, "fallback").unwrap().lines, vec!["[art] fallback painting=placeholder disc=record disc_record=cat".to_string()]);
+    // the commands: a mode, an image, a record, a sound; each saved and sent to everybody
+    let mut n = net(&["Alice", "Bob"], Some(a));
+    register(&mut n, 0);
+    register(&mut n, 1);
+    inbox(&mut n, 0);
+    inbox(&mut n, 1);
+    assert!(run(&mut n.art, "fallback painting vanilla").unwrap().changed);
+    tick(&mut n);
+    for i in 0..2 {
+        let ToClient::Hello(h) = &inbox(&mut n, i)[0] else { panic!("a Hello") };
+        assert_eq!((h.painting_fallback, h.disc_fallback), (PaintingFallback::Vanilla, DiscFallback::Record(1)));
+    }
+    tick(&mut n);
+    assert!(n.players[0].outbox.is_empty(), "sent once");
+    assert_eq!(run(&mut n.art, &format!("fallback painting image {}", &img[..10])).unwrap().lines, vec![format!("[art] fallback kind=painting mode=image hash={img}")]);
+    assert_eq!(run(&mut n.art, &format!("fallback disc sound {snd}")).unwrap().lines, vec![format!("[art] fallback kind=disc mode=sound hash={snd}")]);
+    tick(&mut n);
+    let ToClient::Hello(h) = &inbox(&mut n, 0)[0] else { panic!("a Hello") };
+    assert_eq!((h.painting_fallback, h.disc_fallback), (PaintingFallback::Image(ch::unhex(&img).unwrap()), DiscFallback::Sound(ch::unhex(&snd).unwrap())));
+    // refused: a disc where a painting is wanted, an unknown record, a trashed file, junk
+    assert!(run(&mut n.art, &format!("fallback painting image {snd}")).is_err());
+    assert!(run(&mut n.art, &format!("fallback disc sound {img}")).is_err());
+    assert!(run(&mut n.art, "fallback disc record nonsense").is_err());
+    assert!(run(&mut n.art, "fallback painting purple").is_err());
+    n.art.store_mut().unwrap().trash(&img, art_store::BY_OPERATOR, 5).unwrap();
+    assert!(run(&mut n.art, &format!("fallback painting image {img}")).is_err(), "a removed file cannot be the fallback");
+    // saved in the world: a restart keeps it; "default" drops the override
+    let dir = t.0.clone();
+    drop(n);
+    let mut b = ArtState::open(&dir, cfg).unwrap();
+    assert_eq!((b.painting_fallback(), b.disc_fallback()), (PaintingFallback::Image(ch::unhex(&img).unwrap()), DiscFallback::Sound(ch::unhex(&snd).unwrap())));
+    run(&mut b, "fallback painting default").unwrap();
+    run(&mut b, "fallback disc record 13").unwrap();
+    assert_eq!((b.painting_fallback(), b.disc_fallback()), (PaintingFallback::Placeholder, DiscFallback::Record(0)), "the setting's default again; record 13 is index 0");
+    run(&mut b, "fallback disc default").unwrap();
+    assert_eq!(b.disc_fallback(), DiscFallback::Record(1));
+    assert!(!art_fallback::Fallbacks::path(&dir).exists(), "no override left: no file");
+    // a broken file is reported by `art reload`, changes nothing and is not overwritten
+    std::fs::write(art_fallback::Fallbacks::path(&dir), "{ nope").unwrap();
+    assert!(b.reload(ArtConfig::default()).is_err());
+    assert_eq!(b.cfg.fetch_timeout_secs, 7, "the settings were not replaced either");
+    assert_eq!(std::fs::read_to_string(art_fallback::Fallbacks::path(&dir)).unwrap(), "{ nope");
+}
+
+#[test]
+fn a_full_store_answers_server_full_over_the_wire_and_a_full_player_answers_quota() {
+    let t = Tmp::new("server_full_wire");
+    let p = png(1);
+    let a = state(&t, ArtConfig { total_bytes: 10, ..ArtConfig::default() });
+    let mut n = net(&["Alice"], Some(a));
+    register(&mut n, 0);
+    inbox(&mut n, 0);
+    say(&mut n, 0, &ToServer::Begin(begin_of(&p, PAINTING)));
+    assert_eq!(only_result(inbox(&mut n, 0)), (Code::ServerFull, 0));
+    assert_eq!(Code::ServerFull as u8, 10);
+    // a player over their own limit is told Quota, not that the server is full
+    let t2 = Tmp::new("quota_wire");
+    let b = state(&t2, ArtConfig { max_paintings: 1, ..ArtConfig::default() });
+    let mut m = net(&["Alice"], Some(b));
+    register(&mut m, 0);
+    inbox(&mut m, 0);
+    let (first, second) = (png(2), png(3));
+    say(&mut m, 0, &ToServer::Begin(begin_of(&first, PAINTING)));
+    assert_eq!(only_result(inbox(&mut m, 0)), (Code::Continue, 0));
+    say(&mut m, 0, &ToServer::Chunk { hash: ch::sha256(&first), offset: 0, data: first.clone() });
+    tick_until_idle(&mut m);
+    assert_eq!(only_result(inbox(&mut m, 0).into_iter().filter(|x| matches!(x, ToClient::Result { .. })).collect()).0, Code::Ok);
+    say(&mut m, 0, &ToServer::Begin(begin_of(&second, PAINTING)));
+    assert_eq!(only_result(inbox(&mut m, 0)), (Code::Quota, 0));
 }
