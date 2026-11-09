@@ -798,6 +798,7 @@ fn animated_sprite_sets_match_a_brute_force_scan() {
 
 mod hash;
 mod blend;
+mod face_cull;
 
 /// SOD-12's gate for the per-thread scratch: the caches' storage kept between compiles (`block_renderer::scratch`) changes no byte. Every bench world,
 /// plain and after random edits, meshed with the storage allocated anew for each compile and then with it kept and reset, the sections in a random
