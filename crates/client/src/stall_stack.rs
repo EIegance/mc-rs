@@ -2,7 +2,7 @@
 //!
 //! A flight record of a hung client holds nothing about where the main thread is stuck (the 2026-11-09 beacon hang: "the main thread has not started a
 //! frame for 20 s", an empty record). The watchdog thread therefore takes three samples of the main thread's call stack, 150 ms apart, and writes them
-//! with the module and offsets of every frame into `crash-reports/stall-DATE-client-stack.txt`. A thread that spins in one loop shows the same frames in
+//! (and the other threads', below) with the module and offsets of every frame into `crash-reports/stall-DATE-client-stack.txt`. A thread that spins in one loop shows the same frames in
 //! all three, a thread that waits on a lock or a channel shows the wait.
 //!
 //! Windows x86-64 only (the player's platform): `OpenThread`, `SuspendThread`, `GetThreadContext`, then the PE unwind data (`RtlLookupFunctionEntry` /
@@ -10,7 +10,10 @@
 //! which does not allocate (the main thread may hold the heap lock); the text is made after it runs again. Every frame is printed as `module+offset`,
 //! and the names come from the executable's own COFF symbol table when the build kept it (the shipped build strips the DWARF debug info only), so a
 //! build without names still resolves with `llvm-symbolizer` / `addr2line` against the same exe and the offsets.
-//! Other platforms: a one-line note.
+//! Other platforms: no frames (the report says so); the COFF reader and the demangler are only tested there.
+//! Besides the main thread, one sample of every other thread of the process (the integrated server's thread, the mesh workers, the net threads) is
+//! taken, with the name the thread was given: a client that waits for its server shows the server's thread in its loop.
+#![cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 
 use std::path::Path;
 
