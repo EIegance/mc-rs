@@ -6,7 +6,7 @@ Spec: `docs/extensions/perf/ROADMAP.md` C8, `GPU-PLAN.md` GP-3. Code: `crates/cl
 **What it does.** 2 worker threads run the unchanged renderer of a plain mob while the emulator records the commands the thread makes into a `SideRec` (the
 queue's own entry bytes) instead of queueing them; the frame's thread queues the recordings in the drawing order as they finish, doing at the recorded marks what only
 it can (texture binds, which may load the texture; the flight record; the item a mob holds). The emulator's worker sees the same commands in the same order: same bytes.
-Setting `entity_parallel` (Performance > Optimisations, default **on**, Live; `MC_ENTITY_PAR=0|1`). Needs the Vulkan renderer with `emu_thread` and the native entity path,
+Setting `entity_parallel` (Performance > Optimisations, default **off** (coordinator 2026-11-08: default off until the emulator-thread bottleneck is gone; revisit after CULL-ASYNC / GP-3 E-2), Live; `MC_ENTITY_PAR=0|1`). Needs the Vulkan renderer with `emu_thread` and the native entity path,
 else every entity is drawn as before. No pool under 8 logical cores (`MC_ENTITY_PAR_THREADS`); used from a frame after one with 6+ eligible mobs (`MC_ENTITY_PAR_MIN`).
 
 **Stays on the frame's thread, and why.**
@@ -18,7 +18,7 @@ else every entity is drawn as before. No pool under 8 logical cores (`MC_ENTITY_
 - Whatever a worker's renderer needs the game for (a mesh to compile at its first use, a GL read, the game context) stops its recording by an unwind (`SideAbort`):
   the entity is drawn by the frame's thread in its place; so is a job no worker has started when its turn comes.
 
-**Decisions.** (1) Default **on**: the picture is byte-identical (gate `entity_par_diff.py`: 5 scenes x 60 cameras, 3 445 recordings) and the frame thread's CPU drops
+**Decisions.** (1) Was planned default on (now off, see above): the picture is byte-identical (gate `entity_par_diff.py`: 5 scenes x 60 cameras, 3 445 recordings) and the frame thread's CPU drops
 (user's identical-perf rule). But on this PC the frame time is the emulator thread's and rose ~0-8 % (workers on hyper-threading siblings): your call whether it stays on.
 (1b) On the GCP VM (16 vCPU at load 70, lavapipe: no spare cores) the farm's `entities` span got WORSE (1.7 -> 2.3-2.4 ms, `farm_repro.py vm2*`): workers that do not
 get a core stall the frame's thread. A guard now switches the workers off for 240 frames after 3 frames in a row that waited > 150 us for them (`STRIKES` / `COOLDOWN`);

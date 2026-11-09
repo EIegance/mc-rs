@@ -93,7 +93,7 @@ Every key of the settings registry: 286 rows on 8 pages, in registry order, one 
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
-| `entity_parallel` | Parallel Entities | `on` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
+| `entity_parallel` | Parallel Entities | `off` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
 | `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |

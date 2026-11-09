@@ -194,7 +194,7 @@ pub struct ExtOptions {
     /// HUD Cache (C10, `hud_cache`, not vanilla, default on): the hotbar, crosshair, status bars, items and experience bar are recorded as the
     /// emulator thread's commands once and queued again byte for byte while what they read is unchanged (`hud_cache.rs`). The same picture. Live.
     pub hud_cache: bool,
-    /// Parallel Entities (GP-3 C8, `entity_parallel`, not vanilla, default on): worker threads run the renderer of the plain mobs in view and record the
+    /// Parallel Entities (GP-3 C8, `entity_parallel`, not vanilla, default off): worker threads run the renderer of the plain mobs in view and record the
     /// emulator commands it makes; the frame's thread queues the recordings in the order the entities are drawn (`entity_par.rs`). The same picture.
     /// Needs the Vulkan renderer with `emu_thread`. Live.
     pub entity_parallel: bool,
@@ -335,7 +335,7 @@ impl Default for ExtOptions {
             mesh_inline_cap: true,
             chunk_apply_cap: true,
             hud_cache: true,
-            entity_parallel: true,
+            entity_parallel: false,
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
@@ -1383,7 +1383,6 @@ taau_sharpness=30");
             want.mesh_inline_cap = true;
             want.chunk_apply_cap = true;
             want.hud_cache = true;
-            want.entity_parallel = true;
             want.survival_pick_block = true;
             // (nor `directional_music`: off unless the file says so)
             want.directional_music = false;
