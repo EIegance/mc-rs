@@ -18,7 +18,7 @@
 
 use std::fmt::{Arguments, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -78,6 +78,7 @@ impl std::fmt::Write for Fixed<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Ring<const W: usize> {
     lines: Vec<Line<W>>,
     head: usize,
@@ -193,6 +194,7 @@ struct EntityRec {
 }
 
 /// Fixed-size ring of entity draws (allocated once).
+#[derive(Clone)]
 struct EntityRing {
     recs: Vec<Option<EntityRec>>,
     head: usize,
@@ -388,8 +390,6 @@ struct Flight {
     packets: Ring<192>,
     events: Ring<200>,
     entities: EntityRing,
-    /// The GL state text of the entity draws of the capture frame: (frame, draw order, text). Only filled in a [`detail_frame`].
-    details: Vec<(u32, u32, String)>,
     /// The time of the frame's start (milliseconds), so that an entity draw needs no clock read.
     frame_ms: u32,
     /// (ms since start, frame time in microseconds)
@@ -407,6 +407,15 @@ struct Flight {
 }
 
 static FLIGHT: Mutex<Option<Box<Flight>>> = Mutex::new(None);
+
+/// The GL state text of the entity draws of the capture frame: (frame, draw order, text). Only filled in a [`detail_frame`]. Its own lock, held
+/// for a push or a copy only, so that the emulator's worker never waits for the recorder's (a save formats a snapshot, not the live rings).
+static DETAILS: Mutex<Vec<(u32, u32, String)>> = Mutex::new(Vec::new());
+/// GL state texts posted to the emulator's worker and not run yet (the save waits for them, with a limit).
+static DETAIL_PENDING: AtomicI32 = AtomicI32::new(0);
+/// Finished background saves: the line for the chat (the save thread cannot touch the chat).
+static DONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static DONE_ANY: AtomicBool = AtomicBool::new(false);
 
 /// Where `flight-recorder/` goes, and when the program started (the times of a recording are milliseconds since then, also for a recording
 /// the Extensions screen switched on later).
@@ -432,6 +441,7 @@ pub fn init(game_dir: &Path) {
 /// Starts the recorder (once, at program start) with these settings (`ext_options`: the environment, the extensions file, the defaults).
 pub fn init_with(game_dir: &Path, enabled: bool, seconds: u32, key: char) {
     let _ = HOME.set((game_dir.to_path_buf(), Instant::now()));
+    let _ = MAIN_THREAD.set(std::thread::current().id());
     configure(enabled, seconds, key);
 }
 
@@ -465,7 +475,6 @@ pub fn configure(enabled: bool, seconds: u32, key: char) {
         packets: Ring::new(s * 300),
         events: Ring::new(s * 200),
         entities: EntityRing::new(ENTITY_SECONDS as usize * 60 * ENTITIES_PER_FRAME as usize / 2),
-        details: Vec::new(),
         frame_ms: 0,
         frames: vec![FrameRec::default(); s * 240],
         last_begin: None,
@@ -512,7 +521,6 @@ pub fn take_capture_request() -> bool {
 }
 
 /// The number of the current frame (for a GL state text that arrives later, from the emulator's worker).
-#[cfg(feature = "vulkan")]
 pub fn frame_number() -> u32 {
     FRAME_NO.load(Ordering::Relaxed)
 }
@@ -521,13 +529,16 @@ pub fn frame_number() -> u32 {
 /// order). The capture must wait until the worker has run what was posted.
 #[cfg(feature = "vulkan")]
 pub fn entity_detail(frame: u32, order: u32, text: String) {
-    if !enabled() {
-        return;
+    DETAIL_PENDING.fetch_sub(1, Ordering::AcqRel);
+    if enabled() {
+        DETAILS.lock().unwrap_or_else(|e| e.into_inner()).push((frame, order, text));
     }
-    let mut g = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = g.as_mut() {
-        f.details.push((frame, order, text));
-    }
+}
+
+/// One GL state text was posted to the emulator's worker ([`entity_detail`] runs there).
+#[cfg(feature = "vulkan")]
+pub fn detail_posted() {
+    DETAIL_PENDING.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Whether this frame keeps the GL state of its entity draws (the frame a capture will be written at the end of). Only then does the
@@ -541,7 +552,12 @@ fn with<R>(f: impl FnOnce(&mut Flight) -> R) -> Option<R> {
     if !enabled() {
         return None;
     }
-    let mut g = FLIGHT.try_lock().ok()?;
+    // (never blocks; a lock a panic poisoned is taken over, the rings are plain data)
+    let mut g = match FLIGHT.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
     g.as_mut().map(|fl| f(fl))
 }
 
@@ -634,10 +650,10 @@ pub fn frame_begin() {
         f.frame_ms = f.ms();
         let now = Instant::now();
         f.pending_period = f.last_begin.replace(now).map_or(0, |t| now.duration_since(t).as_micros().min(u32::MAX as u128) as u32);
-        if detail {
-            f.details.clear();
-        }
     });
+    if detail {
+        DETAILS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 /// A frame ended `micros` microseconds after it began (the swap done, the limiter's sleeps included): its work is that without the sleeps.
@@ -675,10 +691,10 @@ pub fn entity_draw(order: u32, draw: EntityDraw, gl: Option<String>) {
     with(|f| {
         let (frame, ms, tick) = (f.frame, f.frame_ms, f.tick);
         f.entities.push(EntityRec { frame, order, ms, tick, draw });
-        if let Some(text) = gl {
-            f.details.push((frame, order, text));
-        }
     });
+    if let Some(text) = gl {
+        DETAILS.lock().unwrap_or_else(|e| e.into_inner()).push((FRAME_NO.load(Ordering::Relaxed), order, text));
+    }
 }
 
 /// A packet's field dump (`name=value;`, the oracle's reflection format) with the typed values read back: `s<hex>` is a string in
@@ -732,28 +748,141 @@ pub fn folder(game_dir: &Path) -> PathBuf {
     game_dir.join("flight-recorder")
 }
 
-/// A free `flight-<date>[_N]` path stem (no extension) in the folder, created.
+/// `stem` with `.ext` appended. (Not `Path::with_extension`: a stem like `flight-2026-11-08_12.30.05` already "has an extension" (`05`), which
+/// that would replace: every save within the same minute got the same file name and `next_stem` looked for a free one for ever, which froze the game.)
+pub fn with_ext(stem: &Path, ext: &str) -> PathBuf {
+    let mut s = stem.as_os_str().to_os_string();
+    s.push(".");
+    s.push(ext);
+    PathBuf::from(s)
+}
+
+/// A free `flight-<date>[_N]` path stem (no extension) in the folder, created, with its `.txt` reserved (an empty file the capture fills in, so
+/// that two saves a moment apart, one of them still being written by its thread, get two names). Never loops for ever.
 pub fn next_stem(game_dir: &Path, suffix: &str) -> PathBuf {
     let dir = folder(game_dir);
     let _ = std::fs::create_dir_all(&dir);
     let base = format!("flight-{}{suffix}", stamp());
-    let mut n = 1;
-    loop {
+    for n in 1..=2000u32 {
         let name = if n == 1 { base.clone() } else { format!("{base}_{n}") };
         let stem = dir.join(name);
-        if !stem.with_extension("txt").exists() {
-            return stem;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(with_ext(&stem, "txt")) {
+            Ok(_) => return stem,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // (a folder that cannot be written: the caller's write reports it)
+            Err(_) => return stem,
         }
-        n += 1;
     }
+    dir.join(format!("{base}_{}", crate::time::now_ms()))
 }
 
 /// Writes the capture to `<stem>.txt`. `context` is what the caller knows (renderer, options, screens ...); `reason` says why.
 pub fn write(stem: &Path, reason: &str, context: &str) -> std::io::Result<PathBuf> {
-    let path = stem.with_extension("txt");
+    let path = with_ext(stem, "txt");
     let text = render(reason, context).unwrap_or_else(|| "the flight recorder is off\n".to_string());
     std::fs::write(&path, text)?;
     Ok(path)
+}
+
+/// A copy of the rings, taken on the thread that saves (a few MB of plain memory, no formatting, no lock kept): everything after it works on
+/// the copy, on another thread.
+struct Snapshot {
+    now: u32,
+    seconds: u32,
+    ticks: Ring<320>,
+    packets: Ring<192>,
+    events: Ring<200>,
+    entities: EntityRing,
+    frames: Vec<FrameRec>,
+}
+
+/// The snapshot, or none when the recorder is off or another thread is writing a line at this very moment (a try-lock: a save never waits).
+fn take_snapshot() -> Option<Snapshot> {
+    if !enabled() {
+        return None;
+    }
+    let g = match FLIGHT.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let f = g.as_ref()?;
+    let cap = f.frames.len();
+    let start = (f.frame_head + cap - f.frame_count) % cap;
+    let frames = (0..f.frame_count).map(|i| f.frames[(start + i) % cap]).collect();
+    Some(Snapshot { now: f.ms(), seconds: SECONDS.load(Ordering::Relaxed), ticks: f.ticks.clone(), packets: f.packets.clone(), events: f.events.clone(), entities: f.entities.clone(), frames })
+}
+
+/// A save from the key: the snapshot is taken here (the calling thread), the text is made and written by a thread of its own, and the line for
+/// the chat comes back through [`take_done`]. `frame` is the capture frame (its GL state texts are waited for, for two seconds at most).
+/// Nothing in it waits for another thread's lock, the render thread or the GPU, and a panic in it is caught and reported.
+pub fn save_async(stem: PathBuf, reason: String, context: String, frame: u32) {
+    // (none when a line was being written at this very moment: the thread tries again, it may wait)
+    spawn_save(take_snapshot(), stem, reason, context, frame);
+}
+
+fn spawn_save(snap: Option<Snapshot>, stem: PathBuf, reason: String, context: String, frame: u32) {
+    let started = std::thread::Builder::new().name("flight-save".into()).spawn(move || {
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> std::io::Result<PathBuf> {
+            let t0 = Instant::now();
+            while DETAIL_PENDING.load(Ordering::Acquire) > 0 && t0.elapsed() < DETAIL_WAIT {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let snap = snap.or_else(take_snapshot_retry);
+            let details: Vec<(u32, u32, String)> = DETAILS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|d| d.0 == frame).cloned().collect();
+            let text = snap.map_or_else(|| "the flight recorder is off\n".to_string(), |s| render_snapshot(&s, &details, &reason, &context));
+            let path = with_ext(&stem, "txt");
+            std::fs::write(&path, text)?;
+            Ok(path)
+        }));
+        let line = match run {
+            Ok(Ok(p)) => format!("Saved flight recorder: {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            Ok(Err(e)) => format!("Failed to save the flight recorder: {e}"),
+            Err(p) => format!("Failed to save the flight recorder: it panicked ({})", payload_text(&*p)),
+        };
+        push_done(line);
+    });
+    if started.is_err() {
+        push_done("Failed to save the flight recorder: no thread".to_string());
+    }
+}
+
+/// How long a save waits for the emulator worker's GL state texts.
+const DETAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A snapshot from a thread that may wait a little: a few tries while a line is being written (the main thread holds the lock for microseconds).
+fn take_snapshot_retry() -> Option<Snapshot> {
+    for _ in 0..50 {
+        if let Some(s) = take_snapshot() {
+            return Some(s);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    None
+}
+
+fn payload_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no message".to_string())
+}
+
+fn push_done(line: String) {
+    eprintln!("[flight] {line}");
+    DONE.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+    DONE_ANY.store(true, Ordering::Release);
+}
+
+/// The lines of the saves that finished since the last call (for the chat). One atomic load when there are none.
+pub fn take_done() -> Vec<String> {
+    if !DONE_ANY.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    match DONE.try_lock() {
+        Ok(mut d) => {
+            DONE_ANY.store(false, Ordering::Release);
+            std::mem::take(&mut *d)
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The value at fraction `q` of the sorted values.
@@ -824,25 +953,25 @@ fn write_stages(out: &mut String, recs: &[FrameRec]) {
     }
 }
 
+/// The whole text of a capture from the live rings (the panic hook's and the tests' path: one thread, a try-lock).
 fn render(reason: &str, context: &str) -> Option<String> {
-    // (a try-lock: a panic hook that fires while this thread holds the lock must not deadlock)
-    let g = FLIGHT.try_lock().ok()?;
-    let f = g.as_ref()?;
-    let now = f.ms();
-    let keep_ms = SECONDS.load(Ordering::Relaxed) * 1000;
+    let snap = take_snapshot()?;
+    let details = DETAILS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Some(render_snapshot(&snap, &details, reason, context))
+}
+
+fn render_snapshot(f: &Snapshot, details: &[(u32, u32, String)], reason: &str, context: &str) -> String {
+    let now = f.now;
+    let keep_ms = f.seconds * 1000;
     let from = now.saturating_sub(keep_ms);
     let mut out = String::with_capacity(256 * 1024);
     let _ = writeln!(out, "mc164 Rust client flight recorder v{}", env!("MC_VERSION"));
     let _ = writeln!(out, "saved: {} ({reason})", stamp());
-    let _ = writeln!(out, "kept: the last {} s; times are milliseconds since the program started (now = {now}), t = client tick", SECONDS.load(Ordering::Relaxed));
+    let _ = writeln!(out, "kept: the last {} s; times are milliseconds since the program started (now = {now}), t = client tick", f.seconds);
     let _ = writeln!(out, "\n== context ==\n{}", context.trim_end());
 
     // frame times
-    let recs: Vec<FrameRec> = {
-        let cap = f.frames.len();
-        let start = (f.frame_head + cap - f.frame_count) % cap;
-        (0..f.frame_count).map(|i| f.frames[(start + i) % cap]).filter(|r| r.ms >= from).collect()
-    };
+    let recs: Vec<FrameRec> = f.frames.iter().copied().filter(|r| r.ms >= from).collect();
     let mut times: Vec<(u32, u32)> = recs.iter().map(|r| (r.ms, r.work)).collect();
     let _ = writeln!(out, "\n== frame times (microseconds of work per frame: from the start of the frame to after the swap, the limiter's sleeps taken out) ==");
     if times.is_empty() {
@@ -900,41 +1029,69 @@ fn render(reason: &str, context: &str) -> Option<String> {
     for l in ents {
         let mut text = String::with_capacity(256);
         l.draw.text(&mut text, l.frame, l.order);
-        if let Some((_, _, gl)) = f.details.iter().find(|(fr, o, _)| *fr == l.frame && *o == l.order) {
+        if let Some((_, _, gl)) = details.iter().find(|(fr, o, _)| *fr == l.frame && *o == l.order) {
             text.push_str(" | ");
             text.push_str(gl);
         }
         let _ = writeln!(out, "[{:>8} t={:<6}] {}", l.ms, l.tick, text);
     }
-    Some(out)
+    out
 }
+
+/// [`with`] that tries again for a few milliseconds (the panic hook and the watchdog, which must not lose their record to a line being written).
+fn with_retry<R>(mut f: impl FnMut(&mut Flight) -> R) -> Option<R> {
+    for _ in 0..20 {
+        if !enabled() {
+            return None;
+        }
+        if let Some(r) = with(&mut f) {
+            return Some(r);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
+}
+
+/// The last panic of a thread that is not the main one: (thread name, message, location, when).
+type OtherPanic = (String, String, String, Instant);
+static OTHER_PANIC: Mutex<Option<OtherPanic>> = Mutex::new(None);
+/// The main thread (the one that called [`init_with`]).
+static MAIN_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
 /// A panic happened (the hook calls this on any thread): the message is kept as an event, and the recorder is written to
 /// `flight-<date>-panic.txt` - at most five times a session and not twice within five seconds (a panic caught on a path that
-/// keeps going can repeat every tick).
+/// keeps going can repeat every tick). Nothing in it may panic again (in a hook that aborts the program).
 pub fn on_panic(message: &str, location: &str) {
+    let me = std::thread::current();
+    if MAIN_THREAD.get().is_some_and(|m| *m != me.id()) {
+        if let Ok(mut o) = OTHER_PANIC.try_lock() {
+            *o = Some((me.name().unwrap_or("unnamed").to_string(), message.to_string(), location.to_string(), Instant::now()));
+        }
+    }
     if !enabled() {
         return;
     }
-    event("panic", format_args!("{message} at {location}"));
-    let Some(dir) = with(|f| {
-        let due = f.last_auto.is_none_or(|t| t.elapsed().as_secs() >= 5) && f.autos < 5;
-        if due {
-            f.last_auto = Some(Instant::now());
-            f.autos += 1;
-            Some(f.game_dir.clone())
-        } else {
-            None
+    let _ = std::panic::catch_unwind(|| {
+        event("panic", format_args!("{message} at {location}"));
+        let Some(dir) = with_retry(|f| {
+            let due = f.last_auto.is_none_or(|t| t.elapsed().as_secs() >= 5) && f.autos < 5;
+            if due {
+                f.last_auto = Some(Instant::now());
+                f.autos += 1;
+                Some(f.game_dir.clone())
+            } else {
+                None
+            }
+        })
+        .flatten() else {
+            return;
+        };
+        let stem = next_stem(&dir, "-panic");
+        match write(&stem, &format!("automatic: panic: {message} at {location}"), "(panic: the context of a capture by key is not available here)") {
+            Ok(p) => eprintln!("[client] flight recorder saved on a panic: {}", p.display()),
+            Err(e) => eprintln!("[client] flight recorder could not be saved: {e}"),
         }
-    })
-    .flatten() else {
-        return;
-    };
-    let stem = next_stem(&dir, "-panic");
-    match write(&stem, &format!("automatic: panic: {message} at {location}"), "(panic: the context of a capture by key is not available here)") {
-        Ok(p) => eprintln!("[client] flight recorder saved on a panic: {}", p.display()),
-        Err(e) => eprintln!("[client] flight recorder could not be saved: {e}"),
-    }
+    });
 }
 
 /// The program ends with a crash: the last dump, whatever the rate limit says.
@@ -946,6 +1103,88 @@ pub fn on_crash(game_dir: &Path, message: &str) {
     if let Ok(p) = write(&stem, &format!("automatic: the client crashed: {message}"), "(crash)") {
         eprintln!("[client] flight recorder saved on the crash: {}", p.display());
     }
+}
+
+// --- the watchdog: a main thread that stops drawing frames -------------------------------------------------------------------------------
+
+/// Milliseconds since the program started at the last frame's start (0: no frame yet).
+static BEAT_MS: AtomicU64 = AtomicU64::new(0);
+/// The main thread has not started a frame for this long: the watchdog saves the recorder (once per stall).
+const STALL_MS: u64 = 20_000;
+/// With a panic of another thread behind it, a stall this long ends the client with a crash report.
+const CRASH_STALL_MS: u64 = 45_000;
+/// A panic on another thread this recent before the stall began is taken for its cause: the client ends with a crash report.
+const PANIC_WINDOW_MS: u64 = 120_000;
+
+/// The main thread starts a frame (the watchdog reads it; one clock read and a store).
+pub fn heartbeat() {
+    if let Some((_, start)) = HOME.get() {
+        BEAT_MS.store((start.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Fine,
+    /// Save the recorder: the main thread stalled.
+    Save,
+    /// Save and end with a crash report: another thread panicked shortly before the main thread stalled.
+    Crash,
+}
+
+/// What the watchdog does at time `now` (ms): `beat` is the last frame start (0: none yet), `saved` whether this stall was saved already,
+/// `panic_age` the age of the last panic of a thread that is not the main one.
+fn judge(now: u64, beat: u64, saved: bool, panic_age: Option<u64>) -> Verdict {
+    let stalled = now.saturating_sub(beat);
+    if beat == 0 || stalled < STALL_MS {
+        return Verdict::Fine;
+    }
+    // (the panic happened before the stall began, or a little after the last frame; a stall of 20 s may still end by itself, one of 45 s with a
+    // dead thread behind it does not)
+    if stalled >= CRASH_STALL_MS && panic_age.is_some_and(|age| age < PANIC_WINDOW_MS + stalled) {
+        return Verdict::Crash;
+    }
+    if saved {
+        Verdict::Fine
+    } else {
+        Verdict::Save
+    }
+}
+
+/// Starts the watchdog thread (once, at program start). `crash` ends the program with the crash report (`client_panicked`) and does not return.
+pub fn start_watchdog(game_dir: PathBuf, crash: fn(&Path, String)) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new().name("flight-watchdog".into()).spawn(move || {
+            let mut saved_for = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let Some((_, start)) = HOME.get() else { continue };
+                let (now, beat) = (start.elapsed().as_millis() as u64, BEAT_MS.load(Ordering::Relaxed));
+                let panic_info = OTHER_PANIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let panic_age = panic_info.as_ref().map(|p| p.3.elapsed().as_millis() as u64);
+                match judge(now, beat, saved_for == beat, panic_age) {
+                    Verdict::Fine => {}
+                    Verdict::Save => {
+                        saved_for = beat;
+                        let secs = now.saturating_sub(beat) / 1000;
+                        let _ = std::panic::catch_unwind(|| {
+                            event("warn", format_args!("the main thread has not started a frame for {secs} s"));
+                            if enabled() {
+                                let stem = next_stem(&game_dir, "-stall");
+                                let _ = write(&stem, &format!("automatic: the main thread has not started a frame for {secs} s"), "(stall: the context of a capture by key is not available here)");
+                            }
+                        });
+                        eprintln!("[client] the main thread has not started a frame for {secs} s (the flight recorder was saved)");
+                    }
+                    Verdict::Crash => {
+                        let (name, message, location) = panic_info.map_or_else(|| ("?".into(), "a panic".into(), "?".into()), |(n, m, l, _)| (n, m, l));
+                        crash(&game_dir, format!("{message} (thread {name} at {location}; the game then stopped responding)"));
+                    }
+                }
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -1054,6 +1293,138 @@ mod tests {
         assert!(lines[0].contains("id=1 net=7 Player(Steve) at 1.500,64.000,-2.250 rel 0.50,-1.00,3.00 yaw 90.0 bodyyaw 45.0 light 15728880 (sky 15 block 15) lightmap (240,240)"), "{}", lines[0]);
         assert!(!lines[0].contains("| gl"));
         assert!(lines[1].ends_with("lightmap (240,240) dry | gl lighting 1"), "{}", lines[1]);
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    /// FLIGHT-SAVE-FREEZE: the stamp has dots (`12.30.05`), so `Path::with_extension` swapped its seconds for `txt` and `next_stem` never found a
+    /// free name for a second save within the same minute: it looped for ever on the main thread.
+    #[test]
+    fn two_saves_in_the_same_minute_get_two_names_and_no_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        // (a thread, so that a hang fails the test instead of stopping it)
+        std::thread::spawn(move || {
+            let stems: Vec<PathBuf> = (0..5).map(|_| next_stem(&path, "")).collect();
+            let _ = tx.send(stems);
+        });
+        let stems = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("next_stem did not return");
+        let mut names: Vec<PathBuf> = stems.iter().map(|s| with_ext(s, "txt")).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 5, "{stems:?}");
+        // the stem keeps its dots: the extension is appended
+        let first = with_ext(&stems[0], "png");
+        assert!(first.to_string_lossy().ends_with(".png") && first.to_string_lossy().contains("flight-"), "{first:?}");
+        assert_eq!(with_ext(Path::new("a/flight-2026-11-08_12.30.05"), "txt"), Path::new("a/flight-2026-11-08_12.30.05.txt"));
+        // the panic and crash suffixes too
+        assert_eq!(with_ext(Path::new("flight-2026-11-08_12.30.05-panic"), "txt"), Path::new("flight-2026-11-08_12.30.05-panic.txt"));
+        // every txt exists (reserved) in the folder
+        assert_eq!(std::fs::read_dir(folder(dir.path())).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn a_save_runs_on_its_own_thread_writes_the_snapshot_and_tells_the_chat() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        frame_begin();
+        event("input", format_args!("a marker line"));
+        frame_end(9_000);
+        let _ = take_done();
+        let (a, b) = (next_stem(dir.path(), ""), next_stem(dir.path(), ""));
+        assert_ne!(a, b);
+        save_async(a.clone(), "test one".into(), "context one".into(), 1);
+        save_async(b.clone(), "test two".into(), "context two".into(), 1);
+        let mut lines = Vec::new();
+        let t0 = Instant::now();
+        while lines.len() < 2 && t0.elapsed().as_secs() < 10 {
+            lines.extend(take_done());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("Saved flight recorder: flight-")), "{lines:?}");
+        let (ta, tb) = (std::fs::read_to_string(with_ext(&a, "txt")).unwrap(), std::fs::read_to_string(with_ext(&b, "txt")).unwrap());
+        assert!(ta.contains("test one") && ta.contains("context one") && ta.contains("a marker line"), "{ta}");
+        assert!(tb.contains("test two") && tb.contains("context two"), "{tb}");
+        // the recording went on while the saves ran: the live rings are not held by a save
+        event("input", format_args!("after"));
+        assert!(render("t", "").unwrap().contains("after"));
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_save_of_the_capture_frame_carries_its_gl_state_and_never_waits_for_a_lock() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        request_capture();
+        frame_begin();
+        let order = entity_slot().unwrap();
+        entity_draw(order, EntityDraw { id: 3, net: 1, label: Label::Kind("Item"), pos: (0.0, 0.0, 0.0), rel: (0.0, 0.0, 0.0), yaw: 0.0, body_yaw: 0.0, level: 0, dry: false }, Some("gl lighting 0".into()));
+        let frame = FRAME_NO.load(Ordering::Relaxed);
+        // the recorder's lock is taken (a thread is in the middle of a line): no snapshot now, the save thread takes it a moment later
+        let held = FLIGHT.lock().unwrap();
+        assert!(take_snapshot().is_none());
+        let stem = next_stem(dir.path(), "");
+        save_async(stem.clone(), "locked".into(), "ctx".into(), frame);
+        drop(held);
+        let t0 = Instant::now();
+        let mut lines = Vec::new();
+        while lines.is_empty() && t0.elapsed().as_secs() < 10 {
+            lines = take_done();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let text = std::fs::read_to_string(with_ext(&stem, "txt")).unwrap();
+        assert!(text.contains("Item at 0.000,0.000,0.000") && text.contains("| gl lighting 0"), "{text}");
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_poisoned_recorder_lock_does_not_end_the_recording() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(Path::new("flight-test-unused"));
+        let _ = std::thread::spawn(|| {
+            let _g = FLIGHT.lock().unwrap();
+            panic!("poison the recorder's lock");
+        })
+        .join();
+        event("input", format_args!("after the poison"));
+        assert!(render("t", "").unwrap().contains("after the poison"));
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn the_watchdog_saves_a_stall_once_and_ends_the_game_only_after_another_threads_panic() {
+        let s = |n: u64| n * 1000;
+        // frames come: fine; no frame yet: fine
+        assert_eq!(judge(s(100), s(99), false, None), Verdict::Fine);
+        assert_eq!(judge(s(100), 0, false, None), Verdict::Fine);
+        // a 30 s stall: saved once
+        assert_eq!(judge(s(130), s(100), false, None), Verdict::Save);
+        assert_eq!(judge(s(131), s(100), true, None), Verdict::Fine);
+        // a panic on another thread 90 s before: a short stall is only saved, a long one is a crash
+        assert_eq!(judge(s(130), s(100), false, Some(s(40))), Verdict::Save);
+        assert_eq!(judge(s(150), s(100), true, Some(s(60))), Verdict::Crash);
+        // an old panic is not the cause
+        assert_eq!(judge(s(1000), s(500), true, Some(s(990))), Verdict::Fine);
+    }
+
+    #[test]
+    fn a_panic_on_another_thread_is_noted_for_the_watchdog() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        *OTHER_PANIC.lock().unwrap() = None;
+        // (no automatic dump: the five a session may write are used up)
+        with(|f| f.autos = 5);
+        let t = std::thread::Builder::new().name("worker-x".into()).spawn(|| on_panic("boom", "x.rs:1")).unwrap();
+        t.join().unwrap();
+        let noted = OTHER_PANIC.lock().unwrap().clone();
+        let o = noted.expect("noted");
+        assert_eq!((o.0.as_str(), o.1.as_str()), ("worker-x", "boom"));
+        *OTHER_PANIC.lock().unwrap() = None;
         ENABLED.store(false, Ordering::Relaxed);
     }
 }

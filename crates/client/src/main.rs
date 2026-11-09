@@ -19,6 +19,7 @@ mod atlas;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod click_gate;
 mod flight;
 mod cam_matrix;
 mod gfx_options;
@@ -1850,6 +1851,9 @@ impl App {
         } else if let Some(g) = self.game.as_mut() {
             g.pick_effect_at_tick_start();
         }
+        // (GUI-CLICK-LEAK: `Screen.handleInputs` takes the whole queue of a tick that began with a screen open, also what comes after the click that
+        // closed it)
+        let batch = click_gate::Batch::new(!self.stack.is_empty());
         for input in std::mem::take(&mut self.inputs) {
             if flight::enabled() {
                 let screen = self.stack.last().map_or("game", |s| s.type_name());
@@ -1870,6 +1874,9 @@ impl App {
             }
             if let Input::Key { code: keys::F11, .. } = input {
                 self.toggle_fullscreen();
+                continue;
+            }
+            if batch.swallows(!self.stack.is_empty()) {
                 continue;
             }
             if !self.stack.is_empty() {
@@ -1990,6 +1997,10 @@ impl App {
         }
         let paused = self.game_paused();
         let ctx = self.ctx.as_mut().unwrap();
+        // `openScreen(screen)` -> `unlockMouse()` -> `KeyBinding.releaseAll()`: a button held when a screen opened is not held for the game
+        if !self.stack.is_empty() {
+            click_gate::release_all(&mut ctx.mouse_down, &mut ctx.mouse_right, &mut ctx.mouse_middle);
+        }
         // in the game the wheel picks the hotbar slot; otherwise the tick drains LWJGL's mouse queue: wheel turns
         // not taken by a list since the last render are lost
         if self.stack.is_empty() {
@@ -2579,31 +2590,38 @@ impl App {
     /// F3 + R: writes `flight-recorder/flight-<date>.txt` (the recording and what only this thread knows: the renderer and its options,
     /// the screens, the game's state) and the picture of the frame just drawn beside it, and tells the chat.
     fn flight_capture(&mut self, dw: i32, dh: i32) {
-        let Some(ctx) = self.ctx.as_ref() else { return };
-        let game_dir = ctx.game_dir.clone();
-        let stem = flight::next_stem(&game_dir, "");
-        // (with the emulator thread the GL state of the frame's entity draws comes from the worker: wait for the stream to be run)
-        #[cfg(feature = "vulkan")]
-        if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
-            emu.run_pure(|| 0, |_| ());
-        }
-        let context = self.flight_context(dw, dh);
-        let shot = if self.gl.is_some() && self.screenshot.is_none() {
-            match save_screenshot(&stem.with_extension("png"), dw, dh) {
-                Ok(()) => "screenshot: saved beside this file".to_string(),
-                Err(e) => format!("screenshot: failed: {e}"),
+        // (nothing in the save may take the game down or wait for another thread: the main thread takes a snapshot and the text, a thread of its own
+        // formats and writes, the chat hears of it a frame or two later (`flight::take_done`); a panic here is caught)
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(ctx) = self.ctx.as_ref() else { return };
+            let game_dir = ctx.game_dir.clone();
+            let stem = flight::next_stem(&game_dir, "");
+            let context = self.flight_context(dw, dh);
+            let shot = if self.gl.is_some() && self.screenshot.is_none() {
+                match save_screenshot(&flight::with_ext(&stem, "png"), dw, dh) {
+                    Ok(()) => "screenshot: saved beside this file".to_string(),
+                    Err(e) => format!("screenshot: failed: {e}"),
+                }
+            } else {
+                "screenshot: not taken (only the OpenGL renderer can read its frame back)".to_string()
+            };
+            // (with the emulator thread the GL state of the frame's entity draws comes from its worker: the thread waits for those, not this one)
+            flight::save_async(stem, "saved by the key (F3 + R)".to_string(), format!("{context}{shot}\n"), flight::frame_number());
+        }));
+        if run.is_err() {
+            eprintln!("[flight] the capture panicked (caught)");
+            if let Some(ctx) = self.ctx.as_ref() {
+                ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, "Failed to save the flight recorder (an internal error)");
             }
-        } else {
-            "screenshot: not taken (only the OpenGL renderer can read its frame back)".to_string()
-        };
-        let text = match flight::write(&stem, "saved by the key (F3 + R)", &format!("{context}{shot}
-")) {
-            Ok(path) => format!("Saved flight recorder: {}", path.file_name().unwrap_or_default().to_string_lossy()),
-            Err(e) => format!("Failed to save the flight recorder: {e}"),
-        };
-        eprintln!("[flight] {text}");
-        let ctx = self.ctx.as_ref().unwrap();
-        ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
+    }
+
+    /// The chat's lines for the flight recorder saves that finished (they run on a thread of their own).
+    fn flight_saved_lines(&self) {
+        let Some(ctx) = self.ctx.as_ref() else { return };
+        for text in flight::take_done() {
+            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
     }
 
     /// F3 + G, H or A with the modern debug screen on. The F3 press that began the combination is taken back (the screen keeps its state).
@@ -2721,6 +2739,7 @@ impl App {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = std::time::Instant::now();
+        flight::heartbeat();
         flight::frame_begin();
         frame_log::count("#start_t_us", frame_limiter::micros_since_start());
         // (LIVE-GFX: the Vulkan paths follow the options of the in-game screen between two frames)
@@ -3017,6 +3036,7 @@ impl App {
         if flight::take_capture_request() {
             self.flight_capture(dw, dh);
         }
+        self.flight_saved_lines();
         // (the Vulkan renderer's timestamps come from its own queries; the GL timer finds no GL functions loaded then)
         let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
         frame_log::count("#gpu_us", gpu_us);
@@ -4831,19 +4851,21 @@ impl ApplicationHandler for App {
                     _ => return,
                 };
                 let pressed = state == ElementState::Pressed;
+                // (GUI-CLICK-LEAK: `KeyBinding.set` of the mouse loop runs with no screen only: a press that lands on a screen is never held for the game)
+                let held = click_gate::held_after(pressed, !self.stack.is_empty());
                 if b == 0 {
                     if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_down = pressed;
+                        ctx.mouse_down = held;
                     }
                 }
                 if b == 1 {
                     if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_right = pressed;
+                        ctx.mouse_right = held;
                     }
                 }
                 if b == 2 {
                     if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_middle = pressed;
+                        ctx.mouse_middle = held;
                     }
                 }
                 self.inputs.push(Input::Button { x: self.mouse.0, y: self.mouse.1, button: b, pressed });
@@ -5229,6 +5251,11 @@ fn main() {
     // the flight recorder (not vanilla, on unless MC_FLIGHT_RECORDER=0): a panic anywhere saves it (see flight.rs)
     flight::init_with(&game_dir_for_scene, ext.flight_recorder, ext.flight_seconds, ext.flight_key);
     install_flight_panic_hook();
+    // (a main thread that stops drawing frames saves the recorder; with a panic of another thread before it, the client ends with a crash report)
+    flight::start_watchdog(game_dir_for_scene.clone(), |dir, message| {
+        let payload: Box<dyn std::any::Any + Send> = Box::new(message);
+        client_panicked(dir, &*payload)
+    });
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
     match ran {
         Ok(Ok(())) => {}

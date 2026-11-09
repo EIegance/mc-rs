@@ -1269,6 +1269,20 @@ pub fn with<R>(f: impl FnOnce(&mut SoundEngine) -> R) -> Option<R> {
     ENGINE_TL.with(|c| c.borrow_mut().as_mut().map(f))
 }
 
+/// [`with`] that does not wait: none when the engine is not there or its lock is taken (the flight recorder's report).
+pub fn try_with<R>(f: impl FnOnce(&mut SoundEngine) -> R) -> Option<R> {
+    #[cfg(not(test))]
+    {
+        match ENGINE.try_lock() {
+            Ok(mut g) => g.as_mut().map(f),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().as_mut().map(f),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+    #[cfg(test)]
+    ENGINE_TL.with(|c| c.borrow_mut().as_mut().map(f))
+}
+
 /// Test support: installs a silent engine that knows `random.click`, on this thread.
 #[cfg(test)]
 pub(crate) fn install_test_engine() {
