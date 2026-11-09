@@ -67,7 +67,7 @@ pub static ENT_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
 pub static ENT_MEMO_MISSES: AtomicU64 = AtomicU64::new(0);
 
 /// `MC_BE_MEMO_CHECK=1`: every memo hit is proven again and a difference panics (the picture gate of the memo).
-fn memo_check() -> bool {
+pub(crate) fn memo_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("MC_BE_MEMO_CHECK").is_ok_and(|v| v.trim() == "1"))
 }
@@ -88,15 +88,15 @@ const MEMO_CAP: usize = 1 << 16;
 /// A kept verdict and what it stands on (CULL-FARM): the sections whose faces the proof read, each with the version it had then. A section remeshed
 /// anywhere else in the window (a farm's water, a chunk streaming in, another player's build) moves `Source::mask_epoch` but not these versions, so the
 /// verdict is still the proof's answer; only a change in one of its own sections (or a move of the window) makes it a new proof.
-struct Kept {
-    hidden: bool,
+pub(crate) struct Kept {
+    pub(crate) hidden: bool,
     /// `Source::mask_epoch` at the proof, or when the deps were last checked and held.
-    any: u64,
-    deps: Box<[Dep]>,
+    pub(crate) any: u64,
+    pub(crate) deps: Box<[Dep]>,
 }
 
 /// A section the proof read and its [`Source::section_version`] then.
-type Dep = ((i32, i32, i32), u64);
+pub(crate) type Dep = ((i32, i32, i32), u64);
 
 /// The block entities' line-of-sight verdicts for one eye and one window ([`Source::window_epoch`], or [`Source::mask_epoch`] for a source without one).
 struct BeMemo {
@@ -111,7 +111,7 @@ thread_local! {
 }
 
 /// What a mob's proof was made for: the exact bits of the box and the budget (a proof is a function of the box, the budget, the eye and the faces only).
-type EntKey = ([u64; 6], i32);
+pub(crate) type EntKey = ([u64; 6], i32);
 
 /// The mobs' line-of-sight verdicts for one eye and one window, by the exact bits of the box that was proven (a proof is a function of the box,
 /// the eye and the sections' faces only, so the same bits give the same answer; a mob that moved has other bits and is proven again, unless its coarse
@@ -159,7 +159,7 @@ impl EntMemo {
 
 /// A box grown outwards to the grid of `step` (a power of two: the arithmetic is exact). Every box inside the result lies inside what the proof of the
 /// result covers, so a verdict "hidden" for the result holds for each of them.
-fn quantize_out(b: [f64; 6], step: f64) -> [f64; 6] {
+pub(crate) fn quantize_out(b: [f64; 6], step: f64) -> [f64; 6] {
     if b.iter().any(|v| !v.is_finite()) {
         return b;
     }
@@ -181,13 +181,13 @@ pub fn kept_on() -> bool {
 pub const EYE_CELL: f64 = 1.0;
 
 /// The grid a mob's box is grown to for the kept proof (blocks).
-const QUANT_STEP: f64 = 0.5;
+pub(crate) const QUANT_STEP: f64 = 0.5;
 /// Plane probes and cells a coarse (kept) proof of a mob may cost: it is made once and read for as long as the mob stays within the box, so it can afford
 /// more than the exact one ([`ENT_BUDGET`]).
 pub const QUANT_BUDGET: i32 = 400;
 /// The exact proofs of mobs whose coarse box was not proven hidden that one frame may make (the rest are drawn: a mob drawn although hidden costs its
 /// draw and no pixel; a failing proof costs its whole budget, every frame).
-const EXACT_PER_FRAME: u32 = 12;
+pub(crate) const EXACT_PER_FRAME: u32 = 12;
 
 /// The differential test draws a frame with the culling held back and one without (the faces stay collected).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -510,6 +510,11 @@ pub trait Source {
     fn unreached(&self, _b: [f64; 6]) -> bool {
         false
     }
+
+    /// CULL-ASYNC: the worker that makes the proofs of the Cheap Culling option off the main thread (None: the proofs are made here, as before).
+    fn async_cull(&self) -> Option<&crate::cull_async::Handle> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -616,6 +621,13 @@ pub struct Query<'a> {
     /// The exact proofs of mobs this frame may still make ([`EXACT_PER_FRAME`]), and the proofs this query made (for the flight recorder).
     exact_left: Cell<u32>,
     pub proofs: Cell<u32>,
+    /// CULL-ASYNC: the exact eye of the frame (`eye` is the middle of its cell with the eye cell), and the worker that makes the proofs ([`Query::with_async`]):
+    /// the query then only looks verdicts up and an object without one is drawn.
+    eye0: [f64; 3],
+    asy: Option<&'a crate::cull_async::Handle>,
+    /// ... the answers it read from the worker this frame, and the objects drawn for want of one.
+    pub asy_ready: Cell<u32>,
+    pub asy_pending: Cell<u32>,
 }
 
 /// An entry of [`Query::mcache`]: the section, and what `Source::masks` said of it (null: none; `i32::MIN` in x: empty). A pointer, not a
@@ -673,7 +685,38 @@ impl<'a> Query<'a> {
             rec: Default::default(),
             exact_left: Cell::new(EXACT_PER_FRAME),
             proofs: Cell::new(0),
+            eye0: eye,
+            asy: None,
+            asy_ready: Cell::new(0),
+            asy_pending: Cell::new(0),
         }
+    }
+
+    /// CULL-ASYNC: a query for the eye cell `cell` (the worker's: every proof holds for the whole cell, as with [`Query::with_eye_cell`]).
+    pub(crate) fn for_cell(src: &'a dyn Source, cell: [i64; 3]) -> Self {
+        Self::new(src, cell.map(|i| (i as f64 + 0.5) * EYE_CELL)).with_eye_cell(true)
+    }
+
+    /// CULL-ASYNC: the proof the worker makes (a function of the box, the budget, the eye cell and the faces it reads, with the sections it read and their versions).
+    pub(crate) fn prove(&self, b: [f64; 6], budget: i32, epoch: u64) -> Kept {
+        self.proof_kept(b, budget, epoch)
+    }
+
+    /// CULL-ASYNC (`MC_CULL_ASYNC`, needs `be_cheap_culling`'s eye cell, kept verdicts and a source with a worker): the proofs are made by the source's worker
+    /// thread. This query never proves and never waits: a verdict that is ready is read (it stands on the eye cell, the window and the versions of the sections
+    /// it read, as a kept one always did), an object without one is asked for and drawn as it would be if it could not be proven hidden (the picture is the same).
+    /// Must be asked after the `with_*` options.
+    pub fn with_async(mut self) -> Self {
+        if !crate::cull_async::enabled() || !kept_on() || (self.memo.is_none() && self.ent_memo.is_none()) {
+            return self;
+        }
+        let (Some(cell), Some(win)) = (self.cell, self.win) else { return self };
+        if let Some(h) = self.src.async_cull() {
+            if h.begin(cell, win, self.eye0) {
+                self.asy = Some(h);
+            }
+        }
+        self
     }
 
     /// CULL-FARM: every proof holds for all eye positions of the cell of [`EYE_CELL`] blocks the eye is in (a target is hidden only if it is hidden from
@@ -683,6 +726,7 @@ impl<'a> Query<'a> {
         if on && self.eye.iter().all(|v| v.is_finite() && v.abs() < 1.0e9) {
             let idx = self.eye.map(|v| (v / EYE_CELL).floor());
             self.cell = Some(idx.map(|i| i as i64));
+            self.eye0 = self.eye;
             self.elo = idx.map(|i| i * EYE_CELL);
             self.ehi = idx.map(|i| (i + 1.0) * EYE_CELL);
             self.eye = idx.map(|i| (i + 0.5) * EYE_CELL);
@@ -843,6 +887,9 @@ impl<'a> Query<'a> {
         if !self.ent_cheap {
             return self.proof(b);
         }
+        if let (Some(h), Some(epoch)) = (self.asy, self.ent_memo) {
+            return self.async_ent(h, epoch, b);
+        }
         self.entity_proof_with(b, ENT_BUDGET)
     }
 
@@ -854,6 +901,9 @@ impl<'a> Query<'a> {
     fn mover_proof(&self, b: [f64; 6]) -> bool {
         if !self.ent_cheap || self.ent_memo.is_none() || !kept_on() {
             return self.entity_proof(b);
+        }
+        if let (Some(h), Some(epoch)) = (self.asy, self.ent_memo) {
+            return self.async_mover(h, epoch, b);
         }
         if self.entity_proof_with(quantize_out(b, QUANT_STEP), QUANT_BUDGET) {
             return true;
@@ -880,6 +930,7 @@ impl<'a> Query<'a> {
         // (what `is_hidden` counts)
         self.tested.set(self.tested.get() + 1);
         let hidden = match self.memo {
+            Some(epoch) if self.asy.is_some() => self.async_be(b, pos, epoch),
             Some(epoch) => self.kept_proof(b, pos, epoch),
             None => self.proof_with(b, BE_BUDGET),
         };
@@ -919,6 +970,98 @@ impl<'a> Query<'a> {
         let hidden = k.hidden;
         BE_MEMO.with(|m| m.borrow_mut().map.insert(pos, k));
         hidden
+    }
+
+    /// CULL-ASYNC: the verdict of the block entity at `pos` the worker has made for this eye cell, window and terrain; none ready: asked for, and "not hidden".
+    fn async_be(&self, b: [f64; 6], pos: (i32, i32, i32), epoch: u64) -> bool {
+        use crate::cull_async::{Class, Job};
+        let h = self.asy.expect("async query");
+        let job = Job::Be { pos, b };
+        for round in 0..2 {
+            if let Some(hidden) = h.be_get(pos, &|k| self.kept_stands(k, epoch)) {
+                self.asy_ready.set(self.asy_ready.get() + 1);
+                BE_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+                if memo_check() {
+                    assert_eq!(hidden, self.proof_with(b, BE_BUDGET), "cull_async: the verdict of the block entity at {pos:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                }
+                h.note(Class::Be, job);
+                return hidden;
+            }
+            if round == 0 {
+                BE_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+                h.ask(Class::Be, job);
+                if !h.wait_mode() {
+                    break;
+                }
+                h.wait();
+            }
+        }
+        self.asy_pending.set(self.asy_pending.get() + 1);
+        false
+    }
+
+    /// CULL-ASYNC: the worker's verdict of a mob's exact box (hanging frames and paintings); none ready: asked for, "not hidden".
+    fn async_ent(&self, h: &crate::cull_async::Handle, epoch: u64, b: [f64; 6]) -> bool {
+        use crate::cull_async::{Class, Job};
+        let key: EntKey = (b.map(f64::to_bits), ENT_BUDGET);
+        for round in 0..2 {
+            if let Some(hidden) = h.ent_get(key, &|k| self.kept_stands(k, epoch)) {
+                self.asy_ready.set(self.asy_ready.get() + 1);
+                ENT_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+                if memo_check() {
+                    assert_eq!(hidden, self.proof_with(b, ENT_BUDGET), "cull_async: the verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                }
+                h.note(Class::Ent, Job::Ent { b });
+                return hidden;
+            }
+            if round == 0 {
+                ENT_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+                h.ask(Class::Ent, Job::Ent { b });
+                if !h.wait_mode() {
+                    break;
+                }
+                h.wait();
+            }
+        }
+        self.asy_pending.set(self.asy_pending.get() + 1);
+        false
+    }
+
+    /// CULL-ASYNC: [`Query::mover_proof`] from the worker's verdicts: the coarse box, then (when that one is not hidden) the exact box. The worker proves the coarse
+    /// box of an object it was asked about and, for a few of them a frame, the exact box ([`EXACT_PER_FRAME`], its own budget: it does not depend on the order of the questions).
+    fn async_mover(&self, h: &crate::cull_async::Handle, epoch: u64, b: [f64; 6]) -> bool {
+        use crate::cull_async::{Class, Job};
+        let ckey: EntKey = (quantize_out(b, QUANT_STEP).map(f64::to_bits), QUANT_BUDGET);
+        let ekey: EntKey = (b.map(f64::to_bits), ENT_BUDGET);
+        for round in 0..2 {
+            let coarse = h.ent_get(ckey, &|k| self.kept_stands(k, epoch));
+            let verdict = match coarse {
+                Some(true) => Some(true),
+                Some(false) => h.ent_get(ekey, &|k| self.kept_stands(k, epoch)),
+                None => None,
+            };
+            if let Some(hidden) = verdict {
+                self.asy_ready.set(self.asy_ready.get() + 1);
+                ENT_MEMO_HITS.fetch_add(1, Ordering::Relaxed);
+                if memo_check() {
+                    let (k, budget) = if coarse == Some(true) { (quantize_out(b, QUANT_STEP), QUANT_BUDGET) } else { (b, ENT_BUDGET) };
+                    assert_eq!(hidden, self.proof_with(k, budget), "cull_async: the verdict of the box {b:?} differs from a proof (eye {:?}, epoch {epoch})", self.eye);
+                }
+                h.note(Class::Ent, Job::Mover { b });
+                return hidden;
+            }
+            if round == 0 {
+                ENT_MEMO_MISSES.fetch_add(1, Ordering::Relaxed);
+                // (the coarse box is proven, the exact one only when that is not hidden: a job for the exact box alone when the coarse verdict is here)
+                h.ask(Class::Ent, if coarse.is_some() { Job::Ent { b } } else { Job::Mover { b } });
+                if !h.wait_mode() {
+                    break;
+                }
+                h.wait();
+            }
+        }
+        self.asy_pending.set(self.asy_pending.get() + 1);
+        false
     }
 
     /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
@@ -1306,6 +1449,9 @@ fn only_ids() -> Option<&'static Vec<u64>> {
 
 impl Drop for Query<'_> {
     fn drop(&mut self) {
+        if let Some(h) = self.asy {
+            h.end();
+        }
         TESTED.fetch_add(self.tested.get() as u64, Ordering::Relaxed);
         CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
         GRAPH_TESTED.fetch_add(self.graph_tested.get() as u64, Ordering::Relaxed);
@@ -2952,5 +3098,277 @@ mod tests {
         assert_eq!(skip_parse(None), d);
         assert!(skip_parse(Some("on")) && !skip_parse(Some(" OFF ")));
         assert_eq!(skip_parse(Some("maybe")), d);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // CULL-ASYNC: the proofs on the worker thread
+
+    /// A source with a worker (`cull_async`): the faces of a [`Grid`] and their versions, mirrored to the worker the way the renderer does it.
+    struct Asy {
+        grid: Grid,
+        any: Cell<u64>,
+        win: Cell<u64>,
+        ver: std::cell::RefCell<HashMap<(i32, i32, i32), u64>>,
+        h: crate::cull_async::Handle,
+    }
+
+    impl Source for Asy {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.grid.masks(sx, sy, sz)
+        }
+
+        fn mask_epoch(&self) -> Option<u64> {
+            Some(self.any.get())
+        }
+
+        fn window_epoch(&self) -> Option<u64> {
+            Some(self.win.get())
+        }
+
+        fn section_version(&self, key: (i32, i32, i32)) -> Option<u64> {
+            Some(self.ver.borrow().get(&key).copied().unwrap_or(0))
+        }
+
+        fn async_cull(&self) -> Option<&crate::cull_async::Handle> {
+            Some(&self.h).filter(|h| h.is_active())
+        }
+    }
+
+    const RECT: crate::cull_async::Rect = (-3, 3, -3, 3);
+
+    impl Asy {
+        /// A floor of top faces at y = 10 over the window (sections -3..=3 in x and z).
+        fn new(floor: bool) -> Self {
+            let mut grid = Grid::new();
+            if floor {
+                grid.floor(10, -48..64, -48..64);
+            }
+            let s = Asy { grid, any: Cell::new(1), win: Cell::new(1), ver: Default::default(), h: crate::cull_async::Handle::new() };
+            s.h.activate();
+            for (k, m) in &s.grid.0 {
+                s.h.section(*k, Some(std::sync::Arc::new((**m).clone())), 0);
+            }
+            s.h.window(1, Some(RECT));
+            s
+        }
+
+        /// What the renderer does when a section is remeshed with other faces (None: it has none).
+        fn set_section(&mut self, key: (i32, i32, i32), m: Option<Box<FaceMasks>>) {
+            self.any.set(self.any.get() + 1);
+            let v = self.any.get();
+            self.ver.borrow_mut().insert(key, v);
+            let arc = m.map(std::sync::Arc::<FaceMasks>::from);
+            match &arc {
+                Some(a) => {
+                    self.grid.0.insert(key, Box::new((**a).clone()));
+                }
+                None => {
+                    self.grid.0.remove(&key);
+                }
+            }
+            self.h.section(key, arc, v);
+        }
+
+        /// One frame's query (the Vulkan renderer's: the eye cell, both cheap options, the worker).
+        fn query(&self, eye: [f64; 3]) -> Query<'_> {
+            let q = Query::new(self, eye).with_eye_cell(true).with_be_cheap(true).with_ent_cheap(true).with_async();
+            assert!(q.asy.is_some(), "the query has the worker");
+            q
+        }
+    }
+
+    /// Frames until `done` (a frame is a query that is dropped at its end, which sends what it asked for); false after 10 s.
+    fn frames_until(mut done: impl FnMut() -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < end {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
+    /// CULL-ASYNC: a frame never proves: the first frame draws what it has no verdict for, the worker's verdict is read some frames later, and the answers are
+    /// those of the proofs (a chest under the floor is hidden, one above it is not).
+    #[test]
+    fn the_worker_makes_the_proofs_and_a_later_frame_reads_them() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let (under, above) = ((12, 5, 14), (12, 15, 14));
+        let src = Asy::new(true);
+        let first = {
+            let q = src.query(EYE);
+            let r = (q.hides_block_entity(&chest, under), q.hides_block_entity(&chest, above));
+            assert_eq!((q.proofs.get(), q.asy_ready.get(), q.asy_pending.get()), (0, 0, 2), "nothing ready, nothing proven here");
+            r
+        };
+        assert_eq!(first, (false, false), "no verdict: drawn");
+        let mut last = (false, false, 0);
+        assert!(frames_until(|| {
+            let q = src.query(EYE);
+            last = (q.hides_block_entity(&chest, under), q.hides_block_entity(&chest, above), q.asy_ready.get());
+            assert_eq!(q.proofs.get(), 0);
+            last.2 == 2
+        }));
+        assert_eq!((last.0, last.1), (true, false));
+        // (every eye of the cell reads the same verdicts)
+        let q = src.query([8.9, 20.1, 8.2]);
+        assert!(q.hides_block_entity(&chest, under) && !q.hides_block_entity(&chest, above));
+        assert_eq!((q.asy_ready.get(), q.asy_pending.get()), (2, 0));
+    }
+
+    /// CULL-ASYNC: a verdict stands on the versions of the sections the proof read, as the kept ones do: a change there and the verdict is not used (the object is
+    /// drawn) until the worker has proven it again; a section the proof never read leaves it alone; the window moving drops everything.
+    #[test]
+    fn a_verdict_is_used_only_while_the_sections_it_read_are_as_they_were() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let under = (12, 5, 14);
+        let mut src = Asy::new(true);
+        let hidden = |src: &Asy| {
+            let q = src.query(EYE);
+            (q.hides_block_entity(&chest, under), q.asy_ready.get())
+        };
+        assert!(frames_until(|| hidden(&src) == (true, 1)));
+        // a far section remeshed: the verdict stands
+        let mut far = FaceMasks::new();
+        far.set(3, 1, 1, 1);
+        src.set_section((3, 0, 3), Some(far));
+        assert_eq!(hidden(&src), (true, 1));
+        // the floor under the eye's line of sight goes: the old verdict must not be used, not even once
+        src.set_section((0, 0, 0), None);
+        assert_eq!(hidden(&src), (false, 0), "stale: drawn");
+        assert!(frames_until(|| hidden(&src) == (false, 1)), "the worker proves it again: now in view");
+        // the floor comes back
+        let mut floor = Grid::new();
+        floor.floor(10, 0..16, 0..16);
+        src.set_section((0, 0, 0), floor.0.remove(&(0, 0, 0)));
+        assert_eq!(hidden(&src), (false, 0));
+        assert!(frames_until(|| hidden(&src) == (true, 1)));
+        // the window moves: all verdicts go, the worker is told the new window
+        src.any.set(src.any.get() + 1);
+        src.win.set(src.win.get() + 1);
+        src.h.window(src.win.get(), Some(RECT));
+        assert_eq!(hidden(&src), (false, 0));
+        assert!(frames_until(|| hidden(&src) == (true, 1)));
+        // a window that holds nothing hides nothing
+        src.win.set(src.win.get() + 1);
+        src.h.window(src.win.get(), None);
+        assert!(frames_until(|| hidden(&src) == (false, 1)));
+    }
+
+    /// CULL-ASYNC: whatever the worker answers is what a proof on this thread answers: random terrain and objects, every verdict that is ready is compared with the
+    /// fresh proof (block entities: the same budget, so equal; mobs: the verdict of the coarse box is never more hidden than the full proof of the exact box).
+    #[test]
+    fn the_worker_answers_what_a_proof_here_answers() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let mut s = 0xC011_A51C_0FFE_E123u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut be_hidden, mut ent_hidden, mut compared) = (0, 0, 0);
+        for scene in 0..12 {
+            let mut src = Asy::new(false);
+            for _ in 0..4 {
+                let (a, b, c) = (rnd(30) as i32 - 10, rnd(30) as i32 - 10, 2 + rnd(22) as i32);
+                let mut g = Grid::new();
+                for i in 0..22 {
+                    for j in 0..22 {
+                        if rnd(25) != 0 {
+                            g.face(3, a + i, c, b + j);
+                        }
+                    }
+                }
+                for (k, m) in g.0 {
+                    let mut merged = src.grid.0.remove(&k).unwrap_or_else(FaceMasks::new);
+                    for d in 0..6 {
+                        if let Some(bits) = m.dir_bits(d) {
+                            for i in 0..4096usize {
+                                if bits[i >> 6] >> (i & 63) & 1 != 0 {
+                                    merged.set(d, (i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32);
+                                }
+                            }
+                        }
+                    }
+                    src.set_section(k, Some(merged));
+                }
+            }
+            let eye = [rnd(40) as f64 * 0.7 - 5.0, 26.0 + rnd(6) as f64, rnd(40) as f64 * 0.7 - 5.0];
+            let positions: Vec<(i32, i32, i32)> = (0..24).map(|_| (rnd(50) as i32 - 15, rnd(22) as i32, rnd(50) as i32 - 15)).collect();
+            let boxes: Vec<[f64; 6]> = (0..24)
+                .map(|_| {
+                    let c = [rnd(500) as f64 * 0.1 - 15.0, rnd(220) as f64 * 0.1, rnd(500) as f64 * 0.1 - 15.0];
+                    [c[0] - 0.5, c[1] - 0.5, c[2] - 0.5, c[0] + 0.5, c[1] + 0.9, c[2] + 0.5]
+                })
+                .collect();
+            let plain = Plain(&src.grid);
+            let fresh = Query::new(&plain, eye).with_eye_cell(true).with_be_cheap(true).with_ent_cheap(true);
+            let full = Query::new(&plain, eye).with_eye_cell(true);
+            let want = (positions.len() + boxes.len()) as u32;
+            let mut ready = (0, 0);
+            assert!(
+                frames_until(|| {
+                    let q = src.query(eye);
+                    for &p in &positions {
+                        q.hides_block_entity(&chest, p);
+                    }
+                    for &b in &boxes {
+                        q.mover_proof(b);
+                    }
+                    ready = (q.asy_ready.get(), q.asy_pending.get());
+                    // (the exact boxes of the movers whose coarse box is not hidden are the worker's budget's: a few may stay without)
+                    q.asy_pending.get() <= EXACT_PER_FRAME && q.asy_ready.get() + EXACT_PER_FRAME >= want
+                }),
+                "scene {scene}: {ready:?}"
+            );
+            let q = src.query(eye);
+            for &p in &positions {
+                let (a, f) = (q.hides_block_entity(&chest, p), fresh.hides_block_entity(&chest, p));
+                assert_eq!(a, f, "scene {scene} chest {p:?}");
+                be_hidden += usize::from(a);
+                compared += 1;
+            }
+            for &b in &boxes {
+                if q.mover_proof(b) {
+                    assert!(full.is_hidden(b), "scene {scene}: the box {b:?} is hidden by the worker's verdict but not by the full proof");
+                    ent_hidden += 1;
+                }
+                compared += 1;
+            }
+            assert_eq!(q.proofs.get(), 0, "this thread proved nothing");
+        }
+        assert!(be_hidden >= 40 && ent_hidden >= 20, "{be_hidden} chests and {ent_hidden} boxes hidden of {compared}: the scenes prove little");
+    }
+
+    /// CULL-ASYNC: an eye that moves along an axis has the verdicts of the next cell ready (the worker proves the frame's objects for the cell ahead) when it gets there.
+    #[test]
+    fn the_cell_ahead_is_proven_while_the_eye_strafes() {
+        use mc_core::block_entity::BlockEntity;
+        let chest = BlockEntity::Chest(Default::default());
+        let positions: Vec<(i32, i32, i32)> = (0..12).map(|i| (10 + i % 6, 5, 12 + i / 6)).collect();
+        let src = Asy::new(true);
+        let ask = |eye: [f64; 3]| {
+            let q = src.query(eye);
+            let n = positions.iter().filter(|&&p| q.hides_block_entity(&chest, p)).count();
+            (n, q.asy_ready.get(), q.asy_pending.get())
+        };
+        assert!(frames_until(|| ask([8.1, 20.5, 8.5]).2 == 0));
+        // strafing in +x inside the cell: each frame a new query with a growing x
+        let mut x = 8.1;
+        assert!(frames_until(|| {
+            x = (x + 0.02_f64).min(8.9);
+            ask([x, 20.5, 8.5]);
+            src.h.ready_in([9, 20, 8]) >= positions.len()
+        }));
+        // the first frame in the next cell: everything is read, nothing is drawn for want of a verdict, nothing is proven here
+        let q = src.query([9.05, 20.5, 8.5]);
+        let hidden = positions.iter().filter(|&&p| q.hides_block_entity(&chest, p)).count();
+        assert_eq!((q.asy_pending.get(), q.asy_ready.get(), q.proofs.get()), (0, positions.len() as u32, 0));
+        assert_eq!(hidden, positions.len(), "every chest is under the floor");
     }
 }

@@ -107,7 +107,7 @@ struct TranslucentSort {
 pub struct PreCull {
     pub opaque: std::sync::Arc<crate::occlusion::OpaqueMap>,
     /// `FaceMasks::scan` of layer 0.
-    pub masks: Option<Box<crate::occlusion::FaceMasks>>,
+    pub masks: Option<std::sync::Arc<crate::occlusion::FaceMasks>>,
     /// The section graph's entry (`section_graph::wanted()` on the worker) and the seam setting it was built with.
     pub graph: Option<(crate::section_graph::Entry, bool)>,
 }
@@ -115,7 +115,7 @@ pub struct PreCull {
 impl PreCull {
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn make(layers: [Option<&TessBuffer>; 2], opaque: &std::sync::Arc<crate::occlusion::OpaqueMap>) -> Self {
-        let masks = layers[0].and_then(|b| crate::occlusion::FaceMasks::scan(b, opaque));
+        let masks = layers[0].and_then(|b| crate::occlusion::FaceMasks::scan(b, opaque)).map(std::sync::Arc::from);
         let graph = crate::section_graph::wanted().then(|| {
             let seams = crate::section_graph::seams_open();
             let vis = layers[0].and(masks.as_deref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
@@ -753,7 +753,9 @@ pub struct WorldRenderer {
     sec_ver: HashMap<(i32, i32, i32), u64>,
     /// Occlusion culling (`occlusion`): the faces each section's layer-0 list draws, made when the list is (re)made, and the
     /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
-    occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
+    occ: HashMap<(i32, i32, i32), std::sync::Arc<crate::occlusion::FaceMasks>>,
+    /// CULL-ASYNC: the worker thread that makes the occlusion proofs of `be_cheap_culling`, and its mirror of `occ` (see `cull_async`).
+    cull: Option<crate::cull_async::Handle>,
     opaque: Option<std::sync::Arc<crate::occlusion::OpaqueMap>>,
     /// SOD-6 (`section_graph`): the graph data of each section's lists, made when they are (re)made while the graph is wanted.
     graph: HashMap<(i32, i32, i32), crate::section_graph::Entry>,
@@ -848,6 +850,7 @@ impl WorldRenderer {
             win_epoch: next_mask_epoch(),
             sec_ver: HashMap::default(),
             occ: HashMap::default(),
+            cull: crate::cull_async::enabled().then(crate::cull_async::Handle::new),
             opaque: wants_faces().then(|| std::sync::Arc::new(crate::occlusion::OpaqueMap::from_atlas(atlas))),
             graph: HashMap::default(),
             graph_seams: crate::section_graph::seams_open(),
@@ -1051,6 +1054,9 @@ impl WorldRenderer {
     /// the old world is dropped (its display lists freed), the window and the sort start over.
     pub fn clear_world(&mut self) {
         self.bump_window();
+        if let Some(h) = self.cull.as_ref() {
+            h.clear();
+        }
         self.sec_ver.clear();
         self.occ.clear();
         self.graph.clear();
@@ -1168,6 +1174,9 @@ impl WorldRenderer {
                                 self.sec_ver.insert(done.key, next_mask_epoch());
                             }
                             self.sections.insert(done.key, nh);
+                            if (h.0[0] != 0) != (nh.0[0] != 0) {
+                                self.mirror_section(done.key);
+                            }
                             if let Some(i) = self.slot_index(done.key) {
                                 if self.slots.get(i).is_some_and(|s| s.origin == (done.key.0 << 4, done.key.1 << 4, done.key.2 << 4)) {
                                     self.refresh_slot(i);
@@ -1278,9 +1287,39 @@ impl WorldRenderer {
         o.0 == cx.wrapping_mul(16) && o.2 == cz.wrapping_mul(16)
     }
 
-    /// The drawn faces of the sections `render_pass` draws (see `occlusion`).
-    pub fn occlusion_source(&self) -> &dyn crate::occlusion::Source {
+    /// The drawn faces of the sections `render_pass` draws (see `occlusion`), for a frame that wants its proofs made on the worker thread (`cull_async`) or not: the worker is started
+    /// (with the faces, versions and window as they are now) or stopped, and told where the window is.
+    pub fn occlusion_source_for(&self, async_cull: bool) -> &dyn crate::occlusion::Source {
+        if let Some(h) = self.cull.as_ref() {
+            if async_cull && !h.is_active() && !h.is_dead() {
+                h.activate();
+                // (the faces that count: a section's own, while its layer-0 list exists; the versions of every section that has one)
+                for (&key, m) in &self.occ {
+                    if self.sections.get(&key).is_some_and(|l| l.0[0] != 0) {
+                        h.section(key, Some(m.clone()), self.sec_ver.get(&key).copied().unwrap_or(0));
+                    }
+                }
+                for (&key, &v) in &self.sec_ver {
+                    if !self.occ.contains_key(&key) || !self.sections.get(&key).is_some_and(|l| l.0[0] != 0) {
+                        h.section(key, None, v);
+                    }
+                }
+            } else if !async_cull && h.is_active() {
+                h.deactivate();
+            }
+            if h.is_active() {
+                h.window(self.win_epoch, self.window_chunks());
+            }
+        }
         self
+    }
+
+    /// CULL-ASYNC: what `Source::masks` answers for the section (its faces while its layer-0 list exists) and its version, to the worker.
+    fn mirror_section(&self, key: (i32, i32, i32)) {
+        if let Some(h) = self.cull.as_ref().filter(|h| h.is_active()) {
+            let masks = self.sections.get(&key).filter(|l| l.0[0] != 0).and_then(|_| self.occ.get(&key)).cloned();
+            h.section(key, masks, self.sec_ver.get(&key).copied().unwrap_or(0));
+        }
     }
 
     /// Frees the display lists of the sections of the columns outside the window that `loaded` says are not loaded (vanilla has no
@@ -1322,7 +1361,7 @@ impl WorldRenderer {
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
             let masks = match pre {
                 Some(p) => p.masks.clone(),
-                None => crate::frame_log::span("rp_faces", || crate::occlusion::FaceMasks::scan(buf, opaque)),
+                None => crate::frame_log::span("rp_faces", || crate::occlusion::FaceMasks::scan(buf, opaque).map(std::sync::Arc::from)),
             };
             if let Some(masks) = masks {
                 self.occ.insert(key, masks);
@@ -1334,7 +1373,7 @@ impl WorldRenderer {
         } else if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
             let (vis, spill) = crate::frame_log::span("graph_build", || {
-                let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+                let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
                 (vis, crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
             });
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
@@ -1369,6 +1408,7 @@ impl WorldRenderer {
         let has_list = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
         if had_list != has_list || old_masks.as_deref() != self.occ.get(&key).map(|b| &**b) {
             self.sec_ver.insert(key, next_mask_epoch());
+            self.mirror_section(key);
         }
         // (the slot that holds this section now, if the window holds its column)
         if let Some(i) = self.slot_index(key) {
@@ -2185,7 +2225,7 @@ impl WorldRenderer {
         self.graph_seams = crate::section_graph::seams_open();
         let keys: Vec<(i32, i32, i32)> = self.graph.iter().filter(|(_, e)| e.vis.is_some()).map(|(k, _)| *k).collect();
         for key in keys {
-            let vis = self.occ.get(&key).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+            let vis = self.occ.get(&key).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
             if let Some(e) = self.graph.get_mut(&key) {
                 e.vis = vis;
             }
@@ -2409,6 +2449,10 @@ impl crate::occlusion::Source for WorldRenderer {
         Some(self.sec_ver.get(&key).copied().unwrap_or(0))
     }
 
+    fn async_cull(&self) -> Option<&crate::cull_async::Handle> {
+        self.cull.as_ref().filter(|h| h.is_active())
+    }
+
     /// A section's faces count only while its layer-0 list exists (`replace` keeps them in step) and its column is in the window
     /// `render_pass` walks.
     fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&crate::occlusion::FaceMasks> {
@@ -2419,7 +2463,7 @@ impl crate::occlusion::Source for WorldRenderer {
         if !self.in_window(sx, sz) || !self.sections.get(&(sx, sy, sz)).is_some_and(|l| l.0[0] != 0) {
             return None;
         }
-        Some(m)
+        Some(&**m)
     }
 
     /// SOD-9: the frame's walk of the section graph exists (`walk.used`: it holds for this eye and view) and touched none of the sections the box
@@ -2786,6 +2830,7 @@ mod tests {
             win_epoch: next_mask_epoch(),
             sec_ver: HashMap::default(),
             occ: HashMap::default(),
+            cull: crate::cull_async::enabled().then(crate::cull_async::Handle::new),
             opaque: None,
             graph: HashMap::default(),
             graph_seams: crate::section_graph::seams_open(),
@@ -3446,6 +3491,34 @@ mod tests {
         // another renderer never repeats a number
         let other = headless(2);
         assert!(!seen.contains(&other.mask_epoch().unwrap()));
+    }
+
+    /// CULL-ASYNC: the worker is told the window as the rectangle `window_chunks` gives; it must hold exactly the columns `in_window` says (the torus' slots
+    /// are consecutive columns), through steps and teleports.
+    #[test]
+    fn the_windows_rectangle_is_the_columns_in_window_holds() {
+        for view in [2, 8] {
+            let mut r = headless(view);
+            assert_eq!(r.window_chunks(), None, "not placed yet");
+            let mut rng = Lcg(0xC011 + view as u64);
+            let (mut cx, mut cz) = (8, 8);
+            for _ in 0..60 {
+                if rng.below(8) == 0 {
+                    cx = rng.below(60000) - 30000;
+                    cz = rng.below(60000) - 30000;
+                } else {
+                    cx += rng.below(41) - 20;
+                    cz += rng.below(41) - 20;
+                }
+                r.sort_chunks(cx, 70, cz);
+                let (x0, x1, z0, z1) = r.window_chunks().expect("placed");
+                for x in x0 - 2..=x1 + 2 {
+                    for z in z0 - 2..=z1 + 2 {
+                        assert_eq!(r.in_window(x, z), (x0..=x1).contains(&x) && (z0..=z1).contains(&z), "view {view} column ({x}, {z}) of ({x0}..{x1}, {z0}..{z1})");
+                    }
+                }
+            }
+        }
     }
 
     /// C7's tests: a small generator (the walks are the same on every run).

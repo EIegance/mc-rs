@@ -383,6 +383,11 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
     crate::flight::stage_add(crate::flight::Stage::BeCand, n_cand);
     if let Some(q) = v.occlusion {
         crate::frame_log::count("#be_proofs", q.proofs.get() as u64);
+        crate::frame_log::count("#be_pending", q.asy_pending.get() as u64);
+        crate::frame_log::count("#be_ready", q.asy_ready.get() as u64);
+        for (name, ns) in crate::cull_async::PARTS.iter().zip(crate::cull_async::take_main_ns()) {
+            crate::frame_log::count(name, ns / 1000);
+        }
         crate::flight::stage_add(crate::flight::Stage::BeProofs, q.proofs.get() as u64);
     }
     drawn.give_back();

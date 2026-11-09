@@ -147,6 +147,7 @@ mod menu_scene;
 mod mob_models;
 mod name_target;
 mod occlusion;
+mod cull_async;
 mod section_graph;
 mod occlusion_audit;
 mod multiplayer;
