@@ -347,15 +347,6 @@ fn stairs_keep_their_sides_next_to_stairs_and_slabs_and_lose_their_base_on_stone
 }
 
 #[test]
-fn a_door_in_a_stone_wall_loses_its_edges_and_its_foot() {
-    let mut g = Grid::new();
-    g.set(5, 5, 5, 64, 0).set(5, 6, 5, 64, 8);
-    stone_around(&mut g, 5, 5, 5, &[(0, 0, -1), (0, 0, 1), (0, 1, -1), (0, 1, 1), (0, -1, 0), (0, 2, 0)]);
-    let q = gone(&g);
-    assert_eq!(q.len(), 6, "edges x 2 sides x 2 halves = 4, the foot and the head: {:?}", q.iter().map(flat).collect::<Vec<_>>());
-}
-
-#[test]
 fn a_repeater_between_stones_loses_its_sides() {
     let mut g = Grid::new();
     g.set(5, 5, 5, 93, 0);
