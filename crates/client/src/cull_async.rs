@@ -25,7 +25,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Mutex;
 use std::sync::Arc;
 
 /// The hasher of the verdict tables (the keys are a few machine words of box bits: SipHash costs more than the lookup is worth on the frame's thread).
@@ -173,6 +175,28 @@ enum ToWorker {
     Batch(Batch),
 }
 
+/// What the main thread tells the worker: a list the worker takes whole. Not a channel: a channel's `send` wakes a parked receiver (a futex call on the frame's
+/// thread, up to a millisecond on a busy machine), and the main thread must not wait for anything. The worker polls it (see [`worker`]).
+struct Inbox {
+    q: Mutex<Vec<ToWorker>>,
+    closed: AtomicBool,
+}
+
+/// The main thread's end of the [`Inbox`]; dropping it tells the worker to end.
+struct Mailbox(Arc<Inbox>);
+
+impl Mailbox {
+    fn send(&self, msg: ToWorker) {
+        self.0.q.lock().unwrap_or_else(|e| e.into_inner()).push(msg);
+    }
+}
+
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::Release);
+    }
+}
+
 struct Res {
     cell: EyeCell,
     /// The window epoch of the mirror the proof was made against.
@@ -249,7 +273,7 @@ impl CellTable {
 type Sig = (EyeCell, [i8; 3]);
 
 struct State {
-    tx: Option<Sender<ToWorker>>,
+    tx: Option<Mailbox>,
     rx: Option<Receiver<FromWorker>>,
     /// The window epoch the tables are for.
     win: u64,
@@ -326,15 +350,16 @@ impl Handle {
         if self.active.get() || self.dead.get() {
             return;
         }
-        let (tx, wrx) = channel();
+        let inbox = Arc::new(Inbox { q: Mutex::new(Vec::new()), closed: AtomicBool::new(false) });
         let (wtx, rx) = channel();
-        let spawned = std::thread::Builder::new().name("cull-async".into()).spawn(move || worker(wrx, wtx));
+        let winbox = inbox.clone();
+        let spawned = std::thread::Builder::new().name("cull-async".into()).spawn(move || worker(winbox, wtx));
         if spawned.is_err() {
             self.dead.set(true);
             return;
         }
         let mut st = self.st.borrow_mut();
-        st.tx = Some(tx);
+        st.tx = Some(Mailbox(inbox));
         st.rx = Some(rx);
         st.cells.clear();
         st.sent_win = None;
@@ -359,14 +384,17 @@ impl Handle {
 
     fn send(&self, st: &mut State, msg: ToWorker) {
         if let Some(tx) = st.tx.as_ref() {
-            if tx.send(msg).is_err() {
-                // (the worker panicked: no more proofs off the main thread)
-                st.tx = None;
-                st.rx = None;
-                self.active.set(false);
-                self.dead.set(true);
-            }
+            tx.send(msg);
         }
+    }
+
+    /// The worker's end of the results is gone (it panicked): no more proofs off the main thread, they are made here again.
+    fn worker_gone(&self, st: &mut State) {
+        st.tx = None;
+        st.rx = None;
+        st.cells.clear();
+        self.active.set(false);
+        self.dead.set(true);
     }
 
     /// The renderer's faces of a section (what `Source::masks` answers for it, apart from the window) and its version changed.
@@ -399,7 +427,7 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn ready_in(&self, cell: EyeCell) -> usize {
         let mut st = self.st.borrow_mut();
-        drain(&mut st);
+        let _ = drain(&mut st);
         st.cells.iter().find(|t| t.cell == cell).map_or(0, |t| t.be.len() + t.ent.len())
     }
 
@@ -420,7 +448,10 @@ impl Handle {
             st.win = win;
         }
         st.cell = cell;
-        drain(&mut st);
+        if drain(&mut st) {
+            self.worker_gone(&mut st);
+            return false;
+        }
         // the direction of travel (a bobbing eye is not a moving one: a threshold per axis)
         match st.eye_prev {
             Some(p) if p == eye => {
@@ -593,9 +624,14 @@ fn table_index(cells: &mut Vec<CellTable>, cell: EyeCell, tick: u64) -> usize {
     cells.len() - 1
 }
 
-fn drain(st: &mut State) {
-    while let Some(m) = st.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-        import(st, m);
+/// Takes in what the worker has made; true when the worker is gone.
+fn drain(st: &mut State) -> bool {
+    loop {
+        match st.rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(m)) => import(st, m),
+            Some(Err(TryRecvError::Disconnected)) => return true,
+            _ => return false,
+        }
     }
 }
 
@@ -793,23 +829,21 @@ fn prove(q: &Query, m: &Mirror, cell: EyeCell, job: Job, exact: bool, exact_left
     }
 }
 
-fn worker(rx: Receiver<ToWorker>, tx: Sender<FromWorker>) {
+/// The worker: takes what the main thread has put in the inbox, applies it in order, then makes a chunk of proofs for the newest batch; with nothing to do it
+/// naps (a millisecond, four after a while without work: the main thread never wakes it, so a verdict can be that late).
+fn worker(inbox: Arc<Inbox>, tx: Sender<FromWorker>) {
     let mut m = Mirror::default();
     let mut cur: Option<Work> = None;
+    let mut idle = 0u32;
     loop {
-        let msg = if cur.is_some() {
-            match rx.try_recv() {
-                Ok(msg) => Some(msg),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        } else {
-            match rx.recv() {
-                Ok(msg) => Some(msg),
-                Err(_) => return,
-            }
-        };
-        if let Some(msg) = msg {
+        let msgs = std::mem::take(&mut *inbox.q.lock().unwrap_or_else(|e| e.into_inner()));
+        if inbox.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !msgs.is_empty() {
+            idle = 0;
+        }
+        for msg in msgs {
             match msg {
                 ToWorker::Section(key, masks, ver) => {
                     m.epoch += 1;
@@ -838,16 +872,24 @@ fn worker(rx: Receiver<ToWorker>, tx: Sender<FromWorker>) {
                     _ => cur = Some(Work::new(b)),
                 },
             }
-            continue;
         }
-        let Some(w) = cur.as_mut() else { continue };
+        let Some(w) = cur.as_mut() else {
+            idle = idle.saturating_add(1);
+            let nap = if wait_mode_on() {
+                std::time::Duration::from_micros(50)
+            } else if idle < 100 {
+                std::time::Duration::from_millis(1)
+            } else {
+                std::time::Duration::from_millis(4)
+            };
+            std::thread::sleep(nap);
+            continue;
+        };
         let mut out = Vec::new();
         let more = w.step(&m, &mut out);
         let done = if more { 0 } else { w.ticket.unwrap_or(0) };
-        if !out.is_empty() || done != 0 {
-            if tx.send(FromWorker { results: out, done }).is_err() {
-                return;
-            }
+        if (!out.is_empty() || done != 0) && tx.send(FromWorker { results: out, done }).is_err() {
+            return;
         }
         if !more {
             cur = None;
