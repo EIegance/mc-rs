@@ -95,9 +95,9 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/entities.rs:1153` | falling block {} landing not ported | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms |
 | `crates/mc-core/src/world/entities.rs:1222` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
 | `crates/mc-core/src/world/entities.rs:1794` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
-| `crates/mc-core/src/world/explosion.rs:408` | an explosion credited to an igniter that was never a player in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/explosion.rs:476` | a vehicle blown up by an igniter that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/explosion.rs:886` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
+| `crates/mc-core/src/world/explosion.rs:411` | an explosion credited to an igniter that was never a player in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/explosion.rs:479` | a vehicle blown up by an igniter that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/explosion.rs:889` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
 | `crates/mc-core/src/world/fishing.rs:181` | a bobber hooked to an ender dragon part whose dragon is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/fishing.rs:569` | a fishing bobber that is gone but still held is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/fishing.rs:594` | a fishing bobber that could not be added is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
@@ -106,8 +106,8 @@ Counts: 162 game-path sites, 15 open, 147 D (kept).
 | `crates/mc-core/src/world/hazards.rs:72` | the death message of damage source {name} is not ported | the only unmapped PlayerDamage name is "thrown" (damage 0, never recorded) | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:96` | the fall location {other} is not ported | next_fall_location is only ladder / vines / water | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:169` | an attacker of that kind is not ported: {:?} | attacker ids are living entities or removed names | np3-damage-matrix |
-| `crates/mc-core/src/world/hoppers.rs:635` | a dropper facing {f} (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/hoppers.rs:811` | a hopper facing {facing} (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/world/hoppers.rs:637` | a dropper facing {f} (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/world/hoppers.rs:813` | a hopper facing {facing} (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/horse_ride.rs:62` | a bat thrown off a horse is not ported | only a crafted Riding tag reaches it | np6-mob-ai-states |
 | `crates/mc-core/src/world/horse_ride.rs:86` | a rider of a horse that is neither a player nor a path-finding mob (a bat: only a crafted Riding tag puts one there) is not ported | a horse is mounted by `interact` (players) and by a crafted Riding tag; no vanilla mob mounts a horse in 1.6.4 | np9-open-sites |
 | `crates/mc-core/src/world/horses.rs:202` | a bat rider taking a horse's fall damage is not ported | same: only a crafted Riding tag puts a bat on a horse | np9-open-sites |
