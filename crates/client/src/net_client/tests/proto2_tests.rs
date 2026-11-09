@@ -304,7 +304,7 @@ fn placing_and_breaking_fast_over_a_laggy_link_never_reverts_a_newer_change_in_t
             assert!(deep[&242] + deep[&243] > 0 && surface[&52] + surface[&53] > 0);
             // (the v1 counts hold the world's own noise besides the 40 changes; the Deep answers a click with about the packets the surface does, as BlockChangeV2)
             let (s, d) = (surface[&52] + surface[&53], deep[&242] + deep[&243]);
-            assert!(s >= 100 && d >= 80 && d <= 3 * 40, "block packets: surface {s}, Deep {d} for 40 changes");
+            assert!(s >= 100 && (80..=3 * 40).contains(&d), "block packets: surface {s}, Deep {d} for 40 changes");
             assert!(deep[&249] <= 4 * 40, "light packets: {}", deep[&249]);
         })
         .unwrap()
