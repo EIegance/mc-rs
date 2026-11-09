@@ -603,6 +603,8 @@ pub struct Game {
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
+    /// CULL-FACES: the `face_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the switch changed).
+    face_gen: u64,
     /// LOWEND-1: the `leaf_cull::generation` this game has meshed with (`reload_renderers` meshes every section again when the depth changed).
     leaf_gen: u64,
     /// `mc_core::bp_ext::render::generation()` as the sections were last meshed under.
@@ -942,6 +944,7 @@ impl Game {
             rd_pending: (0, 0),
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
+            face_gen: crate::face_cull::generation(),
             bp_render_gen: mc_core::bp_ext::render::generation(),
             blend_gen: crate::biome_blend::generation(),
             palette_gen: crate::vk_backend::vertex_palette_generation(),
@@ -1583,6 +1586,12 @@ impl Game {
         let leaf_gen = crate::leaf_cull::generation();
         if leaf_gen != self.leaf_gen {
             self.leaf_gen = leaf_gen;
+            remesh = true;
+        }
+        // CULL-FACES: the switch changed (Video > Performance > Cull Hidden Faces): every section is meshed again
+        let face_gen = crate::face_cull::generation();
+        if face_gen != self.face_gen {
+            self.face_gen = face_gen;
             remesh = true;
         }
         // the backports the mesher reads changed (a server's announcement after the first chunks of a join): the sections meshed before it are meshed again

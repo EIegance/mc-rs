@@ -428,6 +428,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_REGION_CULL"])
         .hint("Whole regions of terrain sections in or out of view are decided at once, not one by one; every frame stays identical.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
+    tog("cull_faces", Optimisations, "Cull Hidden Faces", "on", Live)
+        .env(&["MC_GFX_CULL_FACES"])
+        .hint("Faces of slabs, stairs, fences and doors that only look into a solid block are not built; every frame stays pixel-identical.")
+        .at(U::Performance, "Culling").cost(C::SavesTime),
     tog("entity_graph_cull", Optimisations, "Entity Graph Culling", "on", Live)
         .env(&["MC_GFX_ENTITY_GRAPH_CULL"])
         .hint("With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical.")
