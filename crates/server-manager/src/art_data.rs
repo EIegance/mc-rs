@@ -1184,7 +1184,7 @@ mod tests {
             let mut v: Vec<String> = ["blobs", "trash"]
                 .iter()
                 .flat_map(|sub| {
-                    std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten().flat_map(|h| std::fs::read_dir(h.path()).unwrap().flatten().map(|f| format!("{sub}/{}", f.file_name().to_string_lossy())).collect::<Vec<_>>())
+                    std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten().flat_map(move |h| std::fs::read_dir(h.path()).unwrap().flatten().map(|f| format!("{sub}/{}", f.file_name().to_string_lossy())).collect::<Vec<_>>())
                 })
                 .collect();
             v.sort();

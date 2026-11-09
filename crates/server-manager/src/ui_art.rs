@@ -216,10 +216,11 @@ pub fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     if w == 0 || h == 0 || w * h > 16_000_000 {
         return None;
     }
-    let mut buf = vec![0u8; r.output_line_size(w as u32) * h];
+    let line_size = r.output_line_size(w as u32)?;
+    let mut buf = vec![0u8; line_size.checked_mul(h)?];
     let info = r.next_frame(&mut buf).ok()?;
     let rgba = |x: usize, y: usize| -> [u8; 4] {
-        let line = &buf[y * r.output_line_size(w as u32)..];
+        let line = &buf[y * line_size..];
         match info.color_type {
             png::ColorType::Rgba => [line[x * 4], line[x * 4 + 1], line[x * 4 + 2], line[x * 4 + 3]],
             png::ColorType::Rgb => [line[x * 3], line[x * 3 + 1], line[x * 3 + 2], 255],
