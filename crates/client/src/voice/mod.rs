@@ -170,8 +170,13 @@ pub fn transport() -> (u8, u32) {
 
 /// The "audio" section of the flight recorder (`crate::audio_stats`): the device, mixer and voice engine counters.
 pub fn audio_report() -> String {
-    let mixer = crate::sound::with(|e| e.voice_mixer()).flatten();
-    let host = engine::HOST.lock().unwrap();
+    // (try-locks: the report is part of a flight recorder save, which never waits for another thread's lock)
+    let mixer = crate::sound::try_with(|e| e.voice_mixer()).flatten();
+    let host = match engine::HOST.try_lock() {
+        Ok(h) => h,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return String::from("== audio ==\n(the voice engine's lock was busy: not read)\n"),
+    };
     crate::audio_stats::report(mixer.as_deref().map(|m| &m.stats), host.as_ref().map(|e| &e.shared.stats))
 }
 
