@@ -1029,3 +1029,288 @@ fn art_instead_names_a_stand_in_of_the_same_kind_and_size_and_tells_the_clients(
     drop(a);
     assert_eq!(state(&t, ArtConfig::default()).store().unwrap().row(&one).unwrap().instead.as_deref(), Some(two.as_str()));
 }
+
+// ---------------------------------------------------------------------------------------------------------------- ART-MANAGE M3: "My Art"
+
+/// The rows of every `MyList` page in `msgs` (the last page ends the list), and how many pages there were.
+fn rows_of(msgs: &[ToClient]) -> (Vec<ch::MyRow>, usize) {
+    let pages: Vec<(bool, &Vec<ch::MyRow>)> = msgs.iter().filter_map(|m| if let ToClient::MyList { more, rows } = m { Some((*more, rows)) } else { None }).collect();
+    for (i, (more, _)) in pages.iter().enumerate() {
+        assert_eq!(*more, i + 1 < pages.len(), "`more` says another page follows");
+    }
+    (pages.iter().flat_map(|(_, r)| r.iter().cloned()).collect(), pages.len())
+}
+
+fn hello_of(msgs: &[ToClient]) -> Hello {
+    msgs.iter().rev().find_map(|m| if let ToClient::Hello(h) = m { Some(*h) } else { None }).expect("a Hello")
+}
+
+fn result_of(msgs: &[ToClient]) -> (Hash, bool, Code) {
+    msgs.iter().find_map(|m| if let ToClient::MineResult { hash, restore, code } = m { Some((*hash, *restore, *code)) } else { None }).expect("a MineResult")
+}
+
+fn trash_exists(n: &Net, hex: &str) -> bool {
+    art_store::trash_path(n.art.store().unwrap().dir(), hex, Kind::Painting).is_some_and(|p| p.exists())
+}
+
+/// The art messages of a player's outbox, skipping the chat packets.
+fn inbox_channel_only(n: &mut Net, i: usize) -> Vec<ToClient> {
+    let out = std::mem::take(&mut n.players[i].outbox);
+    let mut r = mc_net::In::new(&out);
+    let mut v = Vec::new();
+    while let Ok(id) = r.byte() {
+        match id as u8 {
+            250 => {
+                let mut p = CustomPayload::default();
+                p.read(&mut r).unwrap();
+                v.push(ToClient::decode(p.data.as_deref().unwrap()).unwrap());
+            }
+            3 => {
+                let mut c = mc_net::packets_gen::ChatMessage { message: JString::from(""), system: true };
+                c.read(&mut r).unwrap();
+            }
+            other => panic!("unexpected packet {other}"),
+        }
+    }
+    v
+}
+
+#[test]
+fn the_list_request_returns_only_the_requesters_files_newest_first_and_the_trash_they_may_restore() {
+    let t = Tmp::new("mylist");
+    let mut a = state(&t, ArtConfig::default());
+    a.clock = Some(5_000_000);
+    let mine_old = put(&mut a, b"a1", PAINTING, "Alice");
+    let mut disc = Row::new(hex_of(b"a2"), Meta::Disc { seconds: 40, signal: 5 }, "Alice", 2_000, 2, "Song".into());
+    disc.owners = vec!["Alice".into(), "Bob".into()];
+    art_store::write_blob(a.store().unwrap().dir(), &disc.hash, Kind::Disc, b"a2").unwrap();
+    a.store_mut().unwrap().add(disc).unwrap();
+    let bobs = put(&mut a, b"b1", PAINTING, "Bob");
+    let removed_by_op = put(&mut a, b"a3", PAINTING, "Alice");
+    run(&mut a, &format!("delete {removed_by_op}")).unwrap();
+    let own_trash = put(&mut a, b"a4", PAINTING, "Alice");
+    run(&mut a, &format!("delete {own_trash} Alice")).unwrap();
+    let mut n = net(&["Alice", "Bob", "Carol"], Some(a));
+    for i in 0..3 {
+        register(&mut n, i);
+        inbox(&mut n, i);
+    }
+    say(&mut n, 0, &ToServer::ListMine);
+    let (rows, pages) = rows_of(&inbox(&mut n, 0));
+    assert_eq!(pages, 1);
+    let hashes: Vec<String> = rows.iter().map(|r| ch::hex(&r.hash)).collect();
+    assert_eq!(hashes, vec![hex_of(b"a2"), mine_old.clone(), own_trash.clone()], "live ones newest first, then her own trash; Bob's file and the operator's removal are not named");
+    assert!(rows[0].shared && !rows[1].shared && !rows[0].trashed && rows[2].trashed);
+    assert_eq!(rows[2].days_left, 30, "deleted just now: the full trash time");
+    assert_eq!((rows[0].title.as_str(), rows[0].bytes, rows[0].uses), ("Song", 2, ch::USES_UNKNOWN));
+    // Bob sees his own and the shared one; Carol has none: one empty page
+    say(&mut n, 1, &ToServer::ListMine);
+    let bob: Vec<String> = rows_of(&inbox(&mut n, 1)).0.iter().map(|r| ch::hex(&r.hash)).collect();
+    assert_eq!(bob, vec![hex_of(b"a2"), bobs]);
+    say(&mut n, 2, &ToServer::ListMine);
+    assert_eq!(inbox(&mut n, 2), vec![ToClient::MyList { more: false, rows: Vec::new() }]);
+    // a client that never registered is not answered
+    let mut v = net(&["Vanilla"], Some(state(&Tmp::new("mylist_v"), ArtConfig::default())));
+    say(&mut v, 0, &ToServer::ListMine);
+    assert!(v.players[0].outbox.is_empty());
+    // the days left count down on the clock
+    n.art.clock = Some(5_000_000 + 10 * art_store::DAY_SECS + 1);
+    say(&mut n, 0, &ToServer::ListMine);
+    assert_eq!(rows_of(&inbox(&mut n, 0)).0[2].days_left, 20);
+}
+
+#[test]
+fn a_long_list_comes_in_pages_of_a_hundred() {
+    let t = Tmp::new("mylist_pages");
+    let mut a = state(&t, ArtConfig { max_paintings: 500, ..ArtConfig::default() });
+    for i in 0..230u32 {
+        put(&mut a, format!("file {i}").as_bytes(), PAINTING, "Alice");
+    }
+    let mut n = net(&["Alice"], Some(a));
+    register(&mut n, 0);
+    inbox(&mut n, 0);
+    say(&mut n, 0, &ToServer::ListMine);
+    let msgs = inbox(&mut n, 0);
+    let sizes: Vec<(bool, usize)> = msgs.iter().map(|m| if let ToClient::MyList { more, rows } = m { (*more, rows.len()) } else { panic!("{m:?}") }).collect();
+    assert_eq!(sizes, vec![(true, 100), (true, 100), (false, 30)]);
+}
+
+#[test]
+fn the_hello_carries_the_usage_per_kind_against_the_limits_and_the_store_against_its_cap() {
+    let t = Tmp::new("usage");
+    let mut a = state(&t, ArtConfig { max_paintings: 7, painting_quota_bytes: 5 << 20, max_discs: 2, disc_quota_bytes: 9 << 20, total_bytes: 100 << 20, trash_days: 12, ..ArtConfig::default() });
+    put(&mut a, b"p1", PAINTING, "Alice");
+    put(&mut a, b"p2", PAINTING, "Alice");
+    put(&mut a, b"d1", Meta::Disc { seconds: 9, signal: 1 }, "Alice");
+    put(&mut a, b"x", PAINTING, "Bob");
+    let alice = Who { conn: 1, name: "Alice", op: false };
+    let u = a.hello(&alice).usage;
+    assert_eq!((u.paintings.count, u.paintings.count_limit(), u.paintings.bytes, u.paintings.bytes_limit()), (2, Some(7), 4, Some(5 << 20)));
+    assert_eq!((u.discs.count, u.discs.count_limit(), u.discs.bytes, u.discs.bytes_limit()), (1, Some(2), 2, Some(9 << 20)));
+    assert_eq!((u.store_bytes, u.store_cap, u.trash_days), (7, 100 << 20, 12));
+    // an operator has no limit of their own (the cap stays)
+    let boss = Who { conn: 2, name: "Boss", op: true };
+    let u = a.hello(&boss).usage;
+    assert_eq!((u.paintings.count_limit(), u.paintings.bytes_limit(), u.discs.count_limit(), u.discs.bytes_limit(), u.store_cap), (None, None, None, None, 100 << 20));
+    // a server with Custom Art off sends no usage
+    assert_eq!(ArtState::disabled().hello(&alice).usage, ch::ArtUsage::default());
+}
+
+#[test]
+fn delete_and_restore_round_trip_through_the_wire_and_keep_the_bars_and_the_other_clients_right() {
+    let t = Tmp::new("mine_roundtrip");
+    let mut a = state(&t, ArtConfig::default());
+    a.clock = Some(9_000);
+    let p = put(&mut a, b"mine", PAINTING, "Alice");
+    let hash = ch::unhex(&p).unwrap();
+    let mut n = net(&["Alice", "Bob"], Some(a));
+    register(&mut n, 0);
+    register(&mut n, 1);
+    inbox(&mut n, 0);
+    inbox(&mut n, 1);
+    // delete: Ok, the list now shows it in the trash, the Hello says she keeps nothing, and Bob's client is told to drop it
+    say(&mut n, 0, &ToServer::DeleteMine(hash));
+    let msgs = inbox(&mut n, 0);
+    assert_eq!(result_of(&msgs), (hash, false, Code::Ok));
+    let (rows, _) = rows_of(&msgs);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].trashed);
+    let u = hello_of(&msgs).usage;
+    assert_eq!((u.paintings.count, u.paintings.bytes), (0, 0));
+    assert_eq!(n.art.store().unwrap().row(&p).unwrap().state, State::Removed);
+    assert!(trash_exists(&n, &p));
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Revoked(vec![(hash, None)])]);
+    // deleting it again is Ok (a double click); someone else's or an unknown file is refused and changes nothing
+    say(&mut n, 0, &ToServer::DeleteMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 0)).2, Code::Ok);
+    say(&mut n, 1, &ToServer::DeleteMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 1)).2, Code::NotAllowed);
+    say(&mut n, 0, &ToServer::DeleteMine([9; 32]));
+    assert_eq!(result_of(&inbox(&mut n, 0)).2, Code::Invalid);
+    // Bob cannot restore her file either
+    say(&mut n, 1, &ToServer::RestoreMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 1)).2, Code::NotAllowed);
+    assert_eq!(n.art.store().unwrap().row(&p).unwrap().state, State::Removed);
+    // restore: Ok, live again with the bar back, everybody is told
+    say(&mut n, 0, &ToServer::RestoreMine(hash));
+    let msgs = inbox(&mut n, 0);
+    assert_eq!(result_of(&msgs), (hash, true, Code::Ok));
+    assert!(!rows_of(&msgs).0[0].trashed);
+    assert_eq!(hello_of(&msgs).usage.paintings.count, 1);
+    assert!(!trash_exists(&n, &p));
+    tick(&mut n);
+    assert_eq!(inbox(&mut n, 1), vec![ToClient::Restored(hash)]);
+    // restoring a live file is Ok and changes nothing
+    say(&mut n, 0, &ToServer::RestoreMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 0)).2, Code::Ok);
+}
+
+#[test]
+fn a_co_owners_delete_keeps_the_file_live_for_the_other_and_the_rules_of_restore_hold() {
+    let t = Tmp::new("mine_rules");
+    let mut a = state(&t, ArtConfig { max_paintings: 1, ..ArtConfig::default() });
+    let p = png(1);
+    assert_eq!(upload(&mut a, &who("Alice", 1), &p, PAINTING), Code::Ok);
+    assert_eq!(only_result(a.begin(&who("Bob", 2), begin_of(&p, PAINTING), 1)).0, Code::Ok);
+    let hash = ch::sha256(&p);
+    let mut n = net(&["Alice", "Bob"], Some(a));
+    register(&mut n, 0);
+    register(&mut n, 1);
+    inbox(&mut n, 0);
+    inbox(&mut n, 1);
+    // Alice leaves it: Bob still has it live and nobody is told to drop it
+    say(&mut n, 0, &ToServer::DeleteMine(hash));
+    let msgs = inbox(&mut n, 0);
+    assert_eq!(result_of(&msgs).2, Code::Ok);
+    assert!(rows_of(&msgs).0.is_empty(), "no longer hers, and not in the trash");
+    assert_eq!(n.art.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Bob"]);
+    tick(&mut n);
+    assert!(n.players[1].outbox.is_empty());
+    // Bob deletes the last share: it is in the trash and his to restore, not Alice's
+    say(&mut n, 1, &ToServer::DeleteMine(hash));
+    inbox(&mut n, 1);
+    say(&mut n, 0, &ToServer::RestoreMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 0)).2, Code::NotAllowed);
+    // his count is free (one allowed): a second file fills it, then the restore is Quota; the list still shows the trashed one
+    let q = png(2);
+    say(&mut n, 1, &ToServer::Begin(begin_of(&q, PAINTING)));
+    assert_eq!(only_result(inbox(&mut n, 1)).0, Code::Continue);
+    say(&mut n, 1, &ToServer::Chunk { hash: ch::sha256(&q), offset: 0, data: q.clone() });
+    tick_until_idle(&mut n);
+    inbox(&mut n, 1);
+    say(&mut n, 1, &ToServer::RestoreMine(hash));
+    let msgs = inbox(&mut n, 1);
+    assert_eq!(result_of(&msgs).2, Code::Quota);
+    assert!(rows_of(&msgs).0.iter().any(|r| r.hash == hash && r.trashed));
+    // an upload ban stops a restore too
+    say(&mut n, 1, &ToServer::DeleteMine(ch::sha256(&q)));
+    inbox(&mut n, 1);
+    n.art.store_mut().unwrap().players_mut().edit("bob", |e| e.uploads_off = true).unwrap();
+    say(&mut n, 1, &ToServer::RestoreMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 1)).2, Code::NotAllowed);
+    n.art.store_mut().unwrap().players_mut().edit("bob", |e| e.uploads_off = false).unwrap();
+    say(&mut n, 1, &ToServer::RestoreMine(hash));
+    assert_eq!(result_of(&inbox(&mut n, 1)).2, Code::Ok);
+}
+
+#[test]
+fn an_operators_removal_is_not_listed_and_cannot_be_restored_by_the_player() {
+    let t = Tmp::new("mine_op_removal");
+    let mut a = state(&t, ArtConfig::default());
+    let p = put(&mut a, b"banned", PAINTING, "Alice");
+    run(&mut a, &format!("delete {p}")).unwrap();
+    let mut n = net(&["Alice"], Some(a));
+    register(&mut n, 0);
+    inbox(&mut n, 0);
+    say(&mut n, 0, &ToServer::RestoreMine(ch::unhex(&p).unwrap()));
+    let msgs = inbox(&mut n, 0);
+    assert_eq!(result_of(&msgs).2, Code::NotAllowed);
+    assert!(rows_of(&msgs).0.is_empty());
+}
+
+#[test]
+fn with_custom_art_off_the_my_art_messages_are_ignored() {
+    let mut n = net(&["Alice"], None);
+    register(&mut n, 0);
+    inbox(&mut n, 0);
+    say(&mut n, 0, &ToServer::DeleteMine([1; 32]));
+    say(&mut n, 0, &ToServer::RestoreMine([1; 32]));
+    assert!(n.players[0].outbox.is_empty());
+    say(&mut n, 0, &ToServer::ListMine);
+    assert_eq!(inbox(&mut n, 0), vec![ToClient::MyList { more: false, rows: Vec::new() }]);
+}
+
+#[test]
+fn art_mine_opens_the_screen_for_a_client_that_has_it_and_prints_the_text_list_for_one_that_does_not() {
+    use crate::commands::Source;
+    let t = Tmp::new("mine_cmd");
+    let mut a = state(&t, ArtConfig::default());
+    put(&mut a, b"one", PAINTING, "Alice");
+    put(&mut a, b"two", Meta::Disc { seconds: 9, signal: 1 }, "Alice");
+    let who_a = Who { conn: 1, name: "Alice", op: false };
+    // the text: the usage line, then (no screen) the files
+    let lines = a.mine_lines(&who_a, false);
+    assert_eq!(lines, vec!["Your art: paintings 1 / 100 (0.0 / 32.0 MB), discs 1 / 20 (0.0 / 128.0 MB)".to_string()]);
+    let lines = a.mine_lines(&who_a, true);
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains("t (") && lines[2].contains("t ("), "{lines:?}");
+    // an operator is shown without limits
+    assert_eq!(a.mine_lines(&Who { conn: 1, name: "Alice", op: true }, false)[0], "Your art: paintings 1 (0.0 MB), discs 1 (0.0 MB)");
+    let mut n = net(&["Alice", "Vanilla"], Some(a));
+    register(&mut n, 0);
+    inbox(&mut n, 0);
+    n.art_mine(&Source::Player(1));
+    assert_eq!(inbox_channel_only(&mut n, 0), vec![ToClient::OpenMine], "the screen opens");
+    // a client without the channel gets chat text only, never a channel message
+    n.art_mine(&Source::Player(2));
+    assert!(!n.players[1].outbox.is_empty());
+    assert!(inbox_channel_only(&mut n, 1).is_empty());
+    // the console has no art of its own
+    n.art_mine(&Source::Console);
+    assert!(n.console_lines.last().unwrap().contains("art list <player>"));
+    // Custom Art off
+    let mut off = net(&["Alice"], None);
+    off.art_mine(&Source::Player(1));
+    assert!(!off.players[0].outbox.is_empty());
+}

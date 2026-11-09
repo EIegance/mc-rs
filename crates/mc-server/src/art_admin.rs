@@ -21,18 +21,30 @@
 //! art fallback disc <silent|default>                  silence that keeps "Now playing"
 //! art fallback disc record <name>                     a vanilla record (13 cat blocks chirp far mall mellohi stal strad ward 11 wait), cut at the disc's length
 //! art fallback disc sound <hash>                      a stored live disc, cut at the disc's length          (each: [art] fallback kind=painting mode=image hash=..)
+//! art mine                 (any player, also without the operator level) the player's own art: the client opens its "My Art" screen, and the chat gets the usage line
+//!                          (and, for a client without the channel, the files): not a structured line. The console has no art of its own: use `art list <player>`.
 //! art reload               re-reads the ca-* keys of server.properties and players.json (the console layer, which has the properties)    [art] reloaded
 //! ```
 //! A limit of `unlimited` is printed as `unlimited`.
 
 use crate::art_limits::KindLimit;
-use crate::art_net::ArtState;
+use crate::art_net::{ArtState, Who};
 use crate::art_store::{OwnerRemoved, Row, State, BY_OPERATOR};
 use mc_net::art_channel::{DiscFallback, Kind, Meta, PaintingFallback, RECORDS};
 use std::collections::BTreeMap;
 
 pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|instead <hash> <other|none>|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
 const OFF: &str = "Custom Art is off: turn on ca-enabled to use art.";
+
+/// A byte count as megabytes with one decimal ("3.1").
+fn mb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1u64 << 20) as f64)
+}
+
+/// A limit as text: the number, or nothing for "no limit".
+fn of(limit: Option<String>) -> String {
+    limit.map_or(String::new(), |l| format!(" / {l}"))
+}
 
 /// What a command printed and whether it changed the store (the caller then logs `[art] saved`).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -74,6 +86,39 @@ pub fn file_line(r: &Row) -> String {
 }
 
 impl ArtState {
+    /// `art mine` for a player (ART-MANAGE M3): the usage line and, with `files`, up to 10 of their files, newest first.
+    pub fn mine_lines(&self, who: &Who, files: bool) -> Vec<String> {
+        let Some(store) = self.store() else { return vec![OFF.to_string()] };
+        let u = self.usage(who);
+        let n = store.usage(who.name);
+        let mut lines = vec![format!(
+            "Your art: paintings {}{} ({}{} MB), discs {}{} ({}{} MB)",
+            n.paintings,
+            of(u.paintings.count_limit().map(|c| c.to_string())),
+            mb(n.painting_bytes),
+            of(u.paintings.bytes_limit().map(mb)),
+            n.discs,
+            of(u.discs.count_limit().map(|c| c.to_string())),
+            mb(n.disc_bytes),
+            of(u.discs.bytes_limit().map(mb)),
+        )];
+        if files {
+            let mut mine: Vec<&Row> = store.rows().filter(|r| r.state != State::Removed && r.owned_by(who.name)).collect();
+            mine.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.hash.cmp(&b.hash)));
+            for r in mine.iter().take(10) {
+                let what = match r.meta {
+                    Meta::Painting { w, h, .. } => format!("painting {w}x{h}"),
+                    Meta::Disc { seconds, .. } => format!("disc {seconds}s"),
+                };
+                lines.push(format!("  {} ({what}, {} MB)", r.title, mb(r.bytes)));
+            }
+            if mine.len() > 10 {
+                lines.push(format!("  and {} more", mine.len() - 10));
+            }
+        }
+        lines
+    }
+
     /// Every name with an upload or an override or a ban, once (lower case key; the display name is the owner's own spelling when there is one).
     fn known_players(&self) -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();

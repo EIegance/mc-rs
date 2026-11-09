@@ -8,14 +8,20 @@
 //!
 //! | direction | kind | body |
 //! |---|---|---|
-//! | server -> client | 1 `Hello` | `[flags u8: bit 0 = Custom Art on, bit 1 = this player may upload][max px per block u8][max disc seconds u16][max painting bytes u32][max disc bytes u32][quota bytes u64][used bytes u64][download kB/s u16][fetch timeout s u8: 0 = never][painting fallback][disc fallback]` (v2 added the last three; a painting fallback is `0` canvas, `1` placeholder, `2` vanilla motive, `3` + hash an owner's image; a disc fallback is `0` silence, `1` + record index a vanilla record, `2` + hash an owner's sound) |
+//! | server -> client | 1 `Hello` | `[flags u8: bit 0 = Custom Art on, bit 1 = this player may upload][max px per block u8][max disc seconds u16][max painting bytes u32][max disc bytes u32][quota bytes u64][used bytes u64][download kB/s u16][fetch timeout s u8: 0 = never][usage][painting fallback][disc fallback]` (v2 added the fetch timeout and the fallbacks; v3 the usage: per kind `[count u32][count limit u32][bytes u64][bytes limit u64]` (paintings, then discs; a limit of `u32::MAX` / `u64::MAX` is none), then `[store bytes u64][store cap u64][trash days u16]`; a painting fallback is `0` canvas, `1` placeholder, `2` vanilla motive, `3` + hash an owner's image; a disc fallback is `0` silence, `1` + record index a vanilla record, `2` + hash an owner's sound) |
 //! | server -> client | 2 `Result` | `[hash][code u8][offset u32]`: the answer to a `Begin` / the end of an upload (see [`Code`]; `Continue` carries the offset the server holds) |
 //! | server -> client | 3 `Chunk` | `[hash][total u32][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | server -> client | 4 `Missing` | `[hash]`: the server has no such file |
 //! | server -> client | 5 `Removed` | `[hash]`: the file is removed (the answer to a `Want`; show the fallback) |
 //! | server -> client | 9 `Revoked` | `[count u8: 1..=`[`MAX_REVOKED`]`]` then `[hash][instead u8: 0 or 1][instead hash if 1]` each (ART-MANAGE M2, v2): these files were removed (sent for every one at the `Hello` and on each removal): the client deletes its cached copy, stops what plays and shows the fallback, or the `instead` file when there is one |
 //! | server -> client | 10 `Restored` | `[hash]` (v2): the file is back (out of the trash): the client asks for it again |
-//! | client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
+//! | server -> client | 11 `MyList` | `[more u8: 0 or 1][count u8: 0..=`[`MAX_MY_ROWS`]`]` then the rows of the player's own files (ART-MANAGE M3, v3; a reply to `ListMine`, paged: the pages come in order and the last has `more` 0, and an empty list is one page of 0 rows): `[hash][meta][bytes u32][created u64 unix s][flags u8: bit 0 = shared with another player, bit 1 = in the trash][trash days left u16][uses u32: [`USES_UNKNOWN`] when no scan knows][title: u8 length + UTF-8]` |
+| server -> client | 12 `MineResult` | `[hash][action u8: 0 delete, 1 restore][code u8]`: the answer to a `DeleteMine` / `RestoreMine` ([`Code::Ok`] = done; the server then sends a new `Hello` and `MyList`) |
+| server -> client | 13 `OpenMine` | (empty): `/art mine`: the client opens its "My Art" screen |
+| client -> server | 21 `ListMine` | (empty): the player's own files, newest first (the answer is `MyList`) |
+| client -> server | 22 `DeleteMine` | `[hash]`: the player stops owning the file (it goes to the trash when nobody else owns it) |
+| client -> server | 23 `RestoreMine` | `[hash]`: the player brings a file of theirs back out of the trash (their limits apply) |
+| client -> server | 16 `Begin` | `[hash][total u32][window u8][meta][title: u8 length + UTF-8]`; meta is `0 [w u8][h u8][px u8]` (a PNG painting) or `1 [seconds u16][signal u8]` (an Ogg disc) |
 //! | client -> server | 17 `UploadChunk` | `[hash][offset u32][length u16][bytes]`, at most [`CHUNK`] bytes, in order |
 //! | client -> server | 18 `Want` | `[count u8: 1..=16]` then `[hash][offset u32]` each: the files to send, most wanted first, each from the offset the client already holds |
 //! | client -> server | 19 `WriteDisc` | `[window u8][hash][signal u8][pattern u8][colour A u8][colour B u8][title: u8 length + UTF-8]`: the Disc Lathe (open window `window`) writes the stored disc `hash` with its look (A5; the look is LATHE-COLORS, COMPAT 18: a pattern or colour out of range is clamped) |
@@ -34,7 +40,7 @@ use std::fmt;
 pub const CHANNEL: &str = "MCRS|Art";
 pub const REGISTER: &str = "REGISTER";
 /// The payload format.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// The most bytes of file data in one chunk (packet 250 holds 32 767 bytes).
 pub const CHUNK: usize = 30_000;
 /// Any payload over this is refused before it is looked at.
@@ -43,6 +49,10 @@ pub const MAX_PAYLOAD: usize = 32_000;
 pub const MAX_WANT: usize = 16;
 /// The most files in one `Revoked`.
 pub const MAX_REVOKED: usize = 64;
+/// The most rows in one `MyList` page (a row is at most 185 bytes).
+pub const MAX_MY_ROWS: usize = 100;
+/// `MyRow::uses` when no scan knows how many places use the file.
+pub const USES_UNKNOWN: u32 = u32::MAX;
 /// The vanilla records a disc fallback may name (the index goes in the `Hello`), the names of their sound files `records/<name>.ogg`.
 pub const RECORDS: [&str; 12] = ["13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait"];
 /// The fetch timeout of a server that does not say (seconds).
@@ -63,11 +73,17 @@ const K_STOP_DISC: u8 = 7;
 const K_ADD_CUSTOM_PAINTING: u8 = 8;
 const K_REVOKED: u8 = 9;
 const K_RESTORED: u8 = 10;
+const K_MY_LIST: u8 = 11;
+const K_MINE_RESULT: u8 = 12;
+const K_OPEN_MINE: u8 = 13;
 const K_BEGIN: u8 = 16;
 const K_UPLOAD_CHUNK: u8 = 17;
 const K_WANT: u8 = 18;
 const K_WRITE_DISC: u8 = 19;
 const K_WRITE_PAINTING: u8 = 20;
+const K_LIST_MINE: u8 = 21;
+const K_DELETE_MINE: u8 = 22;
+const K_RESTORE_MINE: u8 = 23;
 
 /// The 64 lowercase hex digits of a hash.
 pub fn hex(h: &Hash) -> String {
@@ -218,6 +234,35 @@ pub enum DiscFallback {
     Sound(Hash),
 }
 
+/// What a player keeps of one kind, against their limit (v3; a limit of `u32::MAX` / `u64::MAX` is none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindUsage {
+    pub count: u32,
+    pub count_limit: u32,
+    pub bytes: u64,
+    pub bytes_limit: u64,
+}
+
+impl KindUsage {
+    pub fn count_limit(&self) -> Option<u32> {
+        (self.count_limit != u32::MAX).then_some(self.count_limit)
+    }
+    pub fn bytes_limit(&self) -> Option<u64> {
+        (self.bytes_limit != u64::MAX).then_some(self.bytes_limit)
+    }
+}
+
+/// The player's usage against their limits, the whole store against the server's cap, and the days a deleted file waits in the trash (v3: the "My Art" bars).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArtUsage {
+    pub paintings: KindUsage,
+    pub discs: KindUsage,
+    /// The bytes the whole store holds and its cap (`u64::MAX`: none).
+    pub store_bytes: u64,
+    pub store_cap: u64,
+    pub trash_days: u16,
+}
+
 /// The server's limits and this player's rights, sent at the `REGISTER`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hello {
@@ -235,6 +280,7 @@ pub struct Hello {
     pub rate_kbps: u16,
     /// Seconds a download may take before the fallback shows (0: never; the download goes on and replaces the fallback when it ends).
     pub fetch_timeout_secs: u8,
+    pub usage: ArtUsage,
     pub painting_fallback: PaintingFallback,
     pub disc_fallback: DiscFallback,
 }
@@ -253,10 +299,29 @@ impl Hello {
             used_bytes: 0,
             rate_kbps: 0,
             fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT,
+            usage: ArtUsage::default(),
             painting_fallback: PaintingFallback::Canvas,
             disc_fallback: DiscFallback::Silent,
         }
     }
+}
+
+/// One of the player's own files in a `MyList` (ART-MANAGE M3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MyRow {
+    pub hash: Hash,
+    pub meta: Meta,
+    pub bytes: u32,
+    /// Unix seconds.
+    pub created: u64,
+    /// Another player owns it too.
+    pub shared: bool,
+    /// In the trash (the player deleted it; they may restore it for `days_left` more days, 0 = until the next purge).
+    pub trashed: bool,
+    pub days_left: u16,
+    /// Places in the world that use it ([`USES_UNKNOWN`] when no scan knows).
+    pub uses: u32,
+    pub title: String,
 }
 
 /// What an upload declares about its file.
@@ -297,6 +362,12 @@ pub enum ToServer {
     WriteDisc { window: u8, hash: Hash, signal: u8, look: DiscLook, title: String },
     /// The Easel of open window `window` writes the stored painting `hash` of `w` x `h` blocks with this title.
     WritePainting { window: u8, hash: Hash, w: u8, h: u8, clear: bool, title: String },
+    /// The player's own files (v3; the answer is a `MyList`).
+    ListMine,
+    /// The player stops owning the file (v3).
+    DeleteMine(Hash),
+    /// The player brings a trashed file of theirs back (v3).
+    RestoreMine(Hash),
 }
 
 /// A Custom Painting that hangs in the world (`AddCustomPainting`).
@@ -345,6 +416,12 @@ pub enum ToClient {
     PlayDisc(PlayDisc),
     StopDisc { x: i32, y: i32, z: i32 },
     AddCustomPainting(AddPainting),
+    /// A page of the player's own files (v3): `more` says another page follows.
+    MyList { more: bool, rows: Vec<MyRow> },
+    /// The answer to a `DeleteMine` / `RestoreMine` (v3).
+    MineResult { hash: Hash, restore: bool, code: Code },
+    /// Open the "My Art" screen (v3, `/art mine`).
+    OpenMine,
 }
 
 fn put_title(w: &mut Writer, t: &str) -> Result<(), ArtError> {
@@ -363,6 +440,30 @@ fn flag(b: u8) -> Result<bool, ArtError> {
         1 => Ok(true),
         _ => Err(ArtError::Value),
     }
+}
+
+fn put_meta(w: &mut Writer, m: Meta) {
+    match m {
+        Meta::Painting { w: bw, h, px } => {
+            w.u8(0);
+            w.u8(bw);
+            w.u8(h);
+            w.u8(px);
+        }
+        Meta::Disc { seconds, signal } => {
+            w.u8(1);
+            w.u16(seconds);
+            w.u8(signal);
+        }
+    }
+}
+
+fn get_meta(r: &mut Reader<'_>) -> Result<Meta, ArtError> {
+    Ok(match r.u8()? {
+        0 => Meta::Painting { w: r.u8()?, h: r.u8()?, px: r.u8()? },
+        1 => Meta::Disc { seconds: r.u16()?, signal: r.u8()? },
+        _ => return Err(ArtError::Value),
+    })
 }
 
 fn get_title(r: &mut Reader<'_>) -> Result<String, ArtError> {
@@ -520,6 +621,17 @@ impl ToServer {
                 put_title(&mut w, title)?;
                 w.0
             }
+            ToServer::ListMine => Writer::new(K_LIST_MINE).0,
+            ToServer::DeleteMine(h) => {
+                let mut w = Writer::new(K_DELETE_MINE);
+                w.bytes(h);
+                w.0
+            }
+            ToServer::RestoreMine(h) => {
+                let mut w = Writer::new(K_RESTORE_MINE);
+                w.bytes(h);
+                w.0
+            }
         })
     }
 
@@ -577,6 +689,9 @@ impl ToServer {
                 let clear = flag(r.u8()?)?;
                 ToServer::WritePainting { window, hash, w, h, clear, title: get_title(&mut r)? }
             }
+            K_LIST_MINE => ToServer::ListMine,
+            K_DELETE_MINE => ToServer::DeleteMine(r.hash()?),
+            K_RESTORE_MINE => ToServer::RestoreMine(r.hash()?),
             _ => return Err(ArtError::Kind),
         };
         r.end()?;
@@ -599,6 +714,15 @@ impl ToClient {
                 w.u64(h.used_bytes);
                 w.u16(h.rate_kbps);
                 w.u8(h.fetch_timeout_secs);
+                for k in [&h.usage.paintings, &h.usage.discs] {
+                    w.u32(k.count);
+                    w.u32(k.count_limit);
+                    w.u64(k.bytes);
+                    w.u64(k.bytes_limit);
+                }
+                w.u64(h.usage.store_bytes);
+                w.u64(h.usage.store_cap);
+                w.u16(h.usage.trash_days);
                 match h.painting_fallback {
                     PaintingFallback::Canvas => w.u8(0),
                     PaintingFallback::Placeholder => w.u8(1),
@@ -704,6 +828,33 @@ impl ToClient {
                 w.bytes(&p.hash);
                 w.0
             }
+            ToClient::MyList { more, rows } => {
+                if rows.len() > MAX_MY_ROWS {
+                    return Err(ArtError::Value);
+                }
+                let mut w = Writer::new(K_MY_LIST);
+                w.u8(u8::from(*more));
+                w.u8(rows.len() as u8);
+                for r in rows {
+                    w.bytes(&r.hash);
+                    put_meta(&mut w, r.meta);
+                    w.u32(r.bytes);
+                    w.u64(r.created);
+                    w.u8(u8::from(r.shared) | u8::from(r.trashed) << 1);
+                    w.u16(r.days_left);
+                    w.u32(r.uses);
+                    put_title(&mut w, &r.title)?;
+                }
+                w.0
+            }
+            ToClient::MineResult { hash, restore, code } => {
+                let mut w = Writer::new(K_MINE_RESULT);
+                w.bytes(hash);
+                w.u8(u8::from(*restore));
+                w.u8(*code as u8);
+                w.0
+            }
+            ToClient::OpenMine => Writer::new(K_OPEN_MINE).0,
         })
     }
 
@@ -727,6 +878,12 @@ impl ToClient {
                     used_bytes: r.u64()?,
                     rate_kbps: r.u16()?,
                     fetch_timeout_secs: r.u8()?,
+                    usage: {
+                        let kind = |r: &mut Reader<'_>| -> Result<KindUsage, ArtError> { Ok(KindUsage { count: r.u32()?, count_limit: r.u32()?, bytes: r.u64()?, bytes_limit: r.u64()? }) };
+                        let paintings = kind(&mut r)?;
+                        let discs = kind(&mut r)?;
+                        ArtUsage { paintings, discs, store_bytes: r.u64()?, store_cap: r.u64()?, trash_days: r.u16()? }
+                    },
                     painting_fallback: match r.u8()? {
                         0 => PaintingFallback::Canvas,
                         1 => PaintingFallback::Placeholder,
@@ -804,6 +961,34 @@ impl ToClient {
                 let clear = flag(r.u8()?)?;
                 ToClient::AddCustomPainting(AddPainting { id, x, y, z, facing, w, h, clear, hash: r.hash()? })
             }
+            K_MY_LIST => {
+                let more = flag(r.u8()?)?;
+                let n = r.u8()? as usize;
+                if n > MAX_MY_ROWS {
+                    return Err(ArtError::Value);
+                }
+                let mut rows = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let hash = r.hash()?;
+                    let meta = get_meta(&mut r)?;
+                    let bytes = r.u32()?;
+                    let created = r.u64()?;
+                    let flags = r.u8()?;
+                    if flags & !3 != 0 {
+                        return Err(ArtError::Value);
+                    }
+                    let days_left = r.u16()?;
+                    let uses = r.u32()?;
+                    rows.push(MyRow { hash, meta, bytes, created, shared: flags & 1 != 0, trashed: flags & 2 != 0, days_left, uses, title: get_title(&mut r)? });
+                }
+                ToClient::MyList { more, rows }
+            }
+            K_MINE_RESULT => {
+                let hash = r.hash()?;
+                let restore = flag(r.u8()?)?;
+                ToClient::MineResult { hash, restore, code: Code::from_u8(r.u8()?).ok_or(ArtError::Value)? }
+            }
+            K_OPEN_MINE => ToClient::OpenMine,
             _ => return Err(ArtError::Kind),
         };
         r.end()?;
@@ -821,6 +1006,30 @@ mod tests {
 
     fn hello() -> Hello {
         Hello { enabled: true, may_upload: true, max_px: 64, max_disc_secs: 360, max_painting_bytes: 1 << 20, max_disc_bytes: 12 << 20, quota_bytes: 64 << 20, used_bytes: 1234, rate_kbps: 512, ..Hello::disabled() }
+    }
+
+    fn usage() -> ArtUsage {
+        ArtUsage {
+            paintings: KindUsage { count: 12, count_limit: 100, bytes: 3_200_000, bytes_limit: 32 << 20 },
+            discs: KindUsage { count: 2, count_limit: 20, bytes: 9_800_000, bytes_limit: 128 << 20 },
+            store_bytes: 1 << 30,
+            store_cap: 2048 << 20,
+            trash_days: 30,
+        }
+    }
+
+    fn row(n: u8, trashed: bool) -> MyRow {
+        MyRow {
+            hash: h(n),
+            meta: if n % 2 == 0 { Meta::Painting { w: 3, h: 2, px: 16 } } else { Meta::Disc { seconds: 61, signal: 7 } },
+            bytes: 12_345 + n as u32,
+            created: 1_800_000_000 + n as u64,
+            shared: n % 5 == 0,
+            trashed,
+            days_left: if trashed { 12 } else { 0 },
+            uses: if n % 4 == 0 { 3 } else { USES_UNKNOWN },
+            title: "Sunset \u{e9}".repeat(1 + n as usize % 3),
+        }
     }
 
     fn begin() -> Begin {
@@ -845,6 +1054,9 @@ mod tests {
             ToServer::WriteDisc { window: 7, hash: h(9), signal: 15, look: DiscLook { pattern: 4, color_a: 0, color_b: 15 }, title: "Song \u{e9}".into() },
             ToServer::WriteDisc { window: 100, hash: h(9), signal: 1, look: DiscLook::default(), title: String::new() },
             ToServer::WritePainting { window: 13, hash: h(3), w: 4, h: 3, clear: true, title: "Sunset \u{e9}".into() },
+            ToServer::ListMine,
+            ToServer::DeleteMine(h(5)),
+            ToServer::RestoreMine(h(6)),
         ];
         for m in all {
             let d = m.encode().unwrap();
@@ -862,6 +1074,14 @@ mod tests {
             ToClient::Hello(Hello { fetch_timeout_secs: 0, painting_fallback: PaintingFallback::Image(h(9)), disc_fallback: DiscFallback::Sound(h(8)), ..hello() }),
             ToClient::Hello(Hello { fetch_timeout_secs: 255, painting_fallback: PaintingFallback::Vanilla, disc_fallback: DiscFallback::Record(11), ..hello() }),
             ToClient::Hello(Hello { painting_fallback: PaintingFallback::Placeholder, ..hello() }),
+            ToClient::Hello(Hello { usage: usage(), ..hello() }),
+            ToClient::Hello(Hello { usage: ArtUsage { paintings: KindUsage { count: 0, count_limit: u32::MAX, bytes: 0, bytes_limit: u64::MAX }, store_cap: u64::MAX, ..usage() }, ..hello() }),
+            ToClient::MyList { more: false, rows: Vec::new() },
+            ToClient::MyList { more: true, rows: vec![row(1, false), row(2, true)] },
+            ToClient::MyList { more: false, rows: (0..MAX_MY_ROWS as u8).map(|i| row(i, i % 3 == 0)).collect() },
+            ToClient::MineResult { hash: h(4), restore: false, code: Code::Ok },
+            ToClient::MineResult { hash: h(4), restore: true, code: Code::ServerFull },
+            ToClient::OpenMine,
             ToClient::Revoked(vec![(h(1), None)]),
             ToClient::Revoked(vec![(h(1), Some(h(2))), (h(3), None)]),
             ToClient::Revoked((0..MAX_REVOKED as u8).map(|i| (h(i), (i % 2 == 0).then(|| h(i + 100)))).collect()),
@@ -999,6 +1219,58 @@ mod tests {
     }
 
     #[test]
+    fn the_v3_messages_refuse_every_cut_and_bad_value() {
+        for m in [
+            ToClient::MyList { more: true, rows: vec![row(1, false), row(2, true)] }.encode().unwrap(),
+            ToClient::MineResult { hash: h(4), restore: true, code: Code::Quota }.encode().unwrap(),
+            ToClient::Hello(Hello { usage: usage(), ..hello() }).encode().unwrap(),
+        ] {
+            for cut in 0..m.len() {
+                assert!(ToClient::decode(&m[..cut]).is_err(), "cut at {cut} of kind {}", m[1]);
+            }
+            let mut long = m.clone();
+            long.push(0);
+            assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
+        }
+        for m in [ToServer::DeleteMine(h(1)).encode().unwrap(), ToServer::RestoreMine(h(1)).encode().unwrap(), ToServer::ListMine.encode().unwrap()] {
+            for cut in 0..m.len() {
+                assert!(ToServer::decode(&m[..cut]).is_err());
+            }
+            let mut long = m.clone();
+            long.push(0);
+            assert_eq!(ToServer::decode(&long), Err(ArtError::Length));
+        }
+        assert_eq!(ToClient::decode(&ToClient::OpenMine.encode().unwrap()), Ok(ToClient::OpenMine));
+        let mut long = ToClient::OpenMine.encode().unwrap();
+        long.push(0);
+        assert_eq!(ToClient::decode(&long), Err(ArtError::Length));
+        // too many rows, a bad `more`, bad row flags, an unknown meta, a title too long, a bad action or code
+        assert_eq!(ToClient::MyList { more: false, rows: vec![row(1, false); MAX_MY_ROWS + 1] }.encode(), Err(ArtError::Value));
+        assert_eq!(ToClient::decode(&[VERSION, K_MY_LIST, 0, (MAX_MY_ROWS + 1) as u8]), Err(ArtError::Value));
+        assert_eq!(ToClient::decode(&[VERSION, K_MY_LIST, 2, 0]), Err(ArtError::Value));
+        let ok = ToClient::MyList { more: false, rows: vec![row(2, false)] }.encode().unwrap();
+        let mut b = ok.clone();
+        b[4 + 32 + 4 + 4 + 8] = 4;
+        assert_eq!(ToClient::decode(&b), Err(ArtError::Value), "row flags past bit 1");
+        let mut b = ok.clone();
+        b[4 + 32] = 2;
+        assert_eq!(ToClient::decode(&b), Err(ArtError::Value), "unknown meta");
+        assert_eq!(ToClient::MyList { more: false, rows: vec![MyRow { title: "x".repeat(MAX_TITLE_BYTES + 1), ..row(1, false) }] }.encode(), Err(ArtError::Text));
+        let mut r = ToClient::MineResult { hash: h(1), restore: false, code: Code::Ok }.encode().unwrap();
+        r[2 + 32] = 2;
+        assert_eq!(ToClient::decode(&r), Err(ArtError::Value));
+        let mut r = ToClient::MineResult { hash: h(1), restore: false, code: Code::Ok }.encode().unwrap();
+        r[2 + 33] = 200;
+        assert_eq!(ToClient::decode(&r), Err(ArtError::Value));
+        // a client message is no server message and the other way round
+        assert_eq!(ToClient::decode(&ToServer::ListMine.encode().unwrap()), Err(ArtError::Kind));
+        assert_eq!(ToServer::decode(&ToClient::OpenMine.encode().unwrap()), Err(ArtError::Kind));
+        // the largest page fits a payload
+        let page = ToClient::MyList { more: true, rows: (0..MAX_MY_ROWS as u8).map(|i| MyRow { title: "\u{20ac}".repeat(32), ..row(i, true) }).collect() }.encode().unwrap();
+        assert!(page.len() <= MAX_PAYLOAD, "{}", page.len());
+    }
+
+    #[test]
     fn the_v2_messages_refuse_every_cut_and_bad_value() {
         for m in [
             ToClient::Revoked(vec![(h(1), Some(h(2))), (h(3), None)]).encode().unwrap(),
@@ -1034,18 +1306,20 @@ mod tests {
         assert_eq!(ToClient::decode(&b), Err(ArtError::Value), "record {} of {}", RECORDS.len(), RECORDS.len());
     }
 
-    /// A peer of the first version of the channel (a build before ART-MANAGE M2): its messages and ours are refused as a whole, never half understood, so the two
+    /// A peer of an older version of the channel (a build before ART-MANAGE M3 / M2): its messages and ours are refused as a whole, never half understood, so the two
     /// sides simply do not talk (no `Hello` arrives, the client sends nothing and the world is unharmed). Both sides are our own builds; `mc_update::COMPAT` makes the
     /// older one update.
     #[test]
-    fn a_version_1_peer_is_refused_whole() {
-        assert_eq!(VERSION, 2);
-        let mut v1_hello = ToClient::Hello(hello()).encode().unwrap();
-        v1_hello[0] = 1;
-        assert_eq!(ToClient::decode(&v1_hello), Err(ArtError::Version));
-        let mut v1_want = ToServer::Want(vec![(h(1), 0)]).encode().unwrap();
-        v1_want[0] = 1;
-        assert_eq!(ToServer::decode(&v1_want), Err(ArtError::Version));
+    fn an_older_peer_is_refused_whole() {
+        assert_eq!(VERSION, 3);
+        for old in [1u8, 2] {
+            let mut hello_old = ToClient::Hello(hello()).encode().unwrap();
+            hello_old[0] = old;
+            assert_eq!(ToClient::decode(&hello_old), Err(ArtError::Version));
+            let mut want_old = ToServer::Want(vec![(h(1), 0)]).encode().unwrap();
+            want_old[0] = old;
+            assert_eq!(ToServer::decode(&want_old), Err(ArtError::Version));
+        }
         // (and a v1 Hello without the v2 tail would not parse as a v2 one either)
         let mut short = ToClient::Hello(hello()).encode().unwrap();
         short.truncate(short.len() - 3);
