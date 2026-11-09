@@ -565,3 +565,22 @@ fn the_cave_sound_plays_below_zero_as_above() {
         assert!(played, "base {base}: the cave sound played");
     }
 }
+
+/// `LivingEntity.dismountRider` reads the rider's row with `(int) posY`: a floor in a world with a Deep. A rider of a boat that floats a tenth over
+/// the floor steps off onto it (feet row + 1) at y 64 and at y -64 alike.
+#[test]
+fn a_rider_steps_off_a_boat_onto_the_floor_below_zero_as_above() {
+    let mut out = Vec::new();
+    for (base, deep) in [(64, false), (-64, true)] {
+        let mut w = room(base, deep);
+        let pid = add_player(&mut w, 0.5, f64::from(base) + 0.5, 0.5);
+        let mut boat = crate::entity::BoatEntity::bare(5);
+        boat.base.set_position(0.5, f64::from(base) + 0.1, 0.5);
+        let bid = w.add_entity_id(Entity::Boat(boat)).unwrap();
+        let Some(Entity::Player(mut p)) = w.entity_map.remove(&pid) else { panic!("the player") };
+        w.player_dismount_rider(&mut p, bid);
+        out.push((p.base.x, p.base.y - f64::from(base), p.base.z));
+    }
+    assert_eq!(out[0], out[1], "the rider lands in the same place: {out:?}");
+    assert!(out[0].1 > 0.9, "the control steps off onto the floor beside the boat, a row up: {out:?}");
+}
