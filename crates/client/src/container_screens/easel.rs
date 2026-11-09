@@ -295,7 +295,7 @@ impl State {
     /// Each frame: the wheel over the preview zooms around the cursor; a drag that started on the picture pans it (the picture follows the cursor).
     pub fn drive(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
         let wheel = std::mem::take(&mut ctx.wheel);
-        if !ctx.mouse_down {
+        if !ctx.ui_mouse_down {
             self.drag = None;
         }
         let Some((iw, ih)) = custom_painting::easel(|e| e.rendered.as_ref().map(|(i, _)| (i.width as i32, i.height as i32))) else {

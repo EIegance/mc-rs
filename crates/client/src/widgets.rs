@@ -527,7 +527,7 @@ impl ListWidget {
         let mut clicked = None;
         let size = size as i32;
         let sb = self.scrollbar();
-        if ctx.mouse_down {
+        if ctx.ui_mouse_down {
             if self.mouse_y_start == -1.0 {
                 if mouse_y >= self.min_y && mouse_y <= self.max_y {
                     let left = self.width / 2 - 110;

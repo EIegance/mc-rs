@@ -139,7 +139,7 @@ Every key of the settings registry: 299 rows on 9 pages, in registry order, one 
 | `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
-| `vk_table_cull` | Table Culling | `on` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
+| `vk_table_cull` | Table Culling | `off` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
 | `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
 | `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same. |
 | `be_cheap_culling` | Cheap Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same. |

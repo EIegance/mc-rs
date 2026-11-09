@@ -518,7 +518,7 @@ impl Screen for ContainerScreen {
             for d in std::mem::take(&mut ctx.wheel) {
                 self.cutter.wheel(d, n);
             }
-            if !ctx.mouse_down {
+            if !ctx.ui_mouse_down {
                 self.cutter.scrolling = false;
             }
             self.cutter.drag(mouse_y - self.st.y, n);

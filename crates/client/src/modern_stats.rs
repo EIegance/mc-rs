@@ -795,7 +795,7 @@ impl ModernStatsScreen {
         if tables {
             for (k, stat) in self.cols().iter().enumerate() {
                 let cl = l.col_left(k, n, ITEM_COL_W);
-                let pressed = ctx.mouse_down && hot(cl, cl + ITEM_COL_W);
+                let pressed = ctx.ui_mouse_down && hot(cl, cl + ITEM_COL_W);
                 let off = i32::from(pressed);
                 if let Some(u) = stat.icon_u() {
                     StatsScreen::render_slot(ctx, cl + 3, y, 0, 18);
@@ -888,7 +888,7 @@ impl Screen for ModernStatsScreen {
                 self.scroll_by(Some(ctx), (step * l.row_h) as f32);
             }
         }
-        if !ctx.mouse_down {
+        if !ctx.ui_mouse_down {
             self.grab = None;
         }
         let pos = self.scroll[self.tab.index()];
