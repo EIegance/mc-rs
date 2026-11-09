@@ -513,3 +513,20 @@ fn plants_grow_and_die_as_above() {
     assert!(count(&v, 17) > 1 || count(&v, 59) > 0, "the control's plants did something");
     assert!(count(&v, 17) > 3, "a tree grew in the control");
 }
+
+/// The world's Random is drawn the same number of times a tick at both heights (the scenes above, fire, TNT, drops, all depend on it).
+#[test]
+fn the_world_random_is_drawn_alike_at_both_heights() {
+    let mut firsts = Vec::new();
+    for (base, deep) in [(64, false), (-64, true)] {
+        let mut w = room(base, deep);
+        let mut v = Vec::new();
+        for _ in 0..60 {
+            w.tick_sandbox(vec![(8.5, f64::from(base), 8.5)]);
+            v.push(w.random.next_int_bounded(1_000_000));
+        }
+        firsts.push(v);
+    }
+    let first = firsts[0].iter().zip(&firsts[1]).position(|(a, b)| a != b);
+    assert_eq!(first, None, "the world's Random is drawn differently from tick {first:?} on");
+}
