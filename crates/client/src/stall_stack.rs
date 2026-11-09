@@ -192,7 +192,7 @@ pub fn coff_lookup(file: &[u8], rvas: &[u32]) -> Vec<Option<(String, u32)>> {
             if let Some(base) = section_rva(sec as usize) {
                 let rva = base.wrapping_add(value);
                 for (k, &want) in rvas.iter().enumerate() {
-                    if rva <= want && best[k].map_or(true, |(b, _)| rva > b) {
+                    if rva <= want && best[k].is_none_or(|(b, _)| rva > b) {
                         // (a section's own symbol, `.text`, names the whole section: not a function)
                         if file.get(o) != Some(&b'.') {
                             best[k] = Some((rva, o));
