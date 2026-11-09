@@ -3428,11 +3428,16 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>[:cheats]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
+                // new:<seed>[:cheats][:tall]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
-                let (seed, cheats) = match o[4..].strip_suffix(":cheats") {
-                    Some(seed) => (seed, true),
+                // (`:tall`: a deep and tall world, y -128..512 with the `vanilla` preset, as the Create World screen's Deep and Tall switch makes it)
+                let (rest, tall) = match o[4..].strip_suffix(":tall") {
+                    Some(rest) => (rest, true),
                     None => (&o[4..], false),
+                };
+                let (seed, cheats) = match rest.strip_suffix(":cheats") {
+                    Some(seed) => (seed, true),
+                    None => (rest, false),
                 };
                 let folder = format!("Preview {seed}");
                 let _ = std::fs::remove_dir_all(saves.join(&folder));
@@ -3449,7 +3454,7 @@ impl App {
                     generator_options: String::new(),
                     worldgen_preset: None,
                     content_packs: Vec::new(),
-                    deep_tall: false,
+                    deep_tall: tall,
                 }))
             }
             o if o.starts_with("play:") => {
