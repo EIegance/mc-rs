@@ -113,10 +113,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 39] = {
-        let mut all = [Feature::GhastAim; 39];
+    pub const ALL: [Feature; 40] = {
+        let mut all = [Feature::GhastAim; 40];
         let mut i = 0;
-        while i < 39 {
+        while i < 40 {
             all[i] = TABLE[i].0;
             i += 1;
         }
