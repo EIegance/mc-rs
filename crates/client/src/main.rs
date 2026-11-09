@@ -21,6 +21,7 @@ mod bench;
 mod buf_pool;
 mod click_gate;
 mod flight;
+mod stall_stack;
 mod cam_matrix;
 mod gfx_options;
 mod gl_no_error;

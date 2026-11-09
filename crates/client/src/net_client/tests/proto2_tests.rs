@@ -60,6 +60,44 @@ impl Game {
         Game { server, remote, world: live_client_world(), at: None, events: Vec::new() }
     }
 
+    /// [`Game::open`] with the world's own Deep (the generated rows under the bedrock layer, no platforms written), a viewer range of 3.
+    fn open_real(tmp: &std::path::Path) -> Game {
+        let pipe = MemoryPipe::new();
+        let mut cfg = host_config(tmp);
+        cfg.view_distance = 3;
+        cfg.worldgen = Some("vanilla".into());
+        cfg.worldgen_bounds = Some(WorldBounds::TALL);
+        let mut server = IntegratedServer::open(IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        server.host.server.net().cheats = true;
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // (the `ClientWorld` of a login, `game::remote::client_world`)
+        let mut world = live_client_world();
+        world.is_multiplayer = true;
+        world.log_changes = false;
+        world.item_random = Some(mc_jvm::JavaRandom::new(7));
+        Game { server, remote, world, at: None, events: Vec::new() }
+    }
+
+    /// One game tick of the client's world beside [`Game::run`]: the clock and the block entities' tick (`Game::tick`'s `world.time += 1`, `client_tick_block_entities`).
+    fn run_ticking(&mut self, n: usize) {
+        for _ in 0..n {
+            self.run(1);
+            self.world.time += 1;
+            self.world.client_tick_block_entities();
+        }
+    }
+
     fn run(&mut self, n: usize) {
         for _ in 0..n {
             if let Some((x, eye_y, feet_y, z, yaw, pitch)) = self.at {
@@ -822,4 +860,105 @@ fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// DEEP-BEACON-HANG: a beacon (and a torch, a glowstone block) placed in the Deep right under the core band, through the client's own path: its
+/// `useOn` prediction in its world, the click to the server, the server's block change and block entity packet, 200 client ticks (the beacon measures
+/// its pyramid at tick 80 / 160). Rows -1, -2, -3 and -14..-17, on a gold block, in a column as generated, with the shaft up to the bedrock at 0 cleared
+/// and with bedrock at -1. The whole run ends in 150 s or it is the hang.
+#[test]
+fn a_beacon_placed_in_the_deep_by_the_client_ends() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let r = std::panic::catch_unwind(|| {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open_real(tmp.path());
+                let rows = [-1, -2, -3, -14, -15, -16, -17];
+                let items = [138, 89, 50];
+                let mut cases = Vec::new();
+                for (i, &by) in rows.iter().enumerate() {
+                    for (j, variant) in ["real", "shaft", "bedrock"].into_iter().enumerate() {
+                        for (k, &item) in items.iter().enumerate() {
+                            if item != 138 && by != -2 {
+                                continue;
+                            }
+                            cases.push((2 + i as i32, 2 + (j * 3 + k) as i32 + 0, by, variant, item));
+                        }
+                    }
+                }
+                {
+                    let w = &mut g.server.host.server.world;
+                    // the pocket the player stands in (x 12..14, z 12..14, rows -6..-3)
+                    for x in 12..15 {
+                        for z in 12..15 {
+                            for y in -6..-2 {
+                                w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                            }
+                        }
+                    }
+                    for &(x, z, by, variant, _) in &cases {
+                        w.set_block_with_metadata(x, by - 1, z, 41, 0, 3);
+                        w.set_block_with_metadata(x, by, z, 0, 0, 3);
+                        match variant {
+                            "shaft" => {
+                                for y in by + 1..=-1 {
+                                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                                }
+                            }
+                            "bedrock" => {
+                                for y in by + 1..=-2 {
+                                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                                }
+                                if by < -1 {
+                                    w.set_block_with_metadata(x, -1, z, 7, 0, 3);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                g.remote.send_chat("/gamemode 1");
+                g.run(3);
+                g.tp(-5);
+                g.run(10);
+                let mut body = g.world.new_server_player("McLocal", (13, -5, 13), 0, 0);
+                body.base.eye_height = 1.62;
+                body.base.set_position(13.5, -5.0, 13.5);
+                for &(x, z, by, variant, item) in &cases {
+                    // the server's player holds it
+                    {
+                        let net = g.server.host.server.net();
+                        net.players[0].teleported = true;
+                        let eid = net.players[0].eid;
+                        if let Some(mc_core::entity::Entity::Player(p)) = g.server.host.server.world.entity_map.get_mut(&eid) {
+                            p.inventory.items[p.selected_slot as usize] = Some(mc_core::item::ItemStack::new(item, 64, 0));
+                        }
+                    }
+                    g.run(2);
+                    assert_eq!(g.client_block(x, by - 1, z), 41, "case {x},{by},{z} {variant}: the gold block reached the client");
+                    let mut stack = mc_core::item::ItemStack::new(item, 64, 0);
+                    eprintln!("case {x},{by},{z} {variant} item {item}: the client places");
+                    let shape = body.base.shape;
+                    let took = g.world.client_item_use_on(&mut body, &mut stack, x, by - 1, z, 1, (0.5, 1.0, 0.5), &[], &[shape], &[]);
+                    eprintln!("  took {took}, client block now {}", g.world.get_block(x, by, z));
+                    g.remote.send_use(x, by - 1, z, 1, &Some(mc_core::item::ItemStack::new(item, 64, 0)), (0.5, 1.0, 0.5));
+                    g.run_ticking(170);
+                    eprintln!("  client {} server {}", g.client_block(x, by, z), g.server.host.server.world.get_block(x, by, z));
+                    // and broken again
+                    g.world.set_block_with_metadata(x, by, z, 0, 0, 3);
+                    g.remote.send_dig(0, x, by, z, 1);
+                    g.run_ticking(5);
+                }
+                g.finish();
+            });
+            let _ = tx.send(r.is_ok());
+        })
+        .unwrap();
+    match rx.recv_timeout(std::time::Duration::from_secs(150)) {
+        Ok(true) => {}
+        Ok(false) => panic!("the scene panicked"),
+        Err(e) => panic!("the client's placing did not end in 150 s: that is the hang ({e:?})"),
+    }
 }
