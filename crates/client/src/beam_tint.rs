@@ -241,8 +241,9 @@ mod tests {
         let (_, v2) = phase(500_000_000 + 1000, 0.3);
         // (the young world's V is vanilla's unwrapped f32 one, -100.06: its fraction is exact to about 1e-5)
         assert!((v1.rem_euclid(1.0) - v2.rem_euclid(1.0)).abs() < 1e-4, "{v1} {v2}");
+        // (and vanilla's unwrapped V is what a young world keeps: it is -1637 just under the limit, where an f32 still has 1e-4)
         let (_, w) = phase(F32_LIMIT - 1, 0.5);
-        assert!(w.abs() < 1000.0);
+        assert!(w.abs() < 2000.0);
     }
 
     #[test]
