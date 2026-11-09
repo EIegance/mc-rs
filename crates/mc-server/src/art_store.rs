@@ -627,16 +627,16 @@ mod tests {
         assert!(s.trash(&b, "A", NOW + 10 * DAY_SECS).unwrap());
         assert!(!s.trash(&a, BY_OPERATOR, NOW).unwrap(), "twice");
         assert!(s.purge_trash(NOW + 29 * DAY_SECS, Some(30)).unwrap().is_empty(), "29 days: nothing");
-        assert_eq!(s.purge_trash(NOW + 30 * DAY_SECS, Some(30)).unwrap(), [a.clone()], "exactly 30 days");
+        assert_eq!(s.purge_trash(NOW + 30 * DAY_SECS, Some(30)).unwrap(), vec![a.clone()], "exactly 30 days");
         assert!(s.row(&a).is_none());
         assert!(!trash_path(s.dir(), &a, Kind::Painting).unwrap().exists());
         assert_eq!(s.row(&b).unwrap().state, State::Removed, "the later one waits");
         assert_eq!(s.row(&c).unwrap().state, State::Live, "a live file is never purged");
-        assert_eq!(s.purge_trash(NOW + 40 * DAY_SECS, Some(30)).unwrap(), [b.clone()]);
+        assert_eq!(s.purge_trash(NOW + 40 * DAY_SECS, Some(30)).unwrap(), vec![b.clone()]);
         assert!(blob_path(s.dir(), &c, Kind::Painting).unwrap().exists());
         // 0 days purges at once; all = the whole trash; a single hash
         assert!(s.trash(&c, "A", NOW).unwrap());
-        assert_eq!(s.purge_trash(NOW, Some(0)).unwrap(), [c.clone()]);
+        assert_eq!(s.purge_trash(NOW, Some(0)).unwrap(), vec![c.clone()]);
         let d = stored(&mut s, 4, "A", PAINTING);
         let e = stored(&mut s, 5, "A", PAINTING);
         s.trash(&d, "A", NOW).unwrap();
@@ -662,7 +662,7 @@ mod tests {
         // a v1 removal (set_state): the blob never moved, no time: it restores and is not purged by age
         let g = stored(&mut s, 2, "A", PAINTING);
         s.set_state(&g, State::Removed).unwrap();
-        assert_eq!(s.purge_trash(NOW + 1000 * DAY_SECS, Some(30)).unwrap(), [h.clone()], "only the timed removal expires");
+        assert_eq!(s.purge_trash(NOW + 1000 * DAY_SECS, Some(30)).unwrap(), vec![h.clone()], "only the timed removal expires");
         assert!(s.restore(&g).unwrap());
         assert_eq!(s.row(&g).unwrap().state, State::Live);
     }

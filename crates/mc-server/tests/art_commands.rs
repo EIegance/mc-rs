@@ -126,8 +126,8 @@ fn info_takes_a_full_hash_or_a_unique_prefix() {
     let mut host = open(&tmp.0, true);
     let h = seed(&mut host, 1, &["alice"], DISC, 5, "Song");
     let want = format!("[art] file hash={h} kind=disc size=30s bytes=10 state=live created=5 owners=alice title=Song");
-    assert_eq!(console(&mut host, &format!("art info {h}")), [want.clone()]);
-    assert_eq!(console(&mut host, &format!("art info {}", &h[..8].to_uppercase())), [want]);
+    assert_eq!(console(&mut host, &format!("art info {h}")), vec![want.clone()]);
+    assert_eq!(console(&mut host, &format!("art info {}", h[..8].to_uppercase())), vec![want]);
     assert!(console(&mut host, &format!("art info {}", &h[..5]))[0].contains("not a file hash"));
     assert!(console(&mut host, "art info 0123456789abcdef")[0].contains("No stored file starts with"));
     assert!(console(&mut host, &format!("art info {}", "0".repeat(64)))[0].contains("No stored file"));
