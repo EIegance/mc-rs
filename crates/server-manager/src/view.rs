@@ -37,6 +37,9 @@ pub struct ProfileView {
     pub ext_selected: String,
     /// The Content tab (ST-3).
     pub content: crate::ui_content::State,
+    /// ART-MANAGE M4: the Players tab shows the Uploads page (instead of the players and lists), and its state.
+    pub uploads_page: bool,
+    pub art: crate::ui_art::State,
     /// The packs the World Gen preset can name (WG-F5 for servers): the server folder's `packs/`, then the manager's library.
     pub packs: Vec<PackChoice>,
     /// SRV-UPDATE: the server's view of its update folders (its own and this install's) and the card shown on the main page.
@@ -107,6 +110,8 @@ impl ProfileView {
             ext_pages: Vec::new(),
             ext_selected: String::new(),
             content: Default::default(),
+            uploads_page: false,
+            art: Default::default(),
             packs: pack_choices(&dir, &layout.app_dir),
             update_srv: crate::client_update::update_server(&dir, layout.mc_serve.as_deref().and_then(|e| e.parent())),
             update_card: Default::default(),

@@ -1004,3 +1004,28 @@ fn a_full_store_answers_server_full_over_the_wire_and_a_full_player_answers_quot
     say(&mut m, 0, &ToServer::Begin(begin_of(&second, PAINTING)));
     assert_eq!(only_result(inbox(&mut m, 0)), (Code::Quota, 0));
 }
+
+#[test]
+fn art_instead_names_a_stand_in_of_the_same_kind_and_size_and_tells_the_clients() {
+    let t = Tmp::new("instead");
+    let mut a = state(&t, ArtConfig::default());
+    let one = put(&mut a, b"one", PAINTING, "alice");
+    let two = put(&mut a, b"two", PAINTING, "bob");
+    let big = put(&mut a, b"big", Meta::Painting { w: 2, h: 2, px: 32 }, "bob");
+    let snd = put(&mut a, b"snd", Meta::Disc { seconds: 5, signal: 3 }, "bob");
+    assert_eq!(run(&mut a, &format!("instead {one} {two}")).unwrap().lines, vec![format!("[art] instead hash={one} other={two}")]);
+    assert_eq!(a.store().unwrap().row(&one).unwrap().instead.as_deref(), Some(two.as_str()));
+    assert!(run(&mut a, &format!("instead {one} {big}")).is_err(), "another size");
+    assert!(run(&mut a, &format!("instead {one} {snd}")).is_err(), "another kind");
+    assert!(run(&mut a, &format!("instead {one} {one}")).is_err(), "itself");
+    // on a removed file the clients are told again
+    run(&mut a, &format!("delete {one}")).unwrap();
+    a.take_pushes();
+    assert!(run(&mut a, &format!("instead {one} none")).unwrap().changed);
+    assert_eq!(a.take_pushes(), vec![ToClient::Revoked(vec![(ch::unhex(&one).unwrap(), None)])]);
+    assert_eq!(a.store().unwrap().row(&one).unwrap().instead, None);
+    // and it survives a reopen
+    run(&mut a, &format!("instead {one} {two}")).unwrap();
+    drop(a);
+    assert_eq!(state(&t, ArtConfig::default()).store().unwrap().row(&one).unwrap().instead.as_deref(), Some(two.as_str()));
+}

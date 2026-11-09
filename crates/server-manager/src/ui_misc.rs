@@ -29,17 +29,29 @@ pub enum Action {
     Explorer(PathBuf),
     /// Start the World Studio app connected to the selected profile's running server.
     OpenWorldStudio,
+    /// Switch to the Properties tab (the Uploads page links to the ca-* rows).
+    OpenProperties,
 }
 
 // ------------------------------------------------------------------------------------------------ players
 
 /// `online` is `None` while the server is stopped.
-pub fn players_tab(ui: &mut egui::Ui, view: &mut ProfileView, online: Option<(Vec<String>, Option<u32>)>, now: f64) -> Vec<Action> {
+pub fn players_tab(ui: &mut egui::Ui, view: &mut ProfileView, online: Option<(Vec<String>, Option<u32>)>, console: Option<std::sync::Arc<std::sync::Mutex<crate::console::Console>>>, now: f64) -> Vec<Action> {
     let mut actions = Vec::new();
     let running = online.is_some();
     // while the server runs it rewrites the files itself: look again every two seconds
     if now - view.lists_read > 2.0 {
         view.reload_lists(now);
+    }
+    // ART-MANAGE M4: "Players | Uploads"
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut view.uploads_page, false, "Players");
+        ui.selectable_value(&mut view.uploads_page, true, "Uploads").on_hover_text("The art players uploaded to this world (Custom Art): their files, limits and bans, and the fallbacks.");
+    });
+    ui.separator();
+    if view.uploads_page {
+        let names: Vec<String> = online.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
+        return crate::ui_art::uploads_page(ui, view, if running { console } else { None }, &names, now);
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.heading("Players online");

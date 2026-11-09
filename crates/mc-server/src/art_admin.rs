@@ -12,6 +12,7 @@
 //! art delete <hash>        an operator's removal: the file goes to the trash for everybody    [art] deleted hash=.. by=#server trashed=1
 //! art restore <hash>       out of the trash                                                   [art] restored hash=.. owners=2
 //! art purge [all|<hash>]   deletes the trash for good (default: what is older than ca-trash-days; all; or one trashed file)   [art] purged count=2 bytes=3000
+//! art instead <hash> <other|none>   what a removed file shows (another live file of the same kind, and size for paintings)    [art] instead hash=.. other=<hash|none>
 //! art limit <player> <paintings|discs> <count|unlimited> <MB|unlimited>   an override; <count> = default drops it     [art] limit name=alice kind=paintings count=200 mb=64
 //! art ban <player> / art unban <player>      the upload ban                                   [art] ban name=alice uploads=off
 //! art fallback             the fallbacks the clients are told                                [art] fallback painting=canvas disc=silent [painting_hash=..] [disc_record=..] [disc_hash=..]
@@ -30,7 +31,7 @@ use crate::art_store::{OwnerRemoved, Row, State, BY_OPERATOR};
 use mc_net::art_channel::{DiscFallback, Kind, Meta, PaintingFallback, RECORDS};
 use std::collections::BTreeMap;
 
-pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
+pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|instead <hash> <other|none>|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
 const OFF: &str = "Custom Art is off: turn on ca-enabled to use art.";
 
 /// What a command printed and whether it changed the store (the caller then logs `[art] saved`).
@@ -214,6 +215,32 @@ impl ArtState {
                 let after = self.store().expect("the store").trash_stats();
                 out.lines.push(format!("[art] purged count={} bytes={}", done.len(), before.1 - after.1));
                 out.changed = !done.is_empty();
+            }
+            ["instead", hash, other] => {
+                let h = self.resolve(hash)?;
+                let meta = self.store().expect("the store").row(&h).expect("resolved").meta;
+                let new = if other.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    let o = self.resolve_live(other, meta.kind())?;
+                    if o == h {
+                        return Err("A file cannot be shown instead of itself".to_string());
+                    }
+                    if let (Meta::Painting { w, h: hh, .. }, Meta::Painting { w: w2, h: h2, .. }) = (meta, self.store().expect("the store").row(&o).expect("resolved").meta) {
+                        if (w, hh) != (w2, h2) {
+                            return Err(format!("{o} is {w2}x{h2} blocks; {h} is {w}x{hh}: a painting is shown instead by one of the same size"));
+                        }
+                    }
+                    Some(o)
+                };
+                let store = self.store_mut().expect("the store");
+                store.set_instead(&h, new.clone()).map_err(|e| e.to_string())?;
+                let removed = store.row(&h).is_some_and(|r| r.state == State::Removed);
+                out.lines.push(format!("[art] instead hash={h} other={}", new.as_deref().unwrap_or("none")));
+                if removed {
+                    self.push_revoked(&h);
+                }
+                out.changed = true;
             }
             ["limit", player, kind, count] if count.eq_ignore_ascii_case("default") => {
                 let (player, kind) = self.limit_target(player, kind)?;
