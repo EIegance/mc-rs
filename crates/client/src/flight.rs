@@ -1155,12 +1155,21 @@ fn judge(now: u64, beat: u64, saved: bool, panic_age: Option<u64>) -> Verdict {
 pub fn start_watchdog(game_dir: PathBuf, crash: fn(&Path, String)) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // (called on the main thread: the stack a stall reports, DEEP-BEACON-HANG)
+        crate::stall_stack::register_main_thread();
+        mc_server::crash_watch::set_stacks_hook(crate::stall_stack::server_hang_text);
         let _ = std::thread::Builder::new().name("flight-watchdog".into()).spawn(move || {
             let mut saved_for = 0u64;
+            // (`MC_STALL_STACK_TEST=1`: one report of the main thread's stack 4 s after the start, to see that the capture works on this build)
+            let mut selftest = std::env::var_os("MC_STALL_STACK_TEST").is_some();
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 let Some((_, start)) = HOME.get() else { continue };
                 let (now, beat) = (start.elapsed().as_millis() as u64, BEAT_MS.load(Ordering::Relaxed));
+                if selftest && now >= 4000 {
+                    selftest = false;
+                    eprintln!("[client] stall stack self test: {:?}", crate::stall_stack::write_report(&game_dir, "self test"));
+                }
                 let panic_info = OTHER_PANIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let panic_age = panic_info.as_ref().map(|p| p.3.elapsed().as_millis() as u64);
                 match judge(now, beat, saved_for == beat, panic_age) {
@@ -1176,6 +1185,11 @@ pub fn start_watchdog(game_dir: PathBuf, crash: fn(&Path, String)) {
                             }
                         });
                         eprintln!("[client] the main thread has not started a frame for {secs} s (the flight recorder was saved)");
+                        // (DEEP-BEACON-HANG: where the main thread is, in `crash-reports/stall-DATE-client-stack.txt`; also with the recorder off)
+                        let stack = std::panic::catch_unwind(|| crate::stall_stack::write_report(&game_dir, &format!("the main thread has not started a frame for {secs} s")));
+                        if let Ok(Some(p)) = stack {
+                            eprintln!("[client] the main thread's stack: {}", p.display());
+                        }
                     }
                     Verdict::Crash => {
                         let (name, message, location) = panic_info.map_or_else(|| ("?".into(), "a panic".into(), "?".into()), |(n, m, l, _)| (n, m, l));
