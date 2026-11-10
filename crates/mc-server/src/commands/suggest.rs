@@ -320,9 +320,6 @@ impl Net {
     /// Whether the player may use the command and its extension is on.
     fn suggest_available(&mut self, src: &Source, name: &str) -> Option<&'static CmdDef> {
         let def = self.registry().get(name)?;
-        if def.name == "seed" && !self.dedicated {
-            return self.command_can_use(src, def).then_some(def);
-        }
         let ext = EXTENSION_COMMANDS.iter().any(|c| c.name == def.name);
         if ext {
             let on = match def.name {
@@ -429,18 +426,16 @@ impl Net {
             }
             Arg::Pos(_, axis) => {
                 let mut v: Vec<String> = Vec::new();
-                match (axis, target) {
-                    (0, t) => {
-                        v.push("~ ~ ~".to_string());
-                        if let Some((x, y, z)) = t {
-                            v.push(format!("{x} {y} {z}"));
-                        }
+                if *axis == 0 {
+                    // the first coordinate: all three at once
+                    v.push("~ ~ ~".to_string());
+                    if let Some((x, y, z)) = target {
+                        v.push(format!("{x} {y} {z}"));
                     }
-                    (i, t) => {
-                        v.push("~".to_string());
-                        if let Some((x, y, z)) = t {
-                            v.push([x, y, z][(*i).min(2)].to_string());
-                        }
+                } else {
+                    v.push("~".to_string());
+                    if let Some((x, y, z)) = target {
+                        v.push([x, y, z][(*axis).min(2)].to_string());
                     }
                 }
                 mk(Kind::Position, pick_prefix(v, typed))

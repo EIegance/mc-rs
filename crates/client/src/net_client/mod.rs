@@ -179,6 +179,8 @@ pub enum Event {
     Disconnected(Failure),
     /// `handleCommandSuggestions`: the completions the server offers for the chat line.
     Suggestions(Vec<String>),
+    /// `MCRS|Sugg`: the server's structured suggestions for the popup's newest request.
+    SuggestAnswer(mc_net::suggest_channel::Answer),
     /// A game event with a message (`GameEventPacket.EVENT_MESSAGES`): the language key, shown in the chat.
     GameMessage(String),
     /// A position packet (13): the eye position (`minY` of the packet), the feet, the angles; the game moves the body and echoes it.
@@ -389,6 +391,8 @@ pub struct Remote {
     /// it reports has seen the chunks arrive). `None`: nothing to answer (a server without Auto never announces a batch).
     pace_pending: Option<u32>,
     pace_ready: Option<u32>,
+    /// `MCRS|Sugg` (CMD-SUGGEST): the server said Hello, so the chat's popup may ask it for structured suggestions (else packet 203's plain list).
+    pub suggest_server: bool,
     /// The chunk packets are inflated and built on a thread of their own (see [`chunk_decode`]).
     decoder: ChunkDecoder,
     /// What was read and waits to be applied, in the order it came (a chunk packet stays at its place while the decoder works on it).
@@ -522,6 +526,7 @@ impl Remote {
             use_age: 0,
             pace_pending: None,
             pace_ready: None,
+            suggest_server: false,
             decoder: ChunkDecoder::new(),
             queue: VecDeque::new(),
             queued_columns: 0,
@@ -788,6 +793,10 @@ impl Remote {
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
+            // (CMD-SUGGEST: with Command Suggestions off at login no structured answer is asked for or sent)
+            if crate::ext_options::command_suggestions() {
+                channels.push(mc_net::suggest_channel::CHANNEL);
+            }
             // (VOICE: a client with Voice Chat off does not list the channel, so the server sends it no Hello and its microphone is never opened for a session)
             if crate::voice::Settings::current().enabled {
                 channels.push(mc_voice::control::CHANNEL);
@@ -1766,6 +1775,14 @@ impl Remote {
                     // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored
                     if let Some(b) = p.data.as_deref().and_then(mc_net::chunk_pace::decode_batch) {
                         self.pace_pending = Some(b.seq);
+                    }
+                }
+                if p.channel.to_string() == mc_net::suggest_channel::CHANNEL {
+                    // the server's Hello (it has the channel) or an answer (a message that does not decode is ignored)
+                    match p.data.as_deref().and_then(mc_net::suggest_channel::decode) {
+                        Some(mc_net::suggest_channel::ToClient::Hello) => self.suggest_server = true,
+                        Some(mc_net::suggest_channel::ToClient::Answer(a)) => ev.push(Event::SuggestAnswer(a)),
+                        None => {}
                     }
                 }
                 if p.channel.to_string() == "MC|TrList" {

@@ -1,0 +1,22 @@
+# CMD-SUGGEST: a Rust-only scene of the chat screen with a command typed and the suggestion popup (`command_suggestions`) preset as the server
+# would answer `/give Oracle ` (the item names with the usage line). `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=gui_chat_typed
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=chat
+vignette=1
+text=/give Oracle sto
+suggest_start=13
+suggest_usage=<item> [amount] [data] [dataTag]
+suggest_items=stone,stone_axe,stone_brick_stairs,stone_hoe,stone_pickaxe,stone_shovel,stone_slab,stone_stairs,stone_sword
+chatlines=<Oracle> hi
