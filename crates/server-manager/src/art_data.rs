@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 
 /// `removed_by` of an operator's removal.
 pub const BY_OPERATOR: &str = "#server";
+/// `removed_by` of a file `art prune` moved to the trash (its owners may restore it).
+pub const BY_PRUNE: &str = "#prune";
+/// Days a file must be older than to be pruned unless another number is asked for (at least one), and how old the scan it stands on may be (seconds).
+pub const PRUNE_GRACE_DAYS: u32 = 7;
+pub const SCAN_MAX_AGE_SECS: u64 = DAY_SECS;
 pub const DAY_SECS: u64 = 86_400;
 /// The newest index version this build reads and writes.
 pub const INDEX_VERSION: u64 = 2;
@@ -391,6 +396,8 @@ pub enum Op {
     Ban { player: String, off: bool },
     SetPaintingFallback(Option<PaintingFb>),
     SetDiscFallback(Option<DiscFb>),
+    /// ART-MANAGE M5: moves the files no place uses (by the last scan) to the trash.
+    Prune { days: u32 },
 }
 
 fn lim_word(v: Option<u64>) -> String {
@@ -417,6 +424,7 @@ impl Op {
                 Some(PaintingFb::Vanilla) => "art fallback painting vanilla".to_string(),
                 Some(PaintingFb::Image(h)) => format!("art fallback painting image {h}"),
             },
+            Op::Prune { days } => format!("art prune {days} confirm"),
             Op::SetDiscFallback(f) => match f {
                 None => "art fallback disc default".to_string(),
                 Some(DiscFb::Silent) => "art fallback disc silent".to_string(),
@@ -493,6 +501,13 @@ impl Op {
                 store.edit_player(player, |e| e.uploads_off = *off)?;
                 Ok(if *off { format!("{player} may no longer upload.") } else { format!("{player} may upload again.") })
             }
+            Op::Prune { days } => {
+                let plan = store.prune_plan(*days, now)?;
+                for h in &plan.candidates {
+                    store.trash(h, BY_PRUNE, now)?;
+                }
+                Ok(format!("Moved {} unused file(s) to the trash.", plan.candidates.len()))
+            }
             Op::SetPaintingFallback(f) => {
                 if let Some(PaintingFb::Image(h)) = f {
                     store.require_live(h, Kind::Painting)?;
@@ -515,11 +530,99 @@ impl Op {
     }
 }
 
-/// The three files of a world's `custom_art` folder, read into memory.
+/// The places of one file that the last scan found (`uses.json`, written by the server's `art scan` / `mc_serve --art-scan`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileUses {
+    pub total: u32,
+    pub paintings: u32,
+    pub containers: u32,
+    pub entities: u32,
+    pub players: u32,
+    pub enders: u32,
+    pub examples: Vec<String>,
+}
+
+impl FileUses {
+    /// `1 painting, 2 in containers ...` for a hover text.
+    pub fn breakdown(&self) -> String {
+        let mut parts = Vec::new();
+        for (n, what) in [(self.paintings, "hanging"), (self.containers, "in containers"), (self.entities, "in item frames / dropped / minecarts"), (self.players, "in inventories"), (self.enders, "in ender chests")] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        parts.join(", ")
+    }
+}
+
+/// The last scan of a world.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Uses {
+    pub scanned_at: u64,
+    pub duration_ms: u64,
+    pub chunks: u64,
+    pub unreadable: u64,
+    pub players: u64,
+    pub files: BTreeMap<String, FileUses>,
+}
+
+impl Uses {
+    /// The places that use `hash` (0 for a file the scan did not meet).
+    pub fn count(&self, hash: &str) -> u32 {
+        self.files.get(hash).map_or(0, |f| f.total)
+    }
+
+    pub fn total_uses(&self) -> u64 {
+        self.files.values().map(|f| f.total as u64).sum()
+    }
+
+    /// Reads `<dir>/uses.json`; `None` when there is none, it is damaged or from a newer version (it is only ever shown, never written by the Manager).
+    pub fn load(dir: &Path) -> Option<Uses> {
+        let v: Value = serde_json::from_slice(&std::fs::read(dir.join("uses.json")).ok()?).ok()?;
+        if v.get("version")?.as_u64()? > 1 {
+            return None;
+        }
+        let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let mut u = Uses { scanned_at: v.get("scanned_at")?.as_u64()?, duration_ms: num(&v, "duration_ms"), chunks: num(&v, "chunks"), unreadable: num(&v, "unreadable"), players: num(&v, "players"), files: BTreeMap::new() };
+        for (h, f) in v.get("files")?.as_object()? {
+            if !valid_hash(h) {
+                continue;
+            }
+            u.files.insert(
+                h.clone(),
+                FileUses {
+                    total: num(f, "total").min(u32::MAX as u64) as u32,
+                    paintings: num(f, "paintings") as u32,
+                    containers: num(f, "containers") as u32,
+                    entities: num(f, "entities") as u32,
+                    players: num(f, "players") as u32,
+                    enders: num(f, "enders") as u32,
+                    examples: f.get("examples").and_then(Value::as_array).map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                },
+            );
+        }
+        Some(u)
+    }
+}
+
+/// What "Prune unreferenced" would move to the trash now (the same rules as the server's `art prune`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrunePlan {
+    pub grace_days: u32,
+    /// Hashes, oldest file first.
+    pub candidates: Vec<String>,
+    pub bytes: u64,
+    pub used: usize,
+    pub recent: usize,
+    pub protected: usize,
+}
+
+/// The three files of a world's `custom_art` folder, read into memory (and the scan result, when there is one).
 #[derive(Debug, Default)]
 pub struct Store {
     pub dir: PathBuf,
     pub files: BTreeMap<String, File>,
+    pub uses: Option<Uses>,
     /// Lower case name -> entry.
     pub players: BTreeMap<String, PlayerEntry>,
     pub fallbacks: Fallbacks,
@@ -608,12 +711,13 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(bad("fallbacks.json", e.to_string())),
         }
+        s.uses = Uses::load(dir);
         Ok(s)
     }
 
     /// A cheap fingerprint of the three files (modified time and length), to notice that the server rewrote one.
     pub fn signature(dir: &Path) -> Vec<(u128, u64)> {
-        ["index.json", "players.json", "fallbacks.json"]
+        ["index.json", "players.json", "fallbacks.json", "uses.json"]
             .iter()
             .map(|f| {
                 std::fs::metadata(dir.join(f))
@@ -692,6 +796,44 @@ impl Store {
             }
         }
         live
+    }
+
+    /// The files `art prune` would move to the trash at `now` (unix seconds): live, no use in the last scan, uploaded at least `grace_days` days ago (one day at least) and before
+    /// the scan began, not what a fallback or a "show instead" names. `Err` when there is no safe answer: no scan, a scan over a day old, a scan that could not read everything.
+    pub fn prune_plan(&self, grace_days: u32, now: u64) -> Result<PrunePlan, String> {
+        let uses = self.uses.as_ref().ok_or("There is no scan yet: scan for uses first.")?;
+        let age = now.saturating_sub(uses.scanned_at);
+        if age > SCAN_MAX_AGE_SECS {
+            return Err(format!("The last scan is {} hours old: scan again (pruning needs one from the last day).", age / 3600));
+        }
+        if uses.unreadable > 0 {
+            return Err(format!("The last scan could not read {} chunk(s) or player file(s), so its counts may miss uses: scan again.", uses.unreadable));
+        }
+        let grace = grace_days.max(1);
+        let mut keep: std::collections::HashSet<&str> = self.files.values().filter_map(|f| f.instead.as_deref()).collect();
+        if let Some(PaintingFb::Image(h)) = &self.fallbacks.painting {
+            keep.insert(h);
+        }
+        if let Some(DiscFb::Sound(h)) = &self.fallbacks.disc {
+            keep.insert(h);
+        }
+        let mut plan = PrunePlan { grace_days: grace, ..PrunePlan::default() };
+        let mut found: Vec<&File> = Vec::new();
+        for f in self.files.values().filter(|f| f.state == State::Live) {
+            if uses.count(&f.hash) > 0 {
+                plan.used += 1;
+            } else if keep.contains(f.hash.as_str()) {
+                plan.protected += 1;
+            } else if f.created.saturating_add(grace as u64 * DAY_SECS) > now || f.created >= uses.scanned_at {
+                plan.recent += 1;
+            } else {
+                found.push(f);
+            }
+        }
+        found.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.hash.cmp(&b.hash)));
+        plan.bytes = found.iter().map(|f| f.bytes).sum();
+        plan.candidates = found.into_iter().map(|f| f.hash.clone()).collect();
+        Ok(plan)
     }
 
     /// Live files of `kind` that can stand in for `f` ("Show instead"): the same size for a painting.
@@ -867,6 +1009,8 @@ pub enum ArtLine {
     Fallback { painting: String, disc: String, painting_hash: Option<String>, disc_record: Option<String>, disc_hash: Option<String> },
     /// `deleted`, `restored`, `purged`, `limit`, `ban`, `instead`, `fallback kind=..`: the answer to an action, in plain words.
     Done(String),
+    /// `[art] scan started|progress|done|failed ...` (ART-MANAGE M5): the phase and a line in plain words.
+    Scan { phase: String, note: String },
     /// `[art] saved`: a change reached the files.
     Saved,
     /// `[art] reloaded`
@@ -910,6 +1054,19 @@ pub fn parse_line(text: &str) -> Option<ArtLine> {
     Some(match word {
         "saved" => ArtLine::Saved,
         "reloaded" => ArtLine::Reloaded,
+        "scan" => {
+            let (phase, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+            let p = pairs(tail);
+            let g = |k: &str| p.get(k).copied().unwrap_or("?");
+            let note = match phase {
+                "started" => format!("Scan started: {} region files, {} loaded chunks.", g("regions"), g("loaded_chunks")),
+                "progress" => format!("Scanning: {} region files, {} chunks read ({} loaded chunks from memory).", g("regions"), g("chunks"), g("memory")),
+                "done" => format!("Scan done: {} files used in {} places, {} chunks, {} s{}.", g("files"), g("uses"), g("chunks"), g("seconds"), if g("unreadable") == "0" { String::new() } else { format!(", {} could not be read", g("unreadable")) }),
+                "failed" => format!("The scan failed: {}", tail.trim()),
+                _ => return None,
+            };
+            ArtLine::Scan { phase: phase.to_string(), note }
+        }
         "player" => {
             let used_n = |k: &str| used::<u32>(get(k)?);
             let used_b = |k: &str| used::<u64>(get(k)?);
@@ -983,6 +1140,7 @@ pub fn parse_line(text: &str) -> Option<ArtLine> {
         }
         "restored" => ArtLine::Done(format!("Restored {}.", short(get("hash")?))),
         "purged" => ArtLine::Done(format!("Purged {} file(s), {} bytes.", get("count")?, get("bytes")?)),
+        "pruned" => ArtLine::Done(format!("Moved {} unused file(s) to the trash.", get("files")?)),
         "limit" => ArtLine::Done(format!("Limit saved for {}.", get("name")?)),
         "ban" => ArtLine::Done(if get("uploads")? == "off" { format!("{} may no longer upload.", get("name")?) } else { format!("{} may upload again.", get("name")?) }),
         "instead" => ArtLine::Done(format!("Saved: {} shows instead of {}.", get("other").filter(|o| *o != "none").map(short).unwrap_or("the fallback"), short(get("hash")?))),
@@ -1265,5 +1423,112 @@ mod tests {
         assert_eq!((lp.count, ld.count), (Some(1000), Some(3)), "with ca-ops-unlimited off an operator has the normal limits");
         assert_eq!(PropsFile::parse(b"ca-quota-mb=16\n").get("ca-quota-mb"), Some("16"));
         assert_eq!(Defaults::from_props(&PropsFile::parse(b"ca-quota-mb=16\nca-discs-mb=64\n")).painting_bytes, 16 << 20);
+    }
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// The server's own `uses.json` writer: H1 is used in 2 places, the others nowhere.
+    fn write_uses(dir: &Path, scanned_at: u64, unreadable: u64) {
+        let mut u = mc_server::art_scan::Uses { scanned_at, unreadable, chunks: 12, players: 2, ..Default::default() };
+        u.record(H1, mc_server::art_scan::UseKind::Painting, || "overworld 1,2,3".into());
+        u.record(H1, mc_server::art_scan::UseKind::Player, || "player alice".into());
+        u.save(dir).unwrap();
+    }
+
+    #[test]
+    fn the_scan_lines_parse_into_plain_words() {
+        let Some(ArtLine::Scan { phase, note }) = parse_line("[art] scan started regions=3 loaded_chunks=121 players=1") else { panic!("a scan line") };
+        assert_eq!((phase.as_str(), note.as_str()), ("started", "Scan started: 3 region files, 121 loaded chunks."));
+        let Some(ArtLine::Scan { phase, note }) = parse_line("[art] scan progress regions=1/3 chunks=900 memory=32/121") else { panic!("a scan line") };
+        assert_eq!(phase, "progress");
+        assert!(note.contains("1/3 region files") && note.contains("900 chunks") && note.contains("32/121"), "{note}");
+        let Some(ArtLine::Scan { phase, note }) = parse_line("[art] scan done files=4 uses=11 chunks=5000 memory=121 players=2 unreadable=0 seconds=4.2") else { panic!("a scan line") };
+        assert_eq!(phase, "done");
+        assert_eq!(note, "Scan done: 4 files used in 11 places, 5000 chunks, 4.2 s.");
+        let Some(ArtLine::Scan { note, .. }) = parse_line("[art] scan done files=4 uses=11 chunks=5000 memory=0 players=2 unreadable=3 seconds=1.0") else { panic!("a scan line") };
+        assert!(note.ends_with(", 3 could not be read."), "{note}");
+        let Some(ArtLine::Scan { phase, note }) = parse_line("[art] scan failed could not write uses.json: disk full") else { panic!("a scan line") };
+        assert_eq!((phase.as_str(), note.as_str()), ("failed", "The scan failed: could not write uses.json: disk full"));
+        assert_eq!(parse_line("[art] scan whatever"), None);
+        assert!(matches!(parse_line("[art] pruned files=2 bytes=3000"), Some(ArtLine::Done(t)) if t.contains("2 unused")));
+        // the file line may carry the use count before the title
+        let Some(ArtLine::File(f)) = parse_line(&format!("[art] file hash={H1} kind=painting size=2x1 bytes=1 state=live created=1 owners=a uses=3 title=Big sunset")) else { panic!("a file line") };
+        assert_eq!(f.title, "Big sunset");
+    }
+
+    #[test]
+    fn the_scan_result_is_read_from_the_servers_file() {
+        let (_t, s) = fixture();
+        assert!(Store::load(&s.dir).unwrap().uses.is_none(), "no scan yet");
+        let before = Store::signature(&s.dir);
+        write_uses(&s.dir, NOW - 5, 0);
+        assert_ne!(Store::signature(&s.dir), before, "a new scan is noticed");
+        let u = Store::load(&s.dir).unwrap().uses.expect("the scan");
+        assert_eq!((u.scanned_at, u.chunks, u.players, u.unreadable), (NOW - 5, 12, 2, 0));
+        assert_eq!((u.count(H1), u.count(H2), u.total_uses()), (2, 0, 2));
+        let f = &u.files[H1];
+        assert_eq!((f.paintings, f.players, f.containers), (1, 1, 0));
+        assert_eq!(f.breakdown(), "1 hanging, 1 in inventories");
+        assert!(f.examples.contains(&"player alice".to_string()));
+        // damaged or newer: no scan, not an error
+        std::fs::write(s.dir.join("uses.json"), b"junk").unwrap();
+        assert!(Store::load(&s.dir).unwrap().uses.is_none());
+    }
+
+    #[test]
+    fn the_prune_plan_and_the_offline_prune_follow_the_servers_rules() {
+        use mc_server::art_net::{ArtConfig, ArtState};
+        let (_t1, mut mine) = fixture();
+        let (_t2, theirs) = fixture();
+        for d in [&mine.dir, &theirs.dir] {
+            write_uses(d, NOW - 5, 0);
+        }
+        mine.uses = Uses::load(&mine.dir);
+        // H1 is used; H2 and H3 are old and unused
+        let plan = mine.prune_plan(7, NOW).unwrap();
+        assert_eq!((plan.candidates.as_slice(), plan.bytes, plan.used, plan.recent, plan.protected, plan.grace_days), ([H2.to_string(), H3.to_string()].as_slice(), 2000, 1, 0, 0, 7));
+        // the server plans the same
+        let mut srv = ArtState::open(&theirs.dir, ArtConfig::default()).unwrap();
+        srv.clock = Some(NOW);
+        let sp = srv.prune_plan(7).unwrap();
+        assert_eq!(sp.candidates.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), plan.candidates.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!((sp.used, sp.recent, sp.protected, sp.bytes()), (plan.used, plan.recent, plan.protected, plan.bytes));
+        // the same action on both: the same index and the same files
+        assert_eq!(Op::Prune { days: 7 }.apply(&mut mine, NOW).unwrap(), "Moved 2 unused file(s) to the trash.");
+        assert_eq!(srv.prune(&sp).unwrap(), 2);
+        drop(srv);
+        let read = |d: &Path| serde_json::from_slice::<Value>(&std::fs::read(d.join("index.json")).unwrap()).unwrap();
+        assert_eq!(read(&mine.dir), read(&theirs.dir));
+        assert_eq!(mine.file(H2).unwrap().removed_by.as_deref(), Some(BY_PRUNE));
+        assert_eq!(mine.file(H1).unwrap().state, State::Live);
+        assert!(mine.dir.join("trash").join("22").join(format!("{H2}.png")).exists());
+        // the server reads the Manager's prune: its owners may restore
+        let again = mc_server::art_store::ArtStore::open(&mine.dir).unwrap();
+        assert_eq!(again.row(H3).unwrap().removed_by.as_deref(), Some(mc_server::art_store::BY_PRUNE));
+        assert_eq!(Op::Prune { days: 7 }.command(), "art prune 7 confirm");
+    }
+
+    #[test]
+    fn prune_refuses_without_a_fresh_complete_scan_and_keeps_what_is_named() {
+        let (_t, mut s) = fixture();
+        assert!(s.prune_plan(7, NOW).unwrap_err().contains("no scan"));
+        write_uses(&s.dir, NOW - DAY_SECS - 1, 0);
+        s.uses = Uses::load(&s.dir);
+        assert!(s.prune_plan(7, NOW).unwrap_err().contains("hours old"));
+        write_uses(&s.dir, NOW - 5, 4);
+        s.uses = Uses::load(&s.dir);
+        assert!(s.prune_plan(7, NOW).unwrap_err().contains("could not read 4"));
+        write_uses(&s.dir, NOW - 5, 0);
+        s.uses = Uses::load(&s.dir);
+        // a file uploaded in the last day is never pruned, whatever the grace
+        s.files.get_mut(H3).unwrap().created = NOW - 3600;
+        let plan = s.prune_plan(0, NOW).unwrap();
+        assert_eq!((plan.candidates.as_slice(), plan.recent, plan.grace_days), ([H2.to_string()].as_slice(), 1, 1));
+        // what a fallback or a "show instead" names stays
+        s.fallbacks.painting = Some(PaintingFb::Image(H2.into()));
+        let plan = s.prune_plan(7, NOW).unwrap();
+        assert_eq!((plan.candidates.len(), plan.protected), (0, 1));
+        assert!(Op::Prune { days: 7 }.apply(&mut s, NOW).unwrap().starts_with("Moved 0"));
+        assert!(matches!(s.file(H2).unwrap().state, State::Live));
     }
 }

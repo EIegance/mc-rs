@@ -57,6 +57,8 @@ pub mod art_admin;
 pub mod art_fallback;
 pub mod art_limits;
 pub mod art_net;
+pub mod art_prune;
+pub mod art_scan;
 pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
@@ -429,6 +431,8 @@ pub struct Net {
     pub voice_cfg: voice_net::VoiceConfig,
     /// CUSTOM-ART (A2, extension `ca-enabled`): the `MCRS|Art` store and transfers; disabled (every entry point returns at once) unless the host opened a store.
     pub art: art_net::ArtState,
+    /// ART-MANAGE M5: the uses scan that is running (`art scan`), and who asked for it.
+    pub art_scan: Option<(art_scan::LiveScan, commands::Source)>,
     /// CUSTOM-ART discs: the Custom Discs playing in jukebox, for the players who arrive mid-song (`disc_net`).
     pub discs: disc_net::Discs,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
@@ -627,6 +631,7 @@ impl Net {
             voice: None,
             voice_cfg: voice_net::VoiceConfig::default(),
             art: art_net::ArtState::disabled(),
+            art_scan: None,
             discs: Default::default(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
@@ -2033,6 +2038,8 @@ impl Server {
             net.voice_publish();
             net.art_tick();
             net.enter_dim(world, 0);
+            // (ART-MANAGE M5: a few loaded chunks of a running `art scan`; nothing without one)
+            net.art_scan_tick(world);
             net.player_manager_tick();
             #[cfg(feature = "perf-layer")]
             net.resolve_deferred();

@@ -31,6 +31,8 @@ pub enum Action {
     OpenWorldStudio,
     /// Switch to the Properties tab (the Uploads page links to the ca-* rows).
     OpenProperties,
+    /// ART-MANAGE M5: scan the stopped world (the folder name) for the places that use each art file (`mc_serve --art-scan`).
+    ArtScan(String),
 }
 
 // ------------------------------------------------------------------------------------------------ players

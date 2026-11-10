@@ -52,6 +52,7 @@ fn main() {
     let mut ops: Vec<String> = Vec::new();
     let mut allow_flight_arg = false;
     let mut upgrade_arg: Option<PathBuf> = None;
+    let mut art_scan_arg: Option<PathBuf> = None;
     let mut upgrade_preset = String::from("vanilla");
     let mut upgrade_range: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -75,10 +76,15 @@ fn main() {
             // WG-UPG: `--upgrade-world <world folder> [--preset <id>] [--range tall|<min_y>:<max_y>]` upgrades a closed world to the deep &
             // tall range (backup first) and exits; the Server Manager runs it
             "--upgrade-world" => upgrade_arg = Some(PathBuf::from(v())),
+            // ART-MANAGE M5: `--art-scan <world folder>` counts where each Custom Art file is used (writes custom_art/uses.json) and exits; the Server Manager runs it
+            "--art-scan" => art_scan_arg = Some(PathBuf::from(v())),
             "--preset" => upgrade_preset = v(),
             "--range" => upgrade_range = Some(v()),
             other => panic!("unknown option {other}"),
         }
+    }
+    if let Some(dir) = art_scan_arg {
+        std::process::exit(art_scan_command(&dir));
     }
     if let Some(dir) = upgrade_arg {
         std::process::exit(upgrade_world_command(&dir, &upgrade_preset, upgrade_range.as_deref()));
@@ -466,6 +472,31 @@ fn main() {
             eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
             last_warn = Some(now);
             next = now;
+        }
+    }
+}
+
+/// `--art-scan`: the exit code (0 = `custom_art/uses.json` written). The lines are what the Server Manager shows (the same `[art] scan ...` lines as the console command).
+fn art_scan_command(world: &std::path::Path) -> i32 {
+    use mc_server::art_scan as scan;
+    println!("[art] scan started regions={} loaded_chunks=0 players=0", scan::count_regions(world));
+    let mut last = std::time::Instant::now();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let uses = scan::scan_world(world, now, &mut |p| {
+        if last.elapsed() >= std::time::Duration::from_secs(scan::PROGRESS_SECS) {
+            last = std::time::Instant::now();
+            println!("[art] scan progress regions={}/{} chunks={} memory=0/0", p.regions_done, p.regions, p.chunks);
+        }
+    });
+    match uses.and_then(|u| u.save(&world.join("custom_art")).map(|()| u).map_err(|e| format!("could not write uses.json: {e}"))) {
+        Ok(u) => {
+            println!("{}", scan::done_line(&u));
+            0
+        }
+        Err(e) => {
+            println!("[art] scan failed {e}");
+            eprintln!("The scan failed: {e}");
+            1
         }
     }
 }
