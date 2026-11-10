@@ -36,7 +36,8 @@ fn key(entries: &[Entry]) -> Vec<(i32, i32)> {
 #[test]
 fn golden_lines_of_the_reference_model_are_reproduced_exactly() {
     // `python -I tools/scripts/ench_sim.py golden | grep '^ench '` (seed 164): 7 items x 5 offers x 200 rolls
-    let cfg = EnchConfig::default();
+    // the golden is the vanilla-model table: table.unbreaking-any off (its default is on)
+    let cfg = EnchConfig { table_unbreaking_any: false, ..EnchConfig::default() };
     let mut lines = GOLDEN.lines();
     let mut n = 0;
     for (name, id) in ITEMS {
@@ -208,7 +209,8 @@ fn level_30_diamond_pickaxe_matches_the_design_distribution() {
 #[test]
 fn beta_zero_has_the_vanilla_law() {
     // beta = 0 -> a uniform pick among i.i.d. vanilla outcomes: the law is vanilla's (different draws, same distribution)
-    let cfg = EnchConfig { bias_beta_max: 0.0, ..EnchConfig::default() };
+    // compares with the vanilla table, which has no table.unbreaking-any (its default is on): off here
+    let cfg = EnchConfig { bias_beta_max: 0.0, table_unbreaking_any: false, ..EnchConfig::default() };
     let n = 60_000usize;
     for (item, offer) in [(278, 30), (276, 30), (311, 30), (261, 15)] {
         let ext = tally(&cfg, item, offer, n, 31, false);
@@ -293,4 +295,30 @@ fn bonus_draw_order() {
     assert_eq!(bonus_roll(&off, &a, &one).1, 0);
     let always = EnchConfig { bonus_plus1: 0, bonus_plus2: 10_000, ..EnchConfig::default() };
     assert_eq!(bonus_roll(&always, &fresh(1), &one).0[0].level, 7);
+}
+
+#[test]
+fn unbreaking_rolls_at_the_table_on_non_tools_by_default() {
+    // table.unbreaking-any defaults on: a sword, a chestplate and a bow can all get Unbreaking (34) from the table.
+    // With the option off (the 1.6.4 table) none of them can.
+    let on = EnchConfig::default();
+    assert!(on.table_unbreaking_any);
+    let off = EnchConfig { table_unbreaking_any: false, ..EnchConfig::default() };
+    for (name, id) in [("diamond_sword", 276), ("diamond_chestplate", 311), ("bow", 261)] {
+        let mut seen_on = false;
+        let mut seen_off = false;
+        for offer in [5, 15, 22, 30] {
+            let random = JavaRandom::new(7 * 1000 + i64::from(id) * 31 + i64::from(offer));
+            for _ in 0..400 {
+                if generate(&on, &random, id, offer).iter().flatten().any(|x| x.id == 34) {
+                    seen_on = true;
+                }
+                if generate(&off, &random, id, offer).iter().flatten().any(|x| x.id == 34) {
+                    seen_off = true;
+                }
+            }
+        }
+        assert!(seen_on, "{name}: Unbreaking should roll at the table with the default");
+        assert!(!seen_off, "{name}: Unbreaking must not roll at the table with table.unbreaking-any=false");
+    }
 }
