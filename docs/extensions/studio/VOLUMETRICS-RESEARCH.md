@@ -215,3 +215,5 @@ size. The Wronski PDF and the Frostbite page did not load as text.
 5. Temporal smoothing: **"whichever gives the best look"** - choose by side-by-side shots in ATM-8, keep a "no temporal" option.
 6. Deep fog with the volume tier: **dark, lit by the game's light** (torches / lava glow through it); void dust stays.
 7. Fog pockets: **yes, up to 8 per profile, off by default** for biomes not made for them (a profile turns them on).
+8. Update (user, same day): **all graphics features are off by default**; atmosphere, volumes and light shafts start off, and once
+   turned on their quality is Auto (micro-bench). Supersedes the "default on discrete GPUs" in decision 4.
