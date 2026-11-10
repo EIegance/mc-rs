@@ -1,0 +1,18 @@
+# ILLUM-EDGES: an Illumination III helmet's cone (probe) lighting the nearby stairs, fences and leaves of the village of seed 60 at night, the camera turned to
+# yaw 48 (the frames a, b, c are the same view turned 18 degrees at a time). `rustonly=1`: no original to compare with.
+golden=sg_village
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_DYN_PROBE=cone:3
+seed=60
+x=179.5
+y=71.62
+z=0.5
+yaw=48
+pitch=10
+time=18000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0
