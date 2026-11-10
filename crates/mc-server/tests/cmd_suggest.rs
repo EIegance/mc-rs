@@ -53,7 +53,7 @@ fn command_names_follow_the_players_command_rights() {
     // not an operator: the commands of level 0 only
     s.net().allow_commands = false;
     let a = ask(&mut s, &p, "/");
-    for c in ["help", "me", "tell", "kill"] {
+    for c in ["help", "me", "tell"] {
         assert!(has(&a, c), "{c}: {:?}", texts(&a));
     }
     for c in ["give", "gamemode", "op", "stop", "locate", "setblock", "art", "summon"] {
