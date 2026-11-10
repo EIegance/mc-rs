@@ -78,6 +78,8 @@ fn now_ns() -> u64 {
 
 /// Turns the accounting on or off (the client: the flight recorder is on).
 pub fn set_enabled(on: bool) {
+    // (the clock's zero is before any wait it will measure)
+    EPOCH.get_or_init(Instant::now);
     ENABLED.store(on, Ordering::Relaxed);
 }
 
