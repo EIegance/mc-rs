@@ -155,7 +155,7 @@ def start_client(a, game, script, tag, rd, lod):
     cmd = [str(client), "--jar", str(jar), "--gameDir", str(game), "--username", "Bench", "--no-tips", "--width", "854", "--height", "480", "--do", "@" + str(sc),
            "--connect", f"127.0.0.1:{PORT}"]
     env = dict(os.environ, MC_NO_FOCUS="1", MC_AUTO_RESPAWN="1", MC_SCRIPT_DEAD_OK="1", MC_GFX_RENDERER="vulkan", MC_GFX_RENDER_DISTANCE=str(rd), MC_LOD_LOG="1",
-               MC_OPT_LOD="on" if lod else "off", MC_OPT_LOD_DISTANCE=str(a.lod_distance), MC_OPT_LOD_CACHE_MB="1024")
+               MC_OPT_LOD="on" if lod else "off", MC_OPT_LOD_DISTANCE=str(getattr(a, "lod_distance", 40)), MC_OPT_LOD_CACHE_MB="1024")
     lf = open(game.parent / f"{tag}.client.out", "w", encoding="utf-8")
     return bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT), lf
 
