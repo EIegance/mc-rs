@@ -3046,6 +3046,11 @@ impl App {
             } else {
                 eprintln!("[client] screenshot saved: {}", path.display());
             }
+            // (LOD-LOOK: a picture named `name@10.png` is taken in debug view 10 of the distant terrain; the view is switched as the shot before it is saved, and back after it)
+            #[cfg(feature = "vulkan")]
+            if let Some(n) = self.shot_plan.front().and_then(|(_, p)| p.file_stem()?.to_str()?.rsplit_once('@')?.1.parse::<u32>().ok()) {
+                render_vk::lod::set_debug_view(n);
+            }
         }
         if phase_log::enabled() {
             let screen = self.stack.last().map_or("game", |s| if s.is_downloading_terrain() { "download" } else { "screen" });

@@ -9,11 +9,11 @@
 
     python -I tools/scripts/lod_look_shots.py gen    --exe mc-client.exe                    (the bench world of lod_seam_shots.py / chunk_insert_bench.py, once)
     python -I tools/scripts/lod_look_shots.py shots  --exe mc-client.exe --slice lk0-base [--tag base] [--scenes S,E,N,W] [--n 4] [--view 32]
-                                                     [--levels 1,2,3 --level-scenes E] [--diag 3,8,9,1 --diag-scenes E] [--pans --pan-scene E] [--size 1920x1080] [--warm 900]
+                                                     [--levels 1,2,3 --level-scenes E] [--diag 3,8,9,1 --diag-scenes E] [--pans --pan-scene E] [--size 1920x1080] [--warm 2000]
     python -I tools/scripts/lod_look_shots.py report --slice lk0-base [--scenes ...]         (numbers again from the pictures)
     python -I tools/scripts/lod_look_shots.py selftest                                       (the metrics on synthetic pictures)
 
-Output `U:/mcwt/reports/lod-look/<slice>/`: `<scene>-{T,T2,L,M}.png`, `<scene>-sheet.png` (T | L | heat |L - T| x 8, half size), the sweep / diagnosis pictures,
+Output `U:/mcwt/reports/lod-look/<slice>/`: `<scene>-{L,M@10,D<n>@<n>}.png` (one run a scene), `<scene>-sheet.png` (T | L | heat |L - T| x 8, half size), the sweep / diagnosis pictures,
 `numbers.txt`. T and T2 do not depend on the build: they are kept in `lod-look/truth/` and reused (`--retake-truth` makes them again). The game runs through
 bgproc (no focus, no cursor); `--tag` names the game folder (the distant-terrain cache of a game folder is kept between runs and the cache format differs
 between builds: a build of another format needs its own tag). The scenes are cameras round the spawn of the bench world (a compass direction each, 100 blocks up).
@@ -87,7 +87,7 @@ def take(a, tag, variant, scene, file, lod, n, env_extra=None):
 
 def paths(a, scene):
     t = ROOT / "truth"
-    return {"T": t / f"{scene}-rd{a.view}-T.png", "T2": t / f"{scene}-rd{a.view}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M.png"}
+    return {"T": t / f"{scene}-rd{a.view}-w{a.warm}-T.png", "T2": t / f"{scene}-rd{a.view}-w{a.warm}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M@10.png"}
 
 
 def sheet(p, out):
@@ -119,7 +119,7 @@ def measure_scene(a, scene, lines):
             rk = lm.measure(T, lm.Img.load(f), M, None, codes)
             lines.append(lm.format_scene(f"{scene} level sweep: finest level forced to {k}", rk))
     for k in a.diag_list if scene in a.diag_scenes_list else []:
-        f = a.out / f"{scene}-D{k}.png"
+        f = a.out / f"{scene}-D{k}@{k}.png"
         if f.exists() and k in ("8", "9"):
             im = lm.Img.load(f)
             runs = lm.streaks(im, codes)
@@ -154,14 +154,17 @@ def shots(a):
         for v in ("T", "T2"):
             if a.retake_truth or not p[v].exists():
                 take(a, a.tag, v, scene, p[v], False, a.n)
-        take(a, a.tag, "L", scene, p["L"], True, a.n)
-        take(a, a.tag, "M", scene, p["M"], True, a.n, {"MC_LOD_DEBUG": "10"})
+        # one run takes the normal picture and the mask / diagnosis pictures: the distant terrain streams in while the camera stands, so pictures of
+        # separate runs would not show the same columns (`name@n.png` switches the debug view to n for that picture, see main.rs)
+        diag = a.diag_list if scene in a.diag_scenes_list else []
+        seq = [(a.warm - 10, str(p["L"]))] + [(a.warm - 6 + 4 * i, str(f)) for i, f in enumerate([p["M"]] + [a.out / f"{scene}-D{k}@{k}.png" for k in diag])]
+        for _, f in seq:
+            Path(f).unlink(missing_ok=True)
+        run(a, a.tag, "L", scene, seq, True, a.n)
+        print(f"  L+M+diag {scene}: {sum(Path(f).exists() for _, f in seq)} of {len(seq)} pictures", flush=True)
         if scene in a.level_scenes_list:
             for k in a.levels_list:
                 take(a, a.tag, f"L{k}", scene, a.out / f"{scene}-L{k}.png", True, a.n, {"MC_LOD_DEBUG_LEVEL": k})
-        if scene in a.diag_scenes_list:
-            for k in a.diag_list:
-                take(a, a.tag, f"D{k}", scene, a.out / f"{scene}-D{k}.png", True, a.n, {"MC_LOD_DEBUG": k})
         if a.pans and scene == a.pan_scene:
             pan(a, scene)
         measure_scene(a, scene, lines)
@@ -209,7 +212,7 @@ def main():
         r.add_argument("--pans", action="store_true")
         r.add_argument("--pan-scene", default="E")
         r.add_argument("--retake-truth", action="store_true")
-        r.add_argument("--warm", type=int, default=900)
+        r.add_argument("--warm", type=int, default=2000)
         r.add_argument("--size", default="1920x1080")
         r.add_argument("--timeout", type=int, default=1800)
     sub.add_parser("selftest")

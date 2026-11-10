@@ -254,8 +254,17 @@ fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
 /// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG=n` draws the distant terrain as a debug view (`lod.wgsl`: 1 level colour, 2 light only, 3 face id, 4 quad
 /// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 10 class and distance band for the metrics). Unset: 0, the normal picture.
 pub fn debug_view() -> u32 {
-    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("MC_LOD_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+    debug_cell().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Switches the debug view while the game runs (the shot script's `file@n.png`: a picture of the normal view and one of view n from the same run).
+pub fn set_debug_view(n: u32) {
+    debug_cell().store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn debug_cell() -> &'static std::sync::atomic::AtomicU32 {
+    static V: std::sync::OnceLock<std::sync::atomic::AtomicU32> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::sync::atomic::AtomicU32::new(std::env::var("MC_LOD_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)))
 }
 
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
