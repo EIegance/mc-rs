@@ -414,9 +414,12 @@ pub fn dimensions(world: &Path) -> Vec<(i32, PathBuf)> {
     dims
 }
 
+/// The `r.X.Z.mca` files of one region folder: `(rx, rz, path)`.
+type RegionList = Vec<(i32, i32, PathBuf)>;
+
 /// The `r.X.Z.mca` files of a region folder, sorted.
-fn region_files(dir: &Path) -> Vec<(i32, i32, PathBuf)> {
-    let mut v: Vec<(i32, i32, PathBuf)> = std::fs::read_dir(dir)
+fn region_files(dir: &Path) -> RegionList {
+    let mut v: RegionList = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| {
@@ -452,7 +455,7 @@ pub struct Progress {
 
 /// The files pass: every region file, then the player files. `bad` gets the chunks that could not be read (`(dimension, cx, cz)`), to be read again.
 pub fn scan_files(plan: &Plan, out: &mut Uses, bad: &mut Vec<(i32, i32, i32)>, progress: &mut dyn FnMut(&Progress)) {
-    let dims: Vec<(i32, Vec<(i32, i32, PathBuf)>)> = dimensions(&plan.world).into_iter().map(|(d, dir)| (d, region_files(&dir))).collect();
+    let dims: Vec<(i32, RegionList)> = dimensions(&plan.world).into_iter().map(|(d, dir)| (d, region_files(&dir))).collect();
     let mut p = Progress { regions: dims.iter().map(|(_, r)| r.len()).sum(), ..Progress::default() };
     progress(&p);
     for (dim, regions) in &dims {
