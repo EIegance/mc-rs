@@ -2,10 +2,13 @@
 //! frames, the vanilla buttons, text field and font; ART-UI-VANILLA: the player's inventory and hotbar are vanilla's own, `super::art_panel`), top to bottom:
 //!
 //! - the disc to write on at (9, 17), the title field between, the written disc at the right;
-//! - "Choose...", "Preview" and "Write" (y 38): the system's file picker (the file is read on a worker thread, `crate::custom_disc`), the chosen range played
-//!   locally, and the write (the range is cut on this PC, converted and uploaded);
-//! - the waveform of the file (y 58): the selected range lit, the rest dim; the two handles are dragged (or a click moves the nearer one); the range never
-//!   exceeds the server's longest disc (`mc_disc_audio::move_start` / `move_end`); under it one text line (the range and its length, or what the lathe is doing);
+//! - "Choose...", "Preview" and "Write" (y 38): the system's file picker (a sound or a video file; its sound is read on a worker thread, `crate::custom_disc`;
+//!   while that runs the button says "Cancel"), the chosen range played locally, and the write (the range is cut on this PC, converted, made smaller when it is
+//!   over the server's size limit, and uploaded);
+//! - the waveform of the file (y 58): the selected range lit, the rest dim; the two handles are dragged, and the lit window itself slides when it is dragged
+//!   by its middle (LATHE-VIDEO: a file longer than the longest disc shows its whole length and the window of the allowed length); the range never
+//!   exceeds the server's longest disc (`mc_disc_audio::move_start` / `move_end` / `move_window`); under it one text line (the range and its length, or what the
+//!   lathe is doing, or "Compressed to fit");
 //! - the disc colour builder (y 96): the twelve vanilla record labels as small discs (`crate::disc_texture`, each drawn in the chosen colours, the chosen one
 //!   framed in white), and the two colours A and B from the sixteen dyes; the Custom Disc item is drawn with them everywhere.
 //!
@@ -88,6 +91,21 @@ pub fn x_of(t: f64, length: f64) -> i32 {
 pub enum Handle {
     Start,
     End,
+    /// The lit window between the handles: dragging it slides both.
+    Body,
+}
+
+/// How near an edge (px) a press still takes that handle and not the window.
+const EDGE_GRIP: i32 = 4;
+
+/// What a press at panel x `x` takes: the window when it is inside it and clear of both edges, else the nearer handle.
+pub fn grab(range: (f64, f64), x: i32, length: f64) -> Handle {
+    let (a, b) = (x_of(range.0, length), x_of(range.1, length));
+    if x > a + EDGE_GRIP && x < b - EDGE_GRIP {
+        Handle::Body
+    } else {
+        nearest_handle(range, x, length)
+    }
 }
 
 pub fn nearest_handle(range: (f64, f64), x: i32, length: f64) -> Handle {
@@ -113,6 +131,8 @@ pub struct State {
     pub look: DiscLook,
     /// The handle being dragged.
     drag: Option<Handle>,
+    /// While the window is dragged: how far into it (seconds) the press was.
+    grab_offset: f64,
     /// The "My Art" button (ART-MANAGE M3) and whether it was pressed (the container screen opens the list).
     my_art: Button,
     open_my_art: bool,
@@ -145,6 +165,7 @@ impl State {
             titled_from,
             look,
             drag: None,
+            grab_offset: 0.0,
             my_art: Button::sized(MY_ART, x + WIDTH - 62, y + 3, 54, 12, "My Art"),
             open_my_art: false,
             cols: Vec::new(),
@@ -165,8 +186,9 @@ impl State {
         };
         custom_disc::lathe_output(output.as_ref());
         custom_disc::preview_tick();
-        let (can_pick, loaded, previewing, file, source_id) = custom_disc::lathe(|l| (l.can_pick(), l.source.is_some(), l.preview, l.file_name.clone(), l.source_id));
-        self.choose.active = can_pick;
+        let (can_pick, working, loaded, previewing, file, source_id) = custom_disc::lathe(|l| (l.can_pick(), l.working(), l.source.is_some(), l.preview, l.file_name.clone(), l.source_id));
+        self.choose.active = can_pick || working;
+        self.choose.message = if working { "Cancel".into() } else { "Choose...".into() };
         self.preview.active = loaded && (can_pick || previewing);
         self.preview.message = if previewing { "Stop".into() } else { "Preview".into() };
         self.write.active = loaded && can_pick && input_ok && output.is_none();
@@ -192,7 +214,12 @@ impl State {
         }
         if self.choose.mouse_clicked(ctx, mouse_x, mouse_y) {
             crate::sound::click();
-            custom_disc::pick_file();
+            // (while the file is read or the disc made, the button stops that)
+            if custom_disc::lathe(|l| l.working()) {
+                custom_disc::lathe(|l| l.cancel());
+            } else {
+                custom_disc::pick_file();
+            }
             return true;
         }
         if self.preview.mouse_clicked(ctx, mouse_x, mouse_y) {
@@ -209,16 +236,17 @@ impl State {
         let (px, py) = (mouse_x - self.origin.0, mouse_y - self.origin.1);
         // the waveform: the nearer handle follows the press
         if (WAVE.0..WAVE.0 + WAVE.2).contains(&px) && (WAVE.1..WAVE.1 + WAVE.3).contains(&py) {
-            let h = custom_disc::lathe(|l| {
+            let grabbed = custom_disc::lathe(|l| {
                 let s = l.source.as_ref()?;
                 if !l.can_pick() {
                     return None;
                 }
-                let h = nearest_handle(l.range, px, s.wave.length);
-                Some(h)
+                let h = grab(l.range, px, s.wave.length);
+                Some((h, time_at(px, s.wave.length) - l.range.0))
             });
-            if let Some(h) = h {
+            if let Some((h, offset)) = grabbed {
                 self.drag = Some(h);
+                self.grab_offset = offset;
                 self.dragged(mouse_x);
             }
             return true;
@@ -245,12 +273,14 @@ impl State {
     pub fn dragged(&mut self, mouse_x: i32) {
         let Some(h) = self.drag else { return };
         let px = mouse_x - self.origin.0;
+        let offset = self.grab_offset;
         custom_disc::lathe(|l| {
             let Some(length) = l.source.as_ref().map(|s| s.wave.length) else { return };
             let t = time_at(px, length);
             match h {
                 Handle::Start => l.set_start(t),
                 Handle::End => l.set_end(t),
+                Handle::Body => l.set_window(t - offset),
             }
         });
     }
@@ -379,17 +409,21 @@ pub fn render_labels(ctx: &mut Ctx, title: &str, state: Option<&State>, mouse_x:
     if state.is_some_and(|s| s.field.text().is_empty() && !s.field.is_focused()) {
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, "Title", 37, 23, 0x707070, false);
     }
-    let (range, loaded, max, ready, line, error) = custom_disc::lathe(|l| {
+    let (range, loaded, max, ready, line, error, note, hint) = custom_disc::lathe(|l| {
         let (line, error) = l.line();
-        (l.range, l.source.is_some(), l.options().max_secs, matches!(l.status, custom_disc::Status::Ready), line, error)
+        (l.range, l.source.is_some(), l.options().max_secs, matches!(l.status, custom_disc::Status::Ready), line, error, l.compressed_note(), l.hint_section)
     });
     let right_edge = WAVE.0 + WAVE.2;
     let hovered = state.and_then(|s| s.hovered(mouse_x, mouse_y));
     if let (Some(h), true) = (hovered.as_ref(), !error) {
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, h, 8, TEXT_Y, 4210752, false);
     } else if loaded && ready {
-        // the range and its length against the longest disc
-        let left = format!("{} - {}", mc_disc_audio::mmss_tenths(range.0), mc_disc_audio::mmss_tenths(range.1));
+        // the range and its length against the longest disc (or: the disc was made smaller to fit; or: the file is longer than a disc, drag the window)
+        let left = match (note, hint) {
+            (Some(n), _) => n,
+            (None, true) => "Drag to choose a part".to_string(),
+            _ => format!("{} - {}", mc_disc_audio::mmss_tenths(range.0), mc_disc_audio::mmss_tenths(range.1)),
+        };
         ctx.font.draw(&mut ctx.res, &mut ctx.tess, &left, 8, TEXT_Y, 4210752, false);
         let right = format!("{} / {}", mc_disc_audio::mmss_tenths(range.1 - range.0), mc_disc_audio::mmss(max));
         let w = ctx.font.width(&right);
@@ -446,6 +480,25 @@ mod tests {
         let x = x_of(60.0, len);
         assert_eq!(nearest_handle(same, x - 4, len), Handle::Start);
         assert_eq!(nearest_handle(same, x + 4, len), Handle::End);
+    }
+
+    #[test]
+    fn a_press_in_the_middle_of_the_window_slides_it_and_one_at_an_edge_takes_the_handle() {
+        let len = 1000.0;
+        let range = (100.0, 460.0);
+        let (a, b) = (x_of(100.0, len), x_of(460.0, len));
+        assert_eq!(grab(range, (a + b) / 2, len), Handle::Body);
+        assert_eq!(grab(range, a + EDGE_GRIP + 1, len), Handle::Body);
+        assert_eq!(grab(range, b - EDGE_GRIP - 1, len), Handle::Body);
+        assert_eq!(grab(range, a + EDGE_GRIP, len), Handle::Start);
+        assert_eq!(grab(range, a + 1, len), Handle::Start);
+        assert_eq!(grab(range, a - 20, len), Handle::Start);
+        assert_eq!(grab(range, b - EDGE_GRIP, len), Handle::End);
+        assert_eq!(grab(range, b + 20, len), Handle::End);
+        // a window narrower than the two grips has no middle
+        let thin = (500.0, 502.0);
+        let x = x_of(501.0, len);
+        assert_ne!(grab(thin, x, len), Handle::Body);
     }
 
     #[test]

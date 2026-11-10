@@ -7,6 +7,13 @@
 //! than +12 dB, the peak kept under -1 dBFS), a 2 s fade-out when the sound was cut at the limit, and Vorbis encoding (libvorbis aoTuV, quality 0.4: about 1 MB a
 //! minute in stereo; a file over the byte limit is encoded again at quality 0, then refused). Everything is deterministic: the same input gives the same bytes.
 
+mod demux;
+mod fit;
+
+pub use demux::{is_video_ext, Hooks, MAX_VIDEO_BYTES, VIDEO_EXTS};
+pub use fit::{describe, fit_to_size, ladder, to_mono, Fitted, Step};
+
+use demux::Block;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU8};
 use std::path::Path;
@@ -54,8 +61,14 @@ pub enum AudioError {
     Unsupported(String),
     /// No sound in it.
     Empty,
-    /// The encoded disc is over the byte limit even at the lowest quality.
+    /// A video (or other container) with no sound track.
+    NoAudioTrack,
+    /// The sound is in a codec that nothing here decodes (the name).
+    Codec(String),
+    /// The encoded disc is over the byte limit even at the lowest quality and in mono.
     TooBig(usize),
+    /// The player cancelled.
+    Cancelled,
     /// The encoder failed.
     Encode(String),
 }
@@ -65,9 +78,12 @@ impl fmt::Display for AudioError {
         match self {
             AudioError::Io(e) => write!(f, "cannot read the file ({e})"),
             AudioError::InputTooBig => write!(f, "the file is over 200 MB"),
-            AudioError::Unsupported(_) => write!(f, "not a sound file the Disc Lathe can read"),
+            AudioError::Unsupported(_) => write!(f, "not a sound or video file the Disc Lathe can read"),
             AudioError::Empty => write!(f, "the file has no sound"),
-            AudioError::TooBig(n) => write!(f, "the disc would be {:.1} MB, over the server's limit", *n as f64 / (1 << 20) as f64),
+            AudioError::NoAudioTrack => write!(f, "the video has no sound track the Disc Lathe can read"),
+            AudioError::Codec(c) => write!(f, "cannot read this sound format ({c})"),
+            AudioError::TooBig(n) => write!(f, "the disc would be {:.1} MB even compressed, over the server's limit: choose a shorter part", *n as f64 / (1 << 20) as f64),
+            AudioError::Cancelled => write!(f, "cancelled"),
             AudioError::Encode(e) => write!(f, "encoding failed ({e})"),
         }
     }
@@ -112,6 +128,10 @@ pub struct Disc {
     pub cut: bool,
     /// The gain normalisation applied, dB.
     pub gain_db: f64,
+    /// How it was encoded.
+    pub step: Step,
+    /// It was made smaller than the wanted quality to fit the byte limit (lower quality, then mono).
+    pub compressed: bool,
 }
 
 /// Progress of [`process`], for the screen.
@@ -123,31 +143,42 @@ pub enum Stage {
     Encoding,
 }
 
-/// The whole pipeline over a file on disk (the extension is the decoder's hint).
+/// The whole pipeline over a file on disk (the extension is the decoder's hint; a video file's sound is used).
 pub fn process_file(path: &Path, opts: &Options, progress: &mut dyn FnMut(Stage)) -> Result<Disc, AudioError> {
     let (file, ext) = open_input(path)?;
-    progress(Stage::Decoding);
-    let pcm = decode(Box::new(file), ext.as_deref(), opts.max_secs)?;
-    finish(pcm, opts, None, progress)
+    demux::quiet(progress, |h| {
+        (h.stage)(Stage::Decoding);
+        let pcm = decode_part(Box::new(file), ext.as_deref(), 0, opts.max_secs, h)?;
+        finish(pcm, opts, None, h)
+    })
 }
 
 fn open_input(path: &Path) -> Result<(std::fs::File, Option<String>), AudioError> {
     let len = std::fs::metadata(path).map_err(|e| AudioError::Io(e.to_string()))?.len();
-    if len > MAX_INPUT_BYTES {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    // (a video's picture is skipped, not read into memory: it may be a film)
+    if len > if is_video_ext(ext.as_deref()) { MAX_VIDEO_BYTES } else { MAX_INPUT_BYTES } {
         return Err(AudioError::InputTooBig);
     }
     let file = std::fs::File::open(path).map_err(|e| AudioError::Io(e.to_string()))?;
-    Ok((file, path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)))
+    Ok((file, ext))
 }
 
 /// LATHE-UI: the pipeline over the part `start..end` (seconds of the file) of a file on disk. Only the part is resampled, levelled and encoded (the decoder reads
 /// up to `end`); a part longer than `opts.max_secs` is cut there with the usual fade-out, and a part that begins or ends inside the sound gets a 10 ms fade at that
 /// edge (no click).
 pub fn process_file_range(path: &Path, opts: &Options, range: (f64, f64), progress: &mut dyn FnMut(Stage)) -> Result<Disc, AudioError> {
+    demux::quiet(progress, |h| process_file_range_with(path, opts, range, h))
+}
+
+/// [`process_file_range`] with a progress and a cancel (LATHE-VIDEO: it runs on a worker thread of the screen).
+pub fn process_file_range_with(path: &Path, opts: &Options, range: (f64, f64), hooks: &mut Hooks) -> Result<Disc, AudioError> {
     let (file, ext) = open_input(path)?;
-    progress(Stage::Decoding);
-    let pcm = decode(Box::new(file), ext.as_deref(), range_decode_secs(range))?;
-    finish(pcm, opts, Some(range), progress)
+    (hooks.stage)(Stage::Decoding);
+    let (skip, take) = range_decode_secs(range);
+    let pcm = decode_part(Box::new(file), ext.as_deref(), skip, take, hooks)?;
+    // (the part before `skip` was not kept: the range counts from there)
+    finish(pcm, opts, Some((range.0 - skip as f64, range.1 - skip as f64)), hooks)
 }
 
 /// [`process_file_range`] over bytes in memory.
@@ -155,14 +186,21 @@ pub fn process_range(bytes: Vec<u8>, ext: Option<&str>, opts: &Options, range: (
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(AudioError::InputTooBig);
     }
-    progress(Stage::Decoding);
-    let pcm = decode(Box::new(std::io::Cursor::new(bytes)), ext, range_decode_secs(range))?;
-    finish(pcm, opts, Some(range), progress)
+    demux::quiet(progress, |h| {
+        (h.stage)(Stage::Decoding);
+        let (skip, take) = range_decode_secs(range);
+        let pcm = decode_part(Box::new(std::io::Cursor::new(bytes)), ext, skip, take, h)?;
+        finish(pcm, opts, Some((range.0 - skip as f64, range.1 - skip as f64)), h)
+    })
 }
 
-/// How many seconds of the file the decoder reads for a range ending at `range.1` (a second more than the end: the resampler's context and the "sound goes on" test).
-fn range_decode_secs(range: (f64, f64)) -> u32 {
-    (range.1.max(0.0).ceil() as u32).saturating_add(1).clamp(1, ANALYSE_MAX_SECS + 1)
+/// What the decoder keeps for a range `start..end`: `(skip, take)`, the whole seconds before the range that are dropped (all but one second of lead-in, so
+/// a long file's late part is not held in memory) and the seconds kept from there (to a second past the end: the resampler's context and the "sound goes on"
+/// test).
+fn range_decode_secs(range: (f64, f64)) -> (u32, u32) {
+    let end = (range.1.max(0.0).ceil() as u32).saturating_add(1).clamp(1, ANALYSE_MAX_SECS + 1);
+    let skip = (range.0.max(0.0).floor() as u32).saturating_sub(1).min(end - 1);
+    (skip, end - skip)
 }
 
 /// The edge fade of a crop, seconds.
@@ -173,12 +211,14 @@ pub fn process(bytes: Vec<u8>, ext: Option<&str>, opts: &Options, progress: &mut
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(AudioError::InputTooBig);
     }
-    progress(Stage::Decoding);
-    let pcm = decode(Box::new(std::io::Cursor::new(bytes)), ext, opts.max_secs)?;
-    finish(pcm, opts, None, progress)
+    demux::quiet(progress, |h| {
+        (h.stage)(Stage::Decoding);
+        let pcm = decode_part(Box::new(std::io::Cursor::new(bytes)), ext, 0, opts.max_secs, h)?;
+        finish(pcm, opts, None, h)
+    })
 }
 
-fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, progress: &mut dyn FnMut(Stage)) -> Result<Disc, AudioError> {
+fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, hooks: &mut Hooks) -> Result<Disc, AudioError> {
     if pcm.frames() == 0 {
         return Err(AudioError::Empty);
     }
@@ -190,6 +230,7 @@ fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, progress: &mut
         let total = pcm.frames();
         let a = ((start.max(0.0) * pcm.rate as f64).floor() as usize).min(total.saturating_sub(1));
         let b = ((end.max(0.0) * pcm.rate as f64).ceil() as usize).clamp(a + 1, total);
+        // (a part that starts at the file's very start has nothing before it; one cut out of a dropped lead-in always has)
         fade_in = a > 0;
         fade_end = b < total;
         over = (b - a) as f64 / pcm.rate as f64 > opts.max_secs as f64;
@@ -199,7 +240,7 @@ fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, progress: &mut
         }
         cut = false;
     }
-    progress(Stage::Resampling);
+    (hooks.stage)(Stage::Resampling);
     let mut chans = downmix(pcm.channels);
     if pcm.rate != RATE {
         chans = chans.iter().map(|c| resample(c, pcm.rate, RATE)).collect();
@@ -211,6 +252,9 @@ fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, progress: &mut
     }
     if chans[0].is_empty() {
         return Err(AudioError::Empty);
+    }
+    if (hooks.cancelled)() {
+        return Err(AudioError::Cancelled);
     }
     if over {
         cut = true;
@@ -224,32 +268,59 @@ fn finish(mut pcm: Pcm, opts: &Options, crop: Option<(f64, f64)>, progress: &mut
     } else if fade_end {
         fade_out(&mut chans, edge);
     }
-    progress(Stage::Normalising);
+    (hooks.stage)(Stage::Normalising);
     let gain_db = if opts.normalise { normalise(&mut chans, RATE) } else { 0.0 };
     clamp(&mut chans);
-    progress(Stage::Encoding);
-    let mut ogg = encode_vorbis(&chans, RATE, opts.quality)?;
-    if ogg.len() > opts.max_bytes {
-        ogg = encode_vorbis(&chans, RATE, 0.0)?;
-        if ogg.len() > opts.max_bytes {
-            return Err(AudioError::TooBig(ogg.len()));
-        }
-    }
+    (hooks.stage)(Stage::Encoding);
+    let mono = to_mono(&chans);
+    let steps = ladder(opts.quality, chans.len() > 1);
+    let cancelled = hooks.cancelled;
+    let fitted = fit_to_size(&steps, opts.max_bytes, &mut |step| encode_vorbis_with(if step.mono { &mono } else { &chans }, RATE, step.quality, cancelled), cancelled)?;
     let length = chans[0].len() as f64 / RATE as f64;
-    Ok(Disc { ogg, seconds: (length.round() as u32).max(1), length, channels: chans.len() as u8, cut, gain_db })
+    let channels = if fitted.step.mono { 1 } else { chans.len() as u8 };
+    Ok(Disc { ogg: fitted.ogg, seconds: (length.round() as u32).max(1), length, channels, cut, gain_db, step: fitted.step, compressed: fitted.compressed })
 }
 
 /// Decodes the first audio track of a file, at most `max_secs` seconds (more is not decoded: `cut`).
 pub fn decode(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, max_secs: u32) -> Result<Pcm, AudioError> {
+    demux::quiet(&mut |_| {}, |h| decode_part(source, ext, 0, max_secs, h))
+}
+
+/// [`decode`] for the part of the sound from `skip_secs` on (what comes before is dropped as it is decoded), at most `max_secs` seconds of it.
+fn decode_part(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, skip_secs: u32, max_secs: u32, hooks: &mut Hooks) -> Result<Pcm, AudioError> {
     let mut channels: Vec<Vec<f32>> = Vec::new();
     let mut cut = false;
     let mut rate = 0;
-    decode_blocks(source, ext, &mut |r, n, interleaved| {
+    // frames still to drop from the front
+    let mut skip_left: Option<usize> = None;
+    let mut ring: Vec<Vec<f32>> = Vec::new();
+    demux::decode_blocks(source, ext, hooks, &mut |b: &Block| {
         if channels.is_empty() {
-            channels = vec![Vec::new(); n];
-            rate = r;
+            channels = vec![Vec::new(); b.channels];
+            rate = b.rate;
         }
-        for frame in interleaved.chunks_exact(n) {
+        let n = b.channels;
+        let skip = skip_left.get_or_insert(skip_secs as usize * rate as usize);
+        let drop = (*skip).min(b.samples.len() / n);
+        *skip -= drop;
+        // (what is dropped is not lost for good: the last second of it stands in when the range starts past the end of the sound)
+        if drop > 0 {
+            if ring.is_empty() {
+                ring = vec![Vec::new(); n];
+            }
+            for frame in b.samples[..drop * n].chunks_exact(n) {
+                for (c, s) in ring.iter_mut().zip(frame) {
+                    c.push(*s);
+                }
+            }
+            let keep = rate as usize;
+            if ring[0].len() > 2 * keep {
+                for c in &mut ring {
+                    c.drain(..c.len() - keep);
+                }
+            }
+        }
+        for frame in b.samples[drop * n..].chunks_exact(n) {
             for (c, s) in channels.iter_mut().zip(frame) {
                 c.push(*s);
             }
@@ -265,91 +336,18 @@ pub fn decode(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&st
         }
         true
     })?;
+    if channels.first().is_none_or(Vec::is_empty) && !ring.is_empty() {
+        let keep = rate as usize;
+        for c in &mut ring {
+            let from = c.len().saturating_sub(keep);
+            c.drain(..from);
+        }
+        channels = ring;
+    }
     if channels.is_empty() || channels[0].is_empty() {
         return Err(AudioError::Empty);
     }
     Ok(Pcm { rate, channels, cut })
-}
-
-/// The decoder loop over the first audio track: `sink(rate, channels, interleaved samples)` gets each decoded block (non-finite samples are 0) and returns
-/// false to stop. A stream that changes its layout midway ends there; a damaged end keeps what decoded.
-fn decode_blocks(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, sink: &mut dyn FnMut(u32, usize, &[f32]) -> bool) -> Result<(), AudioError> {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-    use symphonia::core::errors::Error as SErr;
-    use symphonia::core::formats::FormatOptions;
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
-
-    let unsupported = |e: SErr| AudioError::Unsupported(e.to_string());
-    let mss = MediaSourceStream::new(source, Default::default());
-    let mut hint = Hint::new();
-    if let Some(e) = ext {
-        hint.with_extension(e);
-    }
-    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(unsupported)?;
-    let mut format = probed.format;
-    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or(AudioError::Empty)?;
-    let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(unsupported)?;
-    let mut rate = track.codec_params.sample_rate.unwrap_or(0);
-    let mut layout: Option<usize> = None;
-    let mut bad_packets = 0;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(SErr::ResetRequired) => break,
-            Err(e) => {
-                if layout.is_none() {
-                    return Err(unsupported(e));
-                }
-                // (a damaged end: keep what decoded)
-                break;
-            }
-        };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        let buf = match decoder.decode(&packet) {
-            Ok(b) => b,
-            Err(SErr::DecodeError(_)) => {
-                bad_packets += 1;
-                if bad_packets > 1000 {
-                    return Err(AudioError::Unsupported("too many damaged packets".into()));
-                }
-                continue;
-            }
-            Err(SErr::IoError(_)) => break,
-            Err(e) => return Err(unsupported(e)),
-        };
-        let spec = *buf.spec();
-        let n = spec.channels.count();
-        if n == 0 || spec.rate == 0 {
-            continue;
-        }
-        if layout.is_none() {
-            layout = Some(n);
-            rate = spec.rate;
-        }
-        if Some(n) != layout || spec.rate != rate {
-            // (a stream that changes its layout midway: the rest is not used)
-            break;
-        }
-        let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, spec);
-        sb.copy_interleaved_ref(buf);
-        let mut samples = sb.samples().to_vec();
-        for s in &mut samples {
-            if !s.is_finite() {
-                *s = 0.0;
-            }
-        }
-        if !sink(rate, n, &samples) {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// More than two channels -> stereo (the even channels to the left, the odd to the right, averaged); mono and stereo stay.
@@ -509,6 +507,11 @@ const OGG_SERIAL: i32 = 0x4d43_5253;
 
 /// Encodes planar samples as Ogg Vorbis.
 pub fn encode_vorbis(chans: &[Vec<f32>], rate: u32, quality: f32) -> Result<Vec<u8>, AudioError> {
+    encode_vorbis_with(chans, rate, quality, &|| false)
+}
+
+/// [`encode_vorbis`] that stops with [`AudioError::Cancelled`] when `cancelled` says so (asked every few blocks).
+pub fn encode_vorbis_with(chans: &[Vec<f32>], rate: u32, quality: f32, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, AudioError> {
     use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
     let enc = |e: vorbis_rs::VorbisError| AudioError::Encode(e.to_string());
     let rate_nz = NonZeroU32::new(rate).ok_or(AudioError::Empty)?;
@@ -521,6 +524,9 @@ pub fn encode_vorbis(chans: &[Vec<f32>], rate: u32, quality: f32) -> Result<Vec<
         let frames = chans[0].len();
         let mut at = 0;
         while at < frames {
+            if (at / 4096) % 64 == 0 && cancelled() {
+                return Err(AudioError::Cancelled);
+            }
             let end = (at + 4096).min(frames);
             let block: Vec<&[f32]> = chans.iter().map(|c| &c[at..end]).collect();
             encoder.encode_audio_block(&block).map_err(enc)?;
@@ -545,13 +551,13 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<(u32, usize, Vec<i16>), String> {
 
 // ---------------------------------------------------------------------------------------------------------------- the waveform (LATHE-UI)
 
-/// The longest file the waveform reads, seconds (a longer file shows its first half hour).
-pub const ANALYSE_MAX_SECS: u32 = 1800;
+/// The longest file the waveform reads, seconds (a longer file shows its first three hours: a film).
+pub const ANALYSE_MAX_SECS: u32 = 10_800;
 /// One peak value covers this many seconds of the sound.
 pub const PEAK_SECS: f64 = 0.01;
 
 /// What the Disc Lathe shows of a file: its length and the loudest sample of every [`PEAK_SECS`] (0..=1, over all channels). The sound itself is not kept
-/// (a half-hour file would be about 300 MB decoded): the chosen part is decoded again when it is previewed or written.
+/// (a three-hour file would be about 2 GB decoded): the chosen part is decoded again when it is previewed or written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waveform {
     /// The length read, seconds.
@@ -592,8 +598,13 @@ struct Peaker {
 
 /// The waveform of a file on disk (decoded at most [`ANALYSE_MAX_SECS`] seconds, block by block).
 pub fn analyse_file(path: &Path) -> Result<Waveform, AudioError> {
+    demux::quiet(&mut |_| {}, |h| analyse_file_with(path, h))
+}
+
+/// [`analyse_file`] with a progress and a cancel (LATHE-VIDEO: a film's sound takes a while).
+pub fn analyse_file_with(path: &Path, hooks: &mut Hooks) -> Result<Waveform, AudioError> {
     let (file, ext) = open_input(path)?;
-    analyse(Box::new(file), ext.as_deref())
+    analyse(Box::new(file), ext.as_deref(), hooks)
 }
 
 /// The waveform of bytes in memory.
@@ -601,13 +612,14 @@ pub fn analyse_bytes(bytes: Vec<u8>, ext: Option<&str>) -> Result<Waveform, Audi
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(AudioError::InputTooBig);
     }
-    analyse(Box::new(std::io::Cursor::new(bytes)), ext)
+    demux::quiet(&mut |_| {}, |h| analyse(Box::new(std::io::Cursor::new(bytes)), ext, h))
 }
 
-fn analyse(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>) -> Result<Waveform, AudioError> {
+fn analyse(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, hooks: &mut Hooks) -> Result<Waveform, AudioError> {
     let mut p = Peaker { rate: 0, per: 0, left: 0, cur: 0.0, frames: 0, peaks: Vec::new() };
     let mut truncated = false;
-    decode_blocks(source, ext, &mut |rate, n, samples| {
+    demux::decode_blocks(source, ext, hooks, &mut |b: &Block| {
+        let (rate, n, samples) = (b.rate, b.channels, b.samples);
         if p.rate == 0 {
             p.rate = rate;
             p.per = ((rate as f64 * PEAK_SECS).round() as usize).max(1);
@@ -666,6 +678,13 @@ pub fn move_end(range: (f64, f64), t: f64, length: f64, max_secs: f64) -> (f64, 
     (start, t.clamp(lo, hi))
 }
 
+/// The range after the whole window was dragged so that it starts at `t` (the same length, kept inside the file).
+pub fn move_window(range: (f64, f64), t: f64, length: f64) -> (f64, f64) {
+    let len = (range.1 - range.0).clamp(0.0, length.max(0.0));
+    let start = t.clamp(0.0, (length - len).max(0.0));
+    (start, start + len)
+}
+
 /// A range made valid: inside `0..length`, start before end, not longer than `max_secs` (the end gives way).
 pub fn clamp_range(range: (f64, f64), length: f64, max_secs: f64) -> (f64, f64) {
     let start = range.0.clamp(0.0, length.max(0.0));
@@ -691,3 +710,6 @@ pub fn mmss(seconds: u32) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod video_tests;
