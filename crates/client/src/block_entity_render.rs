@@ -1465,6 +1465,14 @@ fn beam_info(v: &View, pos: Pos) -> BeamInfo {
     })
 }
 
+/// The beam's length above the beacon block's base, in blocks: vanilla's 256 times the growth `var9` (`bp_beacon_tall_beam`: 1024, the same
+/// growth), cut at the bedrock ceiling in the Deep. The V of its ends runs `k` repeats a block (2.5 for the inner beam), so the top of a tall
+/// beam is at V of about -1 + 2560: a double, well inside what the texture coordinate takes (the stripes of an `f32` at 5e7 are a different case).
+fn beam_height(var9: f32, tall: bool, ceiling: Option<i32>) -> f64 {
+    let reach = if tall { 1024.0f32 } else { 256.0f32 };
+    ((reach * var9) as f64).min(ceiling.map_or(f64::MAX, f64::from))
+}
+
 /// `BeaconRenderer.render`: the opaque inner beam turning with the time, then the translucent outer one. Each stretch of beam between
 /// stained glass has its own colour (`bp_beacon_tint`; one white stretch is vanilla's single beam, drawn with the same vertices), and the
 /// texture runs on across them. The time is `beam_tint::phase`'s (vanilla's `f32` arithmetic, `f64` in an old world).
@@ -1500,7 +1508,7 @@ fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d:
     // the beam's height, and for a stretch from `y0` to `y1` the V of its ends: the texture runs `k` repeats a block up from `var40`
     // (the inner beam 0.5 / 0.2, the outer one 1), over the stretches' joins as over one beam
     // (the Deep's beam ends at the bedrock ceiling)
-    let height = ((256.0f32 * var9) as f64).min(ceiling.map_or(f64::MAX, f64::from));
+    let height = beam_height(var9, crate::backport::beacon_tall_beam(), ceiling);
     let (var36, var38) = (0.0f64, 1.0f64);
     let ends = |i: usize| {
         let y0 = segs[i].from as f64;
@@ -1687,6 +1695,44 @@ mod skull_tests {
 
 /// PERF-3: the cached block-entity list and spawner list against a fresh scan, through random chunk loads / unloads, block-entity
 /// changes and block changes under a block entity.
+#[cfg(test)]
+mod beam_height_tests {
+    use super::*;
+
+    /// `bp_beacon_tall_beam` on: the full beam is 1024 blocks above the beacon, off: vanilla's 256; the growth scales both.
+    #[test]
+    fn the_tall_beam_reaches_1024_and_the_vanilla_one_256() {
+        assert_eq!(beam_height(1.0, true, None), 1024.0);
+        assert_eq!(beam_height(1.0, false, None), 256.0);
+        assert_eq!(beam_height(0.5, true, None), 512.0);
+        assert_eq!(beam_height(0.5, false, None), 128.0);
+    }
+
+    /// The Deep's bedrock ceiling still ends the beam, tall or not, and a ceiling above the reach does not lengthen it.
+    #[test]
+    fn the_deep_ceiling_wins_over_both_heights() {
+        assert_eq!(beam_height(1.0, true, Some(40)), 40.0);
+        assert_eq!(beam_height(1.0, false, Some(40)), 40.0);
+        assert_eq!(beam_height(1.0, false, Some(300)), 256.0);
+        assert_eq!(beam_height(1.0, true, Some(3000)), 1024.0);
+    }
+
+    /// The V of the top of the tall beam stays small: the inner beam's ends run 2.5 repeats a block, so the top is at V of about 2560, where an
+    /// `f32` still has a step of 2.4e-4 repeats (a fraction of a texel) and the picture is the vanilla one's.
+    #[test]
+    fn the_tall_beams_top_keeps_its_texture_coordinate_small() {
+        let k = 0.5 / 0.2;
+        let var40 = -0.37f64;
+        let top = beam_height(1.0, true, None);
+        let v_inner = top * k + var40;
+        let v_outer = top + var40;
+        for v in [v_inner, v_outer] {
+            assert!(v.abs() < 4096.0, "V {v}");
+            assert!((v as f32 as f64 - v).abs() < 1.0 / 1024.0, "V {v} rounds to {}", v as f32);
+        }
+    }
+}
+
 #[cfg(test)]
 mod list_cache_tests {
     use super::*;

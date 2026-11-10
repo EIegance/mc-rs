@@ -56,6 +56,11 @@ pub fn beacon_tint() -> bool {
     current().is(Feature::BeaconTint)
 }
 
+/// Whether a beacon's beam reaches 1024 blocks above the beacon (`bp_beacon_tall_beam`, live: read when a beam is drawn); off, vanilla's 256.
+pub fn beacon_tall_beam() -> bool {
+    current().is(Feature::BeaconTallBeam)
+}
+
 /// The resource root of the backports: `MC_BACKPORTS`, else `vendor-private/backports` beside the 1.6.4 jar's folder, in the game directory or in
 /// the working directory (the first that is a folder).
 pub fn find_root(jar: &Path, game_dir: &Path) -> Option<PathBuf> {
