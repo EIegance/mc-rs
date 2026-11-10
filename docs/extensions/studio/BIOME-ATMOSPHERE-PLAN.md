@@ -156,3 +156,15 @@ Order: ATM-1 -> ATM-2 -> ATM-3 -> ATM-5 (the user can build atmospheres now) -> 
 8. A weak-iGPU measurement: **estimate from the RTX numbers + one run on a real iGPU machine if you have one** (the build-gate PC has none); or estimates only.
 9. Sprites: **pack PNG strips + vanilla `particles.png` frames**; or vanilla frames only in the first slice.
 10. Particle randomness in multiplayer: **client-side per client** (as vanilla ambient particles); or synced seeds (identical particles for all players, more traffic, little gain).
+
+## 7. User decisions (2026-11-10, questionnaire)
+1. `biome_atmosphere` master switch: **on** by default (inert without a pack).
+2. Attach by **biome name** (vertical biomes too); a region expands to its biomes. No region ids sent.
+3. **Full fog on Vulkan** when a pack asks for fog; OpenGL gets Simple.
+4. Particle quality: **on by default, but off where it is too expensive for weaker systems** (user: "You can figure that out"): pick the default from the detected GPU / a quick measured budget - Medium on capable GPUs, Low or Off on weak integrated GPUs; the player can always change it.
+5. **No built-in atmospheres** for vanilla biomes; presets only in World Studio.
+6. In the Deep a pack **may replace the void dust** (the default dust and eased fog stay exactly as today when no pack replaces them; see memory deep-look-keep).
+7. Light shafts / froxel volumes: decide **after ATM-4's GPU numbers**.
+8. Weak-GPU numbers: **RTX estimate plus a real run on the user's integrated-graphics machine** (prepare a one-click bench build for it).
+9. Sprites: **pack PNG strips plus vanilla particles.png frames**.
+10. Particle randomness: **separate per client** (no synced seeds).
