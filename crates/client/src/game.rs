@@ -5076,6 +5076,7 @@ impl Game {
     /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
         let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Hud);
+        crate::frame_log::lap("h_start");
         if self.scene_vignette_pin {
             self.vignette_brightness.set(0.0);
         }
@@ -5148,6 +5149,7 @@ impl Game {
         };
         let [hotbar_alpha, bars_alpha, cross_alpha] = alphas;
         drop(p);
+        crate::frame_log::lap("h_prep");
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {
             let b = self.camera_brightness();
@@ -5164,6 +5166,7 @@ impl Game {
         if portal_overlay_shown(portal, nauseous) {
             self.render_portal_overlay(ctx, portal, width, height);
         }
+        crate::frame_log::lap("h_vig");
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         let offset = -90.0;
         // C10 (`hud_cache.rs`): the hotbar, crosshair, boss bar and status bars are one cached segment, the items another, the experience bar a third
@@ -5177,6 +5180,7 @@ impl Game {
             [None, None, None]
         };
         let [key1, key2, key3] = keys;
+        crate::frame_log::lap("h_keys");
         crate::hud_cache::run(&self.hud_cache, 0, key1, || {
             ctx.bind("textures/gui/widgets.png");
             if !no_bars && !hud_fade::is_invisible(hotbar_alpha) {
@@ -5231,6 +5235,7 @@ impl Game {
                 }
             }
         });
+        crate::frame_log::lap("h_seg0");
         crate::hud_cache::run(&self.hud_cache, 1, key2, || {
             unsafe {
                 gl::Disable(gl::BLEND);
@@ -5287,6 +5292,7 @@ impl Game {
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
         });
+        crate::frame_log::lap("h_items");
         self.render_sleep_fade(ctx, width, height);
         // `GameGui.render` (P7-9): `glColor4f(1, 1, 1, 1)` after the sleep fade's `fill`, which leaves its black-blue colour current;
         // the experience bar's textured quads take the current colour (they were black for a moment after waking)
@@ -5332,6 +5338,7 @@ impl Game {
                 opaque_gui();
             }
         });
+        crate::frame_log::lap("h_seg2");
         if ctx.options.held_item_tooltips && !no_bars {
             if let Some((name, timer)) = tool {
                 let x = (width - ctx.font.width(&name)) / 2;
@@ -5356,13 +5363,18 @@ impl Game {
                 }
             }
         }
+        crate::frame_log::lap("h_tip");
         self.render_overlay_message(ctx, width, height, partial);
+        crate::frame_log::lap("h_msg");
         self.render_sidebar(ctx, width, height);
+        crate::frame_log::lap("h_side");
         self.render_chat(ctx, height);
+        crate::frame_log::lap("h_chat");
         self.render_player_list(ctx, width);
         if !self.debug {
             crate::voice::draw_indicator(ctx, width, height);
         }
+        crate::frame_log::lap("h_list");
         if self.debug {
             self.render_f3(ctx, width);
         } else if crate::gfx_options::fps_overlay() {
@@ -5375,6 +5387,7 @@ impl Game {
             let history: Vec<f32> = ctx.perf.history.iter().copied().collect();
             crate::debug_info::draw_overlay(ctx, width, &lines, &history);
         }
+        crate::frame_log::lap("h_f3");
     }
 
     /// Whether the dimension has sky light (`!dimension.noSky`): the world's, or the viewed scene's dimension.
