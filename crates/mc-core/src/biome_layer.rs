@@ -88,6 +88,9 @@ enum Kind {
     Region(Box<Layer>, Box<RegionSet>),
     /// Shore variants (WG-REGION): cliff coasts; only built for configs that have `shore_variants`.
     ShoreVar(Box<Layer>, Vec<ShoreRule>),
+    /// STUDIO-REGION-BIOME: the block-resolution biomes of the columns that are at least half inside a Beta region are the region's own `beta_*` biomes
+    /// (per block, like the chunk generator's). Wraps the Voronoi layer; only built for configs with a Beta region.
+    BetaBlock(Box<Layer>, Box<RegionSet>),
 }
 
 /// A shore variant ready to apply (see `mc_worldgen_config::ShoreVariant`).
@@ -218,6 +221,10 @@ impl Layer {
         // identical instances give identical results.
         let mut mixer = Self::forced(Self::mixer(cfg), cfg);
         let mut voronoi = Layer::new(10, Kind::VoronoiZoom(Box::new(Self::forced(Self::mixer(cfg), cfg))));
+        // (STUDIO-REGION-BIOME) a Beta region's own biomes at block resolution
+        if let Some(set) = RegionSet::new(cfg).filter(RegionSet::has_beta) {
+            voronoi = Layer::new(12, Kind::BetaBlock(Box::new(voronoi), Box::new(set)));
+        }
         mixer.set_local_world_seed(seed);
         voronoi.set_local_world_seed(seed);
         (mixer, voronoi)
@@ -427,7 +434,7 @@ impl Layer {
         self.rng.local_world_seed = world_seed;
         match &mut self.kind {
             Kind::Island(_) | Kind::Fill(_) => {}
-            Kind::Region(p, set) => {
+            Kind::Region(p, set) | Kind::BetaBlock(p, set) => {
                 p.set_local_world_seed(world_seed);
                 set.set_seed(world_seed);
             }
@@ -886,6 +893,10 @@ impl Layer {
             Kind::Region(p, set) => {
                 out = p.get_area(x, z, sx, sz);
                 set.apply(x, z, sx, sz, &mut out);
+            }
+            Kind::BetaBlock(p, set) => {
+                out = p.get_area(x, z, sx, sz);
+                set.apply_beta_blocks(x, z, sx, sz, &mut out);
             }
             Kind::ShoreVar(p, rules) => {
                 let m = rules.iter().map(|r| (r.wmax / 4.0).ceil() as i32 + 2).max().unwrap_or(2);

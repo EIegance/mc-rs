@@ -455,8 +455,12 @@ impl OverworldGenerator {
     }
 
     /// `buildTerrain`: the 5x17x5 density grid, trilinearly interpolated to stone / water (below y 63) / air.
+    ///
+    /// With a Beta region in the config the terrain of its columns is Beta's (the density blended by the column's weight, see
+    /// [`beta_blend`](Self::beta_blend)), as the generator makes it: the Studio's maps and previews read the region's ground through here.
     pub fn build_terrain(&mut self, chunk_x: i32, chunk_z: i32, blocks: &mut [u8]) {
-        self.build_terrain_ext(chunk_x, chunk_z, blocks, None);
+        let beta = if self.beta_regions.is_some() { self.beta_blend(chunk_x, chunk_z) } else { None };
+        self.build_terrain_ext(chunk_x, chunk_z, blocks, beta.as_ref());
     }
 
     /// [`build_terrain`](Self::build_terrain) with the Beta blend of an edge-band chunk (WG-BETA-2).
