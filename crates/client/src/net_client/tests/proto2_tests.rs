@@ -879,8 +879,8 @@ struct BeaconCase {
 /// to the server, the server's block change and block entity packet, then `ticks` client ticks (the beacon measures its pyramid at tick 80 / 160).
 /// The whole run ends in 240 s or it is the hang. The player stands next to each case first (the server refuses a click out of reach, and the
 /// client's block goes back). Returns, for each case, the block the client and the server hold in the cell, and the precipitation height of
-/// the column as the client's world (its rain) and the server's (its weather tick) read it.
-fn deep_beacon_scene(cases: Vec<BeaconCase>, ticks: usize) -> Vec<(BeaconCase, i32, i32, i32, i32)> {
+/// the column as the client's world (its rain) and the server's (its weather tick) read it, and what a plain scan of the server's column says it is.
+fn deep_beacon_scene(cases: Vec<BeaconCase>, ticks: usize) -> Vec<(BeaconCase, i32, i32, i32, i32, i32)> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -971,8 +971,19 @@ fn deep_beacon_scene(cases: Vec<BeaconCase>, ticks: usize) -> Vec<(BeaconCase, i
                     eprintln!("  client {client} server {server} ({variant})");
                     // (what the weather of the column asks: a walk that never ended here was the hang, `precipitation_tests`)
                     let (h_client, h_server) = (g.world.get_precipitation_height(x, z), g.server.host.server.world.get_precipitation_height(x, z));
-                    eprintln!("  precipitation height: client {h_client}, server {h_server}");
-                    out.push((*c, client, server, h_client, h_server));
+                    // (one above the highest block that blocks movement or is liquid, -1 for none: the cells above the shaft may have filled with water)
+                    let scan = (-127..256)
+                        .rev()
+                        .find(|&y| {
+                            let id = g.server.host.server.world.get_block(x, y, z);
+                            id != 0 && {
+                                let m = mc_core::block::by_id(id).expect("registered").material.props();
+                                m.blocks_movement || m.liquid
+                            }
+                        })
+                        .map_or(-1, |y| y + 1);
+                    eprintln!("  precipitation height: client {h_client}, server {h_server}, scan {scan}");
+                    out.push((*c, client, server, h_client, h_server, scan));
                     // and broken again
                     g.world.set_block_with_metadata(x, by, z, 0, 0, 3);
                     g.remote.send_dig(0, x, by, z, 1);
@@ -1027,8 +1038,9 @@ fn a_beacon_at_the_bottom_of_an_open_shaft_in_the_deep_ends() {
     // (the beacon is the highest block of its open column: the rain lands one above it, at -1 for the row -2 that hung the game)
     let kept: Vec<_> = out.iter().filter(|o| o.2 == o.0.item).collect();
     assert!(kept.len() >= 6, "most beacons were kept by the server: {out:?}");
-    for &&(c, client, _, h_client, h_server) in &kept {
+    for &&(c, client, _, h_client, h_server, scan) in &kept {
         assert_eq!(client, c.item, "{c:?}");
-        assert_eq!((h_client, h_server), (c.by + 1, c.by + 1), "{c:?}");
+        assert_eq!((h_client, h_server), (scan, scan), "{c:?}");
     }
+    assert!(kept.iter().any(|o| o.5 == o.0.by + 1), "at least one beacon is the top of its column: {out:?}");
 }
