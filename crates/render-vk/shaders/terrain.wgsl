@@ -389,9 +389,25 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, cutout: bool) -> v
 
 // `taps` equal lookups along `major` (atlas texels) round `px`, each kept inside its sprite, at level `lod`: their mean, or with `by_alpha` the mean of the
 // colours weighted by the alpha of each (the alpha channel is then the mean alpha).
+//
+// Between two levels (a fractional `lod`) the two levels are read apart, each with the margin of its OWN texel size, and mixed here (what the sampler's
+// trilinear filter does, the same eight texels). One lookup for both levels had to keep the coarser level's margin, and the finer level was then read
+// that far inside the sprite: at the border of a sprite the colour of the first texels was replaced by one from further in (a band of one flat colour
+// along every block edge that changed with the distance: a thin line on a wall in motion), and a cut-out's transparent border row (the cactus' top and
+// bottom, a pane's edge) read as the opaque texel inside it, so the rim of the sprite showed where the original discards it.
+fn tap_level(at: vec2<f32>, size: vec2<f32>, tile: f32, origin: vec2<f32>, edge: f32, level: f32, minified: bool) -> vec4<f32> {
+    var p = at;
+    if tile > 0.5 {
+        // (the half footprint of the bilinear filter at this level, in atlas texels)
+        p = tile_clamp(at, origin, edge, 0.5 * exp2(level));
+    }
+    // (an explicit level 0 is read magnified, nearest; between levels 0 and 1 the minification filter, linear, is meant: a lod a hair above 0)
+    return textureSampleLevel(atlas, atlas_sampler, p / size, select(level, max(level, 0.001), minified));
+}
+
 fn read_taps(px: vec2<f32>, major: vec2<f32>, taps: f32, lod: f32, size: vec2<f32>, tile: f32, origin: vec2<f32>, edge: f32, by_alpha: bool) -> vec4<f32> {
-    // the half footprint of the bilinear filter at the level in use, in atlas texels
-    let m = 0.5 * exp2(ceil(lod));
+    let fine = floor(lod);
+    let mixed = lod - fine;
     var sum = vec4<f32>(0.0);
     var weighted = vec3<f32>(0.0);
     let n = u32(taps);
@@ -401,9 +417,12 @@ fn read_taps(px: vec2<f32>, major: vec2<f32>, taps: f32, lod: f32, size: vec2<f3
             // (a tap beyond the sprite wraps round into it, as the next block of the same sprite would show, then keeps the margin; only a footprint
             // longer than the sprite gets there, and clamping those taps to its edge texels instead would weigh the edge columns by the overshoot)
             let rel = at - origin;
-            at = tile_clamp(origin + rel - edge * floor(rel / edge), origin, edge, m);
+            at = origin + rel - edge * floor(rel / edge);
         }
-        let c = textureSampleLevel(atlas, atlas_sampler, at / size, lod);
+        var c = tap_level(at, size, tile, origin, edge, fine, mixed > 0.0);
+        if mixed > 0.004 {
+            c = mix(c, tap_level(at, size, tile, origin, edge, fine + 1.0, true), mixed);
+        }
         sum = sum + c;
         weighted = weighted + c.rgb * c.a;
     }

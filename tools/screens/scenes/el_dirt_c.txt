@@ -1,0 +1,16 @@
+# texture edge lines (tools/scripts/edge_line_shots.py): a Rust-only scene of the synthetic world edgelines.
+world=edgelines
+rustonly=1
+seed=1
+x=34.4
+y=5.5
+z=1.7
+yaw=-6
+pitch=1
+time=6000
+weather=clear
+wait=100
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

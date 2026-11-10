@@ -1134,11 +1134,13 @@ impl Inner {
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
         let (atlas_sampler, anisotropy) = make_atlas_sampler(&dev, filter)?;
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
-        // SHINE: the mask: nearest up close (the texel's edge is the pixel art's), linear between the levels, clamped
+        // SHINE: the mask: nearest inside a level (up close the texel's edge is the pixel art's; and a linear minification filter read the texels of the
+        // NEIGHBOURING sprite at a tile's edge: a white line along the edge of a redstone ore at a distance), linear between the levels, clamped. A texel of
+        // a level (at most 8 x 8 atlas texels, `glowed` reads up to level 3) lies inside one tile, so the mask never leaves the sprite.
         let emis_sampler = {
             let info = vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::NEAREST)
-                .min_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::NEAREST)
                 .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
                 .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                 .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
