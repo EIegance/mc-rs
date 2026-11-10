@@ -146,3 +146,10 @@ overdraw-prevention radius, vanilla/LOD fading; we take the shading-match and fa
 repositories, re-check before any reading: they draw real chunk meshes, so they set the look target rather than a technique); Wyman & McGuire, "Hashed
 Alpha Testing" (2017); Castano, "Computing Alpha Mipmaps" (2010); Lysenko (0fps), "Ambient occlusion for Minecraft-like worlds" (2013); Losasso & Hoppe,
 "Geometry Clipmaps" (2004); dithered LOD crossfade as in common engines.
+
+## User decisions (2026-11-10, questionnaire; 4 of 7 so far)
+1. Texture at distance: **filtered real textures** (mipmaps for far terrain, vanilla look near the seam).
+2. Far leaves: **stable dithered holes** that thin with distance.
+3. AO in distant terrain: **on, following Smooth Lighting**.
+4. Seam: **1-chunk dithered crossfade**.
+5-7 (plants at distance, non-vanilla extras, switches): still to ask.
