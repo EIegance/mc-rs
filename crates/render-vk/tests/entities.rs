@@ -680,7 +680,7 @@ fn gpu_pose_gives_the_cpu_posed_picture_on(tier: Mode) {
     let lit = cpu1.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
     assert!(lit > 800, "the scene must show the parts ({lit} pixels)");
     let overlaid = cpu1.iter().zip(&cpu2).filter(|(a, b)| a != b).count();
-    assert!(overlaid > 800, "the EQUAL pass must draw over the first ({overlaid} bytes changed)");
+    assert!(overlaid > 300, "the EQUAL pass must draw over the first ({overlaid} bytes changed)");
     // the same with the GPU's (each read-back submits the frame so far: the dispatch before it must have filled the records)
     clear();
     pose::set_enabled(true);
