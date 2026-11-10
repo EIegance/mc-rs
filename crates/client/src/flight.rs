@@ -543,6 +543,15 @@ pub fn request_capture() {
     }
 }
 
+/// `MC_FLIGHT_SAVE_AT=<frame>` (a measuring aid, like F3 + R without the keyboard): asks for a capture when the program's frame counter reaches that number.
+pub fn capture_at_env() {
+    static AT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let at = AT.get_or_init(|| std::env::var("MC_FLIGHT_SAVE_AT").ok().and_then(|v| v.trim().parse().ok()));
+    if *at == Some(frame_number()) {
+        request_capture();
+    }
+}
+
 /// True once after [`request_capture`], at the end of a frame that was a [`detail_frame`] (one that started with the request pending; a
 /// request that comes in during a frame waits for the next one).
 pub fn take_capture_request() -> bool {

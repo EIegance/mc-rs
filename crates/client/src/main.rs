@@ -2759,6 +2759,7 @@ impl App {
         let frame_start = std::time::Instant::now();
         flight::heartbeat();
         flight::frame_begin();
+        flight::capture_at_env();
         frame_log::count("#start_t_us", frame_limiter::micros_since_start());
         // (LIVE-GFX: the Vulkan paths follow the options of the in-game screen between two frames)
         if let Some(v) = self.vk.as_ref() {
