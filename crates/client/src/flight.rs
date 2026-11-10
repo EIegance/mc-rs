@@ -1307,6 +1307,12 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::WHand as usize], "w_hand");
         assert_eq!(STAGE_NAMES[Stage::EntSkip as usize], "ent_skip");
         assert_eq!(STAGE_NAMES[Stage::HangSkipped as usize], "hang_skipped");
+        // HUD-GUI-REST: the gui laps and their columns stay in step
+        assert_eq!(lap_stage("h_f3"), Some(Stage::GuiF3));
+        assert_eq!(lap_stage("h_start"), None);
+        assert_eq!(STAGE_NAMES[Stage::GuiPrep as usize], "gui_prep");
+        assert_eq!(STAGE_NAMES[Stage::GuiScreen as usize], "gui_screen");
+        assert_eq!(STAGE_NAMES[Stage::GuiXp as usize], "gui_xp");
         ENABLED.store(false, Ordering::Relaxed);
     }
 
