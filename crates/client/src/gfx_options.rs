@@ -2440,7 +2440,7 @@ lazy_animation=on", &none).lazy_animation);
 
     #[test]
     fn vk_gpu_pose_is_off_by_default_and_takes_the_file_and_the_environment() {
-        assert!(!VK_GPU_POSE_DEFAULT);
+        assert!(!GfxOptions::default().vk_gpu_pose, "off until the user has seen the pictures");
         assert_eq!(GfxOptions::default().vk_gpu_pose, VK_GPU_POSE_DEFAULT);
         let (o, w) = options("vk_gpu_pose=on", &[]);
         assert_eq!((o.vk_gpu_pose, w.len()), (true, 0));
