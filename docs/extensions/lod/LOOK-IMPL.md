@@ -391,3 +391,7 @@ piece by distance (AO to L0-L1, cards to `CARD_P1 = 4`), then by `lod_quality` (
   seen via search: compute traversal, occlusion, MDI, 5 levels)
 - Wyman & McGuire, "Hashed Alpha Testing" (2017); Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (2014, IGN); Lysenko (0fps)
   AO for Minecraft-like worlds (2013); Losasso & Hoppe, "Geometry Clipmaps" (2004).
+
+## User note (2026-11-10)
+
+The user left the techniques to us ("it's up to you to make it look and perform great"), so the two defaults above stand: Balanced keeps the planned budget, Fine up to twice it, Fast trims; plant cards out to about 6 px per block, ground tint beyond.
