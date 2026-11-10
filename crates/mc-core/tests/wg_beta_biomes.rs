@@ -67,7 +67,8 @@ fn inside_the_region_only_beta_biomes_show() {
                         assert!(is_beta(id), "rho {r}: biome {id} (the vanilla layers made {v})");
                         inside += 1;
                         vanilla_there += i32::from(!is_beta(v));
-                    } else if r >= 1.0 {
+                    } else if r >= 1.05 {
+                        // (the river flag of the region works on whole noise cells and the zoom jitters them, so the strip right at the edge is not compared)
                         assert_eq!(id, v, "outside the footprint nothing changes");
                         outside += 1;
                     }
