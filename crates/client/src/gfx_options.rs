@@ -54,6 +54,9 @@
 //! - `vk_native_model_walk=on|off` (SOD-18, `renderer=vulkan` with `emu_thread`; the picture is the same): the matrix calls of a mob's model parts (push,
 //!   translate, rotate, scale, a part drawn, pop: three quarters of what the game thread hands the emulator with a crowd) wait in a buffer on the game's
 //!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
+//! - `vk_gpu_pose=on|off` (E2, `renderer=vulkan` with `emu_thread`; the picture is nearly the same, not bit for bit: the normal matrices are made in `f32`): the part
+//!   matrices of a mob's model (the push / translate / rotate / scale chain of each part) are not multiplied on the emulator thread; they go to a tape and one compute
+//!   dispatch before the frame's draws fills the entity records (`render-vk`'s `entities::pose`). Default [`VK_GPU_POSE_DEFAULT`] (off). Applies at once.
 //! - `vk_sky_after_opaque=on|off` (SOD-22, `renderer=vulkan`; the picture is the same): the sky is drawn after the opaque terrain, only where the terrain left the depth
 //!   buffer clear (viewport depth range `[0, 0]`, depth function EQUAL); not when clouds are drawn before the terrain. Default [`VK_SKY_AFTER_OPAQUE_DEFAULT`]. Applies at once.
 //! - `vk_early_alpha=on|off` (PERF-RAIN, `renderer=vulkan`; the picture is the same): a draw with the alpha test GREATER / GEQUAL (rain, snow, entities) whose
@@ -214,6 +217,8 @@ pub struct GfxOptions {
     pub vk_dry_entities_sink: bool,
     /// `vk_native_model_walk` (SOD-18; only the Vulkan renderer's threaded emulator reads it).
     pub vk_native_model_walk: bool,
+    /// `vk_gpu_pose` (E2; only the Vulkan renderer's threaded emulator reads it).
+    pub vk_gpu_pose: bool,
     /// `vk_cached_clouds` (SOD-20; only the Vulkan renderer's emulator reads it).
     pub vk_cached_clouds: bool,
     /// `vk_sky_after_opaque` (SOD-22; only the Vulkan renderer's emulator reads it).
@@ -336,6 +341,7 @@ impl Default for GfxOptions {
             entity_indirect: ENTITY_INDIRECT_DEFAULT,
             vk_dry_entities_sink: VK_DRY_ENTITIES_SINK_DEFAULT,
             vk_native_model_walk: VK_NATIVE_MODEL_WALK_DEFAULT,
+            vk_gpu_pose: VK_GPU_POSE_DEFAULT,
             vk_cached_clouds: VK_CACHED_CLOUDS_DEFAULT,
             vk_sky_after_opaque: VK_SKY_AFTER_OPAQUE_DEFAULT,
             vk_early_alpha: VK_EARLY_ALPHA_DEFAULT,
@@ -511,6 +517,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.entity_indirect = resolve_switch(&value, "entity_indirect", ENTITY_INDIRECT_DEFAULT, warnings);
     o.vk_dry_entities_sink = resolve_switch(&value, "vk_dry_entities_sink", VK_DRY_ENTITIES_SINK_DEFAULT, warnings);
     o.vk_native_model_walk = resolve_switch(&value, "vk_native_model_walk", VK_NATIVE_MODEL_WALK_DEFAULT, warnings);
+    o.vk_gpu_pose = resolve_switch(&value, "vk_gpu_pose", VK_GPU_POSE_DEFAULT, warnings);
     o.vk_cached_clouds = resolve_switch(&value, "vk_cached_clouds", VK_CACHED_CLOUDS_DEFAULT, warnings);
     o.vk_sky_after_opaque = resolve_switch(&value, "vk_sky_after_opaque", VK_SKY_AFTER_OPAQUE_DEFAULT, warnings);
     o.vk_early_alpha = resolve_switch(&value, "vk_early_alpha", VK_EARLY_ALPHA_DEFAULT, warnings);
@@ -1068,6 +1075,9 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 /// The default of `vk_native_model_walk` (SOD-18): on. The worker runs the same region ops in the same order, only as one command per batch
 /// (`render_vk::entities::walk`, `MC_GFX_DIFF=vk_native_model_walk`); only the Vulkan renderer with `emu_thread` reads it.
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
+/// The default of `vk_gpu_pose` (E2): off until the user has seen the side-by-side pictures. The part matrices of the entity models are made by a compute pass
+/// before the frame's draws (`render_vk::entities::pose`, `MC_GFX_DIFF=vk_gpu_pose` with `MC_GFX_DIFF_LOOK=1`); only the Vulkan renderer with `emu_thread` reads it.
+pub const VK_GPU_POSE_DEFAULT: bool = false;
 /// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
 /// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
 pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
@@ -1502,7 +1512,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_gpu_pose", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1603,6 +1613,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("entity_indirect".into(), onoff(o.entity_indirect)));
     v.push(("vk_dry_entities_sink".into(), onoff(o.vk_dry_entities_sink)));
     v.push(("vk_native_model_walk".into(), onoff(o.vk_native_model_walk)));
+    v.push(("vk_gpu_pose".into(), onoff(o.vk_gpu_pose)));
     v.push(("vk_cached_clouds".into(), onoff(o.vk_cached_clouds)));
     v.push(("vk_sky_after_opaque".into(), onoff(o.vk_sky_after_opaque)));
     v.push(("vk_early_alpha".into(), onoff(o.vk_early_alpha)));
@@ -2428,6 +2439,22 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
+    fn vk_gpu_pose_is_off_by_default_and_takes_the_file_and_the_environment() {
+        assert!(!VK_GPU_POSE_DEFAULT);
+        assert_eq!(GfxOptions::default().vk_gpu_pose, VK_GPU_POSE_DEFAULT);
+        let (o, w) = options("vk_gpu_pose=on", &[]);
+        assert_eq!((o.vk_gpu_pose, w.len()), (true, 0));
+        assert!(!options("vk_gpu_pose=on", &[("MC_GFX_VK_GPU_POSE", "off")]).0.vk_gpu_pose);
+        let (o, w) = options("vk_gpu_pose=maybe", &[]);
+        assert_eq!((o.vk_gpu_pose, w.len()), (VK_GPU_POSE_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_gpu_pose: true, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_gpu_pose".to_string(), "on".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_gpu_pose"), at("vk_native_model_walk") + 1);
+    }
+
+    #[test]
     fn vk_cached_clouds_takes_its_default_the_file_and_the_environment() {
         assert_eq!(GfxOptions::default().vk_cached_clouds, VK_CACHED_CLOUDS_DEFAULT);
         let (o, w) = options("vk_cached_clouds=off", &[]);
@@ -2439,7 +2466,7 @@ lazy_animation=on", &none).lazy_animation);
         assert!(e.contains(&("vk_cached_clouds".to_string(), "off".to_string())));
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
-        assert_eq!(at("vk_cached_clouds"), at("vk_native_model_walk") + 1);
+        assert_eq!(at("vk_cached_clouds"), at("vk_gpu_pose") + 1);
     }
 
     #[test]

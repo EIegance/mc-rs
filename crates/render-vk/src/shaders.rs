@@ -20,6 +20,11 @@ pub fn emu_bindless_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/emu_bindless.spv")))
 }
 
+/// E2's part-pose compute pass: entry point `cs_main` (`entity_pose.wgsl`; no fused multiply-adds, as the CPU's matrix products).
+pub fn entity_pose_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/entity_pose.spv")))
+}
+
 /// The terrain shader: entry points `vs_main` and `fs_main` (`terrain.wgsl`).
 pub fn terrain_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))

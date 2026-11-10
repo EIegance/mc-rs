@@ -3073,8 +3073,8 @@ impl App {
                 // (GP-0: the passes' GPU time, to the flight recorder and the frame log; read back a few frames after their frame, so compare averages
                 // with `gpu`)
                 let g = render_vk::emu::gpass::take();
-                let stages = [flight::Stage::GTerrain, flight::Stage::GLod, flight::Stage::GWater, flight::Stage::GEnt, flight::Stage::GPart];
-                const LOG: [&str; 5] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part"];
+                let stages = [flight::Stage::GTerrain, flight::Stage::GLod, flight::Stage::GWater, flight::Stage::GEnt, flight::Stage::GPart, flight::Stage::GPose];
+                const LOG: [&str; 6] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part", "#gp_pose"];
                 for ((st, us), name) in stages.into_iter().zip(g).zip(LOG) {
                     flight::stage_add(st, us);
                     frame_log::count(name, us);
@@ -3966,6 +3966,18 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::model_walk_counts,
             exact: true,
         }),
+        // E2: `MC_GFX_DIFF=vk_gpu_pose:2000:7` with `MC_GFX_DIFF_LOOK=1` draws random cameras with the part matrices made on the emulator thread and by the GPU's compute
+        // pass (the rows are the same bits with the shader's no-fusion decoration, the normal matrices are f32: a few pixels may move); the counts are
+        // (parts drawn with their matrices made by the GPU, the same)
+        "vk_gpu_pose" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "parts",
+            verb: "posed on the GPU",
+            set: vk_backend::set_gpu_pose_now,
+            counts: vk_backend::gpu_pose_counts,
+            exact: false,
+        }),
         // SOD-20: `MC_GFX_DIFF=vk_cached_clouds:2000:1` draws random cameras and times with the clouds built as a tesselator batch every frame and from the
         // cached mesh with the scroll in the vertex shader; the counts are (cloud passes through the emulator's cloud path, of them from the mesh)
         "vk_cached_clouds" => Some(GfxToggle {
@@ -4179,7 +4191,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_gpu_pose, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

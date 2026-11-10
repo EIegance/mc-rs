@@ -24,7 +24,7 @@ fn main() {
         let src = std::fs::read_to_string(&path).expect("read shader");
         let name = path.file_stem().expect("stem").to_string_lossy().into_owned();
         // (the terrain shader replays the original's matrix chain with separate rounding steps: no fused multiply-adds, see `no_contraction`)
-        compile(&path.display().to_string(), &src, &Path::new(&out).join(format!("{name}.spv")), name == "terrain");
+        compile(&path.display().to_string(), &src, &Path::new(&out).join(format!("{name}.spv")), name == "terrain" || name == "entity_pose");
     }
     assert!(found > 0, "no shaders found in {}", dir.display());
     // the modern tier's module: the uber shader plus its bindless entry points

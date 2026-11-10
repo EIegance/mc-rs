@@ -25,6 +25,28 @@ pub struct Instance {
     pub tex: [u32; 2],
 }
 
+/// Appends a record whose matrices the GPU makes (E2, `entities::pose`): word 0 is the tape index of the part's matrix, word 1 the flags (bit 0: lighting
+/// on, the normal matrix is needed), words 2-22 are zero and word 23 the tag (`tape::TAG`, a NaN pattern; the shader overwrites it with the 0.0 that
+/// `n2.w` always is). Words 24-31 (colour, `uv1`, texture indices) are as [`Instance::write_to`] writes them.
+pub fn write_tagged(out: &mut Vec<u8>, node: u32, lit: bool, color: [f32; 4], uv1: [f32; 2], tex: [u32; 2]) {
+    let mut w = [0u32; INSTANCE_SIZE / 4];
+    w[0] = node;
+    w[1] = u32::from(lit);
+    w[23] = super::tape::TAG;
+    for c in 0..4 {
+        w[24 + c] = color[c].to_bits();
+    }
+    w[28] = uv1[0].to_bits();
+    w[29] = uv1[1].to_bits();
+    w[30] = tex[0];
+    w[31] = tex[1];
+    let mut b = [0u8; INSTANCE_SIZE];
+    for (o, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(w) {
+        *o = v.to_le_bytes();
+    }
+    out.extend_from_slice(&b);
+}
+
 /// Whether `mv` is an affine transform (its fourth row is exactly `0 0 0 1`), the only kind an instance can hold. The matrix is
 /// column-major: the fourth row is elements 3, 7, 11 and 15.
 pub fn is_affine(mv: &Mat4) -> bool {
@@ -54,9 +76,31 @@ fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
 }
 
 fn nrm_rows_of(mv: &Mat4) -> [[f32; 4]; 3] {
+    // (E2-0: the time of the computed ones, while the emulator profile is on)
+    let t0 = NRM_PROFILE.load(std::sync::atomic::Ordering::Relaxed).then(crate::emu::profile::tick);
     // (a singular modelview has no inverse: the emulator's block holds the identity then)
     let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
-    [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
+    let rows = [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]];
+    if let Some(t0) = t0 {
+        NRM_TICKS.fetch_add(crate::emu::profile::tick().wrapping_sub(t0), std::sync::atomic::Ordering::Relaxed);
+        NRM_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    rows
+}
+
+/// E2-0: the emulator profile is on (set by `Profile::new`), the ticks spent computing normal matrices (cache misses of [`nrm_rows`]) and how often.
+pub static NRM_PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NRM_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NRM_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// (ticks, calls) of the normal matrices computed since the last call.
+pub fn take_nrm_stats() -> (u64, u64) {
+    (NRM_TICKS.swap(0, std::sync::atomic::Ordering::Relaxed), NRM_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The rows of the normal matrix of a part under `mv` (`lit`: lighting on), as an instance record holds them: what the GPU's expansion (E2) checks against.
+pub fn normal_rows(mv: &Mat4) -> [[f32; 4]; 3] {
+    nrm_rows_of(mv)
 }
 
 impl Instance {
@@ -154,6 +198,22 @@ mod tests {
             let want = nrm_rows_of(&mv);
             assert_eq!(got.map(|r| r.map(f32::to_bits)), want.map(|r| r.map(f32::to_bits)), "round {round}");
         }
+    }
+
+    #[test]
+    fn a_tagged_record_is_128_bytes_with_the_tape_index_the_flags_and_the_tag_where_the_matrices_go() {
+        let mut out = Vec::new();
+        write_tagged(&mut out, 4242, true, [0.1, 0.2, 0.3, 0.4], [240.0, 16.0], [5, 6]);
+        write_tagged(&mut out, 7, false, [1.0; 4], [0.0; 2], [0; 2]);
+        assert_eq!(out.len(), 2 * INSTANCE_SIZE);
+        let w = |rec: usize, i: usize| u32::from_le_bytes(out[rec * INSTANCE_SIZE + i * 4..rec * INSTANCE_SIZE + i * 4 + 4].try_into().unwrap());
+        assert_eq!([w(0, 0), w(0, 1), w(1, 0), w(1, 1)], [4242, 1, 7, 0]);
+        assert!((2..23).all(|i| w(0, i) == 0), "words 2-22 are the GPU's to fill");
+        assert_eq!((w(0, 23), w(1, 23)), (crate::entities::tape::TAG, crate::entities::tape::TAG));
+        assert!(f32::from_bits(w(0, 23)).is_nan(), "no real record's n2.w looks like the tag");
+        // the CPU's words are those of a whole record
+        let whole = Instance { rows: [[0.0; 4]; 3], nrm: [[0.0; 4]; 3], color: [0.1, 0.2, 0.3, 0.4], uv1: [240.0, 16.0], tex: [5, 6] }.to_bytes();
+        assert_eq!(out[96..128], whole[96..128]);
     }
 
     #[test]
