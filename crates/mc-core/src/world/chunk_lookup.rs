@@ -303,21 +303,8 @@ impl ChunkLookup {
 
     /// Whether every chunk `cx0..=cx1` x `cz0..=cz1` is in the map or in `assumed` (the scan of `isAreaLoaded`, in its
     /// order: x outer, z inner, stopping at the first miss), answered from the memo when the range was asked in this
-    /// generation.
+    /// generation, else from the loaded bitmap.
     pub fn area_loaded(&self, cx0: i32, cz0: i32, cx1: i32, cz1: i32, assumed: &crate::pos_hash::PosSet<(i32, i32)>) -> bool {
-        match self.bits_all_loaded(cx0, cz0, cx1, cz1) {
-            Some(true) => {
-                #[cfg(debug_assertions)]
-                debug_assert!(self.scan_area(cx0, cz0, cx1, cz1, assumed), "loaded bitmap {cx0} {cz0} {cx1} {cz1}");
-                return true;
-            }
-            Some(false) if assumed.is_empty() => {
-                #[cfg(debug_assertions)]
-                debug_assert!(!self.scan_area(cx0, cz0, cx1, cz1, assumed), "loaded bitmap {cx0} {cz0} {cx1} {cz1}");
-                return false;
-            }
-            _ => {}
-        }
         let range = [cx0, cz0, cx1, cz1];
         let h = (cx0.wrapping_mul(31) ^ cz0.wrapping_mul(17) ^ cx1.wrapping_mul(7) ^ cz1) as u32 as usize;
         let cell = &self.areas.0[(h ^ (h >> 4)) % AREA_ENTRIES];
@@ -327,7 +314,14 @@ impl ChunkLookup {
             debug_assert_eq!(e.loaded, self.scan_area(cx0, cz0, cx1, cz1, assumed), "area memo {range:?}");
             return e.loaded;
         }
-        let loaded = self.scan_area(cx0, cz0, cx1, cz1, assumed);
+        // (a miss: the bitmap answers without a hash probe per chunk; a range it does not cover, or a miss with assumed chunks to ask, is scanned)
+        let loaded = match self.bits_all_loaded(cx0, cz0, cx1, cz1) {
+            Some(true) => true,
+            Some(false) if assumed.is_empty() => false,
+            _ => self.scan_area(cx0, cz0, cx1, cz1, assumed),
+        };
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(loaded, self.scan_area(cx0, cz0, cx1, cz1, assumed), "loaded bitmap {range:?}");
         cell.set(AreaEntry { range, generation: self.generation, loaded });
         loaded
     }
