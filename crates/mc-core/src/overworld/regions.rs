@@ -138,6 +138,10 @@ pub(crate) struct Hit {
 fn is_ocean(id: i32) -> bool {
     matches!(id, 0 | 10 | 24)
 }
+/// The ids the region layer leaves alone (ocean, river and mushroom island cells; [`RegionSet::apply`]).
+fn is_skipped_id(id: i32) -> bool {
+    matches!(id, 0 | 14 | 15 | 7 | 11)
+}
 fn is_cold(id: i32) -> bool {
     matches!(id, 5 | 10 | 11 | 12 | 13 | 19)
 }
@@ -154,7 +158,16 @@ pub(crate) struct RegionSet {
     stacks: HashMap<usize, Layer>,
     /// ST-ONBOARD: the regions the Studio's Region-place tool forces (`LayerConfig::test_regions`): `(definition, x, z)`. Empty for every real world.
     forced: Vec<(usize, i32, i32)>,
+    /// STUDIO-REGION-BIOME: some definition has the Beta interior (its biomes then replace the vanilla ones at the columns that are at least half Beta).
+    has_beta: bool,
+    /// The Beta climate of the world (made by [`set_seed`](Self::set_seed) when `has_beta`) and its biome indices per 16 x 16 tile (`x | z << 4`, tiles
+    /// aligned to the chunk grid like the chunk generator's own climate windows, so the ids are the generator's to the last bit).
+    beta_climate: Option<crate::beta::climate::BiomeSource>,
+    beta_tiles: HashMap<(i32, i32), Box<[u8; 256]>>,
 }
+
+/// The `inside` weight from which a column is Beta's (the chunk generator's `overlay_surface` uses the same bound).
+pub(crate) const BETA_HALF: f32 = 0.5;
 
 impl RegionSet {
     /// `None` for a config without regions.
@@ -167,7 +180,25 @@ impl RegionSet {
         probe_cfg.shore_variants.clear();
         probe_cfg.biome_rivers.clear();
         probe_cfg.test_bed = None;
-        Some(Self { defs: cfg.regions.clone(), probe_cfg, seed: 0, probe: None, arena: Vec::new(), cache: HashMap::new(), stacks: HashMap::new(), forced: cfg.test_regions.iter().copied().filter(|f| f.0 < cfg.regions.len()).collect() })
+        let has_beta = cfg.regions.iter().any(|d| d.interior.beta().is_some());
+        Some(Self {
+            defs: cfg.regions.clone(),
+            probe_cfg,
+            seed: 0,
+            probe: None,
+            arena: Vec::new(),
+            cache: HashMap::new(),
+            stacks: HashMap::new(),
+            forced: cfg.test_regions.iter().copied().filter(|f| f.0 < cfg.regions.len()).collect(),
+            has_beta,
+            beta_climate: None,
+            beta_tiles: HashMap::new(),
+        })
+    }
+
+    /// Whether some region definition has the Beta interior.
+    pub(crate) fn has_beta(&self) -> bool {
+        self.has_beta
     }
 
     /// Sets the world seed (forgets every placement made before).
@@ -177,6 +208,8 @@ impl RegionSet {
         self.arena.clear();
         self.cache.clear();
         self.stacks.clear();
+        self.beta_tiles.clear();
+        self.beta_climate = self.has_beta.then(|| crate::beta::climate::BiomeSource::new(world_seed));
     }
 
     /// Whether some region keeps rivers out (the layer then flags its cells).
@@ -421,6 +454,83 @@ impl RegionSet {
         Some((h.inside, shift, structures))
     }
 
+    /// STUDIO-REGION-BIOME: the Beta biome index (0..11) of block column `(x, z)` (the generator's own climate, read in chunk-aligned tiles).
+    fn beta_index(&mut self, x: i32, z: i32) -> u8 {
+        let (tx, tz) = (x >> 4, z >> 4);
+        if self.beta_tiles.len() > 4096 {
+            self.beta_tiles.clear();
+        }
+        let climate = &self.beta_climate;
+        let tile = self.beta_tiles.entry((tx, tz)).or_insert_with(|| {
+            let mut t = Box::new([0u8; 256]);
+            if let Some(c) = climate {
+                let raw = c.get_biomes(tx.wrapping_mul(16), tz.wrapping_mul(16), 16, 16);
+                for xi in 0..16 {
+                    for zi in 0..16 {
+                        t[xi | zi << 4] = raw.biomes[xi * 16 + zi] as u8;
+                    }
+                }
+            }
+            t
+        });
+        tile[(x & 15) as usize | ((z & 15) as usize) << 4]
+    }
+
+    /// STUDIO-REGION-BIOME: the biome id (`beta_*`, 40..=50) of the block column `(x, z)` when it lies at least half inside a Beta region, else `None`.
+    /// A pure function of the world position: the chunk generator, the biome source and the Studio's map all read the columns through it.
+    pub(crate) fn beta_biome_at(&mut self, x: i32, z: i32) -> Option<i32> {
+        if !self.has_beta {
+            return None;
+        }
+        let h = self.hit(f64::from(x) + 0.5, f64::from(z) + 0.5)?;
+        if h.inside < BETA_HALF || self.defs[h.def].interior.beta().is_none() {
+            return None;
+        }
+        Some(40 + i32::from(self.beta_index(x, z)))
+    }
+
+    /// Whether a Beta region may reach the block box `(x0, z0)..=(x1, z1)` (a cheap test from the placements: no column lookups).
+    fn beta_near(&mut self, x0: f64, z0: f64, x1: f64, z1: f64) -> bool {
+        if !self.has_beta {
+            return false;
+        }
+        for d in 0..self.defs.len() {
+            if self.defs[d].interior.beta().is_none() {
+                continue;
+            }
+            let sp = self.defs[d].spacing as f64;
+            let reach = self.defs[d].max_extent() as f64;
+            let (c0, c1) = (((x0 - reach) / sp).floor() as i32, ((x1 + reach) / sp).floor() as i32);
+            let (e0, e1) = (((z0 - reach) / sp).floor() as i32, ((z1 + reach) / sp).floor() as i32);
+            for cz in e0..=e1.min(e0 + 8) {
+                for cx in c0..=c1.min(c0 + 8) {
+                    if let Some(pid) = self.placed(d, cx, cz) {
+                        let p = &self.arena[pid];
+                        if p.cx + p.ext >= x0 && p.cx - p.ext <= x1 && p.cz + p.ext >= z0 && p.cz - p.ext <= z1 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// STUDIO-REGION-BIOME: puts the Beta biomes into a `sx * sz` window of block-resolution ids whose first column is `(x, z)`.
+    pub(crate) fn apply_beta_blocks(&mut self, x: i32, z: i32, sx: i32, sz: i32, out: &mut [i32]) {
+        if !self.has_beta || !self.beta_near(f64::from(x), f64::from(z), f64::from(x.wrapping_add(sx)), f64::from(z.wrapping_add(sz))) {
+            return;
+        }
+        self.trim();
+        for j in 0..sz {
+            for i in 0..sx {
+                if let Some(id) = self.beta_biome_at(x.wrapping_add(i), z.wrapping_add(j)) {
+                    out[(i + j * sx) as usize] = id;
+                }
+            }
+        }
+    }
+
     /// WG-BETA-2: the Beta blend weights of the 256 columns of chunk `(cx, cz)` (index `x | z << 4`), a pure function of the world position.
     /// `None` when no column is in a Beta region. A column of another Beta region with a different `y_shift` than the first one in the chunk gets weight 0
     /// (two such regions never touch in practice).
@@ -500,7 +610,8 @@ impl RegionSet {
                 let k = (i + j * sx) as usize;
                 let id = out[k];
                 // (frozen ocean cells are not replaced, but the vanilla mixer lets rivers cut them, so they are looked at for the river flag)
-                let h = if id == 0 || id == 14 || id == 15 || id == 7 || id == 11 { None } else { self.hit((x.wrapping_add(i)) as f64 * 4.0 + 2.0, (z.wrapping_add(j)) as f64 * 4.0 + 2.0) };
+                // (ocean, river and mushroom cells are not looked at, except for a Beta region, which replaces them too)
+                let h = if is_skipped_id(id) && !self.has_beta { None } else { self.hit((x.wrapping_add(i)) as f64 * 4.0 + 2.0, (z.wrapping_add(j)) as f64 * 4.0 + 2.0) };
                 if let Some(h) = h {
                     if matches!(self.defs[h.def].interior, RegionInterior::Stack { .. }) {
                         let (cx, cz) = (x.wrapping_add(i), z.wrapping_add(j));
@@ -524,6 +635,20 @@ impl RegionSet {
             for i in 0..sx {
                 let k = (i + j * sx) as usize;
                 let Some(h) = hits[k] else { continue };
+                // (STUDIO-REGION-BIOME) a cell that is at least half inside a Beta region takes Beta's biome whatever the vanilla layers made there (ocean,
+                // swamp, mushroom island ...); the other cells of the band keep theirs, so the border blends
+                if h.inside >= BETA_HALF && self.defs[h.def].interior.beta().is_some() {
+                    let (cx, cz) = ((x.wrapping_add(i)) as f64 * 4.0 + 2.0, (z.wrapping_add(j)) as f64 * 4.0 + 2.0);
+                    out[k] = 40 + i32::from(self.beta_index(cx.floor() as i32, cz.floor() as i32));
+                    if flag && self.defs[h.def].rivers == RiverMode::Avoid {
+                        out[k] |= NO_RIVER;
+                    }
+                    continue;
+                }
+                // (the vanilla code never looks at these cells)
+                if is_skipped_id(out[k]) {
+                    continue;
+                }
                 if is_ocean(out[k]) {
                     if flag && self.defs[h.def].rivers == RiverMode::Avoid {
                         out[k] |= NO_RIVER;

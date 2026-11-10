@@ -1485,4 +1485,96 @@ mod tests {
         println!("MAP64 threads={threads} biomes={:?} full={:?}", tb, full);
         assert!(full < Duration::from_secs(30));
     }
+
+    /// STUDIO-REGION-BIOME: one Beta region of radius 600 in the lattice cell (0, 0) (round, 128-block blend band).
+    fn beta_config() -> GenConfig {
+        use mc_worldgen_config::{BandBiome, RegionDef, RegionInterior, RiverMode};
+        let mut c = GenConfig { band_biomes: BandBiome::beta_set(), ..GenConfig::default() };
+        let mut d = RegionDef::new("Beta Lands", RegionInterior::Beta { y_shift: -1, structures: false });
+        d.spacing = 4096;
+        d.chance = 1.0;
+        d.radius = [600.0, 600.0];
+        d.wobble.amount = 0.0;
+        d.edge = 128;
+        d.rivers = RiverMode::Avoid;
+        c.layers.regions.push(d);
+        assert!(mc_worldgen_config::validate(&c).is_empty());
+        c
+    }
+
+    fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()
+    }
+
+    /// The map over a Beta region is the server's: the biome ids of every chunk across the region's border equal `generate`'s, inside the region they are
+    /// all `beta_*` (no ocean / swamp / other vanilla biome) while the same place of the vanilla map has other biomes, and the heights of the core are
+    /// Beta's ground (they differ from the vanilla map's and equal the finished chunk's surface where no cave opened the top).
+    #[test]
+    fn the_map_over_a_beta_region_is_the_servers_and_differs_from_the_vanilla_map() {
+        on_big_stack(|| {
+            let seed = 20261102;
+            let cfg = beta_config();
+            let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, 0.0, 0.0, 4096.0);
+            let (rx, rz) = sv[0].nearest_to_origin.unwrap();
+            let (cx0, cz0) = ((rx / 16) as i32, (rz / 16) as i32);
+            let mut map_gen = new_generator(&spec(seed, cfg.clone()));
+            let mut vanilla_gen = new_generator(&spec(seed, GenConfig::default()));
+            let mut server = OverworldGenerator::with_config(seed, Arc::new(cfg.clone()));
+            let mut scratch = Vec::new();
+            // the row across the west border
+            for cx in cx0 - 50..=cx0 - 30 {
+                let full = server.generate(cx, cz0);
+                assert_eq!(sample_biomes(&mut map_gen, cx, cz0), full.biomes, "border chunk {cx},{cz0}");
+            }
+            // the core tiles
+            let pal = palette_of(&cfg);
+            let (mut differ, mut same_top, mut n) = (0, 0, 0);
+            for (dx, dz) in [(0, 0), (3, -2), (-4, 5), (8, 8)] {
+                let (cx, cz) = (cx0 + dx, cz0 + dz);
+                let b = sample_biomes(&mut map_gen, cx, cz);
+                let v = sample_biomes(&mut vanilla_gen, cx, cz);
+                assert!(b.iter().all(|&id| (40..=50).contains(&id)), "core chunk {cx},{cz}: only beta_* biomes");
+                assert!(v.iter().any(|&id| !(40..=50).contains(&id)));
+                let colours: Vec<_> = b.iter().map(|&id| palette_color(&pal, id)).collect();
+                let vcolours: Vec<_> = v.iter().map(|&id| palette_color(&pal, id)).collect();
+                assert_ne!(colours, vcolours, "the region's tile is not the vanilla tile");
+                let h = sample_heights(&mut map_gen, cx, cz, &mut scratch);
+                let hv = sample_heights(&mut vanilla_gen, cx, cz, &mut scratch);
+                differ += (0..256).filter(|&i| h.ground[i] != hv.ground[i]).count();
+                let full = server.generate(cx, cz);
+                let top = columns_of(&full.blocks);
+                same_top += (0..256).filter(|&i| top.surface[i] == h.surface[i]).count();
+                n += 256;
+            }
+            assert!(differ > n / 2, "the heights of the region differ from the vanilla map's ({differ} of {n} columns)");
+            assert!(same_top > n * 9 / 10, "the map's surface is the generated chunk's ({same_top} of {n} columns)");
+        });
+    }
+
+    /// The picture the Studio draws over the region differs from the vanilla picture at the same place, and a view across the border shows both sides.
+    #[test]
+    fn the_rendered_view_over_a_beta_region_differs_from_the_vanilla_view() {
+        on_big_stack(|| {
+            let seed = 20261102;
+            let cfg = beta_config();
+            let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, 0.0, 0.0, 4096.0);
+            let (rx, rz) = sv[0].nearest_to_origin.unwrap();
+            // 160 blocks across the west border (the footprint's edge is at rx - 600)
+            let view = View { centre_x: (rx - 600) as f64, centre_z: rz as f64, blocks_per_px: 1.0 };
+            let draw = |gen: GenConfig| {
+                let mut e = MapEngine::new(2);
+                e.set_inputs(seed, &gen);
+                e.want(view.chunk_rect(160, 160));
+                wait_idle(&mut e);
+                render(&e, &view, 160, 160)
+            };
+            let (with, plain) = (draw(cfg), draw(GenConfig::default()));
+            assert_ne!(with, plain);
+            // (the outer half of the band and everything outside the footprint is the vanilla picture: the left part of the view is identical)
+            let same_left = (0..160).all(|py| (0..40).all(|px| with[(py * 160 + px) * 4..][..4] == plain[(py * 160 + px) * 4..][..4]));
+            assert!(same_left, "outside the region the picture is the vanilla one");
+            let differ_right = (0..160).filter(|&py| (120..160).any(|px| with[(py * 160 + px) * 4..][..4] != plain[(py * 160 + px) * 4..][..4])).count();
+            assert!(differ_right > 120, "the region's side differs ({differ_right} rows)");
+        });
+    }
 }
