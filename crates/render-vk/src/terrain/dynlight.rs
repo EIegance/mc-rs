@@ -1,7 +1,9 @@
 //! Dynamic lights of the native terrain (GFXFIX-3, **not vanilla**; `docs/research/LOWEND_GFXFIX_SPEC.md`). The client hands over up to [`MAX_LIGHTS`] point
 //! lights (a world position and a level in the lightmap's 0..15 units) per frame; the terrain vertex shader raises a vertex's block light to
-//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the vertex's section. No remeshing: the sections' vertices
-//! and the meshes are untouched.
+//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the fragment's section. No remeshing: the sections' vertices
+//! and the meshes are untouched. ILLUM-EDGES: the level is worked out **per pixel** in the fragment shader (the vertex shader hands over the camera-relative
+//! position and the section's mask word); per vertex, the nonlinear level (the cone's soft edge, the max with the vertices' own light) was interpolated over the
+//! two triangles of a face and its edges looked triangular in motion.
 //!
 //! - The uniform block of every pass holds the lights camera-relative (`pack`) and their count; a count of 0 leaves the shader's output as it was.
 //! - A per-table-slot mask word (`terrain.wgsl` binding 7, one bit per light) says which lights touch the section in that slot ([`DynLights::touched_sections`]
