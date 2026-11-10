@@ -93,6 +93,8 @@ struct MeshResult {
     /// None: the section is gone from the store.
     mesh: Option<SectionMesh>,
     thread: String,
+    /// Wall nanoseconds the job took (read, neighbours, mesh).
+    ns: u64,
 }
 
 /// Counters for the debug line and the tests.
@@ -106,6 +108,8 @@ pub struct ViewStats {
     pub queued: usize,
     pub wanted_nodes: usize,
     pub waiting_nodes: usize,
+    /// Wall nanoseconds the mesh workers ran (the measurements of LOD-SERVER-CACHE).
+    pub mesh_ns: u64,
 }
 
 pub struct LodView {
@@ -370,6 +374,7 @@ impl LodView {
             let Some(r) = self.meshes.poll() else { break };
             taken += 1;
             self.queued.remove(&r.key);
+            self.stats.mesh_ns += r.ns;
             self.mesh_threads.insert(r.thread);
             let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
             if !relevant {
@@ -499,10 +504,11 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
 }
 
 fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
+    let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
     let section = match store.get(key) {
         Ok(Some(s)) => s,
-        _ => return MeshResult { key, version: 0, mesh: None, thread },
+        _ => return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 },
     };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let mut owned = [None, None, None, None, None, None];
@@ -517,7 +523,7 @@ fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
         sides[i] = o.as_ref();
     }
     let mesh = mesh_section(&section, &Neighbors { sides }, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
-    MeshResult { key, version: section.version(), mesh: Some(mesh), thread }
+    MeshResult { key, version: section.version(), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64 }
 }
 
 #[cfg(test)]
@@ -685,6 +691,60 @@ mod tests {
         assert!(rec.ready.contains(&Node { level: 0, x: 8, z: 8 }) && rec.ready.contains(&Node { level: 1, x: 4, z: 4 }));
         // a node that left the plan is announced not ready: walk to the other end of the world
         drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| !r.ready.contains(&Node { level: 0, x: 8, z: 8 }));
+    }
+
+    #[test]
+    fn a_view_filled_by_a_server_asks_for_unanswered_nodes_and_counts_a_node_ready_only_after_its_answer_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        // an empty cache: the plan is there, every node is empty, none is ready (an unanswered empty node would hide its coarser ancestor)
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0);
+        std::thread::sleep(Duration::from_millis(50));
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(rec.ready.is_empty(), "nothing answered: nothing ready ({:?})", rec.ready);
+        let nodes = view.plan_nodes();
+        let asks = view.asks(&|_| false, 10_000);
+        assert_eq!(asks.len(), nodes.len(), "every node of the plan is asked for");
+        assert!(asks.iter().all(|a| a.1 == 0), "nothing held: version 0");
+        assert!(asks[0].0.level >= asks[asks.len() - 1].0.level, "the plan lists the coarse ancestors first");
+        let first = view.asks(&|_| false, 3);
+        assert_eq!(first.len(), 3, "at most what was asked for");
+        assert_eq!(view.asks(&|n| first.iter().any(|f| f.0 == n), 10_000).len(), nodes.len() - 3, "nodes already asked are skipped");
+        // the server's answer: the ground of the origin node is in the cache, and every node of the plan is answered
+        put_ground(&ing, 0, 0, 0, 0, 0, 8);
+        for n in &nodes {
+            view.node_landed(*n);
+        }
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(rec.ready.is_empty(), "the plan that listed no sections is older than the answer: still not ready");
+        assert!(view.asks(&|_| false, 10_000).is_empty(), "answered nodes are not asked again");
+        // a plan made after the answer lists the section: it is meshed and the nodes are ready
+        let origin = Node { level: 0, x: 0, z: 0 };
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&origin) && r.uploads.contains(&SectionKey::new(0, 0, 0, 0, 0)));
+        // the server announces a change: the node is asked for again with the version the cache holds, and stays ready meanwhile
+        view.node_stale(origin);
+        let again = view.asks(&|_| false, 10);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].0, origin);
+        assert_ne!(again[0].1, 0, "the cache holds a section of it");
+        assert!(rec.ready.contains(&origin));
+        view.node_landed(origin);
+        assert!(view.asks(&|_| false, 10).is_empty());
+    }
+
+    #[test]
+    fn a_view_not_filled_by_a_server_is_ready_without_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -1, 1, -1, 1, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&Node { level: 0, x: 0, z: 0 }));
     }
 
     #[test]

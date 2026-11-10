@@ -1382,6 +1382,13 @@ impl Game {
     /// the nodes its view needs), while one that does not leaves the client to build its own from the chunks it holds. Everything it costs this thread is a few
     /// snapshot copies and message routing; with `lod` off nothing runs.
     fn lod_tick(&mut self, dimension: i32, net: &mut Remote) {
+        let t0 = std::time::Instant::now();
+        self.lod_tick_inner(dimension, net);
+        self.lod_ns += t0.elapsed().as_nanos() as u64;
+        self.lod_ticks += 1;
+    }
+
+    fn lod_tick_inner(&mut self, dimension: i32, net: &mut Remote) {
         let server = self.lod_server.clone();
         if self.lod_site.is_none() && server.is_none() {
             return;
@@ -1495,7 +1502,7 @@ impl Game {
                 net.send_lod(msg);
             }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
-                eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting", l.stats(), l.submitted, l.waiting());
+                eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
                     eprintln!("[lod] server: {rs:?}");
                 }

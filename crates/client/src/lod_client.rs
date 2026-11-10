@@ -618,6 +618,74 @@ mod tests {
         drop(lod.ingest.take()); // (here, before the folder goes)
     }
 
+    fn caps() -> crate::lod_remote::Caps {
+        crate::lod_remote::Caps { world_uid: 5, max_distance_chunks: 80, top_level: 5 }
+    }
+
+    #[test]
+    fn a_cache_a_server_fills_takes_what_the_server_sends_and_ingests_nothing_of_its_own() {
+        use mc_net::lod_channel as lc;
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(game.path(), "host_25565", "0000000000000005", 0, true, 80, 256, Some(caps())).expect("the cache opens");
+        assert!(lod.is_server_fed());
+        assert_eq!(lod.server_cap(), Some(80));
+        assert!(game.path().join("lodcache").join("host_25565").join("0000000000000005").exists());
+        // the chunks the client holds are not voxelized: the server's sections are the data
+        let world = world_with(&[(0, 0)]);
+        let now = t0();
+        lod.chunk_loaded(0, 0, now);
+        lod.block_changed(3, 3, now);
+        lod.tick(&world, (0, 0), now + LOAD_QUIET + EDIT_QUIET);
+        assert_eq!((lod.submitted, lod.waiting()), (0, 0));
+        // a section and the end of its column, as the server sends them; they land in the cache on the worker
+        let key = mc_lod::SectionKey::new(0, 0, 3, 0, 4);
+        let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+        v[mc_lod::voxel::index(1, 1, 1)] = mc_lod::voxel::pack(1 << 4, 1, 0xF0);
+        let s = mc_lod::Section::from_voxels(key, mc_lod::Source::Real, 1, v, mc_core::lod_vox::class_table());
+        let bytes = mc_lod::codec::encode(&s);
+        for m in lc::section_payloads(key.raw(), &bytes).unwrap() {
+            assert_eq!(lod.remote_message(&m), None);
+        }
+        assert_eq!(lod.remote_message(&lc::ToClient::ColumnEnd { dim: 0, node: (0, 3, 4), version: 1, rows: vec![0] }.encode()), None);
+        let t = Instant::now();
+        loop {
+            lod.tick(&world, (0, 0), now);
+            if lod.ingest.as_ref().unwrap().store().contains(key) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(30), "the section lands in the background");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lod.ingest.as_ref().unwrap().store().get(key).unwrap().unwrap().same_content(&s));
+        assert_eq!(lod.remote_stats().map(|r| (r.sections, r.columns)), Some((1, 1)));
+        // the server may answer a later Hello with new capabilities; garbage is ignored
+        let c = lc::ToClient::Caps { world_uid: 5, max_distance_chunks: 40, top_level: 5 };
+        assert_eq!(lod.remote_message(&c.encode()).map(|c| c.max_distance_chunks), Some(40));
+        assert_eq!(lod.server_cap(), Some(40));
+        assert_eq!(lod.remote_message(&[9, 9]), None);
+        drop(lod.ingest.take());
+    }
+
+    #[test]
+    fn a_server_without_the_service_gets_a_cache_built_from_the_chunks_the_client_holds_and_started_empty() {
+        let game = tempfile::tempdir().unwrap();
+        let dir = mc_lod::key::client_cache_dir(game.path(), "host_25565", "client-built");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.txt"), b"from an earlier session").unwrap();
+        let mut lod = LodClient::start_remote(game.path(), "host_25565", "client-built", 0, true, 80, 256, None).expect("the cache opens");
+        assert!(!lod.is_server_fed() && lod.server_cap().is_none());
+        assert!(!dir.join("old.txt").exists(), "another session's chunks are not this world's");
+        let world = world_with(&[(0, 0)]);
+        let now = t0();
+        lod.chunk_loaded(0, 0, now);
+        lod.tick(&world, (0, 0), now + LOAD_QUIET);
+        assert_eq!(lod.submitted, 1, "the chunk the server sent is voxelized, as in single player");
+        assert_eq!(lod.remote_message(&[1, 2, 3]), None, "no remote link: nothing to route");
+        assert!(lod.remote_tick(now).is_empty());
+        assert!(LodClient::start_remote(game.path(), "host_25565", "x", -1, false, 80, 256, None).is_none(), "the Nether is not covered");
+        drop(lod.ingest.take());
+    }
+
     #[test]
     fn a_chunk_missing_from_the_world_when_due_is_skipped_and_a_second_dimension_is_not_covered() {
         let game = tempfile::tempdir().unwrap();

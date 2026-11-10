@@ -344,6 +344,31 @@ impl Net {
         self.lod_svc.as_ref().is_none_or(|s| s.ingest.import_idle() && s.ingest.busy() == 0 && s.pool.pending() == 0 && s.done.is_empty())
     }
 
+    /// One line for the console (`MC_TICKSTAT`, the measurements): what the service sent and what building the store cost.
+    pub fn lod_report(&self) -> Option<String> {
+        let s = self.lod_svc.as_ref()?;
+        let (st, ing) = (s.stats, s.ingest.stats());
+        Some(format!(
+            "caps {} wants {} nodes read {} (same {}, columns {}), {} sections {} KB sent, dirty {}, tick thread {:.1} ms in all | store {} KB in {} files; built from {} chunks in {} regions: import {:.1} s, mips {:.1} s of worker time, {} errors",
+            st.caps,
+            st.wants,
+            st.nodes_read,
+            st.same,
+            st.columns,
+            st.sections,
+            st.payload_bytes / 1024,
+            st.dirty,
+            st.tick_ns as f64 / 1e6,
+            s.ingest.store().total_bytes() / 1024,
+            s.ingest.store().file_count(),
+            ing.imported_chunks,
+            ing.imported_regions,
+            ing.import_ns as f64 / 1e9,
+            ing.mips_ns as f64 / 1e9,
+            ing.errors
+        ))
+    }
+
     /// No service has been made (tests: off is off).
     pub fn lod_svc_none(&self) -> bool {
         self.lod_svc.is_none()

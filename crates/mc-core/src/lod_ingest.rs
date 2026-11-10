@@ -52,6 +52,12 @@ pub struct IngestStats {
     /// Mip rebuilds run.
     pub pyramid_flushes: u64,
     pub errors: u64,
+    /// Wall nanoseconds the worker jobs ran (the work is CPU bound; the measurements of LOD-SERVER-CACHE compare them): live snapshots (voxelize + commit), the
+    /// save import and refresh, the mip rebuilds, and the sections a server sent (decode + put).
+    pub live_ns: u64,
+    pub import_ns: u64,
+    pub mips_ns: u64,
+    pub remote_ns: u64,
 }
 
 #[derive(Default)]
@@ -62,6 +68,10 @@ struct Counters {
     l0_written: AtomicU64,
     pyramid_flushes: AtomicU64,
     errors: AtomicU64,
+    live_ns: AtomicU64,
+    import_ns: AtomicU64,
+    mips_ns: AtomicU64,
+    remote_ns: AtomicU64,
 }
 
 /// The mips waiting to be rebuilt: the level-0 keys written since the last rebuild.
@@ -145,7 +155,10 @@ impl Core {
             return;
         }
         let _g = lock(&self.commit);
-        match update_pyramid(&self.store, &keys, lod_vox::class_table(), self.top_level) {
+        let t0 = Instant::now();
+        let r = update_pyramid(&self.store, &keys, lod_vox::class_table(), self.top_level);
+        self.stats.mips_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        match r {
             Ok(touched) => {
                 self.stats.pyramid_flushes.fetch_add(1, Ordering::Relaxed);
                 lock(&self.changed).extend(touched);
@@ -273,6 +286,10 @@ impl LodIngest {
             l0_written: c.l0_written.load(Ordering::Relaxed),
             pyramid_flushes: c.pyramid_flushes.load(Ordering::Relaxed),
             errors: c.errors.load(Ordering::Relaxed),
+            live_ns: c.live_ns.load(Ordering::Relaxed),
+            import_ns: c.import_ns.load(Ordering::Relaxed),
+            mips_ns: c.mips_ns.load(Ordering::Relaxed),
+            remote_ns: c.remote_ns.load(Ordering::Relaxed),
         }
     }
 
@@ -303,9 +320,11 @@ impl LodIngest {
         let stamp = now_secs();
         self.live.submit(prio, move || {
             core.note_worker();
+            let t0 = Instant::now();
             let cols: Vec<ChunkColumn> = chunks.iter().map(|c| lod_vox::voxelize(c, dim, has_sky, stamp)).collect();
             core.stats.live_chunks.fetch_add(cols.len() as u64, Ordering::Relaxed);
             core.commit(&cols);
+            core.stats.live_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
     }
@@ -334,7 +353,9 @@ impl LodIngest {
         let state_path = self.root.join(format!("import-d{}.txt", plan.dim));
         self.import.submit(0, move || {
             core.note_worker();
+            let t0 = Instant::now();
             run_import(&core, my, &plan, &state_path, &session);
+            core.stats.import_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
     }
@@ -361,7 +382,9 @@ impl LodIngest {
         let my = core.epoch.load(Ordering::Acquire);
         self.import.submit(1, move || {
             core.note_worker();
+            let t0 = Instant::now();
             run_refresh(&core, my, &plan);
+            core.stats.import_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
     }
@@ -375,6 +398,7 @@ impl LodIngest {
         let core = self.core.clone();
         self.live.submit(0, move || {
             core.note_worker();
+            let t0 = Instant::now();
             let _g = lock(&core.commit);
             let mut changed: Vec<SectionKey> = Vec::new();
             let mut landed: Vec<(i8, u8, i32, i32)> = Vec::new();
@@ -407,6 +431,7 @@ impl LodIngest {
             core.stats.l0_written.fetch_add(changed.len() as u64, Ordering::Relaxed);
             lock(&core.changed).extend(changed);
             lock(&core.remote_done).extend(landed);
+            core.stats.remote_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
     }
@@ -935,5 +960,122 @@ mod tests {
         assert_eq!(region_distance(0, 0, (5, 5)), 0);
         assert_eq!(region_distance(1, 0, (0, 0)), 32);
         assert_eq!(region_distance(-1, -1, (0, 0)), 1);
+    }
+
+    fn tracked(world: &Path) -> ImportPlan {
+        ImportPlan { region_dir: world.join("region"), dim: 0, has_sky: true, center: (0, 0), radius: 80, more: Vec::new(), track_saves: true }
+    }
+
+    #[test]
+    fn a_tracked_import_marks_regions_ready_and_a_refresh_redoes_only_what_was_saved() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = tracked(world.path());
+        assert!(!ing.region_ready(0, 0, 0));
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.import_idle());
+        for r in list_regions(&plan.region_dir) {
+            assert!(ing.region_ready(0, r.rx, r.rz), "region {} {} is ready", r.rx, r.rz);
+        }
+        assert!(!ing.region_ready(1, 0, 0), "another dimension is not");
+        let imported = ing.stats().imported_chunks;
+        let regions: Vec<(i32, i32)> = list_regions(&plan.region_dir).iter().map(|r| (r.rx, r.rz)).collect();
+        let refresh = RefreshPlan { region_dir: plan.region_dir.clone(), dim: 0, has_sky: true, regions };
+        // nothing was saved since: nothing is read again
+        ing.plan_refresh(refresh.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert_eq!(ing.stats().imported_chunks, imported);
+        // the world saves a changed chunk (the file's time moves on by a second)
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut w = World::new(true);
+        w.generator_flat = true;
+        w.source = Some(Box::new(ChunkSource::new_flat(SEED, "", false)));
+        w.storage = Some(RegionStorage::new(world.path().to_path_buf()));
+        w.spawn_animals = false;
+        w.do_mob_spawning = false;
+        w.load_chunk(0, 0);
+        w.set_block_with_metadata(3, 2, 3, 41, 0, 3);
+        w.save_all_chunks().expect("saved");
+        drop(w);
+        ing.plan_refresh(refresh.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        let after = ing.stats().imported_chunks;
+        assert!(after > imported && after < imported + 30, "only the saved chunks were read again ({imported} -> {after})");
+        let sec = ing.store().get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
+        assert_eq!(voxel::block_id(sec.get(3, 2, 3)), 41, "the change is in the store");
+        assert!(ing.take_changed().contains(&SectionKey::new(0, 0, 0, 0, 0)));
+        // and once is enough
+        ing.plan_refresh(refresh);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert_eq!(ing.stats().imported_chunks, after);
+    }
+
+    #[test]
+    fn the_import_waits_while_paused_and_goes_on_after() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.set_paused(true);
+        ing.plan_import(tracked(world.path()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(ing.stats().imported_chunks, 0, "paused: nothing read");
+        assert!(!ing.import_idle());
+        ing.set_paused(false);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().imported_chunks >= 9);
+    }
+
+    #[test]
+    fn several_centres_import_what_is_near_any_of_them() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        // the save has the four regions round the origin; the first centre is far from all of them, the second is inside (-1, -1) and 5 chunks from the others
+        let plan = ImportPlan { center: (9000, 9000), radius: 3, more: vec![(-5, -5)], ..tracked(world.path()) };
+        ing.plan_import(plan);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, -1, -1));
+        assert!(!ing.region_ready(0, 0, 0) && !ing.region_ready(0, 0, -1) && !ing.region_ready(0, -1, 0));
+    }
+
+    #[test]
+    fn what_a_server_sent_goes_into_the_store_on_the_worker_and_a_column_end_prunes() {
+        let server = tempfile::tempdir().unwrap();
+        let src = open(server.path());
+        src.submit_chunks(0, true, 0, vec![snap(&floor(0, 0))]);
+        assert!(src.finish(Duration::from_secs(20)));
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        let bytes = src.store().get_bytes(key).unwrap().expect("stored");
+        let client = tempfile::tempdir().unwrap();
+        let ing = open(client.path());
+        ing.submit_remote(vec![
+            RemoteItem::Section { key, bytes: bytes.clone() },
+            RemoteItem::ColumnEnd { dim: 0, level: 0, x: 0, z: 0, rows: vec![0] },
+            RemoteItem::Same { dim: 0, level: 3, x: 5, z: 5 },
+        ]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        assert!(ing.store().get(key).unwrap().unwrap().same_content(&src.store().get(key).unwrap().unwrap()));
+        let mut done = ing.take_remote_done();
+        done.sort();
+        assert_eq!(done, vec![(0, 0, 0, 0), (0, 3, 5, 5)]);
+        assert!(ing.take_changed().contains(&key));
+        assert!(ing.take_remote_done().is_empty(), "taken once");
+        assert!(ing.worker_threads().iter().all(|n| n.starts_with("lod-")), "decoded on a worker: {:?}", ing.worker_threads());
+        // a column end that does not list the row drops the section
+        ing.submit_remote(vec![RemoteItem::ColumnEnd { dim: 0, level: 0, x: 0, z: 0, rows: vec![] }]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        assert!(!ing.store().contains(key));
+        // a section that does not decode is counted, not a panic; the rest of the batch still lands
+        let mut bad = bytes.clone();
+        bad.truncate(12);
+        ing.submit_remote(vec![RemoteItem::Section { key, bytes: bad }, RemoteItem::Section { key, bytes }]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        assert_eq!(ing.stats().errors, 1);
+        assert!(ing.store().contains(key));
     }
 }

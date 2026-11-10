@@ -437,6 +437,12 @@ fn main() {
         if let Some(t) = tickstat.as_mut() {
             let n = host.server.net();
             t.record(work_started.elapsed(), n.players.len(), n.ticks);
+            // (LOD-SERVER-CACHE: what the LOD service did, with the tick stats)
+            if n.ticks % 200 == 0 {
+                if let Some(line) = n.lod_report() {
+                    eprintln!("[lod-server] {line}");
+                }
+            }
         }
         match step {
             Ok(true) => {

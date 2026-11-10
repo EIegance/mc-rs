@@ -633,6 +633,9 @@ pub struct Game {
     pub lod_server: Option<(std::path::PathBuf, String)>,
     lod_caps: Option<crate::lod_remote::Caps>,
     lod_hello: Option<(std::time::Instant, u32)>,
+    /// Wall nanoseconds the frame thread spent in the LOD tick, and the ticks (the measurements of LOD-SERVER-CACHE).
+    lod_ns: u64,
+    lod_ticks: u64,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// TAAU (AA-2): the hand of the frame, drawn after the world at the window's size instead of into the jittered world target: the hand FOV, the
@@ -964,6 +967,8 @@ impl Game {
             lod_server: None,
             lod_caps: None,
             lod_hello: None,
+            lod_ns: 0,
+            lod_ticks: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             deferred_hand: None,
