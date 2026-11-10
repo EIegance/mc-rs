@@ -1,0 +1,143 @@
+{
+  "id": "spore_forest",
+  "title": "Spore forest",
+  "description": "Green-white motes rising slowly, glowing at night.",
+  "emitters": {
+    "spore_forest_spores": {
+      "name": "Spores",
+      "sprite": "vanilla:0",
+      "size": [
+        0.05,
+        0.12
+      ],
+      "color_over_life": [
+        {
+          "t": 0.0,
+          "color": [
+            0.7,
+            1.0,
+            0.6,
+            0.0
+          ]
+        },
+        {
+          "t": 0.2,
+          "color": [
+            0.75,
+            1.0,
+            0.65,
+            0.8
+          ]
+        },
+        {
+          "t": 1.0,
+          "color": [
+            0.9,
+            1.0,
+            0.9,
+            0.0
+          ]
+        }
+      ],
+      "blend": "additive",
+      "emissive": true,
+      "lifetime": [
+        100,
+        260
+      ],
+      "rate": 14.0,
+      "area": "air",
+      "radius": 14.0,
+      "velocity": [
+        [
+          -0.004,
+          0.006,
+          -0.004
+        ],
+        [
+          0.004,
+          0.02,
+          0.004
+        ]
+      ],
+      "turbulence": {
+        "strength": 0.01,
+        "scale": 6.0,
+        "speed": 1.0
+      }
+    },
+    "spore_forest_glow": {
+      "name": "Night glow",
+      "sprite": "vanilla:0",
+      "size": [
+        0.12,
+        0.25
+      ],
+      "color_over_life": [
+        {
+          "t": 0.0,
+          "color": [
+            0.5,
+            1.0,
+            0.7,
+            0.0
+          ]
+        },
+        {
+          "t": 0.3,
+          "color": [
+            0.6,
+            1.0,
+            0.8,
+            0.6
+          ]
+        },
+        {
+          "t": 1.0,
+          "color": [
+            0.8,
+            1.0,
+            0.9,
+            0.0
+          ]
+        }
+      ],
+      "blend": "additive",
+      "emissive": true,
+      "lifetime": [
+        140,
+        300
+      ],
+      "rate": 10.0,
+      "area": "air",
+      "radius": 14.0,
+      "velocity": [
+        [
+          -0.003,
+          0.004,
+          -0.003
+        ],
+        [
+          0.003,
+          0.012,
+          0.003
+        ]
+      ],
+      "turbulence": {
+        "strength": 0.008,
+        "scale": 8.0,
+        "speed": 0.8
+      },
+      "when": {
+        "time": "night"
+      }
+    }
+  },
+  "profile": {
+    "name": "Spore forest",
+    "emitters": [
+      "spore_forest_spores",
+      "spore_forest_glow"
+    ]
+  }
+}
