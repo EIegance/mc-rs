@@ -243,6 +243,9 @@ pub struct ServerPlayer {
     pub biomes: biome_net::BiomeLink,
     /// `MCRS|Chunks` (HZ-2): the client registered the channel and the send rate its acks adapt (see `chunk_pace_net`).
     pub pace: chunk_pace_net::PaceLink,
+    /// `MCRS|Sugg` (CMD-SUGGEST): the client registered the channel (it got the Hello), and its requests of the current tick (tick, count).
+    pub sugg_registered: bool,
+    pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
     /// `MCRS|Content` (ST-3): the content packs this client was offered (see `content_net`).
@@ -316,6 +319,8 @@ impl ServerPlayer {
             v2: Default::default(),
             biomes: Default::default(),
             pace: Default::default(),
+            sugg_registered: false,
+            sugg_budget: (i32::MIN, 0),
             content: Default::default(),
             content_offer: None,
             last_action_ms: 0,
