@@ -585,7 +585,7 @@ fn a_running_server_reads_loaded_chunks_and_online_players_from_memory_and_keeps
         s.tick();
         slowest = slowest.max(t.elapsed());
         ticks += 1;
-        lines.extend(s.net().console_lines.drain(..));
+        lines.append(&mut s.net().console_lines);
         assert!(ticks < 5000, "the scan never finished");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
