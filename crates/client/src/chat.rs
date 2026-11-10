@@ -57,6 +57,12 @@ pub struct ChatGui {
     pub completions: Vec<String>,
     /// The server's answer (`handleCommandSuggestions`), for the chat screen.
     pub suggestions: Option<Vec<String>>,
+    /// CMD-SUGGEST: the popup's requests (the game sends them: `MCRS|Sugg`, or packet 203 when the server has no such channel), the server's
+    /// structured answer, whether the server said Hello (the game sets it every tick), and a popup the scenes preset.
+    pub suggest_requests: Vec<crate::chat_suggest::Req>,
+    pub suggest_answer: Option<mc_net::suggest_channel::Answer>,
+    pub suggest_server: bool,
+    pub suggest_preview: Option<(String, mc_net::suggest_channel::Answer)>,
 }
 
 impl ChatGui {
@@ -405,6 +411,8 @@ pub struct ChatScreen {
     field: TextField,
     /// `uri`: the link the confirm screen is asked about.
     uri: Option<String>,
+    /// CMD-SUGGEST (`command_suggestions`): the popup of the command line.
+    popup: crate::chat_suggest::Popup,
 }
 
 impl ChatScreen {
@@ -421,6 +429,48 @@ impl ChatScreen {
             initial: initial.to_string(),
             field: TextField::new(0, 0, 0, 0),
             uri: None,
+            popup: Default::default(),
+        }
+    }
+
+    /// CMD-SUGGEST: the line before the cursor while the popup applies (the option is on and the line is a command).
+    fn popup_line(&self) -> Option<String> {
+        if !crate::ext_options::command_suggestions() {
+            return None;
+        }
+        let text = self.field.text();
+        if !text.starts_with('/') {
+            return None;
+        }
+        Some(text.chars().take(self.field.cursor()).collect())
+    }
+
+    /// CMD-SUGGEST: a Tab's edit of the line (the cursor is at the end of the characters it replaces).
+    fn apply_edit(&mut self, ctx: &Ctx, e: crate::chat_suggest::Edit) {
+        self.field.erase_chars(&ctx.font, -((e.to - e.from) as i32));
+        self.field.write(&ctx.font, &e.text);
+        let text = self.field.text();
+        let before: String = text.chars().take(self.field.cursor()).collect();
+        self.popup.edited(&before);
+    }
+
+    /// CMD-SUGGEST, every tick: the request when the typing paused, and the answers that came.
+    fn popup_tick(&mut self, ctx: &Ctx) {
+        let line = self.popup_line();
+        let serial = !self.chat.borrow().suggest_server;
+        if let Some(req) = self.popup.tick(line.as_deref(), serial) {
+            self.chat.borrow_mut().suggest_requests.push(req);
+        }
+        let answer = self.chat.borrow_mut().suggest_answer.take();
+        if let Some(e) = answer.and_then(|a| self.popup.answer(a)) {
+            self.apply_edit(ctx, e);
+        }
+        // (the plain list of a server without the channel: packet 203's answer to the request on its way)
+        if self.popup.waiting() {
+            let plain = self.chat.borrow_mut().suggestions.take();
+            if let Some(e) = plain.and_then(|l| self.popup.plain(l)) {
+                self.apply_edit(ctx, e);
+            }
         }
     }
 
@@ -537,6 +587,9 @@ impl Screen for ChatScreen {
         let initial = self.initial.clone();
         self.field.set_text(&ctx.font, &initial);
         self.field.focus_unlocked = false;
+        if let Some((line, answer)) = self.chat.borrow_mut().suggest_preview.take() {
+            self.popup.preset(&line, answer);
+        }
     }
 
     fn repeat_events(&self) -> bool {
@@ -544,6 +597,7 @@ impl Screen for ChatScreen {
     }
 
     fn removed(&mut self) {
+        self.popup.reset();
         let mut chat = self.chat.borrow_mut();
         chat.focused = false;
         chat.reset_scroll();
@@ -559,6 +613,7 @@ impl Screen for ChatScreen {
 
     fn tick(&mut self, ctx: &mut Ctx) {
         self.field.tick();
+        self.popup_tick(ctx);
         let answer = self.chat.borrow_mut().suggestions.take();
         if let Some(a) = answer {
             self.set_message_history(ctx, a);
@@ -567,6 +622,22 @@ impl Screen for ChatScreen {
 
     fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
         self.completed = false;
+        // CMD-SUGGEST: on a command line (option on) Tab, Up / Down and Escape belong to the popup; plain chat keeps vanilla's
+        if let Some(line) = self.popup_line() {
+            match key {
+                15 => {
+                    self.reset = false;
+                    if let Some(e) = self.popup.tab(Some(&line)) {
+                        self.apply_edit(ctx, e);
+                    }
+                    return Action::None;
+                }
+                1 if self.popup.escape() => return Action::None,
+                200 if self.popup.nav(-1) => return Action::None,
+                208 if self.popup.nav(1) => return Action::None,
+                _ => {}
+            }
+        }
         if key == 15 {
             self.tab(ctx);
         } else {
@@ -649,6 +720,11 @@ impl Screen for ChatScreen {
         let (w, h) = (self.base.width, self.base.height);
         gui::fill(&mut ctx.tess, 2, h - 14, w - 2, h - 2, i32::MIN);
         self.field.render(ctx);
+        if let Some(v) = self.popup.view() {
+            let text = self.field.text();
+            let before: String = text.chars().take(v.start).collect();
+            crate::chat_suggest::draw(ctx, &v, &before, w, h - 14);
+        }
     }
 }
 

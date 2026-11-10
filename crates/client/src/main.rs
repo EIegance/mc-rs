@@ -70,6 +70,7 @@ mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
 mod chat;
+mod chat_suggest;
 mod client_light;
 mod client_stats;
 mod modern_stats;
@@ -3315,6 +3316,19 @@ impl App {
             for l in lines.split('|') {
                 chat.add_message(&ctx.font, &ctx.options, l);
             }
+        }
+        // CMD-SUGGEST (a scene of our own): `suggest_items=a~detail,b` (and `suggest_start`, `suggest_usage`) preset the chat's popup for `text`
+        if let Some(items) = spec.keys.get("suggest_items") {
+            let list = items
+                .split(',')
+                .map(|i| {
+                    let (t, d) = i.split_once('~').unwrap_or((i, ""));
+                    mc_net::suggest_channel::Item { kind: mc_net::suggest_channel::Kind::Option, text: t.to_string(), detail: d.to_string() }
+                })
+                .collect();
+            let answer = mc_net::suggest_channel::Answer { seq: 0, start: num("suggest_start") as usize, usage: spec.keys.get("suggest_usage").cloned().unwrap_or_default(), items: list };
+            let ctx = self.ctx.as_ref().unwrap();
+            ctx.chat.borrow_mut().suggest_preview = Some((spec.keys.get("text").cloned().unwrap_or_default(), answer));
         }
         let ctx = self.ctx.as_mut().unwrap();
         let screen: Box<dyn Screen> = match spec.menu.as_str() {

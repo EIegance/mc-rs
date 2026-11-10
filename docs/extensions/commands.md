@@ -66,3 +66,18 @@ cells, nearest first. The world's Random is left untouched. Not found: "Could no
 | `/tp [target] x y z yaw pitch`, `/tp [target] x y z facing x y z\|<player>` | `~` relative angles; pitch clamped to -90..90. |
 
 Already in 1.6.4 and so unchanged: `/weather <clear\|rain\|thunder> [seconds]`. `/help` lists the vanilla commands only.
+
+## CMD-SUGGEST: the suggestion popup (client option `command_suggestions`, QoL / Controls, default on, live)
+
+User 2026-11-06: "Modern command suggestions: while typing a command, a popup lists the matching commands / arguments (players, coordinates,
+block / item ids, options), Tab completes - like modern Minecraft". While the chat line starts with `/` a popup above the input lists the candidates
+for the word before the cursor and a grey usage line of the rest of the command. Up / Down select, Tab inserts the selected one (Tab again cycles),
+Escape closes the popup before the screen. Plain chat keeps vanilla's player-name Tab; the option off is vanilla's Tab everywhere.
+
+- Wire: channel `MCRS|Sugg` (`mc_net::suggest_channel`; COMPAT 25): the client lists it in REGISTER, the server says Hello and answers each request
+  (seq, the line up to the cursor, the looked-at block) with the start of the word, the usage and the candidates (kind + text + detail). A server
+  without it gets packet 203's plain list and a text-only popup.
+- Server (`commands/suggest.rs`): the argument forms of each command; only commands the player may run; extension commands only while on; names for
+  ids only with `modern_commands`. Packet 203's answers are unchanged.
+- Client: `chat_suggest.rs` (the state machine and the drawing), `chat.rs` (keys). Requests are debounced (one tick) and only the newest answer counts.
+- Decisions and details: `docs/decisions/pending/cmd-suggest.md`.

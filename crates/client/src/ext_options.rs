@@ -44,12 +44,13 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 74] = [
+pub const KEYS: [&str; 75] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
     "survival_pick_block",
     "bed_chat_history",
+    "command_suggestions",
     "craft_shift_into_grid",
     "craft_shift_into_inv_grid",
     "stats_per_world",
@@ -141,6 +142,10 @@ pub struct ExtOptions {
     /// Lines sent from the chat in bed join the sent history, so Up brings them back (`bed_chat_history`, not vanilla, default on). Off is
     /// vanilla's `SleepingChatScreen`, which forgets them. Read at each send (`bed_chat_history()`).
     pub bed_chat_history: bool,
+    /// The chat's command suggestion popup (`command_suggestions`, CMD-SUGGEST, not vanilla, default on): while the line starts with `/` a popup lists
+    /// the candidates for the word being typed and the usage of the rest; Tab inserts. Off is vanilla's Tab completion. Applies live; the
+    /// channel with the server's structured answers is listed in the REGISTER message only when this is on at login (else packet 203's plain list).
+    pub command_suggestions: bool,
     /// Shift-click into the crafting grid (`craft_shift_into_grid`, QoL, default on): a shift-click of an inventory stack at a crafting table
     /// puts it into the grid first (`mc_core::menu::CRAFT_SHIFT_BUTTON`), when the server announced it. Off is vanilla's move. Applies live.
     pub craft_shift_into_grid: bool,
@@ -314,6 +319,7 @@ impl Default for ExtOptions {
             directional_music: false,
             portal_death_screen: true,
             bed_chat_history: true,
+            command_suggestions: true,
             craft_shift_into_grid: true,
             craft_shift_into_inv_grid: false,
             stats_per_world: false,
@@ -412,6 +418,7 @@ impl ExtOptions {
             "directional_music" => on_off(self.directional_music),
             "portal_death_screen" => on_off(self.portal_death_screen),
             "bed_chat_history" => on_off(self.bed_chat_history),
+            "command_suggestions" => on_off(self.command_suggestions),
             "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
             "craft_shift_into_inv_grid" => on_off(self.craft_shift_into_inv_grid),
             "stats_per_world" => on_off(self.stats_per_world),
@@ -494,6 +501,7 @@ impl ExtOptions {
             "directional_music" => parse_bool(value).map(|v| self.directional_music = v).is_some(),
             "portal_death_screen" => parse_bool(value).map(|v| self.portal_death_screen = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
+            "command_suggestions" => parse_bool(value).map(|v| self.command_suggestions = v).is_some(),
             "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
             "craft_shift_into_inv_grid" => parse_bool(value).map(|v| self.craft_shift_into_inv_grid = v).is_some(),
             "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
@@ -854,6 +862,11 @@ pub fn bed_chat_history() -> bool {
     current().bed_chat_history
 }
 
+/// The chat shows the command suggestion popup (`command_suggestions`; off is vanilla's Tab completion).
+pub fn command_suggestions() -> bool {
+    current().command_suggestions
+}
+
 /// The Illumination helmet cones are drawn (`illumination_enchant`).
 pub fn illumination_enchant() -> bool {
     current().illumination_enchant
@@ -1033,6 +1046,7 @@ mod tests {
             survival_pick_block: false,
             directional_music: true,
             bed_chat_history: false,
+            command_suggestions: false,
             craft_shift_into_grid: false,
             craft_shift_into_inv_grid: true,
             stats_per_world: false,
@@ -1390,6 +1404,8 @@ taau_sharpness=30");
             want.portal_death_screen = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
+            // (nor `command_suggestions`)
+            want.command_suggestions = true;
             want.craft_shift_into_grid = true;
             want.craft_shift_into_inv_grid = false;
             // (the file below says `modern_trapdoors=on`, the sample has it off)

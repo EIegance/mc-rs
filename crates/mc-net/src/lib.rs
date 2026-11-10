@@ -30,6 +30,7 @@ pub mod proto2;
 mod registry;
 pub mod skin_channel;
 pub mod spec_channel;
+pub mod suggest_channel;
 pub mod voice_packet;
 
 pub use registry::create;

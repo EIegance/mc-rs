@@ -17,6 +17,7 @@ pub mod player;
 mod scoreboard;
 mod selector;
 mod spread;
+mod suggest;
 mod summon;
 pub mod text;
 

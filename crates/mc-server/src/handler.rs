@@ -634,6 +634,7 @@ impl Net {
                     self.far_register(idx, p.data.as_deref());
                     self.voice_register(idx, p.data.as_deref());
                     self.art_register(idx, p.data.as_deref());
+                    self.sugg_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
@@ -666,6 +667,9 @@ impl Net {
                         return self.easel_write(world, idx, window, hash, (w, h), clear, &title);
                     }
                     return self.art_message(idx, p.data.as_deref());
+                }
+                if ch == mc_net::suggest_channel::CHANNEL {
+                    return self.sugg_message(world, idx, p.data.as_deref());
                 }
                 if ch == mc_net::pick_channel::CHANNEL {
                     return self.pick_message(world, idx, p.data.as_deref());

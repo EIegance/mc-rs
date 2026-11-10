@@ -1551,6 +1551,21 @@ impl Game {
         for t in tabs {
             r.net.send(&CommandSuggestions { command: mc_net::JString::from(t.as_str()) });
         }
+        // CMD-SUGGEST: the popup's requests, structured when the server has the channel, else packet 203's plain Tab request
+        let (requests, via_channel) = {
+            let mut c = ctx.chat.borrow_mut();
+            c.suggest_server = r.net.suggest_server;
+            (std::mem::take(&mut c.suggest_requests), r.net.suggest_server)
+        };
+        let looked_at = self.target.map(|h| (h.x, h.y, h.z));
+        for q in requests {
+            if via_channel {
+                let data = mc_net::suggest_channel::encode_request(&mc_net::suggest_channel::Request { seq: q.seq, target: looked_at, line: q.line });
+                r.net.send(&mc_net::packets::CustomPayload { channel: mc_net::JString::from(mc_net::suggest_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+            } else {
+                r.net.send(&CommandSuggestions { command: mc_net::JString::from(q.line.as_str()) });
+            }
+        }
         // the clicks, closes and button presses of the menus (`clickSlot`, `closeMenu`, `clickMenuButton`) go out in order
         // (the sorting executor's clicks join the queue here, after the player's own of the tick)
         self.player.borrow_mut().sort_tick();
@@ -1964,6 +1979,7 @@ impl Game {
                 }
             }
             Event::Suggestions(list) => ctx.chat.borrow_mut().suggestions = Some(list),
+            Event::SuggestAnswer(a) => ctx.chat.borrow_mut().suggest_answer = Some(a),
             Event::Teleport { x, eye_y, feet_y: _, z, yaw, pitch } => {
                 r.teleports += 1;
                 crate::flight::event("teleport", format_args!("server position packet {}: eye {x:.4},{eye_y:.4},{z:.4} yaw {yaw} pitch {pitch}; body was {:?}", r.teleports, self.body.as_ref().map(|b| (b.base.x, b.base.y, b.base.z))));
