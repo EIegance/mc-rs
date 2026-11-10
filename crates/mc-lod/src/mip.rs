@@ -257,7 +257,8 @@ mod tests {
         assert_eq!(crate::mesh::water_fill(voxel::meta(l1)), 7, "(8/9) / 2 of 16 = 7.1");
         // and up: the group below the surface group is full water, the upper one is the surface of the level below
         let mut top = l1;
-        for level in 1..5u8 {
+        // (levels 2 to 4: the 16ths of a coarser voxel are wider than the error; at level 5 a 32-block voxel rounds the sea to full)
+        for level in 1..4u8 {
             let size = (1u32 << (level + 1)) as f32;
             // the group covers [base, base + size): the surface child is the upper one, the lower one is full water
             let base = (62.889f32 / size).floor() * size;

@@ -157,7 +157,8 @@ def shots(a):
         # one run takes the normal picture and the mask / diagnosis pictures: the distant terrain streams in while the camera stands, so pictures of
         # separate runs would not show the same columns (`name@n.png` switches the debug view to n for that picture, see main.rs)
         diag = a.diag_list if scene in a.diag_scenes_list else []
-        seq = [(a.warm - 10, str(p["L"]))] + [(a.warm - 6 + 4 * i, str(f)) for i, f in enumerate([p["M"]] + [a.out / f"{scene}-D{k}@{k}.png" for k in diag])]
+        names = [p["L"], p["M"]] + [a.out / f"{scene}-D{k}@{k}.png" for k in diag]
+        seq = [(a.warm - 10 - 4 * (len(names) - 1 - i), str(f)) for i, f in enumerate(names)]  # (the run ends at tick `warm`: the last picture is the one at warm - 10)
         for _, f in seq:
             Path(f).unlink(missing_ok=True)
         run(a, a.tag, "L", scene, seq, True, a.n)

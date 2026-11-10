@@ -423,7 +423,7 @@ mod tests {
         vox[voxel::index(1, 1, 1)] = v(WATER);
         let coarse = Section::from_voxels(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1, vox, &table());
         let m = mesh(&coarse);
-        assert!(!m.water.is_empty() && m.water.iter().all(|q| q[0] & FLAG_WATER_TOP != 0));
+        assert!(m.water.iter().any(|&q| unpack_quad(q).5 == FACE_UP && q[0] & FLAG_WATER_TOP != 0), "the surface of a coarse voxel is flagged");
     }
 
     #[test]

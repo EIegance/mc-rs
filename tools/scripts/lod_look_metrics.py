@@ -210,12 +210,12 @@ def seam_step(img, codes):
     return (across / n, beside / n, n) if n else (None, None, 0)
 
 
-def streaks(img, codes, min_len=6, ratio=0.8):
+def streaks(img, codes, min_len=6, ratio=0.8, cls=2, min_ref=30):
     """Dark 1-3 px runs in the water mask: a water pixel clearly darker than both water pixels 4 px away on opposite sides (vertically or horizontally).
     Returns (number of connected runs of at least `min_len` pixels, pixels flagged, water pixels)."""
     yr = img.y_rows()
     w, h = img.w, img.h
-    water = [[c != NONE and c // 4 == 2 for c in row] for row in codes]
+    water = [[c != NONE and c // 4 == cls for c in row] for row in codes]
     flagged = set()
     total = 0
     for y in range(4, h - 4):
@@ -226,12 +226,12 @@ def streaks(img, codes, min_len=6, ratio=0.8):
             v = yr[y][x]
             if water[y - 4][x] and water[y + 4][x]:
                 ref = min(yr[y - 4][x], yr[y + 4][x])
-                if ref >= 30 and v < ratio * ref:
+                if ref >= min_ref and v < ratio * ref:
                     flagged.add((x, y))
                     continue
             if water[y][x - 4] and water[y][x + 4]:
                 ref = min(yr[y][x - 4], yr[y][x + 4])
-                if ref >= 30 and v < ratio * ref:
+                if ref >= min_ref and v < ratio * ref:
                     flagged.add((x, y))
     seen = set()
     runs = 0
@@ -298,8 +298,11 @@ def measure(T, L, M, T2=None, codes=None):
     out["sky"] = {"L": sky_fraction(L, codes)[0], "T": sky_fraction(T, codes)[0], "pixels": sky_fraction(T, codes)[1]}
     out["seam"] = {"L": seam_step(L, codes), "T": seam_step(T, codes)}
     out["streak"] = {"L": streaks(L, codes), "T": streaks(T, codes)}
+    # (the black lines of the first baseline were on sand and grass step faces, not on water: the same test over the terrain class, black = under half of both neighbours)
+    out["streak_terrain"] = {"L": streaks(L, codes, ratio=0.4, cls=0, min_ref=60), "T": streaks(T, codes, ratio=0.4, cls=0, min_ref=60)}
     if T2 is not None:
         out["streak"]["T2"] = streaks(T2, codes)
+        out["streak_terrain"]["T2"] = streaks(T2, codes, ratio=0.4, cls=0, min_ref=60)
     return out
 
 
