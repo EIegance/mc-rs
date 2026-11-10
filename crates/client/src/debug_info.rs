@@ -154,35 +154,8 @@ pub struct Memory {
     pub max: u64,
 }
 
-/// How long the figures of [`memory`] are reused (HUD-GUI-REST).
-const MEMORY_MAX_AGE: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// `value` if it was taken less than `max_age` before `now`, else `make()` (stored with `now`).
-fn cached_at<T: Copy>(slot: &std::cell::Cell<Option<(std::time::Instant, T)>>, now: std::time::Instant, max_age: std::time::Duration, make: impl FnOnce() -> T) -> T {
-    if let Some((at, v)) = slot.get() {
-        if now.saturating_duration_since(at) < max_age {
-            return v;
-        }
-    }
-    let v = make();
-    slot.set(Some((now, v)));
-    v
-}
-
-/// The memory figures of F3 / F6. With `hud_cache` on they are read from the system four times a second, not every frame (two Win32 calls, a good
-/// part of F3's frame time; the figures are megabytes, a quarter second old is the same picture); off: every call reads them, as before.
-pub fn memory() -> Memory {
-    if !crate::ext_options::hud_cache() {
-        return crate::frame_log::span("f3_mem", memory_now);
-    }
-    thread_local! {
-        static LAST: std::cell::Cell<Option<(std::time::Instant, Memory)>> = const { std::cell::Cell::new(None) };
-    }
-    LAST.with(|slot| cached_at(slot, std::time::Instant::now(), MEMORY_MAX_AGE, || crate::frame_log::span("f3_mem", memory_now)))
-}
-
 #[cfg(windows)]
-fn memory_now() -> Memory {
+pub fn memory() -> Memory {
     #[repr(C)]
     struct ProcessMemoryCounters {
         cb: u32,
@@ -232,7 +205,7 @@ fn memory_now() -> Memory {
 }
 
 #[cfg(not(windows))]
-fn memory_now() -> Memory {
+pub fn memory() -> Memory {
     Memory { used: 0, allocated: 0, max: 1 }
 }
 
@@ -336,20 +309,6 @@ pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]
 
 #[cfg(test)]
 mod tests {
-    /// HUD-GUI-REST: the memory figures are read again only after the age limit, and the first call always reads.
-    #[test]
-    fn cached_values_are_reused_until_they_are_old() {
-        use std::cell::Cell;
-        use std::time::{Duration, Instant};
-        let slot: Cell<Option<(Instant, u32)>> = Cell::new(None);
-        let t0 = Instant::now();
-        let age = Duration::from_millis(250);
-        assert_eq!(super::cached_at(&slot, t0, age, || 1), 1);
-        assert_eq!(super::cached_at(&slot, t0 + Duration::from_millis(249), age, || 2), 1);
-        assert_eq!(super::cached_at(&slot, t0 + Duration::from_millis(250), age, || 3), 3);
-        // a clock that went back (never with Instant, but the type allows an earlier `now`) reuses the value rather than panicking
-        assert_eq!(super::cached_at(&slot, t0, age, || 4), 3);
-    }
     use super::{counter_text, java_fixed};
 
     /// The first version of `java_fixed`, with its vectors of digits: the reference for the one without.
