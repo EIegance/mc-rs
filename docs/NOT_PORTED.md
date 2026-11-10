@@ -81,8 +81,8 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:733` | a score of an unknown objective in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:764` | a team member that is no string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world.rs:2419` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
-| `crates/mc-core/src/world.rs:2709` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2424` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2714` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
 | `crates/mc-core/src/world/beds.rs:252` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:101` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
@@ -130,7 +130,7 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/mobs.rs:1734` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1829` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1832` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:2658` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
+| `crates/mc-core/src/world/mobs.rs:2659` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:834` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
@@ -170,12 +170,12 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/trade.rs:303` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/vehicles.rs:124` | riding {:?} is not ported | `Entity.mountEntity` callers: players on a cart / boat / pig / horse, `MinecartEntity.push` (a living pushee), the spider jockey, the chicken jockey; any other vehicle needs a crafted Riding tag | np9-open-sites |
 | `crates/mc-core/src/world/vehicles.rs:188` | dismounting from a vehicle that is not in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/vehicles.rs:252` | a mob riding that entity is not ported | same | np9-open-sites |
-| `crates/mc-core/src/world/vehicles.rs:333` | riding that entity is not ported | same (a player mounts only through `interact` of a cart, boat, pig or horse) | np9-open-sites |
-| `crates/mc-core/src/world/vehicles.rs:564` | a minecart meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/vehicles.rs:828` | a minecart meeting {hz:?} is not ported | same | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/vehicles.rs:1353` | minecart variant {other} is not ported | same | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/vehicles.rs:1401` | the minecart item {other} is not ported | the five minecart items are the only ones that make carts | np4-item-vehicle-rider-arms |
+| `crates/mc-core/src/world/vehicles.rs:254` | a mob riding that entity is not ported | same | np9-open-sites |
+| `crates/mc-core/src/world/vehicles.rs:335` | riding that entity is not ported | same (a player mounts only through `interact` of a cart, boat, pig or horse) | np9-open-sites |
+| `crates/mc-core/src/world/vehicles.rs:566` | a minecart meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
+| `crates/mc-core/src/world/vehicles.rs:830` | a minecart meeting {hz:?} is not ported | same | np4-item-vehicle-rider-arms |
+| `crates/mc-core/src/world/vehicles.rs:1355` | minecart variant {other} is not ported | same | np4-item-vehicle-rider-arms |
+| `crates/mc-core/src/world/vehicles.rs:1403` | the minecart item {other} is not ported | the five minecart items are the only ones that make carts | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/world/witch.rs:123` | a witch attacking {other:?} is not ported | a witch targets players and living attackers only | np3-damage-matrix |
 | `crates/mc-core/src/world/wither.rs:409` | a skull's target that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/wither.rs:450` | a wither skull whose shooter is {other:?} hitting an ender dragon part is not ported | only a wither shoots a skull; ProjectileEntity.tick removes a skull whose shooter is removed | np3-damage-matrix |
