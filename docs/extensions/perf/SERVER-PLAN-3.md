@@ -288,3 +288,8 @@ is fixed.
 Step 0 re-profile -> #1 + #2 (one slice) -> #3 -> #4 + #6 -> #5 (with the `base` phase) -> #8 -> #7 (Opus design, then a
 builder) -> #12 if the re-profile still shows the copy at >= 5 % of farm. SPX items #9-#11 go to the user as one
 questionnaire (rows, defaults, ranges) before any builder starts; #13 last and only on evidence.
+
+## User decisions (2026-11-10)
+
+- Items 9-11 (activation range, idle hopper back-off, more dormant mobs): **build as SPX rows, default off**, each with a single-player
+  switch. The lossless items go first.
