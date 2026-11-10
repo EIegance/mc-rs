@@ -490,7 +490,7 @@ fn the_advanced_page_is_searched_and_has_no_tab_of_its_own() {
 /// still written.
 #[test]
 fn a_file_written_before_the_advanced_page_keeps_its_values() {
-    let old = "# Rust client extensions (format 2)\n# [Optimisations]\nocclusion_culling=off\nhud_cache=off\n# [Frame Rate]\nentity_parallel=on\nframe_limiter=vanilla\n# [Vulkan]\nvk_solid_split=off\nbe_cheap_culling=off\n# [Performance]\nrenderer=vulkan\n";
+    let old = "# Rust client extensions (format 2)\n# [Optimisations]\nocclusion_culling=off\nhud_cache=off\n# [Frame Rate]\nentity_parallel=on\nframe_limiter=vanilla\n# [Vulkan]\nvk_solid_split=on\nbe_cheap_culling=off\n# [Performance]\nrenderer=vulkan\n";
     let map = file::parse_file(old, &mut Vec::new());
     assert_eq!(map.len(), 7);
     let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
