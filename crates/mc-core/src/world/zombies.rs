@@ -58,7 +58,7 @@ impl World {
         let mut dec = 1;
         if c.living.random.next_float() < 0.01f32 {
             let mut n = 0;
-            let (ix, iy, iz) = (c.base.x as i32, c.base.y as i32, c.base.z as i32);
+            let (ix, iy, iz) = (c.base.x as i32, self.path_trunc(c.base.y), c.base.z as i32);
             let mut x = ix - 4;
             while x < ix + 4 && n < 14 {
                 let mut y = iy - 4;

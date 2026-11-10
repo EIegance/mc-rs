@@ -228,7 +228,7 @@ impl World {
     /// `OcelotSitOnBlockGoal.isNearValidBlock()`: the closest cell of the ocelot's row within 8 blocks where it can sit, with air
     /// above; the goal's target is kept.
     fn ocelot_near_valid_block(&mut self, e: &EntityBase, target: &mut (i32, i32, i32)) -> bool {
-        let y = e.y as i32;
+        let y = self.path_trunc(e.y);
         let mut best = 2.147483647E9f64;
         let mut x = e.x as i32 - 8;
         while (x as f64) < e.x + 8.0 {

@@ -1704,7 +1704,15 @@ impl Entities {
                     }
                 });
                 let ctx = ClientMobCtx { rider, crystals: &crystals, entity: &lookup };
+                // (DEEP-AUDIT: a mob over rows the server has not sent yet keeps the y its packets give it, as an item does: the client's gravity
+                // over the missing floor let it fall between two packets and the next one pulled it back)
+                let unsent = band_rows_unsent(world, &m.base);
+                let y_kept = m.base.y;
                 let out = world.client_mob_tick(m, lerped, &mut lerp, &ctx);
+                if unsent && !dragon {
+                    m.base.set_position(m.base.x, y_kept, m.base.z);
+                    m.base.velocity_y = 0.0;
+                }
                 sounds.extend(out.sounds);
                 particles.extend(out.particles);
                 *steps = lerp.steps;
@@ -1888,6 +1896,31 @@ mod tests {
             ys.push((after_move - f64::from(top), after_teleport - f64::from(top)));
         }
         assert!((ys[0].0 - ys[1].0).abs() < 1e-9 && (ys[0].1 - ys[1].1).abs() < 1e-9, "the same lift at the surface and in the Deep: {ys:?}");
+    }
+
+    /// DEEP-AUDIT: a cow over Deep rows the server has not sent yet stays at the y of its packets; at the surface, over no floor, it falls (the control).
+    #[test]
+    fn a_mob_over_unsent_deep_rows_does_not_fall_on_the_client() {
+        let mut fell = Vec::new();
+        for (y, deep) in [(64, false), (-40, true)] {
+            let mut w = World::new(true);
+            if deep {
+                w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+            }
+            for cx in 0..2 {
+                for cz in 0..2 {
+                    w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+                }
+            }
+            let mut e = Entities::new();
+            assert!(e.add_mob(5, 92, (8 * 32, y * 32, 8 * 32), 0, 0, 0, &None));
+            for _ in 0..20 {
+                e.tick(&mut w);
+            }
+            fell.push(f64::from(y) - e.map[&5].entity.base().y);
+        }
+        assert!(fell[0] > 1.0, "the control falls over a missing floor: {}", fell[0]);
+        assert!(fell[1].abs() < 1e-6, "no fall over unsent rows: {}", fell[1]);
     }
 
     fn world() -> World {
