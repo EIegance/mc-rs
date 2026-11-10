@@ -246,3 +246,14 @@ and all tiered rows identical to today when the player has picked a word.
 4. **D4 Measured on battery:** **measure again once on AC**; or keep the battery numbers (cheaper picks on that laptop).
 5. **D5 Pixels the prediction uses:** **the monitor's full-screen size x render scale**, read once per start; or the window's size at start.
 6. **D6 Copy Report button** on the test screen: **yes** (nothing is sent; the user pastes it only if they want); or no button.
+
+## 7. User decisions (2026-11-10)
+
+- D1: **"All graphic features are off by default, lossless performance features on by default."** The bench never turns a graphics
+  feature on; it picks the *quality tier* (Auto) a feature uses once the player turns it on, and the bench tier sets LOD distance /
+  detail on first start (GPU-LOD-PLAN decision 1). Biome atmosphere, fog volumes and light shafts start **off** (supersedes the
+  earlier "on" in BIOME-ATMOSPHERE-PLAN decision 1 and VOLUMETRICS decision 4).
+- D2 (user: "you decide"): before the first frame.
+- D3 (user: "you decide"): per-feature budgets plus a 4 ms total for the Auto picks.
+- D4: no battery handling - "just assume it's plugged in" (the user has no laptop to test).
+- D5, D6: recommendations taken (full-screen size x render scale; Copy Report button).
