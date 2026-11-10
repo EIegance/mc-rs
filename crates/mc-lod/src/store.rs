@@ -349,6 +349,23 @@ impl LodStore {
         }
     }
 
+    /// The stored payload of a section as it is on disk (the codec's bytes, deflated when that was smaller): what the server puts on the wire. `None` when
+    /// absent. Nothing is decoded.
+    pub fn get_bytes(&self, key: SectionKey) -> io::Result<Option<Vec<u8>>> {
+        let mut g = self.lock();
+        let id = key.region();
+        if !g.ensure_loaded(id)? {
+            return Ok(None);
+        }
+        let Some(e) = g.regions[&id].index.get(&key.raw()).copied() else { return Ok(None) };
+        let mut buf = vec![0u8; e.len as usize];
+        let r = g.regions.get_mut(&id).unwrap();
+        r.file.seek(SeekFrom::Start(e.off))?;
+        r.file.read_exact(&mut buf)?;
+        g.touch(id);
+        Ok(Some(buf))
+    }
+
     /// Stores a section (replacing any older one). An all-air section is removed instead (empty sections do not exist). Returns false when
     /// nothing was written because the stored copy has the same version, source and stamp.
     pub fn put(&self, s: &Section) -> io::Result<bool> {
@@ -464,6 +481,18 @@ mod tests {
             assert!(g.same_content(s));
             assert_eq!((g.version(), g.edges()), (s.version(), s.edges()));
         }
+    }
+
+    #[test]
+    fn the_stored_bytes_decode_to_the_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let s = sect(SectionKey::new(0, 0, 4, 0, 4), 1, 0, &t);
+        assert!(st.get_bytes(s.key).unwrap().is_none());
+        st.put(&s).unwrap();
+        let bytes = st.get_bytes(s.key).unwrap().expect("stored");
+        assert!(codec::decode(s.key, &bytes).unwrap().same_content(&s));
     }
 
     #[test]

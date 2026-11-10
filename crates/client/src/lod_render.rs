@@ -77,6 +77,10 @@ impl ViewParams {
 
 struct PlanResult {
     epoch: u64,
+    /// LOD-SERVER-CACHE: the landing counter when the plan was started (landings after it are not in the plan's key lists), and the column version of
+    /// what the cache holds of each node (parallel to `nodes`; 0: nothing).
+    seq: u64,
+    have: Vec<u32>,
     /// The pyramid: ancestors (coarsest first), then the leaves.
     nodes: Vec<(Node, Vec<SectionKey>)>,
     leaves: Vec<Node>,
@@ -134,6 +138,15 @@ pub struct LodView {
     /// The threads that meshed (tests).
     pub mesh_threads: HashSet<String>,
     stats: ViewStats,
+    /// LOD-SERVER-CACHE: the cache is filled by a server, node by node. A node counts as ready only after the server answered for it and a plan made after
+    /// the answer listed its sections (an unanswered node looks empty, and the GPU walk would draw the empty node instead of its coarser ancestor).
+    gated: bool,
+    answered: HashSet<Node>,
+    /// Answered nodes the server announced as changed: asked again (they stay ready meanwhile).
+    stale_nodes: HashSet<Node>,
+    landed: HashMap<Node, u64>,
+    land_seq: u64,
+    have: HashMap<Node, u32>,
 }
 
 impl LodView {
@@ -160,7 +173,68 @@ impl LodView {
             ready_gen: 0,
             mesh_threads: HashSet::new(),
             stats: ViewStats::default(),
+            gated: false,
+            answered: HashSet::new(),
+            stale_nodes: HashSet::new(),
+            landed: HashMap::new(),
+            land_seq: 0,
+            have: HashMap::new(),
         }
+    }
+
+    /// LOD-SERVER-CACHE: the cache is a server's; a node is ready only once [`LodView::node_landed`] was told for it.
+    pub fn set_gated(&mut self, gated: bool) {
+        self.gated = gated;
+        self.check_all = true;
+    }
+
+    /// LOD-SERVER-CACHE: the server's answer for `n` is in the cache (its sections written, or already there). The next plan lists them.
+    pub fn node_landed(&mut self, n: Node) {
+        self.dirty = true;
+        self.stale_nodes.remove(&n);
+        if self.answered.insert(n) {
+            self.land_seq += 1;
+            self.landed.insert(n, self.land_seq);
+            self.touched.insert(n);
+        }
+    }
+
+    /// LOD-SERVER-CACHE: the server says node `n` changed: it is asked for again (what is drawn stays until the new sections arrive).
+    pub fn node_stale(&mut self, n: Node) {
+        if self.answered.contains(&n) {
+            self.stale_nodes.insert(n);
+        }
+    }
+
+    /// LOD-SERVER-CACHE: up to `max` nodes of the plan the server has not answered for and `skip` does not exclude (asked already), coarsest first as the plan
+    /// lists them, each with the column version of what the cache holds.
+    pub fn asks(&self, skip: &dyn Fn(Node) -> bool, max: usize) -> Vec<(Node, u32)> {
+        let mut out = Vec::new();
+        for (n, _) in &self.wanted {
+            if out.len() >= max {
+                break;
+            }
+            if (!self.answered.contains(n) || self.stale_nodes.contains(n)) && !skip(*n) {
+                out.push((*n, self.have.get(n).copied().unwrap_or(0)));
+            }
+        }
+        out
+    }
+
+    /// LOD-SERVER-CACHE: nodes of the plan that are not answered yet (the debug line).
+    pub fn unanswered(&self) -> usize {
+        self.wanted.iter().filter(|(n, _)| !self.answered.contains(n)).count()
+    }
+
+    /// The plan's nodes (tests).
+    #[cfg(test)]
+    pub fn plan_nodes(&self) -> Vec<Node> {
+        self.wanted.iter().map(|(n, _)| *n).collect()
+    }
+
+    /// Whether node `n` may be reported ready to the target.
+    fn settled(&self, n: &Node) -> bool {
+        !self.gated || (self.answered.contains(n) && !self.landed.contains_key(n))
     }
 
     pub fn stats(&self) -> ViewStats {
@@ -277,10 +351,10 @@ impl LodView {
             self.dirty = false;
             self.last_plan = Some((now, cam.0, cam.1, key));
             self.stats.plans += 1;
-            let (store, epoch, dim) = (self.store.clone(), self.epoch, p.dim);
+            let (store, epoch, dim, seq) = (self.store.clone(), self.epoch, p.dim, self.land_seq);
             let sp = SelectParams::new(cam.0, cam.1, p.cover, p.max_distance, p.quality_px);
             let quality = p.quality_px;
-            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality));
+            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality, seq));
         }
         // 3. a finished plan
         while let Some(r) = self.plans.poll() {
@@ -351,6 +425,9 @@ impl LodView {
     fn apply_plan(&mut self, r: PlanResult, cam: (f64, f64), target: &mut dyn LodTarget) {
         self.meshes.cancel_queued();
         self.queued.clear();
+        // (the nodes answered before this plan started are in its key lists now)
+        self.landed.retain(|_, s| *s > r.seq);
+        self.have = r.nodes.iter().zip(r.have.iter()).map(|((n, _), v)| (*n, *v)).collect();
         self.wanted_set = r.nodes.iter().map(|(n, _)| *n).collect();
         self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
         self.leaves = r.leaves.iter().copied().collect();
@@ -393,7 +470,7 @@ impl LodView {
         let candidates: Vec<usize> = if all { (0..self.wanted.len()).collect() } else { touched.iter().filter_map(|n| self.node_index.get(n).copied()).collect() };
         for i in candidates {
             let (n, keys) = &self.wanted[i];
-            let ready = keys.iter().all(|k| self.layers.contains(*k));
+            let ready = keys.iter().all(|k| self.layers.contains(*k)) && self.settled(n);
             if ready && self.ready_nodes.insert(*n) {
                 self.ready_gen += 1;
                 target.ready(*n, true);
@@ -407,15 +484,18 @@ impl LodView {
 
 const NEIGHBORS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
-fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64) -> PlanResult {
+fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64, seq: u64) -> PlanResult {
     let leaves = select(sp);
     let mut nodes = Vec::new();
+    let mut have = Vec::new();
     for n in pyramid(&leaves, sp.top_level) {
         let keys: Vec<SectionKey> = column_y_range(n.level).map(|y| SectionKey::new(dim, n.level, n.x, y, n.z)).filter(|&k| store.contains(k)).collect();
+        let parts: Vec<(i32, u32)> = keys.iter().filter_map(|k| store.meta(*k).map(|m| (k.y(), m.version))).collect();
+        have.push(mc_lod::column::column_version(&parts));
         nodes.push((n, keys));
     }
     let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover };
-    PlanResult { epoch, nodes, leaves, info }
+    PlanResult { epoch, seq, have, nodes, leaves, info }
 }
 
 fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {

@@ -628,6 +628,11 @@ pub struct Game {
     pub lod_site: Option<crate::lod_client::LodSite>,
     lod: Option<crate::lod_client::LodClient>,
     lod_age: u32,
+    /// LOD-SERVER-CACHE: on a server (not single player) the game folder and the server's cache key, the capabilities its `MCRS|Lod` Hello was answered
+    /// with, and when and for which distance the Hello went out.
+    pub lod_server: Option<(std::path::PathBuf, String)>,
+    lod_caps: Option<crate::lod_remote::Caps>,
+    lod_hello: Option<(std::time::Instant, u32)>,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// TAAU (AA-2): the hand of the frame, drawn after the world at the window's size instead of into the jittered world target: the hand FOV, the
@@ -956,6 +961,9 @@ impl Game {
             lod_site: None,
             lod: None,
             lod_age: 0,
+            lod_server: None,
+            lod_caps: None,
+            lod_hello: None,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             deferred_hand: None,

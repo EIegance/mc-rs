@@ -12,6 +12,7 @@
 //! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
 
 pub mod codec;
+pub mod column;
 pub mod key;
 pub mod mesh;
 pub mod mip;

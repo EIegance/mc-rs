@@ -1369,25 +1369,52 @@ impl Game {
         for e in events {
             self.remote_event(ctx, &mut r, e);
         }
-        self.lod_tick(r.net.dimension());
+        {
+            let dimension = r.net.dimension();
+            self.lod_tick(dimension, &mut r.net);
+        }
         self.remote = Some(r);
     }
 
-    /// LOD (L2, `lod_client`), once a tick in a single-player world: starts or ends the ingest into the distant-terrain cache with the setting (checked once
-    /// a second; it needs the Vulkan renderer), drops it when the dimension changed, and hands the chunks that are due to its workers. Everything it
-    /// costs this thread is a few snapshot copies; with `lod` off nothing runs.
-    fn lod_tick(&mut self, dimension: i32) {
-        let Some(site) = self.lod_site.as_ref() else { return };
+    /// LOD (L2, `lod_client`), once a tick: starts or ends the distant-terrain cache with the setting (checked once a second; it needs the Vulkan renderer), drops
+    /// it when the dimension changed, and hands the chunks that are due to its workers. In a single-player world the save and the chunks fill the cache; on a
+    /// server (LOD-SERVER-CACHE) the client says Hello on `MCRS|Lod`, and a server that answers fills the cache with sections it built (the client asks for
+    /// the nodes its view needs), while one that does not leaves the client to build its own from the chunks it holds. Everything it costs this thread is a few
+    /// snapshot copies and message routing; with `lod` off nothing runs.
+    fn lod_tick(&mut self, dimension: i32, net: &mut Remote) {
+        let server = self.lod_server.clone();
+        if self.lod_site.is_none() && server.is_none() {
+            return;
+        }
         if self.lod.as_ref().is_some_and(|l| l.dimension() != dimension) {
             self.lod = None; // (its chunks left with the old world; it starts again below, from the new one's)
         }
         self.lod_age = self.lod_age.wrapping_add(1);
+        // (the server's messages: capabilities, sections, answers)
+        for data in net.take_lod_inbox() {
+            if let Some(l) = self.lod.as_mut() {
+                if let Some(c) = l.remote_message(&data) {
+                    self.lod_caps = Some(c);
+                }
+            } else if let Some(mc_net::lod_channel::ToClient::Caps { world_uid, max_distance_chunks, top_level }) = mc_net::lod_channel::ToClient::decode(&data) {
+                self.lod_caps = Some(crate::lod_remote::Caps { world_uid, max_distance_chunks, top_level });
+            }
+        }
         if self.lod_age % 20 == 1 {
             let p = crate::lod_cfg::params();
-            if p.enabled && crate::gfx_options::vulkan_running() {
-                match self.lod.as_mut() {
-                    Some(l) => l.apply_settings(p.distance_chunks, p.cache_mb),
-                    None => {
+            let covered = dimension == 0 || dimension == 1;
+            if p.enabled && covered && crate::gfx_options::vulkan_running() {
+                match (self.lod.as_mut(), self.lod_site.as_ref(), server.as_ref()) {
+                    (Some(l), _, _) => {
+                        let cap = l.server_cap();
+                        l.apply_settings(p.distance_for(cap), p.cache_mb);
+                        // (the distance changed: the server is told, it may serve less)
+                        if l.is_server_fed() && self.lod_hello.map(|h| h.1) != Some(p.distance_chunks) {
+                            net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
+                            self.lod_hello = Some((std::time::Instant::now(), p.distance_chunks));
+                        }
+                    }
+                    (None, Some(site), _) => {
                         let has_sky = self.world.as_ref().is_none_or(|w| w.has_sky_light);
                         // (a dimension LOD does not cover, or a cache that cannot be opened: no ingest, asked again next second only for the first)
                         if let Some(mut l) = crate::lod_client::LodClient::start(site, dimension, has_sky, p.distance_chunks, p.cache_mb) {
@@ -1397,9 +1424,38 @@ impl Game {
                             self.lod = Some(l);
                         }
                     }
+                    (None, None, Some((game_dir, key))) => {
+                        let now = std::time::Instant::now();
+                        let has_sky = self.world.as_ref().is_none_or(|w| w.has_sky_light);
+                        let hello_due = match self.lod_hello {
+                            None => true,
+                            Some((_, d)) => d != p.distance_chunks && self.lod_caps.is_some(),
+                        };
+                        if hello_due {
+                            net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
+                            self.lod_hello = Some((now, p.distance_chunks));
+                        }
+                        let waited = self.lod_hello.is_some_and(|h| now.duration_since(h.0) >= crate::lod_remote::CAPS_WAIT);
+                        if self.lod_caps.is_some() || waited {
+                            let started = match self.lod_caps {
+                                Some(c) => {
+                                    crate::lod_client::LodClient::start_remote(game_dir, key, &format!("{:016x}", c.world_uid), dimension, has_sky, p.distance_for(Some(c.max_distance_chunks as u32)), p.cache_mb, Some(c))
+                                }
+                                None => crate::lod_client::LodClient::start_remote(game_dir, key, "client-built", dimension, has_sky, p.distance_chunks, p.cache_mb, None),
+                            };
+                            if let Some(mut l) = started {
+                                if let Some(w) = self.world.as_deref() {
+                                    l.adopt_world(w, now);
+                                }
+                                self.lod = Some(l);
+                            }
+                        }
+                    }
+                    (None, None, None) => {}
                 }
             } else {
                 self.lod = None;
+                self.lod_hello = None;
             }
         }
         let center = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
@@ -1425,7 +1481,7 @@ impl Game {
                     now,
                     dim: dimension as i8,
                     pos: self.pos,
-                    distance_chunks: p.distance_for(None),
+                    distance_chunks: p.distance_for(l.server_cap()),
                     quality_px: p.quality.pixels() as f64,
                     served_radius: self.served_radius,
                     window: renderer.window_chunks(),
@@ -1435,8 +1491,14 @@ impl Game {
                     colors: &self.colors,
                 });
             }
+            for msg in l.remote_tick(now) {
+                net.send_lod(msg);
+            }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting", l.stats(), l.submitted, l.waiting());
+                if let Some(rs) = l.remote_stats() {
+                    eprintln!("[lod] server: {rs:?}");
+                }
                 #[cfg(feature = "vulkan")]
                 if let Some(line) = l.draw_line() {
                     eprintln!("[lod] {line}");
@@ -1731,7 +1793,10 @@ impl Game {
             self.use_key_cooldown -= 1;
         }
         // LOD (the distant terrain's cache and drawing side): once a tick of a playing game too, not only of the downloading screen's network tick
-        self.lod_tick(r.net.dimension());
+        {
+            let dimension = r.net.dimension();
+            self.lod_tick(dimension, &mut r.net);
+        }
         self.remote = Some(r);
         // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
         self.sync_use_to_body();

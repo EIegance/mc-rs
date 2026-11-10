@@ -59,6 +59,9 @@ pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
 pub const DEFAULT_CHUNK_SEND_RATE: i32 = 0;
 /// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice).
 pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 32;
+/// `lod-server-cache` when the file lacks the key (the registry row's default is the same).
+pub const LOD_SERVER_CACHE_DEFAULT: bool = false;
+
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
 pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
 
@@ -129,6 +132,10 @@ pub struct DedicatedSettings {
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
     pub max_lod_render_distance: i32,
+    /// The extension `lod-server-cache` (LOD-SERVER-CACHE; not a vanilla property): with `max-lod-render-distance` above 0 the server keeps an on-disk LOD
+    /// store of the world and sends distant-terrain sections to Rust clients that ask (`lod_service`). Default [`LOD_SERVER_CACHE_DEFAULT`] (also when the file
+    /// lacks the key, which is never written).
+    pub lod_server_cache: bool,
     /// The extension `simulation-distance` (D1; not a vanilla property): None when absent, which is vanilla (7) and leaves the
     /// file as vanilla writes it; read (and written back) only when the file has it.
     pub simulation_distance: Option<i32>,
@@ -351,6 +358,7 @@ impl DedicatedSettings {
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
+        let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
@@ -442,6 +450,7 @@ impl DedicatedSettings {
             mob_perf,
             deep_rules,
             max_lod_render_distance,
+            lod_server_cache,
             simulation_distance,
             share_skins,
             chunk_send_rate,
@@ -550,6 +559,9 @@ impl DedicatedSettings {
         }
         if self.extended_view_distance {
             v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
+        }
+        if self.max_lod_render_distance > 0 && self.lod_server_cache {
+            v.push("lod-server-cache=true: an extension: the server keeps a LOD store of the world under lod/ and sends distant terrain to Rust clients that ask".to_string());
         }
         if self.max_lod_render_distance > 0 {
             v.push(format!("max-lod-render-distance={}: an extension, the far ring: Rust clients are sent the saved chunks past view-distance, up to their render distance (vanilla clients are not)", self.max_lod_render_distance));

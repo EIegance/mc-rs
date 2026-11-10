@@ -49,6 +49,22 @@ impl FarReader {
         r.save_time(cx & 31, cz & 31)
     }
 
+    /// `(cx, cz, save time)` of every chunk region (rx, rz) holds, from one look at its header (empty when there is no such file).
+    pub fn saved_in_region(&mut self, rx: i32, rz: i32) -> Vec<(i32, i32, i32)> {
+        let Some(r) = self.open(rx * 32, rz * 32) else { return Vec::new() };
+        let mut v = Vec::new();
+        for lz in 0..32 {
+            for lx in 0..32 {
+                if r.location(lx, lz).is_some_and(|l| l != 0) {
+                    if let Some(t) = r.save_time(lx, lz) {
+                        v.push((rx * 32 + lx, rz * 32 + lz, t));
+                    }
+                }
+            }
+        }
+        v
+    }
+
     /// The chunk (cx, cz) as the save holds it; `has_sky` as the dimension has sky light.
     pub fn read(&mut self, cx: i32, cz: i32, has_sky: bool) -> FarRead {
         let Some(mut r) = self.open(cx, cz) else { return FarRead::Absent };

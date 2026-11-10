@@ -1322,6 +1322,10 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
         .at(U::Server, "Server"),
+    tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
+        .dedicated()
+        .hint("Needs Max LOD Distance above 0: the server keeps a distant-terrain store of the world and sends it to Rust clients that ask, so they do not build it.")
+        .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")

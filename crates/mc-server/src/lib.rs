@@ -64,6 +64,9 @@ pub mod art_validate;
 pub mod disc_net;
 pub mod easel_net;
 pub mod far_ring;
+pub mod lod_service;
+#[cfg(test)]
+mod lod_service_tests;
 pub mod shared_chunks;
 #[cfg(test)]
 mod shared_chunks_tests;
@@ -250,6 +253,8 @@ pub struct ServerPlayer {
     pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
+    /// `MCRS|Lod` (LOD-SERVER-CACHE): the client said Hello; the distant-terrain nodes it asked for and holds (see `lod_service`).
+    pub lod: lod_service::LodLink,
     /// `MCRS|Content` (ST-3): the content packs this client was offered (see `content_net`).
     pub content: content_net::ContentLink,
     pub(crate) content_offer: Option<std::sync::Arc<mc_content::wire::ServerOffer>>,
@@ -268,6 +273,7 @@ impl ServerPlayer {
             ip: None,
             pending_chunks: Vec::new(),
             far: Default::default(),
+            lod: Default::default(),
             #[cfg(feature = "perf-layer")]
             deferred: Vec::new(),
             tracked_x: 0.0,
@@ -456,6 +462,10 @@ pub struct Net {
     pub far_brake: mc_net::far_ring::Brake,
     pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
     pub far_stats: far_ring::FarStats,
+    /// `lod-server-cache` (LOD-SERVER-CACHE, extension, needs `max-lod-render-distance` above 0): the server keeps an on-disk LOD store of the world and sends
+    /// distant-terrain sections to clients that ask (`lod_service`). Off: no thread, no file, no message.
+    pub lod_cache: bool,
+    pub(crate) lod_svc: Option<lod_service::LodService>,
     /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
     pub(crate) chunks_raw_last: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
@@ -646,6 +656,8 @@ impl Net {
             far_brake: Default::default(),
             far_pool: None,
             far_stats: Default::default(),
+            lod_cache: false,
+            lod_svc: None,
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
@@ -1225,6 +1237,7 @@ impl Net {
         }
         real_busy |= !self.players[idx].pending_chunks.is_empty();
         self.far_tick(world, idx, p.base.x, p.base.z, real_busy);
+        self.lod_tick(world, idx, p.base.x, p.base.z);
         // WG-D5: a world with bands: the bounds are announced, and the band sections in the player's vertical window are sent
         self.proto2_tick(world, idx, (p.base.x, p.base.y, p.base.z));
         // a player that has done nothing for `player-idle-timeout` minutes is kicked (`getPlayerIdleTimeout() * 1000 * 60` is an int)

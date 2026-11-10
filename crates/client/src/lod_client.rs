@@ -105,11 +105,22 @@ pub fn region_dir(save_dir: &Path, dimension: i32) -> Option<PathBuf> {
     }
 }
 
+/// LOD-SERVER-CACHE: a server fills the cache over `MCRS|Lod` (see `lod_remote`).
+struct RemoteLink {
+    session: crate::lod_remote::Session,
+    caps: crate::lod_remote::Caps,
+    age: u32,
+}
+
 pub struct LodClient {
     ingest: Option<LodIngest>,
     dim: i32,
     has_sky: bool,
-    region_dir: PathBuf,
+    /// The save to import (single player); None on a server.
+    region_dir: Option<PathBuf>,
+    /// Chunks the client holds feed the cache (single player, and a server without LOD service: the client builds its own); false while a server fills it.
+    live: bool,
+    remote: Option<RemoteLink>,
     pending: Debounce,
     /// Where (and the LOD distance) the save import was last planned.
     planned: Option<(i32, i32)>,
@@ -146,7 +157,9 @@ impl LodClient {
                 ingest: Some(ingest),
                 dim: dimension,
                 has_sky,
-                region_dir,
+                region_dir: Some(region_dir),
+                live: true,
+                remote: None,
                 pending: Debounce::default(),
                 planned: None,
                 distance: distance_chunks as i32,
@@ -160,6 +173,125 @@ impl LodClient {
                 None
             }
         }
+    }
+
+    /// LOD-SERVER-CACHE: the cache of a server (`lodcache/<server>/<world>`). With `caps` (the server answered the Hello) the server fills it and the client
+    /// ingests nothing of its own; without (the server has no LOD service) the client builds its own from the chunks it holds, like single player does but
+    /// without a save to import. `None` when the dimension is not covered or the cache cannot be opened.
+    pub fn start_remote(game_dir: &Path, server_key: &str, world_key: &str, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32, caps: Option<crate::lod_remote::Caps>) -> Option<LodClient> {
+        region_dir(Path::new(""), dimension)?;
+        let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
+        if caps.is_none() {
+            // (a cache built from the chunks of one session only: another world on the same address must not inherit it)
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
+            Ok(ingest) => {
+                let mut c = LodClient {
+                    #[cfg(feature = "vulkan")]
+                    draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
+                    #[cfg(feature = "vulkan")]
+                    changed: Vec::new(),
+                    #[cfg(feature = "vulkan")]
+                    draw_wait: 0,
+                    ingest: Some(ingest),
+                    dim: dimension,
+                    has_sky,
+                    region_dir: None,
+                    live: caps.is_none(),
+                    remote: caps.map(|caps| RemoteLink { session: crate::lod_remote::Session::new(dimension as i8), caps, age: 0 }),
+                    pending: Debounce::default(),
+                    planned: None,
+                    distance: distance_chunks as i32,
+                    cache_mb,
+                    ring: None,
+                    center: (0, 0),
+                    submitted: 0,
+                };
+                #[cfg(feature = "vulkan")]
+                if let Some(d) = c.draw.as_mut() {
+                    d.gate(c.remote.is_some());
+                }
+                Some(c)
+            }
+            Err(e) => {
+                eprintln!("[lod] the terrain cache {} could not be opened: {e}", root.display());
+                None
+            }
+        }
+    }
+
+    /// A server fills the cache.
+    pub fn is_server_fed(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// The farthest distance (chunks) the server serves (`None`: no server service).
+    pub fn server_cap(&self) -> Option<u32> {
+        self.remote.as_ref().map(|r| r.caps.max_distance_chunks as u32)
+    }
+
+    pub fn remote_stats(&self) -> Option<crate::lod_remote::Stats> {
+        self.remote.as_ref().map(|r| r.session.stats)
+    }
+
+    /// A message of the server's `MCRS|Lod`: sections go to the cache's worker, announced changes are asked for again. Returns new capabilities when the message was a
+    /// `Caps` (the server answered a later Hello).
+    pub fn remote_message(&mut self, data: &[u8]) -> Option<crate::lod_remote::Caps> {
+        use crate::lod_remote::Inbound;
+        let r = self.remote.as_mut()?;
+        match r.session.message(data) {
+            Inbound::Caps(c) => {
+                r.caps = c;
+                return Some(c);
+            }
+            Inbound::Items(items) => {
+                if let Some(i) = &self.ingest {
+                    i.submit_remote(items);
+                }
+            }
+            Inbound::Dirty(nodes) => {
+                #[cfg(feature = "vulkan")]
+                if let Some(d) = self.draw.as_mut() {
+                    for n in nodes {
+                        d.node_stale(n);
+                    }
+                }
+                #[cfg(not(feature = "vulkan"))]
+                let _ = nodes;
+            }
+            Inbound::Nothing => {}
+        }
+        None
+    }
+
+    /// Once a tick after [`LodClient::draw_tick`] while a server fills the cache: tells the view which answers landed and returns the `Want` messages to send.
+    pub fn remote_tick(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let (Some(r), Some(ingest)) = (self.remote.as_mut(), self.ingest.as_ref()) else { return Vec::new() };
+        let done = ingest.take_remote_done();
+        r.age = r.age.wrapping_add(1);
+        #[cfg(feature = "vulkan")]
+        {
+            let Some(d) = self.draw.as_mut() else { return Vec::new() };
+            for (dim, level, x, z) in done {
+                if dim == r.session.dim() {
+                    d.node_landed((level, x, z));
+                }
+            }
+            if r.age.is_multiple_of(4) {
+                r.session.purge(now);
+                let room = crate::lod_remote::IN_FLIGHT.saturating_sub(r.session.in_flight());
+                if room > 0 {
+                    let asks = d.asks(&|n| r.session.is_asked(n), room);
+                    if !asks.is_empty() {
+                        return r.session.wants(asks, now);
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "vulkan"))]
+        let _ = (done, now);
+        Vec::new()
     }
 
     pub fn dimension(&self) -> i32 {
@@ -202,6 +334,9 @@ impl LodClient {
 
     /// A chunk packet put chunk (cx, cz) in the world.
     pub fn chunk_loaded(&mut self, cx: i32, cz: i32, now: Instant) {
+        if !self.live {
+            return;
+        }
         if let Some(i) = &self.ingest {
             i.mark_live(cx, cz);
         }
@@ -210,6 +345,9 @@ impl LodClient {
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
     pub fn chunk_changed(&mut self, cx: i32, cz: i32, now: Instant) {
+        if !self.live {
+            return;
+        }
         let quiet = self.edit_quiet(cx, cz);
         self.pending.touch((cx, cz), now + quiet);
     }
@@ -258,14 +396,16 @@ impl LodClient {
             self.submitted += 1;
         }
         let moved = self.planned.is_none_or(|p| (p.0 - center.0).abs().max((p.1 - center.1).abs()) >= REPLAN_CHUNKS);
-        if moved {
+        if let (true, Some(region_dir)) = (moved, self.region_dir.as_ref()) {
             self.planned = Some(center);
             ingest.plan_import(ImportPlan {
-                region_dir: self.region_dir.clone(),
+                region_dir: region_dir.clone(),
                 dim: self.dim as i8,
                 has_sky: self.has_sky,
                 center,
                 radius: self.distance + IMPORT_MARGIN,
+                more: Vec::new(),
+                track_saves: false,
             });
         }
     }
@@ -279,6 +419,9 @@ impl LodClient {
         if self.draw.is_none() && self.draw_wait.is_multiple_of(20) {
             if let Some(i) = self.ingest.as_ref() {
                 self.draw = crate::lod_draw::LodDraw::start(i.store_handle());
+                if let Some(d) = self.draw.as_mut() {
+                    d.gate(self.remote.is_some());
+                }
             }
         }
         if let Some(d) = self.draw.as_mut() {

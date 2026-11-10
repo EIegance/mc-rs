@@ -655,6 +655,9 @@ impl Net {
                 if ch == mc_net::far_ring::CHANNEL {
                     return self.far_message(idx, p.data.as_deref());
                 }
+                if ch == mc_net::lod_channel::CHANNEL {
+                    return self.lod_message(idx, p.data.as_deref());
+                }
                 if ch == mc_voice::control::CHANNEL {
                     return self.voice_message(idx, p.data.as_deref());
                 }

@@ -409,6 +409,8 @@ pub struct Remote {
     chunk_max: u32,
     /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
     pub far: far::FarSet,
+    /// `MCRS|Lod` (LOD-SERVER-CACHE): the server's messages not yet taken by the game's LOD code (`lod_remote`).
+    lod_inbox: Vec<Vec<u8>>,
 }
 
 /// How many ticks after a use packet a window still counts as opened by it.
@@ -536,6 +538,7 @@ impl Remote {
             chunk_done: 0,
             chunk_max: u32::MAX,
             far: Default::default(),
+            lod_inbox: Vec::new(),
         }
     }
 
@@ -774,6 +777,18 @@ impl Remote {
             }
         }
         ev
+    }
+
+    /// `MCRS|Lod` (LOD-SERVER-CACHE): sends a payload (the client's Hello and Wants).
+    pub fn send_lod(&mut self, data: Vec<u8>) {
+        if self.phase == Phase::Play {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::lod_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
+    /// The server's `MCRS|Lod` messages since the last call.
+    pub fn take_lod_inbox(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.lod_inbox)
     }
 
     /// `REGISTER` for `MCRS|Skin`, then the upload of our skin sheet when we share one.
@@ -1763,6 +1778,14 @@ impl Remote {
                     // which chunks are far (drawn-only): announced before their chunk packets, or demoted from the real view
                     if let Some(d) = p.data.as_deref() {
                         self.far.message(d);
+                    }
+                }
+                if p.channel.to_string() == mc_net::lod_channel::CHANNEL {
+                    // distant-terrain sections (LOD-SERVER-CACHE): kept for the LOD code, which runs on its own threads (a server that is not asked sends none)
+                    if let Some(d) = p.data.as_deref() {
+                        if self.lod_inbox.len() < 8192 {
+                            self.lod_inbox.push(d.to_vec());
+                        }
                     }
                 }
                 if p.channel.to_string() == mc_voice::control::CHANNEL {

@@ -22,6 +22,7 @@ pub mod dust_channel;
 pub mod far_ring;
 pub mod hook_channel;
 pub mod keepalive;
+pub mod lod_channel;
 pub mod packets;
 pub mod packets_gen;
 pub mod pick_channel;
