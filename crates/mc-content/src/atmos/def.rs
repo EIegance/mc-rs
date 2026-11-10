@@ -478,10 +478,8 @@ impl EmitterDef {
         if self.light[0] > self.light[1] || self.light[1] > 15 {
             return bad("light must be 0 to 15, the low end not above the high end");
         }
-        for i in 0..3 {
-            let (lo, hi) = (self.velocity[0][i], self.velocity[1][i]);
-            let axis = ["x", "y", "z"][i];
-            pair(&format!("velocity.{axis}"), [lo, hi], -2.0, 2.0)?;
+        for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
+            pair(&format!("velocity.{axis}"), [self.velocity[0][i], self.velocity[1][i]], -2.0, 2.0)?;
         }
         range("gravity", self.gravity, -0.1, 0.1)?;
         range("drag", self.drag, 0.5, 1.0)?;

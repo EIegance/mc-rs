@@ -2,7 +2,7 @@
 //! at most [`MAX_PROFILES`] profiles count (the rest fold into "none"), and the weight that is in use moves towards that target by at most a
 //! twentieth per tick, so a border takes a second to cross (the `depth_fog::ease_step` idea).
 
-use super::sim::{AtmosWorld, Cell};
+use super::sim::AtmosWorld;
 use super::AtmosSet;
 
 /// The grid is `GRID` x `GRID` cells.
@@ -98,6 +98,7 @@ impl BlendState {
 #[cfg(test)]
 mod tests {
     use super::super::def::{EmitterDef, ProfileDef};
+    use super::super::sim::Cell;
     use super::super::test_set;
     use super::*;
 

@@ -5,7 +5,7 @@
 //! Order of a tick: every alive particle moves and ages, then the active emitters of the blended profiles spawn (round robin, so a small cap does not
 //! starve the later emitters). With no weights (no profile around the camera) a tick does no work and draws no random number.
 
-use super::def::{curve_at, gradient_at, Area, Blend, Collide, EmitterDef, FrameMode, LightSource, Tint, Weather};
+use super::def::{curve_at, gradient_at, Area, Blend, Collide, FrameMode, LightSource, Tint, Weather};
 use super::rng::{vec_noise, SplitMix64};
 use super::AtmosSet;
 
@@ -288,12 +288,12 @@ impl AtmosSim {
                 let shift = f64::from(tb.speed * t_s);
                 let q = |c: f64, s: f64| ((c - s).rem_euclid(4096.0) / f64::from(tb.scale)) as f32;
                 let n = vec_noise(seed, [q(p.pos[0], shift), q(p.pos[1], 0.0), q(p.pos[2], 0.0)]);
-                for k in 0..3 {
-                    d[k] += f64::from(n[k] * tb.strength);
+                for (dk, nk) in d.iter_mut().zip(n) {
+                    *dk += f64::from(nk * tb.strength);
                 }
             }
-            for k in 0..3 {
-                p.pos[k] += d[k];
+            for (pk, dk) in p.pos.iter_mut().zip(d) {
+                *pk += dk;
             }
             if def.spin != 0.0 {
                 p.rot += def.spin.to_radians();
@@ -483,8 +483,7 @@ impl AtmosSim {
 
 #[cfg(test)]
 mod tests {
-    use super::super::def::{ColorKey, CurveKey, ProfileDef, TimeCond, Turbulence, When, WeatherCond};
-    use super::super::blend::Weights;
+    use super::super::def::{ColorKey, CurveKey, EmitterDef, ProfileDef, TimeCond, Turbulence, When, WeatherCond};
     use super::super::test_set;
     use super::*;
 
@@ -508,9 +507,7 @@ mod tests {
             if !self.loaded {
                 return None;
             }
-            Some(if y < 64 {
-                Cell::Solid
-            } else if self.roof == Some(y) {
+            Some(if y < 64 || self.roof == Some(y) {
                 Cell::Solid
             } else if self.leaves && y == 70 {
                 Cell::Leaves
@@ -546,7 +543,7 @@ mod tests {
 
     fn run(set: &AtmosSet, w: &Flat, env: &Env, seed: u64, q: Quality, ticks: usize) -> AtmosSim {
         let mut s = AtmosSim::new(seed, q);
-        let weights: Weights = vec![(0, 1.0)];
+        let weights = [(0, 1.0)];
         for _ in 0..ticks {
             s.tick(set, &weights, env, w, CAM);
         }
@@ -581,7 +578,7 @@ mod tests {
         for q in Quality::ALL {
             let b = q.budget();
             let mut s = AtmosSim::new(1, q);
-            let weights: Weights = vec![(0, 1.0)];
+            let weights = [(0, 1.0)];
             for _ in 0..300 {
                 s.tick(&set, &weights, &env, &w, CAM);
                 assert!(s.stats.spawned_last <= b.spawns, "{q:?}: {} spawns in a tick", s.stats.spawned_last);
@@ -613,13 +610,13 @@ mod tests {
         let (w, env) = (Flat::new(), Env::default());
         let mut s = AtmosSim::new(5, Quality::High);
         for _ in 0..40 {
-            s.tick(&set, &Vec::new(), &env, &w, CAM);
+            s.tick(&set, &[], &env, &w, CAM);
         }
         assert!(s.particles.is_empty() && s.stats.spawned_total == 0);
         // an empty set, weights pointing nowhere, a zero weight
         let empty = AtmosSet::default();
-        s.tick(&empty, &vec![(3, 1.0)], &env, &w, CAM);
-        s.tick(&set, &vec![(0, 0.0)], &env, &w, CAM);
+        s.tick(&empty, &[(3, 1.0)], &env, &w, CAM);
+        s.tick(&set, &[(0, 0.0)], &env, &w, CAM);
         assert!(s.particles.is_empty());
     }
 
@@ -630,8 +627,8 @@ mod tests {
         let mut full = AtmosSim::new(2, Quality::High);
         let mut half = AtmosSim::new(2, Quality::High);
         for _ in 0..200 {
-            full.tick(&set, &vec![(0, 1.0)], &env, &w, CAM);
-            half.tick(&set, &vec![(0, 0.5)], &env, &w, CAM);
+            full.tick(&set, &[(0, 1.0)], &env, &w, CAM);
+            half.tick(&set, &[(0, 0.5)], &env, &w, CAM);
         }
         // 20 per second = 1 per tick; a life of 10 ticks keeps about 10 alive
         assert!((9..=10).contains(&full.particles.len()), "{}", full.particles.len());
@@ -684,7 +681,7 @@ mod tests {
         let mut deep = AtmosSim::new(1, Quality::High);
         let set = one(EmitterDef { area: Area::Sky, height: 8.0, rate: 100.0, ..EmitterDef::default() }, &ids);
         for _ in 0..20 {
-            deep.tick(&set, &vec![(0, 1.0)], &env, &Flat::new(), [0.0, 40.0, 0.0]);
+            deep.tick(&set, &[(0, 1.0)], &env, &Flat::new(), [0.0, 40.0, 0.0]);
         }
         assert!(deep.particles.is_empty());
     }
@@ -729,12 +726,12 @@ mod tests {
         // particles alive when their chunk unloads end (collide: die reads a missing cell as solid)
         let mut s = run(&set, &Flat::new(), &Env::default(), 1, Quality::High, 10);
         assert!(!s.particles.is_empty());
-        s.tick(&set, &Vec::new(), &Env::default(), &Flat { loaded: false, ..Flat::new() }, CAM);
+        s.tick(&set, &[], &Env::default(), &Flat { loaded: false, ..Flat::new() }, CAM);
         assert!(s.particles.is_empty());
         // a camera at the coordinate limits and below the world
         let mut s = AtmosSim::new(1, Quality::High);
         for cam in [[29_999_990.0, 300.0, -29_999_990.0], [0.0, -500.0, 0.0]] {
-            s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), cam);
+            s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), cam);
         }
     }
 
@@ -746,9 +743,9 @@ mod tests {
         let set = one(EmitterDef { gravity: 0.02, wind: 0.5, ..base.clone() }, &ids);
         let env = Env { wind: [0.1, -0.2], ..Env::default() };
         let mut s = AtmosSim::new(1, Quality::High);
-        s.tick(&set, &vec![(0, 1.0)], &env, &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &env, &Flat::new(), CAM);
         let p0 = s.particles[0];
-        s.tick(&set, &vec![(0, 1.0)], &env, &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &env, &Flat::new(), CAM);
         let p1 = s.particles[0];
         assert!(p1.pos[1] < p0.pos[1]);
         assert!((p1.pos[0] - p0.pos[0] - 0.05).abs() < 1e-6 && (p1.pos[2] - p0.pos[2] + 0.1).abs() < 1e-5);
@@ -756,22 +753,22 @@ mod tests {
         let set = one(EmitterDef { velocity: [[0.2, 0.0, 0.0], [0.2, 0.0, 0.0]], drag: 0.5, ..base.clone() }, &ids);
         let mut s = AtmosSim::new(1, Quality::High);
         for _ in 0..3 {
-            s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+            s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         }
         assert!((s.particles[0].vel[0] - 0.2 * 0.25).abs() < 1e-6, "{}", s.particles[0].vel[0]);
         // die on the ground
         let set = one(EmitterDef { gravity: 0.1, collide: Collide::Die, rate: 5.0, lifetime: [200, 200], ..base.clone() }, &ids);
         let mut s = AtmosSim::new(1, Quality::High);
         for _ in 0..120 {
-            s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+            s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         }
         assert!(s.particles.iter().all(|p| p.pos[1] >= 64.0));
         // turbulence moves a still particle, the same way for the same seed
         let set = one(EmitterDef { turbulence: Turbulence { strength: 0.1, scale: 4.0, speed: 2.0 }, ..base }, &ids);
         let mut s = AtmosSim::new(1, Quality::High);
-        s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         let a = s.particles[0].pos;
-        s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         assert_ne!(a, s.particles[0].pos);
     }
 
@@ -797,7 +794,7 @@ mod tests {
         let set = one(def, &[1, 2]);
         let mut s = AtmosSim::new(1, Quality::High);
         for _ in 0..11 {
-            s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+            s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         }
         let list = s.instances(&set, 1.0);
         assert_eq!(list.len(), s.particles.len());
@@ -822,7 +819,7 @@ mod tests {
         let profile = ProfileDef { biomes: vec!["x".into()], emitters: emitters.iter().map(|e| e.0.clone()).collect(), ..ProfileDef::default() };
         let set = test_set(profile, emitters.iter().map(|(n, d)| (n.as_str(), d.clone())).collect(), &[1, 2]);
         let mut s = AtmosSim::new(1, Quality::Low);
-        s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         // 16 spawns shared round robin: two of each emitter
         for e in 0..8u16 {
             assert_eq!(s.particles.iter().filter(|p| p.emitter == e).count(), 2);
@@ -852,7 +849,7 @@ mod tests {
         let set = one(busy(), &[1, 2]);
         let mut s = AtmosSim::new(1, Quality::High);
         s.set_rate_scale(0.0);
-        s.tick(&set, &vec![(0, 1.0)], &Env::default(), &Flat::new(), CAM);
+        s.tick(&set, &[(0, 1.0)], &Env::default(), &Flat::new(), CAM);
         assert!(s.particles.is_empty());
     }
 }

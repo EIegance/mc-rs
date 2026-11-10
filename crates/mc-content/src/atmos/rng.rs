@@ -73,8 +73,8 @@ pub fn vec_noise(seed: u64, p: [f32; 3]) -> [f32; 3] {
             for dx in 0..2 {
                 let w = (if dx == 1 { t[0] } else { 1.0 - t[0] }) * (if dy == 1 { t[1] } else { 1.0 - t[1] }) * (if dz == 1 { t[2] } else { 1.0 - t[2] });
                 let v = lattice(seed, i[0] + dx, i[1] + dy, i[2] + dz);
-                for k in 0..3 {
-                    out[k] += v[k] * w;
+                for (o, c) in out.iter_mut().zip(v) {
+                    *o += c * w;
                 }
             }
         }
