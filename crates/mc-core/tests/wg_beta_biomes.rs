@@ -52,7 +52,10 @@ fn inside_the_region_only_beta_biomes_show() {
         let cfg = config();
         let (rx, rz) = centre(&cfg);
         let mut gen = OverworldGenerator::with_config(SEED, Arc::new(cfg.clone()));
-        let mut plain = OverworldGenerator::new(SEED, WorldGeneratorType::Default);
+        // (the same config without the region: what the world would be without it)
+        let mut without = cfg.clone();
+        without.layers.regions.clear();
+        let mut plain = OverworldGenerator::with_config(SEED, Arc::new(without));
         let (cx0, cz0) = ((rx / 16) as i32, (rz / 16) as i32);
         let (mut inside, mut vanilla_there, mut outside) = (0, 0, 0);
         for cx in (cx0 - 44..=cx0 + 44).step_by(3) {
@@ -69,7 +72,7 @@ fn inside_the_region_only_beta_biomes_show() {
                         vanilla_there += i32::from(!is_beta(v));
                     } else if r >= 1.05 {
                         // (the river flag of the region works on whole noise cells and the zoom jitters them, so the strip right at the edge is not compared)
-                        assert_eq!(id, v, "outside the footprint nothing changes");
+                        assert_eq!(id, v, "outside the footprint nothing changes (rho {r}, chunk {cx},{cz} column {x},{z}, region centre {rx},{rz})");
                         outside += 1;
                     }
                 }
