@@ -813,7 +813,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("bed_chat_history", Hud, "Bed Chat History", "on", Live)
         .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
         .at(U::Interface, "Screens"),
-    tog("command_suggestions", Gameplay, "Command Suggestions", "on", Live)
+    tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
         .hint("Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion.")
         .at(U::Gameplay, "Controls"),
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "on", Live)
