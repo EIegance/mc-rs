@@ -109,11 +109,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     }
     p[au] = p[au] + cu * w;
     p[av] = p[av] + cv * h;
-    // GP-1 R1: with the full detail ring on (win.w), a still water surface (mc-lod mesh.rs FLAG_WATER_TOP, level 0 only) lies 1/9 of a block below the top of
-    // its block, as vanilla's fluid renderer has it: the top face, and the top edge of the side faces
-    if (frame.win.w != 0 && (q.x & 0x10000000u) != 0u) {
+    // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
+    // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
+    // top edge of the side faces.
+    if ((q.x & 0x10000000u) != 0u) {
         if (face == 1u || (face >= 2u && cv > 0.5)) {
-            p[1] = p[1] - 0.11111111;
+            var drop = 0.11111111;
+            if (scale > 1.5) {
+                let m = q.y & 15u;
+                drop = 1.0 - select(f32(m), 16.0, m == 0u) / 16.0;
+            }
+            p[1] = p[1] - drop;
         }
     }
     let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;

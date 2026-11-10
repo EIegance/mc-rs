@@ -126,7 +126,7 @@ fn atlas() -> (Vec<u8>, u32, u32) {
                     [0, 0, 255, 255]
                 }
             } else {
-                [0, 200, 0, 255]
+                [0, 200, 0, 178]
             };
             px[((y * w + x) * 4) as usize..][..4].copy_from_slice(&c);
         }
@@ -140,8 +140,8 @@ fn tables() -> Tables {
         faces[((STONE as usize) << 4) * 6 + face] = 1;
         faces[((WATER as usize) << 4) * 6 + face] = 2;
     }
-    // tile 1: the checker, average purple; tile 2: green
-    let tiles = vec![[0, 0, 0, 0], [0, 16, 0xFF80_0080, 0], [16, 16, 0xFF00_C800, 0]];
+    // tile 1: the checker, average purple; tile 2: green with the alpha of vanilla's water (0.70; LK-1: the pass blends with the texture's own alpha)
+    let tiles = vec![[0, 0, 0, 0], [0, 16, 0xFF80_0080, 0], [16, 16, 0xB200_C800, 0]];
     Tables { faces, tiles, tints: vec![0xFF_FFFF; lod::TINT_ENTRIES] }
 }
 
@@ -289,7 +289,7 @@ fn water_blends_over_the_ground_and_a_removed_section_is_gone() {
     let (f, stats) = r.render(SKY, &p).unwrap();
     save("water.png", &f);
     assert_eq!(stats[1].drawn, 1, "the water layer drew the section");
-    // the water is green tile blended 0.75 over the (red / blue) ground below it: no pure green, no pure checker colour in the middle of the slab
+    // the water is a green tile blended (alpha 0.70) over the (red / blue) ground below it: no pure green, no pure checker colour in the middle of the slab
     let c = px(&f, W / 2, H - 20);
     assert!(c[1] > c[0] && c[1] > c[2], "greenish water: {c:?}");
     assert!(c[1] < 190, "blended with what is below: {c:?}");

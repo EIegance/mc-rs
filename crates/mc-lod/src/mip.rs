@@ -8,6 +8,8 @@
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
 //! 5. Biome = the most frequent biome of the group (same tie order); light = max sky and max block light of the group.
+//! 6. (LK-1) A water group stores its fill height in its meta nibble ([`crate::mesh::water_fill`]: n/16 of the voxel, 0 = full), from the highest water
+//!    child (a level-0 child stands at 8/9 of its block, a coarser one at its own fill), so the mesher's surface voxels reach vanilla's 62.89 at every level.
 //!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
@@ -23,10 +25,24 @@ use crate::SECTION_VOLUME;
 /// Group index = dx | dz << 1 | dy << 2. The upper layer first, so ties prefer what is seen from above.
 const ORDER: [usize; 8] = [4, 5, 6, 7, 0, 1, 2, 3];
 
-/// The mip of one 2x2x2 group (index order above).
+/// The mip of one 2x2x2 group (index order above) whose children are level-0 voxels.
 pub fn reduce_group(g: &[Voxel; 8], table: &ClassTable) -> Voxel {
+    reduce_group_level(g, table, 0)
+}
+
+/// The fill of a water child in units of the child voxel (0..1): a block at level 0 (its still surface is 1/9 low), its fill nibble above.
+fn child_water_height(v: Voxel, child_level: u8) -> f32 {
+    if child_level == 0 {
+        1.0 - crate::mesh::WATER_DROP
+    } else {
+        crate::mesh::water_fill(voxel::meta(v)) as f32 / 16.0
+    }
+}
+
+/// [`reduce_group`] for children of `child_level` (the water's meta means a fill above level 0).
+pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -> Voxel {
     let first = g[0];
-    if g.iter().all(|&x| x == first) {
+    if g.iter().all(|&x| x == first) && !table.is_water(first) {
         return if table.class(first) == Class::Plant { first & 0xFFFF_0000 } else { first };
     }
     let mut cls = [Class::Air; 8];
@@ -48,16 +64,30 @@ pub fn reduce_group(g: &[Voxel; 8], table: &ClassTable) -> Voxel {
         let use_water = (4..8).any(|i| water[i]) && !(4..8).any(|i| cls[i] == Class::Opaque);
         let eligible = |i: usize| if use_water { water[i] } else { cls[i] == best };
         let mut best_count = 0;
+        let mut winner = 0;
         for &i in &ORDER {
             if !eligible(i) {
                 continue;
             }
             let s = voxel::state(g[i]);
-            let count = (0..8).filter(|&j| eligible(j) && voxel::state(g[j]) == s).count();
+            // (water children of different fill or flow level are one candidate: the fill is made below)
+            let same = |j: usize| voxel::state(g[j]) == s || (water[i] && water[j] && voxel::block_id(g[j]) == voxel::block_id(g[i]));
+            let count = (0..8).filter(|&j| eligible(j) && same(j)).count();
             if count > best_count {
                 best_count = count;
                 st = s;
+                winner = i;
             }
+        }
+        if water[winner] && eligible(winner) {
+            let mut top = 0.0f32;
+            for i in 0..8 {
+                if water[i] {
+                    top = top.max((i >> 2) as f32 + child_water_height(g[i], child_level));
+                }
+            }
+            let fill = ((top / 2.0 * 16.0).round() as i32).clamp(1, 16) as u8;
+            st = (st & !15) | crate::mesh::water_fill_meta(fill) as u16;
         }
     }
     let mut bio = 0u8;
@@ -81,6 +111,7 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
     if kids.iter().all(|k| k.is_none()) {
         return Section::empty(parent, source, stamp);
     }
+    let child_level = parent.level().saturating_sub(1);
     let mut out = vec![0 as Voxel; SECTION_VOLUME];
     let mut g = [0 as Voxel; 8];
     for y in 0..32usize {
@@ -92,7 +123,7 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
                     for (i, slot) in g.iter_mut().enumerate() {
                         *slot = k.get(bx + (i & 1), by + (i >> 2), bz + ((i >> 1) & 1));
                     }
-                    out[voxel::index(x, y, z)] = reduce_group(&g, table);
+                    out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
                 }
             }
         }
@@ -159,7 +190,7 @@ mod tests {
         let t = table();
         assert_eq!(reduce_group(&[v(STONE); 8], &t), v(STONE));
         assert_eq!(reduce_group(&[AIR; 8], &t), 0);
-        assert_eq!(reduce_group(&[v(WATER); 8], &t), v(WATER));
+        assert_eq!(voxel::block_id(reduce_group(&[v(WATER); 8], &t)), WATER);
     }
 
     #[test]
@@ -204,7 +235,7 @@ mod tests {
         let t = table();
         // water on a sand/stone floor, air above the water: the group is water, not the floor
         let g = grp([v(STONE); 4], [v(WATER), v(WATER), AIR, AIR]);
-        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(WATER)));
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), WATER);
         // water below, air above: that is not the surface of the group -> the floor/opaque rule applies (stone is opaque, wins)
         let g = grp([v(WATER), v(WATER), v(STONE), v(STONE)], [AIR; 4]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)));
@@ -213,7 +244,33 @@ mod tests {
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(GRASS)));
         // water under glass-free air column of only water: water wins by class too
         let g = grp([v(WATER); 4], [v(WATER), v(WATER), AIR, AIR]);
-        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(WATER)));
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), WATER);
+    }
+
+    #[test]
+    fn a_water_surface_keeps_vanillas_height_at_every_level() {
+        let t = table();
+        // level 0 -> 1: the sea block at y = 62 (the group covers 62..64): top 62.889
+        let g = grp([v(WATER); 4], [AIR; 4]);
+        let l1 = reduce_group_level(&g, &t, 0);
+        assert_eq!(voxel::block_id(l1), WATER);
+        assert_eq!(crate::mesh::water_fill(voxel::meta(l1)), 7, "(8/9) / 2 of 16 = 7.1");
+        // and up: the group below the surface group is full water, the upper one is the surface of the level below
+        let mut top = l1;
+        for level in 1..5u8 {
+            let size = (1u32 << (level + 1)) as f32;
+            // the group covers [base, base + size): the surface child is the upper one, the lower one is full water
+            let base = (62.889f32 / size).floor() * size;
+            assert!(base + size / 2.0 <= 62.889, "the sea surface lies in the upper child at level {level}");
+            let g = grp([v(WATER); 4], [top, top, top, top]);
+            top = reduce_group_level(&g, &t, level);
+            let fill = crate::mesh::water_fill(voxel::meta(top)) as f32;
+            let height = base + size * fill / 16.0;
+            assert!((height - 62.889).abs() < 0.2, "level {}: the surface is at {height}", level + 1);
+        }
+        // a deep interior is stable (the same value every time)
+        let g = grp([v(WATER); 4], [v(WATER); 4]);
+        assert_eq!(reduce_group_level(&g, &t, 0), reduce_group_level(&g, &t, 0));
     }
 
     #[test]
@@ -354,8 +411,8 @@ mod tests {
         let l1 = st.get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().expect("L1 exists");
         // x in the lake half (L1 voxel x < 16): voxel y 20..22 (blocks 40..44) is water, y 19 stone, y >= 22 air
         assert_eq!(voxel::state(l1.get(5, 19, 5)), STONE << 4);
-        assert_eq!(voxel::state(l1.get(5, 20, 5)), WATER << 4);
-        assert_eq!(voxel::state(l1.get(5, 21, 5)), WATER << 4);
+        assert_eq!(voxel::block_id(l1.get(5, 20, 5)), WATER);
+        assert_eq!(voxel::block_id(l1.get(5, 21, 5)), WATER);
         assert_eq!(voxel::state(l1.get(5, 22, 5)), 0);
         // the grass half: blocks y 40 is grass on top of stone: voxel y 20 covers blocks 40,41: grass + air = grass
         assert_eq!(voxel::state(l1.get(20, 19, 5)), STONE << 4);
@@ -364,7 +421,7 @@ mod tests {
         // L2 exists (one voxel = 4 blocks): lake voxel y 10 (blocks 40..43) is water (water in its top layer: blocks 42,43 -> L1 y 21 water)
         let l2 = st.get(SectionKey::new(0, 2, 0, 0, 0)).unwrap().expect("L2 exists");
         assert_eq!(voxel::state(l2.get(2, 9, 2)), STONE << 4);
-        assert_eq!(voxel::state(l2.get(2, 10, 2)), WATER << 4);
+        assert_eq!(voxel::block_id(l2.get(2, 10, 2)), WATER);
         assert_eq!(voxel::state(l2.get(2, 11, 2)), 0);
         // up to the top level and no further
         assert!(st.contains(SectionKey::new(0, 5, 0, 0, 0)));

@@ -14,7 +14,8 @@
 //! Which faces exist: a solid block shows a face to every neighbour that is not opaque; a translucent one (water, leaves, glass) shows it to a
 //! neighbour that is not opaque and not the same block (water against water is hidden). Plants and air have no faces: plants are dropped from
 //! level 1 up by the mip rule and not drawn at level 0 in this slice. A neighbour section that is absent counts as open sky (the boundary is
-//! drawn, never a crack between levels). Water goes to its own list (the blended pass).
+//! drawn, never a crack between levels), except for water: an absent neighbour counts as water for a water voxel's side and bottom faces (LK-1: no walls at
+//! the edge of what is ingested; its top is always drawn). Water goes to its own list (the blended pass).
 
 use crate::section::Section;
 use crate::voxel::{self, Class, ClassTable, Voxel};
@@ -31,12 +32,27 @@ pub const FACE_EAST: u8 = 5;
 /// A packed quad (see the module docs).
 pub type Quad = [u32; 2];
 
-/// GP-1 R1 (flag, word 0 bit 28): the quad is a face of a still water surface voxel (level 0, nothing above it): the vertex shader lowers its top edge
-/// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`), so the water
-/// does not stand a ninth of a block too high against the real chunks.
+/// GP-1 R1 / LK-1 (flag, word 0 bit 28): the quad is a face of a water surface voxel (nothing above it): the vertex shader lowers its top edge. At level 0
+/// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`); at level >= 1 to the
+/// voxel's fill height ([`water_fill`], in 16ths of the voxel, kept in the water's meta nibble by the mip), so a sea is at 62.89 at every level.
 pub const FLAG_WATER_TOP: u32 = 1 << 28;
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
+
+/// LK-1: the fill height of a water voxel of level >= 1, in 16ths of the voxel (1..=16), from its meta nibble (0 = full, 1..=15 = n/16).
+#[inline]
+pub const fn water_fill(meta: u8) -> u8 {
+    if meta & 15 == 0 {
+        16
+    } else {
+        meta & 15
+    }
+}
+/// The meta nibble that stores a fill of `sixteenths` (1..=16) of a water voxel (16 = full = 0).
+#[inline]
+pub const fn water_fill_meta(sixteenths: u8) -> u8 {
+    sixteenths & 15
+}
 
 /// The axes of a face's rectangle: (axis along `w`, axis along `h`, normal axis); 0 = x, 1 = y, 2 = z.
 pub const fn face_axes(face: u8) -> (usize, usize, usize) {
@@ -142,7 +158,6 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
         return out;
     }
     // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face)
-    let level0 = s.key.level() == 0;
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -162,6 +177,8 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
                     }
                     let (b, light) = match beside(s, n, p, face) {
                         Some(b) => (b, voxel::light(b)),
+                        // LK-1: water against a section that is not there (the edge of the ingested world, or nothing but air): no wall (only its top is open)
+                        None if face != FACE_UP && table.is_water(a) => continue,
                         None => (0, OPEN_LIGHT),
                     };
                     if !visible(a, b, table) {
@@ -170,9 +187,8 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
                     let st = voxel::state(a);
                     let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
                     let water = table.is_water(a);
-                    // (level 0 only: a coarser voxel is many blocks high and its surface is a mip's guess; the block above, if it is in a section that is
-                    // not there, counts as open)
-                    let top = water && level0 && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
+                    // (the voxel above, if it is in a section that is not there, counts as open)
+                    let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
                     *cell = 1 << 32 | (water as u64) << 33 | (top as u64) << 34 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
@@ -372,13 +388,13 @@ mod tests {
     fn water_goes_to_its_own_list_and_is_hidden_by_water_and_stone() {
         let s = section(|x, y, z| match (x, y, z) {
             (_, 0, _) => v(STONE),
-            (0..=3, 1, 0..=1) => v(WATER),
+            (1..=4, 1, 1..=2) => v(WATER),
             _ => 0,
         });
         let m = mesh(&s);
         let water = decoded(&m.water);
         // a 4 x 2 patch: one top quad, the four sides (the bottom is stone)
-        assert!(water.contains(&(0, 1, 0, 4, 2, FACE_UP)));
+        assert!(water.contains(&(1, 1, 1, 4, 2, FACE_UP)));
         assert!(!water.iter().any(|q| q.5 == FACE_DOWN), "water on stone has no bottom");
         assert_eq!(water.len(), 5);
         // the stone floor keeps its whole top (water is see-through)
@@ -391,22 +407,48 @@ mod tests {
         // a pool two blocks deep on a stone floor: only the top voxel row has the surface flag, on its top and its sides
         let s = section(|x, y, z| match (x, y, z) {
             (_, 0, _) => v(STONE),
-            (0..=3, 1..=2, 0..=1) => v(WATER),
+            (1..=4, 1..=2, 1..=2) => v(WATER),
             _ => 0,
         });
         let m = mesh(&s);
         let flagged: Vec<_> = m.water.iter().filter(|q| q[0] & FLAG_WATER_TOP != 0).map(|&q| unpack_quad(q)).collect();
         let plain: Vec<_> = m.water.iter().filter(|q| q[0] & FLAG_WATER_TOP == 0).map(|&q| unpack_quad(q)).collect();
-        assert!(flagged.iter().any(|q| q.5 == FACE_UP && (q.0, q.1, q.2) == (0, 2, 0)), "the top of the surface");
+        assert!(flagged.iter().any(|q| q.5 == FACE_UP && (q.0, q.1, q.2) == (1, 2, 1)), "the top of the surface");
         assert!(flagged.iter().all(|q| q.1 == 2), "only the voxel row with air above");
         assert_eq!(flagged.len(), 5, "top and four sides of the upper row");
         assert!(plain.iter().all(|q| q.1 == 1 && q.5 != FACE_UP), "the lower row's sides keep the full block (water stands above them)");
         assert_eq!(plain.len(), 4);
-        // a coarser level has no flag (its voxels are not blocks)
+        // a coarser level has the flag too (LK-1: its top goes to the voxel's fill height)
         let mut vox = vec![0u32; crate::SECTION_VOLUME];
         vox[voxel::index(1, 1, 1)] = v(WATER);
         let coarse = Section::from_voxels(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1, vox, &table());
-        assert!(mesh(&coarse).water.iter().all(|q| q[0] & FLAG_WATER_TOP == 0));
+        let m = mesh(&coarse);
+        assert!(!m.water.is_empty() && m.water.iter().all(|q| q[0] & FLAG_WATER_TOP != 0));
+    }
+
+    #[test]
+    fn water_has_no_walls_where_the_neighbour_section_is_absent_but_keeps_its_top() {
+        // a water layer over the whole section floor: every side face of the rim borders an absent section
+        let s = section(|_, y, _| if y == 0 { v(STONE) } else if y == 1 { v(WATER) } else { 0 });
+        let m = mesh(&s);
+        let w = decoded(&m.water);
+        assert_eq!(w, vec![(0, 1, 0, 32, 32, FACE_UP)], "only the surface: {w:?}");
+        // a stone neighbour above/below and air beside: a real section with air next to the water still gets its wall
+        let air = section(|_, _, _| 0);
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&air);
+        let m = mesh_section(&s, &Neighbors { sides }, &table(), &|_, _| false);
+        assert!(decoded(&m.water).iter().any(|q| q.5 == FACE_EAST), "air beside the water is a real drop");
+        // solids stay open towards an absent neighbour
+        assert!(decoded(&mesh(&s).solid).iter().any(|q| q.5 == FACE_EAST));
+    }
+
+    #[test]
+    fn the_fill_meta_round_trips() {
+        for n in 1..=16u8 {
+            assert_eq!(water_fill(water_fill_meta(n)), n);
+        }
+        assert_eq!(water_fill(0), 16, "an untouched meta is a full voxel");
     }
 
     #[test]

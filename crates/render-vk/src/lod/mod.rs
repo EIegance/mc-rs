@@ -274,7 +274,8 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
         f(v);
     }
     // (radial fog, the opaque pass' alpha reference, the water's alpha, the layer)
-    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 0.75, if p.layer == 0 { 0.0 } else { 1.0 }] {
+    // (LK-1: the water's alpha is the texture's own, 0.70 in vanilla, from the texel near and from the tile's mean alpha far; it was scaled by 0.75 here)
+    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 1.0, if p.layer == 0 { 0.0 } else { 1.0 }] {
         f(v);
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
@@ -789,7 +790,7 @@ impl Inner {
         // (the viewport's negative height keeps GL's winding: counter-clockwise is front)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if layer == 0 { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
