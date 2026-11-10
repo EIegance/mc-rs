@@ -160,7 +160,7 @@ fn lm_color(light: u32) -> vec3<f32> {
 }
 
 // LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (none
-// yet: white), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 10 class and distance band
+// yet: white), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
 // of the metrics (magenta-blue with the class and band in green).
 fn level_color(l: u32) -> vec3<f32> {
     var c = array<vec3<f32>, 8>(
@@ -230,6 +230,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (dbg == 11u) {
             // faces whose light has no sky (the face colour), the rest grey: the dark streaks of the first baseline
             return vec4<f32>(select(vec3<f32>(0.5), face_color(in.face), (light >> 4u) == 0u), 1.0);
+        }
+        if (dbg == 12u) {
+            // the chunk grid (a checker of 16 x 16 block columns), faces without sky light red
+            let c = floor(in.cpos / 16.0);
+            let chk = f32((i32(c.x) + i32(c.y)) & 1);
+            return vec4<f32>(select(vec3<f32>(0.3 + 0.4 * chk) * shade_of(in.face), vec3<f32>(1.0, 0.0, 0.0), (light >> 4u) == 0u), 1.0);
         }
         if (dbg == 10u) {
             var cls = 0u;

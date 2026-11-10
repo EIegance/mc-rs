@@ -326,6 +326,8 @@ def format_scene(name, r):
         lines.append("  seam step: no border in this picture")
     st = r["streak"]
     lines.append(f"  water streaks: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
+    st = r["streak_terrain"]
+    lines.append(f"  dark lines on terrain: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
     return "\n".join(lines)
 
 
