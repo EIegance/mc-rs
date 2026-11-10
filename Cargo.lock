@@ -1905,6 +1905,7 @@ dependencies = [
  "mc-core",
  "mc-golden",
  "mc-jvm",
+ "mc-lod",
  "mc-net",
  "mc-settings",
  "mc-update",
