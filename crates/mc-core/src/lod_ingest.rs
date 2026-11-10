@@ -407,12 +407,9 @@ impl LodIngest {
             let mut landed: Vec<(i8, u8, i32, i32)> = Vec::new();
             for it in items {
                 match it {
-                    RemoteItem::Section { key, bytes } => match mc_lod::codec::decode(key, &bytes) {
-                        Ok(s) => match core.store.put(&s) {
-                            Ok(true) => changed.push(key),
-                            Ok(false) => {}
-                            Err(e) => core.fail("remote put", &e),
-                        },
+                    RemoteItem::Section { key, bytes } => match core.store.put_encoded(key, bytes) {
+                        Ok(true) => changed.push(key),
+                        Ok(false) => {}
                         Err(e) => core.fail("remote section", &e),
                     },
                     RemoteItem::Same { dim, level, x, z } => landed.push((dim, level, x, z)),
@@ -1075,7 +1072,7 @@ mod tests {
         assert!(!ing.store().contains(key));
         // a section that does not decode is counted, not a panic; the rest of the batch still lands
         let mut bad = bytes.clone();
-        bad.truncate(12);
+        bad.truncate(5);
         ing.submit_remote(vec![RemoteItem::Section { key, bytes: bad }, RemoteItem::Section { key, bytes }]);
         assert!(ing.finish(Duration::from_secs(20)));
         assert_eq!(ing.stats().errors, 1);

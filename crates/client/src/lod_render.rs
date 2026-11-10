@@ -225,11 +225,6 @@ impl LodView {
         out
     }
 
-    /// LOD-SERVER-CACHE: nodes of the plan that are not answered yet (the debug line).
-    pub fn unanswered(&self) -> usize {
-        self.wanted.iter().filter(|(n, _)| !self.answered.contains(n)).count()
-    }
-
     /// The plan's nodes (tests).
     #[cfg(test)]
     pub fn plan_nodes(&self) -> Vec<Node> {

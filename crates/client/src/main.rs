@@ -32,6 +32,7 @@ mod fog_options;
 mod light_overlay;
 mod lod_cfg;
 mod lod_client;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 mod lod_remote;
 mod lod_draw;
 #[cfg(feature = "vulkan")]

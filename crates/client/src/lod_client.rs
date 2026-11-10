@@ -105,6 +105,19 @@ pub fn region_dir(save_dir: &Path, dimension: i32) -> Option<PathBuf> {
     }
 }
 
+/// What [`LodClient::start_remote`] needs.
+pub struct RemoteStart<'a> {
+    pub game_dir: &'a Path,
+    pub server_key: &'a str,
+    pub world_key: &'a str,
+    pub dimension: i32,
+    pub has_sky: bool,
+    pub distance_chunks: u32,
+    pub cache_mb: u32,
+    /// The server's answer to the Hello (`None`: it has no LOD service).
+    pub caps: Option<crate::lod_remote::Caps>,
+}
+
 /// LOD-SERVER-CACHE: a server fills the cache over `MCRS|Lod` (see `lod_remote`).
 struct RemoteLink {
     session: crate::lod_remote::Session,
@@ -178,7 +191,8 @@ impl LodClient {
     /// LOD-SERVER-CACHE: the cache of a server (`lodcache/<server>/<world>`). With `caps` (the server answered the Hello) the server fills it and the client
     /// ingests nothing of its own; without (the server has no LOD service) the client builds its own from the chunks it holds, like single player does but
     /// without a save to import. `None` when the dimension is not covered or the cache cannot be opened.
-    pub fn start_remote(game_dir: &Path, server_key: &str, world_key: &str, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32, caps: Option<crate::lod_remote::Caps>) -> Option<LodClient> {
+    pub fn start_remote(a: RemoteStart<'_>) -> Option<LodClient> {
+        let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps } = a;
         region_dir(Path::new(""), dimension)?;
         let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
         if caps.is_none() {
@@ -187,6 +201,7 @@ impl LodClient {
         }
         match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
             Ok(ingest) => {
+                #[cfg_attr(not(feature = "vulkan"), allow(unused_mut))]
                 let mut c = LodClient {
                     #[cfg(feature = "vulkan")]
                     draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
@@ -626,7 +641,7 @@ mod tests {
     fn a_cache_a_server_fills_takes_what_the_server_sends_and_ingests_nothing_of_its_own() {
         use mc_net::lod_channel as lc;
         let game = tempfile::tempdir().unwrap();
-        let mut lod = LodClient::start_remote(game.path(), "host_25565", "0000000000000005", 0, true, 80, 256, Some(caps())).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "0000000000000005", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: Some(caps()) }).expect("the cache opens");
         assert!(lod.is_server_fed());
         assert_eq!(lod.server_cap(), Some(80));
         assert!(game.path().join("lodcache").join("host_25565").join("0000000000000005").exists());
@@ -672,7 +687,7 @@ mod tests {
         let dir = mc_lod::key::client_cache_dir(game.path(), "host_25565", "client-built");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("old.txt"), b"from an earlier session").unwrap();
-        let mut lod = LodClient::start_remote(game.path(), "host_25565", "client-built", 0, true, 80, 256, None).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None }).expect("the cache opens");
         assert!(!lod.is_server_fed() && lod.server_cap().is_none());
         assert!(!dir.join("old.txt").exists(), "another session's chunks are not this world's");
         let world = world_with(&[(0, 0)]);
@@ -682,7 +697,7 @@ mod tests {
         assert_eq!(lod.submitted, 1, "the chunk the server sent is voxelized, as in single player");
         assert_eq!(lod.remote_message(&[1, 2, 3]), None, "no remote link: nothing to route");
         assert!(lod.remote_tick(now).is_empty());
-        assert!(LodClient::start_remote(game.path(), "host_25565", "x", -1, false, 80, 256, None).is_none(), "the Nether is not covered");
+        assert!(LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "x", dimension: -1, has_sky: false, distance_chunks: 80, cache_mb: 256, caps: None }).is_none(), "the Nether is not covered");
         drop(lod.ingest.take());
     }
 

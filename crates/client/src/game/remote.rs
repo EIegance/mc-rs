@@ -1445,10 +1445,26 @@ impl Game {
                         let waited = self.lod_hello.is_some_and(|h| now.duration_since(h.0) >= crate::lod_remote::CAPS_WAIT);
                         if self.lod_caps.is_some() || waited {
                             let started = match self.lod_caps {
-                                Some(c) => {
-                                    crate::lod_client::LodClient::start_remote(game_dir, key, &format!("{:016x}", c.world_uid), dimension, has_sky, p.distance_for(Some(c.max_distance_chunks as u32)), p.cache_mb, Some(c))
-                                }
-                                None => crate::lod_client::LodClient::start_remote(game_dir, key, "client-built", dimension, has_sky, p.distance_chunks, p.cache_mb, None),
+                                Some(c) => crate::lod_client::LodClient::start_remote(crate::lod_client::RemoteStart {
+                                    game_dir,
+                                    server_key: key,
+                                    world_key: &format!("{:016x}", c.world_uid),
+                                    dimension,
+                                    has_sky,
+                                    distance_chunks: p.distance_for(Some(c.max_distance_chunks as u32)),
+                                    cache_mb: p.cache_mb,
+                                    caps: Some(c),
+                                }),
+                                None => crate::lod_client::LodClient::start_remote(crate::lod_client::RemoteStart {
+                                    game_dir,
+                                    server_key: key,
+                                    world_key: "client-built",
+                                    dimension,
+                                    has_sky,
+                                    distance_chunks: p.distance_chunks,
+                                    cache_mb: p.cache_mb,
+                                    caps: None,
+                                }),
                             };
                             if let Some(mut l) = started {
                                 if let Some(w) = self.world.as_deref() {

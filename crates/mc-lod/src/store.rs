@@ -376,7 +376,21 @@ impl LodStore {
         if self.meta(key) == Some(s.meta()) {
             return Ok(false);
         }
-        let payload = codec::encode(s);
+        self.put_payload(key, codec::encode(s), s.meta())
+    }
+
+    /// Stores a section's encoded payload as it came (a server's section on the wire is the codec's bytes): only its header is read, so a client does not decode and
+    /// deflate again what it was sent. A payload that does not decode later is dropped by [`LodStore::get`]. Returns false when the stored copy has the same
+    /// meta; an error for a header that is not a section's.
+    pub fn put_encoded(&self, key: SectionKey, payload: Vec<u8>) -> io::Result<bool> {
+        let meta = codec::decode_meta(&payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+        if self.meta(key) == Some(meta) {
+            return Ok(false);
+        }
+        self.put_payload(key, payload, meta)
+    }
+
+    fn put_payload(&self, key: SectionKey, payload: Vec<u8>, meta: SectionMeta) -> io::Result<bool> {
         let mut rec = Vec::with_capacity(12 + payload.len());
         rec.extend_from_slice(&key.raw().to_le_bytes());
         rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -386,7 +400,7 @@ impl LodStore {
         g.ensure_region(id)?;
         let at = g.append(id, &rec)?;
         let r = g.regions.get_mut(&id).unwrap();
-        if let Some(old) = r.index.insert(key.raw(), Entry { off: at + REC_HEADER, len: payload.len() as u32, meta: s.meta() }) {
+        if let Some(old) = r.index.insert(key.raw(), Entry { off: at + REC_HEADER, len: payload.len() as u32, meta }) {
             r.live -= old.len as u64 + REC_HEADER;
         }
         r.live += rec.len() as u64;
@@ -493,6 +507,30 @@ mod tests {
         st.put(&s).unwrap();
         let bytes = st.get_bytes(s.key).unwrap().expect("stored");
         assert!(codec::decode(s.key, &bytes).unwrap().same_content(&s));
+    }
+
+    #[test]
+    fn an_encoded_payload_is_stored_as_it_came_and_a_bad_header_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let a = LodStore::open(dir.path(), 0).unwrap();
+        let s = sect(SectionKey::new(0, 0, 4, 0, 4), 1, 0, &t);
+        a.put(&s).unwrap();
+        let bytes = a.get_bytes(s.key).unwrap().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let b = LodStore::open(other.path(), 0).unwrap();
+        assert!(b.put_encoded(s.key, bytes.clone()).unwrap());
+        assert!(!b.put_encoded(s.key, bytes.clone()).unwrap(), "the same meta: nothing written");
+        assert_eq!(b.get_bytes(s.key).unwrap().unwrap(), bytes, "byte for byte");
+        assert!(b.get(s.key).unwrap().unwrap().same_content(&s));
+        assert!(b.put_encoded(s.key, vec![1, 2, 3]).is_err());
+        // a payload with a good header and a broken body heals away on the first read
+        let mut broken = bytes;
+        broken.truncate(codec::HEADER_LEN + 2);
+        broken[6] ^= 0xFF; // (another version, so it is written)
+        assert!(b.put_encoded(s.key, broken).unwrap());
+        assert!(b.get(s.key).unwrap().is_none());
+        assert!(!b.contains(s.key));
     }
 
     #[test]

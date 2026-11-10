@@ -213,10 +213,6 @@ mod real {
             self.view.asks(&|n| skip((n.level, n.x, n.z)), max).into_iter().map(|(n, v)| ((n.level, n.x, n.z), v)).collect()
         }
 
-        pub fn unanswered(&self) -> usize {
-            self.view.unanswered()
-        }
-
         pub fn renderer_stats(&self) -> render_vk::lod::LodStats {
             self.renderer.stats()
         }
