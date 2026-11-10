@@ -299,6 +299,24 @@ pub enum Stage {
     RtAcquire,
     RtSubmit,
     RtPresent,
+    /// CLIENT-PLAN-2 P-0: the render thread's busy time split by what the game thread was drawing (`render_vk::emu::rt_stats`; they add up to `rt_busy`
+    /// less the waits for the emulator's lock): entities (with shadows and name tags), block entities, terrain, particles, GUI (with text and the HUD), sky,
+    /// the renderer's frame begin / end commands (`rt_fence` ... `rt_present` are inside it), everything else; `rt_idle` is the time it was not running a
+    /// block (waiting for the game thread, spinning, parked). Counts: queue entries run, rendering-scope breaks, uploads staged (KiB), draw commands recorded
+    /// (immediate draws, entity batches, terrain). All are of the frames taken in this frame, like the other `rt_*`.
+    RtEnt,
+    RtBe,
+    RtTerrain,
+    RtPart,
+    RtGui,
+    RtSky,
+    RtFrame,
+    RtOther,
+    RtIdle,
+    RtCalls,
+    RtBreaks,
+    RtUploadsKb,
+    RtVkCmds,
     /// The GPU time of the frames that finished (timestamp queries).
     Gpu,
     /// GP-0: the GPU time of those frames by pass (`render_vk::emu::gpass`; a pair of timestamps round each native pass, no extra flush): the real
@@ -326,7 +344,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -935,7 +953,8 @@ fn quantile(sorted: &[u32], q: f64) -> u32 {
 /// The "frame stages" section: per column the average, median, p99 and max over the kept frames, the frames with client ticks against
 /// those without, where the waits are, and the last frames in full.
 fn write_stages(out: &mut String, recs: &[FrameRec]) {
-    let _ = writeln!(out, "\n== frame stages (PERF-FLIGHT-1104; microseconds, wall-clock; emu_syncs and n_ticks are counts) ==");
+    let _ = writeln!(out, "\n== frame stages (PERF-FLIGHT-1104; microseconds, wall-clock; emu_syncs, rt_calls, rt_breaks, rt_uploads_kb (KiB), rt_vkcmds and n_ticks are counts) ==");
+    let _ = writeln!(out, "render thread by subsystem (P-0): rt_ent rt_be rt_terrain rt_part rt_gui rt_sky rt_frame (fence / acquire / submit / present inside) rt_other = rt_busy; rt_idle = not running a block; rt_breaks = rendering-scope breaks");
     if recs.is_empty() {
         let _ = writeln!(out, "(no frames)");
         return;
@@ -1300,6 +1319,12 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::Gpu as usize], "gpu");
         assert_eq!(STAGE_NAMES[Stage::GTerrain as usize], "g_terrain");
         assert_eq!(STAGE_NAMES[Stage::GPart as usize], "g_part");
+        // (P-0: the render thread's subsystem columns, named after `render_vk::emu::rt_stats::NAMES` in the order of its tags after `other`)
+        for (stage, name) in [(Stage::RtEnt, "rt_ent"), (Stage::RtBe, "rt_be"), (Stage::RtTerrain, "rt_terrain"), (Stage::RtPart, "rt_part"), (Stage::RtGui, "rt_gui"), (Stage::RtSky, "rt_sky"), (Stage::RtFrame, "rt_frame"), (Stage::RtOther, "rt_other"), (Stage::RtIdle, "rt_idle"), (Stage::RtCalls, "rt_calls"), (Stage::RtBreaks, "rt_breaks"), (Stage::RtUploadsKb, "rt_uploads_kb"), (Stage::RtVkCmds, "rt_vkcmds")] {
+            assert_eq!(STAGE_NAMES[stage as usize], name);
+        }
+        assert_eq!(STAGE_NAMES[Stage::RtPresent as usize + 1], "rt_ent");
+        assert_eq!(STAGE_NAMES[Stage::RtVkCmds as usize + 1], "gpu");
         assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
         assert_eq!(stage_of("mesh_upload"), None);
         assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));

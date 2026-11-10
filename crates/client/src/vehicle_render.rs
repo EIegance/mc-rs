@@ -667,7 +667,7 @@ fn render_display_item(ctx: &mut Ctx, h: &HangingEntity, stack: &mc_core::item::
         crate::map_render::render_background(ctx);
         unsafe { gl::Translatef(0.0, 0.0, -1.0) };
         if let Some(data) = (v.map)(stack.metadata) {
-            crate::map_render::render(ctx, data);
+            crate::map_render::render(ctx, stack.metadata, data);
         }
     } else {
         render_item_forced(ctx, &it, (0.0, 0.0, 0.0), v, 1.0, true);

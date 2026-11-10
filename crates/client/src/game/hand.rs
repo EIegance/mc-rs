@@ -435,7 +435,7 @@ impl Game {
         if let Some(s) = stack.as_ref().filter(|s| s.id == mc_core::world::maps::FILLED_MAP) {
             let pose = crate::map_render::HandPose { height: var2, pitch: var4, swing };
             let data = self.world.as_ref().and_then(|w| w.maps.get(&s.metadata));
-            crate::map_render::render_held_map(ctx, &pose, data);
+            crate::map_render::render_held_map(ctx, &pose, s.metadata, data);
         } else if let Some(s) = stack.as_ref() {
             let var22 = 0.8f32;
             let action = use_action(s);

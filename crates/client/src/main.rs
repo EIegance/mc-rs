@@ -3142,6 +3142,32 @@ impl App {
             flight::stage_add(flight::Stage::RtSubmit, t[2]);
             flight::stage_add(flight::Stage::RtPresent, t[3]);
         }
+        // (CLIENT-PLAN-2 P-0: the render thread's time by subsystem and what it did: the recorder's `rt_ent` ... `rt_vkcmds`)
+        if let Some(v) = self.vk.as_ref() {
+            v.set_rt_accounting(recording || logging);
+            if recording || logging {
+                let (busy, idle, calls, breaks, upload_kb, vkcmds) = v.take_rt_figures();
+                use flight::Stage as S;
+                const RT_LOG: [&str; 8] = ["#rt_other_us", "#rt_ent_us", "#rt_be_us", "#rt_terrain_us", "#rt_part_us", "#rt_gui_us", "#rt_sky_us", "#rt_frame_us"];
+                for (name, us) in RT_LOG.into_iter().zip(busy) {
+                    frame_log::count(name, us);
+                }
+                frame_log::count("#rt_idle_us", idle);
+                frame_log::count("#rt_calls", calls);
+                frame_log::count("#rt_breaks", breaks);
+                frame_log::count("#rt_uploads_kb", upload_kb);
+                frame_log::count("#rt_vkcmds", vkcmds);
+                // (the order of `render_vk::emu::rt_stats::NAMES`: other, ent, be, terrain, part, gui, sky, frame)
+                for (stage, us) in [S::RtOther, S::RtEnt, S::RtBe, S::RtTerrain, S::RtPart, S::RtGui, S::RtSky, S::RtFrame].into_iter().zip(busy) {
+                    flight::stage_add(stage, us);
+                }
+                flight::stage_add(S::RtIdle, idle);
+                flight::stage_add(S::RtCalls, calls);
+                flight::stage_add(S::RtBreaks, breaks);
+                flight::stage_add(S::RtUploadsKb, upload_kb);
+                flight::stage_add(S::RtVkCmds, vkcmds);
+            }
+        }
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
         let limiter_at = std::time::Instant::now();
         self.sync_frame_rate(pace);

@@ -54,6 +54,10 @@ pub fn pixels(colors: &[u8]) -> Vec<u32> {
 thread_local! {
     /// `MapRenderer.texture`: one 128 x 128 `DynamicTexture`, re-uploaded for each map drawn.
     static TEXTURE: RefCell<Option<Texture>> = const { RefCell::new(None) };
+    /// MAP-TEX (Vulkan): a texture per map id, uploaded only when the map's colours change.
+    static CACHE: RefCell<TexCache<Texture>> = RefCell::new(TexCache::new(CACHE_CAP));
+    /// MAP-TEX: the stamp of each map's colours as the packet 131 handler last left them (`note_update`): (stamp, address of the colours).
+    static STAMPS: RefCell<std::collections::HashMap<i32, (u64, usize)>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// `DynamicTexture.upload()`: the ARGB pixels as `GL_BGRA` / `GL_UNSIGNED_INT_8_8_8_8_REV`, bound.
@@ -61,8 +65,182 @@ fn upload(pixels: &[u32]) {
     TEXTURE.with(|t| {
         let tex = *t.borrow_mut().get_or_insert_with(|| Texture::blank(128, 128));
         tex.bind();
-        unsafe {
-            gl::TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 128, 128, gl::BGRA, gl::UNSIGNED_INT_8_8_8_8_REV, pixels.as_ptr() as *const _);
+        upload_bound(pixels);
+    });
+}
+
+/// The pixels into the bound 128 x 128 texture.
+fn upload_bound(pixels: &[u32]) {
+    unsafe {
+        gl::TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 128, 128, gl::BGRA, gl::UNSIGNED_INT_8_8_8_8_REV, pixels.as_ptr() as *const _);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// MAP-TEX (CLIENT-PLAN-2 item 3, Vulkan only). Vanilla's `MapRenderer` re-uploads one shared 128 x 128 texture for every map it draws, every frame.
+// In the Vulkan emulator an upload to a texture the frame has already sampled ends the rendering scope (a GPU drain), copies 64 KB into the
+// command queue and rebuilds the 16 384 pixels first: a wall of N maps costs N - 1 scope breaks a frame. Here each map id has a texture of its
+// own and it is written only when the map's colours changed; the same pixels are sampled by the same draws in the same order. The OpenGL renderer
+// (the parity path) keeps vanilla's per-draw upload. `MC_MAP_TEX=0` turns it off (an A/B knob); `MC_MAP_TEX_CHECK=1` hashes the colours at every
+// draw and panics when a map's colours changed without a new stamp.
+
+/// The most map textures kept (the least recently drawn goes first): 256 x 64 KiB.
+const CACHE_CAP: usize = 256;
+
+/// What a cached texture was made from: a stamp the packet handler gave the colours (`note_update`), or, for data nobody stamped (a scene's), their hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Stamp(u64),
+    Hash(u64),
+}
+
+struct Entry<H> {
+    handle: H,
+    key: Key,
+    /// The hash of the colours at the upload (only kept while `MC_MAP_TEX_CHECK` is on).
+    checked: Option<u64>,
+    used: u64,
+}
+
+/// What a lookup found.
+#[derive(Debug, PartialEq, Eq)]
+enum Probe<H> {
+    /// The texture holds the colours: bind it.
+    Hit(H),
+    /// There is a texture for this map but it holds older colours: write them into it.
+    Stale(H),
+    /// No texture yet.
+    Miss,
+}
+
+/// A texture handle per map id, least recently used out first (pure: the handles are made and deleted by the caller).
+struct TexCache<H> {
+    entries: std::collections::HashMap<i32, Entry<H>>,
+    clock: u64,
+    cap: usize,
+}
+
+impl<H: Copy> TexCache<H> {
+    fn new(cap: usize) -> Self {
+        Self { entries: std::collections::HashMap::new(), clock: 0, cap }
+    }
+
+    fn probe(&mut self, id: i32, key: Key) -> Probe<H> {
+        self.clock += 1;
+        match self.entries.get_mut(&id) {
+            Some(e) => {
+                e.used = self.clock;
+                if e.key == key {
+                    Probe::Hit(e.handle)
+                } else {
+                    Probe::Stale(e.handle)
+                }
+            }
+            None => Probe::Miss,
+        }
+    }
+
+    /// Records that map `id`'s texture `handle` holds the colours of `key`. Returns the textures to delete: the one this replaces, and the least
+    /// recently used ones when there are more than the cap.
+    fn store(&mut self, id: i32, key: Key, handle: H, checked: Option<u64>) -> Vec<H> {
+        self.clock += 1;
+        let mut gone = Vec::new();
+        // (a refresh keeps its handle: the caller passes the same one, so the entry this replaces has nothing to delete)
+        self.entries.insert(id, Entry { handle, key, checked, used: self.clock });
+        while self.entries.len() > self.cap {
+            let Some((&oldest, _)) = self.entries.iter().filter(|(k, _)| **k != id).min_by_key(|(_, e)| e.used) else { break };
+            if let Some(e) = self.entries.remove(&oldest) {
+                gone.push(e.handle);
+            }
+        }
+        gone
+    }
+
+    /// Every handle, forgetting them (the world is gone).
+    fn drain(&mut self) -> Vec<H> {
+        self.entries.drain().map(|(_, e)| e.handle).collect()
+    }
+}
+
+fn mt_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("MC_MAP_TEX").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false")))
+}
+
+fn mt_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_MAP_TEX_CHECK").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")))
+}
+
+/// A hash of a map's colours (FxHash-like over 8-byte words: about 2 microseconds for 16 KiB).
+fn hash_colors(c: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ c.len() as u64;
+    let mut words = c.chunks_exact(8);
+    for w in &mut words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(w.try_into().expect("8 bytes"))).wrapping_mul(K);
+    }
+    for &b in words.remainder() {
+        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    h
+}
+
+/// The packet 131 handler applied an update to map `id`'s data: its colours have a new stamp (nothing is written to the GPU here).
+pub fn note_update(id: i32, data: &MapData) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    STAMPS.with(|s| s.borrow_mut().insert(id, (stamp, data.colors.as_ptr() as usize)));
+}
+
+/// The world is gone (a new game starts): the stamps and the textures go.
+pub fn reset() {
+    STAMPS.with(|s| s.borrow_mut().clear());
+    for t in CACHE.with(|c| c.borrow_mut().drain()) {
+        t.delete();
+    }
+}
+
+/// The key of map `id`'s colours now: the stamp `note_update` gave this very data, else the hash of the colours.
+fn key_of(id: i32, data: &MapData) -> Key {
+    let ptr = data.colors.as_ptr() as usize;
+    match STAMPS.with(|s| s.borrow().get(&id).copied()) {
+        Some((stamp, at)) if at == ptr => Key::Stamp(stamp),
+        _ => Key::Hash(hash_colors(&data.colors)),
+    }
+}
+
+/// Binds the texture of map `id`, written first when it is new or its colours changed (the Vulkan path of [`render`]).
+fn bind_cached(id: i32, data: &MapData) {
+    let key = key_of(id, data);
+    let check = mt_check();
+    let fresh_hash = || hash_colors(&data.colors);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.probe(id, key) {
+            Probe::Hit(t) => {
+                if check {
+                    let now = fresh_hash();
+                    let had = c.entries.get(&id).and_then(|e| e.checked);
+                    assert!(had.is_none_or(|h| h == now), "MAP-TEX: map {id} changed its colours without a new stamp (hash {had:?} -> {now})");
+                }
+                t.bind();
+            }
+            Probe::Stale(t) => {
+                t.bind();
+                upload_bound(&pixels(&data.colors));
+                c.store(id, key, t, check.then(fresh_hash));
+            }
+            Probe::Miss => {
+                let t = Texture::blank(128, 128);
+                t.bind();
+                upload_bound(&pixels(&data.colors));
+                for old in c.store(id, key, t, check.then(fresh_hash)) {
+                    old.delete();
+                }
+                // (a deleted texture may have been the bound one: this one is)
+                t.bind();
+            }
         }
     });
 }
@@ -74,9 +252,13 @@ pub fn icon_uv(kind: i32) -> (f32, f32, f32, f32) {
 
 /// `MapRenderer.render(player, textureManager, data)`: the colours as one quad over (0, 0)-(128, 128) at z -0.01 (blended
 /// `ONE, ONE_MINUS_SRC_ALPHA`, no alpha test), then each decoration: a 2 x 2 quad of its icon at `(x / 2 + 64, z / 2 + 64)`,
-/// turned by `rotation * 360 / 16`, scaled (4, 4, 3), a hair higher than the one before.
-pub fn render(ctx: &mut Ctx, data: &MapData) {
-    upload(&pixels(&data.colors));
+/// turned by `rotation * 360 / 16`, scaled (4, 4, 3), a hair higher than the one before. `id` is the map's id (MAP-TEX: its texture).
+pub fn render(ctx: &mut Ctx, id: i32, data: &MapData) {
+    if mt_enabled() && crate::vk_backend::emu_active() {
+        bind_cached(id, data);
+    } else {
+        upload(&pixels(&data.colors));
+    }
     let (x, y, o) = (0.0f32, 0.0f32, 0.0f32);
     unsafe {
         gl::Enable(gl::BLEND);
@@ -214,7 +396,7 @@ pub fn hand_lift(pose: &HandPose) -> (f32, (f32, f32, f32)) {
 /// `ItemInHandRenderer.renderHand`'s map branch: both arms of the player (the skin bound, `renderRightArm` twice, mirrored)
 /// holding the map, which swings with the attack animation and rises while the head tilts down; the background and, when the
 /// map's data is known, its colours and decorations.
-pub fn render_held_map(ctx: &mut Ctx, pose: &HandPose, data: Option<&MapData>) {
+pub fn render_held_map(ctx: &mut Ctx, pose: &HandPose, id: i32, data: Option<&MapData>) {
     use mc_core::math_helper::sin;
     let pi = std::f32::consts::PI;
     let scale = 0.8f32;
@@ -259,7 +441,7 @@ pub fn render_held_map(ctx: &mut Ctx, pose: &HandPose, data: Option<&MapData>) {
     }
     render_background(ctx);
     if let Some(d) = data {
-        render(ctx, d);
+        render(ctx, id, d);
     }
     unsafe { gl::PopMatrix() };
 }
@@ -267,6 +449,91 @@ pub fn render_held_map(ctx: &mut Ctx, pose: &HandPose, data: Option<&MapData>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn map_data(fill: impl Fn(usize) -> u8) -> MapData {
+        let mut m = mc_core::world::World::new(true).client_map_data(0).clone();
+        for (i, c) in m.colors.iter_mut().enumerate() {
+            *c = fill(i);
+        }
+        m
+    }
+
+    /// MAP-TEX's cache: a map's texture is a hit while its key holds, stale (to be written again, in place) when the key moved, absent before its
+    /// first draw; the least recently drawn one goes first when there are more than the cap, never the one just stored; draining gives them all.
+    #[test]
+    fn the_cache_hits_goes_stale_and_evicts_the_least_recently_drawn() {
+        let mut c: TexCache<u32> = TexCache::new(3);
+        assert_eq!(c.probe(7, Key::Stamp(1)), Probe::Miss);
+        assert!(c.store(7, Key::Stamp(1), 70, None).is_empty());
+        assert_eq!(c.probe(7, Key::Stamp(1)), Probe::Hit(70));
+        // the colours changed: the same texture, written again
+        assert_eq!(c.probe(7, Key::Stamp(2)), Probe::Stale(70));
+        assert!(c.store(7, Key::Stamp(2), 70, None).is_empty());
+        assert_eq!(c.probe(7, Key::Stamp(2)), Probe::Hit(70));
+        // a hash key is another key than a stamp, even of the same number
+        assert_eq!(c.probe(7, Key::Hash(2)), Probe::Stale(70));
+        for (id, h) in [(8, 80), (9, 90)] {
+            assert_eq!(c.probe(id, Key::Hash(5)), Probe::Miss);
+            assert!(c.store(id, Key::Hash(5), h, None).is_empty());
+        }
+        // 7 was drawn before 8 and 9; with 7 drawn again the oldest is 8
+        assert_eq!(c.probe(7, Key::Stamp(2)), Probe::Hit(70));
+        assert_eq!(c.probe(10, Key::Hash(5)), Probe::Miss);
+        assert_eq!(c.store(10, Key::Hash(5), 100, None), vec![80]);
+        assert_eq!(c.probe(8, Key::Hash(5)), Probe::Miss);
+        // a cap of 1 keeps the map just stored
+        let mut one: TexCache<u32> = TexCache::new(1);
+        assert!(one.store(1, Key::Stamp(1), 10, None).is_empty());
+        assert_eq!(one.store(2, Key::Stamp(1), 20, None), vec![10]);
+        assert_eq!(one.probe(2, Key::Stamp(1)), Probe::Hit(20));
+        let mut all = c.drain();
+        all.sort_unstable();
+        assert_eq!(all, vec![70, 90, 100]);
+        assert_eq!(c.probe(7, Key::Stamp(2)), Probe::Miss);
+    }
+
+    /// The hash tells colours apart: every single byte of the 16 KiB counts, and the same colours give the same hash.
+    #[test]
+    fn the_hash_sees_every_byte() {
+        let base = vec![0u8; 16384];
+        let h0 = hash_colors(&base);
+        assert_eq!(h0, hash_colors(&vec![0u8; 16384]));
+        for at in [0usize, 1, 7, 8, 127, 128, 8191, 16383] {
+            let mut b = base.clone();
+            b[at] = 4;
+            assert_ne!(hash_colors(&b), h0, "byte {at}");
+        }
+        // (a length that is no multiple of 8: the tail counts, and the length does)
+        assert_ne!(hash_colors(&[1, 2, 3]), hash_colors(&[1, 2, 4]));
+        assert_ne!(hash_colors(&[1, 2, 3]), hash_colors(&[1, 2, 3, 0]));
+    }
+
+    /// A map's key is the stamp the packet handler gave this very data; data nobody stamped, or another allocation (a new world's map of the same
+    /// id), is keyed by its colours, so a stale stamp can never show the wrong texture.
+    #[test]
+    fn a_stamp_belongs_to_the_data_it_was_given_for() {
+        reset();
+        let a = map_data(|i| (i % 50) as u8);
+        let key0 = key_of(5, &a);
+        assert!(matches!(key0, Key::Hash(_)));
+        note_update(5, &a);
+        let k1 = key_of(5, &a);
+        assert!(matches!(k1, Key::Stamp(_)));
+        assert_eq!(k1, key_of(5, &a), "unchanged: the same key");
+        note_update(5, &a);
+        assert_ne!(k1, key_of(5, &a), "another update: another stamp");
+        // another allocation with the same id: hashed, not the old stamp
+        let b = map_data(|i| (i % 40) as u8);
+        assert_ne!(a.colors.as_ptr(), b.colors.as_ptr());
+        assert!(matches!(key_of(5, &b), Key::Hash(_)));
+        assert_ne!(key_of(5, &b), key_of(5, &a));
+        // the same colours in another allocation hash the same
+        let c = map_data(|i| (i % 50) as u8);
+        assert_eq!(key_of(6, &c), key_of(6, &c));
+        assert_eq!(hash_colors(&a.colors), hash_colors(&c.colors));
+        reset();
+        assert!(matches!(key_of(5, &a), Key::Hash(_)), "a new game forgets the stamps");
+    }
 
     /// A stack worn in place by the client's own `useOn` (flint and steel) is the same object for the hand: no re-equip. A stack in another
     /// slot or of another item is not adopted.

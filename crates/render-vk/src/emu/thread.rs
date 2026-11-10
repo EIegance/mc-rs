@@ -67,14 +67,15 @@ impl Block {
         self.words.len() - self.used
     }
 
-    /// Runs and consumes every entry.
+    /// Runs and consumes every entry; gives their number (the flight recorder's `rt_calls`).
     ///
     /// # Safety
     /// The block holds entries written by [`Recorder::push`] only, none run yet.
-    unsafe fn run(&mut self, inner: &mut Inner) {
+    unsafe fn run(&mut self, inner: &mut Inner) -> u64 {
         let used = std::mem::replace(&mut self.used, 0);
         let base = self.words.as_mut_ptr() as *mut u8;
         let mut at = 0;
+        let mut entries = 0u64;
         while at < used {
             // SAFETY: `at` is the start of an entry (the caller's contract): its thunk, then what the thunk reads
             unsafe {
@@ -82,7 +83,9 @@ impl Block {
                 let thunk: Thunk = std::ptr::read(p as *const Thunk);
                 at += thunk(p.add(8), inner);
             }
+            entries += 1;
         }
+        entries
     }
 }
 
@@ -700,6 +703,12 @@ impl Threaded {
         }
     }
 
+    /// Whether a capture ([`Threaded::cap_begin`]) is open on this thread: nothing may be queued that the recorded stretch should not hold.
+    pub(super) fn capturing(&self) -> bool {
+        // SAFETY: only the owner thread asks
+        self.is_owner() && unsafe { &*self.rec.get() }.cap.is_some()
+    }
+
     /// Hands over the block being written (the owner thread; a no-op elsewhere) without waiting: the worker starts on it.
     pub(super) fn flush(&self) {
         if self.is_owner() {
@@ -880,14 +889,26 @@ fn worker(s: &Shared, inner: &Mutex<Inner>) {
         {
             let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
             s.lock_ns.fetch_max(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            // (P-0: the time since the loop's start, the spin and the sleep included, is idle; the block's is charged to the subsystem the marks name)
+            let timed = g.rt.block_start(t0);
             // SAFETY: the block was filled by `Threaded::push` and not run yet
             let r = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { block.run(&mut g) }));
-            if let Err(p) = r {
-                // (the rest of the block is dropped unrun; the GL thread raises the panic at its next sync point)
-                block.used = 0;
-                let mut slot = s.panic.lock().unwrap_or_else(|e| e.into_inner());
-                if slot.is_none() {
-                    *slot = Some(p);
+            match r {
+                Ok(entries) => {
+                    if timed {
+                        g.rt.block_end(entries);
+                    }
+                }
+                Err(p) => {
+                    if timed {
+                        g.rt.block_end(0);
+                    }
+                    // (the rest of the block is dropped unrun; the GL thread raises the panic at its next sync point)
+                    block.used = 0;
+                    let mut slot = s.panic.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(p);
+                    }
                 }
             }
         }
