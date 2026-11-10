@@ -17,6 +17,7 @@ use mc_net::art_channel::{self as ch, Code, DiscFallback, Hash, Hello, Kind, Met
 use mc_net::art_client::{ArtClient, ArtEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,10 @@ pub struct Lathe {
     after: After,
     /// The local preview plays (or is about to).
     pub preview: bool,
+    /// LATHE-VIDEO: what the decoder has read of the file so far (seconds, and the length when the container says it), while it works.
+    pub progress: Option<(f64, Option<f64>)>,
+    /// LATHE-VIDEO: the file is longer than the longest disc and the player has not moved the window yet (the screen says to drag it).
+    pub hint_section: bool,
     /// The upload's hash, once it started.
     pub hash: Option<Hash>,
     /// The write the player asked for: (window id, comparator signal, look, title).
@@ -94,6 +99,8 @@ impl Lathe {
             disc_range: (0.0, 0.0),
             after: After::Nothing,
             preview: false,
+            progress: None,
+            hint_section: false,
             hash: None,
             write: None,
             job: 0,
@@ -121,6 +128,38 @@ impl Lathe {
         !matches!(self.status, Status::Picking | Status::Working(_) | Status::Uploading(..) | Status::Writing(_))
     }
 
+    /// Whether the pipeline runs (reading the file or making the disc): "Cancel" stops it.
+    pub fn working(&self) -> bool {
+        matches!(self.status, Status::Working(_))
+    }
+
+    /// LATHE-VIDEO: "Cancel": the worker is told to stop (it checks `cancelled`), its result is ignored, the lathe is back to what it was before (the file chosen
+    /// earlier, or nothing).
+    pub fn cancel(&mut self) {
+        if !self.working() {
+            return;
+        }
+        CANCELLED.fetch_max(self.job, Ordering::SeqCst);
+        self.job += 1;
+        self.progress = None;
+        self.write = None;
+        self.after = After::Nothing;
+        self.status = if self.source.is_some() { Status::Ready } else { Status::Idle };
+    }
+
+    /// The whole window was dragged so that it starts at `t` seconds (the same length).
+    pub fn set_window(&mut self, t: f64) {
+        if let Some(s) = self.source.as_ref().filter(|_| self.can_pick()) {
+            let r = mc_disc_audio::move_window(self.range, t, s.wave.length);
+            self.set_range(r);
+        }
+    }
+
+    /// "Compressed to fit", when the disc made for the selected range had to be made smaller.
+    pub fn compressed_note(&self) -> Option<String> {
+        self.disc.as_ref().filter(|d| d.compressed && self.disc_ready()).map(|d| mc_disc_audio::describe(d.step))
+    }
+
     /// The start handle was dragged to `t` seconds: the range follows within the file and the disc's length (the disc made for the old range is dropped).
     pub fn set_start(&mut self, t: f64) {
         if let Some(s) = self.source.as_ref().filter(|_| self.can_pick()) {
@@ -142,6 +181,7 @@ impl Lathe {
             return;
         }
         self.range = r;
+        self.hint_section = false;
         self.disc = None;
         self.hash = None;
         self.stop_preview();
@@ -167,20 +207,33 @@ impl Lathe {
         match &self.status {
             Status::Idle => ("Choose a sound file".into(), false),
             Status::Picking => ("Choosing a file...".into(), false),
-            Status::Working(Stage::Decoding) => ("Reading the file...".into(), false),
+            Status::Working(Stage::Decoding) => (
+                match self.progress {
+                    Some((secs, Some(total))) if total > 0.0 => format!("Reading the file... {}%", ((secs / total * 100.0) as u32).min(100)),
+                    Some((secs, None)) if secs >= 1.0 => format!("Reading the file... {}", mc_disc_audio::mmss(secs as u32)),
+                    _ => "Reading the file...".into(),
+                },
+                false,
+            ),
             Status::Working(Stage::Resampling) => ("Resampling...".into(), false),
             Status::Working(Stage::Normalising) => ("Levelling...".into(), false),
             Status::Working(Stage::Encoding) => ("Encoding...".into(), false),
             Status::Ready => (if self.preview { format!("Playing: {}", self.file_name) } else { self.file_name.clone() }, false),
             Status::Uploading(s, t) => (format!("Uploading {}%", if *t == 0 { 0 } else { (*s as u64 * 100 / *t as u64) as u32 }), false),
             Status::Writing(_) => ("Writing...".into(), false),
-            Status::Done => (format!("Written! {}", mc_disc_audio::mmss_tenths(self.range.1 - self.range.0)), false),
+            Status::Done => {
+                let note = self.compressed_note().map(|n| format!(" ({})", n.to_lowercase())).unwrap_or_default();
+                (format!("Written! {}{note}", mc_disc_audio::mmss_tenths(self.range.1 - self.range.0)), false)
+            }
             Status::Error(e) => (e.clone(), true),
         }
     }
 }
 
 static LATHE: Mutex<Lathe> = Mutex::new(Lathe::new());
+
+/// Jobs up to this number were cancelled ("Cancel"): their workers stop at the next check.
+static CANCELLED: AtomicU64 = AtomicU64::new(0);
 
 /// Runs `f` on the lathe's state.
 pub fn lathe<R>(f: impl FnOnce(&mut Lathe) -> R) -> R {
@@ -220,6 +273,7 @@ pub fn lathe_opened() {
     }
     lathe(|l| {
         l.stop_preview();
+        CANCELLED.fetch_max(l.job, Ordering::SeqCst);
         let hello = l.hello;
         let (job, source_id) = (l.job + 1, l.source_id + 1);
         *l = Lathe::new();
@@ -235,6 +289,34 @@ pub fn lathe_closed() {
     let _ = std::fs::remove_file(preview_path());
 }
 
+/// The sound files the picker lists first (the video containers are `mc_disc_audio::VIDEO_EXTS`).
+const SOUND_EXTS: [&str; 8] = ["ogg", "oga", "mp3", "flac", "wav", "m4a", "aac", "opus"];
+
+/// The hooks of the worker of job `job`: its steps and the decoder's progress go to the lathe (while the job is the current one), "Cancel" stops it.
+fn run_job<R>(job: u64, f: impl FnOnce(&mut mc_disc_audio::Hooks) -> R) -> R {
+    let mut stage = |stage: Stage| {
+        lathe(|l| {
+            if l.job == job {
+                l.status = Status::Working(stage);
+            }
+        })
+    };
+    let mut read = |secs: f64, total: Option<f64>| {
+        lathe(|l| {
+            if l.job == job {
+                l.progress = Some((secs, total));
+            }
+        })
+    };
+    let cancelled = || CANCELLED.load(Ordering::SeqCst) >= job;
+    f(&mut mc_disc_audio::Hooks { stage: &mut stage, read: &mut read, cancelled: &cancelled })
+}
+
+/// A decoder that panics on a damaged file must not leave the lathe "working" for ever: the panic is an error.
+fn guarded<R>(f: impl FnOnce() -> Result<R, mc_disc_audio::AudioError>) -> Result<R, mc_disc_audio::AudioError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(mc_disc_audio::AudioError::Unsupported("the decoder failed".into())))
+}
+
 /// "Choose...": the system's file picker on a worker thread, then the waveform on the same thread.
 pub fn pick_file() {
     let job = lathe(|l| {
@@ -247,9 +329,12 @@ pub fn pick_file() {
     });
     let Some(job) = job else { return };
     std::thread::spawn(move || {
+        let all: Vec<&str> = SOUND_EXTS.iter().chain(mc_disc_audio::VIDEO_EXTS.iter()).copied().collect();
         let file = rfd::FileDialog::new()
-            .set_title("Choose a sound file for the disc")
-            .add_filter("Sound files", &["ogg", "oga", "mp3", "flac", "wav", "m4a", "aac", "mp4"])
+            .set_title("Choose a sound or video file for the disc")
+            .add_filter("Sound and video files", &all)
+            .add_filter("Sound files", &SOUND_EXTS)
+            .add_filter("Video files", &mc_disc_audio::VIDEO_EXTS)
             .add_filter("All files", &["*"])
             .pick_file();
         match file {
@@ -272,11 +357,12 @@ pub fn load_path(path: &Path, job: u64) {
         }
     });
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let r = mc_disc_audio::analyse_file(path);
+    let r = guarded(|| run_job(job, |h| mc_disc_audio::analyse_file_with(path, h)));
     lathe(|l| {
         if l.job != job {
             return;
         }
+        l.progress = None;
         l.stop_preview();
         l.file_name = name;
         l.hash = None;
@@ -287,6 +373,7 @@ pub fn load_path(path: &Path, job: u64) {
         match r {
             Ok(wave) => {
                 l.range = mc_disc_audio::initial_range(wave.length, l.max_secs());
+                l.hint_section = wave.length > l.max_secs() + 1e-9;
                 l.source = Some(Source { path: path.to_path_buf(), wave });
                 l.status = Status::Ready;
             }
@@ -305,19 +392,15 @@ fn start_make(l: &mut Lathe, after: After) {
     l.job += 1;
     let (job, path, opts, range) = (l.job, src.path.clone(), l.options(), l.range);
     l.after = after;
+    l.progress = None;
     l.status = Status::Working(Stage::Decoding);
     std::thread::spawn(move || {
-        let r = mc_disc_audio::process_file_range(&path, &opts, range, &mut |stage| {
-            lathe(|l| {
-                if l.job == job {
-                    l.status = Status::Working(stage);
-                }
-            })
-        });
+        let r = guarded(|| run_job(job, |h| mc_disc_audio::process_file_range_with(&path, &opts, range, h)));
         lathe(|l| {
             if l.job != job {
                 return;
             }
+            l.progress = None;
             match r {
                 Ok(d) => {
                     l.disc = Some(d);
@@ -939,7 +1022,7 @@ mod tests {
     }
 
     fn fake_disc(l: &mut Lathe) {
-        l.disc = Some(Disc { ogg: vec![1, 2, 3], seconds: 5, length: 5.0, channels: 1, cut: false, gain_db: 0.0 });
+        l.disc = Some(Disc { ogg: vec![1, 2, 3], seconds: 5, length: 5.0, channels: 1, cut: false, gain_db: 0.0, step: mc_disc_audio::Step { quality: 0.4, mono: false }, compressed: false });
         l.disc_range = l.range;
     }
 

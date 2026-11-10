@@ -80,8 +80,8 @@ impl OpusDec {
         Ok(OpusDec { st, channels, skip, buf: vec![0.0; Self::MAX_FRAMES * channels] })
     }
 
-    /// The samples of one packet (after the start delay); `None` for a packet that does not decode.
-    fn decode(&mut self, packet: &[u8]) -> Option<&[f32]> {
+    /// The channel count and the samples of one packet (after the start delay); `None` for a packet that does not decode.
+    fn decode(&mut self, packet: &[u8]) -> Option<(usize, Vec<f32>)> {
         let n = unsafe { unsafe_libopus::opus_decode_float(self.st, packet.as_ptr(), packet.len() as i32, self.buf.as_mut_ptr(), Self::MAX_FRAMES as i32, 0) };
         if n < 0 {
             return None;
@@ -89,7 +89,7 @@ impl OpusDec {
         let n = n as usize;
         let drop = self.skip.min(n);
         self.skip -= drop;
-        Some(&self.buf[drop * self.channels..n * self.channels])
+        Some((self.channels, self.buf[drop * self.channels..n * self.channels].to_vec()))
     }
 }
 
@@ -213,7 +213,7 @@ pub fn decode_blocks(source: Box<dyn MediaSource>, ext: Option<&str>, hooks: &mu
                 (spec.channels.count(), spec.rate, sb.samples().to_vec())
             }
             Dec::Opus(d) => match d.decode(&packet.data) {
-                Some(s) => (d.channels, OpusDec::RATE, s.to_vec()),
+                Some((ch, s)) => (ch, OpusDec::RATE, s),
                 None => {
                     bad_packets += 1;
                     if bad_packets > 1000 {

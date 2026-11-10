@@ -117,6 +117,10 @@ above 2 channels); optional loudness normalisation (`ebur128`: -16 LUFS integrat
 +12 dB); encode Ogg Vorbis with `vorbis_rs` (libvorbis, BSD, built by `cc`; q 0.4, about 1 MB a minute stereo). Vorbis is
 recommended over Opus because the game already decodes it (lewton) everywhere; Opus would add a C decoder to every client.
 Limits: input file <= 200 MB, output <= `ca_max_disc_secs` (default 360 s) and <= 12 MB.
+**LATHE-VIDEO** (user 2026-11-06): the picker also takes video files (MP4 / M4V / MOV / MKV / WebM; the first decodable audio track, AAC / MP3 / Vorbis /
+FLAC / PCM through symphonia, Opus through `unsafe-libopus`, files up to 16 GiB); a sound longer than the disc shows its whole length with the window of the
+allowed length (drag the edges or slide the window); an encoded disc over the byte limit is made smaller (quality steps, then mono; "Compressed to fit"); reading
+shows progress and "Cancel" stops it. `docs/decisions/pending/lathe-video.md`.
 
 **Server validation** (never decodes the user's original file, only our canonical formats):
 - PNG: the `png` crate with limits; the size must equal the declared `w*N x h*N`, w, h within the cap; re-encoded, hashed.
