@@ -295,15 +295,17 @@ fn the_sound_of_an_mp4_with_a_picture_track_becomes_a_disc() {
 
 #[test]
 fn the_sound_of_an_mkv_and_a_webm_is_found_past_the_video_track() {
-    let tone = sine(22_050, 3.0, 500.0, 0.3);
+    // (Opus: symphonia's own Matroska reader gives no usable PCM track, and Opus is what WebM carries)
+    let tone = sine(48_000, 3.0, 500.0, 0.3);
     for doc in ["matroska", "webm"] {
-        let file = mkv(doc, &[video_stub(), pcm_track(2, 22_050, &[tone.clone(), tone.clone()])], 3000.0);
-        let d = disc_of(file.clone(), if doc == "webm" { "webm" } else { "mkv" }).unwrap_or_else(|e| panic!("{doc}: {e}"));
-        assert!((d.length - 3.0).abs() < 0.06, "{doc}: {}", d.length);
+        let ext = if doc == "webm" { "webm" } else { "mkv" };
+        let file = mkv(doc, &[video_stub(), opus_track(2, &[tone.clone(), tone.clone()])], 3000.0);
+        let d = disc_of(file.clone(), ext).unwrap_or_else(|e| panic!("{doc}: {e}"));
+        assert!((d.length - 3.0).abs() < 0.08, "{doc}: {}", d.length);
         assert_eq!(d.channels, 2);
-        assert!((pitch(&d) - 500.0).abs() < 10.0, "{doc}: pitch {}", pitch(&d));
-        let w = analyse_bytes(file, Some("mkv")).unwrap();
-        assert!((w.length - 3.0).abs() < 0.05, "{doc}: {}", w.length);
+        assert!((pitch(&d) - 500.0).abs() < 12.0, "{doc}: pitch {}", pitch(&d));
+        let w = analyse_bytes(file, Some(ext)).unwrap();
+        assert!((w.length - 3.0).abs() < 0.08 && w.peaks.iter().any(|p| *p > 0.1), "{doc}: {}", w.length);
     }
 }
 

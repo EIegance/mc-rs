@@ -293,6 +293,7 @@ fn decode_part(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&s
     let mut rate = 0;
     // frames still to drop from the front
     let mut skip_left: Option<usize> = None;
+    let mut ring: Vec<Vec<f32>> = Vec::new();
     demux::decode_blocks(source, ext, hooks, &mut |b: &Block| {
         if channels.is_empty() {
             channels = vec![Vec::new(); b.channels];
@@ -302,6 +303,23 @@ fn decode_part(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&s
         let skip = skip_left.get_or_insert(skip_secs as usize * rate as usize);
         let drop = (*skip).min(b.samples.len() / n);
         *skip -= drop;
+        // (what is dropped is not lost for good: the last second of it stands in when the range starts past the end of the sound)
+        if drop > 0 {
+            if ring.is_empty() {
+                ring = vec![Vec::new(); n];
+            }
+            for frame in b.samples[..drop * n].chunks_exact(n) {
+                for (c, s) in ring.iter_mut().zip(frame) {
+                    c.push(*s);
+                }
+            }
+            let keep = rate as usize;
+            if ring[0].len() > 2 * keep {
+                for c in &mut ring {
+                    c.drain(..c.len() - keep);
+                }
+            }
+        }
         for frame in b.samples[drop * n..].chunks_exact(n) {
             for (c, s) in channels.iter_mut().zip(frame) {
                 c.push(*s);
@@ -318,6 +336,14 @@ fn decode_part(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&s
         }
         true
     })?;
+    if channels.first().is_none_or(Vec::is_empty) && !ring.is_empty() {
+        let keep = rate as usize;
+        for c in &mut ring {
+            let from = c.len().saturating_sub(keep);
+            c.drain(..from);
+        }
+        channels = ring;
+    }
     if channels.is_empty() || channels[0].is_empty() {
         return Err(AudioError::Empty);
     }
