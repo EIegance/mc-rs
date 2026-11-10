@@ -203,3 +203,12 @@ registry row, an `MC_LOD_*` variable for A/B, as G1 / G6 did.
 
 [Voxy repository and licence](https://github.com/MCRcortex/voxy), [Voxy on Modrinth](https://modrinth.com/mod/voxy), [DeepWiki summary of Voxy](https://deepwiki.com/MCRcortex/voxy)
 (rate-limited during this research: class names only, from search results); Haar & Aaltonen 2015; Wihlidal 2016; AMD FidelityFX SPD (MIT).
+
+## 9. User decisions (2026-11-10)
+
+1. Defaults by GPU tier: **the micro-bench tier sets Terrain Distance and Detail on first start** (player changes stick).
+3. Ultra distance default: **128 chunks** (not 256).
+5. Streaming: **load what the GPU sees**.
+2, 4, 6: not asked yet - take the recommendations (adaptive detail off; automatic memory budget per tier on F3; no GPU meshing now)
+   unless measurements say otherwise.
+Note: graphics features are off by default (user); LOD itself keeps its existing setting default.
