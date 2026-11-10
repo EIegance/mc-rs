@@ -210,3 +210,8 @@ RP-1..RP-5 is the useful product (record, watch, scrub). RP-6..RP-9 by the user'
 - **D9 Editor app**: (a) **in game** (the viewer's editor; recommended: it needs the game's renderer and world) / (b) a separate app
   (World Studio tab) for list / trim / join only, with the camera editor still in game.
 - **D10 Mid-session start**: (a) **after RP-9** (recommended: needs the snapshot synthesis) / (b) never (record from the join only).
+
+## 8. User decisions (2026-11-10)
+
+- D1 Recording: **off by default, one switch "Record Games"** (off / single player / servers / always). Other decisions: the
+  recommendations unless the user changes them.

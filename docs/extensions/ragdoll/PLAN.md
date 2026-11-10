@@ -206,3 +206,10 @@ Screenshot check for the user (no gate): `screens.py` scene with 6 dead mobs on 
   vanilla) / (b) Vulkan only, per the "new graphics features are Vulkan only" rule (one `.vk()` on the row).
 - **D5 Players too** (`ragdoll_players`): (a) **on** (recommended) / (b) mobs only.
 - **D6 Rig set for slice 2+**: (a) **the table in 3.3** (recommended) / (b) humanoids only / (c) everything incl. golems and horses.
+
+## 8. User decisions (2026-11-10)
+
+- **No death ragdolls.** User: "it's not a ragdoll death. It's just a funny Easter egg where someone can hit a key to totally ragdoll
+  themselves." Build only the collapse key (and its relay to other players); deaths keep the vanilla tip-over. Drop D1, D2, D5.
+- Renderers / switch: "Both, it's not a feature to turn on or off" - works on both renderers, no on/off setting for the effect itself
+  (the key binding is the control; D3 unbound-by-default recommendation stands unless the user says otherwise).
