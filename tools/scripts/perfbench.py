@@ -457,6 +457,10 @@ def cmd_run(a):
                              + (f" Minsn/tick {parsed['phases'][n]['imean']:.4f}" if "imean" in parsed["phases"][n] else "")
                              for n in a.phases if parsed["phases"][n]["ticks"] > 0)
             print(f"[perfbench] round {r} {label} (load {load[0] if load else '?'} at the start): {line}", flush=True)
+            # (`--probe-args --digest`: the probe's per-phase determinism lines, equal between revisions when the behaviour is)
+            for dl in log.read_text(encoding="utf-8").splitlines():
+                if dl.strip().startswith("DIGEST "):
+                    print(f"[perfbench] round {r} {label} {dl.strip()}", flush=True)
     shares = {}
     if not a.no_profile:
         for label in labels:

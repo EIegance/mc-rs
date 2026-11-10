@@ -485,7 +485,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -531,6 +531,7 @@ fn run() {
         let t = Timer::start();
         let b0 = net.bytes;
         let e0 = net.enc_cpu;
+        let digest0 = net.digest.as_ref().map_or(0, |d| d.len());
         let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, window: (0, 0), ticks: 0, tick_cpu: vec![], tick_ins: vec![], tick_cyc: vec![], notes: vec![] };
         set_phase(id);
         match ph.as_str() {
@@ -755,6 +756,91 @@ fn run() {
                 p.notes.push(format!("mob perf: {:?}", server.world.mob_perf_stats));
                 p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {asleep} asleep, {inside} inside the pen at the end; crowd mean radius {:.3}, mean x {:.3}", rsum / rn.max(1) as f64, wsum / rn.max(1) as f64));
             }
+            "forest" => {
+                // SRV-RANDOM-TICK: a forest in the ticking chunks (oak trees every 4 blocks over 96 blocks around the spawn, every third
+                // tree's trunk cut so the leaves around it carry the decay flag) and a player standing still: the random ticks of
+                // many leaves, grass and air sections, no mobs. 100 ticks of warm-up are not measured.
+                let (cx, cz) = (spawn.0, spawn.2);
+                let (px, py, pz) = (cx as f64 + 0.5, spawn.1 as f64 + 2.0, cz as f64 + 0.5);
+                let tk = server.net().ticks + 1;
+                server.teleport_player_at(idx, tk, px, py, pz, 0.0, 0.0);
+                if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                    pl.abilities.creative_mode = false;
+                    pl.abilities.invulnerable = true;
+                }
+                server.world.difficulty = 2;
+                server.world.spawn_animals = false;
+                server.world.spawn_monsters = false;
+                let trees = std::cell::Cell::new((0usize, 0usize));
+                let t = server.net().ticks + 1;
+                server.world_edit_at(t, |w| {
+                    let rnd = mc_jvm::JavaRandom::new(12345);
+                    let mut k = 0usize;
+                    for gx in -12..12 {
+                        for gz in -12..12 {
+                            let (x, z) = (cx + gx * 4, cz + gz * 4);
+                            let y = w.get_height(x, z);
+                            if mc_core::tree::TreeFeature::oak().place(w, &rnd, x, y, z) {
+                                k += 1;
+                                if k % 3 == 0 {
+                                    for yy in y..y + 8 {
+                                        if w.get_block(x, yy, z) == 17 {
+                                            w.set_block_with_metadata(x, yy, z, 0, 0, 3);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut n = 0usize;
+                    for x in cx - 60..cx + 60 {
+                        for z in cz - 60..cz + 60 {
+                            for yy in 0..200 {
+                                if w.get_block(x, yy, z) == 18 && w.get_block_metadata(x, yy, z) & 8 != 0 {
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                    trees.set((k, n));
+                });
+                let (placed, flagged) = trees.get();
+                p.notes.push(format!("{placed} trees placed, {flagged} leaves flagged for decay at the start"));
+                let start = server.net().ticks;
+                for t in 1..=busy_ticks as i32 + 100 {
+                    server.queue_incoming(idx, start + t, move_packet(px, py, pz, 0.0, 0.0, true));
+                }
+                set_phase(0);
+                for k in 0..busy_ticks + 100 {
+                    if k == 100 {
+                        quiesce(&mut server);
+                        set_phase(id);
+                    }
+                    let c = mark();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
+                    if let Err(e) = r {
+                        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        p.notes.push(format!("stopped at tick {k}: {msg}"));
+                        break;
+                    }
+                    net.drain(&mut server);
+                    if k >= 100 {
+                        p.rec(c);
+                        p.ticks += 1;
+                    }
+                }
+                let mut n = 0usize;
+                for x in cx - 60..cx + 60 {
+                    for z in cz - 60..cz + 60 {
+                        for yy in 0..200 {
+                            if server.world.get_block(x, yy, z) == 18 {
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                p.notes.push(format!("{n} leaves left in the forest at the end"));
+            }
             "crowd" => {
                 // PERF.md round 6: `--crowd N` creative players log in at the spawn and fly outwards, each along its
                 // own direction (angle 2 pi i / N), at `--crowd-speed` blocks a tick, 40 blocks up, for `--fly` ticks:
@@ -932,6 +1018,24 @@ fn run() {
             server.world.entity_map.len(),
             server.world.chunks_unloaded_total
         ));
+        if let Some(d) = &net.digest {
+            // the phase's determinism line (perfbench.py prints it per round): the per-tick lines (packets, World.random, counts) and the
+            // blocks and metadata of the 15 x 15 chunks around the spawn after the last tick, one hash each
+            use std::hash::Hasher;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for l in &d[digest0..] {
+                h.write(l.as_bytes());
+            }
+            let mut hw = std::collections::hash_map::DefaultHasher::new();
+            for x in spawn.0 - 112..spawn.0 + 112 {
+                for z in spawn.2 - 112..spawn.2 + 112 {
+                    for y in 0..256 {
+                        hw.write_i32(server.world.get_block(x, y, z) | server.world.get_block_metadata(x, y, z) << 12);
+                    }
+                }
+            }
+            p.notes.push(format!("DIGEST {} ticks {:016x} world {:016x} lcg {}", p.name, h.finish(), hw.finish(), server.world.random_tick_lcg));
+        }
         results.push(p);
     }
     if let Some(d) = &net.digest {

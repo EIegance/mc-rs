@@ -193,69 +193,75 @@ impl World {
 
     /// `LeavesBlock.tick`: a leaf flagged for decay (8) and not player-placed (4) looks for a log within 4 blocks
     /// through leaves; the search region is the block object's array, kept between calls.
-    fn leaves_tick(&mut self, x: i32, y: i32, z: i32) {
+    ///
+    /// SRV-RANDOM-TICK: the vanilla search fills a 9 x 9 x 9 region and spreads the distance from every log, four passes over the
+    /// region. Only the centre cell is read afterwards (and, when the 11 x 11 x 11 area is not loaded, the centre cell the last call
+    /// left in the array: kept in `decay_center`), and the distance a log reaches the centre by through leaves is symmetric, so the
+    /// same answer comes from a search outwards from the centre through leaves that stops at the first log: the same blocks are
+    /// read (no side effects), the centre value is the same one (the distance of the nearest log, or -2), the draws are none.
+    pub(super) fn leaves_tick(&mut self, x: i32, y: i32, z: i32) {
         let m = self.get_block_metadata(x, y, z);
         if m & 8 == 0 || m & 4 != 0 {
             return;
         }
-        const R: i32 = 4;
-        const S: i32 = 32;
-        const H: i32 = S / 2;
-        let idx = |a: i32, b: i32, c: i32| ((a + H) * S * S + (b + H) * S + c + H) as usize;
-        if self.decay_region.is_empty() {
-            self.decay_region = vec![0; (S * S * S) as usize];
+        if self.is_area_loaded_box(x - 5, y - 5, z - 5, x + 5, y + 5, z + 5) {
+            self.decay_center = self.decay_distance(x, y, z);
         }
-        if self.is_area_loaded_box(x - R - 1, y - R - 1, z - R - 1, x + R + 1, y + R + 1, z + R + 1) {
-            // (the passes below only spread from the cells of the previous level inside the box: `any_prev` says whether there are
-            // any, so a pass that could not change a cell is not run - with no log in reach none of the four is)
-            let mut any_prev = false;
-            for a in -R..=R {
-                for b in -R..=R {
-                    for c in -R..=R {
-                        let id = self.get_block(x + a, y + b, z + c);
-                        self.decay_region[idx(a, b, c)] = if id == LOG {
-                            any_prev = true;
-                            0
-                        } else if id == LEAVES {
-                            -2
-                        } else {
-                            -1
-                        };
-                    }
-                }
-            }
-            // (the six neighbours of a cell of the 32-wide array, in the order -x +x -y +y -z +z)
-            const OFFSETS: [isize; 6] = [-(S * S) as isize, (S * S) as isize, -S as isize, S as isize, -1, 1];
-            for d in 1..=4 {
-                if !any_prev {
-                    break;
-                }
-                let mut any = false;
-                for a in -R..=R {
-                    for b in -R..=R {
-                        for c in -R..=R {
-                            let i = idx(a, b, c);
-                            if self.decay_region[i] == d - 1 {
-                                for off in OFFSETS {
-                                    let j = (i as isize + off) as usize;
-                                    if self.decay_region[j] == -2 {
-                                        self.decay_region[j] = d;
-                                        any = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                any_prev = any;
-            }
-        }
-        if self.decay_region[idx(0, 0, 0)] >= 0 {
+        if self.decay_center >= 0 {
             self.set_block_metadata(x, y, z, m & -9, 4);
         } else {
             // breakLeaves: dropItems + removeBlock
             self.break_block(x, y, z);
         }
+    }
+
+    /// The value the vanilla `decayRegion` holds at the centre after its four passes over the 9 x 9 x 9 blocks round (x, y, z): the
+    /// number of steps (1 to 4) from the nearest log through leaves to the centre, 0 for a log, -2 for a leaves block no log reaches,
+    /// -1 for any other block. (The vanilla fill gives a log 0, leaves -2, the rest -1; each pass d gives -2 neighbours of a cell of
+    /// d - 1 the value d, so the centre, a leaves block, gets the length of the shortest log - leaves - ... - centre path of at most 4.)
+    pub(super) fn decay_distance(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        match self.get_block(x, y, z) {
+            LEAVES => {}
+            LOG => return 0,
+            _ => return -1,
+        }
+        // the frontier: the leaves cells at distance d - 1 from the centre ((a, b, c) offsets of -4..=4 packed in a byte each), the
+        // ones seen in a 9 x 9 x 9 bit set
+        const OFFSETS: [(i32, i32, i32); 6] = [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
+        let mut seen = [0u64; 12];
+        let cell = |a: i32, b: i32, c: i32| ((a + 4) * 81 + (b + 4) * 9 + c + 4) as usize;
+        let mut mark = |i: usize| -> bool {
+            let (w, bit) = (i >> 6, 1u64 << (i & 63));
+            let was = seen[w] & bit != 0;
+            seen[w] |= bit;
+            !was
+        };
+        mark(cell(0, 0, 0));
+        let mut frontier = [(0i8, 0i8, 0i8); 40];
+        let mut next = [(0i8, 0i8, 0i8); 40];
+        let mut n = 1usize;
+        for d in 1..=4 {
+            let mut nn = 0usize;
+            for &(a, b, c) in &frontier[..n] {
+                for (da, db, dc) in OFFSETS {
+                    let (na, nb, nc) = (a as i32 + da, b as i32 + db, c as i32 + dc);
+                    if !mark(cell(na, nb, nc)) {
+                        continue;
+                    }
+                    let id = self.get_block(x + na, y + nb, z + nc);
+                    if id == LOG {
+                        return d;
+                    }
+                    if id == LEAVES && d < 4 {
+                        next[nn] = (na as i8, nb as i8, nc as i8);
+                        nn += 1;
+                    }
+                }
+            }
+            frontier = next;
+            n = nn;
+        }
+        -2
     }
 
     /// `GrassBlock.tick` / `MyceliumBlock.tick`: dies to dirt in the dark under an opaque block, or spreads to

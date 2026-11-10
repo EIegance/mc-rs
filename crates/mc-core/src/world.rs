@@ -1009,8 +1009,9 @@ pub struct World {
     /// `ClientWorld.lastTickingChunks`: the chunks `tickAmbienceAndLight` already ran for in this round.
     last_ticking_chunks: std::collections::HashSet<(i32, i32)>,
     pub identity_override: Option<HashMap<(i32, i32), i32>>,
-    /// `LeavesBlock.decayRegion` (32^3, the block object's: kept between calls, even when stale).
-    decay_region: Vec<i32>,
+    /// The centre cell of `LeavesBlock.decayRegion` (32^3, the block object's, kept between calls, even when stale): the only cell a call reads that an
+    /// earlier call may have written (SRV-RANDOM-TICK; the array itself is not kept).
+    decay_center: i32,
     /// `VillageSiege`.
     pub siege: siege::Siege,
     /// The names of the players by entity id (refreshed every tick: a player out of the map while its packet is handled).
@@ -1324,7 +1325,7 @@ impl World {
             ghost_order: std::collections::VecDeque::new(),
             removed_names: HashMap::new(),
             removed_eyes: HashMap::new(),
-            decay_region: Vec::new(),
+            decay_center: 0,
             xp_dropped: 0,
             players: Vec::new(),
             player_ids: Vec::new(),
@@ -3465,6 +3466,9 @@ mod deep_portal_tests;
 #[cfg(test)]
 #[path = "world/push_fused_tests.rs"]
 mod push_fused_tests;
+#[cfg(test)]
+#[path = "world/random_tick_tests.rs"]
+mod random_tick_tests;
 #[cfg(test)]
 #[path = "world/ent_collide_bench.rs"]
 mod ent_collide_bench;
