@@ -70,8 +70,12 @@ fn inside_the_region_only_beta_biomes_show() {
                         assert!(is_beta(id), "rho {r}: biome {id} (the vanilla layers made {v})");
                         inside += 1;
                         vanilla_there += i32::from(!is_beta(v));
-                    } else if r >= 1.05 {
-                        // (the river flag of the region works on whole noise cells and the zoom jitters them, so the strip right at the edge is not compared)
+                    } else if r >= 2.0 && {
+                        // (the river flag of the region works on whole noise cells and the zoom jitters them, so a strip right at the edge is not compared:
+                        // the column and the four columns 12 blocks away are all outside every footprint)
+                        let (bx, bz) = (f64::from(cx) * 16.0 + x as f64 + 0.5, f64::from(cz) * 16.0 + z as f64 + 0.5);
+                        [(12.0, 0.0), (-12.0, 0.0), (0.0, 12.0), (0.0, -12.0)].iter().all(|(dx, dz)| rho(&cfg, bx + dx, bz + dz) >= 2.0)
+                    } {
                         assert_eq!(id, v, "outside the footprint nothing changes (rho {r}, chunk {cx},{cz} column {x},{z}, region centre {rx},{rz})");
                         outside += 1;
                     }
