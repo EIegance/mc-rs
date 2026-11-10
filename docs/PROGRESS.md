@@ -7,12 +7,13 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-- Latest user build: v0.6.13 = a28ed909 (PLAYTEST 9 fixes; personal build, `docs/BUILDS.md`). Next: the PT9-* rows in `docs/QUEUE.md`, bugs before features.
-- Extension families landed (most off by default): inventory sorting (EXT-SORT-4/7, client side), enchanting rework (ENCH-1..7), dynamic mob difficulty (DMD-2..6, DMD-8), modern trapdoors (on by default), HUD opacity + idle fade, far clouds (CLOUDS-FAR), chunk fade-in (FADE-IN, true opacity fade in 0.6.13), anti-aliasing + TAAU + FSR/sharp upscalers, settings hub (one registry; launcher and game share `rust-extensions.txt`).
-- Lossless perf (Sodium technique; `docs/research/PERF_SURVEY_2026-10-26.md`, PERF-1..8 in QUEUE): SOD-1..4 meshing ~1.45x; SOD-22b late sky -4..18 % GPU; vk_early_alpha rain/snow -36..49 % GPU; PERF-1/2 draw lists -28 % main-thread CPU; PATH-PERF A* -8..14 % busy tick. PERF-3/5/8 landed (gains in QUEUE); PERF-4 not landed, PERF-7 todo.
-- World gen (`docs/extensions/worldgen/PLAN.md`): phase A done (A1 bench, A2 GenConfig, A3 mc-worldgen-config crate, A4 per-world worldgen folder, A5 frozen goldens). World Studio B1 app shell, B2 2D seed/biome map, B3 3D preview landed; next B4 (tweak pages on the preview) and B5 (admin socket + live mode).
-- Open: PT9-* (all todo), EXT-SORT-1/2/3/5/6/9, ENCH-8/9, DMD-7 parkour redo, PERF-4/7.
-- Phase 1 leftovers: open not-ported sites in `docs/NOT_PORTED.md` (generated; verify fails on unlisted panics).
+Updated 2026-11-10 (coordinator).
+- Latest user build: v0.7.8 = 29b56cc1 (2026-11-10, compat 24); hotfixes 0.7.6 (click lists) and 0.7.7 (y -2 freeze, server + client); VERSION 0.7.9 next. `docs/BUILDS.md`.
+- Landed since 0.7.8 (in the next build, COMPAT 25): command suggestions, has_vehicles parity (oracle_boatload), Disc Lathe video files, GUI timing columns, Studio Beta regions own their biomes.
+- Done this week: Deep (entities/items, view, slow chunks, audit, beacons, block lag, y -2 freeze), culling (farm, async worker, face removal; Table Culling and Hi-Z shelved/removed), jukebox automation + multi, beacon tint/tall beam, content manager M1-M5, Vulkan default + Performance > Advanced, crash/stall reports.
+- Running: SRV-RANDOM-TICK (lossless random ticks / leaves), LOD-SERVER-CACHE (server-built LOD, L5). Open: FARM-DROPS-SCATTER (needs the user's farm details), GP-8 mesh shader spike, LOD ring (user decides).
+- Rules learned this week (memory): big temp on D:, don't land what isn't a measured win, vendor GPU paths only if isolated (no DLSS/Reflex), same-picture options go to Advanced.
+- VM disk (gcp 377 GB) fills with 2 agent prelands + a land: delete idle land targets, Oracle VM for a second preland.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |
