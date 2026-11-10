@@ -331,6 +331,7 @@ fn the_budget_caps_what_a_tick_sends_and_the_brake_stops_it() {
     say(&mut s, lc::ToServer::Want { dim: 0, nodes: nodes.clone() });
     // wait until the import is through, then count sections and bytes per tick
     assert!(tick_until(&mut s, 90, |s| s.server.net().lod_idle() && s.server.net().lod_stats().is_some_and(|t| t.nodes_read as usize >= nodes.len())));
+    let _ = lod_sent(&mut s);
     let mut per_tick: Vec<(usize, usize)> = Vec::new();
     let mut total = 0;
     for _ in 0..200 {
@@ -342,7 +343,7 @@ fn the_budget_caps_what_a_tick_sends_and_the_brake_stops_it() {
         total += sections;
         per_tick.push((sections, bytes));
     }
-    assert!(total > 0 || nodes.len() > 0);
+    assert!(total > 0, "something was sent");
     assert!(per_tick.iter().all(|&(sec, _)| sec <= super::lod_service::SECTIONS_PER_TICK + 1), "at most the section cap a tick: {:?}", per_tick.iter().map(|p| p.0).max());
     // fully braked: nothing new is read or sent
     s.server.net().far_brake = Default::default();
