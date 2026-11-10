@@ -204,3 +204,14 @@ size. The Wronski PDF and the Frostbite page did not load as text.
 6. **Fog in the Deep with the volume tier**: when a Deep profile has fog, fog away from light is **dark (lit by the game's light)**, with
    torches and lava glowing through it; or keep the Deep's fog colour as today and add only density.
 7. **Local fog pockets** (boxes / spheres / layers in a profile, volume tier only): **yes, up to 8 per profile**; or biome-wide fog only.
+
+## 9. User decisions (2026-11-10)
+
+1. ATM-4 extras: **both** (sun/moon glow lobe + anti-banding dither).
+2. iGPU tier: **auto by micro-bench** - user: "Micro bench for many features would be good" -> a shared one-time GPU micro-bench
+   that picks tiers for several features (fog, and other costly graphics options), not a fog-only bench.
+3. Real volumetrics: **spike ATM-8a** after ATM-4's screenshots and GPU numbers (go / no-go on iGPU ms).
+4. Light shafts: **voxel sun rays in the froxel grid**, High tier, default on discrete GPUs only.
+5. Temporal smoothing: **"whichever gives the best look"** - choose by side-by-side shots in ATM-8, keep a "no temporal" option.
+6. Deep fog with the volume tier: **dark, lit by the game's light** (torches / lava glow through it); void dust stays.
+7. Fog pockets: **yes, up to 8 per profile, off by default** for biomes not made for them (a profile turns them on).
