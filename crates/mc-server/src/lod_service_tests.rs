@@ -329,22 +329,25 @@ fn the_budget_caps_what_a_tick_sends_and_the_brake_stops_it() {
     let (cx, cz) = (s.center.0 * 16 / 32, s.center.1 * 16 / 32);
     let nodes: Vec<(lc::Node, u32)> = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| ((0u8, cx + dx, cz + dz), 0))).collect();
     say(&mut s, lc::ToServer::Want { dim: 0, nodes: nodes.clone() });
-    // wait until the import is through, then count sections and bytes per tick
-    assert!(tick_until(&mut s, 90, |s| s.server.net().lod_idle() && s.server.net().lod_stats().is_some_and(|t| t.nodes_read as usize >= nodes.len())));
-    let _ = lod_sent(&mut s);
+    // count the sections and bytes of every tick until the answers are all out
     let mut per_tick: Vec<(usize, usize)> = Vec::new();
-    let mut total = 0;
-    for _ in 0..200 {
+    let end = Instant::now() + Duration::from_secs(90);
+    loop {
         let before = s.server.net().players[s.idx].sent.len();
         tick(&mut s);
         let sent = lod_sent(&mut s);
         let sections = sent.iter().filter(|m| matches!(m, lc::ToClient::Section { .. })).count();
         let bytes: usize = s.server.net().players[s.idx].sent.iter().skip(before).filter(|p| p.id == 250).map(|p| p.len).sum();
-        total += sections;
         per_tick.push((sections, bytes));
+        let done = s.server.net().lod_idle() && s.server.net().lod_stats().is_some_and(|t| t.nodes_read as usize >= nodes.len()) && sections == 0;
+        if done || Instant::now() > end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
+    let total: usize = per_tick.iter().map(|p| p.0).sum();
     assert!(total > 0, "something was sent");
-    assert!(per_tick.iter().all(|&(sec, _)| sec <= super::lod_service::SECTIONS_PER_TICK + 1), "at most the section cap a tick: {:?}", per_tick.iter().map(|p| p.0).max());
+    assert!(per_tick.iter().all(|&(sec, bytes)| sec <= super::lod_service::SECTIONS_PER_TICK + 1 && bytes <= 2 * super::lod_service::BYTES_PER_TICK), "at most the caps a tick: {per_tick:?}");
     // fully braked: nothing new is read or sent
     s.server.net().far_brake = Default::default();
     for _ in 0..120 {
