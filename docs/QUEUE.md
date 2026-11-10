@@ -192,7 +192,7 @@ Parity bugs: `docs/ref/PARITY.md`, brief from `.claude/skills/slice/brief.md`, `
 |---|---|---|---|---|
 | ENCH-1..6 | config, table + power, repair, anvil, Rust client UI: all on main (ENCH-6 merged 2026-10-23) | | | landed |
 | ENCH-7 | docs: config reference `docs/extensions/enchanting-rework-config.md`, playtest checklist `enchanting-rework-playtest.md`; export report lines NOT built (no export pipeline yet, PROJECT_BRIEF Phase 6); per-world override NOT built; `display.lore-marker` parsed but no effect | S | Haiku | landed (docs) |
-| ENCH-8 | tuning pass after the user's playtest (knobs in the playtest list); needs new keys first: `bias.beta-scale.armor`, `power.above-max-factor` (design 4.8) | S | Sonnet | todo |
+| ENCH-8 | tuning pass after the user's playtest (knobs in the playtest list); needs new keys first: `bias.beta-scale.armor`, `power.above-max-factor` (design 4.8) | S | Sonnet | CLOSED (user 2026-11-10: every value is a knob the user tunes; nothing for us); table.unbreaking-any -> default ON (running, Haiku) |
 | ENCH-9 | export report lines + an export check with tagged items and above-max levels loaded by the original server | M | Sonnet | todo |
 
 ## EXTENSION inventory sorting (EXT-SORT; client, inert until the sort key is used; design docs/extensions/inventory-sorting-design.md)
