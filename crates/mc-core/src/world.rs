@@ -812,7 +812,7 @@ pub struct World {
     /// not part of the fused push.
     minecart_listed: bool,
     /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
-    pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
+    pub mob_visibility: crate::pos_hash::PosMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -918,6 +918,8 @@ pub struct World {
     /// The fire timer an entity had when its move touched an end portal block (`Entity.move`: the block collisions come before the fire
     /// step, so the copy `changeDimension(1)` makes has the timer from before it); set by `move_tail`, taken by the transfer.
     pub move_fire_before: Option<i32>,
+    /// SRV-MOB-MOVE: the box list of the last `move_collide` / `can_move`, kept between calls so a move does not allocate (taken out while in use).
+    pub(crate) collide_buf: Vec<crate::entity::Aabb>,
     /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
     pub end_portal_force_place: bool,
     /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
@@ -1243,7 +1245,7 @@ impl World {
             dormant_recheck: dormant::RECHECK_TICKS,
             push_ctx: None,
             minecart_listed: false,
-            mob_visibility: std::collections::HashMap::new(),
+            mob_visibility: Default::default(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
@@ -1294,6 +1296,7 @@ impl World {
             portal_resume: false,
             end_portal_snapshot: None,
             move_fire_before: None,
+            collide_buf: Vec::new(),
             end_portal_force_place: false,
             end_portal_hit: false,
             projectile_entity_hits: 0,

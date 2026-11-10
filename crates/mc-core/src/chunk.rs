@@ -213,6 +213,19 @@ impl Section {
         self.try_get_block(x, y, z).expect("ArrayIndexOutOfBoundsException")
     }
 
+    /// The first block that is not air in the column (local `x`, `z`) from local `y0` up to (not including) `y1`: `(y, id)`. Reads what
+    /// [`Section::get_block`] reads, cell by cell upwards (SRV-MOB-MOVE: the collision scan skips the air cells of a column in one call).
+    #[inline]
+    pub fn first_block_in_column(&self, x: i32, z: i32, y0: i32, y1: i32) -> Option<(i32, i32)> {
+        for y in y0..y1 {
+            let id = self.get_block(x, y, z);
+            if id != 0 {
+                return Some((y, id));
+            }
+        }
+        None
+    }
+
     /// `setBlock`, including its random-ticking counter bookkeeping.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
         assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");
@@ -1884,6 +1897,26 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SRV-MOB-MOVE: the column scan finds the first block that is not air, ids above 255 (the `add` nibbles) included, inside the range only.
+    #[test]
+    fn the_column_scan_finds_the_first_block() {
+        let mut s = Section::new(0, true);
+        assert_eq!(s.first_block_in_column(3, 4, 0, 16), None);
+        s.set_block(3, 5, 4, 1);
+        s.set_block(3, 9, 4, 300);
+        s.set_block(4, 2, 4, 7);
+        assert_eq!(s.first_block_in_column(3, 4, 0, 16), Some((5, 1)));
+        assert_eq!(s.first_block_in_column(3, 4, 5, 16), Some((5, 1)));
+        assert_eq!(s.first_block_in_column(3, 4, 6, 16), Some((9, 300)));
+        assert_eq!(s.first_block_in_column(3, 4, 6, 9), None);
+        assert_eq!(s.first_block_in_column(3, 4, 10, 16), None);
+        assert_eq!(s.first_block_in_column(3, 4, 6, 6), None);
+        assert_eq!(s.first_block_in_column(4, 4, 0, 16), Some((2, 7)));
+        for y in 0..16 {
+            assert_eq!(s.first_block_in_column(3, 4, y, y + 1).map(|r| r.1).unwrap_or(0), s.get_block(3, y, 4));
+        }
+    }
 
     /// STONECUTTER-INVISIBLE (user 2026-11-06): a section a server sent keeps its stonecutters whatever the process-wide keep switch says (a client
     /// has not heard the server's `MCRS|Ext` yet while its first chunks arrive); an id without any block is erased as always.

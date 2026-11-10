@@ -1328,7 +1328,9 @@ impl World {
         }
         let (dx0, dy0, dz0) = (dx, dy, dz);
         let shape0 = e.shape;
-        let mut boxes = self.get_collisions_for(Some(e.id), &e.shape.expanded(dx, dy, dz));
+        let mut boxes = std::mem::take(&mut self.collide_buf);
+        boxes.clear();
+        self.get_collisions_into(Some(e.id), &e.shape.expanded(dx, dy, dz), &mut boxes);
         for b in &boxes {
             dy = b.intersect_y(&e.shape, dy);
         }
@@ -1366,7 +1368,8 @@ impl World {
             dz = dz0;
             let stepped_from = e.shape;
             e.shape = shape0;
-            boxes = self.get_collisions_for(Some(e.id), &e.shape.expanded(dx, up, dz));
+            boxes.clear();
+            self.get_collisions_into(Some(e.id), &e.shape.expanded(dx, up, dz), &mut boxes);
             for b in &boxes {
                 up = b.intersect_y(&e.shape, up);
             }
@@ -1412,6 +1415,7 @@ impl World {
                 e.shape = stepped_from;
             }
         }
+        self.collide_buf = boxes;
         e.x = (e.shape.min_x + e.shape.max_x) / 2.0;
         e.y = e.shape.min_y + e.eye_height as f64 - e.eye_height_sneak_offset as f64;
         e.z = (e.shape.min_z + e.shape.max_z) / 2.0;
@@ -1517,18 +1521,31 @@ impl World {
     /// vehicle): the blocks' boxes, then, once a boat or a minecart exists, the entities' (`getCollisionShape` of a boat,
     /// `getCollisionAgainstShape` of a boat or a minecart as the mover).
     pub(super) fn get_collisions_for(&mut self, mover: Option<u64>, b: &Aabb) -> Vec<Aabb> {
+        let mut out = Vec::with_capacity(8);
+        self.get_collisions_into(mover, b, &mut out);
+        out
+    }
+
+    /// [`World::get_collisions_for`] appending to `out` (SRV-MOB-MOVE: a move reuses one list).
+    pub(super) fn get_collisions_into(&mut self, mover: Option<u64>, b: &Aabb, out: &mut Vec<Aabb>) {
         let kind = mover.and_then(|id| self.entity_map.get(&id)).map(|e| match e {
             Entity::Minecart(_) => 1,
             Entity::Boat(_) => 2,
             _ => 0,
         });
-        self.get_collisions_as(mover, kind, b)
+        self.get_collisions_into_as(mover, kind, b, out)
     }
 
     /// [`World::get_collisions_for`] for a mover of a known kind (0 other, 1 minecart, 2 boat): a boat that is not in the
     /// world yet (`BoatItem`'s placement test).
     pub(super) fn get_collisions_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb) -> Vec<Aabb> {
-        let mut out = self.block_collisions_list(b);
+        let mut out = Vec::with_capacity(8);
+        self.get_collisions_into_as(mover, mover_kind, b, &mut out);
+        out
+    }
+
+    fn get_collisions_into_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb, out: &mut Vec<Aabb>) {
+        self.block_collisions_into(b, out);
         // (a boat or minecart mover is not in the world yet when it is placed: `BoatItem.startUsing` tests the new boat's box
         // before adding it, and `BoatEntity.getCollisionAgainstShape` returns every entity's shape, so the entities count even
         // with no vehicle in the world)
@@ -1558,15 +1575,40 @@ impl World {
                 }
             }
         }
-        out
     }
 
     fn block_collisions_list(&mut self, b: &Aabb) -> Vec<Aabb> {
+        // (room for the usual few boxes: the list grew by doubling from nothing, every call)
+        let mut out = Vec::with_capacity(8);
+        self.block_collisions_into(b, &mut out);
+        out
+    }
+
+    /// The next block that is not air in the column (`x`, `z`) from `y` up to (not including) `end`, as `(y, id)`: what `getBlock` reads cell
+    /// by cell. `end` is no further than the end of the section of `y` (SRV-MOB-MOVE: a core-band section is scanned without a chunk and
+    /// bounds test per cell).
+    #[inline]
+    fn next_block_in_column(&mut self, x: i32, z: i32, y: i32, end: i32) -> Option<(i32, i32)> {
+        if super::in_world(x, z) && (0..256).contains(&y) {
+            if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+                let base = y & !15;
+                return c.section_at(y).and_then(|s| s.first_block_in_column(x & 15, z & 15, y & 15, end - base)).map(|(ly, id)| (base + ly, id));
+            }
+        }
+        for yy in y..end {
+            let id = self.get_block(x, yy, z);
+            if id != 0 {
+                return Some((yy, id));
+            }
+        }
+        None
+    }
+
+    /// [`World::block_collisions_list`] appending to `out`.
+    fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
-        // (room for the usual few boxes: the list grew by doubling from nothing, every call)
-        let mut out = Vec::with_capacity(8);
         for x in x0..x1 {
             for z in z0..z1 {
                 if self.is_chunk_loaded_at(x >> 4, z >> 4) {
@@ -1592,37 +1634,44 @@ impl World {
                         }
                         let seg = y..ye;
                         y = ye;
-                        for y in seg {
-                        let id = self.get_block(x, y, z);
-                        if id == 85 || id == 113 {
-                            self.fence_collisions(id, x, y, z, b, &mut out);
-                        } else if block::is_stairs(id) {
-                            self.stairs_collisions(x, y, z, b, &mut out);
-                        } else if id == 101 || id == 102 || id == 202 {
-                            self.pane_collisions(id, x, y, z, b, &mut out);
-                        } else if id == 34 {
-                            self.head_collisions(x, y, z, b, &mut out);
-                        } else if id == 154 {
-                            self.hopper_collisions(x, y, z, b, &mut out);
-                        } else if id == 117 {
-                            self.brewing_collisions(x, y, z, b, &mut out);
-                        } else if id == 118 {
-                            self.cauldron_collisions(x, y, z, b, &mut out);
-                        } else if id == 120 {
-                            self.end_frame_collisions(x, y, z, b, &mut out);
-                        } else if id > 0 && block::by_id(id).is_some() {
-                            if let Some(c) = self.collision_box(id, x, y, z) {
+                        // (the cells in turn; after a block that is not air the column is looked up afresh: the helpers may load a chunk)
+                        let mut yy = seg.start;
+                        while let Some((y, id)) = self.next_block_in_column(x, z, yy, seg.end) {
+                            yy = y + 1;
+                            if id == 85 || id == 113 {
+                                self.fence_collisions(id, x, y, z, b, out);
+                            } else if block::is_stairs(id) {
+                                self.stairs_collisions(x, y, z, b, out);
+                            } else if id == 101 || id == 102 || id == 202 {
+                                self.pane_collisions(id, x, y, z, b, out);
+                            } else if id == 34 {
+                                self.head_collisions(x, y, z, b, out);
+                            } else if id == 154 {
+                                self.hopper_collisions(x, y, z, b, out);
+                            } else if id == 117 {
+                                self.brewing_collisions(x, y, z, b, out);
+                            } else if id == 118 {
+                                self.cauldron_collisions(x, y, z, b, out);
+                            } else if id == 120 {
+                                self.end_frame_collisions(x, y, z, b, out);
+                            } else if is_default_collision(id) {
+                                // (the plain full blocks: stone, dirt, planks ..: what `collision_box` ends in, without its table of arms)
+                                let c = default_collision_box(id, x, y, z);
                                 if b.intersects(&c) {
                                     out.push(c);
                                 }
+                            } else if id > 0 && block::by_id(id).is_some() {
+                                if let Some(c) = self.collision_box(id, x, y, z) {
+                                    if b.intersects(&c) {
+                                        out.push(c);
+                                    }
+                                }
                             }
-                        }
                         }
                     }
                 }
             }
         }
-        out
     }
 
     /// `Block.addCollisions` / `getCollisionShape` of the block at a position, for the classes ported so far.
@@ -2281,11 +2330,61 @@ pub(super) fn door_shape(metadata: i32) -> [f64; 6] {
     }
 }
 
+/// The ids of [`DEFAULT_COLLISION`] as a bit set (all below 256).
+const DEFAULT_COLLISION_BITS: [u64; 4] = {
+    let mut bits = [0u64; 4];
+    let mut i = 0;
+    while i < DEFAULT_COLLISION.len() {
+        let id = DEFAULT_COLLISION[i] as usize;
+        bits[id >> 6] |= 1u64 << (id & 63);
+        i += 1;
+    }
+    bits
+};
+
+/// `id` is one of the blocks whose collision box is their bounds (`DEFAULT_COLLISION`: the last arm of [`World::collision_box`], which no
+/// other arm of it shares an id with).
+#[inline]
+fn is_default_collision(id: i32) -> bool {
+    (id as u32) < 256 && DEFAULT_COLLISION_BITS[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
+/// The collision box of a block of [`is_default_collision`]: its table bounds at the position.
+#[inline]
+fn default_collision_box(id: i32, x: i32, y: i32, z: i32) -> Aabb {
+    let s = &block::by_id(id).expect("registered").shape;
+    Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5])
+}
+
 const DEFAULT_COLLISION: [i32; 75] = [
     1, 2, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 35, 41, 42, 45, 46, 47, 48, 49, 52, 56, 57,
     58, 61, 62, 73, 74, 79, 80, 82, 84, 86, 87, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 112, 116, 121, 122, 123,
     124, 129, 130, 133, 137, 138, 140, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173,
 ];
+
+/// SRV-MOB-MOVE: the fast path of the collision scan for the plain full blocks gives what `collision_box` gives.
+#[cfg(test)]
+mod default_collision_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_collision_box_is_what_collision_box_returns() {
+        let mut w = World::new(true);
+        let mut n = 0;
+        for id in 0..4096 {
+            if !is_default_collision(id) {
+                continue;
+            }
+            n += 1;
+            for (x, y, z) in [(0, 64, 0), (-7, 3, 12), (100, 200, -33)] {
+                let want = w.collision_box(id, x, y, z).expect("a box");
+                let got = default_collision_box(id, x, y, z);
+                assert_eq!(format!("{want:?}"), format!("{got:?}"), "block {id}");
+            }
+        }
+        assert_eq!(n, DEFAULT_COLLISION.len());
+    }
+}
 
 #[cfg(test)]
 mod add_log_tests {
