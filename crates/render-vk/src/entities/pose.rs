@@ -76,6 +76,18 @@ pub fn check_enabled() -> bool {
     }
 }
 
+/// Forces check mode on or off (the tests; the environment variable is read otherwise).
+pub fn set_check(on: bool) {
+    CHECK.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+impl crate::emu::Emu {
+    /// The figures of check mode so far (the tests).
+    pub fn pose_check_stats(&self) -> CheckStats {
+        self.run(|| 0, |i| i.ent.pose.stats)
+    }
+}
+
 /// The buckets of the chain-length histogram (ops between a literal and a part), and their labels.
 pub const HIST_LABELS: [&str; 12] = ["0", "1", "2", "3", "4", "5-6", "7-8", "9-12", "13-16", "17-24", "25-32", ">32"];
 

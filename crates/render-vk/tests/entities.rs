@@ -612,6 +612,122 @@ fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
     }
 }
 
+// ---- E2: the part matrices made by the GPU --------------------------------------------------------------------------------------------------------
+
+/// The model code's matrix calls around four pairs of parts as a threaded or plain emulator receives them (`Emu::region`): an entity matrix by GL calls, a
+/// region with pushes, translates, rotations, a nested region and a translate and its inverse (not exactly the identity in f32). `tint` darkens the colours
+/// (the overlay pass). Returns the modelview the region left.
+fn model_region(e: &Emu, mesh: u32, tint: f32) -> [f32; 16] {
+    use render_vk::entities::mstack::RegionOp as Op;
+    let r = |op: Op| {
+        e.region(op, 6);
+    };
+    unsafe {
+        e.PushMatrix();
+        e.Translatef(0.3, -0.7, 0.1);
+        e.Rotatef(33.0, 0.2, 1.0, 0.0);
+        e.Scalef(0.9, 0.9, 0.9);
+    }
+    r(Op::Begin);
+    let (x, y, z) = (0.37f32, 0.11, -0.29);
+    for i in 0..4 {
+        let f = i as f32;
+        r(Op::Push);
+        r(Op::Translate(-5.0 + f * 3.0, 3.0, f * 0.25));
+        r(Op::Rotate(15.0 + f * 40.0, 0.0, 0.0, 1.0));
+        r(Op::Rotate(5.0 * f, 0.0, 1.0, 0.0));
+        unsafe { e.Color4f((1.0 - 0.2 * f) * tint, 0.7 * tint, 0.9 * tint, 1.0) };
+        r(Op::Draw(mesh));
+        // (a child region inside the part's push)
+        r(Op::Begin);
+        r(Op::Push);
+        r(Op::Scale(0.5, 0.5, 0.5));
+        r(Op::Translate(1.0, 0.5, 0.0));
+        r(Op::Draw(mesh));
+        r(Op::Pop);
+        r(Op::End);
+        r(Op::Pop);
+        r(Op::Translate(x * f, y, z));
+        unsafe { e.Color4f(0.5 * tint, (0.5 + 0.1 * f) * tint, tint, 1.0) };
+        r(Op::Draw(mesh));
+        r(Op::Translate(-x * f, -y, -z));
+    }
+    r(Op::End);
+    let left = modelview(e);
+    unsafe { e.PopMatrix() };
+    left
+}
+
+fn gpu_pose_gives_the_cpu_posed_picture_on(tier: Mode) {
+    use render_vk::entities::pose;
+    let Some(rig) = Rig::new(tier, 96, 96) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let mesh = register_mesh(e, &part_quads());
+    pose::set_check(true);
+    let clear = || unsafe { e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT) };
+    // the CPU's picture: the part matrices on the emulator thread, then the overlay pass (depth function EQUAL: it draws only where the first pass drew)
+    pose::set_enabled(false);
+    let tagged0 = pose::tagged_parts();
+    let left_cpu = model_region(e, mesh, 1.0);
+    let cpu1 = rig.read();
+    unsafe { e.DepthFunc(gl::EQUAL) };
+    model_region(e, mesh, 0.3);
+    let cpu2 = rig.read();
+    unsafe { e.DepthFunc(gl::LEQUAL) };
+    assert_eq!(pose::tagged_parts(), tagged0, "off, no part is posed on the GPU");
+    let lit = cpu1.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 800, "the scene must show the parts ({lit} pixels)");
+    let overlaid = cpu1.iter().zip(&cpu2).filter(|(a, b)| a != b).count();
+    assert!(overlaid > 800, "the EQUAL pass must draw over the first ({overlaid} bytes changed)");
+    // the same with the GPU's (each read-back submits the frame so far: the dispatch before it must have filled the records)
+    clear();
+    pose::set_enabled(true);
+    let left_gpu = model_region(e, mesh, 1.0);
+    let gpu1 = rig.read();
+    unsafe { e.DepthFunc(gl::EQUAL) };
+    model_region(e, mesh, 0.3);
+    let gpu2 = rig.read();
+    unsafe { e.DepthFunc(gl::LEQUAL) };
+    pose::set_enabled(false);
+    assert!(pose::tagged_parts() - tagged0 >= 24, "the parts were posed on the GPU ({} of them)", pose::tagged_parts() - tagged0);
+    // what the region left in the emulator is the CPU's (the root track)
+    assert_eq!(left_gpu.map(f32::to_bits), left_cpu.map(f32::to_bits));
+    // the pictures: the rows are the CPU's bits (no fused multiply-adds), the normal matrices are f32: a colour may move by one level
+    let (worst1, differing1) = max_diff(&cpu1, &gpu1);
+    let (worst2, differing2) = max_diff(&cpu2, &gpu2);
+    assert!(worst1 <= 1 && differing1 < cpu1.len() / 50, "first pass: {worst1} at {differing1} bytes");
+    assert!(worst2 <= 1 && differing2 < cpu2.len() / 50, "overlay pass: {worst2} at {differing2} bytes");
+    let overlaid_gpu = gpu1.iter().zip(&gpu2).filter(|(a, b)| a != b).count();
+    assert!(overlaid_gpu.abs_diff(overlaid) < overlaid / 20 + 8, "the EQUAL pass keeps its pixels ({overlaid_gpu} against {overlaid})");
+    rig.end();
+    // more frames, so the check mode compares the records of the frames that finished (it panics on a row over 4 ulp or a normal over 1e-5)
+    pose::set_enabled(true);
+    for _ in 0..5 {
+        rig.begin();
+        clear();
+        model_region(e, mesh, 1.0);
+        rig.end();
+    }
+    rig.begin();
+    let stats = e.pose_check_stats();
+    rig.end();
+    pose::set_enabled(false);
+    pose::set_check(false);
+    assert!(stats.records >= 24, "check mode compared {} records", stats.records);
+    assert_eq!(stats.unexpanded, 0);
+    assert!(stats.max_row_ulp <= 4 && stats.max_nrm_abs <= 1e-5, "{stats:?}");
+    rig.finish();
+}
+
+#[test]
+fn the_gpu_posed_parts_give_the_cpu_posed_picture() {
+    for tier in TIERS {
+        gpu_pose_gives_the_cpu_posed_picture_on(tier);
+    }
+}
+
 /// N3: the quads of `part_quads` as a tesselator batch (`GL_QUADS`, textured, with normals, no colour: eight words a vertex) and as mesh bytes
 /// (a white colour word, a zero lightmap word), the way `item_sink` makes them.
 fn item_batch() -> (Vec<u32>, Vec<u8>) {

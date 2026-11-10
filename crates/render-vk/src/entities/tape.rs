@@ -333,7 +333,7 @@ pub(crate) mod tests {
         let mut tape = Tape::default();
         for round in 0..2000 {
             tape.clear();
-            let (node, m) = random_chain(&mut g, &mut tape, (g.next() % 40) as usize);
+            let (node, m) = { let n = (g.next() % 40) as usize; random_chain(&mut g, &mut tape, n) };
             assert_eq!(bits(&tape.eval(node)), bits(&m), "round {round}");
         }
     }
@@ -355,7 +355,7 @@ pub(crate) mod tests {
         let mut compared = 0;
         for round in 0..3000 {
             tape.clear();
-            let (node, m) = random_chain(&mut g, &mut tape, (g.next() % 30) as usize);
+            let (node, m) = { let n = (g.next() % 30) as usize; random_chain(&mut g, &mut tape, n) };
             let w = twin_expand(&tape, node, false, Rounding::Separate).expect("a short chain");
             let want = Instance::new(&m, false, [1.0; 4], [0.0; 2]).to_bytes();
             for r in 0..3 {
@@ -379,7 +379,7 @@ pub(crate) mod tests {
         let mut worst = 0.0f32;
         for _ in 0..2000 {
             tape.clear();
-            let (node, _) = random_chain(&mut g, &mut tape, (g.next() % 30) as usize);
+            let (node, _) = { let n = (g.next() % 30) as usize; random_chain(&mut g, &mut tape, n) };
             let a = twin_expand(&tape, node, false, Rounding::Separate).unwrap();
             let b = twin_expand(&tape, node, false, Rounding::Fused).unwrap();
             for i in 0..12 {
