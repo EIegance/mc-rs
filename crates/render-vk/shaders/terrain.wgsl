@@ -241,13 +241,20 @@ fn dyn_light(f: VertexOut) -> vec2<f32> {
         if ((m >> i) & 1u) != 0u {
             let l = pass_u.dyn_lights[i];
             let v = f.rel - l.xyz;
-            let dist = length(v);
-            d = max(d, l.w - dist);
+            // (squared distances first: the root is taken only where a light or its cone can reach, which most pixels of a touched section are out of)
+            let d2 = dot(v, v);
+            if d2 < l.w * l.w {
+                d = max(d, l.w - sqrt(d2));
+            }
             let c = pass_u.dyn_cones[i];
-            if c.w > 0.0 && dist < c.w {
-                let cos_a = select(1.0, dot(v, c.xyz) / dist, dist > 0.0001);
-                let t = dist / c.w;
-                d = max(d, CONE_PEAK * (1.0 - t * t) * smoothstep(CONE_COS_OUTER, CONE_COS_INNER, cos_a));
+            if c.w > 0.0 && d2 < c.w * c.w {
+                // inside the cone's 32 degrees: cos > COS_OUTER, i.e. dot > 0 and dot^2 > COS_OUTER^2 * d2 (smoothstep is 0 outside it)
+                let dt = dot(v, c.xyz);
+                if dt > 0.0 && dt * dt > CONE_COS_OUTER * CONE_COS_OUTER * d2 {
+                    let dist = sqrt(d2);
+                    let t = dist / c.w;
+                    d = max(d, CONE_PEAK * (1.0 - t * t) * smoothstep(CONE_COS_OUTER, CONE_COS_INNER, dt / dist));
+                }
             }
         }
     }
