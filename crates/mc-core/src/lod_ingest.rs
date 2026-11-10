@@ -81,6 +81,9 @@ struct Pyr {
     last: Instant,
 }
 
+/// The size and time (seconds) of a region file.
+type RegionStamp = (u64, u64);
+
 struct Core {
     store: LodStore,
     top_level: u8,
@@ -103,7 +106,7 @@ struct Core {
     /// LOD-SERVER-CACHE (`ImportPlan::track_saves`): the save time of each chunk as last voxelized, so a refresh redoes only the chunks that were saved since.
     chunk_saved: Mutex<HashMap<(i8, i32, i32), i32>>,
     /// The size and time of each region file the last time the refresh looked.
-    region_seen: Mutex<HashMap<(i8, i32, i32), (u64, u64)>>,
+    region_seen: Mutex<HashMap<(i8, i32, i32), RegionStamp>>,
     /// The client's side: column nodes (dim, level, x, z) whose server answer is in the store (`RemoteItem::ColumnEnd` / `Same` done).
     remote_done: Mutex<Vec<(i8, u8, i32, i32)>>,
 }
