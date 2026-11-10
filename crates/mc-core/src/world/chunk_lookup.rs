@@ -25,6 +25,13 @@
 //! function of the chunk range and the loaded set, so [`ChunkLookup::area_loaded`] remembers it per range together with
 //! a generation counter that `insert`, `remove` and [`ChunkLookup::invalidate_area_memo`] (the world's assumed-loaded
 //! set) bump: an entry is valid only for the generation it was computed in. Debug builds recompute every hit.
+//!
+//! **The loaded bitmap** (SRV-BUSY-HOTSPOT). With thousands of entities each asking for its own 5 x 5 range every tick, the
+//! memo above misses (one entry per entity chunk, a generation bump whenever a chunk loads or unloads) and every miss is
+//! 25 hash probes. `insert` and `remove` also keep one bit per chunk of a 512 x 512 window around the origin, so a range of up
+//! to 64 chunks in z inside the window is answered by one masked word read per column of it. All bits set means loaded (the
+//! scan's answer); a clear bit with an empty assumed-loaded set means not loaded; anything else (a range outside the window,
+//! assumed chunks) takes the memo / scan path as before. Debug builds recompute every answer.
 
 use crate::chunk::Chunk;
 use crate::pos_hash::ChunkMap;
@@ -63,8 +70,15 @@ struct AreaEntry {
 const AREA_ENTRIES: usize = 512;
 const NO_AREA: AreaEntry = AreaEntry { range: [0; 4], generation: 0, loaded: false };
 
+/// The window of the loaded bitmap: chunks `-WIN_HALF..WIN_HALF` on each axis (8 km around the origin), one row of `WIN_WORDS` words per x.
+const WIN_HALF: i32 = 256;
+const WIN: usize = 2 * WIN_HALF as usize;
+const WIN_WORDS: usize = WIN / 64;
+
 pub struct ChunkLookup {
     map: ChunkMap<Chunk>,
+    /// One bit per chunk of the window that is in `map` (empty until the first chunk of the window is inserted).
+    loaded_bits: Vec<u64>,
     cache: Slots,
     /// Bumped by every change of the loaded set; starts at 1 (an entry with generation 0 is empty).
     generation: u64,
@@ -73,7 +87,7 @@ pub struct ChunkLookup {
 
 impl Default for ChunkLookup {
     fn default() -> Self {
-        ChunkLookup { map: Default::default(), cache: Default::default(), generation: 1, areas: Default::default() }
+        ChunkLookup { map: Default::default(), loaded_bits: Vec::new(), cache: Default::default(), generation: 1, areas: Default::default() }
     }
 }
 
@@ -220,6 +234,7 @@ impl ChunkLookup {
         // HZ-1: a number no chunk of any map has had (the low 32 bits count the writes), whatever the chunk was before (a clone of one that is
         // still around, a chunk of another world)
         c.rev = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32;
+        self.set_loaded_bit(k, true);
         self.map.insert(k, c)
     }
 
@@ -227,7 +242,58 @@ impl ChunkLookup {
     pub fn remove(&mut self, k: &(i32, i32)) -> Option<Chunk> {
         self.clear();
         self.generation += 1;
+        self.set_loaded_bit(*k, false);
         self.map.remove(k)
+    }
+
+    /// The position of a chunk in the loaded bitmap: (word, bit), `None` outside the window.
+    #[inline(always)]
+    fn bit_of(cx: i32, cz: i32) -> Option<(usize, u32)> {
+        let (x, z) = (cx.wrapping_add(WIN_HALF) as u32, cz.wrapping_add(WIN_HALF) as u32);
+        if x >= WIN as u32 || z >= WIN as u32 {
+            return None;
+        }
+        Some((x as usize * WIN_WORDS + (z >> 6) as usize, z & 63))
+    }
+
+    fn set_loaded_bit(&mut self, k: (i32, i32), on: bool) {
+        let Some((w, b)) = Self::bit_of(k.0, k.1) else { return };
+        if self.loaded_bits.is_empty() {
+            if !on {
+                return;
+            }
+            self.loaded_bits = vec![0; WIN * WIN_WORDS];
+        }
+        if on {
+            self.loaded_bits[w] |= 1u64 << b;
+        } else {
+            self.loaded_bits[w] &= !(1u64 << b);
+        }
+    }
+
+    /// The bitmap's answer for a range: `Some(true)` all chunks are in the map, `Some(false)` one is not (the caller still has to
+    /// ask the assumed-loaded set), `None` the bitmap does not cover the range.
+    #[inline(always)]
+    fn bits_all_loaded(&self, cx0: i32, cz0: i32, cx1: i32, cz1: i32) -> Option<bool> {
+        let (Some((w0, b0)), Some(_)) = (Self::bit_of(cx0, cz0), Self::bit_of(cx1, cz1)) else { return None };
+        let width = cz1.wrapping_sub(cz0).wrapping_add(1);
+        if cx1 < cx0 || !(1..=64).contains(&width) || self.loaded_bits.is_empty() {
+            return None;
+        }
+        let mask = if width == 64 { !0u64 } else { (1u64 << width) - 1 };
+        let spans = b0 as i32 + width > 64;
+        let mut w = w0;
+        for _ in cx0..=cx1 {
+            let mut v = self.loaded_bits[w] >> b0;
+            if spans {
+                v |= self.loaded_bits[w + 1] << (64 - b0);
+            }
+            if v & mask != mask {
+                return Some(false);
+            }
+            w += WIN_WORDS;
+        }
+        Some(true)
     }
 
     /// Forgets every remembered area answer: the loaded set the callers see changed outside the map (`assumed`).
@@ -239,6 +305,19 @@ impl ChunkLookup {
     /// order: x outer, z inner, stopping at the first miss), answered from the memo when the range was asked in this
     /// generation.
     pub fn area_loaded(&self, cx0: i32, cz0: i32, cx1: i32, cz1: i32, assumed: &crate::pos_hash::PosSet<(i32, i32)>) -> bool {
+        match self.bits_all_loaded(cx0, cz0, cx1, cz1) {
+            Some(true) => {
+                #[cfg(debug_assertions)]
+                debug_assert!(self.scan_area(cx0, cz0, cx1, cz1, assumed), "loaded bitmap {cx0} {cz0} {cx1} {cz1}");
+                return true;
+            }
+            Some(false) if assumed.is_empty() => {
+                #[cfg(debug_assertions)]
+                debug_assert!(!self.scan_area(cx0, cz0, cx1, cz1, assumed), "loaded bitmap {cx0} {cz0} {cx1} {cz1}");
+                return false;
+            }
+            _ => {}
+        }
         let range = [cx0, cz0, cx1, cz1];
         let h = (cx0.wrapping_mul(31) ^ cz0.wrapping_mul(17) ^ cx1.wrapping_mul(7) ^ cz1) as u32 as usize;
         let cell = &self.areas.0[(h ^ (h >> 4)) % AREA_ENTRIES];
@@ -354,6 +433,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// SRV-BUSY-HOTSPOT: the loaded bitmap answers every range like the scan over a plain set, at the window's edges (+-256), across word
+    /// boundaries (z 63 / 64 ...), with ranges of 1 to 70 chunks in z, with and without assumed chunks.
+    #[test]
+    fn loaded_bitmap_equals_the_scan() {
+        let r = JavaRandom::new(11);
+        let mut l = ChunkLookup::default();
+        let mut model: std::collections::HashSet<(i32, i32)> = Default::default();
+        let mut assumed: crate::pos_hash::PosSet<(i32, i32)> = Default::default();
+        let spots = [-258, -257, -256, -255, -193, -192, -191, -1, 0, 1, 62, 63, 64, 65, 127, 128, 254, 255, 256, 257];
+        let pick = |r: &JavaRandom| spots[r.next_int_bounded(spots.len() as i32) as usize] + r.next_int_bounded(3) - 1;
+        for step in 0..60_000 {
+            match r.next_int_bounded(10) {
+                0 | 1 => {
+                    // (a block of chunks, so that whole ranges become loaded)
+                    let (x, z) = (pick(&r), pick(&r));
+                    for dx in 0..r.next_int_bounded(4) {
+                        for dz in 0..r.next_int_bounded(80) {
+                            l.insert((x + dx, z + dz), Chunk::empty(x + dx, z + dz));
+                            model.insert((x + dx, z + dz));
+                        }
+                    }
+                }
+                2 => {
+                    let k = (pick(&r), pick(&r));
+                    l.remove(&k);
+                    if !assumed.contains(&k) {
+                        model.remove(&k);
+                    }
+                }
+                3 if r.next_int_bounded(40) == 0 => {
+                    let k = (pick(&r), pick(&r));
+                    assumed.insert(k);
+                    l.invalidate_area_memo();
+                    model.insert(k);
+                }
+                _ => {
+                    let (x, z) = (pick(&r), pick(&r));
+                    let g = [x, z, x + r.next_int_bounded(6) - 1, z + r.next_int_bounded(72) - 1];
+                    let want = (g[0]..=g[2]).all(|x| (g[1]..=g[3]).all(|z| model.contains(&(x, z))));
+                    assert_eq!(l.area_loaded(g[0], g[1], g[2], g[3], &assumed), want, "area {g:?} at {step}");
+                }
+            }
+        }
+        // (the window was used: some ranges inside it answered true)
+        assert!(!l.loaded_bits.is_empty());
     }
 
     /// HZ-1: a write access moves a chunk's revision, a read does not, and a chunk entering the map gets one nobody had.
