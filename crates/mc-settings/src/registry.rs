@@ -1324,7 +1324,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()
-        .hint("Needs Max LOD Distance above 0: the server keeps a distant-terrain store of the world and sends it to Rust clients that ask, so they do not build it.")
+        .hint("With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask.")
         .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
