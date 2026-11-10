@@ -21,6 +21,7 @@ mod bench;
 mod buf_pool;
 mod click_gate;
 mod flight;
+mod stall_stack;
 mod cam_matrix;
 mod gfx_options;
 mod gl_no_error;
@@ -3439,11 +3440,16 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>[:cheats]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
+                // new:<seed>[:cheats][:tall]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
-                let (seed, cheats) = match o[4..].strip_suffix(":cheats") {
-                    Some(seed) => (seed, true),
+                // (`:tall`: a deep and tall world, y -128..512 with the `vanilla` preset, as the Create World screen's Deep and Tall switch makes it)
+                let (rest, tall) = match o[4..].strip_suffix(":tall") {
+                    Some(rest) => (rest, true),
                     None => (&o[4..], false),
+                };
+                let (seed, cheats) = match rest.strip_suffix(":cheats") {
+                    Some(seed) => (seed, true),
+                    None => (rest, false),
                 };
                 let folder = format!("Preview {seed}");
                 let _ = std::fs::remove_dir_all(saves.join(&folder));
@@ -3460,7 +3466,7 @@ impl App {
                     generator_options: String::new(),
                     worldgen_preset: None,
                     content_packs: Vec::new(),
-                    deep_tall: false,
+                    deep_tall: tall,
                 }))
             }
             o if o.starts_with("play:") => {
@@ -4076,19 +4082,6 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::translucent_totals,
             exact: true,
         }),
-        // GP-4 T-1: `MC_GFX_DIFF=vk_table_cull:2000:7` draws random cameras with the opaque terrain culled from the game's list and from the section table; the
-        // counts are the opaque passes culled from the table and the sections they listed
-        "vk_table_cull" => Some(GfxToggle {
-            key: key.into(),
-            tag: "gfx",
-            what: "table-culled passes",
-            verb: "sections listed",
-            set: |on| {
-                vk_backend::set_table_cull(on);
-            },
-            counts: vk_backend::table_cull_totals,
-            exact: true,
-        }),
         // SOD-15: `MC_GFX_DIFF=vk_opaque_front_to_back:2000:7` draws random cameras with the GPU-made opaque pass' regions in slot order and nearest first;
         // the counts are the opaque regions drawn and those drawn nearest first
         "vk_opaque_front_to_back" => Some(GfxToggle {
@@ -4164,7 +4157,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_table_cull, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, section_graph, entity_graph_cull, particle_culling, dynamic_lights, dynamic_lights_near=<n>, vk_gpu_translucent, vk_opaque_front_to_back, vk_solid_split, vk_gpu_occlusion, vk_cached_clouds, vk_sky_after_opaque, vk_early_alpha, be_cheap_culling, ent_cheap_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;

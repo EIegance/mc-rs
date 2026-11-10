@@ -494,6 +494,28 @@ impl World {
         let (lx, lz, y) = (v & 15, v >> 8 & 15, v >> 16 & 127);
         let b = self.chunk(pos.x, pos.z).unwrap().get_block(lx, y, lz);
         let (x, z) = (lx + x0, lz + z0);
+        self.ambience_at(x, y, z, b);
+        // DEEP-AUDIT: the vanilla attempt only looks at the rows 0..127, so the dark caves of a world with a Deep were silent. A world with rows below 0
+        // makes a second attempt in the Deep (a band that is awake, so nothing is parsed for it) with the same rule: the row from the unused high bits
+        // of the same LCG draw (no draw more, the random ticks keep their positions), and the world's Random is only drawn when a player is near enough
+        // to hear it (so a Deep nobody is near keeps every other draw of the world where it was). Vanilla bounds: the one attempt above only.
+        if self.bounds.min_y < 0 && self.ambient_sound_cooldown == 0 {
+            let y = self.bounds.min_y + (v >> 23 & 127);
+            if y < 0 && self.band_awake_at(pos.x, pos.z, y) {
+                let near = self.players.iter().any(|&(px, py, pz)| {
+                    let d = (px - (x as f64 + 0.5)) * (px - (x as f64 + 0.5)) + (py - (y as f64 + 0.5)) * (py - (y as f64 + 0.5)) + (pz - (z as f64 + 0.5)) * (pz - (z as f64 + 0.5));
+                    d < 64.0 && d > 4.0
+                });
+                if near {
+                    let b = self.get_block(x, y, z);
+                    self.ambience_at(x, y, z, b);
+                }
+            }
+        }
+    }
+
+    /// The rule of `tickAmbienceAndLight` for the cell (x, y, z) holding block `b`.
+    fn ambience_at(&mut self, x: i32, y: i32, z: i32, b: i32) {
         if b == 0 && self.get_actual_light(x, y, z) <= self.random.next_int_bounded(8) && self.get_light(LightType::Sky, x, y, z) <= 0 {
             let (cx, cy, cz) = (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
             let mut best: Option<f64> = None;

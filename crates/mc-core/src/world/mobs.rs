@@ -1842,7 +1842,7 @@ impl World {
     fn bat_server_tick_ai(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: &mut bool, hang: &mut Option<(i32, i32, i32)>) {
         if *roosting {
             let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None };
-            if !self.is_solid_block(floor_d(e.x), e.y as i32 + 1, floor_d(e.z)) {
+            if !self.is_solid_block(floor_d(e.x), self.path_trunc(e.y) + 1, floor_d(e.z)) {
                 *roosting = false;
                 self.entity_notify(takeoff);
             } else {
@@ -1860,7 +1860,8 @@ impl World {
                     *hang = None;
                 }
             }
-            let (bx, by, bz) = (e.x as i32, e.y as i32, e.z as i32);
+            // (`(int) posY`: a floor in a world with rows below 0, DEEP-AUDIT)
+            let (bx, by, bz) = (e.x as i32, self.path_trunc(e.y), e.z as i32);
             let replace = match *hang {
                 None => true,
                 Some((hx, hy, hz)) => {
@@ -1887,7 +1888,7 @@ impl World {
             let turn = wrap_degrees_f(target - e.yaw);
             l.forward_speed = 0.5;
             e.yaw += turn;
-            if l.random.next_int_bounded(100) == 0 && self.is_solid_block(floor_d(e.x), e.y as i32 + 1, floor_d(e.z)) {
+            if l.random.next_int_bounded(100) == 0 && self.is_solid_block(floor_d(e.x), self.path_trunc(e.y) + 1, floor_d(e.z)) {
                 *roosting = true;
             }
         }

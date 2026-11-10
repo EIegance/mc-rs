@@ -42,3 +42,6 @@ Branch worktree-agent-acc9d9681ac60229b. Plan: `docs/extensions/perf/GPU-PLAN.md
   Region classification already decides most sections, so few per-section tests remain. Kept: exact, free, and the entity culling uses `contains` too.
 - **Default ON** (`VK_TABLE_CULL_DEFAULT`): the picture gate is clean, off = today's path, the gain is small but positive and grows with distance.
 - The row is on the Vulkan page (Performance > Culling): Optimisations and Vulkan Optimisations are at the twelve-control limit.
+
+## Removed (TABLE-CULL-REMOVE, 2026-11-09)
+T-1 (`vk_table_cull`, the bitmap culling of the opaque pass) is removed: it showed the wall-through flash when a door opened and saved only ~0.02 ms on the RTX. T-3 (the SIMD frustum test) stays. The settings file keeps an old `vk_table_cull=` line as an unknown key.

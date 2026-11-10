@@ -509,11 +509,6 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CHUNK_AUDIT"])
         .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
-    tog("vk_table_cull", PerfCulling, "Table Culling", "off", Live)
-        .vk()
-        .env(&["MC_GFX_VK_TABLE_CULL"])
-        .hint("The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same.")
-        .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", PerfCulling, "GPU Culling", "on", Live)
         .vk()
@@ -1240,6 +1235,10 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Backports, "New Blocks"),
     // (client only like the witch sounds: the beam is drawn by the client from the blocks it has)
     bp("bp_beacon_tint", NewBlocks, "Beacon Beam Tint", "Stained glass and panes in a beacon's column tint the beam above them, each glass mixing its colour with the beam's.")
+        .apply(Live)
+        .at(U::Backports, "New Blocks"),
+    // (client only: the beam is drawn by the client; 1024 blocks above the beacon, vanilla's 256 with it off)
+    bp("bp_beacon_tall_beam", NewBlocks, "Tall Beacon Beam", "A beacon's beam reaches 1024 blocks up instead of 256.")
         .apply(Live)
         .at(U::Backports, "New Blocks"),
     bp("bp_wither_rose", NewBlocks, "Wither Roses", "Mobs killed by a wither leave a wither rose, which poisons with wither on touch.")

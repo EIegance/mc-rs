@@ -139,7 +139,6 @@ Every key of the settings registry: 299 rows on 9 pages, in registry order, one 
 | `entity_graph_cull` | Entity Graph Culling | `on` | on / off | `MC_GFX_ENTITY_GRAPH_CULL` | Live | Saves time | With Graph Culling: mobs and chests in sections no line of sight can reach are skipped; every frame stays identical. |
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
-| `vk_table_cull` | Table Culling | `off` | on / off | `MC_GFX_VK_TABLE_CULL` | Live | Saves time | The opaque terrain is culled from the section table on the GPU, with no list built per pass; the picture is the same. |
 | `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
 | `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same. |
 | `be_cheap_culling` | Cheap Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same. |
@@ -361,6 +360,7 @@ Every key of the settings registry: 299 rows on 9 pages, in registry order, one 
 | `bp_inverted_detector` | Inverted Detectors | `on` | on / off | - | Next world | - | Right-clicking a daylight detector inverts it: it is strongest at night. |
 | `bp_stained_glass` | Stained Glass | `on` | on / off | - | Next world | - | Stained glass and panes in 16 colours with the old textures: 8 glass round a dye make 8 pieces. |
 | `bp_beacon_tint` | Beacon Beam Tint | `on` | on / off | - | Live | - | Stained glass and panes in a beacon's column tint the beam above them, each glass mixing its colour with the beam's. |
+| `bp_beacon_tall_beam` | Tall Beacon Beam | `on` | on / off | - | Live | - | A beacon's beam reaches 1024 blocks up instead of 256. |
 | `bp_wither_rose` | Wither Roses | `on` | on / off | - | Next world | - | Mobs killed by a wither leave a wither rose, which poisons with wither on touch. |
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |

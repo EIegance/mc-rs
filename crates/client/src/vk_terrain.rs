@@ -135,14 +135,8 @@ impl TerrainSink for VkTerrainSink {
             return;
         };
         self.handles.clear();
-        // GP-4 T-1: the opaque pass as a bitmap over the section ids (the words go to the render thread like the handles do)
-        let masked = pass.id_mask.is_some() && pass.layer == 0 && !pass.depth_only;
-        if let (true, Some(words)) = (masked, pass.id_mask) {
-            self.handles.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-        } else {
-            // (SOD-6: a ghost keeps its place for the order of the regions, `render_vk::terrain::GHOST`)
-            self.handles.extend(pass.sections.iter().flat_map(|s| (s.handle | if s.ghost { terrain::GHOST } else { 0 }).to_le_bytes()));
-        }
+        // (SOD-6: a ghost keeps its place for the order of the regions, `render_vk::terrain::GHOST`)
+        self.handles.extend(pass.sections.iter().flat_map(|s| (s.handle | if s.ghost { terrain::GHOST } else { 0 }).to_le_bytes()));
         let mut params = PassParams {
             layer: pass.layer,
             depth_only: pass.depth_only,
@@ -190,21 +184,13 @@ impl TerrainSink for VkTerrainSink {
                 let layer = params.layer;
                 let own = if layer == 0 { render_vk::emu::gpass::Pass::Terrain } else { render_vk::emu::gpass::Pass::Water };
                 nf.stamp(own, true);
-                if masked {
-                    terrain.draw_pass_mask_in_frame(nf, params.clone(), ids);
-                } else {
-                    terrain.draw_pass_ids_in_frame(nf, params.clone(), ids);
-                }
+                terrain.draw_pass_ids_in_frame(nf, params.clone(), ids);
                 nf.stamp(own, false);
                 if layer == 0 {
                     draw_lod(nf);
                 }
             });
         });
-    }
-
-    fn wants_id_mask(&self) -> bool {
-        self.terrain.table_cull_active()
     }
 
     fn wants_view(&self) -> bool {

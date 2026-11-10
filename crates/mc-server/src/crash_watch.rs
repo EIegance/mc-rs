@@ -272,6 +272,15 @@ pub fn beat() {
     BEAT.store(clock_ms(), Ordering::Relaxed);
 }
 
+/// DEEP-BEACON-HANG: the program's way to read the call stacks of its threads (a thread cannot be asked for its stack from another one without the
+/// platform's debug calls, which only the program that owns them sets up): the client sets it, and the text goes into the hang report.
+static STACKS: OnceLock<fn() -> String> = OnceLock::new();
+
+/// Sets the function whose text (the stacks of the process's threads) the hang report holds. Once.
+pub fn set_stacks_hook(f: fn() -> String) {
+    let _ = STACKS.set(f);
+}
+
 /// What the watchdog writes (and what the client shows) for a server that did not end a tick for `stalled` seconds.
 pub fn hang_message(stalled: u64) -> String {
     let (note, at) = mc_core::hang_note::get();
@@ -289,8 +298,8 @@ pub fn write_hang_report(dir: &Path, stalled: u64) -> std::io::Result<PathBuf> {
     let secs = now_secs();
     let record = crate::crash::PanicRecord {
         message: hang_message(stalled),
-        location: "(the server thread never ended its tick: no panic, and its stack cannot be read from another thread)".into(),
-        backtrace: String::new(),
+        location: "(the server thread never ended its tick: no panic; the stacks of the threads follow when the program can read them)".into(),
+        backtrace: STACKS.get().map(|f| std::panic::catch_unwind(f).unwrap_or_default()).unwrap_or_default(),
     };
     let reports = dir.join("crash-reports");
     std::fs::create_dir_all(&reports)?;

@@ -60,6 +60,44 @@ impl Game {
         Game { server, remote, world: live_client_world(), at: None, events: Vec::new() }
     }
 
+    /// [`Game::open`] with the world's own Deep (the generated rows under the bedrock layer, no platforms written), a viewer range of 3.
+    fn open_real(tmp: &std::path::Path) -> Game {
+        let pipe = MemoryPipe::new();
+        let mut cfg = host_config(tmp);
+        cfg.view_distance = 3;
+        cfg.worldgen = Some("vanilla".into());
+        cfg.worldgen_bounds = Some(WorldBounds::TALL);
+        let mut server = IntegratedServer::open(IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        server.host.server.net().cheats = true;
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // (the `ClientWorld` of a login, `game::remote::client_world`)
+        let mut world = live_client_world();
+        world.is_multiplayer = true;
+        world.log_changes = false;
+        world.item_random = Some(mc_jvm::JavaRandom::new(7));
+        Game { server, remote, world, at: None, events: Vec::new() }
+    }
+
+    /// One game tick of the client's world beside [`Game::run`]: the clock and the block entities' tick (`Game::tick`'s `world.time += 1`, `client_tick_block_entities`).
+    fn run_ticking(&mut self, n: usize) {
+        for _ in 0..n {
+            self.run(1);
+            self.world.time += 1;
+            self.world.client_tick_block_entities();
+        }
+    }
+
     fn run(&mut self, n: usize) {
         for _ in 0..n {
             if let Some((x, eye_y, feet_y, z, yaw, pitch)) = self.at {
@@ -822,4 +860,187 @@ fn falling_tnt_and_thrown_items_below_zero_are_followed_by_the_client_as_at_the_
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// One placement of [`deep_beacon_scene`]: the column, the beacon's row, how the column above and under it is built, the item placed.
+#[derive(Clone, Copy, Debug)]
+struct BeaconCase {
+    x: i32,
+    z: i32,
+    by: i32,
+    /// "real": the column as generated (a gold block under the cell); "shaft": the cells up to -1 cleared (the bedrock layer stays over it);
+    /// "bedrock": bedrock at -1 and clear under it; "open": a 3 x 3 shaft from the beacon's row to y 255, through the bedrock layer, open to the
+    /// sky (the user's shaft at -5034, -6263); "pyramid": "open" with a gold layer 3 x 3 and an iron layer 5 x 5 under the beacon.
+    variant: &'static str,
+    item: i32,
+}
+
+/// DEEP-BEACON-HANG: beacons (a torch, glowstone) placed in the Deep through the client's own path: its `useOn` prediction in its world, the click
+/// to the server, the server's block change and block entity packet, then `ticks` client ticks (the beacon measures its pyramid at tick 80 / 160).
+/// The whole run ends in 240 s or it is the hang. The player stands next to each case first (the server refuses a click out of reach, and the
+/// client's block goes back). Returns, for each case, the block the client and the server hold in the cell, and the precipitation height of
+/// the column as the client's world (its rain) and the server's (its weather tick) read it, and what a plain scan of the server's column says it is.
+fn deep_beacon_scene(cases: Vec<BeaconCase>, ticks: usize) -> Vec<(BeaconCase, i32, i32, i32, i32, i32)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let r = std::panic::catch_unwind(move || {
+                let tmp = tempfile::tempdir().unwrap();
+                let mut g = Game::open_real(tmp.path());
+                {
+                    let w = &mut g.server.host.server.world;
+                    // the pocket the player stands in (x 1..3, z 1..3, rows -6..-3)
+                    for x in 1..4 {
+                        for z in 1..4 {
+                            for y in -6..-2 {
+                                w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                            }
+                        }
+                    }
+                    for c in &cases {
+                        let BeaconCase { x, z, by, variant, .. } = *c;
+                        let open = variant == "open" || variant == "pyramid";
+                        if open {
+                            for dx in -1..=1 {
+                                for dz in -1..=1 {
+                                    for y in by..=255 {
+                                        w.set_block_with_metadata(x + dx, y, z + dz, 0, 0, 3);
+                                    }
+                                }
+                            }
+                        }
+                        w.set_block_with_metadata(x, by - 1, z, 41, 0, 3);
+                        w.set_block_with_metadata(x, by, z, 0, 0, 3);
+                        match variant {
+                            "shaft" => {
+                                for y in by + 1..=-1 {
+                                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                                }
+                            }
+                            "bedrock" => {
+                                for y in by + 1..=-2 {
+                                    w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                                }
+                                if by < -1 {
+                                    w.set_block_with_metadata(x, -1, z, 7, 0, 3);
+                                }
+                            }
+                            "pyramid" => {
+                                for dx in -2..=2 {
+                                    for dz in -2..=2 {
+                                        w.set_block_with_metadata(x + dx, by - 2, z + dz, 42, 0, 3);
+                                        if dx.abs() <= 1 && dz.abs() <= 1 {
+                                            w.set_block_with_metadata(x + dx, by - 1, z + dz, 41, 0, 3);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                g.remote.send_chat("/gamemode 1");
+                g.run(3);
+                g.tp(-5);
+                g.run(10);
+                let mut body = g.world.new_server_player("McLocal", (2, -5, 2), 0, 0);
+                body.base.eye_height = 1.62;
+                body.base.set_position(2.5, -5.0, 2.5);
+                let mut out = Vec::new();
+                for c in &cases {
+                    let BeaconCase { x, z, by, variant, item } = *c;
+                    {
+                        let net = g.server.host.server.net();
+                        net.players[0].teleported = true;
+                        let eid = net.players[0].eid;
+                        if let Some(mc_core::entity::Entity::Player(p)) = g.server.host.server.world.entity_map.get_mut(&eid) {
+                            p.inventory.items[p.selected_slot as usize] = Some(mc_core::item::ItemStack::new(item, 64, 0));
+                        }
+                    }
+                    g.remote.send_chat(&format!("/tp McLocal {} {} {}", f64::from(x) + 1.5, by.max(-120), f64::from(z) + 0.5));
+                    g.run(30);
+                    eprintln!("case {c:?}: the client has the gold block: {}", g.client_block(x, by - 1, z));
+                    let mut stack = mc_core::item::ItemStack::new(item, 64, 0);
+                    let shape = body.base.shape;
+                    let took = g.world.client_item_use_on(&mut body, &mut stack, x, by - 1, z, 1, (0.5, 1.0, 0.5), &[], &[shape], &[]);
+                    eprintln!("  took {took}, client block now {}", g.world.get_block(x, by, z));
+                    g.remote.send_use(x, by - 1, z, 1, &Some(mc_core::item::ItemStack::new(item, 64, 0)), (0.5, 1.0, 0.5));
+                    g.run_ticking(ticks);
+                    let (client, server) = (g.client_block(x, by, z), g.server.host.server.world.get_block(x, by, z));
+                    eprintln!("  client {client} server {server} ({variant})");
+                    // (what the weather of the column asks: a walk that never ended here was the hang, `precipitation_tests`)
+                    let (h_client, h_server) = (g.world.get_precipitation_height(x, z), g.server.host.server.world.get_precipitation_height(x, z));
+                    // (one above the highest block that blocks movement or is liquid, -1 for none: the cells above the shaft may have filled with water)
+                    let scan = (-127..256)
+                        .rev()
+                        .find(|&y| {
+                            let id = g.server.host.server.world.get_block(x, y, z);
+                            id != 0 && {
+                                let m = mc_core::block::by_id(id).expect("registered").material.props();
+                                m.blocks_movement || m.liquid
+                            }
+                        })
+                        .map_or(-1, |y| y + 1);
+                    eprintln!("  precipitation height: client {h_client}, server {h_server}, scan {scan}");
+                    out.push((*c, client, server, h_client, h_server, scan));
+                    // and broken again
+                    g.world.set_block_with_metadata(x, by, z, 0, 0, 3);
+                    g.remote.send_dig(0, x, by, z, 1);
+                    g.run_ticking(5);
+                }
+                g.finish();
+                out
+            });
+            let _ = tx.send(r.ok());
+        })
+        .unwrap();
+    match rx.recv_timeout(std::time::Duration::from_secs(240)) {
+        Ok(Some(v)) => v,
+        Ok(None) => panic!("the scene panicked"),
+        Err(e) => panic!("the client's placing did not end in 240 s: that is the hang ({e:?})"),
+    }
+}
+
+/// DEEP-BEACON-HANG: a beacon (and a torch, a glowstone block) in a Deep column as generated, with the shaft up to the bedrock cleared and with bedrock
+/// at -1; rows -1, -2, -3 and -14..-17.
+#[test]
+fn a_beacon_placed_in_the_deep_by_the_client_ends() {
+    let rows = [-2, -3, -17];
+    let mut cases = Vec::new();
+    for (i, &by) in rows.iter().enumerate() {
+        for (j, variant) in ["real", "shaft", "bedrock"].into_iter().enumerate() {
+            for (k, &item) in [138, 89, 50].iter().enumerate() {
+                if item == 138 || by == -2 {
+                    cases.push(BeaconCase { x: 6 + i as i32, z: 6 + (j * 3 + k) as i32, by, variant, item });
+                }
+            }
+        }
+    }
+    let out = deep_beacon_scene(cases, 100);
+    // (a cell of the Deep may fill with water meanwhile: only what the server has kept is compared)
+    let kept: Vec<_> = out.iter().filter(|o| o.2 == o.0.item).collect();
+    assert!(kept.len() * 2 >= out.len(), "most placements were kept by the server: {out:?}");
+    assert!(kept.iter().all(|o| o.1 == o.0.item), "the client holds what the server kept: {out:?}");
+}
+
+/// DEEP-BEACON-HANG: the user's column, a 3 x 3 shaft with a ladder from the surface through the bedrock layer into the Deep, a beacon at its bottom
+/// (open to the sky: the real sky is asked, the beam runs 256 blocks up), with and without a pyramid.
+#[test]
+fn a_beacon_at_the_bottom_of_an_open_shaft_in_the_deep_ends() {
+    let mut cases = Vec::new();
+    for (i, &by) in [-2, -1, -3, -14, -17].iter().enumerate() {
+        for (j, variant) in ["open", "pyramid"].into_iter().enumerate() {
+            cases.push(BeaconCase { x: 10 + 6 * i as i32, z: 10 + 8 * j as i32, by, variant, item: 138 });
+        }
+    }
+    let out = deep_beacon_scene(cases, 170);
+    // (the beacon is the highest block of its open column: the rain lands one above it, at -1 for the row -2 that hung the game)
+    let kept: Vec<_> = out.iter().filter(|o| o.2 == o.0.item).collect();
+    assert!(kept.len() >= 6, "most beacons were kept by the server: {out:?}");
+    for &&(c, client, _, h_client, h_server, scan) in &kept {
+        assert_eq!(client, c.item, "{c:?}");
+        assert_eq!((h_client, h_server), (scan, scan), "{c:?}");
+    }
+    assert!(kept.iter().any(|o| o.5 == o.0.by + 1), "at least one beacon is the top of its column: {out:?}");
 }

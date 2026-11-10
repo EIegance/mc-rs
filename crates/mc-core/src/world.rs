@@ -1547,13 +1547,18 @@ impl World {
                 (c.highest_section_offset() + 15, 0)
             };
             h = -1;
-            while y > lo && h == -1 {
+            // (DEEP-BEACON-HANG: "found" is its own flag, not `h == -1`: a block at y -2 is one above -1 too, and the loop, which stops moving down once it
+            // has found one, read that as "nothing yet" and went round for ever - the server's weather tick and the client's rain, with a beacon, a floor
+            // or any block that blocks movement at y -2 as the highest in a column open to the sky. For y >= 0 the answers are the same.)
+            let mut found = false;
+            while y > lo && !found {
                 let id = c.get_block(lx, y, lz);
                 let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
                 if !m.props().blocks_movement && !m.props().liquid {
                     y -= 1;
                 } else {
                     h = y + 1;
+                    found = true;
                 }
             }
             c.precipitation_height[col] = h;
@@ -3448,6 +3453,12 @@ mod deep_hunt_tests;
 #[cfg(test)]
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
+#[cfg(test)]
+#[path = "world/precipitation_tests.rs"]
+mod precipitation_tests;
+#[cfg(test)]
+#[path = "world/deep_audit_tests.rs"]
+mod deep_audit_tests;
 #[cfg(test)]
 #[path = "world/deep_portal_tests.rs"]
 mod deep_portal_tests;
