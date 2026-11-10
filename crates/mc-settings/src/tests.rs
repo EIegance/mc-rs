@@ -409,7 +409,7 @@ fn a_needed_toggle_is_on_the_same_ui_page() {
 const SAME_PICTURE: &[&str] = &[
     "net_decode_thread", "toroidal_window", "chunk_prep_thread", "local_chunks_raw", "mesh_inline_cap", "chunk_apply_cap", "hud_cache", "gl_no_error_context",
     "lazy_animation", "draw_lists", "entity_parallel", "frame_limiter", "limiter_point", "occlusion_culling", "particle_culling", "region_cull", "cull_faces",
-    "entity_graph_cull", "section_graph", "section_graph_gl", "vk_table_cull", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
+    "entity_graph_cull", "section_graph", "section_graph_gl", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
     "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_dry_entities_sink",
     "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
 ];
@@ -490,16 +490,29 @@ fn the_advanced_page_is_searched_and_has_no_tab_of_its_own() {
 /// still written.
 #[test]
 fn a_file_written_before_the_advanced_page_keeps_its_values() {
-    let old = "# Rust client extensions (format 2)\n# [Optimisations]\nocclusion_culling=off\nhud_cache=off\n# [Frame Rate]\nentity_parallel=on\nframe_limiter=vanilla\n# [Vulkan]\nvk_table_cull=on\nbe_cheap_culling=off\n# [Performance]\nrenderer=vulkan\n";
+    let old = "# Rust client extensions (format 2)\n# [Optimisations]\nocclusion_culling=off\nhud_cache=off\n# [Frame Rate]\nentity_parallel=on\nframe_limiter=vanilla\n# [Vulkan]\nvk_solid_split=off\nbe_cheap_culling=off\n# [Performance]\nrenderer=vulkan\n";
     let map = file::parse_file(old, &mut Vec::new());
     assert_eq!(map.len(), 7);
     let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
     let back = file::parse_file(&text, &mut Vec::new());
-    for key in ["occlusion_culling", "hud_cache", "entity_parallel", "frame_limiter", "vk_table_cull", "be_cheap_culling"] {
+    for key in ["occlusion_culling", "hud_cache", "entity_parallel", "frame_limiter", "vk_solid_split", "be_cheap_culling"] {
         assert_eq!(back.get(key), map.get(key), "{key}");
     }
     // (renderer=vulkan is the default now, so it is no longer listed; it reads the same)
     assert!(!back.contains_key("renderer") && file::renderers(&back, true) == (true, true));
+}
+
+/// The removed Table Culling key (`vk_table_cull`) is no longer a setting: a file that still names it loads without a warning, the other keys
+/// read as before, and the key is kept verbatim (an unknown key is written back at the end of the file, as any unknown key is).
+#[test]
+fn a_file_with_the_removed_table_culling_key_still_loads() {
+    let old = "# Rust client extensions (format 2)\n# [Vulkan]\nvk_table_cull=on\nbe_cheap_culling=off\n";
+    let mut warnings = Vec::new();
+    let map = file::parse_file(old, &mut warnings);
+    assert!(warnings.is_empty());
+    assert_eq!(map.get("be_cheap_culling").map(String::as_str), Some("off"));
+    let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
+    assert!(text.contains("be_cheap_culling=off") && text.contains("vk_table_cull=on"));
 }
 
 /// VULKAN-DEFAULT: the registry's renderer default is Vulkan; a file that never named one has it, an explicit `gl` is written and stays gl across a
