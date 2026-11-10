@@ -184,7 +184,13 @@ fn a_client_that_says_hello_is_sent_the_surface_of_the_save_and_the_world_stays_
     let msgs = ask(&mut s, &nodes);
     // L0 node over the spawn: the flat world's bottom layers are in the section row 0, and the bytes are the store's own, decoding to the saved blocks
     let n0 = node_over(&s, 0);
-    let end = msgs.iter().find_map(|m| if let lc::ToClient::ColumnEnd { node, version, rows, .. } if *node == n0 => Some((*version, rows.clone())) else { None }).expect("the L0 column was answered with sections");
+    let end = msgs
+        .iter()
+        .find_map(|m| match m {
+            lc::ToClient::ColumnEnd { node, version, rows, .. } if *node == n0 => Some((*version, rows.clone())),
+            _ => None,
+        })
+        .expect("the L0 column was answered with sections");
     assert_eq!(end.1, vec![0], "the flat world has one non-empty row of sections");
     let key = mc_lod::SectionKey::new(0, 0, n0.1, 0, n0.2);
     let mut frags = lc::Fragments::default();
