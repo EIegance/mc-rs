@@ -812,7 +812,7 @@ pub struct World {
     /// not part of the fused push.
     minecart_listed: bool,
     /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
-    pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
+    pub mob_visibility: crate::pos_hash::PosMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -1245,7 +1245,7 @@ impl World {
             dormant_recheck: dormant::RECHECK_TICKS,
             push_ctx: None,
             minecart_listed: false,
-            mob_visibility: std::collections::HashMap::new(),
+            mob_visibility: Default::default(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),

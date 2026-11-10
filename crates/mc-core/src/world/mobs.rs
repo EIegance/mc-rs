@@ -3384,7 +3384,10 @@ impl World {
         l.far_from_player_ticks += 1;
         self.check_despawn(e, l);
         // sensing: the visibility cache is cleared; the target selector, then the goals
-        self.mob_visibility.remove(&e.id);
+        // (cleared in place: the mob's list keeps its room for the next tick's answers)
+        if let Some(v) = self.mob_visibility.get_mut(&e.id) {
+            v.clear();
+        }
         m.target_selector_ticks += 1;
         if ax.hunter && ax.hunt_cd.get() > 0 {
             ax.hunt_cd.set(ax.hunt_cd.get() - 1);

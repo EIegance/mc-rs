@@ -888,7 +888,7 @@ impl World {
         if !props.can_ray_trace {
             return None;
         }
-        if props.class == "StairsBlock" {
+        if block::is_stairs(id) {
             return self.stairs_ray_hit(id, meta, x, y, z, from, to);
         }
         // MovingBlock.updateShape (the moved block's bounds pulled back by the progress), else the block's own
