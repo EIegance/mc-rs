@@ -20,10 +20,12 @@ Decision: no setting, no behaviour change; the answer is the scan's.
 **Numbers** (oracle, 3 rounds interleaved, A = 4ff17cf7, B = this branch; user-space tick-thread instructions, mean per tick):
 | phase | Minsn A | B | insn gain | cycles gain | mean ms gain |
 |---|---|---|---|---|---|
-| busy (2718 ent.) | 73.05 | 71.0 | +2.74 % | +6.3 % | +6.3 % |
-| tnt | 88.4 | 86.2 | +2.56 % | +4.6 % | +4.7 % |
-| farm (1704) | 36.9 | 35.9 | +2.83 % | +2.5 % | +2.6 % |
-| field | 22.25 | 21.8 | +2.10 % | +1.1 % | +1.1 % |
-| forest | 20.84 | 20.5 | +1.41 % | +1.3 % | +1.3 % |
+| busy (2718 ent.) | 73.05 | 71.05 | +2.74 % | +6.3 % | +6.3 % |
+| tnt | 88.45 | 86.18 | +2.56 % | +4.6 % | +4.7 % |
+| farm (1704) | 36.90 | 35.86 | +2.83 % | +2.5 % | +2.6 % |
+| field | 22.25 | 21.79 | +2.10 % | +1.1 % | +1.1 % |
+| forest | 20.84 | 20.55 | +1.41 % | +1.3 % | +1.3 % |
 | crowd / fly (chunk loading) | | | -0.2 / -0.7 % | +3.6 / +1.1 % | +3.5 / +0.9 % |
 Under the 3 % bar in instructions (2.7 %), above it in cycles / time (the saved probes were cache misses); landed on that reading, drop it if the user wants instructions only.
+
+**Test run.** preland --quick (oracle; gcp was out of disk): 5377 + 193 tests passed, 0 failed. The flake gate (3 runs of the new test) died in the linker (bus error, VM disk full from other jobs); the new test is seeded and deterministic and passed on gcp (checked + release) and in the 5377.
