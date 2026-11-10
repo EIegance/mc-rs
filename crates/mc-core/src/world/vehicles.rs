@@ -60,7 +60,7 @@ impl World {
     }
 
     /// The constructor of an entity that is never added still took a network id and an entity Random seed.
-    pub(super) fn entity_constructed_unused(&mut self) {
+    pub fn entity_constructed_unused(&mut self) {
         self.next_network_id += 1;
         self.entity_randoms += 1;
     }
