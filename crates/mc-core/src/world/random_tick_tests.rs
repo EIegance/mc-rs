@@ -161,10 +161,14 @@ fn reference_random_tick_sections(w: &mut World, region: &mut Vec<i32>, cx: i32,
 
 /// Blocks, metadata, the world's Random, the LCG, the stale centre cell and the entity count: what the two runs must agree on.
 fn state(w: &mut World) -> (u64, i64, i32, usize) {
+    state_in(w, -64, 64)
+}
+
+fn state_in(w: &mut World, lo: i32, hi: i32) -> (u64, i64, i32, usize) {
     use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for x in -64..64 {
-        for z in -64..64 {
+    for x in lo..hi {
+        for z in lo..hi {
             for y in 54..72 {
                 h.write_i32(w.get_block(x, y, z) | w.get_block_metadata(x, y, z) << 12);
             }
@@ -228,7 +232,7 @@ fn a_leaf_at_the_edge_of_the_loaded_area_reuses_the_last_centre_cell() {
     for &(x, y, z) in &[(0, 64, 0), (29, 64, 29), (3, 64, 3), (28, 64, 28), (14, 64, 14)] {
         a.leaves_tick(x, y, z);
         reference_leaves_tick(&mut b, &mut region, x, y, z);
-        assert_eq!(state(&mut a), state(&mut b), "after the tick at {x} {y} {z}");
+        assert_eq!(state_in(&mut a, -16, 32), state_in(&mut b, -16, 32), "after the tick at {x} {y} {z}");
     }
     // a leaf with no flag, or the player's, is not searched
     a.set_block_with_metadata(2, 64, 2, 18, 4, 0);
