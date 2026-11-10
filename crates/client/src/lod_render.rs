@@ -77,6 +77,10 @@ impl ViewParams {
 
 struct PlanResult {
     epoch: u64,
+    /// LOD-SERVER-CACHE: the landing counter when the plan was started (landings after it are not in the plan's key lists), and the column version of
+    /// what the cache holds of each node (parallel to `nodes`; 0: nothing).
+    seq: u64,
+    have: Vec<u32>,
     /// The pyramid: ancestors (coarsest first), then the leaves.
     nodes: Vec<(Node, Vec<SectionKey>)>,
     leaves: Vec<Node>,
@@ -89,6 +93,8 @@ struct MeshResult {
     /// None: the section is gone from the store.
     mesh: Option<SectionMesh>,
     thread: String,
+    /// Wall nanoseconds the job took (read, neighbours, mesh).
+    ns: u64,
 }
 
 /// Counters for the debug line and the tests.
@@ -102,6 +108,8 @@ pub struct ViewStats {
     pub queued: usize,
     pub wanted_nodes: usize,
     pub waiting_nodes: usize,
+    /// Wall nanoseconds the mesh workers ran (the measurements of LOD-SERVER-CACHE).
+    pub mesh_ns: u64,
 }
 
 pub struct LodView {
@@ -134,6 +142,15 @@ pub struct LodView {
     /// The threads that meshed (tests).
     pub mesh_threads: HashSet<String>,
     stats: ViewStats,
+    /// LOD-SERVER-CACHE: the cache is filled by a server, node by node. A node counts as ready only after the server answered for it and a plan made after
+    /// the answer listed its sections (an unanswered node looks empty, and the GPU walk would draw the empty node instead of its coarser ancestor).
+    gated: bool,
+    answered: HashSet<Node>,
+    /// Answered nodes the server announced as changed: asked again (they stay ready meanwhile).
+    stale_nodes: HashSet<Node>,
+    landed: HashMap<Node, u64>,
+    land_seq: u64,
+    have: HashMap<Node, u32>,
 }
 
 impl LodView {
@@ -160,7 +177,63 @@ impl LodView {
             ready_gen: 0,
             mesh_threads: HashSet::new(),
             stats: ViewStats::default(),
+            gated: false,
+            answered: HashSet::new(),
+            stale_nodes: HashSet::new(),
+            landed: HashMap::new(),
+            land_seq: 0,
+            have: HashMap::new(),
         }
+    }
+
+    /// LOD-SERVER-CACHE: the cache is a server's; a node is ready only once [`LodView::node_landed`] was told for it.
+    pub fn set_gated(&mut self, gated: bool) {
+        self.gated = gated;
+        self.check_all = true;
+    }
+
+    /// LOD-SERVER-CACHE: the server's answer for `n` is in the cache (its sections written, or already there). The next plan lists them.
+    pub fn node_landed(&mut self, n: Node) {
+        self.dirty = true;
+        self.stale_nodes.remove(&n);
+        if self.answered.insert(n) {
+            self.land_seq += 1;
+            self.landed.insert(n, self.land_seq);
+            self.touched.insert(n);
+        }
+    }
+
+    /// LOD-SERVER-CACHE: the server says node `n` changed: it is asked for again (what is drawn stays until the new sections arrive).
+    pub fn node_stale(&mut self, n: Node) {
+        if self.answered.contains(&n) {
+            self.stale_nodes.insert(n);
+        }
+    }
+
+    /// LOD-SERVER-CACHE: up to `max` nodes of the plan the server has not answered for and `skip` does not exclude (asked already), coarsest first as the plan
+    /// lists them, each with the column version of what the cache holds.
+    pub fn asks(&self, skip: &dyn Fn(Node) -> bool, max: usize) -> Vec<(Node, u32)> {
+        let mut out = Vec::new();
+        for (n, _) in &self.wanted {
+            if out.len() >= max {
+                break;
+            }
+            if (!self.answered.contains(n) || self.stale_nodes.contains(n)) && !skip(*n) {
+                out.push((*n, self.have.get(n).copied().unwrap_or(0)));
+            }
+        }
+        out
+    }
+
+    /// The plan's nodes (tests).
+    #[cfg(test)]
+    pub fn plan_nodes(&self) -> Vec<Node> {
+        self.wanted.iter().map(|(n, _)| *n).collect()
+    }
+
+    /// Whether node `n` may be reported ready to the target.
+    fn settled(&self, n: &Node) -> bool {
+        !self.gated || (self.answered.contains(n) && !self.landed.contains_key(n))
     }
 
     pub fn stats(&self) -> ViewStats {
@@ -277,10 +350,10 @@ impl LodView {
             self.dirty = false;
             self.last_plan = Some((now, cam.0, cam.1, key));
             self.stats.plans += 1;
-            let (store, epoch, dim) = (self.store.clone(), self.epoch, p.dim);
+            let (store, epoch, dim, seq) = (self.store.clone(), self.epoch, p.dim, self.land_seq);
             let sp = SelectParams::new(cam.0, cam.1, p.cover, p.max_distance, p.quality_px);
             let quality = p.quality_px;
-            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality));
+            self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality, seq));
         }
         // 3. a finished plan
         while let Some(r) = self.plans.poll() {
@@ -296,6 +369,7 @@ impl LodView {
             let Some(r) = self.meshes.poll() else { break };
             taken += 1;
             self.queued.remove(&r.key);
+            self.stats.mesh_ns += r.ns;
             self.mesh_threads.insert(r.thread);
             let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
             if !relevant {
@@ -351,6 +425,9 @@ impl LodView {
     fn apply_plan(&mut self, r: PlanResult, cam: (f64, f64), target: &mut dyn LodTarget) {
         self.meshes.cancel_queued();
         self.queued.clear();
+        // (the nodes answered before this plan started are in its key lists now)
+        self.landed.retain(|_, s| *s > r.seq);
+        self.have = r.nodes.iter().zip(r.have.iter()).map(|((n, _), v)| (*n, *v)).collect();
         self.wanted_set = r.nodes.iter().map(|(n, _)| *n).collect();
         self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
         self.leaves = r.leaves.iter().copied().collect();
@@ -393,7 +470,7 @@ impl LodView {
         let candidates: Vec<usize> = if all { (0..self.wanted.len()).collect() } else { touched.iter().filter_map(|n| self.node_index.get(n).copied()).collect() };
         for i in candidates {
             let (n, keys) = &self.wanted[i];
-            let ready = keys.iter().all(|k| self.layers.contains(*k));
+            let ready = keys.iter().all(|k| self.layers.contains(*k)) && self.settled(n);
             if ready && self.ready_nodes.insert(*n) {
                 self.ready_gen += 1;
                 target.ready(*n, true);
@@ -407,22 +484,26 @@ impl LodView {
 
 const NEIGHBORS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
-fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64) -> PlanResult {
+fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64, seq: u64) -> PlanResult {
     let leaves = select(sp);
     let mut nodes = Vec::new();
+    let mut have = Vec::new();
     for n in pyramid(&leaves, sp.top_level) {
         let keys: Vec<SectionKey> = column_y_range(n.level).map(|y| SectionKey::new(dim, n.level, n.x, y, n.z)).filter(|&k| store.contains(k)).collect();
+        let parts: Vec<(i32, u32)> = keys.iter().filter_map(|k| store.meta(*k).map(|m| (k.y(), m.version))).collect();
+        have.push(mc_lod::column::column_version(&parts));
         nodes.push((n, keys));
     }
     let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover };
-    PlanResult { epoch, nodes, leaves, info }
+    PlanResult { epoch, seq, have, nodes, leaves, info }
 }
 
 fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
+    let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
     let section = match store.get(key) {
         Ok(Some(s)) => s,
-        _ => return MeshResult { key, version: 0, mesh: None, thread },
+        _ => return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 },
     };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let mut owned = [None, None, None, None, None, None];
@@ -437,7 +518,7 @@ fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
         sides[i] = o.as_ref();
     }
     let mesh = mesh_section(&section, &Neighbors { sides }, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
-    MeshResult { key, version: section.version(), mesh: Some(mesh), thread }
+    MeshResult { key, version: section.version(), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64 }
 }
 
 #[cfg(test)]
@@ -605,6 +686,60 @@ mod tests {
         assert!(rec.ready.contains(&Node { level: 0, x: 8, z: 8 }) && rec.ready.contains(&Node { level: 1, x: 4, z: 4 }));
         // a node that left the plan is announced not ready: walk to the other end of the world
         drive(&mut view, &mut rec, (50_000.0, 0.0), &near, &[], |_, r| !r.ready.contains(&Node { level: 0, x: 8, z: 8 }));
+    }
+
+    #[test]
+    fn a_view_filled_by_a_server_asks_for_unanswered_nodes_and_counts_a_node_ready_only_after_its_answer_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        // an empty cache: the plan is there, every node is empty, none is ready (an unanswered empty node would hide its coarser ancestor)
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0);
+        std::thread::sleep(Duration::from_millis(50));
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(rec.ready.is_empty(), "nothing answered: nothing ready ({:?})", rec.ready);
+        let nodes = view.plan_nodes();
+        let asks = view.asks(&|_| false, 10_000);
+        assert_eq!(asks.len(), nodes.len(), "every node of the plan is asked for");
+        assert!(asks.iter().all(|a| a.1 == 0), "nothing held: version 0");
+        assert!(asks[0].0.level >= asks[asks.len() - 1].0.level, "the plan lists the coarse ancestors first");
+        let first = view.asks(&|_| false, 3);
+        assert_eq!(first.len(), 3, "at most what was asked for");
+        assert_eq!(view.asks(&|n| first.iter().any(|f| f.0 == n), 10_000).len(), nodes.len() - 3, "nodes already asked are skipped");
+        // the server's answer: the ground of the origin node is in the cache, and every node of the plan is answered
+        put_ground(&ing, 0, 0, 0, 0, 0, 8);
+        for n in &nodes {
+            view.node_landed(*n);
+        }
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(rec.ready.is_empty(), "the plan that listed no sections is older than the answer: still not ready");
+        assert!(view.asks(&|_| false, 10_000).is_empty(), "answered nodes are not asked again");
+        // a plan made after the answer lists the section: it is meshed and the nodes are ready
+        let origin = Node { level: 0, x: 0, z: 0 };
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&origin) && r.uploads.contains(&SectionKey::new(0, 0, 0, 0, 0)));
+        // the server announces a change: the node is asked for again with the version the cache holds, and stays ready meanwhile
+        view.node_stale(origin);
+        let again = view.asks(&|_| false, 10);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].0, origin);
+        assert_ne!(again[0].1, 0, "the cache holds a section of it");
+        assert!(rec.ready.contains(&origin));
+        view.node_landed(origin);
+        assert!(view.asks(&|_| false, 10).is_empty());
+    }
+
+    #[test]
+    fn a_view_not_filled_by_a_server_is_ready_without_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -1, 1, -1, 1, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&Node { level: 0, x: 0, z: 0 }));
     }
 
     #[test]

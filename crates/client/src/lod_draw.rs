@@ -195,6 +195,24 @@ mod real {
             self.view.stats()
         }
 
+        /// LOD-SERVER-CACHE: a server fills the cache (a node is ready only after its answer landed).
+        pub fn gate(&mut self, on: bool) {
+            self.view.set_gated(on);
+        }
+
+        pub fn node_landed(&mut self, n: (u8, i32, i32)) {
+            self.view.node_landed(Node { level: n.0, x: n.1, z: n.2 });
+        }
+
+        pub fn node_stale(&mut self, n: (u8, i32, i32)) {
+            self.view.node_stale(Node { level: n.0, x: n.1, z: n.2 });
+        }
+
+        /// The nodes of the plan to ask the server for (up to `max`), with the version the cache holds.
+        pub fn asks(&self, skip: &dyn Fn((u8, i32, i32)) -> bool, max: usize) -> Vec<((u8, i32, i32), u32)> {
+            self.view.asks(&|n| skip((n.level, n.x, n.z)), max).into_iter().map(|(n, v)| ((n.level, n.x, n.z), v)).collect()
+        }
+
         pub fn renderer_stats(&self) -> render_vk::lod::LodStats {
             self.renderer.stats()
         }

@@ -163,7 +163,7 @@ backups\<name>\<world>-<time>.zip
   world folder** makes a profile around a save folder. Importing a server that is running copies a world that may be mid-save:
   stop it first.
 - **Properties**: every key `mc_serve` reads with its type, default and help, the extension keys (`extended-view-distance`,
-  `max-lod-render-distance`, `simulation-distance`, `share-skins`) in their own group, and "Other keys" (anything else in the
+  `max-lod-render-distance`, `lod-server-cache`, `simulation-distance`, `share-skins`) in their own group, and "Other keys" (anything else in the
   file, e.g. keys of later extensions, can be edited, removed or added). Comments, order and unknown keys are kept: only the lines
   you change are rewritten. The server reads the file at its start.
 - **Players**: who is online (from the log and `list`), Op / Whitelist / Kick / Ban buttons; operators, white list, banned players

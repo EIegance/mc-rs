@@ -32,6 +32,8 @@ mod fog_options;
 mod light_overlay;
 mod lod_cfg;
 mod lod_client;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+mod lod_remote;
 mod lod_draw;
 #[cfg(feature = "vulkan")]
 mod lod_render;
@@ -1397,6 +1399,10 @@ impl App {
         let mut g = game::Game::new(ctx, world);
         // (LOD L2: a single-player world feeds the distant-terrain cache from its chunks and its save)
         g.lod_site = self.integrated.as_ref().map(|i| lod_client::LodSite { game_dir: ctx.game_dir.clone(), save_dir: i.save_dir.clone() });
+        // (LOD-SERVER-CACHE: on a server the cache is the server's, `lodcache/<host>_<port>/...`)
+        if self.integrated.is_none() {
+            g.lod_server = Some((ctx.game_dir.clone(), format!("{}_{}", remote.host, remote.port)));
+        }
         g.enter_remote(remote, info);
         sound::world_changed();
         self.game = Some(g);

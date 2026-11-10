@@ -288,6 +288,7 @@ fn main() {
         net.chunk_bytes_cap = mc_server::REMOTE_CHUNK_BYTES_PER_TICK;
         // (SRV-RD: the far ring, 0 = off)
         net.far_max = s.max_lod_render_distance;
+        net.lod_cache = s.lod_server_cache;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
         net.fix_traveller_position = s.fix_traveller_position;
@@ -436,6 +437,12 @@ fn main() {
         if let Some(t) = tickstat.as_mut() {
             let n = host.server.net();
             t.record(work_started.elapsed(), n.players.len(), n.ticks);
+            // (LOD-SERVER-CACHE: what the LOD service did, with the tick stats)
+            if n.ticks % 200 == 0 {
+                if let Some(line) = n.lod_report() {
+                    eprintln!("[lod-server] {line}");
+                }
+            }
         }
         match step {
             Ok(true) => {
