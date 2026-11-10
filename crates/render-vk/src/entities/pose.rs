@@ -583,6 +583,7 @@ impl Inner {
         }
         let ranges = merged(&std::mem::take(&mut self.ent.pose.ranges));
         let t0 = self.prof.enabled.then(crate::emu::profile::tick);
+        let words = self.ent.pose.tape.words.len() as u64;
         if let Err(e) = self.pose_dispatch_gpu(&ranges) {
             self.unsup.error("the GPU model pose", &e);
             expand_on_cpu(&self.ent.pose.tape, &ranges);
@@ -590,6 +591,7 @@ impl Inner {
         if let Some(t0) = t0 {
             let t = self.prof.totals_mut();
             t.gpu_pose_dispatches += ranges.len() as u64;
+            t.gpu_pose_tape_words += words;
             t.gpu_pose_tape_ticks += crate::emu::profile::tick().wrapping_sub(t0);
         }
     }
