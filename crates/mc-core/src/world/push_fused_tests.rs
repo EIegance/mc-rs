@@ -46,6 +46,8 @@ fn crowd(rng: &mut Lcg, n: usize, side: f64, boats: bool, carts: bool, players: 
                 let kind = [MobKind::Zombie, MobKind::Pig, MobKind::Creeper, MobKind::Villager][k as usize % 4];
                 let mut m = w.new_animal(kind, x, y, z);
                 World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
+                // (a mob that is removed but still listed is not pushable)
+                m.base.removed = rng.next(12) == 0;
                 Entity::PathMob(m)
             }
         };
@@ -218,4 +220,41 @@ fn a_lonely_mob_and_an_unloaded_chunk_push_nothing_and_do_not_crash() {
     b.set_position(0.5, 20.0, 0.5);
     e.push_away_colliding(&mut b, &mut l);
     assert!(!b.velocity_dirty);
+}
+
+/// SRV-MOB-MOVE: `entities_in_box_of_by` is the full box list filtered by the entity in the map, the same ids in the same order.
+#[test]
+fn the_filtered_box_scan_equals_the_filtered_list() {
+    let is_zombie = |e: &Entity| matches!(e, Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie));
+    let mut found = 0;
+    for seed in 0..10 {
+        let mut rng = Lcg(900 + seed);
+        let mut w = crowd(&mut rng, 80, 10.0, true, false, true);
+        if seed % 2 == 1 {
+            // a spectator hides from every area query
+            let mut p = w.new_server_player("s", (0, 64, 0), 0, 3);
+            p.base.set_position(0.0, 20.0, 0.0);
+            let id = w.add_player_entity(Entity::Player(Box::new(p)));
+            w.player_ids.push(id);
+            assert!(w.has_spectator());
+        }
+        for _ in 0..40 {
+            let (x, y, z) = (rng.f(-12.0, 12.0), rng.f(8.0, 26.0), rng.f(-12.0, 12.0));
+            let b = crate::entity::Aabb::new(x, y, z, x + rng.f(0.5, 9.0), y + rng.f(0.5, 6.0), z + rng.f(0.5, 9.0));
+            let except = if rng.next(3) == 0 { w.entity_map.keys().copied().next() } else { None };
+            let want: Vec<u64> = w.entities_in_box_of(except, &b, section_class::MOB).into_iter().filter(|id| w.entity_map.get(id).is_some_and(is_zombie)).collect();
+            let got = w.entities_in_box_of_by(except, &b, section_class::MOB, is_zombie);
+            assert_eq!(got, want, "seed {seed} {b:?}");
+            found += want.len();
+        }
+    }
+    assert!(found > 100, "zombies found ({found})");
+}
+
+/// SRV-MOB-MOVE: an empty world and a box over unloaded chunks give an empty list, and nothing crashes.
+#[test]
+fn the_filtered_box_scan_of_nothing_is_empty() {
+    let w = empty_world();
+    let b = crate::entity::Aabb::new(-100.0, 0.0, -100.0, 100.0, 300.0, 100.0);
+    assert!(w.entities_in_box_of_by(None, &b, section_class::MOB, |_| true).is_empty());
 }
