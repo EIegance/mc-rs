@@ -119,6 +119,20 @@ fn without_a_beta_region_the_biome_source_is_the_plain_one() {
     });
 }
 
+/// Not a check: with `PRINT_BETA_REGION` set it fails with where the Beta Lands preset has its regions for seed 0 (for the Studio screenshot).
+#[test]
+fn print_the_beta_lands_region_of_seed_0() {
+    if std::env::var_os("PRINT_BETA_REGION").is_none() {
+        return;
+    }
+    let c = mc_worldgen_config::preset("beta-lands").unwrap().gen;
+    let mut s = String::new();
+    for f in mc_core::overworld::region_footprints(&c.layers, 0, -8192.0, -8192.0, 16384.0) {
+        s += &format!("REGION def {} centre ({:.0}, {:.0}) extent {:.0}\n", f.0, f.1, f.2, f.3);
+    }
+    panic!("{s}");
+}
+
 /// The noise-biome cells (what the terrain weights read) inside the region are Beta's too: no ocean cell is left where the weight is at least half.
 #[test]
 fn the_noise_cells_inside_the_region_are_beta_cells() {
