@@ -384,6 +384,26 @@ impl App {
                 }
                 Err(e) => self.note(false, e),
             },
+            Action::ArtScan(world) => {
+                if self.procs.contains_key(&name) {
+                    self.note(false, "The server is running: send it art scan instead.");
+                    return;
+                }
+                match launch::art_scan_command(&self.layout, &self.layout.profile_dir(&name), &world) {
+                    Err(e) => self.note(false, e),
+                    Ok(mut cmd) => self.spawn_task(ctx, format!("Scanning {world}"), move || {
+                        let result = match cmd.output() {
+                            Err(e) => Err(format!("Could not run mc_serve: {e}")),
+                            Ok(o) if o.status.success() => {
+                                let out = String::from_utf8_lossy(&o.stdout);
+                                Ok(out.lines().rev().find(|l| l.contains("[art] scan done")).map_or("Scan done.".to_string(), |l| l.replace("[art] ", "")))
+                            }
+                            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("The scan failed.").to_string()),
+                        };
+                        Outcome::Done { select: None, result }
+                    }),
+                }
+            }
             Action::Explorer(path) => {
                 let _ = std::fs::create_dir_all(&path);
                 if let Err(e) = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&path).spawn() {

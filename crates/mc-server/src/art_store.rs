@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// The `removed_by` of an operator's removal (console, `art delete <hash>`): the owners may not bring the file back by uploading it again.
 pub const BY_OPERATOR: &str = "#server";
+/// `removed_by` of a file `art prune` moved to the trash (ART-MANAGE M5): unlike an operator's removal its owners may restore it (My Art) or upload it again.
+pub const BY_PRUNE: &str = "#prune";
 /// Seconds in a day (the trash age is counted in days).
 pub const DAY_SECS: u64 = 86_400;
 /// The version `save` writes.

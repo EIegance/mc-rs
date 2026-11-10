@@ -590,6 +590,13 @@ impl World {
         self.chunks.len()
     }
 
+    /// The positions of the loaded chunks, sorted (ART-MANAGE M5: the Custom Art scan reads these from memory, a few a tick, instead of the stale region files).
+    pub fn loaded_chunk_keys(&self) -> Vec<(i32, i32)> {
+        let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// `ReadOnlyServerWorld`: the time comes from the overworld's data.
     pub fn sync_time_from(&mut self, overworld: &World) {
         self.time = overworld.time;

@@ -127,6 +127,11 @@ pub const PURGE_EVERY_TICKS: i32 = 72_000;
 /// A validation that has not answered after this long is dropped.
 const VALIDATION_TIMEOUT_SECS: u64 = 60;
 
+/// Whether the player may bring this trashed file back: they deleted it themselves, or `art prune` did (it removes unused files of every owner, and they stay theirs to restore).
+fn removed_by_player(r: &Row, name: &str) -> bool {
+    r.removed_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(name) || b == art_store::BY_PRUNE)
+}
+
 /// Who sent a message.
 pub struct Who<'a> {
     pub conn: u32,
@@ -184,6 +189,8 @@ pub struct ArtState {
     pushes: Vec<ToClient>,
     /// The `Hello` every registered client holds is out of date (a changed fallback): sent again by the next tick.
     hello_dirty: bool,
+    /// `custom_art/uses.json`: where each file is used, as of the last scan (ART-MANAGE M5); `None` before the first scan.
+    uses: Option<crate::art_scan::Uses>,
 }
 
 impl Default for ArtState {
@@ -205,6 +212,7 @@ impl ArtState {
             fallbacks: Fallbacks::default(),
             pushes: Vec::new(),
             hello_dirty: false,
+            uses: None,
         }
     }
 
@@ -217,9 +225,29 @@ impl ArtState {
                 Ok(f) => a.fallbacks = f,
                 Err(e) => eprintln!("[art] {e}: using the settings' fallbacks"),
             }
+            a.uses = crate::art_scan::Uses::load(store.dir());
         }
         a.purge_expired();
         Ok(a)
+    }
+
+    /// The last uses scan (`None` before the first).
+    pub fn uses(&self) -> Option<&crate::art_scan::Uses> {
+        self.uses.as_ref()
+    }
+
+    /// How many places of the world use `hash` according to the last scan; `None` when there was no scan (the count is unknown, not zero).
+    pub fn uses_of(&self, hash_hex: &str) -> Option<u32> {
+        self.uses.as_ref().map(|u| u.count(hash_hex))
+    }
+
+    /// Keeps a finished scan and writes `uses.json`.
+    pub fn set_uses(&mut self, uses: crate::art_scan::Uses) -> std::io::Result<()> {
+        if let Some(store) = &self.store {
+            uses.save(store.dir())?;
+        }
+        self.uses = Some(uses);
+        Ok(())
     }
 
     /// Unix seconds (the fake clock of a test, else the system clock).
@@ -427,7 +455,7 @@ impl ArtState {
         let Some(store) = &self.store else { return vec![ToClient::MyList { more: false, rows: Vec::new() }] };
         let mut mine: Vec<&Row> = store
             .rows()
-            .filter(|r| r.owned_by(who.name) && (r.state != State::Removed || r.removed_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(who.name))))
+            .filter(|r| r.owned_by(who.name) && (r.state != State::Removed || removed_by_player(r, who.name)))
             .collect();
         mine.sort_by(|a, b| {
             (a.state == State::Removed).cmp(&(b.state == State::Removed)).then_with(|| {
@@ -456,7 +484,7 @@ impl ArtState {
                     shared: !trashed && r.owners.len() > 1,
                     trashed,
                     days_left,
-                    uses: ch::USES_UNKNOWN,
+                    uses: self.uses_of(&r.hash).unwrap_or(ch::USES_UNKNOWN),
                     title: r.title.clone(),
                 })
             })
@@ -510,7 +538,7 @@ impl ArtState {
             State::Live | State::Pending => return (Code::Ok, false),
             State::Removed => {}
         }
-        if !row.removed_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(who.name)) || !self.may_upload(who) {
+        if !removed_by_player(row, who.name) || !self.may_upload(who) {
             return (Code::NotAllowed, false);
         }
         let kind = row.kind();

@@ -7,7 +7,7 @@
 //!                          [art] total files=12 bytes=123456/2147483648 trash_files=2 trash_bytes=1234 players=3
 //! art list <player>        the player line, then one file line per file the player owns (trash included), newest first:
 //!                          [art] file hash=<64 hex> kind=painting size=2x1 bytes=1234 state=live created=<unix s> owners=alice,bob [removed_at=<s> removed_by=<name|#server>] title=Sunset
-//! art info <hash>          that file line for one file (a unique prefix of at least 6 digits is enough)
+//! art info <hash>          that file line for one file (a unique prefix of at least 6 digits is enough); with a scan the line has `uses=<places>` before the title
 //! art delete <hash> <player>   the player stops owning it; no owner left: to the trash        [art] deleted hash=.. owner=alice remaining=1 trashed=0
 //! art delete <hash>        an operator's removal: the file goes to the trash for everybody    [art] deleted hash=.. by=#server trashed=1
 //! art restore <hash>       out of the trash                                                   [art] restored hash=.. owners=2
@@ -23,6 +23,10 @@
 //! art fallback disc sound <hash>                      a stored live disc, cut at the disc's length          (each: [art] fallback kind=painting mode=image hash=..)
 //! art mine                 (any player, also without the operator level) the player's own art: the client opens its "My Art" screen, and the chat gets the usage line
 //!                          (and, for a client without the channel, the files): not a structured line. The console has no art of its own: use `art list <player>`.
+//! art scan                 (the console layer, which has the world: [`crate::commands`]) counts where each file is used and writes uses.json; progress lines `[art] scan started|progress|done ...`
+//! art prune [days] [confirm]   the files no place uses (by the last scan), older than <days> (default 7, at least 1): without `confirm` only the list, then to the trash
+//!                          [art] prune_file hash=.. kind=painting bytes=.. created=.. owners=a,b title=..   (one per file)      [art] prune files=2 bytes=3000 grace_days=7 used=4 recent=1 protected=0
+//!                          confirm: [art] pruned files=2 bytes=3000
 //! art reload               re-reads the ca-* keys of server.properties and players.json (the console layer, which has the properties)    [art] reloaded
 //! ```
 //! A limit of `unlimited` is printed as `unlimited`.
@@ -33,7 +37,7 @@ use crate::art_store::{OwnerRemoved, Row, State, BY_OPERATOR};
 use mc_net::art_channel::{DiscFallback, Kind, Meta, PaintingFallback, RECORDS};
 use std::collections::BTreeMap;
 
-pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|instead <hash> <other|none>|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
+pub const USAGE: &str = "Usage: art <list [player]|info <hash>|delete <hash> [player]|restore <hash>|purge [all|<hash>]|instead <hash> <other|none>|scan|prune [days] [confirm]|limit <player> <paintings|discs> <count> <MB>|ban <player>|unban <player>|fallback [painting|disc ...]|reload>";
 const OFF: &str = "Custom Art is off: turn on ca-enabled to use art.";
 
 /// A byte count as megabytes with one decimal ("3.1").
@@ -69,8 +73,8 @@ fn parse_kind(s: &str) -> Option<Kind> {
     }
 }
 
-/// The `[art] file ...` line of a row.
-pub fn file_line(r: &Row) -> String {
+/// The `[art] file ...` line of a row; `uses` (the last scan's count, when there is a scan) is a word before the title.
+pub fn file_line(r: &Row, uses: Option<u32>) -> String {
     let (kind, size) = match r.meta {
         Meta::Painting { w, h, .. } => ("painting", format!("{w}x{h}")),
         Meta::Disc { seconds, .. } => ("disc", format!("{seconds}s")),
@@ -81,6 +85,9 @@ pub fn file_line(r: &Row) -> String {
     }
     if let Some(b) = &r.removed_by {
         s += &format!(" removed_by={b}");
+    }
+    if let Some(u) = uses {
+        s += &format!(" uses={u}");
     }
     s + &format!(" title={}", r.title)
 }
@@ -198,11 +205,11 @@ impl ArtState {
                 let store = self.store().expect("the store");
                 let mut mine: Vec<&Row> = store.rows().filter(|r| r.owned_by(player)).collect();
                 mine.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.hash.cmp(&b.hash)));
-                out.lines.extend(mine.into_iter().map(file_line));
+                out.lines.extend(mine.into_iter().map(|r| file_line(r, self.uses_of(&r.hash))));
             }
             ["info", hash] => {
                 let h = self.resolve(hash)?;
-                out.lines.push(file_line(self.store().expect("the store").row(&h).expect("resolved")));
+                out.lines.push(file_line(self.store().expect("the store").row(&h).expect("resolved"), self.uses_of(&h)));
             }
             ["delete", hash] => {
                 let h = self.resolve(hash)?;
@@ -260,6 +267,40 @@ impl ArtState {
                 let after = self.store().expect("the store").trash_stats();
                 out.lines.push(format!("[art] purged count={} bytes={}", done.len(), before.1 - after.1));
                 out.changed = !done.is_empty();
+            }
+            ["prune", rest @ ..] => {
+                let (mut days, mut confirm) = (crate::art_prune::GRACE_DAYS, false);
+                for w in rest {
+                    if w.eq_ignore_ascii_case("confirm") {
+                        confirm = true;
+                    } else if let Ok(d) = w.parse::<u32>() {
+                        days = d;
+                    } else {
+                        return Err(USAGE.to_string());
+                    }
+                }
+                let plan = self.prune_plan(days)?;
+                if !confirm {
+                    for c in &plan.candidates {
+                        out.lines.push(format!(
+                            "[art] prune_file hash={} kind={} bytes={} created={} owners={} title={}",
+                            c.hash,
+                            if c.painting { "painting" } else { "disc" },
+                            c.bytes,
+                            c.created,
+                            c.owners.join(","),
+                            c.title
+                        ));
+                    }
+                    out.lines.push(format!("[art] prune files={} bytes={} grace_days={} used={} recent={} protected={}", plan.candidates.len(), plan.bytes(), plan.grace_days, plan.used, plan.recent, plan.protected));
+                    if !plan.candidates.is_empty() {
+                        out.lines.push(format!("Nothing was moved. Run 'art prune{} confirm' to move these {} file(s) to the trash.", if days == crate::art_prune::GRACE_DAYS { String::new() } else { format!(" {days}") }, plan.candidates.len()));
+                    }
+                } else {
+                    let (files, bytes) = (self.prune(&plan)?, plan.bytes());
+                    out.lines.push(format!("[art] pruned files={files} bytes={bytes}"));
+                    out.changed = files > 0;
+                }
             }
             ["instead", hash, other] => {
                 let h = self.resolve(hash)?;

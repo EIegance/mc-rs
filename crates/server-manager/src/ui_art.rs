@@ -80,6 +80,13 @@ fn digest(lines: &[String], st: &mut State) {
             Some(ArtLine::Saved) => st.stale = true,
             Some(ArtLine::Reloaded) => st.status = Some("The server applied the settings.".into()),
             Some(ArtLine::Done(t)) => st.status = Some(t),
+            Some(ArtLine::Scan { phase, note }) => {
+                st.scanning = matches!(phase.as_str(), "started" | "progress");
+                st.scan_note = Some(note);
+                if !st.scanning {
+                    st.stale = true;
+                }
+            }
             Some(ArtLine::Fallback { .. }) | Some(ArtLine::File(_)) | None => {}
         }
     }
@@ -141,6 +148,12 @@ pub struct State {
     pick_image: bool,
     pick_sound: bool,
     confirm_empty: bool,
+    /// ART-MANAGE M5: a scan is running on the server (its `[art] scan` lines), the last line of it, and the prune panel.
+    scanning: bool,
+    scan_note: Option<String>,
+    prune_open: bool,
+    /// Days of the prune panel (0 = not set yet: the default).
+    prune_days: u32,
     thumbs: HashMap<(String, bool), Option<egui::TextureHandle>>,
     audio: Audio,
 }
@@ -305,6 +318,7 @@ pub fn uploads_page(ui: &mut egui::Ui, view: &mut ProfileView, console: Option<A
         }
         None => {
             st.asked = false;
+            st.scanning = false;
             st.live_players.clear();
             st.pending.clear();
             st.live_total = None;
@@ -313,6 +327,7 @@ pub fn uploads_page(ui: &mut egui::Ui, view: &mut ProfileView, console: Option<A
     let mut ops_to_do: Vec<Op> = Vec::new();
     let mut goto_props = false;
     let mut reload_cmd = false;
+    let mut scan_now = false;
     let mut refresh = false;
     let ctx = ui.ctx().clone();
 
@@ -406,6 +421,7 @@ pub fn uploads_page(ui: &mut egui::Ui, view: &mut ProfileView, console: Option<A
                     }
                 });
             }
+            uses_box(ui, &mut st, &store, running, &mut scan_now, &mut ops_to_do);
             ui.weak(format!(
                 "Defaults per player: paintings {} / {} MB, discs {} / {} MB; operators {}. Change them in the ca-* rows of the Properties tab.",
                 defaults.max_paintings,
@@ -489,6 +505,16 @@ pub fn uploads_page(ui: &mut egui::Ui, view: &mut ProfileView, console: Option<A
     if reload_cmd {
         actions.push(Action::Send("art reload".into()));
         actions.push(Action::Send("art list".into()));
+    }
+    if scan_now {
+        if running {
+            st.scanning = true;
+            st.scan_note = Some("Scan asked: the server reads its loaded chunks a few at a time and the files on another thread.".into());
+            actions.push(Action::Send("art scan".into()));
+        } else {
+            st.scan_note = Some("Scanning the world folder (the server is stopped)...".into());
+            actions.push(Action::ArtScan(view.level_name().to_string()));
+        }
     }
     if refresh {
         st.stale = true;
@@ -585,7 +611,7 @@ fn player_detail(ui: &mut egui::Ui, ctx: &egui::Context, st: &mut State, store: 
     if let Some(e) = &st.audio.error {
         ui.colored_label(Color32::LIGHT_RED, e);
     }
-    egui::Grid::new("art-files").num_columns(6).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
+    egui::Grid::new("art-files").num_columns(7).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
         for f in &files {
             file_row(ui, ctx, st, store, f, name, defaults, now, todo);
             ui.end_row();
@@ -677,10 +703,37 @@ fn file_row(ui: &mut egui::Ui, ctx: &egui::Context, st: &mut State, store: &Stor
             ui.weak("shared");
         }
     });
+    ui.vertical(|ui| {
+        ui.set_min_width(70.0);
+        match store.uses.as_ref() {
+            None => {
+                ui.weak("?").on_hover_text("Not scanned yet: \"Scan for uses\" counts where the world uses each file.");
+            }
+            Some(u) => {
+                let n = u.count(&f.hash);
+                let r = ui.label(if n == 0 { "unused".to_string() } else if n == 1 { "1 place".to_string() } else { format!("{n} places") });
+                let mut tip = format!("As of the scan of {}.", art_data::date_text(u.scanned_at));
+                if let Some(fu) = u.files.get(&f.hash) {
+                    tip += &format!("\n{}", fu.breakdown());
+                    for e in &fu.examples {
+                        tip += &format!("\n  {e}");
+                    }
+                    if fu.total as usize > fu.examples.len() {
+                        tip += "\n  ...";
+                    }
+                }
+                r.on_hover_text(tip);
+            }
+        }
+    });
     ui.horizontal_wrapped(|ui| match f.state {
         FileState::Removed => {
             let left = art_data::trash_days_left(f, defaults.trash_days, now);
-            let by = f.removed_by.as_deref().map_or(String::new(), |b| if b == art_data::BY_OPERATOR { ", by an operator".into() } else { format!(", by {b}") });
+            let by = f.removed_by.as_deref().map_or(String::new(), |b| match b {
+                art_data::BY_OPERATOR => ", by an operator".into(),
+                art_data::BY_PRUNE => ", pruned as unused".into(),
+                b => format!(", by {b}"),
+            });
             ui.colored_label(WARN, match left {
                 Some(d) => format!("In the trash, {d} days left{by}"),
                 None => format!("In the trash, kept until purged{by}"),
@@ -710,6 +763,85 @@ fn file_row(ui: &mut egui::Ui, ctx: &egui::Context, st: &mut State, store: &Stor
             }
         }
     });
+}
+
+/// The "Uses" part of the store box (ART-MANAGE M5): the last scan, "Scan for uses", and "Prune unreferenced" with its list.
+fn uses_box(ui: &mut egui::Ui, st: &mut State, store: &Store, running: bool, scan_now: &mut bool, todo: &mut Vec<Op>) {
+    ui.separator();
+    ui.strong("Uses");
+    match &store.uses {
+        None => {
+            ui.weak("Not scanned yet. A scan counts, for every file, the places of the world that use it: paintings on the wall, items in chests, item frames, dropped items, inventories, ender chests, jukeboxes.");
+        }
+        Some(u) => {
+            ui.label(format!(
+                "Last scan {}: {} files used in {} places ({} chunks and {} player files read in {:.1} s).",
+                art_data::date_text(u.scanned_at),
+                u.files.len(),
+                u.total_uses(),
+                u.chunks,
+                u.players,
+                u.duration_ms as f64 / 1000.0
+            ));
+            if u.unreadable > 0 {
+                ui.colored_label(WARN, format!("{} chunk(s) or player file(s) could not be read, so some counts may be too low. Scan again (a running server may have been writing them).", u.unreadable));
+            }
+        }
+    }
+    if let Some(n) = &st.scan_note {
+        ui.weak(n);
+    }
+    ui.horizontal(|ui| {
+        let tip = if running {
+            "Sends art scan: the server reads its loaded chunks and online players from memory, a few per tick, and the rest of the world from its files on another thread; the game keeps running."
+        } else {
+            "Runs mc_serve --art-scan on the stopped world: reads every region file and player file."
+        };
+        if ui.add_enabled(!st.scanning, egui::Button::new(if st.scanning { "Scanning..." } else { "Scan for uses" })).on_hover_text(tip).clicked() {
+            *scan_now = true;
+        }
+        if ui.button(if st.prune_open { "Hide prune" } else { "Prune unreferenced..." }).on_hover_text("Lists the files no place of the world uses (by the last scan) and moves them to the trash, where their owners can still restore them.").clicked() {
+            st.prune_open = !st.prune_open;
+        }
+    });
+    if !st.prune_open {
+        return;
+    }
+    if st.prune_days == 0 {
+        st.prune_days = art_data::PRUNE_GRACE_DAYS;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Only files older than");
+        ui.add(egui::DragValue::new(&mut st.prune_days).range(1..=3650).suffix(" days"));
+        ui.weak("(files uploaded in the last day are never pruned)");
+    });
+    match store.prune_plan(st.prune_days, now_secs()) {
+        Err(e) => {
+            ui.colored_label(WARN, e);
+        }
+        Ok(plan) => {
+            ui.label(format!(
+                "{} unused file(s), {}, would go to the trash. Kept: {} in use, {} too new, {} named by a fallback or \"show instead\".",
+                plan.candidates.len(),
+                human(plan.bytes),
+                plan.used,
+                plan.recent,
+                plan.protected
+            ));
+            for h in plan.candidates.iter().take(15) {
+                if let Some(f) = store.file(h) {
+                    ui.weak(format!("  {} - {} - {} - {}", f.title, f.kind.name(), f.owners.join(", "), art_data::date_text(f.created)));
+                }
+            }
+            if plan.candidates.len() > 15 {
+                ui.weak(format!("  and {} more", plan.candidates.len() - 15));
+            }
+            if ui.add_enabled(!plan.candidates.is_empty(), egui::Button::new(format!("Move {} file(s) to the trash", plan.candidates.len()))).clicked() {
+                todo.push(Op::Prune { days: st.prune_days });
+                st.prune_open = false;
+            }
+        }
+    }
 }
 
 fn fallbacks_box(ui: &mut egui::Ui, st: &mut State, store: &Store, todo: &mut Vec<Op>) {

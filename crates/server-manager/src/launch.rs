@@ -74,6 +74,22 @@ pub fn upgrade_command(layout: &Layout, profile_dir: &Path, world: &str, preset:
     Ok(cmd)
 }
 
+/// `mc_serve --art-scan <world folder>` (ART-MANAGE M5): counts where each Custom Art file is used in a stopped world and writes `custom_art/uses.json`.
+pub fn art_scan_command(layout: &Layout, profile_dir: &Path, world: &str) -> Result<Command, String> {
+    let exe = layout
+        .mc_serve
+        .as_ref()
+        .ok_or("mc_serve was not found: it belongs in the same folder as the manager (mc_serve.exe).")?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(profile_dir).arg("--art-scan").arg(profile_dir.join(world));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd)
+}
+
 /// `mc-world-studio --server <profile folder>`: the World Studio app, connected to the running server of the profile (its
 /// `worldgen/admin.json` is in the profile folder, next to server.properties).
 pub fn studio_command(layout: &Layout, profile_dir: &Path) -> Result<Command, String> {
@@ -138,6 +154,23 @@ mod tests {
         assert_eq!(args, [OsStr::new("--server"), profile.as_os_str()]);
         layout.world_studio = None;
         assert!(studio_command(&layout, &profile).unwrap_err().contains("mc-world-studio was not found"));
+    }
+
+    #[test]
+    fn the_art_scan_runs_mc_serve_on_the_world_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mc_serve.exe");
+        std::fs::write(&exe, "").unwrap();
+        let mut layout = Layout::at(dir.path().to_path_buf());
+        layout.mc_serve = Some(exe.clone());
+        let profile = dir.path().join("servers").join("A");
+        let cmd = art_scan_command(&layout, &profile, "world").unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args, [OsStr::new("--art-scan"), profile.join("world").as_os_str()]);
+        layout.mc_serve = None;
+        assert!(art_scan_command(&layout, &profile, "world").unwrap_err().contains("mc_serve was not found"));
     }
 
     #[test]
