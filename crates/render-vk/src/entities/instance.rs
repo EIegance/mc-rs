@@ -98,11 +98,6 @@ pub fn take_nrm_stats() -> (u64, u64) {
     (NRM_TICKS.swap(0, std::sync::atomic::Ordering::Relaxed), NRM_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// The rows of the normal matrix of a part under `mv` (`lit`: lighting on), as an instance record holds them: what the GPU's expansion (E2) checks against.
-pub fn normal_rows(mv: &Mat4) -> [[f32; 4]; 3] {
-    nrm_rows_of(mv)
-}
-
 impl Instance {
     /// The instance of a draw under `mv`. `lit`: lighting is on (the normal matrix is needed).
     pub fn new(mv: &Mat4, lit: bool, color: [f32; 4], uv1: [f32; 2]) -> Instance {

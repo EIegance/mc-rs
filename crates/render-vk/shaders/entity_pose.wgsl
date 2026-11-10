@@ -24,7 +24,7 @@ struct Push {
     pad: u32,
 }
 
-var<push_constant> pc: Push;
+var<immediate> pc: Push;
 
 @group(0) @binding(0) var<storage, read_write> recs: array<u32>;
 @group(0) @binding(1) var<storage, read> tape: array<u32>;

@@ -118,7 +118,7 @@ impl Tape {
             }
         }
         for i in (0..n).rev() {
-            let node = if i < chain.len() { chain[i] } else { spill[i - chain.len()] } as usize;
+            let node = (if i < chain.len() { chain[i] } else { spill[i - chain.len()] }) as usize;
             let (x, y, z) = (self.f(node + 2), self.f(node + 3), self.f(node + 4));
             m = match self.words[node] {
                 TRANSLATE => translate_affine(&m, x, y, z),
