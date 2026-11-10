@@ -485,7 +485,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest", "field"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -755,6 +755,82 @@ fn run() {
                 p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
                 p.notes.push(format!("mob perf: {:?}", server.world.mob_perf_stats));
                 p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target, {asleep} asleep, {inside} inside the pen at the end; crowd mean radius {:.3}, mean x {:.3}", rsum / rn.max(1) as f64, wsum / rn.max(1) as f64));
+            }
+            "field" => {
+                // SRV-MOB-MOVE: `--mobs N` (default 120) mobs spread over the open ground within 28 blocks of the spawn: a mix of
+                // kinds (cow, pig, sheep, chicken, zombie, skeleton, creeper, spider) wandering, the monsters chasing the player, who
+                // stands still with his health reset each tick. Night, no natural spawns. 100 ticks of warm-up are not measured.
+                let n = if mobs > 0 { mobs } else { 120 };
+                let (cx, cz) = (spawn.0, spawn.2);
+                let (px, py, pz) = (cx as f64 + 0.5, spawn.1 as f64 + 2.0, cz as f64 + 0.5);
+                let tk = server.net().ticks + 1;
+                server.teleport_player_at(idx, tk, px, py, pz, 0.0, 0.0);
+                if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                    pl.abilities.creative_mode = false;
+                    pl.abilities.invulnerable = false;
+                }
+                server.world.day_time = 13800;
+                server.world.difficulty = 2;
+                server.world.spawn_animals = false;
+                server.world.spawn_monsters = false;
+                let t = server.net().ticks + 1;
+                server.world_edit_at(t, |w| {
+                    let rnd = mc_jvm::JavaRandom::new(777);
+                    let kinds = [
+                        mc_core::entity::MobKind::Cow,
+                        mc_core::entity::MobKind::Zombie,
+                        mc_core::entity::MobKind::Pig,
+                        mc_core::entity::MobKind::Skeleton,
+                        mc_core::entity::MobKind::Sheep,
+                        mc_core::entity::MobKind::Creeper,
+                        mc_core::entity::MobKind::Chicken,
+                        mc_core::entity::MobKind::Spider,
+                    ];
+                    for i in 0..n {
+                        let x = cx as f64 + 0.5 + (rnd.next_double() * 2.0 - 1.0) * 28.0;
+                        let z = cz as f64 + 0.5 + (rnd.next_double() * 2.0 - 1.0) * 28.0;
+                        let y = w.get_height(x.floor() as i32, z.floor() as i32) as f64 + 0.1;
+                        let mut m = w.new_animal(kinds[i % kinds.len()], x, y, z);
+                        mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
+                        let _ = w.add_entity(Entity::PathMob(m));
+                    }
+                });
+                let start = server.net().ticks;
+                for t in 1..=busy_ticks as i32 + 100 {
+                    server.queue_incoming(idx, start + t, move_packet(px, py, pz, 0.0, 0.0, true));
+                }
+                set_phase(0);
+                for k in 0..busy_ticks + 100 {
+                    if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                        pl.living.health = 20.0;
+                    }
+                    if k == 100 {
+                        quiesce(&mut server);
+                        set_phase(id);
+                    }
+                    let c = mark();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
+                    if let Err(e) = r {
+                        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        p.notes.push(format!("stopped at tick {k}: {msg}"));
+                        break;
+                    }
+                    net.drain(&mut server);
+                    if k >= 100 {
+                        p.rec(c);
+                        p.ticks += 1;
+                    }
+                }
+                let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+                let mut targeted = 0;
+                for e in server.world.entity_map.values() {
+                    *kinds.entry(kind(e)).or_default() += 1;
+                    if let Entity::PathMob(m) = e {
+                        targeted += m.mob.attack_target.is_some() as usize;
+                    }
+                }
+                p.notes.push(format!("kinds {kinds:?}; {targeted} mobs with an attack target"));
+                p.notes.push(format!("path memo: {} searches, {} hits, {} stored", server.world.path_memo.searches, server.world.path_memo.hits, server.world.path_memo.stores));
             }
             "forest" => {
                 // SRV-RANDOM-TICK: a forest in the ticking chunks (oak trees every 4 blocks over 96 blocks around the spawn, every third
