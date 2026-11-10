@@ -152,4 +152,6 @@ Alpha Testing" (2017); Castano, "Computing Alpha Mipmaps" (2010); Lysenko (0fps)
 2. Far leaves: **stable dithered holes** that thin with distance.
 3. AO in distant terrain: **on, following Smooth Lighting**.
 4. Seam: **1-chunk dithered crossfade**.
-5-7 (plants at distance, non-vanilla extras, switches): still to ask.
+5. Plants at distance: **balanced by distance** (user: "far terrain tint, near terrain renders it or an impostor, farthest idk, just balance it"): near LOD draws plants (real or impostor cards), mid LOD tints the ground by plant cover, farthest whatever looks best for the cost.
+6. Non-vanilla extras (distance haze, valley darkening): **build them, ON with LOD**.
+7. Switches for the look fixes: **none** - they are simply how LOD looks.
