@@ -496,14 +496,20 @@ impl World {
         let (x, z) = (lx + x0, lz + z0);
         self.ambience_at(x, y, z, b);
         // DEEP-AUDIT: the vanilla attempt only looks at the rows 0..127, so the dark caves of a world with a Deep were silent. A world with rows below 0
-        // makes a second attempt in the Deep (a band that is awake, so nothing is parsed for it), with the same rule. Vanilla bounds: the one above only.
+        // makes a second attempt in the Deep (a band that is awake, so nothing is parsed for it) with the same rule: the row from the unused high bits
+        // of the same LCG draw (no draw more, the random ticks keep their positions), and the world's Random is only drawn when a player is near enough
+        // to hear it (so a Deep nobody is near keeps every other draw of the world where it was). Vanilla bounds: the one attempt above only.
         if self.bounds.min_y < 0 && self.ambient_sound_cooldown == 0 {
-            let v = self.next_lcg();
-            let (lx, lz, y) = (v & 15, v >> 8 & 15, self.bounds.min_y + (v >> 16 & 127));
+            let y = self.bounds.min_y + (v >> 23 & 127);
             if y < 0 && self.band_awake_at(pos.x, pos.z, y) {
-                let (x, z) = (lx + x0, lz + z0);
-                let b = self.get_block(x, y, z);
-                self.ambience_at(x, y, z, b);
+                let near = self.players.iter().any(|&(px, py, pz)| {
+                    let d = (px - (x as f64 + 0.5)) * (px - (x as f64 + 0.5)) + (py - (y as f64 + 0.5)) * (py - (y as f64 + 0.5)) + (pz - (z as f64 + 0.5)) * (pz - (z as f64 + 0.5));
+                    d < 64.0 && d > 4.0
+                });
+                if near {
+                    let b = self.get_block(x, y, z);
+                    self.ambience_at(x, y, z, b);
+                }
             }
         }
     }
