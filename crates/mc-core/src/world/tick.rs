@@ -267,7 +267,7 @@ impl World {
         (self.get_thunder(1.0) as f64) > 0.9
     }
 
-    fn next_lcg(&mut self) -> i32 {
+    pub(super) fn next_lcg(&mut self) -> i32 {
         self.random_tick_lcg = self.random_tick_lcg.wrapping_mul(3).wrapping_add(1013904223);
         self.random_tick_lcg >> 2
     }
@@ -333,26 +333,55 @@ impl World {
                     }
                 }
             }
-            for sy in 0..16 {
-                let ticking = self.chunk(pos.x, pos.z).unwrap().sections[sy].as_ref().is_some_and(|s| s.random_ticking_block_count() > 0);
-                if !ticking {
-                    continue;
-                }
-                for _ in 0..3 {
-                    let v = self.next_lcg();
-                    let (lx, lz, ly) = (v & 15, v >> 8 & 15, v >> 16 & 15);
-                    let s = self.chunk(pos.x, pos.z).unwrap().sections[sy].as_ref().unwrap();
-                    let id = s.get_block(lx, ly, lz);
-                    let oy = s.offset_y();
-                    if block::by_id(id).is_some_and(|b| b.ticks_randomly) {
-                        self.tick_block(id, lx + x0, ly + oy, lz + z0, None);
-                    }
-                }
-            }
+            self.random_tick_sections(pos.x, pos.z);
             // WG-D3: the extension bands' sections random-tick like the core ones (crops, saplings, grass, leaves, fire above y 255 or
             // below 0); a vanilla-bounds world has none, so the LCG draws above are all there is
             if self.bounds.has_bands() {
                 self.tick_band_sections(pos.x, pos.z);
+            }
+        }
+    }
+
+    /// `World.tickBlocksAndAmbiance`'s random block ticks of one chunk: each of the 16 sections that holds a randomly ticking block gets 3
+    /// positions from the tick LCG, and a block there that ticks randomly gets its `tick`, in section order.
+    ///
+    /// SRV-RANDOM-TICK: the chunk is looked up once per run of sections up to the next tick that has to be made - a draw that hits a
+    /// block that does not tick randomly, most of them, changes nothing, so the next draw reads the same section - and the LCG is kept
+    /// in a local until then. A tick can change any block (or draw from the LCG itself), so after one the chunk is looked up again;
+    /// the count of the section the draws are in is not asked again after a tick, as `getNeedsRandomTick` is asked once per section.
+    pub(super) fn random_tick_sections(&mut self, cx: i32, cz: i32) {
+        let (x0, z0) = (cx * 16, cz * 16);
+        let (mut sy, mut done) = (0usize, 0);
+        while sy < 16 {
+            let c = self.chunks.get(&(cx, cz)).unwrap();
+            let mut lcg = self.random_tick_lcg;
+            let mut due = None;
+            'scan: while sy < 16 {
+                let s = match c.sections[sy].as_ref() {
+                    Some(s) if done > 0 || s.random_ticking_block_count() > 0 => s,
+                    _ if done > 0 => panic!("a section vanished between random ticks"),
+                    _ => {
+                        sy += 1;
+                        continue;
+                    }
+                };
+                while done < 3 {
+                    lcg = lcg.wrapping_mul(3).wrapping_add(1013904223);
+                    let v = lcg >> 2;
+                    done += 1;
+                    let (lx, lz, ly) = (v & 15, v >> 8 & 15, v >> 16 & 15);
+                    let id = s.get_block(lx, ly, lz);
+                    if block::ticks_randomly(id) {
+                        due = Some((id, lx + x0, ly + s.offset_y(), lz + z0));
+                        break 'scan;
+                    }
+                }
+                sy += 1;
+                done = 0;
+            }
+            self.random_tick_lcg = lcg;
+            if let Some((id, x, y, z)) = due {
+                self.tick_block(id, x, y, z, None);
             }
         }
     }

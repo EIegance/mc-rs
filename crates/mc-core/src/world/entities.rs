@@ -1596,7 +1596,7 @@ impl World {
                         let id = self.get_block(x, y, z);
                         if id == 85 || id == 113 {
                             self.fence_collisions(id, x, y, z, b, &mut out);
-                        } else if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") {
+                        } else if block::is_stairs(id) {
                             self.stairs_collisions(x, y, z, b, &mut out);
                         } else if id == 101 || id == 102 || id == 202 {
                             self.pane_collisions(id, x, y, z, b, &mut out);
@@ -1848,7 +1848,7 @@ impl World {
     /// `StairsBlock.isStair(block)` at a position.
     fn is_stair_at(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && block::by_id(id).is_some_and(|p| p.class == "StairsBlock")
+        id > 0 && block::is_stairs(id)
     }
 
     /// `isStairSameHalfSameFacing(x, y, z, metadata)`.
@@ -2007,7 +2007,7 @@ impl World {
                     }
                     match id {
                         85 | 113 | 44 | 126 => self.update_shape_at(id, x, y, z),
-                        _ if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") => {
+                        _ if block::is_stairs(id) => {
                             let (_, inner, step) = self.stair_parts(x, y, z);
                             let s = step.unwrap_or(inner);
                             self.block_bounds.insert(id, s.map(|v| v as f64));
@@ -2118,7 +2118,7 @@ impl World {
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }
             // stairs: their bounds as last set (addCollisions resets them to a full cube, rayTrace leaves a corner)
-            _ if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") => {
+            _ if block::is_stairs(id) => {
                 let s = self.block_bounds.get(&id).unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

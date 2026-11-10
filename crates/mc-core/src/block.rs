@@ -179,6 +179,49 @@ macro_rules! id_bytes {
         t
     }};
 }
+/// `class == "StairsBlock"` in a `const` context.
+const fn is_stairs_class(class: &str) -> bool {
+    let (a, b) = (class.as_bytes(), b"StairsBlock");
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+static STAIRS_BITS: [u64; 4] = {
+    let mut m = [0u64; 4];
+    let mut i = 0;
+    while i < BLOCKS.len() {
+        if is_stairs_class(BLOCKS[i].class) {
+            let id = BLOCKS[i].id as usize;
+            m[id >> 6] |= 1u64 << (id & 63);
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < crate::bp_ext::blocks::ROWS.len() {
+        if is_stairs_class(crate::bp_ext::blocks::ROWS[i].class) {
+            let id = crate::bp_ext::blocks::ROWS[i].id as usize;
+            m[id >> 6] |= 1u64 << (id & 63);
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < crate::custom_art::ROWS.len() {
+        if is_stairs_class(crate::custom_art::ROWS[i].class) {
+            let id = crate::custom_art::ROWS[i].id as usize;
+            m[id >> 6] |= 1u64 << (id & 63);
+        }
+        i += 1;
+    }
+    m
+};
 static TICKS_RANDOMLY_BITS: [u64; 4] = id_bits!(ticks_randomly);
 static HAS_BLOCK_ENTITY_BITS: [u64; 4] = id_bits!(has_block_entity);
 static OPACITY_BYTES: [u8; 256] = id_bytes!(opacity);
@@ -229,6 +272,12 @@ pub fn uses_neighbor_light(id: i32) -> bool {
 /// `Block.isSolid(id)`.
 pub fn is_solid(id: i32) -> bool {
     by_id(id).is_some_and(|b| b.is_solid)
+}
+
+/// `Block.BY_ID[id] != null && Block.BY_ID[id].class == "StairsBlock"` (SRV-RANDOM-TICK: the collision query asks it for every solid block).
+#[inline]
+pub fn is_stairs(id: i32) -> bool {
+    bit(&STAIRS_BITS, id)
 }
 
 /// `Block.BY_ID[id] != null && Block.BY_ID[id].ticksRandomly()`.
