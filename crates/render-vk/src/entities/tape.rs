@@ -300,6 +300,7 @@ pub(crate) mod tests {
     }
 
     /// A random chain on a tape and the matrix the CPU stack gives the same ops.
+    #[allow(clippy::approx_constant)]
     fn random_chain(g: &mut Lcg, tape: &mut Tape, ops: usize) -> (u32, Mat4) {
         let base = g.base();
         let mut node = tape.literal(&base);

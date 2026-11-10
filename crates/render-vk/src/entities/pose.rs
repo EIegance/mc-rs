@@ -357,14 +357,14 @@ impl Pose {
                 unexpanded += 1;
                 continue;
             }
-            for i in 0..24 {
-                if got[i] != rec.expected[i] {
+            for (i, (&g, &e)) in got.iter().zip(&rec.expected).enumerate() {
+                if g != e {
                     differing += 1;
                 }
                 if i < 12 {
-                    worst_row = worst_row.max(ulp_distance(got[i], rec.expected[i]));
+                    worst_row = worst_row.max(ulp_distance(g, e));
                 } else {
-                    worst_nrm = worst_nrm.max((f32::from_bits(got[i]) - f32::from_bits(rec.expected[i])).abs());
+                    worst_nrm = worst_nrm.max((f32::from_bits(g) - f32::from_bits(e)).abs());
                 }
             }
         }
@@ -527,8 +527,8 @@ pub fn expand_on_cpu(tape: &Tape, ranges: &[Range]) {
             let mv = tape.eval(w[0]);
             let lit = w[1] & 1 != 0;
             let rec = Instance::new(&mv, lit, [0.0; 4], [0.0; 2]).to_bytes();
-            for (k, c) in rec[..96].chunks_exact(4).enumerate() {
-                w[k] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            for (o, c) in w.iter_mut().zip(rec[..96].as_chunks::<4>().0) {
+                *o = u32::from_le_bytes(*c);
             }
         }
     }
@@ -646,8 +646,8 @@ impl Inner {
 pub fn expected_words(mv: &Mat4, lit: bool) -> [u32; 24] {
     let rec = Instance::new(mv, lit, [0.0; 4], [0.0; 2]).to_bytes();
     let mut w = [0u32; 24];
-    for (k, c) in rec[..96].chunks_exact(4).enumerate() {
-        w[k] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    for (o, c) in w.iter_mut().zip(rec[..96].as_chunks::<4>().0) {
+        *o = u32::from_le_bytes(*c);
     }
     w
 }
@@ -674,8 +674,8 @@ mod tests {
             1 => RegionOp::Pop,
             2 | 3 => RegionOp::Translate(g.value() * 0.0625, g.value() * 0.0625, g.value() * 0.0625),
             4 => RegionOp::Scale(g.value(), g.value(), g.value()),
-            5 if nonfinite && g.next() % 20 == 0 => RegionOp::Translate(f32::INFINITY, 0.0, g.value()),
-            6 if nonfinite && g.next() % 20 == 0 => RegionOp::Rotate(f32::NAN, 0.0, 1.0, 0.0),
+            5 if nonfinite && g.next().is_multiple_of(20) => RegionOp::Translate(f32::INFINITY, 0.0, g.value()),
+            6 if nonfinite && g.next().is_multiple_of(20) => RegionOp::Rotate(f32::NAN, 0.0, 1.0, 0.0),
             _ => {
                 let axis = match g.next() % 5 {
                     0 => [1.0, 0.0, 0.0],
@@ -703,7 +703,7 @@ mod tests {
             assert!(pose.is_on());
             let n = 5 + (g.next() % 80) as usize;
             for step in 0..n {
-                if g.next() % 4 == 0 {
+                if g.next().is_multiple_of(4) {
                     // a part is drawn here
                     let want = *cpu.top();
                     let got = match pose.draw_node(&nat) {
