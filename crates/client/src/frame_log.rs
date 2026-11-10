@@ -106,7 +106,7 @@ pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let tag = render_gl::emu_tag::enter_span(name);
     // (PERF-FLIGHT-1104: the flight recorder keeps the wall-clock time of the main stages of every frame, with or without the log)
     let stage = if crate::flight::enabled() { crate::flight::stage_of(name) } else { None };
-    if stage == Some(crate::flight::Stage::World) {
+    if matches!(stage, Some(crate::flight::Stage::World | crate::flight::Stage::Gui)) {
         FLIGHT_LAP.set(Some(std::time::Instant::now()));
     }
     let r = match stage {

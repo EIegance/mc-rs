@@ -2914,6 +2914,7 @@ impl App {
                 unsafe { gl::Clear(gl::DEPTH_BUFFER_BIT) };
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
+            frame_log::lap("h_screen");
         });
         gpu_marks::mark("gui");
         // `Minecraft.runGameLoop`: `toast.render()` after the screen

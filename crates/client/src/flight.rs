@@ -269,6 +269,22 @@ pub enum Stage {
     EntProofs,
     EntOther,
     Gui,
+    /// HUD-GUI-REST: the parts of `Gui` (from `frame_log` laps `h_*`, wall-clock since the lap before): the HUD's inputs gathered, the vignette and overlays, the
+    /// cache keys, the hotbar / crosshair / bars segment, the hotbar items, the experience bar segment (and the sleep fade), the held item's name, the overlay
+    /// message, the sidebar, the chat, the player list, F3 / fps / F6 text, and the open screen.
+    GuiPrep,
+    GuiVig,
+    GuiKeys,
+    GuiSeg,
+    GuiItems,
+    GuiXp,
+    GuiTip,
+    GuiMsg,
+    GuiSide,
+    GuiChat,
+    GuiList,
+    GuiF3,
+    GuiScreen,
     /// The buffer swap: with the render thread, queueing the frame's end and waiting until the frame before it is on the screen.
     Swap,
     /// The frame limiter's sleeps (deliberate; taken out of the frame's work).
@@ -310,7 +326,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -359,6 +375,19 @@ pub fn lap_stage(name: &str) -> Option<Stage> {
         "l_outline" => Stage::WOutline,
         "l_weather" => Stage::WWeather,
         "l_hand" => Stage::WHand,
+        "h_prep" => Stage::GuiPrep,
+        "h_vig" => Stage::GuiVig,
+        "h_keys" => Stage::GuiKeys,
+        "h_seg0" => Stage::GuiSeg,
+        "h_items" => Stage::GuiItems,
+        "h_seg2" => Stage::GuiXp,
+        "h_tip" => Stage::GuiTip,
+        "h_msg" => Stage::GuiMsg,
+        "h_side" => Stage::GuiSide,
+        "h_chat" => Stage::GuiChat,
+        "h_list" => Stage::GuiList,
+        "h_f3" => Stage::GuiF3,
+        "h_screen" => Stage::GuiScreen,
         _ => return None,
     })
 }
