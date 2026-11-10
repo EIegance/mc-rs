@@ -628,6 +628,11 @@ impl World {
         if class == section_class::MINECART {
             self.minecart_listed = true;
         }
+        // (every way a boat or a minecart enters a chunk list - `World.addEntity`, `loadEntities` of a saved chunk, the band loads - passes
+        // here: the entity part of `getCollisions` must not be skipped for it)
+        if class == section_class::MINECART || class == section_class::BOAT {
+            self.has_vehicles = true;
+        }
     }
 
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
