@@ -12,12 +12,12 @@ impl Lcg {
     }
 }
 
-/// A world of 8 x 8 chunks (-4..=3) with a random forest of leaves (decay flags set on some, the player's bit on a few), logs, crops, grass and
+/// A world of 10 x 10 chunks (-5..=4, the content in the middle 8 x 8) with a random forest of leaves (decay flags set on some, the player's bit on a few), logs, crops, grass and
 /// a cactus here and there on a stone and grass floor, one player in the middle. `fill` is the extent of the content in chunks round 0.
 fn forest(seed: u64, fill: i32, log_chance: u64) -> World {
     let mut w = World::new(true);
-    for cx in -4..=3 {
-        for cz in -4..=3 {
+    for cx in -5..=4 {
+        for cz in -5..=4 {
             w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
         }
     }
@@ -182,7 +182,7 @@ fn compare(seed: u64, fill: i32, log_chance: u64, ticks: usize) {
     let mut region = Vec::new();
     assert_eq!(state(&mut a), state(&mut b), "the worlds start equal");
     let start = state(&mut a);
-    // (the chunks in a scrambled order, the way the ticking set is; all of the loaded 8 x 8, so the decay boxes at its edge are cut)
+    // (the chunks in a scrambled order, the way the ticking set is; the content's 8 x 8; the one-chunk ring round it is loaded, so the neighbour reads of the edge are answered)
     let mut order: Vec<(i32, i32)> = (-4..=3).flat_map(|x| (-4..=3).map(move |z| (x, z))).collect();
     let mut r = Lcg(seed ^ 0xABCDEF);
     for t in 0..ticks {
