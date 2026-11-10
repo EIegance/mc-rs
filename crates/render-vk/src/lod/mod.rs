@@ -251,6 +251,13 @@ fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
     quads.iter().flat_map(|q| q.iter().flat_map(|w| w.to_le_bytes()))
 }
 
+/// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG=n` draws the distant terrain as a debug view (`lod.wgsl`: 1 level colour, 2 light only, 3 face id, 4 quad
+/// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 10 class and distance band for the metrics). Unset: 0, the normal picture.
+pub fn debug_view() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
 pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<u8> {
     uniform_bytes_ring(p, window, mask, false)
@@ -275,7 +282,7 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
         f(v);
     }
-    for v in [floor[0], floor[1], floor[2], 0] {
+    for v in [floor[0], floor[1], floor[2], debug_view() as i32] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
