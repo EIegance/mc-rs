@@ -243,3 +243,10 @@ same order (BE creation order = draw order of block entities).
 | Vulkan guide / Khronos samples (Apache-2.0) | persistently mapped upload rings, minimal barriers, synchronization validation | STAGE-DIRECT, UPLOAD-BARRIER |
 | Lithium (LGPL-3.0) | indexed "only visit what can change" sets instead of scans | HELD-INDEX, NOTIFY-DEDUP |
 | ImmediatelyFast / Entity Culling (tr7zw, custom licence: ideas only) | culling block entities and non-mob entities behind walls | HIDE-REST |
+
+## User decisions (2026-11-10)
+
+- D1 AUDIT-SAMPLE: **yes, rotating sample**.
+- D2 POOL-YIELD: **yes, if P-1 measures the stalls**.
+- D4 FILL-SMOOTH: **offer "Smooth", default Balanced**; the user picks after the P-1 numbers.
+- D3, D5: not asked; recommendations stand (D3 with the cap, D5 wait for P-1).
