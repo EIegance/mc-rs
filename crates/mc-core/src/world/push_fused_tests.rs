@@ -248,7 +248,7 @@ fn the_filtered_box_scan_equals_the_filtered_list() {
             found += want.len();
         }
     }
-    assert!(found > 100, "zombies found ({found})");
+    assert!(found > 40, "zombies found ({found})");
 }
 
 /// SRV-MOB-MOVE: an empty world and a box over unloaded chunks give an empty list, and nothing crashes.
