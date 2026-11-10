@@ -629,6 +629,24 @@ impl World {
 
     /// The chunk loop of [`World::entities_in_box_of`]: every list of the box, the entries in `mask`'s groups.
     fn entities_in_box_scan(&self, except: Option<u64>, b: &Aabb, mask: u8) -> Vec<u64> {
+        self.entities_in_box_scan_by(except, b, mask, |_| true, true)
+    }
+
+    /// [`World::entities_in_box_of`] keeping only the entities `keep` accepts, for a caller that would filter the list by kind afterwards
+    /// (SRV-MOB-MOVE: the list of every mob in a crowded box, built and walked again to find the few zombies or ocelots in it). The same
+    /// ids in the same order as filtering the full list by `keep` on the entity in the map: an id that is not in the map (a dragon's
+    /// part, a cart taking a blast's damage) is dropped, as such a filter drops it.
+    pub(super) fn entities_in_box_of_by(&self, except: Option<u64>, b: &Aabb, mask: u8, keep: impl Fn(&Entity) -> bool) -> Vec<u64> {
+        let mut out = self.entities_in_box_scan_by(except, b, mask, keep, false);
+        if self.has_spectator() {
+            out.retain(|id| !self.is_spectator_id(*id));
+        }
+        out
+    }
+
+    /// `plain`: the scan of [`World::entities_in_box_scan`] (a dragon's parts, the carts out of the map); otherwise only entities in the
+    /// map that `keep` accepts.
+    fn entities_in_box_scan_by(&self, except: Option<u64>, b: &Aabb, mask: u8, keep: impl Fn(&Entity) -> bool, plain: bool) -> Vec<u64> {
         let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
         let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
         let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
@@ -663,9 +681,11 @@ impl World {
                             Some(e) => {
                                 debug_assert_eq!(section_class::of(e), en.class, "an entity changed its class group");
                                 if e.base().shape.intersects(b) {
-                                    out.push(id);
+                                    if keep(e) {
+                                        out.push(id);
+                                    }
                                     // an ender dragon's parts follow it (`Entity.getParts()`), each if its own box meets the area
-                                    if let Entity::PathMob(m) = e {
+                                    if let (true, Entity::PathMob(m)) = (plain, e) {
                                         if let Some(d) = &m.living.dragon {
                                             for (k, part) in d.parts.iter().enumerate() {
                                                 if part.shape.intersects(b) {
@@ -678,7 +698,7 @@ impl World {
                             }
                             // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
                             None => {
-                                if self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                                if plain && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
                                     out.push(id);
                                 }
                             }

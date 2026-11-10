@@ -213,6 +213,19 @@ impl Section {
         self.try_get_block(x, y, z).expect("ArrayIndexOutOfBoundsException")
     }
 
+    /// The first block that is not air in the column (local `x`, `z`) from local `y0` up to (not including) `y1`: `(y, id)`. Reads what
+    /// [`Section::get_block`] reads, cell by cell upwards (SRV-MOB-MOVE: the collision scan skips the air cells of a column in one call).
+    #[inline]
+    pub fn first_block_in_column(&self, x: i32, z: i32, y0: i32, y1: i32) -> Option<(i32, i32)> {
+        for y in y0..y1 {
+            let id = self.get_block(x, y, z);
+            if id != 0 {
+                return Some((y, id));
+            }
+        }
+        None
+    }
+
     /// `setBlock`, including its random-ticking counter bookkeeping.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
         assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");

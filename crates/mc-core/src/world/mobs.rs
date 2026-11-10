@@ -1310,6 +1310,21 @@ impl World {
                             continue;
                         }
                         let Some(other) = self.entity_map.get_mut(&id) else { continue };
+                        // (the mob, by far the commonest entry: its box, `isPushable` and the push without the generic matches)
+                        if let Entity::PathMob(o) = other {
+                            if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) {
+                                continue;
+                            }
+                            if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && l.random.next_int_bounded(20) == 0 {
+                                l.push_attack_target = Some(id);
+                            }
+                            if e.rider == Some(id) || e.vehicle == Some(id) {
+                                continue;
+                            }
+                            pushed += 1;
+                            Self::push_apart(e, &mut o.base, scale);
+                            continue;
+                        }
                         if !other.base().shape.intersects(&b) || !other.is_pushable() {
                             continue;
                         }
@@ -1700,7 +1715,12 @@ impl World {
     /// `Entity.canMove(dx, dy, dz)`: the box moved is free of collisions and liquid.
     pub(super) fn can_move(&mut self, e: &EntityBase, dx: f64, dy: f64, dz: f64) -> bool {
         let b = e.shape.moved(dx, dy, dz);
-        self.get_collisions(&b).is_empty() && !self.contains_liquid(&b)
+        let mut boxes = std::mem::take(&mut self.collide_buf);
+        boxes.clear();
+        self.get_collisions_into(None, &b, &mut boxes);
+        let free = boxes.is_empty();
+        self.collide_buf = boxes;
+        free && !self.contains_liquid(&b)
     }
 
     /// The rest of `LivingEntity.tick` after `mobTick`: walk progress, body yaw (`MobEntity.bodyMovement`: the body

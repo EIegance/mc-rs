@@ -111,16 +111,12 @@ impl World {
                 } else {
                     let b = e.shape.grown(*range as f64, 3.0, *range as f64);
                     let want = *class;
-                    let list: Vec<u64> = self
-                        .entities_in_box_of(None, &b, section_class::MOB)
-                        .into_iter()
-                        .filter(|id| match (want, self.entity_map.get(id)) {
-                            // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
-                            (crate::entity::FleeClass::Zombie, Some(Entity::PathMob(m))) => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman),
-                            (crate::entity::FleeClass::Ocelot, Some(Entity::PathMob(m))) => m.kind == MobKind::Ocelot,
-                            _ => false,
-                        })
-                        .collect();
+                    let list: Vec<u64> = self.entities_in_box_of_by(None, &b, section_class::MOB, |e| match (want, e) {
+                        // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
+                        (crate::entity::FleeClass::Zombie, Entity::PathMob(m)) => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman),
+                        (crate::entity::FleeClass::Ocelot, Entity::PathMob(m)) => m.kind == MobKind::Ocelot,
+                        _ => false,
+                    });
                     // the entity filter: alive and seen (the visibility cache only holds this tick's answers)
                     let mut seen = Vec::new();
                     for id in list {

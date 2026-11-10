@@ -918,6 +918,8 @@ pub struct World {
     /// The fire timer an entity had when its move touched an end portal block (`Entity.move`: the block collisions come before the fire
     /// step, so the copy `changeDimension(1)` makes has the timer from before it); set by `move_tail`, taken by the transfer.
     pub move_fire_before: Option<i32>,
+    /// SRV-MOB-MOVE: the box list of the last `move_collide` / `can_move`, kept between calls so a move does not allocate (taken out while in use).
+    pub(crate) collide_buf: Vec<crate::entity::Aabb>,
     /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
     pub end_portal_force_place: bool,
     /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
@@ -1294,6 +1296,7 @@ impl World {
             portal_resume: false,
             end_portal_snapshot: None,
             move_fire_before: None,
+            collide_buf: Vec::new(),
             end_portal_force_place: false,
             end_portal_hit: false,
             projectile_entity_hits: 0,
