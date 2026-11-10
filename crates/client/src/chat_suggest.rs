@@ -228,7 +228,7 @@ impl Popup {
         let s = self.shown.as_ref()?;
         let rows: Vec<&Item> = s.items.iter().skip(self.scroll).take(MAX_ROWS).collect();
         let hint = s.items.get(self.selected).map(|i| i.detail.as_str()).filter(|d| !d.is_empty()).unwrap_or(s.usage.as_str());
-        Some(View { rows, selected: self.selected - self.scroll.min(self.selected), start: s.start, hint, more_above: self.scroll > 0, more_below: self.scroll + MAX_ROWS < s.items.len() })
+        Some(View { rows, selected: self.selected - self.scroll.min(self.selected), start: s.start, hint })
     }
 
     /// A popup with this answer shown for `line` (the screen scenes).
@@ -245,8 +245,6 @@ pub struct View<'a> {
     pub selected: usize,
     pub start: usize,
     pub hint: &'a str,
-    pub more_above: bool,
-    pub more_below: bool,
 }
 
 /// The popup above the chat line (`input_top`: the line's top edge): the dark translucent box of the chat bar, the selected candidate yellow,
@@ -422,7 +420,6 @@ mod tests {
         let v = p.view().unwrap();
         assert_eq!(v.rows.last().unwrap().text, "n24");
         assert_eq!(v.selected, MAX_ROWS - 1);
-        assert!(v.more_above && !v.more_below);
         for _ in 0..25 {
             p.nav(1);
         }
