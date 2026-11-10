@@ -220,3 +220,9 @@ E2-0 shows the <= 8-core case alone justifies it earlier.
    difference and `emu_worker_cpu` drops at 150+ mobs.
 3. **When to build:** after EMU-WET / MSTACK-SIMD / ENT-BAKE with E2-0's go / no-go (recommended), or E2-0 + E2-1 now for the 4-core laptops.
 4. **Normals:** f32 on every GPU (one path; Intel iGPUs have no f64) or f64 where `shaderFloat64` exists. Recommended: f32 everywhere.
+
+## User decisions (2026-11-10)
+
+- Timing: **build it now** (not after the other render-thread items). E2-0 still measures the ceiling first and its numbers are reported.
+- Exact matrices: **"whatever is best"** - aim for the picture to be identical where it's cheap (E2-3), look-preserving otherwise, judged
+  by screenshots.
