@@ -1654,6 +1654,12 @@ impl World {
                                 self.cauldron_collisions(x, y, z, b, out);
                             } else if id == 120 {
                                 self.end_frame_collisions(x, y, z, b, out);
+                            } else if is_default_collision(id) {
+                                // (the plain full blocks: stone, dirt, planks ..: what `collision_box` ends in, without its table of arms)
+                                let c = default_collision_box(id, x, y, z);
+                                if b.intersects(&c) {
+                                    out.push(c);
+                                }
                             } else if id > 0 && block::by_id(id).is_some() {
                                 if let Some(c) = self.collision_box(id, x, y, z) {
                                     if b.intersects(&c) {
@@ -2324,11 +2330,61 @@ pub(super) fn door_shape(metadata: i32) -> [f64; 6] {
     }
 }
 
+/// The ids of [`DEFAULT_COLLISION`] as a bit set (all below 256).
+const DEFAULT_COLLISION_BITS: [u64; 4] = {
+    let mut bits = [0u64; 4];
+    let mut i = 0;
+    while i < DEFAULT_COLLISION.len() {
+        let id = DEFAULT_COLLISION[i] as usize;
+        bits[id >> 6] |= 1u64 << (id & 63);
+        i += 1;
+    }
+    bits
+};
+
+/// `id` is one of the blocks whose collision box is their bounds (`DEFAULT_COLLISION`: the last arm of [`World::collision_box`], which no
+/// other arm of it shares an id with).
+#[inline]
+fn is_default_collision(id: i32) -> bool {
+    (id as u32) < 256 && DEFAULT_COLLISION_BITS[(id >> 6) as usize] >> (id & 63) & 1 != 0
+}
+
+/// The collision box of a block of [`is_default_collision`]: its table bounds at the position.
+#[inline]
+fn default_collision_box(id: i32, x: i32, y: i32, z: i32) -> Aabb {
+    let s = &block::by_id(id).expect("registered").shape;
+    Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5])
+}
+
 const DEFAULT_COLLISION: [i32; 75] = [
     1, 2, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 35, 41, 42, 45, 46, 47, 48, 49, 52, 56, 57,
     58, 61, 62, 73, 74, 79, 80, 82, 84, 86, 87, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 112, 116, 121, 122, 123,
     124, 129, 130, 133, 137, 138, 140, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173,
 ];
+
+/// SRV-MOB-MOVE: the fast path of the collision scan for the plain full blocks gives what `collision_box` gives.
+#[cfg(test)]
+mod default_collision_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_collision_box_is_what_collision_box_returns() {
+        let mut w = World::new(true);
+        let mut n = 0;
+        for id in 0..4096 {
+            if !is_default_collision(id) {
+                continue;
+            }
+            n += 1;
+            for (x, y, z) in [(0, 64, 0), (-7, 3, 12), (100, 200, -33)] {
+                let want = w.collision_box(id, x, y, z).expect("a box");
+                let got = default_collision_box(id, x, y, z);
+                assert_eq!(format!("{want:?}"), format!("{got:?}"), "block {id}");
+            }
+        }
+        assert_eq!(n, DEFAULT_COLLISION.len());
+    }
+}
 
 #[cfg(test)]
 mod add_log_tests {
