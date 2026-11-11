@@ -72,12 +72,15 @@ fn break_then_click(server: &mut Server, idx: usize, at: (i32, i32, i32), open: 
     server.tick();
     let menu_id = server.net().players[idx].open_id;
     assert!(menu_id > 0, "the menu is open");
+    // (the viewer's validity check runs in the entity phase of a tick, the packets of the connections after it: a break in the connection phase,
+    // here the closure of `tick_with` that runs before the packets, and the viewer's click in the same phase come before the next check)
     let tick = server.net().ticks + 1;
-    server.world_edit_at(tick, |w| {
-        w.set_block_with_metadata(at.0, at.1, at.2, 0, 0, 3);
-    });
     server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 0, clickData: 0, interactionId: 1, item: None, action: 0 }));
-    server.tick();
+    server.tick_with(|s| {
+        s.world_edit_at(tick, |w| {
+            w.set_block_with_metadata(at.0, at.1, at.2, 0, 0, 3);
+        });
+    });
     carried(server, idx, COAL)
 }
 
@@ -149,7 +152,6 @@ fn a_menu_opened_over_a_stonecutter_gives_its_input_back() {
     let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
     let at = (px + 3, py, pz);
     server.with_net(|n, w| n.open_stonecutter(w, idx, at));
-    server.tick();
     with_player(&mut server, idx, |p| {
         p.open_menu.as_mut().expect("the stonecutter menu").grid[0] = Some(ItemStack::new(1, 5, 0));
         p.inventory.cursor = Some(ItemStack::new(COAL, 3, 0));
@@ -262,19 +264,23 @@ fn cart_site(guards: bool) -> (Server, usize, u64) {
 }
 
 /// What a portal leaves of the old cart: flagged removed, items still in it (its copy lives in the other dimension).
-fn portal_the_cart(server: &mut Server, cart: u64) {
-    server.with_net(|_n, w| {
-        if let Some(Entity::Minecart(m)) = w.entity_map.get_mut(&cart) {
-            m.base.removed = true;
-        }
+fn portal_the_cart_and_click(server: &mut Server, idx: usize, cart: u64) {
+    let menu_id = server.net().players[idx].open_id;
+    let tick = server.net().ticks + 1;
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 0, clickData: 0, interactionId: 1, item: None, action: 0 }));
+    server.tick_with(|s| {
+        s.with_net(|_n, w| {
+            if let Some(Entity::Minecart(m)) = w.entity_map.get_mut(&cart) {
+                m.base.removed = true;
+            }
+        });
     });
 }
 
 #[test]
 fn a_cart_sent_through_a_portal_cannot_be_emptied_with_the_guard() {
     let (mut server, idx, cart) = cart_site(true);
-    portal_the_cart(&mut server, cart);
-    click_slot(&mut server, idx, 0);
+    portal_the_cart_and_click(&mut server, idx, cart);
     assert_eq!(carried(&mut server, idx, COAL), 0);
 }
 
@@ -282,8 +288,7 @@ fn a_cart_sent_through_a_portal_cannot_be_emptied_with_the_guard() {
 #[test]
 fn a_cart_sent_through_a_portal_is_vanilla_with_the_guard_off() {
     let (mut server, idx, cart) = cart_site(false);
-    portal_the_cart(&mut server, cart);
-    click_slot(&mut server, idx, 0);
+    portal_the_cart_and_click(&mut server, idx, cart);
     assert_eq!(carried(&mut server, idx, COAL), 30);
 }
 
@@ -311,6 +316,11 @@ fn horse_site() -> (Server, usize, u64) {
     });
     server.tick();
     assert!(server.net().players[idx].open_id > 0, "the horse menu is open");
+    let state = server.with_net(|_n, w| match w.entity_map.get(&horse) {
+        Some(Entity::PathMob(m)) => Some((m.living.health, m.base.removed, m.living.horse.as_ref().map(|h| h.inventory.len()))),
+        _ => None,
+    });
+    assert!(matches!(state, Some((h, false, Some(_))) if h > 0.0), "the horse lives: {state:?}");
     (server, idx, horse)
 }
 
@@ -324,14 +334,18 @@ fn click_slot(server: &mut Server, idx: usize, slot: i32) {
 #[test]
 fn a_horse_killed_under_an_open_menu_cannot_be_emptied() {
     let (mut server, idx, horse) = horse_site();
-    let tick = server.net().ticks + 1;
-    server.world_edit_at(tick, |w| {
-        assert!(w.kill_entity(horse));
-    });
-    // (the horse is dead but not yet removed; the viewer's click arrives before their tick closes the window)
+    // (the horse dies in the connection phase, dead but not yet removed, `die` having dropped its stacks; the viewer's click comes before the
+    // next validity check)
     let menu_id = server.net().players[idx].open_id;
+    let tick = server.net().ticks + 1;
     server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 1, clickData: 0, interactionId: 1, item: None, action: 0 }));
-    server.tick();
+    server.tick_with(|s| {
+        s.with_net(|_n, w| {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&horse) {
+                m.living.health = 0.0;
+            }
+        });
+    });
     assert_eq!(carried(&mut server, idx, IRON_HORSE_ARMOR), 0, "the dropped armour is not also in the clicker's hands");
 }
 
