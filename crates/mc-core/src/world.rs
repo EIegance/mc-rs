@@ -743,6 +743,9 @@ pub struct World {
     pub(crate) jukebox_play: std::collections::BTreeMap<(i32, i32, i32), i64>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
+    /// `bp_sponge`: the dry sponges that heard of a removal while another sponge was busy; each takes its turn when that one is done (modern lets the second
+    /// sponge run inside the first one's loop).
+    pub(crate) sponge_pending: Vec<(i32, i32, i32)>,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
     pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
     /// `bp_wither_rose`: the entities that stood in a wither rose this tick, given Wither at the next entity tick (`bp_blocks.rs`).
@@ -1216,6 +1219,7 @@ impl World {
             bp_observer_chunks: std::collections::HashSet::new(),
             jukebox_play: std::collections::BTreeMap::new(),
             sponge_busy: false,
+            sponge_pending: Vec::new(),
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),
             server_relight: false,
