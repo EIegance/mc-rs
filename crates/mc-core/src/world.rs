@@ -3455,6 +3455,9 @@ mod dormant_tests;
 #[path = "world/deep_hunt_tests.rs"]
 mod deep_hunt_tests;
 #[cfg(test)]
+#[path = "world/enderman_reach_tests.rs"]
+mod enderman_reach_tests;
+#[cfg(test)]
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
 #[cfg(test)]
