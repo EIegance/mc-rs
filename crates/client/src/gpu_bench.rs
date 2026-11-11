@@ -10,6 +10,9 @@
 //! Environment: `MC_GPU_BENCH=0` skips the bench, `=force` runs it anyway (also past a crash marker), `MC_GPU_PROFILE=<file>` loads that profile instead
 //! (nothing is measured or written).
 
+// The start, the publish and the retest are called from `gpu_bench_vk.rs` (Vulkan only); the OpenGL-only build keeps them for the tests.
+#![cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
