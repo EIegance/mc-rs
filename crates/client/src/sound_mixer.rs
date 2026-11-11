@@ -201,8 +201,14 @@ impl Mixer {
         Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate, stats: Default::default() })
     }
 
+    /// The mixer's state. THREADS-AUDIT 9: a panic in the audio callback (or any holder) poisons the lock; the next sound call must not
+    /// crash the game for it, so the state is taken as it was left.
+    fn st(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         s.pending[kind_index(kind)] = false;
         s.voices.push(Voice::new(None, kind, data, pitch, gain, spatial));
     }
@@ -210,7 +216,7 @@ impl Mixer {
     /// A stream that finished decoding: played from `start` seconds in (nothing when past its end), unless its kind was stopped since `gen`.
     #[allow(clippy::too_many_arguments)]
     fn add_stream(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, gen: u32) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         let k = kind_index(kind);
         if s.stopped[k] != gen {
             return;
@@ -228,7 +234,7 @@ impl Mixer {
 
     /// JUKEBOX-MULTI: a record is asked for at jukebox `key`: the one that played there fades out; the number to give back to [`Mixer::add_record_at`].
     fn request_record(&self, key: RecKey) -> u32 {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         s.rec_ctr = s.rec_ctr.wrapping_add(1);
         let n = s.rec_ctr;
         for v in s.voices.iter_mut().filter(|v| v.rec == Some(key)) {
@@ -241,7 +247,7 @@ impl Mixer {
     /// JUKEBOX-MULTI: a record that finished decoding, played from `start` seconds in unless its request was replaced or stopped since.
     #[allow(clippy::too_many_arguments)]
     fn add_record_at(&self, key: RecKey, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, request: u32) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         if s.rec_pending.get(&key) != Some(&request) {
             return;
         }
@@ -260,7 +266,7 @@ impl Mixer {
 
     /// JUKEBOX-MULTI: the record of jukebox `key` stops (fades out); one still decoding is dropped.
     fn stop_record_at(&self, key: RecKey) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         s.rec_pending.remove(&key);
         s.rec_muted.remove(&key);
         for v in s.voices.iter_mut().filter(|v| v.rec == Some(key)) {
@@ -270,13 +276,13 @@ impl Mixer {
 
     /// JUKEBOX-MULTI: whether the record of jukebox `key` plays or is on its way.
     fn record_at_playing(&self, key: RecKey) -> bool {
-        let s = self.state.lock().unwrap();
+        let s = self.st();
         s.rec_pending.contains_key(&key) || s.voices.iter().any(|v| v.rec == Some(key) && !v.stopping)
     }
 
     /// JUKEBOX-MULTI: silences (or restores) the record of jukebox `key`; it goes on in the background.
     fn mute_record_at(&self, key: RecKey, muted: bool) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         if muted {
             s.rec_muted.insert(key);
         } else {
@@ -288,13 +294,13 @@ impl Mixer {
     }
 
     fn set_record_gain_at(&self, key: RecKey, gain: f32) {
-        for v in self.state.lock().unwrap().voices.iter_mut().filter(|v| v.rec == Some(key) && !v.stopping) {
+        for v in self.st().voices.iter_mut().filter(|v| v.rec == Some(key) && !v.stopping) {
             v.gain = gain;
         }
     }
 
     fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         // (the loop it replaces fades out beside it)
         for v in s.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.stopping = true;
@@ -304,7 +310,7 @@ impl Mixer {
 
     /// VOICE: starts a stream of `key` that pulls from `ring` (a stream of the same key is replaced).
     pub fn open_stream(&self, key: i64, ring: Arc<mc_voice::ring::Ring>, p: StreamParams) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         self.stats.stream_opens.fetch_add(1, Relaxed);
         if s.streams.iter().any(|v| v.key == key) {
             self.stats.stream_replaced.fetch_add(1, Relaxed);
@@ -331,7 +337,7 @@ impl Mixer {
 
     /// VOICE: the gain, place and ranges of a stream (every frame for a moving speaker).
     pub fn update_stream(&self, key: i64, p: StreamParams) {
-        if let Some(v) = self.state.lock().unwrap().streams.iter_mut().find(|v| v.key == key && !v.stopping) {
+        if let Some(v) = self.st().streams.iter_mut().find(|v| v.key == key && !v.stopping) {
             if (v.gain - p.gain).abs() > 0.25 {
                 self.stats.gain_jumps.fetch_add(1, Relaxed);
             }
@@ -343,7 +349,7 @@ impl Mixer {
 
     /// VOICE: fades a stream out and removes it.
     pub fn close_stream(&self, key: i64) {
-        for v in self.state.lock().unwrap().streams.iter_mut().filter(|v| v.key == key) {
+        for v in self.st().streams.iter_mut().filter(|v| v.key == key) {
             if !v.stopping {
                 self.stats.stream_closes.fetch_add(1, Relaxed);
             }
@@ -354,13 +360,13 @@ impl Mixer {
     /// VOICE: the streams playing (not counting the ones fading out).
     #[allow(dead_code)] // (the voice stats of V3)
     pub fn stream_count(&self) -> usize {
-        self.state.lock().unwrap().streams.iter().filter(|v| !v.stopping).count()
+        self.st().streams.iter().filter(|v| !v.stopping).count()
     }
 
     /// VOICE: the underruns of the stream `key` so far.
     #[allow(dead_code)]
     pub fn stream_underruns(&self, key: i64) -> u32 {
-        self.state.lock().unwrap().streams.iter().find(|v| v.key == key).map_or(0, |v| v.underruns)
+        self.st().streams.iter().find(|v| v.key == key).map_or(0, |v| v.underruns)
     }
 
     /// The sample rate of the output device.
@@ -521,7 +527,7 @@ impl Mixer {
     pub(crate) fn fill(&self, out: &mut [f32]) {
         out.fill(0.0);
         let waited = std::time::Instant::now();
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.st();
         let wait_us = waited.elapsed().as_micros().min(u32::MAX as u128) as u32;
         MixerStats::max_u32(&self.stats.lock_wait_max_us, wait_us);
         if wait_us > 1000 {
@@ -623,6 +629,18 @@ pub fn read_sound(root: &Path, packs: &[PathBuf], rel: &str) -> Result<Vec<u8>, 
     std::fs::read(root.join(rel)).map_err(|e| e.to_string())
 }
 
+/// How long the game waits for the audio device to open at start.
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The answer of the audio thread's device setup, waited for at most `limit`.
+fn recv_open_answer(rx: &std::sync::mpsc::Receiver<Result<Arc<Mixer>, String>>, limit: std::time::Duration) -> Result<Arc<Mixer>, String> {
+    match rx.recv_timeout(limit) {
+        Ok(r) => r,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!("the audio device did not open within {} s", limit.as_secs())),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("the audio thread ended".into()),
+    }
+}
+
 impl MixerOutput {
     /// A sound file of the voice: the backports' folder for a `backports/...` name, else [`read_sound`].
     fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
@@ -682,7 +700,8 @@ impl MixerOutput {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let mixer = rx.recv().map_err(|e| e.to_string())??;
+        // THREADS-AUDIT 4: a driver that never answers must not keep the first frame away; the caller falls back to the silent output
+        let mixer = recv_open_answer(&rx, OPEN_TIMEOUT)?;
         Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: HashMap::new() })
     }
 }
@@ -741,7 +760,7 @@ impl Output for MixerOutput {
     }
     fn reload(&mut self, packs: Vec<PathBuf>) {
         {
-            let mut s = self.mixer.state.lock().unwrap();
+            let mut s = self.mixer.st();
             s.voices.clear();
             s.pending = Default::default();
             s.rec_pending.clear();
@@ -773,7 +792,7 @@ impl Output for MixerOutput {
             Kind::Music | Kind::Record => {
                 // a stream: decoded in the background, started when ready
                 let gen = {
-                    let mut s = self.mixer.state.lock().unwrap();
+                    let mut s = self.mixer.st();
                     s.pending[kind_index(v.kind)] = true;
                     s.stopped[kind_index(v.kind)]
                 };
@@ -788,7 +807,7 @@ impl Output for MixerOutput {
                     }
                     Err(e) => {
                         eprintln!("music {}: {e}", path.display());
-                        mixer.state.lock().unwrap().pending[kind_index(v.kind)] = false;
+                        mixer.st().pending[kind_index(v.kind)] = false;
                     }
                 });
             }
@@ -796,12 +815,12 @@ impl Output for MixerOutput {
     }
 
     fn playing(&self, kind: Kind) -> bool {
-        let s = self.mixer.state.lock().unwrap();
+        let s = self.mixer.st();
         s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind && !v.stopping) || (kind == Kind::Record && !s.rec_pending.is_empty())
     }
 
     fn stop(&mut self, kind: Kind) {
-        let mut s = self.mixer.state.lock().unwrap();
+        let mut s = self.mixer.st();
         for v in s.voices.iter_mut().filter(|v| v.kind == kind) {
             v.stopping = true;
         }
@@ -814,17 +833,17 @@ impl Output for MixerOutput {
     }
 
     fn set_gain(&mut self, kind: Kind, gain: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.kind == kind && !v.stopping) {
+        for v in self.mixer.st().voices.iter_mut().filter(|v| v.kind == kind && !v.stopping) {
             v.gain = gain;
         }
     }
 
     fn set_listener(&mut self, l: Listener) {
-        self.mixer.state.lock().unwrap().listener = l;
+        self.mixer.st().listener = l;
     }
 
     fn set_directional_records(&mut self, on: bool) {
-        self.mixer.state.lock().unwrap().directional_records = on;
+        self.mixer.st().directional_records = on;
     }
 
     fn play_record_at(&mut self, key: RecKey, v: NewVoice) {
@@ -861,7 +880,7 @@ impl Output for MixerOutput {
     }
 
     fn sfx_voices(&self) -> usize {
-        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
+        self.mixer.st().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
     }
 
     fn play_loop(&mut self, key: i32, v: NewVoice) {
@@ -884,29 +903,29 @@ impl Output for MixerOutput {
     }
 
     fn loop_playing(&self, key: i32) -> bool {
-        self.mixer.state.lock().unwrap().voices.iter().any(|v| v.key == Some(key) && !v.stopping)
+        self.mixer.st().voices.iter().any(|v| v.key == Some(key) && !v.stopping)
     }
 
     fn stop_loop(&mut self, key: i32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.stopping = true;
         }
     }
 
     fn set_loop_gain(&mut self, key: i32, gain: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.gain = gain;
         }
     }
 
     fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.pitch = pitch;
         }
     }
 
     fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             if let Some((p, _)) = v.spatial.as_mut() {
                 *p = pos;
             }
@@ -914,7 +933,7 @@ impl Output for MixerOutput {
     }
 
     fn pause_loops(&mut self, paused: bool) {
-        self.mixer.state.lock().unwrap().loops_paused = paused;
+        self.mixer.st().loops_paused = paused;
     }
 }
 
@@ -1599,4 +1618,35 @@ mod stream_tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_never_answers_gives_an_error_not_a_hang() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Mixer>, String>>();
+        let t = std::time::Instant::now();
+        let r = recv_open_answer(&rx, std::time::Duration::from_millis(100));
+        assert!(matches!(&r, Err(m) if m.contains("did not open")), "{:?}", r.map(|_| ()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        drop(tx);
+        assert!(matches!(recv_open_answer(&rx, std::time::Duration::from_secs(5)), Err(m) if m.contains("ended")));
+    }
+
+    #[test]
+    fn a_poisoned_mixer_state_is_still_usable() {
+        let m = Mixer::new(48_000);
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.state.lock().unwrap();
+            panic!("a panic in the callback");
+        })
+        .join();
+        assert!(m.state.is_poisoned());
+        let mut buf = vec![0.0f32; 64];
+        m.fill(&mut buf);
+        assert!(m.st().voices.is_empty());
+    }
 }
