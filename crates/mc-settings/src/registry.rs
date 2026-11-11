@@ -1172,7 +1172,7 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_jukebox_automation", BackportBuilding, "Jukebox Automation", "A playing jukebox gives redstone power, and hoppers and droppers load and unload it.")
         .integrated("bp-jukebox-automation")
         .at(U::Backports, "Building"),
-    bp("bp_hopper_bowl", BackportBuilding, "Hopper Bowl", "A hopper is a bowl, not a full block, for items and experience orbs: drops of mobs killed over a hopper stay in it and are taken instead of being pushed out through its sides.")
+    bp("bp_hopper_bowl", BackportBuilding, "Hopper Bowl", "A hopper is a bowl, not a full block: drops over it stay in it and are taken instead of being pushed out.")
         .integrated("bp-hopper-bowl")
         .at(U::Backports, "Building"),
     // (client only: every jukebox gets its own sound stream)

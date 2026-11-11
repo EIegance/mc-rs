@@ -90,7 +90,9 @@ fn the_squares_stay_inside_the_held_view() {
         let mut w = world(None);
         w.held_view = Some(view);
         w.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
-        let (tick_r, spawn_r) = (view.min(7), view.min(8));
+        // (the spawner's set is the squares of vanilla's radius 8 = the ticking radius 7 plus the edge ring: at a small view the inner part is the held
+        // area and the edge ring one more, which spawns nothing and loads nothing)
+        let (tick_r, spawn_r) = (view.min(7), (view + 1).min(8));
         assert_eq!(ticking(&w), square(0, 0, tick_r), "view {view}: random ticks");
         assert_eq!(spawn_chunks(&w), ((2 * spawn_r + 1) * (2 * spawn_r + 1)) as usize, "view {view}: spawner chunks");
         for (cx, cz) in [(view + 1, 0), (0, -view - 1), (view + 1, view + 1)] {

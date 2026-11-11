@@ -341,7 +341,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
 | `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
-| `bp_hopper_bowl` | Hopper Bowl | `on` | on / off | - | Next world | - | A hopper is a bowl, not a full block, for items and experience orbs: drops of mobs killed over a hopper stay in it and are taken instead of being pushed out through its sides. |
+| `bp_hopper_bowl` | Hopper Bowl | `on` | on / off | - | Next world | - | A hopper is a bowl, not a full block: drops over it stay in it and are taken instead of being pushed out. |
 | `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at once, each from its own place, instead of the newest stopping the others. |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |
 | `bp_post_mounts` | Buttons on Posts | `on` | on / off | - | Next world | - | Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs. |
