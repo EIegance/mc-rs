@@ -145,15 +145,44 @@ fn an_enderman_goes_to_the_opening_and_waits_facing_the_player_without_wandering
     assert!(searches <= 8, "it does not search every tick: {searches} searches in 450 ticks");
 }
 
-/// Vanilla goes to the node nearest in 3D, beside the tunnel's wall (3 blocks from the player, no way in), not to the opening.
+/// A ramp up to the tunnel's roof (steps of one block along x 5, z 5 to 3): its top is the node nearest the player in 3D, 3 blocks above them.
+fn add_ramp(w: &mut World) {
+    for (z, top) in [(5, FLOOR + 1), (4, FLOOR + 2), (3, FLOOR + 3)] {
+        for y in FLOOR + 1..=top {
+            w.set_block_with_metadata(5, y, z, 1, 0, 2);
+        }
+    }
+}
+
+fn mob_y(w: &World, id: u64) -> f64 {
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("the mob is gone") };
+    m.base.y
+}
+
+fn head_yaw(w: &World, id: u64) -> f32 {
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("the mob is gone") };
+    m.living.head_yaw
+}
+
+/// Vanilla goes to the node nearest in 3D: up the ramp onto the roof, above the player and out of their reach. With the extension the enderman
+/// waits at the mouth of the tunnel, which sees the player.
 #[test]
-fn without_the_extension_the_enderman_stands_beside_the_wall() {
-    let mut w = scene(None);
-    let pid = add_player(&mut w, 7.5, (FLOOR + 1) as f64, 0);
-    let eid = add_mob(&mut w, MobKind::Enderman, -1.5, Some(pid));
-    tick(&mut w, 150);
-    let (x, z, ..) = state(&w, eid);
-    assert!(z.abs() > 2.5, "vanilla: beside the wall, got ({x:.2}, {z:.2})");
+fn the_enderman_waits_at_the_mouth_not_on_the_roof() {
+    for dmd in [false, true] {
+        let mut w = scene(dmd.then(DmdConfig::default));
+        add_ramp(&mut w);
+        let pid = add_player(&mut w, 7.5, (FLOOR + 1) as f64, 0);
+        let eid = add_mob(&mut w, MobKind::Enderman, -1.5, Some(pid));
+        tick(&mut w, 250);
+        let (x, z, ..) = state(&w, eid);
+        let y = mob_y(&w, eid);
+        eprintln!("ramp dmd {dmd}: ({x:.2}, {y:.2}, {z:.2})");
+        if dmd {
+            assert!(y < FLOOR as f64 + 2.0 && (2.5..4.6).contains(&x) && (z - 0.5).abs() < 1.0, "the mouth: ({x:.2}, {y:.2}, {z:.2})");
+        } else {
+            assert!(y > FLOOR as f64 + 3.0, "vanilla: on the roof, got ({x:.2}, {y:.2}, {z:.2})");
+        }
+    }
 }
 
 #[test]
@@ -201,7 +230,8 @@ fn a_zombie_waits_under_the_pillar_facing_the_player() {
         let (x, z, yaw, target) = state(&w, zid);
         assert_eq!(target, Some(pid), "the zombie keeps the target");
         far = far.max((x + 11.5).hypot(z - 0.5));
-        worst = worst.max(facing_error(yaw, x, z, -11.5, 0.5).abs());
+        let _ = yaw;
+        worst = worst.max(facing_error(head_yaw(&w, zid), x, z, -11.5, 0.5).abs());
     }
     let searches = ai_searches(&w) - searches0;
     eprintln!("pillar: farthest {far:.2} facing {worst:.1} searches {searches}");
