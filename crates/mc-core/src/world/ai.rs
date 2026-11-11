@@ -178,6 +178,15 @@ impl LookControl {
     }
 }
 
+/// DMD-AI (`docs/extensions/dmd-ai-refresh/PLAN.md` 2.2): a search that does not reach its target ends at an approach point (see `dmd_approach`)
+/// instead of the node nearest in 3D. `sight` is how many candidate spots are checked for a clear line to the target; `goal` is the target's
+/// position (set by `find_path`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DmdSearch {
+    pub sight: u8,
+    pub goal: (f64, f64, f64),
+}
+
 /// A path node during a search (`PathNode`; 32 bytes: the hash is `node_hash(x, y, z)` and `to_target` is only needed while
 /// the weight is made).
 #[derive(Clone, Debug)]
@@ -901,7 +910,11 @@ impl World {
         };
         let mut record = None;
         let mut hit = None;
-        if self.path_memo.enabled {
+        // (DMD-AI: the approach point reads blocks along sight lines the memo does not track: such a search is never memoised)
+        if let Some(d) = self.path_dmd.as_mut() {
+            d.goal = (tx, ty, tz);
+        }
+        if self.path_memo.enabled && self.path_dmd.is_none() {
             match self.path_memo_probe(&key) {
                 Probe::Hit(p) => {
                     if self.path_memo.record_hits {
@@ -1000,11 +1013,50 @@ impl World {
                 }
             }
         }
+        if let Some(d) = self.path_dmd {
+            closest = self.dmd_approach(s, d, start, target);
+        }
         if closest == start {
             None
         } else {
             Some(Self::path_from(s, closest))
         }
+    }
+
+    /// DMD-AI approach point: of the nodes the search expanded, the one that scores best by horizontal distance + 2 x vertical distance to the
+    /// target (node-index order breaks ties); up to `sight` of the best ones, at least two blocks apart, are ray-traced body-high to the
+    /// target, and the first with a clear line wins (else the best by score). A 3-high mob thus waits at the mouth of a nook, not on its roof.
+    fn dmd_approach(&mut self, s: &Search, d: DmdSearch, start: usize, target: usize) -> usize {
+        let t = &s.nodes[target];
+        let (tx, ty, tz) = (t.x as f64 + 0.5, t.y as f64, t.z as f64 + 0.5);
+        let mut cands: Vec<(u64, u32)> = Vec::new();
+        for (i, n) in s.nodes.iter().enumerate() {
+            if n.visited || i == start {
+                let (dx, dz) = (n.x as f64 + 0.5 - tx, n.z as f64 + 0.5 - tz);
+                let score = (dx * dx + dz * dz).sqrt() + 2.0 * (n.y as f64 - ty).abs();
+                cands.push((score.to_bits(), i as u32));
+            }
+        }
+        // (a non-negative f64 orders like its bits)
+        cands.sort_unstable();
+        let Some(&(_, best)) = cands.first() else { return start };
+        let mut checked: Vec<usize> = Vec::new();
+        for &(_, i) in &cands {
+            if checked.len() >= d.sight as usize {
+                break;
+            }
+            let n = &s.nodes[i as usize];
+            if checked.iter().any(|&c| (s.nodes[c].x - n.x).abs() <= 2 && (s.nodes[c].z - n.z).abs() <= 2 && (s.nodes[c].y - n.y).abs() <= 2) {
+                continue;
+            }
+            checked.push(i as usize);
+            let from = (n.x as f64 + 0.5, n.y as f64 + 1.0, n.z as f64 + 0.5);
+            let to = (d.goal.0, d.goal.1 + 1.0, d.goal.2);
+            if self.ray_trace(from, to).is_none() {
+                return i as usize;
+            }
+        }
+        best as usize
     }
 
     /// `PathFinder.getNeighbors`: +z, -x, +x, -z, each within range of the target and not visited.
@@ -1059,7 +1111,7 @@ impl World {
     }
 
     /// `PathNavigation.canUpdatePath`.
-    fn nav_can_update(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
+    pub(super) fn nav_can_update(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
         e.on_ground || nav.can_swim && (l.in_water || self.is_in_lava(e))
     }
 

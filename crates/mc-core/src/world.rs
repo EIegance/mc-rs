@@ -106,6 +106,7 @@ mod enchanting;
 mod old_ai;
 pub mod dmd;
 mod dmd_parkour;
+mod dmd_pursuit;
 mod combat;
 mod protection;
 mod targets;
@@ -793,6 +794,8 @@ pub struct World {
     pub path_memo: ai::PathMemo,
     /// DEEP-HUNT: the node budget of the path searches a hunter makes (0 = unlimited, vanilla); set around them by `nav_find_path_entity`.
     pub(crate) path_budget: u32,
+    /// DMD-AI: the path searches made now use the approach-point mode (`dmd_approach` in `ai.rs`); `None` = vanilla. Set around them by `dmd_pursuit.rs`.
+    pub(crate) path_dmd: Option<ai::DmdSearch>,
     /// DEEP-HUNT: the mob whose AI tick is running hunts (its path searches reach further, see `deep_hunt.rs`).
     pub(crate) hunting: bool,
     /// DEEP-HUNT, DEEP-NO-PORTALS (server rows `deep-hunt`, `deep-no-portals`): [`DeepRules::OFF`] is vanilla; set through [`World::set_deep_rules`].
@@ -1237,6 +1240,7 @@ impl World {
             path_search: None,
             path_memo: Default::default(),
             path_budget: 0,
+            path_dmd: None,
             hunting: false,
             deep_rules: deep_hunt::DeepRules::OFF,
             push_fused: true,
