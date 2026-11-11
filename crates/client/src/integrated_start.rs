@@ -110,6 +110,7 @@ fn host_config(
         spectator_mode: ext.spectator_mode,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
+        craft_shift_grid: ext.craft_shift_into_grid,
         backports: crate::backport::current(),
         snow_golem_damage: ext.snow_golem_damage as i32,
         enchanting_rework,

@@ -985,7 +985,8 @@ pub static SETTINGS: &[Setting] = &[
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
-        .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla.")
+        .integrated("craft-shift-into-grid")
+        .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla (a server with it off ignores it).")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
         .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")

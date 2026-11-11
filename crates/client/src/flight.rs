@@ -665,10 +665,20 @@ pub fn packet_dumped(dir: char, id: u8, size: usize, dump: Option<String>) {
     packet_text(dir, id, size, dump.map_or_else(|| String::from("(not decoded)"), |d| humanize(&d)));
 }
 
+/// What a packet's line may say: the `MCRS|Voice` messages (id 250) carry group passwords and the session key of the voice link, so only their size is
+/// kept (a flight recorder file is what players attach to a bug report). Chat is left out where it is sent.
+pub(crate) fn redact_packet(id: u8, text: String) -> String {
+    if id == 250 && text.contains(mc_voice::control::CHANNEL) {
+        return String::from("(MCRS|Voice payload left out)");
+    }
+    text
+}
+
 fn packet_text(dir: char, id: u8, size: usize, text: String) {
     if !enabled() {
         return;
     }
+    let text = redact_packet(id, text);
     with(|f| {
         let (s, ms, t) = f.next();
         f.packets.push(s, ms, t, format_args!("{dir} id={id} size={size} {text}"));
@@ -1264,6 +1274,25 @@ pub fn start_watchdog(game_dir: PathBuf, crash: fn(&Path, String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Voice audit 2026-11-11 (3): a `MCRS|Voice` packet's dump (the Hello's key, a group's password) never reaches the recorder's lines, in either direction.
+    #[test]
+    fn voice_packets_are_logged_without_their_payload() {
+        use mc_net::packets::CustomPayload;
+        use mc_net::{JString, Packet};
+        let key = [0xABu8; 32];
+        let mut data = vec![0u8; 8];
+        data.extend_from_slice(&key);
+        data.extend_from_slice(b"hunter2");
+        let p = CustomPayload { channel: JString::from("MCRS|Voice"), size: data.len() as i32, data: Some(data) };
+        let line = redact_packet(p.id(), humanize(&p.dump()));
+        assert_eq!(line, "(MCRS|Voice payload left out)");
+        // another channel keeps its dump, and so does every other packet
+        let other = CustomPayload { channel: JString::from("MCRS|Ext"), size: 1, data: Some(vec![2]) };
+        let kept = redact_packet(other.id(), humanize(&other.dump()));
+        assert!(kept.contains("MCRS|Ext"), "{kept}");
+        assert_eq!(redact_packet(3, "MCRS|Voice".to_string()), "MCRS|Voice");
+    }
 
     /// The recorder is one global: the tests that start it run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());

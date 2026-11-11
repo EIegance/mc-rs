@@ -492,6 +492,8 @@ pub struct Net {
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
     pub modern_trapdoors: bool,
+    /// `craft-shift-into-grid` is on: a client that registers `MCRS|Ext` is told the grid shift-click is served (`ext_net`).
+    pub craft_shift_grid: bool,
     /// The backports in force ([`Server::set_backports`]): a client that registers `MCRS|Ext` is told the ones it predicts (`ext_net`).
     pub backports: mc_backports::Backports,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
@@ -671,6 +673,7 @@ impl Net {
             spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
+            craft_shift_grid: false,
             backports: mc_backports::Backports::none(),
             dmd_config: None,
             dmd_file: None,
@@ -1673,6 +1676,16 @@ impl Server {
             o.world.modern_trapdoors = on;
         }
         self.net().modern_trapdoors = on;
+    }
+
+    /// The extension `craft-shift-into-grid`: sets [`World::craft_shift_grid`] on the overworld, the Nether and the End, and whether clients are told.
+    /// False is vanilla (the button of the grid shift-click does nothing).
+    pub fn set_craft_shift_grid(&mut self, on: bool) {
+        self.world.craft_shift_grid = on;
+        for o in self.net().others.iter_mut() {
+            o.world.craft_shift_grid = on;
+        }
+        self.net().craft_shift_grid = on;
     }
 
     /// The backports (BP-1): sets [`World::backports`] on the overworld, the Nether and the End, the process-wide mushroom subtype switch, and what

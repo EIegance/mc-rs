@@ -457,6 +457,14 @@ pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool, backport
     w
 }
 
+/// What `Minecraft.setWorld(world)` does to the old world's leftovers when a respawn packet names another dimension: `soundEngine.playRecord(null)` and
+/// `soundEngine.stop()` (a music disc and the minecart's rolling loops end) and `ParticleManager.setWorld` (all four layers empty). A respawn in the same
+/// dimension never gets here.
+fn old_world_leaves(particles: &mut crate::particles::ParticleManager) {
+    crate::sound::world_changed();
+    particles.clear();
+}
+
 /// The world handed to `Game::new` for a login: empty (the chunks come as packets), seen from above the spawn point.
 pub fn loaded_world(info: &LoginInfo, atlas: Arc<Atlas>, colors: Arc<Colormaps>, ao: i32, fancy: bool) -> LoadedWorld {
     LoadedWorld {
@@ -2361,6 +2369,8 @@ impl Game {
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                     r.travelling = !crate::instant_travel::shows_screen(crate::instant_travel::enabled());
+                    // `Minecraft.setWorld`: a record and the looping sounds stop, the particle layers empty
+                    old_world_leaves(&mut self.particles);
                 }
                 // minecraft.respawnPlayer: `world.resetSpawnPoint()`, a new player (the server then puts it somewhere)
                 if let Some(w) = self.world.as_mut() {
@@ -3225,6 +3235,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// 1.6.4 `Minecraft.setWorld` (a respawn into another dimension): a music disc stops and the old dimension's particles go.
+    #[test]
+    fn a_dimension_change_stops_the_record_and_empties_the_particles() {
+        use crate::particles::{fx::Rnd, kinds, ParticleManager};
+        crate::sound::install_test_engine_with_record();
+        crate::sound::with(|e| e.play_record(Some("cat"), 1.0, 2.0, 3.0));
+        assert!(crate::sound::test_record_playing(), "the disc plays");
+        let mut pm = ParticleManager::new(1);
+        let (own, math) = (mc_jvm::JavaRandom::new(1), mc_jvm::JavaRandom::new(2));
+        pm.add(kinds::smoke(Rnd { own: &own, math: &math }, 1.0, 64.0, 1.0, 0.0, 0.0, 0.0, 1.0));
+        assert_eq!(pm.counts().iter().sum::<usize>(), 1);
+        old_world_leaves(&mut pm);
+        assert!(!crate::sound::test_record_playing(), "the disc ends with the old world");
+        assert_eq!(pm.counts(), [0; 4]);
+        // (nothing playing, nothing in the layers: it is a no-op and does not crash)
+        old_world_leaves(&mut pm);
+    }
 
     /// D232 (play-test 2: "in the End, block breaks and places are not shown until a server restart"): the world made for a dimension of a
     /// respawn packet follows the changes its block packets make, as the first world does - without it they were stored and never meshed.

@@ -512,6 +512,14 @@ impl Ctx {
         }
     }
 
+    /// A new connection or none: the shared skins of the old server's players (and their textures) go; names are not unique across servers.
+    pub fn clear_remote_skins(&mut self) {
+        for key in self.remote_skins.clear() {
+            self.textures.remove(key);
+        }
+        self.skin_inbox.get_mut().clear();
+    }
+
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
     /// "missing" checkerboard.
     pub fn bind(&mut self, path: &str) {
@@ -1343,11 +1351,7 @@ impl App {
                 self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
             }
             Action::QuitWorld => {
-                sound::world_changed();
-                if let Some(c) = self.ctx.as_ref() {
-                    c.stats.borrow_mut().store.leave();
-                    crate::inv_sort::store::set_scope(None);
-                }
+                self.end_world_session();
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
                 self.stop_integrated();
@@ -1390,6 +1394,7 @@ impl App {
             }
             st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
         }
+        ctx.clear_remote_skins();
         ctx.in_world = true;
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
@@ -1415,13 +1420,24 @@ impl App {
         self.init_top();
     }
 
-    /// `minecraft.setWorld(null)` for a game that ended by itself.
-    fn leave_world(&mut self) {
+    /// What every way out of a world shares (`leave_world`, "Save and Quit"): sounds stop, the stats record and the sort scope close, and the voice session
+    /// ends with the microphone (it must not stay open on the title screen).
+    fn end_world_session(&mut self) {
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
             crate::inv_sort::store::set_scope(None);
         }
+        voice::end_session();
+        client_light::release();
+        if let Some(c) = self.ctx.as_mut() {
+            c.clear_remote_skins();
+        }
+    }
+
+    /// `minecraft.setWorld(null)` for a game that ended by itself.
+    fn leave_world(&mut self) {
+        self.end_world_session();
         self.game = None;
         self.stop_integrated();
         if let Some(ctx) = self.ctx.as_mut() {
@@ -2815,6 +2831,8 @@ impl App {
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
             frame_log::count("#hidden", 1);
+            // (a push-to-talk key held while the window was hidden is never reported released: the microphone closes)
+            voice::release_keys();
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
@@ -4999,6 +5017,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.has_focus = false;
+                // (a key held when the focus went is never reported released: push-to-talk must not stay on)
+                voice::release_keys();
                 if self.no_focus {
                     // a background test window gives the cursor back at once
                     self.set_grab(false);
