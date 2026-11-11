@@ -713,6 +713,11 @@ impl World {
                     if id <= 0 {
                         continue;
                     }
+                    // a wither rose (`bp_wither_rose`; modern gives it a damage path type that mobs avoid): a cell with one in it is blocked like a fence is (-3: no
+                    // stepping up onto it either, which would send the mob through the plant)
+                    if id == 204 && self.backports.is(mc_backports::Feature::WitherRose) {
+                        return -3;
+                    }
                     match scan_class(id) {
                         SCAN_PASS => continue,
                         SCAN_STOP => return 0,
@@ -1479,6 +1484,8 @@ mod path_ref;
 mod sp12_tests;
 #[cfg(test)]
 mod path_memo_tests;
+#[cfg(test)]
+mod bp_rose_tests;
 #[cfg(test)]
 mod path_memo_deep_tests;
 #[cfg(test)]
