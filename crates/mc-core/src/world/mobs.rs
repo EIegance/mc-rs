@@ -1861,7 +1861,7 @@ impl World {
     /// `BatEntity.serverTickAi` after the mob's.
     fn bat_server_tick_ai(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: &mut bool, hang: &mut Option<(i32, i32, i32)>) {
         if *roosting {
-            let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None };
+            let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0, except: None };
             if !self.is_solid_block(floor_d(e.x), self.path_trunc(e.y) + 1, floor_d(e.z)) {
                 *roosting = false;
                 self.entity_notify(takeoff);
