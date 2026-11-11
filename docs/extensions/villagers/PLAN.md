@@ -469,3 +469,10 @@ interaction; raids (backport, later).
 - Consul UI (WP-D): village overview (happiness H, population, mourning, size price multiplier, guard morale), villager list with needs (ticks/crosses + hints, days to next level / decay), rename village (name shown on entering, in the UI, on maps), manage governors (add/remove by player name).
 - Data (WP-0/C): `VoxVillage { name, governors: Vec<String>, town_hall: Option<BlockPos> }` in mcrs_villages.dat; network messages VillageInfo / VillageEdit (WP-0 codec, WP-D UI, WP-C server handling with the permission check).
 - Later: village banner designer.
+
+### 6.1 Update (user, 2026-11-11): Ledger, members, kings, kingdoms
+- The town hall block is named **Ledger**.
+- Members: any player joins a village at its Ledger. The first claimer is **King**; Kings can add/remove other players as King. Kings edit (rename, manage Kings and members); members and strangers can view.
+- Prices: non-members (strangers) pay **+50 %** on top of the size curve; a village with no Ledger treats everyone as a stranger. (Supersedes "same prices for everyone".)
+- A player can be a member of any number of villages. Villages can be grouped into one **Kingdom/Empire** (a name, its villages, its Kings); a village shows "Village name, Kingdom name". Alpha 1: data + Ledger UI to create/join a kingdom by name; alpha 2: kingdom-wide view.
+- Data: `VoxVillage { name, kingdom: Option<KingdomId>, kings: Vec<String>, members: Vec<String>, ledger: Option<BlockPos> }`, `Kingdom { id, name, kings: Vec<String> }` in mcrs_villages.dat (versioned).
