@@ -615,6 +615,12 @@ mod real {
             info.present_mode.map_or(String::new(), |m| format!(", present mode {m:?}, {} images", info.image_count)),
             if options.validation { ", validation on" } else { "" },
         );
+        // GPU-MICROBENCH (MB-2): the one-time test of the card, before the first frame and before anything else owns the queue (the terrain and the emulator
+        // come below). `MC_GPU_BENCH=0` skips it; a start with a complete entry in gpu-profile.txt does no GPU work.
+        {
+            let monitor = window.current_monitor().or_else(|| window.primary_monitor()).map(|m| (m.size().width, m.size().height)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((info.extent.0.max(1), info.extent.1.max(1)));
+            crate::gpu_bench::start_on_device(renderer.device(), monitor);
+        }
         let mut renderer = renderer;
         // `MC_VK_CLEAR=rrggbb`: clear to this colour whatever the game asks for, so a test can tell the drawn pixels from the clear
         if let Some(c) = std::env::var("MC_VK_CLEAR").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {

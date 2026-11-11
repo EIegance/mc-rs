@@ -32,6 +32,12 @@ mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod lod_cfg;
+mod gpu_bench;
+mod gpu_bench_screen;
+#[cfg(feature = "vulkan")]
+mod gpu_bench_vk;
+#[cfg(test)]
+mod gpu_bench_tests;
 mod lod_client;
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 mod lod_remote;
