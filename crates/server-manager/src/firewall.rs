@@ -189,7 +189,9 @@ pub fn netsh_command_line(exe: &str) -> String {
 /// The PowerShell that runs [`netsh_command_line`] elevated (UAC) and exits with its exit code; 1223-style cancel gives a failure.
 pub fn elevate_script(exe: &str) -> String {
     format!(
-        "try {{ $p = Start-Process -FilePath cmd.exe -ArgumentList {} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        "try {{ $p = Start-Process -FilePath {} -ArgumentList {} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        // (absolute path: a planted cmd.exe in the current folder must not run elevated; update audit 2026-11-11)
+        ps_quote(&mc_update::sysutil::system_tool("cmd.exe").to_string_lossy()),
         ps_quote(&format!("/c {}", netsh_command_line(exe)))
     )
 }
@@ -212,7 +214,7 @@ pub fn encode_command(script: &str) -> String {
 #[cfg(windows)]
 fn powershell(script: &str) -> Result<(i32, String), String> {
     use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(mc_update::sysutil::powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encode_command(script)])
         .creation_flags(0x0800_0000)
         .output()
@@ -439,7 +441,7 @@ mod tests {
     #[test]
     fn elevated_script_runs_cmd_as_admin_and_quotes_apostrophes() {
         let s = elevate_script(r"C:\Bob's Games\mc_serve.exe");
-        assert!(s.contains("-Verb RunAs") && s.contains("-Wait") && s.contains("-FilePath cmd.exe"));
+        assert!(s.contains("-Verb RunAs") && s.contains("-Wait") && s.contains("-FilePath '") && s.to_ascii_lowercase().contains("cmd.exe' -ArgumentList") && !s.contains("-FilePath cmd.exe"));
         assert!(s.contains("Bob''s Games"), "{s}");
         assert!(s.contains("catch { exit 1223 }"));
         let q = query_script(r"C:\Bob's\mc_serve.exe");
