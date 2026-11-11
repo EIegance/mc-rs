@@ -582,6 +582,12 @@ impl Menu<'_> {
         true
     }
 
+    /// `bp_dupe_guards`: a double-click collect (mode 6) leaves an anvil's or a trader's result alone. `remove` hands the whole result over but the cursor
+    /// is credited `n` only (as in vanilla, `decrStackSize` of the result inventory), so the rest of the stack vanished and the inputs were spent.
+    fn collect_skips_whole_result(&self, slot: usize) -> bool {
+        (self.is_anvil_result(slot) || (self.is_trade_slot(slot) && slot == 2)) && self.world.as_ref().is_some_and(|w| w.backports.is(mc_backports::Feature::DupeGuards))
+    }
+
     /// The slots as the listener would see them now (`updateListeners()` inside the menu).
     fn push_anvil_update(&mut self) {
         let slots = (0..self.menu.slots()).map(|s| self.get(s).cloned()).collect();
@@ -1871,6 +1877,7 @@ impl Menu<'_> {
                             && self.can_drag_into(Some(s), Some(&cur), true)
                             && !self.is_result(s)
                             && !self.is_cutter_result(s)
+                            && !self.collect_skips_whole_result(s)
                             && self.can_pick_up(s)
                             && (pass != 0 || self.get(s).unwrap().size != self.get(s).unwrap().max_size());
                         if ok {

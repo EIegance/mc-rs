@@ -160,6 +160,58 @@ fn a_menu_opened_over_a_stonecutter_gives_its_input_back() {
     assert_eq!(with_player(&mut server, idx, |p| p.inventory.cursor.as_ref().map(|s| s.size)), Some(3), "the cursor stays, as in vanilla");
 }
 
+/// An anvil menu holding a ready result of 5 sticks (cost 1 level, the player has 5), the cursor 62 sticks; a double-click collect (mode 6) on an
+/// empty inventory slot. Returns the cursor size and the result slot size afterwards.
+fn collect_over_anvil_result(guards: bool) -> (i32, Option<i32>) {
+    const STICK: i32 = 280;
+    let mut server = server();
+    server.with_net(|_n, w| {
+        if guards {
+            w.backports = mc_backports::Backports::none().with(mc_backports::Feature::DupeGuards, true);
+        }
+    });
+    let idx = server.login("dupe");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
+    let at = (px + 3, py, pz);
+    let tick = server.net().ticks + 1;
+    server.world_edit_at(tick, |w| {
+        w.set_block_with_metadata(at.0, at.1, at.2, 145, 0, 3);
+    });
+    server.tick();
+    server.with_net(|n, w| n.open_anvil(w, idx, at));
+    server.tick();
+    with_player(&mut server, idx, |p| {
+        p.xp_level = 5;
+        p.inventory.cursor = Some(ItemStack::new(STICK, 62, 0));
+        let m = p.open_menu.as_mut().expect("the anvil menu");
+        m.grid[2] = Some(ItemStack::new(STICK, 5, 0));
+        m.anvil.repair_cost = 1;
+    });
+    let menu_id = server.net().players[idx].open_id;
+    let tick = server.net().ticks + 1;
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 3, clickData: 0, interactionId: 1, item: None, action: 6 }));
+    server.tick();
+    with_player(&mut server, idx, |p| (p.inventory.cursor.as_ref().map_or(0, |s| s.size), p.open_menu.as_ref().and_then(|m| m.grid[2].as_ref()).map(|s| s.size)))
+}
+
+#[test]
+fn a_double_click_collect_leaves_an_anvil_result_alone_with_the_guard() {
+    let (cursor, result) = collect_over_anvil_result(true);
+    assert_eq!(cursor, 62);
+    assert_eq!(result, Some(5));
+}
+
+/// Vanilla's loss stays with the guard off: the cursor is topped up by 2 and the other 3 sticks of the result vanish.
+#[test]
+fn a_double_click_collect_over_an_anvil_result_is_vanilla_with_the_guard_off() {
+    let (cursor, result) = collect_over_anvil_result(false);
+    assert_eq!(cursor, 64);
+    assert_eq!(result, None);
+}
+
 const IRON_HORSE_ARMOR: i32 = 417;
 
 /// A chest minecart with 30 coal in slot 0 next to the player, its menu open; `guards`: `bp_dupe_guards`.
