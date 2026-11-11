@@ -130,3 +130,16 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `addEntity` answers false for a chunk that is not loaded: a silverfish made there is dropped (it used to panic).
+    #[test]
+    fn a_silverfish_in_an_unloaded_chunk_is_dropped() {
+        let mut w = World::new(true);
+        w.infested_on_broken(1000, 64, 1000);
+        assert_eq!(w.entities().count(), 0);
+    }
+}
