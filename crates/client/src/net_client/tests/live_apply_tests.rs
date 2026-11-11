@@ -73,7 +73,7 @@ fn the_far_ring_is_served_by_what_the_join_registered_not_by_the_option_now() {
 fn voice_switched_on_in_the_session_registers_late_and_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut server, pipe, mut remote, mut world) = open(tmp.path());
-    let _ = server.host.server.net().start_voice("127.0.0.1", 0, &mc_server::voice_net::VoiceConfig { enabled: true, ..Default::default() });
+    server.host.server.net().start_voice("127.0.0.1", 0, &mc_server::voice_net::VoiceConfig { enabled: true, ..Default::default() }).expect("the voice relay starts");
     for _ in 0..3 {
         server.step();
         remote.tick(&mut world);
@@ -91,9 +91,11 @@ fn voice_switched_on_in_the_session_registers_late_and_once() {
     // on: the server answers the REGISTER with its Hello
     remote.voice_late_register(true);
     assert!(remote.voice_registered);
-    server.step();
-    server.step();
-    assert!(contains(&pipe.recv_all().concat(), &voice), "the Hello of the voice session came back");
+    for _ in 0..4 {
+        server.step();
+    }
+    let frames = pipe.recv_all();
+    assert!(contains(&frames.concat(), &voice), "the Hello of the voice session came back: {} frames, ids {:?}", frames.len(), frames.iter().map(|f| f.first().copied()).collect::<Vec<_>>());
 
     // once: a second call writes nothing
     remote.voice_late_register(true);
