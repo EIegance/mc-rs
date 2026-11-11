@@ -159,6 +159,6 @@ mod tests {
     /// The same bits on Linux and Windows, debug and release: if this fails on one platform the generators are no longer portable.
     #[test]
     fn canary_digest_is_pinned() {
-        assert_eq!(canary_digest(), 0, "pin: copy the value from this message (first run only)");
+        assert_eq!(canary_digest(), 9_840_661_232_782_537_017, "det_math output changed: the generators are no longer portable");
     }
 }

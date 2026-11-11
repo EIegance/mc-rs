@@ -5,7 +5,7 @@
 //! - `worldgen_digest_is_pinned` (always on): compares a subset with `tests/data/worldgen_digest.txt`, compiled in so the cross-built Windows
 //!   test exe checks it too. Rewrite the file after an intended change of output (which also needs an `ENGINE_VERSION` bump):
 //!   `WORLDGEN_DIGEST_BLESS=1` on a Linux run.
-//! - `worldgen_digest_print` (`--ignored --nocapture`): the wide matrix (8 seeds, every config, far spots and the 30M border); diff the lines of two machines.
+//! - `worldgen_digest_print` (`DET_PRINT=1`, `--nocapture`): the wide matrix (8 seeds, every config, far spots and the 30M border); diff the lines of two machines.
 //!
 //! Cross-built Windows run (the PC runs only the prebuilt exe, never cargo): see `tools/scripts/det_check.py`.
 
@@ -95,6 +95,9 @@ fn worldgen_digest_is_pinned() {
         text.push('\n');
     }
     if std::env::var_os("WORLDGEN_DIGEST_BLESS").is_some() {
+        // (the file is written on the machine that runs the test, which is a VM snapshot: the text is printed between the markers too)
+        println!("-----BEGIN DIGEST-----
+{text}-----END DIGEST-----");
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/worldgen_digest.txt"), &text).unwrap();
         return;
     }
@@ -108,8 +111,10 @@ fn worldgen_digest_is_pinned() {
 }
 
 #[test]
-#[ignore]
 fn worldgen_digest_print() {
+    if std::env::var_os("DET_PRINT").is_none() {
+        return; // the wide matrix is a report: `DET_PRINT=1 cargo test --release --test worldgen_digest -- --nocapture`
+    }
     let seeds = [0, 1, -1, 12345, i64::MIN, 0x5DEE_CE66_D1A4_F81B, -7_046_029_254_386_353_131, 424_242];
     let spots: [Spot; 4] = [("origin", 0, 0, 6), ("farne", 1250, -1250, 3), ("farsw", -1250, 1250, 3), ("border", 1_874_990, 1_874_990, 3)];
     for l in canaries() {

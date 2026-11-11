@@ -15,6 +15,7 @@ Prints `DET OK` (every digest line equal, pinned and frozen tests pass on Window
 the `canary det_math` line and every config line must be equal.
 """
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,7 +48,7 @@ for n in {" ".join(TESTS)}; do
   cp "$e" "$out/$n.exe"
 done
 cp "$(ls -t "$t"/{TARGET}/release/deps/mc_jvm-*.exe 2>/dev/null | head -1)" "$out/mc_jvm.exe" 2>/dev/null || true
-cargo test --release -p mc-core --test worldgen_digest --target-dir "$t" -- --include-ignored --nocapture 2>&1 | tee "$out/linux-run.txt" | tail -8
+DET_PRINT=1 cargo test --release -p mc-core --test worldgen_digest --target-dir "$t" -- --nocapture 2>&1 | tee "$out/linux-run.txt" | tail -8
 grep -E '^(canary|[a-z0-9.+-]+ -?[0-9]+ [a-z]+ [0-9a-f]{{16}})' "$out/linux-run.txt" | sort > "$out/linux.txt"
 (cd "$out" && sha256sum *.exe > SHA256SUMS)
 echo "[det] OK"
@@ -76,8 +77,8 @@ def main(argv):
                 return 1
     # the Windows side: only the prebuilt test executables
     win = []
-    for args, name in (([ "--ignored", "--nocapture", "worldgen_digest_print"], "digest_print"), (["worldgen_digest_is_pinned"], "pinned")):
-        r = subprocess.run([str(out / "worldgen_digest.exe"), *args], capture_output=True, text=True, timeout=3600)
+    for args, name in ((["--nocapture", "worldgen_digest_print"], "digest_print"), (["worldgen_digest_is_pinned"], "pinned")):
+        r = subprocess.run([str(out / "worldgen_digest.exe"), *args], capture_output=True, text=True, timeout=3600, env={**os.environ, "DET_PRINT": "1"})
         (out / f"windows-{name}.txt").write_text(r.stdout + r.stderr, encoding="utf-8")
         print(f"[det] windows worldgen_digest {name}: exit {r.returncode}")
         if name == "digest_print":
