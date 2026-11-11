@@ -126,7 +126,7 @@ impl World {
 
     /// A search of the old AI in the approach mode, with the bookkeeping of the cadence.
     pub(super) fn dmd_old_search(&mut self, e: &EntityBase, l: &LivingBase, st: &mut DmdMobState, cfg: AiCfg, t: u64, range: f32) -> Option<Path> {
-        let Some((tx, ty, tz, _, min_y, _)) = self.target_body(t) else { return None };
+        let (tx, ty, tz, _, min_y, _) = self.target_body(t)?;
         self.dmd_search_on(cfg, range);
         let p = self.old_path_to_entity_range(e, l, t, range);
         self.dmd_search_off();

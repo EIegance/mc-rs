@@ -141,3 +141,12 @@ touch DMD state but not the same files (mobs.rs vs old_ai.rs) and can run in par
 - D3: enderman: vanilla teleport rules only (approach and wait at the opening).
 - D4: not asked; recommendation stands.
 - D5: skeleton strafing from level 20.
+
+## Built (2026-11-11, agent dmdai: AI-1 + AI-2 core + AI-3 + AI-4 + memory of AI-5, new AI only)
+
+Keys `ai.enabled`, `ai.unlock-level` (0), `ai.node-budget-factor` (16), `ai.approach-sight-checks` (8), `ai.hold-repath-ticks` (20),
+`ai.memory-ticks` (100). Code: `world/dmd_pursuit.rs` (cadence, hold, aim point, wrappers), `ai.rs dmd_approach` (approach point; a DMD search
+is never memoised: it reads sight lines the memo does not track), hooks in `old_ai.rs old_ai_tick`, `mobs.rs` (melee / ranged tick, melee
+canStart / shouldContinue / start), `targets.rs` (memory window). Not built: fire / water / gate costs and wither-rose / cactus blocking,
+spider direct chase, old-AI memory and give-up, investigate, strafing, blink, breach. Sight for the approach point is a body-high ray (feet + 1)
+from the candidate to the target, not eye to eye: a 3-high mob's eyes are above a 2-high tunnel's roof line.
