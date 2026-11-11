@@ -1949,6 +1949,13 @@ impl App {
                 if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
                     self.ctx.as_mut().unwrap().reload_resources();
                 }
+                // the vanilla F3 combinations (`Minecraft.tick`): H, F, P, A
+                if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
+                    let shift = self.ctx.as_ref().unwrap().keys_down.contains(&42) || self.ctx.as_ref().unwrap().keys_down.contains(&54);
+                    if let Some(combo) = hotkeys::f3_combo(code, shift, backport::modern_f3()) {
+                        self.vanilla_f3_combo(combo);
+                    }
+                }
                 // F3 + G / H / A of the modern debug screen (`bp_modern_f3`): chunk borders, advanced tooltips, reload chunks
                 if let Some(sc) = modern_f3::Shortcut::of_key(code) {
                     if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) && backport::modern_f3() {
@@ -2654,6 +2661,28 @@ impl App {
     }
 
     /// F3 + G, H or A with the modern debug screen on. The F3 press that began the combination is taken back (the screen keeps its state).
+    /// One of the vanilla F3 combinations (`hotkeys::f3_combo`).
+    fn vanilla_f3_combo(&mut self, combo: hotkeys::F3Combo) {
+        use hotkeys::F3Combo;
+        let ctx = self.ctx.as_mut().unwrap();
+        match combo {
+            F3Combo::AdvancedTooltips => {
+                ctx.options.advanced_item_tooltips = !ctx.options.advanced_item_tooltips;
+                ctx.options.save();
+            }
+            F3Combo::RenderDistance { back } => ctx.options.cycle(options::Opt::RenderDistance, if back { -1 } else { 1 }),
+            F3Combo::PauseOnUnfocus => {
+                ctx.options.pause_on_lost_focus = !ctx.options.pause_on_lost_focus;
+                ctx.options.save();
+            }
+            F3Combo::ReloadRenderer => {
+                if let Some(g) = self.game.as_mut() {
+                    g.reload_chunks(ctx);
+                }
+            }
+        }
+    }
+
     fn modern_f3_shortcut(&mut self, sc: modern_f3::Shortcut) {
         use modern_f3::Shortcut;
         let ctx = self.ctx.as_mut().unwrap();
