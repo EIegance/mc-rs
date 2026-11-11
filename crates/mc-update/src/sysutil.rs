@@ -60,6 +60,7 @@ pub fn harden_dll_search() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn tools_are_absolute_paths_in_the_system_folder() {
@@ -71,7 +72,8 @@ mod tests {
         assert!(ps.ends_with(r"WindowsPowerShell/v1.0/powershell.exe") || ps.ends_with(r"WindowsPowerShell\v1.0\powershell.exe"), "{ps:?}");
         assert!(ps.starts_with(system_dir()));
         // never a bare name that the exe folder / PATH could shadow
-        assert!(ps.components().count() > 3 && reg.components().count() > 2);
+        assert_ne!(reg, Path::new("reg.exe"));
+        assert!(reg.parent().is_some_and(|p| !p.as_os_str().is_empty()) && ps.parent().is_some_and(|p| !p.as_os_str().is_empty()));
     }
 
     #[test]

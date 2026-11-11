@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn elevated_script_runs_cmd_as_admin_and_quotes_apostrophes() {
         let s = elevate_script(r"C:\Bob's Games\mc_serve.exe");
-        assert!(s.contains("-Verb RunAs") && s.contains("-Wait") && s.contains("-FilePath '") && s.to_ascii_lowercase().contains("cmd.exe' -ArgumentList") && !s.contains("-FilePath cmd.exe"));
+        assert!(s.contains("-Verb RunAs") && s.contains("-Wait") && s.contains("-FilePath '") && s.to_ascii_lowercase().contains("cmd.exe' -argumentlist") && !s.contains("-FilePath cmd.exe"));
         assert!(s.contains("Bob''s Games"), "{s}");
         assert!(s.contains("catch { exit 1223 }"));
         let q = query_script(r"C:\Bob's\mc_serve.exe");

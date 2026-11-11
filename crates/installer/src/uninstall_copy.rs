@@ -112,9 +112,9 @@ mod tests {
 
     #[test]
     fn a_copy_is_recognised_and_deleted_with_its_folder() {
-        assert!(is_copy(Path::new(r"C:\Windows\Temp\mc-rs-uninstall-0a\uninstall.exe")));
-        assert!(is_copy(Path::new(r"C:\Users\x\AppData\Local\Temp\mc-rs-uninstall-0a.exe")));
-        assert!(!is_copy(Path::new(r"C:\Program Files\Minecraft 1.6.4 RS\uninstall.exe")));
+        assert!(is_copy(Path::new("C:/Windows/Temp/mc-rs-uninstall-0a/uninstall.exe")));
+        assert!(is_copy(Path::new("C:/Users/x/AppData/Local/Temp/mc-rs-uninstall-0a.exe")));
+        assert!(!is_copy(Path::new("C:/Program Files/Minecraft 1.6.4 RS/uninstall.exe")));
         let c = delete_command(Path::new("W/Temp/mc-rs-uninstall-0a/uninstall.exe"));
         assert!(c.contains("del /f /q") && c.contains("& rd \"W/Temp/mc-rs-uninstall-0a\""), "{c}");
         assert!(!delete_command(Path::new("U/Temp/mc-rs-uninstall-0a.exe")).contains("rd "));
