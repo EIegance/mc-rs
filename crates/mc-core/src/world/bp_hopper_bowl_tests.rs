@@ -5,6 +5,7 @@ use super::*;
 use crate::chunk::Chunk;
 use crate::entity::{Entity, EntityBase};
 use crate::item::ItemStack;
+use crate::math_helper::floor_d;
 use mc_backports::{Backports, Feature};
 
 const STONE: i32 = 1;
