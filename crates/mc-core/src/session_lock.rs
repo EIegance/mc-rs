@@ -1,0 +1,199 @@
+//! SAVE-AUDIT 3: `session.lock`, enforced as vanilla 1.6.4 does (`AlphaWorldStorage`): opening a world writes the start time (8 bytes, big
+//! endian) into the file; before each save the file is read back and, when it holds another start time, another process opened the same
+//! world later: the newest owner wins and this one stops saving ("The save is being accessed from another location, aborting"), so two
+//! processes cannot rewrite each other's region files. The tools (`worldgen_upgrade::world_in_use`) read the file's age: [`touch`] only
+//! refreshes the modification time (the content is the owner's token), [`release`] backdates it at a clean close.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// The vanilla `SessionLockException` message.
+pub const LOST_MESSAGE: &str = "The save is being accessed from another location, aborting";
+
+/// The worlds this process has open: folder -> the start time it wrote.
+static OWNED: Mutex<Vec<(PathBuf, i64)>> = Mutex::new(Vec::new());
+/// Folders whose "lost" message was printed already (once per world).
+static REPORTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn owned() -> std::sync::MutexGuard<'static, Vec<(PathBuf, i64)>> {
+    OWNED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The start time in the folder's `session.lock`: `None` when the file is missing, short or unreadable (not a sign of another owner).
+pub fn read_token(world: &Path) -> Option<i64> {
+    let bytes = std::fs::read(world.join("session.lock")).ok()?;
+    let b: [u8; 8] = bytes.get(..8)?.try_into().ok()?;
+    Some(i64::from_be_bytes(b))
+}
+
+/// What opening a world found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// No (or an old, released) lock.
+    Free,
+    /// Another process touched the lock within [`crate::worldgen_upgrade::FRESH_LOCK`]: it probably still has the world open and stops saving now.
+    InUse,
+}
+
+/// `AlphaWorldStorage`'s constructor: this process becomes the owner (the newest start time wins). The start time is never the one the
+/// file holds, so a reopen in the same millisecond is still a new owner. Returns what was found and the start time written (the owner
+/// keeps it for [`check_token`]).
+pub fn acquire(world: &Path) -> (Found, i64) {
+    let found = match crate::worldgen_upgrade::world_in_use(world, SystemTime::now()) {
+        Some(_) if read_token(world).is_some() && !is_ours(world) => Found::InUse,
+        _ => Found::Free,
+    };
+    let mut token = now_ms();
+    if read_token(world) == Some(token) {
+        token += 1;
+    }
+    if let Err(e) = crate::atomic_io::write_atomic(&world.join("session.lock"), &token.to_be_bytes()) {
+        eprintln!("Failed to write session.lock in {}: {e}", world.display());
+    }
+    let mut o = owned();
+    o.retain(|(d, _)| d != world);
+    o.push((world.to_path_buf(), token));
+    REPORTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != world);
+    (found, token)
+}
+
+/// `checkSessionLock` for the owner that got `token` from [`acquire`] (two owners in one process tell themselves apart by it).
+pub fn check_token(world: &Path, token: i64) -> Result<(), String> {
+    match read_token(world) {
+        Some(t) if t != token => Err(LOST_MESSAGE.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn is_ours(world: &Path) -> bool {
+    let t = read_token(world);
+    owned().iter().any(|(d, tok)| d == world && Some(*tok) == t)
+}
+
+/// `checkSessionLock`: `Err(message)` when another process took the world after this one opened it. A world this process never
+/// opened through [`acquire`] is not checked.
+pub fn check(world: &Path) -> Result<(), String> {
+    let mine = owned().iter().find(|(d, _)| d == world).map(|(_, t)| *t);
+    let Some(mine) = mine else { return Ok(()) };
+    match read_token(world) {
+        Some(t) if t != mine => Err(LOST_MESSAGE.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// [`check`] for a file of the world (a region file, a player file): the registered world folder above it, up to four levels
+/// (`region/r.0.0.mca`, `DIM-1/region/..`, `players/NAME.dat`). Prints the message once per world.
+pub fn guard_file(path: &Path) -> std::io::Result<()> {
+    let world = {
+        let o = owned();
+        if o.is_empty() {
+            return Ok(());
+        }
+        path.ancestors().skip(1).take(4).find(|a| o.iter().any(|(d, _)| d == a)).map(Path::to_path_buf)
+    };
+    let Some(world) = world else { return Ok(()) };
+    check(&world).map_err(|m| {
+        let mut rep = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+        if !rep.contains(&world) {
+            rep.push(world.clone());
+            eprintln!("{m} ({}: nothing more is written to this world by this process)", world.display());
+        }
+        std::io::Error::other(m)
+    })
+}
+
+/// A world is open and was saved: refresh the file's modification time (what `world_in_use` looks at) without touching its content.
+/// Creates the file when it is missing (a world that did not go through [`acquire`]).
+pub fn touch(world: &Path) {
+    let lock = world.join("session.lock");
+    if !lock.exists() {
+        let _ = crate::atomic_io::write_atomic(&lock, &now_ms().to_be_bytes());
+        return;
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&lock) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+}
+
+/// The world was closed cleanly: backdate the file so the next tool need not wait out the fresh-lock age, and give the world up. The
+/// file of a newer owner is left alone.
+pub fn release(world: &Path) {
+    let lost = check(world).is_err();
+    owned().retain(|(d, _)| d != world);
+    if lost {
+        return;
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(world.join("session.lock")) {
+        let _ = f.set_modified(SystemTime::UNIX_EPOCH);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mcrs-session-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("region")).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_newest_owner_wins_and_the_old_one_is_refused() {
+        let w = temp("newest");
+        assert_eq!(acquire(&w).0, Found::Free);
+        assert!(check(&w).is_ok());
+        assert!(guard_file(&w.join("region").join("r.0.0.mca")).is_ok());
+        // another process opens the world later: it writes its own start time
+        let mine = read_token(&w).unwrap();
+        std::fs::write(w.join("session.lock"), (mine + 5).to_be_bytes()).unwrap();
+        assert_eq!(check(&w).unwrap_err(), LOST_MESSAGE);
+        assert!(guard_file(&w.join("region").join("r.0.0.mca")).is_err(), "no region file is written by the old owner");
+        assert!(guard_file(&w.join("DIM-1").join("region").join("r.0.0.mca")).is_err());
+        // releasing must not backdate the newer owner's lock
+        release(&w);
+        let age = std::fs::metadata(w.join("session.lock")).unwrap().modified().unwrap();
+        assert!(age > SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3600), "the newer owner's lock was left alone");
+        assert!(check(&w).is_ok(), "a released world is not checked");
+        let _ = std::fs::remove_dir_all(&w);
+    }
+
+    #[test]
+    fn touch_keeps_the_owner_and_a_second_open_in_the_same_millisecond_is_a_new_owner() {
+        let w = temp("touch");
+        acquire(&w);
+        let t1 = read_token(&w).unwrap();
+        touch(&w);
+        assert_eq!(read_token(&w), Some(t1), "the save refreshes the age, not the content");
+        assert!(check(&w).is_ok());
+        // a second open of the same world (a second process): the world was in use, the token differs
+        assert_eq!(acquire(&w).0, Found::Free, "this process's own lock is not 'another program'");
+        let t2 = read_token(&w).unwrap();
+        assert_ne!(t1, t2);
+        release(&w);
+        assert_eq!(acquire(&w).0, Found::Free, "a released world is free");
+        let _ = std::fs::remove_dir_all(&w);
+    }
+
+    #[test]
+    fn another_programs_fresh_lock_is_reported_and_an_unreadable_lock_is_not_a_loss() {
+        let w = temp("inuse");
+        // another process wrote its start time just now (fresh)
+        std::fs::write(w.join("session.lock"), 12345i64.to_be_bytes()).unwrap();
+        assert_eq!(acquire(&w).0, Found::InUse);
+        std::fs::remove_file(w.join("session.lock")).unwrap();
+        assert!(check(&w).is_ok(), "a missing file is not another owner");
+        std::fs::write(w.join("session.lock"), b"x").unwrap();
+        assert!(check(&w).is_ok(), "a short file is not another owner");
+        release(&w);
+        // a world never opened by this process is not checked
+        assert!(check(&temp("never")).is_ok());
+        let _ = std::fs::remove_dir_all(&w);
+    }
+}
