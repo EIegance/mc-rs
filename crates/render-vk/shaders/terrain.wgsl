@@ -92,6 +92,9 @@ struct VertexOut {
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
     // FADE-IN: the section's opacity, 0 = see-through, 1 = shown (flat: the section's); 1 while the fade is off
     @location(4) @interpolate(flat) fade: f32,
+    // the uv at the pixel centre (not the centroid): the screen-space gradients of the atlas lookups come from it. In a multisampled target the centroid
+    // uv of a pixel that is only partly covered jumps to the covered samples, and its derivatives with it (a different level and footprint along the edges of a face).
+    @location(5) @interpolate(perspective) uv_px: vec2<f32>,
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -210,6 +213,7 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
     }
     out.uv = uv;
+    out.uv_px = uv;
     out.color = color;
     out.light = vec2<f32>(light);
     if pass_u.dyn_count.x != 0u {
@@ -357,7 +361,8 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, cutout: bool) -> v
         pmax = sqrt(l1);
         pmin = sqrt(max(half - disc, 0.0));
         major = dir * pmax;
-        taps = clamp(ceil(pmax / max(pmin, 1.0e-6)), 1.0, max_taps);
+        // (the ratio rounded up, but a footprint that is square to within 15 % takes one tap: two taps for a ratio of 1.01 cost twice the reads for nothing)
+        taps = clamp(ceil(pmax / max(pmin, 1.0e-6) - 0.15), 1.0, max_taps);
     }
     var origin = vec2<f32>(0.0);
     var edge = 0.0;
@@ -378,12 +383,13 @@ fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, cutout: bool) -> v
         if taps < 1.5 {
             return plain;
         }
-        let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
+        let lod = clamp(log2(max(max(pmax / taps, pmin), 1.0e-6)), 0.0, levels - 1.0);
         let rgb = read_taps(px, major, taps, lod, size, tile, origin, edge, true);
         return vec4<f32>(rgb.rgb, plain.a);
     }
-    // the level read (the plain chain's log2 of the long axis, lower with taps)
-    let lod = clamp(log2(max(pmax / taps, 1.0e-6)), 0.0, levels - 1.0);
+    // the level read (the plain chain's log2 of the long axis, lower with taps; never below the short axis: with `taps` rounded up the long axis over the taps
+    // can fall under it (a ratio of 1.01 gives two taps) and the short axis would be read at half its size, aliasing into lines that crawl in motion)
+    let lod = clamp(log2(max(max(pmax / taps, pmin), 1.0e-6)), 0.0, levels - 1.0);
     return read_taps(px, major, taps, lod, size, tile, origin, edge, false);
 }
 
@@ -419,9 +425,17 @@ fn read_taps(px: vec2<f32>, major: vec2<f32>, taps: f32, lod: f32, size: vec2<f3
             let rel = at - origin;
             at = origin + rel - edge * floor(rel / edge);
         }
-        var c = tap_level(at, size, tile, origin, edge, fine, mixed > 0.0);
-        if mixed > 0.004 {
-            c = mix(c, tap_level(at, size, tile, origin, edge, fine + 1.0, true), mixed);
+        var c: vec4<f32>;
+        let coarse = select(fine, fine + 1.0, mixed > 0.004);
+        if tile > 0.5 && any(tile_clamp(at, origin, edge, 0.5 * exp2(coarse)) != at) {
+            // the coarser level's margin moves the point: the levels are read apart (the finer one is moved less)
+            c = tap_level(at, size, tile, origin, edge, fine, mixed > 0.0);
+            if mixed > 0.004 {
+                c = mix(c, tap_level(at, size, tile, origin, edge, fine + 1.0, true), mixed);
+            }
+        } else {
+            // inside both margins nothing is moved: the sampler's own trilinear read is the same result in one instruction
+            c = textureSampleLevel(atlas, atlas_sampler, at / size, lod);
         }
         sum = sum + c;
         weighted = weighted + c.rgb * c.a;
@@ -433,8 +447,8 @@ fn read_taps(px: vec2<f32>, major: vec2<f32>, taps: f32, lod: f32, size: vec2<f3
 }
 
 // The atlas colour with the gradients taken here (the caller is in uniform control flow).
-fn atlas_color(uv: vec2<f32>, cutout: bool) -> vec4<f32> {
-    return atlas_color_g(uv, dpdx(uv), dpdy(uv), cutout);
+fn atlas_color(uv: vec2<f32>, uv_px: vec2<f32>, cutout: bool) -> vec4<f32> {
+    return atlas_color_g(uv, dpdx(uv_px), dpdy(uv_px), cutout);
 }
 
 // SHINE: the lightmap colour with the emissive texels raised towards full light: `lm` blended to white by the mask at the texel, scaled by the glow. The mask's level
@@ -451,11 +465,11 @@ fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f3
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv, true);
+    let t = atlas_color(f.uv, f.uv_px, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
-        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+        lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
     let c = t * f.color * lm;
     if (c.a <= pass_u.misc.x) {
@@ -501,8 +515,8 @@ fn sample_offset(n: u32, i: u32) -> vec2<f32> {
 @fragment
 fn fs_ms(f: VertexOut) -> MsOut {
     // (the gradients are taken here, where every fragment of the quad is still running: the lookups below are in a branch)
-    let gx = dpdx(f.uv);
-    let gy = dpdy(f.uv);
+    let gx = dpdx(f.uv_px);
+    let gy = dpdy(f.uv_px);
     let t = atlas_color_g(f.uv, gx, gy, true);
     var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
@@ -554,10 +568,10 @@ fn fs_ms(f: VertexOut) -> MsOut {
 // the shader (early-Z).
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv, false);
+    let t = atlas_color(f.uv, f.uv_px, false);
     var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
-        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+        lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
     return shade(f, t * f.color * lm);
 }
@@ -566,10 +580,10 @@ fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
 // the early-Z of `fs_solid`.
 @fragment
 fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv, false);
+    let t = atlas_color(f.uv, f.uv_px, false);
     var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
-        lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
+        lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
     if fade_cut(f.fade, f.clip.xy) {
         discard;
