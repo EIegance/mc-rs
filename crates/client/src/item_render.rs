@@ -103,6 +103,46 @@ pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
         .map(|&i| &ITEMS[i])
 }
 
+/// `Item.getColorTint(stack, pass)`: the table's tint, except the two items that read their NBT: `ArmorItem` (leather, layer 0 = `display.color`,
+/// else 10511680; layer 1 white) and `FireworksChargeItem` (layer 1 = the average of `Explosion.Colors`, 9079434 without).
+pub fn color_tint(stack: &ItemStack, pass: usize) -> i32 {
+    let table = || gui(stack).map_or(0xFFFFFF, |g| g.tint[pass]);
+    match stack.id {
+        // the four leather pieces (`ArmorItem.Tier.CLOTH`)
+        298..=301 => {
+            if pass > 0 {
+                return 0xFFFFFF;
+            }
+            let c = stack.nbt.as_ref().and_then(|n| n.get_compound("display")).and_then(|d| if d.contains("color") { d.get_int("color") } else { None }).unwrap_or(10511680);
+            if c < 0 { 0xFFFFFF } else { c }
+        }
+        402 if pass == 1 => match explosion_int_array(stack, "Colors") {
+            None => 9079434,
+            Some(v) if v.len() == 1 => v[0],
+            Some(v) if v.is_empty() => 0, // (the original divides by the length 0: an ArithmeticException; an empty array is not craftable)
+            Some(v) => {
+                let n = v.len() as i32;
+                let (mut r, mut g, mut b) = (0, 0, 0);
+                for c in &v {
+                    r += (c & 0xFF0000) >> 16;
+                    g += (c & 0xFF00) >> 8;
+                    b += c & 0xFF;
+                }
+                (r / n) << 16 | (g / n) << 8 | (b / n)
+            }
+        },
+        _ => table(),
+    }
+}
+
+/// `FireworksChargeItem.getExplosionNbt(stack, name)` as an int array.
+fn explosion_int_array(stack: &ItemStack, name: &str) -> Option<Vec<i32>> {
+    match stack.nbt.as_ref()?.get_compound("Explosion")?.get(name) {
+        Some(Nbt::IntArray(v)) => Some(v.clone()),
+        _ => None,
+    }
+}
+
 pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     // (`bp_mushroom_silk`: the cap (14) and stem (15) items of a huge mushroom draw as their placed block, skin on every side)
     if matches!(id, 99 | 100) && matches!(meta, 14 | 15) && mc_core::bp_ext::mushroom::subtypes() {
@@ -281,6 +321,14 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     // a custom name is shown in italics (`Formatting.ITALIC`)
     if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
         lines[0] = format!("\u{a7}o{name}");
+    }
+    // `display.color`: "Dyed" in italics (advanced: the hex value)
+    if let Some(color) = stack.nbt.as_ref().and_then(|t| t.get_compound("display")).filter(|d| d.contains("color")).map(|d| d.get_int("color").unwrap_or(0)) {
+        if advanced {
+            lines.push(format!("Color: #{:X}", color));
+        } else {
+            lines.push(format!("\u{a7}o{}", lang.translate("item.dyed")));
+        }
     }
     // `display.Lore` (`ItemStack.getTooltip`: dark purple italics, after the enchantments): the "(+NBT)" line of a stack with block data
     if let Some(lore) = stack.nbt.as_ref().and_then(|t| t.get_compound("display")).and_then(|d| d.get_list("Lore")) {
@@ -1289,7 +1337,7 @@ impl ItemRenderer {
 
     fn render_gui_item_inner(&self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
         let g = gui(stack);
-        let tint = |pass: usize| g.map_or(16777215, |g| g.tint[pass]);
+        let tint = |pass: usize| color_tint(stack, pass);
         let block = g.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| block_gui(stack.id, stack.metadata));
         if let Some(b) = block {
             // the current normal is not changed by the original's vertex-array normals: keep it (EMU-RT: the emulator's worker keeps it
@@ -1327,7 +1375,7 @@ impl ItemRenderer {
             for pass in 0..=1 {
                 let uv = ctx.bind_atlas_sprite(1, g.sprite[pass]);
                 if self.apply_color_tint {
-                    let c = color_of(g.tint[pass], 1.0);
+                    let c = color_of(color_tint(stack, pass), 1.0);
                     unsafe { gl::Color4f(c[0], c[1], c[2], gui_alpha()) };
                 }
                 self.draw_texture(x, y, 16, 16, uv);

@@ -3079,7 +3079,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             }
             let atlas = gui.map_or(1, |g| g.atlas);
             let sprite = gui.and_then(|g| g.sprite[pass]);
-            let c = tint_of(gui.map_or(0xFFFFFF, |g| g.tint[pass]), bright);
+            let c = tint_of(item_render::color_tint(stack, pass), bright);
             let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(atlas, sprite);
             let fix = if v.fancy { ctx.item_fix(atlas, sprite, [u_max, v_min, u_min, v_max]) } else { None };
             if v.fancy {
