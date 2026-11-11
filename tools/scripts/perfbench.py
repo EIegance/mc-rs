@@ -373,6 +373,7 @@ def checkout(repo, sha, tool):
 
 
 def run_probe(binary, out, phases, log, perf_data=None, callgraph=False, probe_args=(), ticklog=None):
+    Path(out).mkdir(parents=True, exist_ok=True)  # (`--digest` writes digest.txt into it; the probe does not create it)
     cmd = [str(binary), "--out", str(out), *(["--ticklog", str(ticklog)] if ticklog else []), *probe_args, *phases]
     if perf_data is not None:
         cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", *(["-g"] if callgraph else []),
