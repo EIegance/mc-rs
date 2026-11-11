@@ -109,6 +109,10 @@ mod fill_budget {
     /// The part of the budget out-of-view sections may use in a frame: the sections in view are meshed first (`DirtyChunkSorter`), and once a call took
     /// none, the frame is not spent on what nobody sees (the invisible ones follow in the next frames).
     pub const INVISIBLE_SHARE: f64 = 0.35;
+    /// The share of a slow frame the meshing may take at most: the 0.4 a fast frame already gives (`MIN_BUDGET_MS` x 800 fps), per second of wall time.
+    pub const SLOW_FRAME_SHARE: f64 = 0.4;
+    /// The most a slow frame spends on meshing (ms): at 30 fps 13 ms of a 33 ms frame, at 15 fps no more than this.
+    pub const SLOW_MAX_MS: f64 = 14.0;
 
     thread_local! {
         /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
@@ -131,7 +135,14 @@ mod fill_budget {
     /// The meshing budget (ms) for frames of `base_ms` without their meshing: [`SHARE`] of it between the minimum and the maximum.
     pub fn budget_ms(base_ms: f64) -> f64 {
         let (share, min, max) = tuned();
-        budget_with(base_ms, share, min, max)
+        budget_with(base_ms, share, min, slow_max(base_ms, max))
+    }
+
+    /// The maximum for frames of `base_ms`: the fixed `max`, but at least [`SLOW_FRAME_SHARE`] of a slow frame, up to [`SLOW_MAX_MS`]. The fixed 6 ms
+    /// was 40 % of a frame at 800 fps (0.5 ms x 800) but 18 % at 30 fps (6 ms x 30): a weak iGPU filled sections ~2x slower per second than the
+    /// frame had room for. Frames up to 15 ms (67 fps and more) keep the 6 ms.
+    pub fn slow_max(base_ms: f64, max: f64) -> f64 {
+        max.max((base_ms * SLOW_FRAME_SHARE).min(SLOW_MAX_MS))
     }
 
     fn budget_with(base_ms: f64, share: f64, min: f64, max: f64) -> f64 {
@@ -276,6 +287,27 @@ mod fill_budget {
             // a fast frame gets the small budget
             let b = |base: f64| budget_with(base, SHARE, MIN_BUDGET_MS, MAX_BUDGET_MS);
             assert_eq!(deadline_with(&mut a, None, now, 500, b(0.5)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
+        }
+
+        /// Meshing time per second of wall time (ms/s) at `fps`, the meshing's own time not in the frame length (`base`).
+        fn per_second(fps: f64, slow: bool) -> f64 {
+            let base = 1000.0 / fps;
+            let max = if slow { slow_max(base, MAX_BUDGET_MS) } else { MAX_BUDGET_MS };
+            budget_with(base, SHARE, MIN_BUDGET_MS, max) * fps
+        }
+
+        #[test]
+        fn slow_frames_mesh_the_same_share_per_second_as_fast_ones() {
+            // 800 fps: 0.8 ms x 800 = 640 ms/s; the fixed 6 ms maximum gave 30 fps only 180 ms/s and 60 fps 360 ms/s
+            assert!(per_second(800.0, true) > 600.0);
+            assert!(per_second(30.0, false) < 200.0);
+            assert!(per_second(30.0, true) > 390.0, "{}", per_second(30.0, true));
+            assert!(per_second(60.0, true) > 390.0, "{}", per_second(60.0, true));
+            // fast frames are unchanged, a slow one is bounded, a stall does not mean a long hitch
+            assert_eq!(slow_max(10.0, MAX_BUDGET_MS), MAX_BUDGET_MS);
+            assert_eq!(slow_max(1.2, MAX_BUDGET_MS), MAX_BUDGET_MS);
+            assert_eq!(slow_max(1000.0, MAX_BUDGET_MS), SLOW_MAX_MS);
+            assert!(budget_with(100.0, SHARE, MIN_BUDGET_MS, slow_max(100.0, MAX_BUDGET_MS)) <= SLOW_MAX_MS);
         }
 
         #[test]
