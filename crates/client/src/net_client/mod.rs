@@ -793,10 +793,10 @@ impl Remote {
     /// channel was listed already, with the switch off, and in the tests' vanilla-like client.
     fn voice_late_register(&mut self, enabled: bool) {
         #[cfg(test)]
-        if self.vanilla {
-            return;
-        }
-        if !enabled || self.voice_registered || self.phase != Phase::Play {
+        let skip = self.vanilla;
+        #[cfg(not(test))]
+        let skip = false;
+        if skip || !enabled || self.voice_registered || self.phase != Phase::Play {
             return;
         }
         self.voice_registered = true;
