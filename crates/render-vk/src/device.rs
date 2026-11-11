@@ -47,6 +47,8 @@ pub struct Device {
     allocator: Mutex<Option<Allocator>>,
     timestamp_valid_bits: u32,
     timestamp_period_ns: f32,
+    /// The queue family in use can run compute work (E2's pose pass).
+    family_compute: bool,
     /// `multiDrawIndirect` and `drawIndirectFirstInstance` are enabled (the native terrain's indirect multi-draw, VK10).
     indirect_draws: bool,
     /// `drawIndirectCount` (core in Vulkan 1.2) is enabled: `vkCmdDrawIndexedIndirectCount` (the GPU culling of VK11).
@@ -86,6 +88,7 @@ impl Device {
         })?;
         let family = caps.queues.families[at].index;
         let timestamp_valid_bits = caps.queues.families[at].timestamp_valid_bits;
+        let family_compute = caps.queues.families[at].compute;
         let period = caps.limits.timestamp_period_ns;
 
         let core13 = caps.api_version.at_least(1, 3) && instance.api_version() >= vk::API_VERSION_1_3;
@@ -199,6 +202,7 @@ impl Device {
             allocator: Mutex::new(Some(allocator)),
             timestamp_valid_bits,
             timestamp_period_ns: period,
+            family_compute,
             indirect_draws,
             indirect_count,
             fragment_stores,
@@ -221,6 +225,11 @@ impl Device {
 
     pub fn family(&self) -> u32 {
         self.family
+    }
+
+    /// The queue family in use supports compute work.
+    pub fn family_compute(&self) -> bool {
+        self.family_compute
     }
 
     /// The swapchain functions (only on a device made with a surface).

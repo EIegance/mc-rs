@@ -22,6 +22,9 @@
 //!   that is full, or the baseline tier, gives the per-texture batches of N1. A bindless batch is drawn by one `vkCmdDrawIndexed` per run of one
 //!   mesh, or (`EmuOptions::entity_indirect`) by one `vkCmdDrawIndexedIndirect`.
 //!
+//! - **GPU pose** (E2, `vk_gpu_pose`, [`pose`] / [`tape`]): the part matrices of a region are not multiplied on the render thread; the ops go to a per-frame
+//!   tape and a compute pass before the frame's draws fills the rows and the normal matrix of the tagged records. Off, none of this runs.
+//!
 //! The batch's state is tracked by the emulator's epoch: [`crate::emu::Emu::run`] counts every command that may change what a draw looks like;
 //! the pure ones (colour, normal, texture coordinates, vertices, modelview transforms and queries: `run_pure`) do not. A part under an unchanged
 //! epoch joins the batch without looking at the state; under a new epoch its [`batch::Prep`] is compared with the batch's and only a difference
@@ -31,6 +34,8 @@ pub mod batch;
 pub mod instance;
 pub mod mesh;
 pub mod mstack;
+pub mod pose;
+pub mod tape;
 pub mod walk;
 #[cfg(test)]
 mod walk_tests;
@@ -42,7 +47,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use self::batch::{batchable, calls_into, indirect_command, runs_into, Call, Prep, Run, INDIRECT_STRIDE, PART_INPUTS};
-use self::instance::{is_affine, Instance, INSTANCE_SIZE};
+use self::instance::{is_affine, write_tagged, Instance, INSTANCE_SIZE};
 use self::mesh::ArenaPlan;
 use crate::emu::glenum as g;
 use crate::emu::matrix::Mat4;
@@ -106,6 +111,8 @@ pub struct EntityState {
     pub(crate) indirect: bool,
     /// The instance buffer of the last batch and its descriptor set (a frame's batches mostly sit in one ring chunk).
     inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
+    /// E2: the pose tape, the region's state on it, and the ranges of tagged records of the frame.
+    pub(crate) pose: pose::Pose,
 }
 
 /// Entity batches drawn since the start, and those of them drawn by one indirect call (`MC_GFX_DIFF=entity_indirect` shows that the switch did something).
@@ -125,7 +132,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, inst_set: None, pose: pose::Pose::new(), unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -133,10 +140,13 @@ impl EntityState {
         self.cur = None;
         self.ids.clear();
         self.bytes.clear();
+        self.pose.batch_tagged = 0;
+        self.pose.pending_check.clear();
     }
 
     /// Releases the arena (the device is idle).
     pub fn destroy(&mut self, device: &Device) {
+        Inner::pose_destroy(self, device);
         for c in self.chunks.drain(..).flatten() {
             let mut c = c;
             c.destroy(device);
@@ -180,6 +190,11 @@ impl Inner {
     ///
     /// `at`: the modelview of the part when the caller keeps the matrices itself (N1b: [`mstack`]); the emulator's own is used otherwise.
     pub fn entity_draw(&mut self, mesh: u32, at: Option<&Mat4>) {
+        self.draw_part(mesh, at, tape::NONE);
+    }
+
+    /// [`Inner::entity_draw`]; `node` (not [`tape::NONE`]): the part's matrix is that node of the pose tape (E2) and `at` is not given.
+    fn draw_part(&mut self, mesh: u32, at: Option<&Mat4>, node: u32) {
         let m = mesh as usize;
         if m >= self.ent.meshes.len() {
             return;
@@ -200,14 +215,22 @@ impl Inner {
                 return;
             }
         }
-        let mv = at.copied().unwrap_or_else(|| *self.st.modelview.top());
-        let affine = is_affine(&mv);
-        if !affine || !batchable(&self.st) {
+        let on_tape = node != tape::NONE;
+        let batch_ok = batchable(&self.st);
+        // (a part on the tape has its matrix made by the GPU unless the plain draw needs it now; a tape matrix is affine by construction)
+        let mv: Option<Mat4> = if on_tape {
+            (!batch_ok).then(|| self.ent.pose.tape.eval(node))
+        } else {
+            Some(at.copied().unwrap_or_else(|| *self.st.modelview.top()))
+        };
+        let affine = mv.as_ref().is_none_or(is_affine);
+        if !affine || !batch_ok {
             if !affine {
                 self.unsupported("a model part under a modelview that is not affine");
             }
+            let mv = mv.expect("the plain draw's matrix");
             // (the plain draw reads the emulator's modelview: it holds the part's for the length of the draw)
-            let saved = at.map(|_| std::mem::replace(self.st.modelview.top_mut(), mv));
+            let saved = (at.is_some() || on_tape).then(|| std::mem::replace(self.st.modelview.top_mut(), mv));
             self.draw_part_plain(m);
             if let Some(saved) = saved {
                 *self.st.modelview.top_mut() = saved;
@@ -256,11 +279,47 @@ impl Inner {
         }
         let tx = self.ent.cur.as_ref().map_or([0; 2], |c| c.tx);
         let st = &self.st;
+        if on_tape {
+            // E2: the record carries the tape index; the GPU makes its matrices before the frame's draws (`pose_dispatch`)
+            let lit = st.cap(g::LIGHTING);
+            let t0 = self.prof.enabled.then(crate::emu::profile::tick);
+            write_tagged(&mut self.ent.bytes, node, lit, st.color, st.texcoord[1], tx);
+            if pose::check_enabled() {
+                let mv = self.ent.pose.tape.eval(node);
+                self.ent.pose.pending_check.push((self.ent.ids.len() as u32, pose::expected_words(&mv, lit)));
+            }
+            self.ent.pose.batch_tagged += 1;
+            pose::count_tagged();
+            self.ent.ids.push(mesh);
+            self.prof.totals_mut().entity_instances += 1;
+            if let Some(t0) = t0 {
+                let t = self.prof.totals_mut();
+                t.gpu_pose_parts += 1;
+                t.inst_write_ticks += crate::emu::profile::tick().wrapping_sub(t0);
+            }
+            self.leave_state(m);
+            if self.ent.unbatched {
+                self.flush_entities();
+            }
+            return;
+        }
+        let mv = mv.expect("a part off the tape has its matrix");
+        let t_new = self.prof.enabled.then(crate::emu::profile::tick);
         let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
         inst.tex = tx;
+        let t_write = self.prof.enabled.then(crate::emu::profile::tick);
         inst.write_to(&mut self.ent.bytes);
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
+        if let (Some(a), Some(b)) = (t_new, t_write) {
+            let (nrm_ticks, nrm_calls) = instance::take_nrm_stats();
+            let t = self.prof.totals_mut();
+            t.inst_new_ticks += b.wrapping_sub(a);
+            t.inst_write_ticks += crate::emu::profile::tick().wrapping_sub(b);
+            t.pose_nrm_ticks += nrm_ticks;
+            t.pose_nrm_calls += nrm_calls;
+            t.pose_parts += 1;
+        }
         self.leave_state(m);
         if self.ent.unbatched {
             self.flush_entities();
@@ -276,15 +335,18 @@ impl Inner {
         let active = self.regions.m.is_active();
         match op {
             Op::Begin => {
-                let r = &mut *self.regions;
                 if active {
-                    r.m.nest();
-                    r.taken.push(true);
+                    self.regions.m.nest();
+                    self.regions.taken.push(true);
                 } else if self.comp.is_none() && self.st.matrix_mode == g::MODELVIEW {
-                    r.m.enter(*self.st.modelview.top());
-                    r.taken.push(true);
+                    let base = *self.st.modelview.top();
+                    self.regions.m.enter(base);
+                    self.regions.taken.push(true);
+                    // E2: the switch is read here, once; the region finishes as it began
+                    let want = self.pose_ready();
+                    self.ent.pose.open(&self.regions.m, want);
                 } else {
-                    r.taken.push(false);
+                    self.regions.taken.push(false);
                 }
             }
             Op::End => {
@@ -292,25 +354,42 @@ impl Inner {
                     if let Some(m) = self.regions.m.leave() {
                         *self.st.modelview.top_mut() = m;
                     }
+                    if !self.regions.m.is_active() {
+                        self.ent.pose.close();
+                        if self.prof.enabled {
+                            let (calls, misses) = self.regions.m.take_rot_stats();
+                            let t = self.prof.totals_mut();
+                            t.pose_rot_calls += u64::from(calls);
+                            t.pose_rot_misses += u64::from(misses);
+                        }
+                    }
                 }
             }
             Op::Draw(mesh) => {
                 if active {
-                    let at = *self.regions.m.top();
-                    self.timed_entity_draw(mesh, Some(&at));
+                    if let Some((node, len)) = self.ent.pose.draw_node(&self.regions.m) {
+                        self.pose_draw(mesh, node, len);
+                    } else {
+                        let at = *self.regions.m.top();
+                        self.timed_entity_draw(mesh, Some(&at));
+                    }
                 } else {
                     self.timed_entity_draw(mesh, None);
                 }
             }
             _ if active => {
-                let m = &mut self.regions.m;
-                match op {
-                    Op::Push => m.push(),
-                    Op::Pop => m.pop(),
-                    Op::Translate(x, y, z) => m.translate(x, y, z),
-                    Op::Rotate(a, x, y, z) => m.rotate(a, x, y, z),
-                    Op::Scale(x, y, z) => m.scale(x, y, z),
-                    Op::Begin | Op::End | Op::Draw(_) => unreachable!(),
+                let t0 = self.prof.enabled.then(crate::emu::profile::tick);
+                let on_tape = self.ent.pose.is_on();
+                self.ent.pose.op(&mut self.regions.m, op);
+                if let Some(t0) = t0 {
+                    let dt = crate::emu::profile::tick().wrapping_sub(t0);
+                    let t = self.prof.totals_mut();
+                    if on_tape {
+                        t.gpu_pose_tape_ticks += dt;
+                    } else {
+                        t.pose_math_ticks += dt;
+                        t.pose_ops += 1;
+                    }
                 }
             }
             _ => {
@@ -327,6 +406,27 @@ impl Inner {
                     Op::Begin | Op::End | Op::Draw(_) => unreachable!(),
                 }
             }
+        }
+    }
+
+    /// A part of a region that is on the pose tape (E2): its matrix is `node`, `len` ops after a literal. A chain the shader cannot take is evaluated here.
+    fn pose_draw(&mut self, mesh: u32, node: u32, len: u32) {
+        let t0 = self.prof.enabled.then(Instant::now);
+        if self.prof.enabled {
+            let t = self.prof.totals_mut();
+            t.gpu_pose_hist[pose::hist_bucket(len)] += 1;
+            if len > tape::MAX_CHAIN {
+                t.gpu_pose_cpu_parts += 1;
+            }
+        }
+        if len > tape::MAX_CHAIN {
+            let mv = self.ent.pose.tape.eval(node);
+            self.draw_part(mesh, Some(&mv), tape::NONE);
+        } else {
+            self.draw_part(mesh, None, node);
+        }
+        if let Some(t0) = t0 {
+            self.prof.totals_mut().entity_draw_ns += t0.elapsed().as_nanos() as u64;
         }
     }
 
@@ -369,6 +469,8 @@ impl Inner {
         }
         self.ent.ids.clear();
         self.ent.bytes.clear();
+        self.ent.pose.batch_tagged = 0;
+        self.ent.pose.pending_check.clear();
         if let Some(t0) = t0 {
             self.prof.totals_mut().entity_flush_ns += t0.elapsed().as_nanos() as u64;
             self.prof.carve_to(cur.tag, t0.elapsed().as_nanos() as u64);
@@ -395,6 +497,14 @@ impl Inner {
         }
         // SAFETY: the slice is `len` writable bytes
         unsafe { std::ptr::copy_nonoverlapping(ent.bytes.as_ptr(), sl.ptr, len) };
+        if ent.pose.batch_tagged > 0 {
+            // E2: the records the GPU is to fill before the frame's draws
+            let p = &mut ent.pose;
+            p.ranges.push(pose::Range { buffer: sl.buffer, first: (sl.offset / INSTANCE_SIZE as u64) as u32, count: (len / INSTANCE_SIZE) as u32, addr: sl.ptr as usize });
+            if pose::check_enabled() {
+                p.note_check(slot, sl.ptr as usize);
+            }
+        }
         let set = match ent.inst_set {
             Some((b, s)) if b == sl.buffer => s,
             _ => {

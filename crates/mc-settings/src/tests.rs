@@ -410,7 +410,7 @@ const SAME_PICTURE: &[&str] = &[
     "net_decode_thread", "toroidal_window", "chunk_prep_thread", "local_chunks_raw", "mesh_inline_cap", "chunk_apply_cap", "hud_cache", "gl_no_error_context",
     "lazy_animation", "draw_lists", "entity_parallel", "frame_limiter", "limiter_point", "occlusion_culling", "particle_culling", "region_cull", "cull_faces",
     "entity_graph_cull", "section_graph", "section_graph_gl", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
-    "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_dry_entities_sink",
+    "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_gpu_pose", "vk_dry_entities_sink",
     "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
 ];
 

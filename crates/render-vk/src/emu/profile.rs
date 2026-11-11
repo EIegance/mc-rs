@@ -82,6 +82,53 @@ pub struct Totals {
     /// The model walk's batches (SOD-18): region ops that reached the worker as one command, and the ops in them.
     pub walk_batches: u64,
     pub walk_ops: u64,
+    /// E2-0 (`docs/extensions/perf/E2-GPU-POSE-PLAN.md`): the render thread's matrix work per model part, in TSC ticks ([`tick`]; only counted while
+    /// profiling): the part-matrix ops of the regions (`pose_math`), the normal matrix of the records (`pose_nrm`), the record build (`inst_new`: rows copy,
+    /// normal matrix; `inst_write`: the 128 bytes into the batch's bytes). Counts: ops, parts, `Mat4::rotate` cache lookups and misses.
+    pub pose_math_ticks: u64,
+    pub pose_ops: u64,
+    pub pose_nrm_ticks: u64,
+    pub pose_nrm_calls: u64,
+    pub inst_new_ticks: u64,
+    pub inst_write_ticks: u64,
+    pub pose_parts: u64,
+    pub pose_rot_calls: u64,
+    pub pose_rot_misses: u64,
+    /// E2-1: parts posed on the GPU (tagged records), parts the tape left to the CPU (a chain too long), tape words written, dispatches, the CPU time of the
+    /// tape's own appends (ticks), and the chain-length histogram (`pose::HIST_EDGES`).
+    pub gpu_pose_parts: u64,
+    pub gpu_pose_cpu_parts: u64,
+    pub gpu_pose_tape_words: u64,
+    pub gpu_pose_dispatches: u64,
+    pub gpu_pose_tape_ticks: u64,
+    pub gpu_pose_hist: [u64; 12],
+}
+
+/// A cheap monotonic tick (the TSC on x86-64; nanoseconds elsewhere): two reads cost a few ns, where `Instant::now` costs 20-30 each on Windows.
+#[inline(always)]
+pub fn tick() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `rdtsc` reads a counter
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        T0.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    }
+}
+
+/// Nanoseconds per [`tick`], measured between the first call (the profile's start) and now.
+fn ns_per_tick() -> f64 {
+    static START: std::sync::OnceLock<(std::time::Instant, u64)> = std::sync::OnceLock::new();
+    let (t0, k0) = START.get_or_init(|| (std::time::Instant::now(), tick()));
+    let (dt, dk) = (t0.elapsed().as_nanos() as f64, tick().wrapping_sub(*k0) as f64);
+    if dk > 0.0 && dt > 1e6 {
+        dt / dk
+    } else {
+        1.0
+    }
 }
 
 /// SOD-18: the GL calls (and region ops) the game thread handed to the emulator, by the line of the forwarder that made them (only counted
@@ -131,6 +178,10 @@ pub fn parse_every(v: Option<&str>) -> Option<u32> {
 
 impl Profile {
     pub fn new(every: Option<u32>) -> Profile {
+        if every.is_some() {
+            let _ = ns_per_tick();
+            crate::entities::instance::NRM_PROFILE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Profile {
             enabled: every.is_some(),
             every: every.unwrap_or(120),
@@ -282,6 +333,35 @@ impl Profile {
                 "[emu-profile]   model walk: {:.0} batches/frame took {:.0} region ops\n",
                 t.walk_batches as f64 / n,
                 t.walk_ops as f64 / n
+            ));
+        }
+        if t.pose_parts > 0 {
+            let k = ns_per_tick() / 1e6 / n;
+            let miss = if t.pose_rot_calls > 0 { 100.0 * t.pose_rot_misses as f64 / t.pose_rot_calls as f64 } else { 0.0 };
+            s.push_str(&format!(
+                "[emu-profile]   E2-0 pose: {:.0} CPU-posed parts/frame, {:.0} part-matrix ops ({:.0} Mat4::rotate lookups, {:.1} % misses): matrix math {:.3} ms/frame, normal matrices {:.3} ms ({:.0} computed), record build {:.3} ms (+ {:.3} ms write)\n",
+                t.pose_parts as f64 / n,
+                t.pose_ops as f64 / n,
+                t.pose_rot_calls as f64 / n,
+                miss,
+                t.pose_math_ticks as f64 * k,
+                t.pose_nrm_ticks as f64 * k,
+                t.pose_nrm_calls as f64 / n,
+                t.inst_new_ticks as f64 * k,
+                t.inst_write_ticks as f64 * k
+            ));
+        }
+        if t.gpu_pose_parts > 0 || t.gpu_pose_cpu_parts > 0 {
+            let k = ns_per_tick() / 1e6 / n;
+            let hist: Vec<String> = crate::entities::pose::HIST_LABELS.iter().zip(t.gpu_pose_hist).filter(|(_, c)| *c > 0).map(|(l, c)| format!("{l}:{:.0}", c as f64 / n)).collect();
+            s.push_str(&format!(
+                "[emu-profile]   GPU pose: {:.0} parts/frame posed on the GPU (+{:.0} CPU for a long chain), {:.0} tape words, {:.1} dispatches, tape appends {:.3} ms/frame; chain length histogram per frame {}\n",
+                t.gpu_pose_parts as f64 / n,
+                t.gpu_pose_cpu_parts as f64 / n,
+                t.gpu_pose_tape_words as f64 / n,
+                t.gpu_pose_dispatches as f64 / n,
+                t.gpu_pose_tape_ticks as f64 * k,
+                hist.join(" ")
             ));
         }
         if t.native_passes > 0 {

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 301 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 302 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -160,6 +160,7 @@ Every key of the settings registry: 301 rows on 9 pages, in registry order, one 
 | `entity_indirect` | Indirect Entities | `on` | on / off | `MC_GFX_ENTITY_INDIRECT` | Live | Saves time | A batch of mobs, items and item frames is one indirect draw instead of one per mesh. |
 | `emu_thread` | Emulator Thread | `on` | on / off | `MC_GFX_EMU_THREAD` | Live | Saves time | The GL emulator's work runs on a worker thread while the main thread goes on to the next frame. |
 | `vk_native_model_walk` | Native Model Walk | `on` | on / off | `MC_GFX_VK_NATIVE_MODEL_WALK` | Live | Saves time | The matrix calls of a mob's model parts reach the emulator thread as one command per batch. |
+| `vk_gpu_pose` | GPU Model Pose | `on` | on / off | `MC_GFX_VK_GPU_POSE` | Live | Saves time | A mob's part matrices are made on the graphics card, not the emulator thread; the picture is nearly the same. |
 | `vk_dry_entities_sink` | Cheap Hidden Entities | `on` | on / off | `MC_GFX_VK_DRY_ENTITIES_SINK` | Live | Saves time | A mob hidden behind terrain passes only what it changes on to the emulator, in one command. |
 | `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
 | `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |

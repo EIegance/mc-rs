@@ -40,6 +40,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.entity_indirect, !ENTITY_INDIRECT_DEFAULT);
     assert_eq!(o.vk_dry_entities_sink, !VK_DRY_ENTITIES_SINK_DEFAULT);
     assert_eq!(o.vk_native_model_walk, !VK_NATIVE_MODEL_WALK_DEFAULT);
+    assert_eq!(o.vk_gpu_pose, !VK_GPU_POSE_DEFAULT);
     assert_eq!(o.vk_cached_clouds, !VK_CACHED_CLOUDS_DEFAULT);
     assert_eq!(o.vk_sky_after_opaque, !VK_SKY_AFTER_OPAQUE_DEFAULT);
     assert_eq!(o.vk_early_alpha, !VK_EARLY_ALPHA_DEFAULT);
@@ -270,6 +271,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.entity_indirect = !start.entity_indirect;
     live.vk_dry_entities_sink = !start.vk_dry_entities_sink;
     live.vk_native_model_walk = !start.vk_native_model_walk;
+    live.vk_gpu_pose = !start.vk_gpu_pose;
     live.vk_cached_clouds = !start.vk_cached_clouds;
     live.vk_sky_after_opaque = !start.vk_sky_after_opaque;
     live.vk_early_alpha = !start.vk_early_alpha;
