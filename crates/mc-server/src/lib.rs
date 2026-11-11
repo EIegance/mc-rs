@@ -36,6 +36,7 @@ pub mod interact;
 pub mod achievement_ext;
 pub mod stats_survival;
 pub mod ench_config_file;
+pub mod vox_config_file;
 pub mod dmd_config_file;
 pub mod bedrock_config_file;
 pub mod chat;
@@ -1644,6 +1645,18 @@ impl Server {
             let sub = if o.world.dimension == -1 { "DIM-1" } else { "DIM1" };
             let file = dir.map(|d| d.join(sub).join("bedrock-tnt.dat"));
             make(&mut o.world, file);
+        }
+    }
+
+    /// The extension `villager-overhaul` (VOX): sets [`World::vox`] on the overworld, the Nether and the End. `None` is vanilla: every world's `vox`
+    /// stays `None` and no villager code path changes. Call after the dimensions exist.
+    pub fn set_villager_overhaul(&mut self, cfg: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>) {
+        let make = |w: &mut mc_core::world::World| {
+            w.vox = cfg.as_ref().map(|c| Box::new(mc_core::vox_ext::VoxWorld::new(c.clone())));
+        };
+        make(&mut self.world);
+        for o in self.net().others.iter_mut() {
+            make(&mut o.world);
         }
     }
 

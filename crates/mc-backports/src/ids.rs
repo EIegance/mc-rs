@@ -19,6 +19,23 @@ pub const OBSERVER: u16 = 203;
 pub const WITHER_ROSE: u16 = 204;
 pub const INVERTED_DAYLIGHT_DETECTOR: u16 = 205;
 
+/// VOX (`docs/extensions/villagers/PLAN.md` 2.4, the Balanced Villager Overhaul): the workstation and village blocks 206-217. Ids only for now; the
+/// rows of [`BLOCKS`], the shapes and the recipes come with WP-B.
+pub const COMPOSTER: u16 = 206;
+pub const BARREL: u16 = 207;
+pub const BLAST_FURNACE: u16 = 208;
+pub const SMOKER: u16 = 209;
+pub const CARTOGRAPHY_TABLE: u16 = 210;
+pub const FLETCHING_TABLE: u16 = 211;
+pub const LOOM: u16 = 212;
+pub const LECTERN: u16 = 213;
+pub const GRINDSTONE: u16 = 214;
+pub const SMITHING_TABLE: u16 = 215;
+pub const BELL: u16 = 216;
+pub const GUARD_POST: u16 = 217;
+/// The VOX block ids, in id order.
+pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=GUARD_POST;
+
 /// Enchantments: 1.7's own ids for Luck of the Sea and Lure.
 pub const ENCHANT_LUCK_OF_THE_SEA: u8 = 61;
 pub const ENCHANT_LURE: u8 = 62;

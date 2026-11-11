@@ -1,0 +1,18 @@
+# VOX WP-0 (skeleton) - decisions
+
+- **Page:** `PageId::Villagers` is a hub page of its own ("Villagers..."), not a child of Gameplay: Gameplay is full at 12 controls and navs
+  (`the_bedrock_switch...` test pins it). In the game the five rows are the category "Villagers" of the big Gameplay page, so the user sees
+  Gameplay > Villagers as planned. The Server Manager shows them in its Gameplay category.
+- **Switch keys:** `villager_overhaul` / `villager-overhaul` (master), `vox_levels`, `vox_economy`, `vox_happiness`, `vox_guards`, all default on,
+  NextWorld, `.needs("villager_overhaul")`. The four part switches are `VoxConfig.parts` (not file keys); the file is read only while the master is on.
+- **`villagers.properties`:** 162 keys (every number of plan section 1 that was a number), generated from one table into
+  `mc_core::vox_ext::config` (loader, typed fields named after the key: `levels.days.2` -> `levels_days_2`) and `mc_settings::ext_vox` (schema,
+  comments). `crates/mc-server/tests/ext_schema.rs` pins both. Alpha-2 numbers (bandits, cleric magic, clothing) are not in the file yet.
+- **Master default ON** per the plan's assumed answers: the server and single player pass `Some(VoxConfig)` to `HostConfig.villagers`; every test
+  config keeps `villagers: None`, so oracle and old tests stay vanilla. `World.vox` is `Some` only through `Server::set_villager_overhaul`.
+- **Block ids 206-217:** constants in `mc-backports/src/ids.rs` (+ `VOX_BLOCKS` range); NOT in `BLOCKS` yet (WP-B adds the rows).
+- **COMPAT not bumped:** the plan makes WP-D bump it (27 -> 28) once at alpha 1, when the channel and the blocks go live; WP-0 adds only the codec and
+  constants, which no packet carries yet.
+- **Channel:** `MCRS|Vox` slots carry the vanilla gzip NBT tag bytes (`[i16 len][bytes]`) so enchanted-book results fit; hint codes 0-13 are a
+  starter table in `vox_channel::hint` (WP-A/C append).
+- ExtSpec order: `villager-overhaul` is last in `ext_files::SPECS` (after mob-difficulty); schema pages are always listed by the Server Manager.
