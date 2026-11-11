@@ -1693,6 +1693,38 @@ def world_afcut():
 WORLDS["afcut"] = (world_afcut, (24, 4, 0))
 
 
+def world_edgelines():
+    """Texture edge lines (tools/scripts/edge_line_shots.py): at night, a field and a wall of redstone ore (x 4..20 / x 3, z 20..90) with a wall of
+    glowstone (x 21) beside it; a wall of dirt (x 30, y 4..9, z 0..100); a cactus field on sand (x 44..64, z 0..70, a cactus 3 high on every
+    second block); a wall of white wool (x 70, y 4..9, z 0..100). Each is seen from its own standing spot."""
+    w = World()
+    w.fill(4, 3, 20, 20, 3, 90, 73, 0)
+    w.fill(3, 4, 20, 3, 8, 90, 73, 0)
+    w.fill(21, 4, 20, 21, 8, 90, 89, 0)
+    w.fill(30, 4, 0, 30, 9, 100, 3, 0)
+    w.fill(44, 3, 0, 64, 3, 70, 12, 0)
+    for x in range(44, 65, 2):
+        for z in range(0, 71, 2):
+            for y in (4, 5, 6):
+                w.set(x, y, z, 81, 0)
+    w.fill(70, 4, 0, 70, 9, 100, 35, 0)  # a wall of white wool: one flat colour, so a neighbouring sprite shows at once
+    w.set(100, 4, 140, 1)
+    return w
+
+
+WORLDS["edgelines"] = (world_edgelines, (10, 4, 0))
+
+
+def world_edgelines_night():
+    """`edgelines` at night (time of day 18000): the redstone ore seen in the dark with the emissive glow."""
+    w = world_edgelines()
+    w.day_time = 18000
+    return w
+
+
+WORLDS["edgelinesn"] = (world_edgelines_night, (10, 4, 0))
+
+
 def world_ctm():
     """EXT-CTM (connected textures, the `ctm_*` scenes): in a row along x at z 10, each against a blue wool backdrop at z 6 (y 4..9): a glass
     wall (x 8..13, y 4..7, with a 2 x 1 hole at x 10..11, y 6) and a solid glass cube (x 16..18, y 4..6, z 9..11); a glass floor over a hollow

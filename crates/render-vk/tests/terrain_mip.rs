@@ -610,3 +610,37 @@ fn an_opaque_ceiling_shows_no_neighbour_at_any_anisotropy_looking_up() {
         }
     }
 }
+
+/// Tile A: red, its top row (row 0 of every level) transparent: the border of a cactus' top, a pane's edge. Tile B green.
+fn bordered_level(level: u32) -> Vec<u8> {
+    let mut out = level_image(level, RED, GREEN);
+    for x in 0..(TILE >> level).max(1) as usize {
+        out[x * 4..][..4].copy_from_slice(&[255, 0, 0, 0]);
+    }
+    out
+}
+
+#[test]
+fn a_cutouts_transparent_border_row_stays_transparent_between_two_levels() {
+    // a quad that shows only the upper half of the top (transparent) row of tile A, far enough for a lod between 0 and 2: every pixel must be cut. One
+    // lookup for both levels clamped to the coarser level's margin read the finer level on the boundary between the border and the first opaque row
+    // (half alpha: drawn), so the rim of a sprite showed where the original discards it
+    for aniso in [0, 16] {
+        for dist in [58.0, 66.0, 80.0, 100.0, 130.0] {
+            let Some(mut r) = renderer() else { return };
+            let t = Arc::new(Terrain::with_filter(r.device().clone(), TerrainFilter { mip_levels: 4, anisotropy: aniso }).expect("terrain"));
+            r.set_world_pass(t.clone());
+            t.set_atlas_mipped(ATLAS, ATLAS, bordered_level(0), AtlasTiles { tile: TILE, big: Vec::new() }, (1..=4).map(bordered_level).collect());
+            let inset = 0.01 / ATLAS as f32;
+            let words = uv_quad(4.0, 12.0, 8.0, (inset, TILE as f32 / ATLAS as f32 - inset), (inset, 0.5 / ATLAS as f32));
+            let h = t.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, 4, 7, true, true, true))), None])[0];
+            let mut seen = 0;
+            for i in 0..4 {
+                let f = frame(&mut r, &t, (8.0 + f64::from(i) * 0.13, 8.0 + f64::from(i % 2) * 0.09, 8.0 + dist), &[h]);
+                seen += drawn(&f).len();
+            }
+            assert_eq!(seen, 0, "anisotropy {aniso}, distance {dist}: {seen} pixels of the transparent border row are drawn");
+            finish(r, t, "border row");
+        }
+    }
+}
