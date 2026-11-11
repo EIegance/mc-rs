@@ -87,18 +87,19 @@ fn voice_switched_on_in_the_session_registers_late_and_once() {
     };
     let _handshake = drain(&mut peer);
     remote.phase = Phase::Play;
-    let voice = utf16(mc_voice::control::CHANNEL);
+    // (the channel list is the payload's raw bytes, the channel of the packet itself a UTF-16 string)
+    let voice = mc_voice::control::CHANNEL.as_bytes();
 
     // the login did not list the channel (Voice Chat was off): off in the session still sends nothing
     remote.voice_registered = false;
     remote.voice_late_register(false);
-    assert!(!remote.voice_registered && !contains(&drain(&mut peer), &voice));
+    assert!(!remote.voice_registered && !contains(&drain(&mut peer), voice));
 
     // on: a REGISTER with the channel goes out
     remote.voice_late_register(true);
     assert!(remote.voice_registered);
     let sent = drain(&mut peer);
-    assert!(contains(&sent, &utf16(mc_net::skin_channel::REGISTER)) && contains(&sent, &voice), "REGISTER with the voice channel: {} bytes", sent.len());
+    assert!(contains(&sent, &utf16(mc_net::skin_channel::REGISTER)) && contains(&sent, voice), "REGISTER with the voice channel: {} bytes", sent.len());
 
     // once: a second call, and one with the channel listed at the login, write nothing
     remote.voice_late_register(true);
