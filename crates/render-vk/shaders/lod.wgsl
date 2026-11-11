@@ -1,7 +1,11 @@
 // LOD slice L3: distant terrain (docs/extensions/lod/PLAN.md section 5). One instance per 8-byte quad (mc-lod mesh.rs), six vertices per instance.
-// The vertex shader builds the rectangle from the packed quad; the fragment shader samples the block's own texture from the game atlas, tiled once
-// per block over the merged rectangle (world-space tiling), falls to the tile's average colour as the texels get smaller than a pixel, and applies
-// vanilla's face shading, the lightmap, the biome tint and the fog of the pass. Fragments over a column the exact renderer draws are discarded.
+// The vertex shader builds the rectangle from the packed quad; the fragment shader samples the block's own texture (LK-2: a layer of the tile array,
+// one 2D array image with the mip chain of every tile), tiled once per block over the merged rectangle (world-space tiling), and applies vanilla's face
+// shading, the lightmap, the biome tint and the fog of the pass. Fragments over a column the exact renderer draws are discarded.
+// The look by screen size (docs/extensions/lod/LOOK-IMPL.md section 1): tier A (a texel is at most TIER_A_RATE pixels, the terrain has no mipmaps): the
+// tile's level 0, point sampled, the real chunks' look; tier B: trilinear + anisotropic, one level sharper than the footprint says (BIAS); tier C (a block
+// under NOISE_P0 pixels): the filtered colour fades into the tile's mean plus a world-anchored noise that draws a random texel of the tile's own 4 x 4 mip
+// for every cell of 2^k blocks (the block's palette, not grey; the same block has the same noise in every frame and at every level).
 // Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
 
 struct Frame {
@@ -19,6 +23,8 @@ struct Frame {
     camf: vec4<f32>,
     // the cover window: the lowest chunk x and z, the edge in chunks, the ring flag
     win: vec4<i32>,
+    // LK-2: x the terrain's mip levels (0 = vanilla point sampling), the rest spare
+    look: vec4<f32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
     // bit (cz * edge + cx) of the window set: the exact renderer draws that chunk column
@@ -33,15 +39,25 @@ struct Pc {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-// per tile: x = atlas x | y << 16, y = edge in texels, z = average colour (RGBA8), w = flags
+// per tile: x = layer of the tile array, y = the sprite's edge in texels (0: only the mean colour), z = mean colour (RGBA8), w = flags (bit 0 cut-out, bit 1 animated)
 @group(0) @binding(1) var<storage, read> tiles: array<vec4<u32>>;
 // per (state * 6 + face): tile index | tint kind << 16
 @group(0) @binding(2) var<storage, read> faces: array<u32>;
 // per (biome * 8 + kind): 0x00RRGGBB
 @group(0) @binding(3) var<storage, read> tints: array<u32>;
-@group(0) @binding(4) var atlas: texture_2d<f32>;
+// LK-2: the block textures, a layer per tile (the tile table's word 0), the mip chain of each (RGBA8, coverage alpha)
+@group(0) @binding(4) var tile_tex: texture_2d_array<f32>;
 // the section table of the indirect path (lod/cull.rs): [x, y, z, meta, ...] sixteen words a slot
 @group(0) @binding(5) var<storage, read> sections: array<u32>;
+@group(0) @binding(6) var s_point: sampler;
+@group(0) @binding(7) var s_tri: sampler;
+
+const TIER_A_RATE: f32 = 2.0;
+const BIAS: f32 = 0.5;
+const NOISE_P0: f32 = 3.0;
+const NOISE_P1: f32 = 1.5;
+const NOISE_CELL_PX: f32 = 2.0;
+const NOISE_I: f32 = 1.0;
 
 var<immediate> pc: Pc;
 
@@ -54,6 +70,8 @@ struct VsOut {
     @location(4) cpos: vec2<f32>,
     // the quad's size in blocks and the blocks a voxel spans (the level and the quad edges of the debug views)
     @location(5) @interpolate(flat) qd: vec3<f32>,
+    // the camera-relative position of the fragment (the noise's world block)
+    @location(6) rel: vec3<f32>,
 }
 
 @vertex
@@ -132,6 +150,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     out.word1 = q.y;
     out.face = face;
     out.qd = vec3<f32>(w * scale, h * scale, scale);
+    out.rel = rel;
     if (frame.misc.x != 0.0) {
         out.fog_coord = length(eye.xyz);
     } else {
@@ -173,6 +192,30 @@ fn face_color(f: u32) -> vec3<f32> {
     var c = array<vec3<f32>, 6>(
         vec3<f32>(0.4, 0.4, 0.4), vec3<f32>(0.2, 0.9, 0.2), vec3<f32>(0.9, 0.2, 0.2), vec3<f32>(0.2, 0.2, 0.9), vec3<f32>(0.9, 0.9, 0.2), vec3<f32>(0.2, 0.9, 0.9));
     return c[f];
+}
+
+// "lowbias32" (public domain): the cell hash of the noise
+fn lowbias32(v: u32) -> u32 {
+    var x = v;
+    x = x ^ (x >> 16u);
+    x = x * 0x7feb352du;
+    x = x ^ (x >> 15u);
+    x = x * 0x846ca68bu;
+    x = x ^ (x >> 16u);
+    return x;
+}
+
+fn hash4(c: vec3<i32>, s: u32) -> u32 {
+    return lowbias32(bitcast<u32>(c.x) ^ lowbias32(bitcast<u32>(c.y) ^ lowbias32(bitcast<u32>(c.z) ^ lowbias32(s))));
+}
+
+// the noise of a cell of 2^k blocks: a texel of the tile's own mip (4 x 4 at k = 0, 2 x 2 at 1, the mean from 2 on) minus the mean
+fn noise_delta(blk: vec3<i32>, face: u32, k: u32, layer: i32, lg: u32, mean: vec3<f32>) -> vec3<f32> {
+    let h = hash4(blk >> vec3<u32>(k), face | (k << 3u));
+    let lv = min(lg - 2u + k, lg);
+    let n = max(1u << (lg - lv), 1u);
+    let c = vec2<i32>(i32(h & (n - 1u)), i32((h >> 8u) & (n - 1u)));
+    return textureLoad(tile_tex, c, layer, i32(lv)).rgb - mean;
 }
 
 @fragment
@@ -257,25 +300,50 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let edge_texels = f32(tile.y & 65535u);
     let avg = unpack4x8unorm(tile.z);
+    let cut_out = (tile.w & 1u) != 0u;
     var col = avg;
+    var alpha_ref = frame.misc.y;
     if (edge_texels > 0.5) {
-        var uv = in.uvb;
-        // (side faces: the texture's top is up)
+        let layer = i32(tile.x);
+        var uvw = in.uvb;
+        var gx = dx;
+        var gy = dy;
         if (in.face >= 2u) {
-            uv.y = -uv.y;
+            // (side faces: the texture's top is up)
+            uvw.y = -uvw.y;
+            gx.y = -gx.y;
+            gy.y = -gy.y;
         }
-        let f = fract(uv);
-        let ox = f32(tile.x & 65535u);
-        let oy = f32(tile.x >> 16u);
-        let tx = min(floor(f.x * edge_texels), edge_texels - 1.0);
-        let ty = min(floor(f.y * edge_texels), edge_texels - 1.0);
-        let texel = textureLoad(atlas, vec2<i32>(i32(ox + tx), i32(oy + ty)), 0);
-        // texels a pixel spans: 1 or less shows the texture, 3 or more its average
-        let rate = max(length(dx), length(dy)) * edge_texels;
-        col = mix(texel, avg, clamp((rate - 1.0) * 0.5, 0.0, 1.0));
-        if ((tile.w & 1u) != 0u) {
-            // cut-out tiles (leaves, glass): the holes close with the distance, the average has no holes
-            col.a = mix(texel.a, 1.0, clamp((rate - 1.0) * 0.5, 0.0, 1.0));
+        // blocks a pixel spans along the longer and the shorter axis of its footprint; texels a pixel spans
+        let g = max(length(dx), length(dy));
+        let g_min = min(length(dx), length(dy));
+        let rate = g * edge_texels;
+        let mips = frame.look.x >= 0.5;
+        if (rate <= TIER_A_RATE && !mips) {
+            col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
+        } else {
+            let bias = select(BIAS, 1.0, mips);
+            col = textureSampleGrad(tile_tex, s_tri, uvw, layer, gx * bias, gy * bias);
+            // the coverage of a cut-out tile is a fraction here: the half of it is the test
+            if (cut_out) {
+                alpha_ref = 0.5;
+            }
+        }
+        // tier C: a block under NOISE_P0 pixels on its shorter side (g_min: the shorter axis keeps the near ground at a grazing angle textured)
+        let wc = 1.0 - smoothstep(NOISE_P1, NOISE_P0, 1.0 / max(g_min, 1e-6));
+        let dims = textureDimensions(tile_tex);
+        let lg = firstLeadingBit(dims.x);
+        if (wc > 0.0 && lg >= 2u) {
+            var n = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0));
+            let blk = vec3<i32>(floor(in.rel + frame.camf.xyz - n[in.face] * 0.5)) + frame.cami.xyz;
+            let mean = textureLoad(tile_tex, vec2<i32>(0, 0), layer, i32(lg)).rgb;
+            // cells of 2^k blocks, at least ~NOISE_CELL_PX pixels on the longer axis (no shimmer)
+            let kf = max(log2(NOISE_CELL_PX * g), 0.0);
+            let k0 = floor(kf);
+            let t = kf - k0;
+            let k = u32(k0);
+            let d = mix(noise_delta(blk, in.face, k, layer, lg, mean), noise_delta(blk, in.face, k + 1u, layer, lg, mean), t) / sqrt(t * t + (1.0 - t) * (1.0 - t));
+            col = vec4<f32>(clamp(mix(col.rgb, mean + NOISE_I * d, wc), vec3<f32>(0.0), vec3<f32>(1.0)), col.a);
         }
     }
     if (kind != 0u) {
@@ -286,7 +354,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = col.rgb * lm_color(light) * shade[in.face];
     var a = col.a;
     if (frame.misc.w < 0.5) {
-        if (a <= frame.misc.y) {
+        if (a <= alpha_ref) {
             discard;
         }
         a = 1.0;
