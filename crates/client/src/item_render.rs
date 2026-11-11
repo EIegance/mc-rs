@@ -312,6 +312,10 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     if let Some(line) = written_book_author_line(stack, lang) {
         lines.insert(1, line);
     }
+    // `FireworksItem` / `FireworksChargeItem.addHoverText` (a stack with a tag): right after the name
+    for (i, l) in firework_lines(stack, lang).into_iter().enumerate() {
+        lines.insert(1 + i, l);
+    }
     // the enchantments: after the item's own hover text (none for an enchantable item), before the attribute modifiers' blank line
     let ench = enchantment_lines(stack, lang);
     if !ench.is_empty() {
@@ -356,6 +360,105 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
         lines[0] = name;
     }
     lines
+}
+
+/// `getByte(key)` (0 when missing or not a byte).
+fn nbt_byte(c: &mc_core::nbt::NbtCompound, key: &str) -> i32 {
+    match c.get(key) {
+        Some(Nbt::Byte(v)) => *v as i32,
+        _ => 0,
+    }
+}
+
+/// `getIntArray(key)` (empty when missing).
+fn nbt_int_array(c: &mc_core::nbt::NbtCompound, key: &str) -> Vec<i32> {
+    match c.get(key) {
+        Some(Nbt::IntArray(v)) => v.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// `DyeItem.COLORS`, with the keys of `DyeItem.TRANSLATION_KEYS`.
+const DYE_COLORS: [(i32, &str); 16] = [
+    (1973019, "black"),
+    (11743532, "red"),
+    (3887386, "green"),
+    (5320730, "brown"),
+    (2437522, "blue"),
+    (8073150, "purple"),
+    (2651799, "cyan"),
+    (11250603, "silver"),
+    (4408131, "gray"),
+    (14188952, "pink"),
+    (4312372, "lime"),
+    (14602026, "yellow"),
+    (6719955, "lightBlue"),
+    (12801229, "magenta"),
+    (15435844, "orange"),
+    (15790320, "white"),
+];
+
+/// `FireworksChargeItem.addExplosionInfo(nbt, list)`.
+fn explosion_info(nbt: &mc_core::nbt::NbtCompound, lang: &Lang, out: &mut Vec<String>) {
+    let ty = nbt_byte(nbt, "Type");
+    if (0..=4).contains(&ty) {
+        out.push(lang.translate(&format!("item.fireworksCharge.type.{ty}")).trim().to_string());
+    } else {
+        out.push(lang.translate("item.fireworksCharge.type").trim().to_string());
+    }
+    let names = |colors: &[i32]| -> String {
+        let parts: Vec<String> = colors
+            .iter()
+            .map(|c| match DYE_COLORS.iter().find(|(v, _)| v == c) {
+                Some((_, k)) => lang.translate(&format!("item.fireworksCharge.{k}")),
+                None => lang.translate("item.fireworksCharge.customColor"),
+            })
+            .collect();
+        parts.join(", ")
+    };
+    let colors = nbt_int_array(nbt, "Colors");
+    if !colors.is_empty() {
+        out.push(names(&colors));
+    }
+    let fade = nbt_int_array(nbt, "FadeColors");
+    if !fade.is_empty() {
+        out.push(format!("{} {}", lang.translate("item.fireworksCharge.fadeTo"), names(&fade)));
+    }
+    if nbt_byte(nbt, "Trail") != 0 {
+        out.push(lang.translate("item.fireworksCharge.trail"));
+    }
+    if nbt_byte(nbt, "Flicker") != 0 {
+        out.push(lang.translate("item.fireworksCharge.flicker"));
+    }
+}
+
+/// The hover text of a firework rocket (401: Flight Duration, one block of lines per explosion, indented) or star (402: its explosion).
+/// `getCompound` of a missing tag is an empty compound in 1.6.4, so a star with any tag but no `Explosion` still shows "Small Ball".
+fn firework_lines(stack: &ItemStack, lang: &Lang) -> Vec<String> {
+    let Some(tag) = stack.nbt.as_ref() else { return Vec::new() };
+    let empty = mc_core::nbt::NbtCompound::new();
+    let mut out = Vec::new();
+    match stack.id {
+        402 => explosion_info(tag.get_compound("Explosion").unwrap_or(&empty), lang, &mut out),
+        401 => {
+            let fw = tag.get_compound("Fireworks").unwrap_or(&empty);
+            if fw.contains("Flight") {
+                out.push(format!("{} {}", lang.translate("item.fireworks.flight"), nbt_byte(fw, "Flight")));
+            }
+            if let Some(list) = fw.get_list("Explosions") {
+                for e in &list.elements {
+                    let Nbt::Compound(c) = e else { continue };
+                    let mut block = Vec::new();
+                    explosion_info(c, lang, &mut block);
+                    for (i, l) in block.into_iter().enumerate() {
+                        out.push(if i == 0 { l } else { format!("  {l}") });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// `getRarity().formatting`: `Item.getRarity` is RARE (aqua, 11) for a stack with an `ench` tag and COMMON (white, 15) otherwise; the items that
