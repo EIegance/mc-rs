@@ -81,9 +81,9 @@ the coordinator merges. In the main checkout: do not commit.
 - `rm -rf` / `Remove-Item -Recurse` only on an explicit path that contains your own agent id (`*agent-<your id>*`) or a
   scratch dir you created this session; never on a glob or parent such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root (2026-10-25 an agent emptied `U:/mcwt/`, the coordinator's logs and land lock).
-- Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy` (`--vm auto`: the VM with room; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
+- Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy` (`--vm auto`: the least loaded VM, never name one; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
-- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 75 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
+- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the least loaded VM themselves (`--vm auto`, never name one; disk gates: a new target dir needs 75 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
   tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on the VM you used (oracle):
   `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
   Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
