@@ -134,6 +134,11 @@ mod real {
         ring_key: Option<RingKey>,
         /// The cover mask last sent (the ring changes it every tick it moves; an equal one is not sent again).
         sent_mask: Option<([i32; 2], Vec<u32>)>,
+        /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
+        /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
+        anim_tiles: Vec<(u32, usize)>,
+        anim_edge: usize,
+        animator: Option<crate::atlas::AtlasAnimator>,
     }
 
     /// What a published ring was made from.
@@ -191,6 +196,9 @@ mod real {
                 ring: None,
                 ring_key: None,
                 sent_mask: None,
+                anim_tiles: Vec::new(),
+                anim_edge: 16,
+                animator: None,
             })
         }
 
@@ -224,6 +232,7 @@ mod real {
         pub fn tick(&mut self, a: &DrawArgs<'_>, changed: &[SectionKey]) {
             self.age = self.age.wrapping_add(1);
             self.tables(a);
+            self.animate(a);
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             let cover = match a.ring_chunks {
                 Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),
@@ -253,7 +262,10 @@ mod real {
                 if let Ok(t) = rx.try_recv() {
                     self.tables_rx = None;
                     let l = self.renderer.clone();
-                    let tables = lod::Tables { faces: t.faces, tiles: t.tiles, tints: t.tints };
+                    self.anim_tiles = t.animated;
+                    self.anim_edge = t.tile_edge as usize;
+                    self.animator = (!self.anim_tiles.is_empty()).then(|| crate::atlas::AtlasAnimator::new(a.atlas));
+                    let tables = lod::Tables { faces: t.faces, tiles: t.tiles, tints: t.tints, images: t.images, tile_edge: t.tile_edge };
                     in_stream(move || {
                         if let Err(e) = l.set_tables(&tables) {
                             eprintln!("[lod] the block tables could not be uploaded: {e}");
@@ -270,6 +282,24 @@ mod real {
                 let _ = std::thread::Builder::new().name("lod-tables".into()).spawn(move || {
                     let _ = tx.send(crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES));
                 });
+            }
+        }
+
+        /// LK-2: the water, lava, fire and portal layers follow their sprites' animation (nothing moves with `animated_textures` off): a layer whose frame
+        /// changed gets its whole chain again (16 x 16 texels: microseconds), copied into the tile array by the renderer's next frame.
+        fn animate(&mut self, a: &DrawArgs<'_>) {
+            if !crate::gfx_options::animated_textures() {
+                return;
+            }
+            let Some(an) = self.animator.as_mut() else { return };
+            for (si, frame) in an.advance(a.atlas) {
+                let Some(frames) = a.atlas.sprites.get(si).map(|s| &s.frames) else { continue };
+                let Some(f) = frames.get(frame) else { continue };
+                for &(layer, _) in self.anim_tiles.iter().filter(|(_, s)| *s == si) {
+                    let chain = crate::lod_tables::mip_chain(f, self.anim_edge);
+                    let l = self.renderer.clone();
+                    in_stream(move || l.set_tile_layer(layer, chain));
+                }
             }
         }
 
