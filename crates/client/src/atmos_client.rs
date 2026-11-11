@@ -146,6 +146,7 @@ pub fn quality_for(setting: ParticleSetting, device_type: &str, native: bool) ->
 static DEVICE_TYPE: Mutex<String> = Mutex::new(String::new());
 
 /// The Vulkan device's type, recorded when the renderer starts (the `auto` quality reads it).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn set_device_type(t: &str) {
     *DEVICE_TYPE.lock().unwrap_or_else(|e| e.into_inner()) = t.to_string();
 }
@@ -457,7 +458,8 @@ pub struct ContentParticle {
     pub additive: bool,
 }
 
-/// What the sink gets: the frame's content particles (alpha ones first, additive ones last) and the atlas they sample.
+/// What the sink gets: the frame's content particles (alpha ones first, additive ones last) and the atlas they sample. (Only the Vulkan sink reads it.)
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub struct ContentBatch<'a> {
     pub view: crate::particles::fx::ViewVectors,
     pub particles: &'a [ContentParticle],
