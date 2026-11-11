@@ -1576,7 +1576,10 @@ impl Remote {
             131 => {
                 let p: mc_net::packets::MapData = raw.parse();
                 if p.type_ as i32 == mc_core::world::maps::FILLED_MAP {
-                    world.client_map_data(p.id).update(p.data.as_deref().unwrap_or(&[]));
+                    let data = world.client_map_data(p.id);
+                    data.update(p.data.as_deref().unwrap_or(&[]));
+                    // (MAP-TEX: the colours may have changed: the map's texture is written again at its next draw)
+                    crate::map_render::note_update(p.id as i32, data);
                 } else {
                     self.note(format!("Unknown itemid: {}", p.id));
                 }
