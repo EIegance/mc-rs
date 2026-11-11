@@ -1,13 +1,13 @@
 //! The Vulkan particle sink (VK12, feature `vulkan`): the manager's instances become `render-vk`'s 44-byte records in one [`Batch`]
 //! (lit particles first, then layers 0 to 2, with the texture slot of each run); `flush` marks the batch complete. The frame integration
-//! (the emulator's frame, VK6 / VK7) takes the batch from the shared queue where vanilla draws the particles (after the entities, before the
-//! block entities) and gives it to `render_vk::particles::ParticlePass::record` with the frame's state (matrices, fog, lightmap).
+//! (the emulator's frame, VK6 / VK7) takes the batch from the shared queue where vanilla draws the particles (after the entities and the block entities, before the
+//! water) and gives it to `render_vk::particles::ParticlePass::record` with the frame's state (matrices, fog, lightmap).
 //!
 //! Install: `let (sink, queue) = VkParticleSink::new(); manager.sink = Box::new(sink);` once the renderer is Vulkan. The sink looks up the
 //! cell light once per tick (`caches_light`).
 //!
 //! VK7b: [`NativeParticleSink`] is the frame integration. It keeps the same batch, and at `flush` (where vanilla's `render` ends: after the
-//! entities, before the block entities) records `render_vk::particles::ParticlePass` into the GL emulator's frame with the camera, fog and
+//! entities and the block entities) records `render_vk::particles::ParticlePass` into the GL emulator's frame with the camera, fog and
 //! lightmap the game gives it (`set_view`).
 
 use super::fx::ViewVectors;

@@ -8,7 +8,7 @@
 //! (colour + reverse-Z `D32_SFLOAT` depth attachments, `LOAD` ops, the formats the pass was made with). The depth convention is the track's
 //! (D3): cleared to 0, nearer is larger, tested `GREATER_OR_EQUAL`, never written by the pass; [`data::reverse_z`] is the one mapping from
 //! OpenGL clip space (the emulator and the native terrain must use the same). Where the particles belong in the frame is where vanilla
-//! draws them: after the entities, before the block entities. [`replay::Replay`] is a complete frame around the pass (background,
+//! draws them: after the entities and the block entities (GameRenderer.renderWorld). [`replay::Replay`] is a complete frame around the pass (background,
 //! depth, readback) for the tests and the bench.
 
 pub mod data;
