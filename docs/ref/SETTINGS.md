@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 302 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 306 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -283,6 +283,11 @@ Every key of the settings registry: 302 rows on 9 pages, in registry order, one 
 | `inv_sort_buttons` | Sort Buttons | `off` | on / off | - | Live | - | Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers. |
 | `inv_sort_middle` | Middle-Click Sort | `off` | on / off | - | Live | - | The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied. |
 | `inv_sort_editor` | Edit Layouts... | absent | opens the `inv_sort` editor | - | Live | - | Set what each inventory slot should hold, and which slots a deposit leaves alone. |
+| **Mouse Tweaks** | | | | | | | |
+| `mouse_tweaks` | Mouse Tweaks | `on` | on / off | - | Live | - | Mouse gestures in inventories that vanilla ignores: drag to collect, Shift-drag to move, the wheel to move one item; off is vanilla's. |
+| `mt_collect` | Drag to Collect | `on` | on / off | - | Live | - | Pick a stack up and drag over stacks of the same kind: each that fits is added to the one in your hand. |
+| `mt_shift_drag` | Shift-Drag to Move | `on` | on / off | - | Live | - | Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too. |
+| `mt_wheel` | Wheel Moves Items | `down` | `off` / `down` / `up` | - | Live | - | With an empty hand, the wheel over a stack moves one item out to the other part of the window, the other way brings one in. |
 
 ## World
 

@@ -205,8 +205,9 @@ fn a_press_on_an_empty_slot_or_with_a_stack_in_hand_starts_no_drag() {
     // with a stack in hand vanilla's own drag handles the gesture (`mt_press_ok` is only asked with an empty cursor by the screen)
     p.borrow_mut().inv.cursor = stack(1, 3);
     s.st().mt.stop();
+    let n = clicks(&p).len();
     drag_to(&mut s, ON, 1, false);
-    assert!(clicks(&p).is_empty());
+    assert_eq!(clicks(&p).len(), n, "no drag, no clicks");
 }
 
 #[test]
