@@ -4,7 +4,7 @@ A/B interleaved (MC_MAP_TEX=0 is vanilla's per-draw upload of one shared texture
     python -I tools/scripts/map_tex_bench.py [--exe-dir DIR] [--out DIR] [--rounds 5] [--rd 12] [--measure 400] [--spots maps normal]
                                              [--a MC_MAP_TEX=0] [--b MC_MAP_TEX=1] [--shots]
 
-A dedicated server (mc_serve.exe) on 127.0.0.1 with a flat world; one client session builds the wall (a stone wall at z = 10, 48 item frames with a filled
+A dedicated server (mc_serve.exe) on 127.0.0.1 with a flat world; one client session builds the wall (a stone wall at z = 10, 48 item frames (Direction 2, TileZ = the wall's z) with a filled
 map each on its north face); then for each round and spot one session per side (alternating which goes first), each writing MC_FRAME_LOG with the
 render thread's columns of P-0 (`#rt_*`). Prints the median over the rounds of each session's mean over the measured window. `--shots` also takes one
 picture per side from the same camera (`shot:`) and compares the two PNGs byte for byte (the same pixels encode to the same bytes).
@@ -42,7 +42,7 @@ def setup_steps():
     k = 0
     for y in FRAME_Y:
         for x in WALL_X:
-            s.append("say:/summon item_frame %d %d 9 {TileX:%d,TileY:%d,TileZ:9,Direction:2b,Item:{id:358s,Damage:%ds}}" % (x, y, x, y, k))
+            s.append("say:/summon item_frame %d %d 10 {TileX:%d,TileY:%d,TileZ:10,Direction:2b,Item:{id:358s,Damage:%ds}}" % (x, y, x, y, k))
             k += 1
     s += ["wait:200", "quit"]
     return "|".join(s)
