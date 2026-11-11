@@ -322,31 +322,36 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     for (i, l) in firework_lines(stack, lang).into_iter().enumerate() {
         lines.insert(1 + i, l);
     }
-    // the enchantments: after the item's own hover text (none for an enchantable item), before the attribute modifiers' blank line
-    let ench = enchantment_lines(stack, lang);
-    if !ench.is_empty() {
-        let at = lines.iter().skip(1).position(|l| l.is_empty()).map_or(lines.len(), |p| p + 1);
-        lines.splice(at..at, ench);
-    }
-    // a custom name is shown in italics (`Formatting.ITALIC`)
-    if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
-        lines[0] = format!("\u{a7}o{name}");
-    }
+    // the enchantments, the colour line and the Lore (`display.Lore`: dark purple italics): after the item's own hover text (none for an
+    // enchantable item), before the attribute modifiers' blank line (`ItemStack.getTooltip` adds the modifiers last)
+    let mut tail = enchantment_lines(stack, lang);
+    let display = stack.nbt.as_ref().and_then(|t| t.get_compound("display"));
     // `display.color`: "Dyed" in italics (advanced: the hex value)
-    if let Some(color) = stack.nbt.as_ref().and_then(|t| t.get_compound("display")).filter(|d| d.contains("color")).map(|d| d.get_int("color").unwrap_or(0)) {
+    if let Some(color) = display.filter(|d| d.contains("color")).map(|d| d.get_int("color").unwrap_or(0)) {
         if advanced {
-            lines.push(format!("Color: #{:X}", color));
+            tail.push(format!("Color: #{:X}", color));
         } else {
-            lines.push(format!("\u{a7}o{}", lang.translate("item.dyed")));
+            tail.push(format!("\u{a7}o{}", lang.translate("item.dyed")));
         }
     }
-    // `display.Lore` (`ItemStack.getTooltip`: dark purple italics, after the enchantments): the "(+NBT)" line of a stack with block data
-    if let Some(lore) = stack.nbt.as_ref().and_then(|t| t.get_compound("display")).and_then(|d| d.get_list("Lore")) {
+    if let Some(lore) = display.and_then(|d| d.get_list("Lore")) {
         for e in &lore.elements {
             if let mc_core::nbt::Nbt::String(text) = e {
-                lines.push(format!("\u{a7}5\u{a7}o{text}"));
+                tail.push(format!("\u{a7}5\u{a7}o{text}"));
             }
         }
+    }
+    if !tail.is_empty() {
+        let at = lines.iter().skip(1).position(|l| l.is_empty()).map_or(lines.len(), |p| p + 1);
+        lines.splice(at..at, tail);
+    }
+    // a custom name is shown in italics (`ITALIC + name + RESET`: the advanced " (#id)" suffix is plain)
+    let custom_name = mc_core::anvil::custom_hover_name(stack);
+    if let Some(name) = &custom_name {
+        lines[0] = format!("\u{a7}o{name}\u{a7}r");
+    } else if !advanced && stack.id == mc_core::world::maps::FILLED_MAP {
+        // a filled map: "Map #<id>"
+        lines[0] = format!("{} #{}", lines[0], stack.metadata);
     }
     // CUSTOM-ART: the title, author and size / length of a Custom Painting or Custom Disc
     lines.extend(mc_core::custom_art::tag::tooltip_lines(stack));
@@ -364,6 +369,13 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
             name.push_str(&format!("#{:04}{close}", stack.id));
         }
         lines[0] = name;
+    }
+    // `Durability: left / max` of a damaged item (advanced)
+    if advanced {
+        let max = mc_core::item::by_id(stack.id).map_or(0, |p| p.max_damage);
+        if max > 0 && stack.metadata > 0 {
+            lines.push(format!("Durability: {} / {max}", max - stack.metadata));
+        }
     }
     lines
 }
@@ -1796,5 +1808,124 @@ mod tests {
         assert_eq!(hover_name(&named, &lang), "Mine");
         // the advanced tooltip appends the id to the title
         assert_eq!(tooltip(&book(Some(("title", "My Book"))), true, &lang)[0], "My Book (#0387)");
+    }
+
+    fn tag(pairs: Vec<(&str, Nbt)>) -> mc_core::nbt::NbtCompound {
+        let mut c = mc_core::nbt::NbtCompound::new();
+        for (k, v) in pairs {
+            c.put(k, v);
+        }
+        c
+    }
+
+    fn with_tag(id: i32, meta: i32, t: mc_core::nbt::NbtCompound) -> ItemStack {
+        let mut s = ItemStack::new(id, 1, meta);
+        s.nbt = Some(t);
+        s
+    }
+
+    fn dyed(id: i32, color: i32) -> ItemStack {
+        with_tag(id, 0, tag(vec![("display", Nbt::Compound(tag(vec![("color", Nbt::Int(color))])))]))
+    }
+
+    /// PARITY-CLIENT 1: `ArmorItem.getColorTint` / `ItemStack.getTooltip` read `display.color` of a leather piece.
+    #[test]
+    fn dyed_leather_armour_takes_its_nbt_colour() {
+        let lang = Lang::load(b"item.helmetCloth.name=Leather Cap\nitem.dyed=Dyed\n");
+        for id in 298..=301 {
+            assert_eq!(color_tint(&dyed(id, 0x3366CC), 0), 0x3366CC);
+            assert_eq!(color_tint(&dyed(id, 0x3366CC), 1), 0xFFFFFF, "the overlay layer stays white");
+            assert_eq!(color_tint(&ItemStack::new(id, 1, 0), 0), 10511680, "undyed: the brown default");
+        }
+        // a negative colour is white (`getColorTint`), iron armour is not tinted
+        assert_eq!(color_tint(&dyed(298, -1), 0), 0xFFFFFF);
+        assert_eq!(color_tint(&dyed(306, 0x3366CC), 0), 0xFFFFFF);
+        assert_eq!(color_tint(&ItemStack::new(1, 1, 0), 0), 0xFFFFFF);
+        assert_eq!(tooltip(&dyed(298, 0x3366CC), false, &lang), vec!["Leather Cap", "\u{a7}oDyed"]);
+        assert_eq!(tooltip(&dyed(298, 0x3366CC), true, &lang)[1], "Color: #3366CC");
+        assert_eq!(tooltip(&ItemStack::new(298, 1, 0), false, &lang), vec!["Leather Cap"]);
+    }
+
+    fn explosion(ty: i8, colors: &[i32], fade: &[i32], trail: bool, flicker: bool) -> Nbt {
+        let mut c = tag(vec![("Type", Nbt::Byte(ty)), ("Colors", Nbt::IntArray(colors.to_vec()))]);
+        if !fade.is_empty() {
+            c.put("FadeColors", Nbt::IntArray(fade.to_vec()));
+        }
+        if trail {
+            c.put("Trail", Nbt::Byte(1));
+        }
+        if flicker {
+            c.put("Flicker", Nbt::Byte(1));
+        }
+        Nbt::Compound(c)
+    }
+
+    const FW_LANG: &[u8] = b"item.fireworksCharge.name=Firework Star\nitem.fireworks.name=Firework Rocket\nitem.fireworks.flight=Flight Duration:\n\
+        item.fireworksCharge.type.0=Small Ball\nitem.fireworksCharge.type.1=Large Ball\nitem.fireworksCharge.type=Unknown Shape\n\
+        item.fireworksCharge.red=Red\nitem.fireworksCharge.white=White\nitem.fireworksCharge.customColor=Custom\nitem.fireworksCharge.fadeTo=Fade to\n\
+        item.fireworksCharge.trail=Trail\nitem.fireworksCharge.flicker=Twinkle\n";
+
+    /// PARITY-CLIENT 2: the firework star's overlay colour and the star / rocket hover text.
+    #[test]
+    fn firework_star_and_rocket_show_their_nbt() {
+        let lang = Lang::load(FW_LANG);
+        let star = |e: Nbt| with_tag(402, 0, tag(vec![("Explosion", e)]));
+        assert_eq!(color_tint(&ItemStack::new(402, 1, 0), 1), 9079434);
+        assert_eq!(color_tint(&ItemStack::new(402, 1, 0), 0), 0xFFFFFF);
+        assert_eq!(color_tint(&star(explosion(1, &[0xFF0000], &[], false, false)), 1), 0xFF0000);
+        // the integer average per channel
+        assert_eq!(color_tint(&star(explosion(1, &[0xFF0000, 0x0000FF], &[], false, false)), 1), 0x7F007F);
+        let two = star(explosion(1, &[11743532, 12345], &[15790320], true, true));
+        assert_eq!(tooltip(&two, false, &lang), vec!["Firework Star", "Large Ball", "Red, Custom", "Fade to White", "Trail", "Twinkle"]);
+        // a star with a tag but no Explosion: `getCompound` is an empty compound, type 0
+        let bare = with_tag(402, 0, tag(vec![]));
+        assert_eq!(tooltip(&bare, false, &lang), vec!["Firework Star", "Small Ball"]);
+        assert_eq!(tooltip(&ItemStack::new(402, 1, 0), false, &lang), vec!["Firework Star"]);
+        // an unknown shape
+        assert_eq!(tooltip(&star(explosion(9, &[], &[], false, false)), false, &lang), vec!["Firework Star", "Unknown Shape"]);
+        // a rocket: flight, then each explosion with its detail lines indented
+        let mut list = mc_core::nbt::NbtList::new();
+        list.add(explosion(0, &[11743532], &[], false, false));
+        let rocket = with_tag(401, 0, tag(vec![("Fireworks", Nbt::Compound(tag(vec![("Flight", Nbt::Byte(2)), ("Explosions", Nbt::List(list))])))]));
+        assert_eq!(tooltip(&rocket, false, &lang), vec!["Firework Rocket", "Flight Duration: 2", "Small Ball", "  Red"]);
+        assert_eq!(tooltip(&ItemStack::new(401, 1, 0), false, &lang), vec!["Firework Rocket"]);
+    }
+
+    /// PARITY-CLIENT 3: an anvil-combined enchanted book lists every stored enchantment and is UNCOMMON (yellow).
+    #[test]
+    fn a_multi_enchantment_book_lists_all_stored_enchantments() {
+        let lang = Lang::load(b"item.enchantedBook.name=Enchanted Book\nenchantment.damage.all=Sharpness\nenchantment.durability=Unbreaking\nenchantment.level.2=II\nenchantment.level.3=III\n");
+        let mut book = enchanted_book(16, 3);
+        if let Some(Nbt::List(l)) = book.nbt.as_mut().and_then(|t| t.get_mut("StoredEnchantments")) {
+            l.add(Nbt::Compound(tag(vec![("id", Nbt::Short(34)), ("lvl", Nbt::Short(2))])));
+        }
+        assert_eq!(tooltip(&book, false, &lang), vec!["Enchanted Book", "Sharpness III", "Unbreaking II"]);
+        assert_eq!(rarity(&book), 14);
+        assert!(has_enchantment_glint(&book));
+        // an empty one: the bare name, white
+        let empty = with_tag(403, 0, tag(vec![("StoredEnchantments", Nbt::List(mc_core::nbt::NbtList::new()))]));
+        assert_eq!(tooltip(&empty, false, &lang), vec!["Enchanted Book"]);
+        assert_eq!(rarity(&empty), 15);
+        assert_eq!(tooltip(&ItemStack::new(403, 1, 0), false, &lang), vec!["Enchanted Book"]);
+    }
+
+    /// PARITY-CLIENT 9-11: Lore before the attribute modifiers, "Map #n", the custom name's RESET, the advanced durability line.
+    #[test]
+    fn tooltip_order_map_number_and_durability() {
+        let lang = Lang::load(b"item.swordDiamond.name=Diamond Sword\nitem.map.name=Map\nattribute.modifier.plus.0=+%d %s\nattribute.name.generic.attackDamage=Attack Damage\n");
+        let mut lore = mc_core::nbt::NbtList::new();
+        lore.add(Nbt::String(mc_jvm::JString::from("Sharp")));
+        let sword = with_tag(276, 0, tag(vec![("display", Nbt::Compound(tag(vec![("Lore", Nbt::List(lore))])))]));
+        let t = tooltip(&sword, false, &lang);
+        assert_eq!(t[..3], ["Diamond Sword", "\u{a7}5\u{a7}oSharp", ""], "{t:?}");
+        assert!(t[3].starts_with("\u{a7}9"), "{t:?}");
+        assert_eq!(tooltip(&ItemStack::new(358, 1, 3), false, &lang), vec!["Map #3"]);
+        assert_eq!(tooltip(&ItemStack::new(358, 1, 3), true, &lang)[0], "Map (#0358/3)");
+        let mut named = ItemStack::new(276, 1, 5);
+        mc_core::anvil::set_name(&mut named, "Mine");
+        assert_eq!(tooltip(&named, true, &lang)[0], "\u{a7}oMine\u{a7}r (#0276)");
+        assert_eq!(tooltip(&named, true, &lang).last().unwrap(), "Durability: 1556 / 1561");
+        assert!(!tooltip(&named, false, &lang).iter().any(|l| l.starts_with("Durability")));
+        assert!(!tooltip(&ItemStack::new(276, 1, 0), true, &lang).iter().any(|l| l.starts_with("Durability")));
     }
 }
