@@ -557,6 +557,7 @@ impl AtmosClient {
         self.deactivate();
     }
 
+    #[cfg(test)]
     pub fn stats(&self) -> mc_content::atmos::sim::Stats {
         self.sim.stats
     }
