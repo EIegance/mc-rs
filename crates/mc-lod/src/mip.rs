@@ -112,7 +112,8 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
         return Section::empty(parent, source, stamp);
     }
     let child_level = parent.level().saturating_sub(1);
-    let mut out = vec![0 as Voxel; SECTION_VOLUME];
+    // (an octant whose child is not stored is air under the open sky, not light 0: see `voxel::OPEN_AIR`)
+    let mut out = vec![voxel::OPEN_AIR; SECTION_VOLUME];
     let mut g = [0 as Voxel; 8];
     for y in 0..32usize {
         for z in 0..32usize {
@@ -272,6 +273,20 @@ mod tests {
         // a deep interior is stable (the same value every time)
         let g = grp([v(WATER); 4], [v(WATER); 4]);
         assert_eq!(reduce_group_level(&g, &t, 0), reduce_group_level(&g, &t, 0));
+    }
+
+    #[test]
+    fn an_absent_child_is_open_air_so_the_faces_beside_it_are_not_black() {
+        // one stone child in octant 0, the other seven are not stored: their octants are air under the open sky (sky light 15), not light 0
+        let t = table();
+        let stone = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |_, _, _| v(STONE), &t);
+        let mut kids: [Option<&Section>; 8] = [None; 8];
+        kids[0] = Some(&stone);
+        let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &kids, &t);
+        assert_eq!(voxel::block_id(p.get(3, 3, 3)), STONE);
+        let air = p.get(20, 20, 20);
+        assert!(voxel::is_air(air) && voxel::sky_light(air) == 15 && voxel::block_light(air) == 0, "{air:#x}");
+        assert_eq!(p.get(20, 3, 3), voxel::OPEN_AIR);
     }
 
     #[test]

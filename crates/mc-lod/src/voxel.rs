@@ -1,5 +1,11 @@
 //! The voxel and the block classification the mip rule needs.
 
+/// LK-1 / D7: air under the open sky (sky light 15, no block light, biome 0): what a part of a section that holds no block (an absent child of a mip, a chunk
+/// quarter or half section without blocks, a chunk not loaded yet) is filled with. The mesher already reads a section that is not there as open sky
+/// (`mesh.rs` `OPEN_LIGHT`); a stored section used to hold plain 0 there (air with light 0), so the faces beside it, above all the tops of a beach at the
+/// border of a hill's section, came out black. Light does not make a section non-empty ([`is_air`] looks at the state).
+pub const OPEN_AIR: Voxel = pack(0, 0, 0xF0);
+
 /// One LOD voxel: bits 0..16 `state` (block id << 4 | meta), 16..24 `biome`, 24..32 `light` (sky << 4 | block).
 /// Air is `state == 0`; an air voxel may still carry light and biome.
 pub type Voxel = u32;
