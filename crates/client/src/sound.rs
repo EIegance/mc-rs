@@ -1367,6 +1367,12 @@ pub fn world_changed() {
     });
 }
 
+/// Test support: whether a record plays on this thread's engine.
+#[cfg(test)]
+pub(crate) fn test_record_playing() -> bool {
+    with(|e| e.out.playing(Kind::Record)).unwrap_or(false)
+}
+
 /// The sliders of the options (read each tick, as `GameOptions.set` calls `volumeChanged`) and the category levels (EXT-SND).
 pub fn set_volumes(sound: f32, music: f32, mix: Mix) {
     with(|e| {
