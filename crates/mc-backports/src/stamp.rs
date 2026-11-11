@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_renumbered_or_removed_id_is_reported_and_a_newer_format_or_garbage_is_refused() {
-        let s = Stamp { format: 1, blocks: [("stonecutter".to_string(), 150), ("gone".to_string(), 9)].into(), enchantments: [("lure".to_string(), 99)].into() };
+        let s = Stamp { format: 1, blocks: [("stonecutter".to_string(), 150), ("gone".to_string(), 9)].into(), enchantments: [("lure".to_string(), 99)].into(), mounts: false };
         let c = s.check();
         assert_eq!(c.renumbered, [("stonecutter".to_string(), 150, 200), ("lure".to_string(), 99, 62)]);
         assert_eq!(c.unknown, ["gone"]);
