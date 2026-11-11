@@ -498,7 +498,7 @@ fn an_item_nbt_bomb_from_a_player_closes_that_connection_only() {
 #[test]
 fn a_login_name_that_is_a_path_is_refused() {
     let (mut server, mut listener, port) = small_server();
-    for name in ["../level", "a/b", "a b", "x.dat"] {
+    for name in ["../level", "a/b", "a\\b", "a:b", "a|b"] {
         let mut c = Client::connect(port);
         let hs = Handshake { version: 78, username: JString::from(name), address: JString::from("localhost"), port: port.into() };
         c.send_packet(&hs);
@@ -506,8 +506,9 @@ fn a_login_name_that_is_a_path_is_refused() {
         assert_eq!(reason.as_deref(), Some("Invalid username!"), "{name}");
     }
     assert!(server.net().players.is_empty());
-    // a valid name still logs in
+    // the names the original accepts still log in
     let _ok = join(&mut server, &mut listener, port, "Steve_1");
+    let _ok2 = join(&mut server, &mut listener, port, "a b.c");
 }
 
 #[test]

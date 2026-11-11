@@ -2094,9 +2094,9 @@ impl Server {
     }
 }
 
-/// Whether a player name can be a file name under `players/` (no path separator, drive colon or control character): the world's own
-/// files stay out of reach of a name like `../level`. Logins already refuse such names; this guards the save and load themselves.
+/// Whether a player name can be a file name under `players/`: no path separator, drive colon or Windows-reserved character (the world's
+/// own files stay out of reach of a name like `../level`). Anything else the original accepts (accents, a NUL ...) stays valid. Logins
+/// refuse the other names; this guards the save and load themselves.
 pub(crate) fn path_safe(name: &str) -> bool {
-    !name.is_empty() && !name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control()) && name != "." && name != ".."
+    !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
 }
-

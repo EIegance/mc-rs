@@ -99,12 +99,6 @@ pub const MAX_PENDING_SEND: usize = 2 * 1024 * 1024;
 pub const MAX_QUEUED_PACKETS: usize = 4096;
 pub const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 
-/// Whether `name` is a name a login may have: 1 to 16 letters, digits or underscores (1.6.4's rule; the name is also a file name
-/// under `players/`).
-pub fn valid_login_name(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 /// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
 pub fn strip_formatting(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
@@ -496,7 +490,7 @@ impl Listener {
                     }
                     let name = h.username.to_string();
                     c.name = Some(name.clone());
-                    if name != strip_formatting(&name) || !valid_login_name(&name) {
+                    if name != strip_formatting(&name) || !crate::path_safe(&name) {
                         return Self::disconnect(c, "Invalid username!");
                     }
                     if h.version != 78 {
@@ -631,23 +625,13 @@ mod tests {
     }
 
     #[test]
-    fn login_names_are_1_to_16_letters_digits_or_underscores() {
-        use super::valid_login_name as ok;
-        for n in ["Steve", "a", "Player_1", "ABCDEFGHIJKLMNOP", "_", "x9"] {
-            assert!(ok(n), "{n}");
-        }
-        for n in ["", "../level", "..", "a/b", "a\\b", "a:b", "a b", "ABCDEFGHIJKLMNOPQ", "caf\u{e9}", "a\u{0}", "CON.", "x.dat"] {
-            assert!(!ok(n), "{n:?}");
-        }
-    }
-
-    #[test]
     fn a_name_is_a_safe_file_name_or_nothing_is_saved_for_it() {
         use crate::path_safe as safe;
-        for n in ["Steve", "Player 1", "caf\u{e9}", "a.b"] {
-            assert!(safe(n), "{n}");
+        // (what the original accepts stays valid: spaces, accents, dots, a section sign that is no code, even a NUL)
+        for n in ["Steve", "Player 1", "caf\u{e9}", "a.b", "..", "", "a\u{a7}z", "a\0z", "x.dat"] {
+            assert!(safe(n), "{n:?}");
         }
-        for n in ["", ".", "..", "../level", "a/b", "a\\b", "C:x", "a:b", "a\nb", "a\0b"] {
+        for n in ["../level", "a/b", "a\\b", "C:x", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b"] {
             assert!(!safe(n), "{n:?}");
         }
     }
