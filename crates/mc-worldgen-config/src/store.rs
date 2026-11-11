@@ -106,8 +106,28 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    io(&tmp, std::fs::write(&tmp, bytes))?;
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return io(&tmp, Err(e));
+    }
     io(path, std::fs::rename(&tmp, path))
+}
+
+/// Warns once per version about what today's validator would say of a stored version (the world keeps opening: see `WorldgenConfig::load_stored`).
+fn warn_stored(path: &Path, issues: &[crate::validate::Issue]) {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    if issues.is_empty() {
+        return;
+    }
+    let first = WARNED.get_or_init(Default::default).lock().map_or(true, |mut s| s.insert(path.to_path_buf()));
+    if first {
+        eprintln!("[worldgen] {}: this build's validator now objects ({} issue(s), first: {} {}); the stored version is used as it is", path.display(), issues.len(), issues[0].path, issues[0].message);
+    }
 }
 
 impl WorldGenStore {
@@ -143,9 +163,9 @@ impl WorldGenStore {
             return Err(ConfigError::Invalid(issues).into());
         }
         io(&root, std::fs::create_dir_all(root.join("versions")))?;
-        io(&root, std::fs::write(root.join("engine.txt"), format!("{ENGINE_VERSION}\n")))?;
+        write_atomic(&root.join("engine.txt"), &format!("{ENGINE_VERSION}\n"))?;
         let mut store = Self { root, versions: Vec::new(), active: 0, registry: BiomeRegistry::vanilla() };
-        io(&store.root, std::fs::write(store.root.join("biome_ids.json"), store.registry.to_json()))?;
+        write_atomic(&store.root.join("biome_ids.json"), &store.registry.to_json())?;
         let number = store.add_version(first)?;
         store.activate_impl(number, frontier)?;
         Ok(store)
@@ -299,7 +319,8 @@ impl WorldGenStore {
     fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
         let path = self.root.join("versions").join(v.file_name());
         let text = io(&path, std::fs::read_to_string(&path))?;
-        let cfg = WorldgenConfig::load_with(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        warn_stored(&path, &issues);
         if cfg.content_hash() != v.hash {
             return Err(StoreError(format!("{}: the file's content hashes to {}, not the {} in its name (edited?)", path.display(), cfg.content_hash(), v.hash)));
         }
@@ -333,7 +354,13 @@ impl WorldGenStore {
         self.register_band_biomes(&cfg.gen)?;
         self.keep_stamps(&cfg.gen)?;
         let hash = cfg.content_hash();
-        if let Some(v) = self.versions.iter().find(|v| v.hash == hash) {
+        if let Some(v) = self.versions.iter().find(|v| v.hash == hash).cloned() {
+            // a file a crash or a full disk left damaged is written again (atomically) before its number is handed out: the version is
+            // immutable, so the config in hand is exactly what the file should hold
+            if self.load_version(&v).is_err() {
+                write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.pretty_json())?;
+                self.log("repaired", &v, &cfg.name);
+            }
             return Ok(v.number);
         }
         let number = self.versions.last().map_or(0, |v| v.number + 1);
@@ -342,9 +369,11 @@ impl WorldGenStore {
         }
         let info = VersionInfo { number, hash };
         let path = self.root.join("versions").join(info.file_name());
-        // create_new: an existing file is never overwritten
-        let mut file = io(&path, std::fs::OpenOptions::new().write(true).create_new(true).open(&path))?;
-        io(&path, std::io::Write::write_all(&mut file, cfg.pretty_json().as_bytes()))?;
+        // (a file with this number is never overwritten: the list says it does not exist; a leftover that was not listed is a refused write)
+        if path.exists() {
+            return Err(StoreError(format!("{}: exists already but is not one of the world's versions", path.display())));
+        }
+        write_atomic(&path, &cfg.pretty_json())?;
         self.log("created", &info, &cfg.name);
         self.versions.push(info);
         Ok(number)
@@ -521,7 +550,8 @@ impl ConfigLoader {
     pub fn config_for_hash(&self, hash: &str) -> Option<WorldgenConfig> {
         let v = self.versions.iter().find(|v| v.hash == hash)?;
         let text = std::fs::read_to_string(self.root.join("versions").join(v.file_name())).ok()?;
-        let cfg = WorldgenConfig::load_with(&text, &self.context).ok()?;
+        let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context).ok()?;
+        warn_stored(&self.root.join("versions").join(v.file_name()), &issues);
         (cfg.content_hash() == v.hash).then_some(cfg)
     }
 }

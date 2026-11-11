@@ -156,6 +156,15 @@ impl WorldgenConfig {
         }
     }
 
+    /// A version a world stored earlier: parse and migrate, and hand back what today's validator says as warnings instead of refusing. A newer
+    /// build can narrow a limit; the world's own versions are immutable and the world must still open (what a newer build refuses outright is a
+    /// newer `format`, which `migrate` names).
+    pub fn load_stored(text: &str, ctx: &Context) -> Result<(Self, Vec<Issue>), ConfigError> {
+        let cfg = Self::from_json_str(text)?;
+        let issues = cfg.validate_with(ctx);
+        Ok((cfg, issues))
+    }
+
     /// Parse, migrate and complete, without range validation.
     pub fn from_json_str(text: &str) -> Result<Self, ConfigError> {
         let value: Value = serde_json::from_str(text).map_err(|e| ConfigError::Json(e.to_string()))?;
