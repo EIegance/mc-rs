@@ -509,6 +509,12 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CHUNK_AUDIT"])
         .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
+    // GPU-MICROBENCH (MB-2, docs/extensions/perf/GPU-MICROBENCH-PLAN.md): the one-time measurement of the card; this screen shows it and measures again
+    Setting::new("gpu_bench_screen", Vulkan, "Graphics Card Test...", Control::Editor("gpu_bench"), Fixed(""), Live)
+        .absent()
+        .vk()
+        .hint("Shows what the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew, Copy Report copies the numbers.")
+        .at(U::Graphics, "Rendering").cost(C::NoCost),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", PerfCulling, "GPU Culling", "on", Live)
         .vk()

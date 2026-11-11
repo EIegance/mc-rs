@@ -124,6 +124,7 @@ pub fn editor(name: &str) -> Box<dyn Screen> {
     match name {
         "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
         "voice" => Box::new(crate::voice::screen::VoiceScreen::new()),
+        "gpu_bench" => Box::new(crate::gpu_bench_screen::GpuBenchScreen::new()),
         other => panic!("the editor {other:?} is not ported"),
     }
 }

@@ -232,7 +232,9 @@ fn the_file_round_trips() {
     nt.running = true;
     p.upsert(nt);
     p.upsert(failed());
-    p.upsert(lavapipe());
+    let mut lp = lavapipe();
+    lp.unsupported = vec!["aniso".into()];
+    p.upsert(lp);
     let text = p.text_of();
     assert!(text.starts_with(HEADER));
     assert!(text.contains("[gpu 10de:2803:1660893:NVIDIA_PROPRIETARY]\nname=NVIDIA GeForce RTX 4060 Ti\ntype=discrete\n"), "{text}");
@@ -309,6 +311,10 @@ fn old_test_versions_are_found() {
     assert_eq!(e.stale_tests(&[("fill", 2), ("alu", 1)]), ["fill"]);
     assert_eq!(e.stale_tests(&[("fill", 1), ("fog", 1)]), ["fog"]);
     assert_eq!(partial().stale_tests(&[("fill", 1), ("alu", 1)]), ["alu"]);
+    // a test the device cannot run is not stale
+    let mut no_af = partial();
+    no_af.unsupported = vec!["aniso".into()];
+    assert_eq!(no_af.stale_tests(&[("fill", 1), ("aniso", 1), ("alu", 1)]), ["alu"]);
 }
 
 #[test]

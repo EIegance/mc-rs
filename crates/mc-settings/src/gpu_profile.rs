@@ -204,6 +204,8 @@ pub struct GpuEntry {
     /// Wall milliseconds the last bench took.
     pub bench_ms: Option<u32>,
     pub tests: Vec<TestValue>,
+    /// Tests this device cannot run (anisotropic filtering absent): not missing, never run again.
+    pub unsupported: Vec<String>,
     /// What Auto chose last time, `(key, word)`: the hysteresis' memory and the launcher's label.
     pub picks: Vec<(String, String)>,
 }
@@ -221,6 +223,7 @@ impl GpuEntry {
             failed: None,
             bench_ms: None,
             tests: Vec::new(),
+            unsupported: Vec::new(),
             picks: Vec::new(),
         }
     }
@@ -253,7 +256,7 @@ impl GpuEntry {
 
     /// Every test in `current` (id, version) that this entry lacks or has from an older version: what a start must run again.
     pub fn stale_tests(&self, current: &[(&str, u32)]) -> Vec<String> {
-        current.iter().filter(|(id, v)| self.test(id).is_none_or(|t| t.version < *v)).map(|(id, _)| id.to_string()).collect()
+        current.iter().filter(|(id, v)| !self.unsupported.iter().any(|u| u == id) && self.test(id).is_none_or(|t| t.version < *v)).map(|(id, _)| id.to_string()).collect()
     }
 
     /// The section as text (`[gpu ...]` and its lines).
@@ -275,6 +278,9 @@ impl GpuEntry {
         }
         for t in &self.tests {
             let _ = writeln!(s, "{}={} v{}", t.id, t.value, t.version);
+        }
+        if !self.unsupported.is_empty() {
+            let _ = writeln!(s, "unsupported={}", self.unsupported.join(","));
         }
         if !self.picks.is_empty() {
             let list: Vec<String> = self.picks.iter().map(|(k, w)| format!("{k}:{w}")).collect();
@@ -318,6 +324,7 @@ impl GpuProfile {
                 "running" => e.running = value == "1",
                 "failed" => e.failed = Some(value.to_string()).filter(|v| !v.is_empty()),
                 "bench_ms" => e.bench_ms = value.parse().ok(),
+                "unsupported" => e.unsupported = value.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
                 "picks" => {
                     e.picks = value.split(',').filter_map(|p| p.split_once(':')).map(|(k, w)| (k.trim().to_string(), w.trim().to_string())).filter(|(k, w)| !k.is_empty() && !w.is_empty()).collect();
                 }
