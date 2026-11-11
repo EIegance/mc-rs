@@ -1644,7 +1644,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     3 => [f(0.5 - var6), f(var4), 0.0, f(0.5 + var6), f(var5), f(var7)],
                     4 => [f(0.5 - var6), f(var4), f(1.0 - var7), f(0.5 + var6), f(var5), 1.0],
                     // (`bp_floor_buttons`: flat on the floor or the ceiling)
-                    _ => match mc_core::bp_ext::building::button_shape(meta) {
+                    _ => match mc_core::bp_ext::render::is(mc_backports::Feature::FloorButtons).then(|| mc_core::bp_ext::building::button_shape(meta)).flatten() {
                         Some(s) => s.map(|v| v as f64),
                         None => b.shape,
                     },

@@ -743,6 +743,9 @@ pub struct World {
     pub(crate) jukebox_play: std::collections::BTreeMap<(i32, i32, i32), i64>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
+    /// `bp_floor_buttons` / `bp_post_mounts`: a floor or ceiling button, or a lever or button on a post, was placed in this world (kept in the world stamp,
+    /// `mc_backports::stamp::Stamp::mounts`). Such blocks keep working and standing with the switches off; a world without one is 1.6.4's.
+    pub bp_mounts_used: bool,
     /// `bp_sponge`: the dry sponges that heard of a removal while another sponge was busy; each takes its turn when that one is done (modern lets the second
     /// sponge run inside the first one's loop).
     pub(crate) sponge_pending: Vec<(i32, i32, i32)>,
@@ -1219,6 +1222,7 @@ impl World {
             bp_observer_chunks: std::collections::HashSet::new(),
             jukebox_play: std::collections::BTreeMap::new(),
             sponge_busy: false,
+            bp_mounts_used: false,
             sponge_pending: Vec::new(),
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),

@@ -445,3 +445,36 @@ fn levers_and_buttons_on_posts_stay_when_the_switch_goes_off_and_nothing_new_is_
     w.set_block_with_metadata(16, 64, 12, 85, 0, 3);
     assert_eq!(click(&mut w, &mut p, 69, (16, 64, 12), 1).1, 1);
 }
+
+#[test]
+fn a_world_that_never_had_a_floor_button_is_1_6_4_s_with_the_switch_off() {
+    // a button of metadata 5 or 0 put in by a command or a fuzz (not placed with the switch): 1.6.4's rules, so with no wall at all it drops
+    let (mut w, _) = plateau(Backports::none());
+    assert!(!w.bp_mounts_used);
+    w.set_block_with_metadata(12, 64, 12, 77, 5, 3);
+    w.update_neighbors(12, 63, 12, 1);
+    assert_eq!(w.get_block(12, 64, 12), 0, "no wall: dropped as in 1.6.4");
+    // and the same cell with the switch on holds on the floor
+    let (mut w, _) = plateau(only(&[FLOOR]));
+    w.set_block_with_metadata(12, 64, 12, 77, 5, 3);
+    w.update_neighbors(12, 63, 12, 1);
+    assert_eq!(w.get_block(12, 64, 12), 77);
+}
+
+#[test]
+fn placing_one_makes_the_world_keep_them_and_a_post_lever_too() {
+    let (mut w, mut p) = plateau(only(&[FLOOR, POSTS]));
+    assert!(!w.bp_mounts_used);
+    click(&mut w, &mut p, 77, (12, 63, 12), 1);
+    assert!(w.bp_mounts_used, "a floor button was placed");
+    let (mut w, mut p) = plateau(only(&[POSTS]));
+    w.set_block_with_metadata(12, 64, 12, 85, 0, 3);
+    click(&mut w, &mut p, 69, (12, 64, 12), 1);
+    assert!(w.bp_mounts_used, "a lever on a fence");
+    // an ordinary wall button or a lever on stone does not
+    let (mut w, mut p) = plateau(only(&[FLOOR, POSTS]));
+    click(&mut w, &mut p, 69, (12, 63, 12), 1);
+    w.set_block_with_metadata(12, 64, 12, 1, 0, 3);
+    click(&mut w, &mut p, 77, (12, 64, 12), 3);
+    assert!(!w.bp_mounts_used);
+}

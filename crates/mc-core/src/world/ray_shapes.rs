@@ -100,7 +100,7 @@ impl World {
                     3 => f(0.5 - w, lo, 0.0, 0.5 + w, hi, t),
                     4 => f(0.5 - w, lo, 1.0 - t, 0.5 + w, hi, 1.0),
                     // (`bp_floor_buttons`: flat on the floor or the ceiling)
-                    _ => match crate::bp_ext::building::button_shape(meta) {
+                    _ => match self.floor_buttons_kept().then(|| crate::bp_ext::building::button_shape(meta)).flatten() {
                         Some(s) => f(s[0], s[1], s[2], s[3], s[4], s[5]),
                         None => kept,
                     },

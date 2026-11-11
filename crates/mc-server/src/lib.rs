@@ -1564,6 +1564,19 @@ impl Server {
         self.with_net(|net, world| net.others.iter().fold(world.bp_blocks_used, |m, o| m | o.world.bp_blocks_used))
     }
 
+    /// [`World::bp_mounts_used`] in any dimension.
+    pub fn bp_mounts_used(&mut self) -> bool {
+        self.with_net(|net, world| world.bp_mounts_used || net.others.iter().any(|o| o.world.bp_mounts_used))
+    }
+
+    /// Sets [`World::bp_mounts_used`] on every dimension (from the world stamp when the world opens).
+    pub fn set_bp_mounts_used(&mut self, used: bool) {
+        self.world.bp_mounts_used = used;
+        for o in self.net().others.iter_mut() {
+            o.world.bp_mounts_used = used;
+        }
+    }
+
     /// [`Server::with_net`] with the dimension `dim` in the world slot (the overworld again afterwards).
     pub fn with_net_in<R>(&mut self, dim: i32, f: impl FnOnce(&mut Net, &mut World) -> R) -> R {
         self.with_net(|net, world| {

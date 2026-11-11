@@ -1240,9 +1240,11 @@ impl World {
                 // (`bp_floor_buttons`: clicked on the top of a block 5, on the underside 0; `onPlaced` turns them with the player)
                 if self.backports.is(mc_backports::Feature::FloorButtons) {
                     if dir == 1 && self.floor_mount_place_ok(x, y, z) {
+                        self.bp_mounts_used = true;
                         return 5 + powered;
                     }
                     if dir == 0 && self.is_solid_block(x, y + 1, z) {
+                        self.bp_mounts_used = true;
                         return powered;
                     }
                 }
