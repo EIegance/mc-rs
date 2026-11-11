@@ -1741,6 +1741,12 @@ impl Remote {
                         other => self.note(format!("{}: refused {:?}", mc_net::skin_channel::CHANNEL, other.map(|r| r.err()))),
                     }
                 }
+                if p.channel.to_string() == mc_net::vehicle_channel::CHANNEL {
+                    // (`bp_boats`) the server refused a move of the boat this client drives and says where its boat is
+                    if let Some(m) = p.data.as_deref().and_then(mc_net::vehicle_channel::decode) {
+                        self.entities.vehicle_correction(&m);
+                    }
+                }
                 if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
                     self.ench_message(p.data.as_deref(), ev);
                 }
@@ -4488,3 +4494,6 @@ mod tests {
         assert!(ev.is_empty(), "{ev:?}");
     }
 }
+
+#[cfg(test)]
+mod vehicle_correction_tests;
