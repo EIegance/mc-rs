@@ -47,11 +47,12 @@ pub const HYSTERESIS: f32 = 0.10;
 
 // ---- the classes --------------------------------------------------------------------------------------------------------------------------
 
-/// The numbers of the four classes: (fill Gpix/s, FP32 TFLOP/s) a card must reach. The plan's estimates for the user's machines (3.1): a UHD 620 measures about
-/// 2.6 / 0.36 (Low), an Iris Xe about 10 / 1.3 (Medium), the RTX 4060 Ti about 90 / 15 (Ultra).
-pub const MEDIUM_AT: (f32, f32) = (6.0, 0.8);
-pub const HIGH_AT: (f32, f32) = (20.0, 2.5);
-pub const ULTRA_AT: (f32, f32) = (45.0, 6.0);
+/// The numbers of the four classes: (fill Gpix/s, FP32 TFLOP/s) a card must reach. The RTX 4060 Ti measures 115-130 / 5.8 (MB-1, three runs on the PC: the
+/// compute test reaches about a quarter of the card's 22 TFLOP/s peak, steadily); the plan's estimates for the laptop (3.1) are a UHD 620 at about 2.6 / 0.1-0.36
+/// (Low) and an Iris Xe at about 10 / 0.5-1.3 (Medium), to be tuned when its profile arrives.
+pub const MEDIUM_AT: (f32, f32) = (6.0, 0.5);
+pub const HIGH_AT: (f32, f32) = (20.0, 2.0);
+pub const ULTRA_AT: (f32, f32) = (45.0, 4.5);
 
 /// The class of a card (the names of GPU-LOD-PLAN 3.8's tiers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

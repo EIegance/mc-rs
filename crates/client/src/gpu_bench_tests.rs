@@ -11,7 +11,7 @@ const CURRENT: &[(&str, u32)] = &[("fill", 1), ("blend", 1), ("tex", 1), ("aniso
 const FP: &str = "10de:2803:1660893:NVIDIA_PROPRIETARY";
 
 fn run_all(scale: f32) -> BenchRun {
-    let base = [("fill", 90.0), ("blend", 70.0), ("tex", 200.0), ("aniso", 0.9), ("alu", 15.0), ("bw", 250.0)];
+    let base = [("fill", 125.0), ("blend", 125.0), ("tex", 185.0), ("aniso", 0.07), ("alu", 5.83), ("bw", 262.0)];
     BenchRun { values: base.iter().map(|(id, v)| (id.to_string(), v * scale, 1)).collect(), wall_ms: 212.4, ..BenchRun::default() }
 }
 

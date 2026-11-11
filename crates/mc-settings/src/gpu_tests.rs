@@ -15,7 +15,7 @@ fn entry(fp: &str, name: &str, kind: DeviceKind, tests: &[(&str, f32)]) -> GpuEn
 }
 
 fn rtx_4060_ti() -> GpuEntry {
-    entry("10de:2803:1660893:NVIDIA_PROPRIETARY", "NVIDIA GeForce RTX 4060 Ti", DeviceKind::Discrete, &[("fill", 90.0), ("blend", 70.0), ("tex", 200.0), ("aniso", 0.9), ("alu", 15.0), ("bw", 250.0)])
+    entry("10de:2803:1660893:NVIDIA_PROPRIETARY", "NVIDIA GeForce RTX 4060 Ti", DeviceKind::Discrete, &[("fill", 125.0), ("blend", 125.0), ("tex", 185.0), ("aniso", 0.07), ("alu", 5.83), ("bw", 262.0)])
 }
 
 fn uhd_620() -> GpuEntry {

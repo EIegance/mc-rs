@@ -507,6 +507,20 @@ impl Gpu {
         result.map(|(ms, _)| ms)
     }
 
+    /// Keeps the GPU busy for about `ms` wall milliseconds (full-target fills), so that its clocks are up before the first timed run.
+    pub fn ramp(&mut self, ms: f64, timeout_ms: u64) -> Result<(), VkError> {
+        let until = Instant::now() + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        let mut n = 16;
+        while Instant::now() < until {
+            let took = self.run("fill", n, timeout_ms)?;
+            // (runs of about 4 ms: the loop looks at the clock often enough)
+            if took < 2.0 {
+                n = (n * 2).min(4096);
+            }
+        }
+        Ok(())
+    }
+
     /// The pixels one fill or texture draw covers.
     pub fn pixels(&self) -> f64 {
         f64::from(self.extent.width) * f64::from(self.extent.height)

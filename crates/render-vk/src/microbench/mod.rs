@@ -46,12 +46,14 @@ pub struct Plan {
     pub runs: usize,
     /// The warm-up of each test lasts about this long (milliseconds of the test's own work): the clocks are up before the timed runs.
     pub warm_ms: f64,
+    /// Before the first test the GPU is kept busy this long (wall milliseconds, fill draws): a card that sleeps at its idle clock is up before anything is timed.
+    pub ramp_ms: f64,
 }
 
 impl Plan {
     /// The real thing: 1920x1080, a 2048^2 texture, 64 MiB buffers (more than a big GPU's L2), a 2 s cap.
     pub fn reference() -> Plan {
-        Plan { extent: (1920, 1080), tex_size: 2048, buffer_bytes: 64 << 20, sizing: Sizing::DEFAULT, cap: Duration::from_secs(2), fence_timeout_ms: 500, runs: 5, warm_ms: 25.0 }
+        Plan { extent: (1920, 1080), tex_size: 2048, buffer_bytes: 64 << 20, sizing: Sizing::DEFAULT, cap: Duration::from_secs(2), fence_timeout_ms: 500, runs: 5, warm_ms: 25.0, ramp_ms: 40.0 }
     }
 
     /// A small run for a software rasteriser (lavapipe in the tests): the numbers are not comparable, only finite and positive.
@@ -65,6 +67,7 @@ impl Plan {
             fence_timeout_ms: 20_000,
             runs: 2,
             warm_ms: 0.0,
+            ramp_ms: 0.0,
         }
     }
 }
@@ -143,6 +146,18 @@ pub fn run(device: &Arc<Device>, plan: &Plan, only: Option<&[&str]>) -> Results 
     };
     results.setup_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut hung = false;
+    if let Err(e) = gpu.ramp(plan.ramp_ms, plan.fence_timeout_ms) {
+        hung = e.is_fatal_for_device();
+        results.failed = Some(failure_text(&e));
+        results.missing = tests;
+        results.hung = hung;
+        if hung {
+            gpu.leak();
+        }
+        drop(gpu);
+        results.wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return results;
+    }
     let outcome = {
         let mut elapsed = || start.elapsed();
         let mut measure = |id: &'static str| measure_test(&mut gpu, plan, id, &mut hung);
