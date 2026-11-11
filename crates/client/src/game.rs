@@ -2543,7 +2543,13 @@ impl Game {
             // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
             if self.remote.is_some() {
                 if let Some(w) = self.world.as_mut() {
-                    crate::frame_log::span("integ_scan", || w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16));
+                    crate::frame_log::span("integ_scan", || {
+                        if crate::cp3_switch::off("integ") {
+                            w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16)
+                        } else {
+                            w.render_section_bounds_fast(key.0 * 16, key.1 * 16, key.2 * 16)
+                        }
+                    });
                 }
             }
         }
@@ -2552,8 +2558,13 @@ impl Game {
         if self.remote.is_some() {
             if let Some(w) = self.world.as_mut() {
                 crate::frame_log::span("integ_scan", || {
+                    let old = crate::cp3_switch::off("integ");
                     for (k, _) in &meshed {
-                        create_block_entities(w, *k);
+                        if old {
+                            create_block_entities(w, *k);
+                        } else {
+                            w.touch_section_block_entities(k.0 * 16, k.1 * 16, k.2 * 16);
+                        }
                     }
                 });
             }

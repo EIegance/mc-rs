@@ -36,7 +36,7 @@ mod golems;
 mod zombies;
 mod drops;
 mod entities;
-pub use entities::{section_class, EntityColumn, SectionEntry};
+pub use entities::{class_table, section_class, EntityColumn, SectionEntry, ENTITY_CLASS, SHAPE_CLASS};
 mod chunk_cache;
 mod band_load;
 mod band_biomes;
