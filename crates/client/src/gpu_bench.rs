@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mc_settings::gpu_profile::{self as prof, Clock, DeviceKind, GpuEntry, GpuProfile};
-use mc_settings::gpu_tiers::{self as tiers, GpuClass, Pick};
+use mc_settings::gpu_tiers::{self as tiers, Pick};
 
 /// The `failed=` word of an entry whose bench never finished (the running marker was still set at the next start).
 pub const CRASH: &str = "crash";
@@ -271,7 +271,8 @@ pub fn picks() -> Vec<Pick> {
 }
 
 /// The word a consumer uses for `key`: the file's word, or, when that is `auto`, what the graphics card test picked (OpenGL, or before any bench: the
-/// rule's OpenGL word). A key with no rule keeps `auto`.
+/// rule's OpenGL word). A key with no rule keeps `auto`. (The consumers call it from MB-3 on; the tests call it now.)
+#[allow(dead_code)]
 pub fn word(key: &str, file_word: &str) -> String {
     if file_word != "auto" {
         return file_word.to_string();
@@ -334,11 +335,6 @@ pub fn seed_lod(entry: &GpuEntry) {
     });
     crate::settings_store::save_if_dirty();
     eprintln!("[client] gpu bench: first start on this card ({}): {}", class_label(entry), seeds.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "));
-}
-
-/// The class of the running card for the screen and the LOD.
-pub fn class() -> Option<GpuClass> {
-    profile().and_then(|e| tiers::class_of(&e))
 }
 
 #[cfg(feature = "vulkan")]
