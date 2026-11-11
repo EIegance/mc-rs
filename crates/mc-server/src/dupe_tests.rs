@@ -131,6 +131,35 @@ fn an_intact_furnace_still_gives_its_stack() {
     assert_eq!(carried(&mut server, idx, COAL), 64);
 }
 
+/// Stone in the world as item entities plus what the player carries.
+fn stone_total(server: &mut Server, idx: usize) -> i32 {
+    let carried = carried(server, idx, 1);
+    let dropped: i32 = server.with_net(|_n, w| w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i) } else { None }).filter(|i| i.stack.id == 1).map(|i| i.stack.size).sum());
+    carried + dropped
+}
+
+/// A new menu opened over an open stonecutter (a modified client sends a block use with a screen open) gives the input back; the cursor stays.
+#[test]
+fn a_menu_opened_over_a_stonecutter_gives_its_input_back() {
+    let mut server = server();
+    let idx = server.login("dupe");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
+    let at = (px + 3, py, pz);
+    server.with_net(|n, w| n.open_stonecutter(w, idx, at));
+    server.tick();
+    with_player(&mut server, idx, |p| {
+        p.open_menu.as_mut().expect("the stonecutter menu").grid[0] = Some(ItemStack::new(1, 5, 0));
+        p.inventory.cursor = Some(ItemStack::new(COAL, 3, 0));
+    });
+    // (no tick after: the furnace menu over a bare spot would be closed by the viewer's check, dropping the cursor)
+    server.with_net(|n, w| n.open_furnace(w, idx, at));
+    assert_eq!(stone_total(&mut server, idx), 5, "the stonecutter's input did not vanish");
+    assert_eq!(with_player(&mut server, idx, |p| p.inventory.cursor.as_ref().map(|s| s.size)), Some(3), "the cursor stays, as in vanilla");
+}
+
 const IRON_HORSE_ARMOR: i32 = 417;
 
 /// A chest minecart with 30 coal in slot 0 next to the player, its menu open; `guards`: `bp_dupe_guards`.

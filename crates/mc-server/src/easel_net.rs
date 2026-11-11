@@ -26,6 +26,7 @@ impl Net {
 
     /// The Easel's use (`BlockUse::OpenEasel`): `OpenInventoryMenu` (type 13, "Easel", 3 slots), the menu (its slots live in the menu itself), its listener.
     pub fn open_easel(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
