@@ -114,7 +114,7 @@ impl World {
 
     /// `BoatEntity.tick()` of the server for `bp_boats`, after the base tick, the lead and the damage timers.
     pub(super) fn boat_modern_tick(&mut self, b: &mut BoatEntity) {
-        b.bp_moves = 0;
+        b.bp_credit = (b.bp_credit + boats::MOVE_REFILL).min(boats::MOVE_CREDIT_CAP);
         if b.bp_drive > 0 {
             // the driver's client moves the boat (`MCRS|Vehicle`); the server only keeps up the rest of it
             b.bp_drive -= 1;
@@ -155,6 +155,18 @@ impl World {
         }
     }
 
+    /// The server's own state of the boat `player` drives, with the boat's network id: what the driver's client is told when a move was refused
+    /// (it takes it whatever the distance, else its boat stays where the server never put it).
+    pub fn boat_drive_state(&self, player: u64) -> Option<(i32, DriveMove)> {
+        let boat = self.entity_map.get(&player)?.base().vehicle?;
+        let Some(Entity::Boat(b)) = self.entity_map.get(&boat) else { return None };
+        if b.base.rider != Some(player) {
+            return None;
+        }
+        let s = &b.base;
+        Some((s.network_id, DriveMove { x: s.x, y: s.y, z: s.z, yaw: s.yaw, velocity: (s.velocity_x, s.velocity_y, s.velocity_z), on_ground: s.on_ground }))
+    }
+
     /// `MCRS|Vehicle` from the driver `player`: moves its boat to where the client put it, if the player rides a boat, the server has the switch on
     /// and the move is within what a boat can do. True when taken.
     pub fn boat_accept_drive(&mut self, player: u64, m: DriveMove) -> bool {
@@ -166,13 +178,13 @@ impl World {
             return false;
         }
         let Some(Entity::Boat(b)) = self.entity_map.get_mut(&boat) else { return false };
-        if b.base.rider != Some(player) || b.bp_moves >= boats::MAX_MOVES_PER_TICK || !boats::move_is_sane((b.base.x, b.base.y, b.base.z), (m.x, m.y, m.z)) {
+        if b.base.rider != Some(player) || b.bp_credit == 0 || !boats::move_is_sane((b.base.x, b.base.y, b.base.z), (m.x, m.y, m.z)) {
             return false;
         }
         if !(m.yaw.is_finite() && m.velocity.0.is_finite() && m.velocity.1.is_finite() && m.velocity.2.is_finite()) {
             return false;
         }
-        b.bp_moves += 1;
+        b.bp_credit -= 1;
         b.bp_drive = boats::DRIVE_GRACE;
         b.base.set_position(m.x, m.y, m.z);
         b.base.yaw = m.yaw;

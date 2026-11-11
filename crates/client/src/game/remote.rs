@@ -33,6 +33,8 @@ pub(super) struct RemoteGame {
     pub ticks: i32,
     /// The first position packet came (`started`).
     pub started: bool,
+    /// Ticks left that the body is held after an arrival outside the vanilla height range, while the world's bands have not come (DESYNC-2).
+    pub arrival_hold: u16,
     /// Position packets applied (`handlePlayerMove`): the scripts' `untiltp:N` waits for N (the first one is the login's).
     pub teleports: u32,
     /// The game just started: the downloading screen closes (`openScreen(null)`).
@@ -88,6 +90,7 @@ impl RemoteGame {
                 info,
                 ticks: 0,
                 started: false,
+                arrival_hold: 0,
                 teleports: 0,
                 entered: false,
                 downloading_again: false,
@@ -1971,6 +1974,15 @@ impl Game {
             self.pos = (b.base.x, b.base.y, b.base.z);
             return;
         }
+        // (DESYNC-2) the world below y 0 / above 256 is not there yet: no gravity, no walking, no movement packet until it is
+        if r.arrival_hold > 0 {
+            if super::arrival_hold::must_wait(w, b.base.x, b.base.shape.min_y, b.base.z) {
+                r.arrival_hold -= 1;
+                self.pos = (b.base.x, b.base.y, b.base.z);
+                return;
+            }
+            r.arrival_hold = 0;
+        }
         r.horse_jump.tick(false, keys.jump);
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
@@ -2098,6 +2110,8 @@ impl Game {
                 self.prev = self.pos;
                 if !r.started {
                     r.started = true;
+                    // (DESYNC-2: a body arriving below y 0 or above 256 stands until the world has its bands, instead of sinking into the floor)
+                    r.arrival_hold = super::arrival_hold::MAX_TICKS;
                     r.travelling = false;
                     r.entered = true;
                     eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
@@ -2126,8 +2140,11 @@ impl Game {
             Event::Slot { window, slot, item } => self.player.borrow_mut().slot_content(window, slot, item),
             Event::Items { window, items } => self.player.borrow_mut().net_items(window, items),
             Event::MenuData { window, id, value } => {
-                // `menu.setData(id, value)` of the open menu
+                // `menu.setData(id, value)` of the open menu (the stonecutter's data 0 is the server's chosen cut, DESYNC-7)
                 let mut guard = self.player.borrow_mut();
+                if id == 0 {
+                    guard.net_cutter_choice(window, value);
+                }
                 if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
                     match &o.menu.kind {
                         MenuKind::Furnace(..) => match id {
