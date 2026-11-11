@@ -95,7 +95,13 @@ fn voice_switched_on_in_the_session_registers_late_and_once() {
         server.step();
     }
     let frames = pipe.recv_all();
-    assert!(contains(&frames.concat(), &voice), "the Hello of the voice session came back: {} frames, ids {:?}", frames.len(), frames.iter().map(|f| f.first().copied()).collect::<Vec<_>>());
+    let got = contains(&frames.concat(), &voice);
+    // (diagnostics: the server's own answer to a REGISTER it is handed directly)
+    server.host.server.net().voice_register(0, Some(&mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL])));
+    server.step();
+    let direct = pipe.recv_all();
+    let hay = frames.concat();
+    assert!(got, "no Hello: {} chunks {} bytes, ascii {}; direct register: {} chunks, utf16 {}, ascii {}", frames.len(), hay.len(), contains(&hay, b"Voice"), direct.len(), contains(&direct.concat(), &voice), contains(&direct.concat(), b"Voice"));
 
     // once: a second call writes nothing
     remote.voice_late_register(true);
