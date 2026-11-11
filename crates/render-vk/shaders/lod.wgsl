@@ -209,12 +209,12 @@ fn hash4(c: vec3<i32>, s: u32) -> u32 {
     return lowbias32(bitcast<u32>(c.x) ^ lowbias32(bitcast<u32>(c.y) ^ lowbias32(bitcast<u32>(c.z) ^ lowbias32(s))));
 }
 
-// the noise of a cell of 2^k blocks: a texel of the tile's own mip (4 x 4 at k = 0, 2 x 2 at 1, the mean from 2 on) minus the mean
+// the noise of a cell of 2^k blocks: a texel of the tile's own 4 x 4 mip (its palette: the colours of the block, not grey) minus the mean. The cell grows with
+// the distance (no shimmer); the amplitude does not fall with it (the real chunks' aliased texels do not either: the picture keeps the texture's contrast)
 fn noise_delta(blk: vec3<i32>, face: u32, k: u32, layer: i32, lg: u32, mean: vec3<f32>) -> vec3<f32> {
     let h = hash4(blk >> vec3<u32>(k), face | (k << 3u));
-    let lv = min(lg - 2u + k, lg);
-    let n = max(1u << (lg - lv), 1u);
-    let c = vec2<i32>(i32(h & (n - 1u)), i32((h >> 8u) & (n - 1u)));
+    let lv = lg - 2u;
+    let c = vec2<i32>(i32(h & 3u), i32((h >> 8u) & 3u));
     return textureLoad(tile_tex, c, layer, i32(lv)).rgb - mean;
 }
 
