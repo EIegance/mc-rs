@@ -40,7 +40,7 @@ LIMITS = (16.7, 25.0, 33.4)
 # P-1: the spans and counts of a fresh-terrain flight, in the table's order (frame log names; flight stages marked in CLIENT-PLAN-3)
 P1_SPANS = ("release_held", "integ_scan", "collect_dirty", "remesh", "ticks", "net_tick", "updatechunks", "ahead_start", "defer_rush", "ahead_take", "integrate", "mesh_upload", "mesh_inline")
 P1_COUNTS = ("#held", "#settle", "#parked", "#integrated", "#chunks_in", "#block_cells", "#light_cells", "#mark_boxes", "#snap_copied", "#snap_copied_kb", "#snap_reused",
-             "#rt_stage_us", "#rt_stage_kb", "#arena_grows", "#arena_copy_kb", "#gp_xfer", "#emu_pickup_us", "#swap_us")
+             "#rt_stage_us", "#rt_stage_kb", "#arena_grows", "#arena_copy_kb", "#arena_mb", "#gp_xfer", "#emu_pickup_us", "#swap_us")
 
 
 def pin_cpus(proc, n):
@@ -89,7 +89,7 @@ def fresh_spawn(a):
         sp.write_text(cb.spec(0.5, 100, 0.5, 60))
         log = cb.RESULTS / f"spawn-fresh-{a.fresh}.log"
         cb.wait_idle()
-        cb.run_client(cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}"], cb.env_for(sp, cb.RESULTS / f"spawn-fresh-{a.fresh}.frames", 4, ["MC_INTEGRATED_VIEW=4"]), log, game, 300)
+        cb.run_client(cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}:creative"], cb.env_for(sp, cb.RESULTS / f"spawn-fresh-{a.fresh}.frames", 4, ["MC_INTEGRATED_VIEW=4"]), log, game, 300)
         m = re.search(r"spawned at ([-\d.]+) ([-\d.]+) ([-\d.]+)", log.read_text(errors="replace"))
         if not m:
             raise SystemExit("no spawn in the log: " + log.read_text(errors="replace")[-1500:])
@@ -286,7 +286,7 @@ def run_one(a, mode, view, rnd):
         cb.wait_idle()
         if mode == "sp":
             if a.fresh:
-                cmd = cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}"]
+                cmd = cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}:creative"]
             else:
                 shutil.copytree(cb.WORLD, game / "saves" / "bench")
                 cmd = cb.client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")]

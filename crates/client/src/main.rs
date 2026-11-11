@@ -149,6 +149,7 @@ mod mesh_bench;
 mod tall_tests;
 mod mesh_order_log;
 mod mesh_queue;
+mod cp3_switch;
 mod menu_scene;
 mod mob_models;
 mod name_target;
@@ -3174,12 +3175,13 @@ impl App {
                 flight::stage_add(S::RtUploadsKb, upload_kb);
                 flight::stage_add(S::RtVkCmds, vkcmds);
                 // (P-1: what the render thread spent staging section uploads, and the arena growths)
-                let (stage_us, stage_kb, grows, copy_kb) = v.take_stream_figures();
+                let (stage_us, stage_kb, grows, copy_kb, arena_kb) = v.take_stream_figures();
                 frame_log::count("#rt_stage_us", stage_us);
                 frame_log::count("#rt_stage_kb", stage_kb);
                 frame_log::count("#arena_grows", grows);
                 frame_log::count("#arena_copy_kb", copy_kb);
-                flight::stage_add(S::RtStage, stage_us);
+                frame_log::count("#arena_mb", arena_kb / 1024);
+                flight::stage_add(S::RtStaging, stage_us);
             }
         }
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
@@ -3502,12 +3504,16 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>[:cheats][:tall]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
+                // new:<seed>[:cheats][:tall][:creative]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
                 // (`:tall`: a deep and tall world, y -128..512 with the `vanilla` preset, as the Create World screen's Deep and Tall switch makes it)
-                let (rest, tall) = match o[4..].strip_suffix(":tall") {
+                let (body, creative) = match o[4..].strip_suffix(":creative") {
                     Some(rest) => (rest, true),
                     None => (&o[4..], false),
+                };
+                let (rest, tall) = match body.strip_suffix(":tall") {
+                    Some(rest) => (rest, true),
+                    None => (body, false),
                 };
                 let (seed, cheats) = match rest.strip_suffix(":cheats") {
                     Some(seed) => (seed, true),
@@ -3519,7 +3525,7 @@ impl App {
                     folder: folder.clone(),
                     name: folder,
                     seed: seed.parse().unwrap_or(0),
-                    game_type: 0,
+                    game_type: i32::from(creative),
                     hardcore: false,
                     structures: true,
                     allow_commands: cheats,

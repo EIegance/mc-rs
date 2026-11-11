@@ -2190,6 +2190,10 @@ impl Inner {
             grown |= self.ensure_phys(cmd, region, layer)?;
         }
         grown |= self.ensure_palette(cmd)?;
+        if crate::emu::rt_stats::enabled() {
+            // (P-1: the vertex memory the arenas hold, for the ARENA-PRESIZE memory check)
+            crate::emu::rt_stats::arena_level(self.phys.values().map(|p| u64::from(p.capacity) * u64::from(p.stride)).sum::<u64>() / 1024);
+        }
         if grown {
             // P8-4: the growth copy writes the whole old range of the new buffer, which the uploads below overwrite in part (a section made
             // in this frame can sit anywhere in the old capacity): without this barrier the two transfer writes are unordered, and on a GPU

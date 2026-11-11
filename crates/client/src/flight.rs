@@ -340,7 +340,7 @@ pub enum Stage {
     /// every section (`integ_scan`), and the render thread's time writing section uploads into the staging buffer (`rt_stage_us`).
     ReleaseHeld,
     IntegScan,
-    RtStage,
+    RtStaging,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,
     /// The number of client ticks run in the frame.
@@ -1340,7 +1340,7 @@ mod tests {
         // (P-1)
         assert_eq!(stage_of("release_held"), Some(Stage::ReleaseHeld));
         assert_eq!(stage_of("integ_scan"), Some(Stage::IntegScan));
-        assert_eq!(STAGE_NAMES[Stage::RtStage as usize], "rt_stage_us");
+        assert_eq!(STAGE_NAMES[Stage::RtStaging as usize], "rt_stage_us");
         assert_eq!(STAGE_NAMES[Stage::GPose as usize + 1], "release_held");
         assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));
         assert_eq!(lap_stage("l_terrain"), None);

@@ -183,6 +183,13 @@ static STAGE_NS: AtomicU64 = AtomicU64::new(0);
 static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static ARENA_GROWS: AtomicU64 = AtomicU64::new(0);
 static ARENA_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+static ARENA_KB: AtomicU64 = AtomicU64::new(0);
+
+/// P-1: the vertex memory the arenas hold now (KiB; a level, not reset by [`take_stream`]).
+#[inline]
+pub fn arena_level(kb: u64) {
+    ARENA_KB.store(kb, Ordering::Relaxed);
+}
 
 /// P-1: the render thread spent `ns` writing `bytes` of section vertices and palettes into the staging buffer (`record_transfers_of`).
 #[inline]
@@ -209,6 +216,7 @@ pub struct StreamFigures {
     pub stage_kb: u64,
     pub arena_grows: u64,
     pub arena_copy_kb: u64,
+    pub arena_kb: u64,
 }
 
 pub fn take_stream() -> StreamFigures {
@@ -217,6 +225,7 @@ pub fn take_stream() -> StreamFigures {
         stage_kb: STAGE_BYTES.swap(0, Ordering::Relaxed) / 1024,
         arena_grows: ARENA_GROWS.swap(0, Ordering::Relaxed),
         arena_copy_kb: ARENA_COPY_BYTES.swap(0, Ordering::Relaxed) / 1024,
+        arena_kb: ARENA_KB.load(Ordering::Relaxed),
     }
 }
 
