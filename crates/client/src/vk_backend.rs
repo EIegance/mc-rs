@@ -615,7 +615,10 @@ mod real {
         );
         // IGPU-VULKAN-AUDIT I-3: every timestamp stalls an integrated GPU's command streamer; there the per-pass marks are written one frame in 16
         // (the frame pair stays; `MC_GPU_TIMER`, the gate's variable, keeps every mark)
-        if integrated_gpu() && std::env::var_os("MC_GPU_TIMER").is_none() {
+        // (`MC_GPU_SAMPLE=<n>` picks the period whatever the device is: bench A/Bs on a discrete card; 0 and 1 write every frame)
+        if let Some(n) = std::env::var("MC_GPU_SAMPLE").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            render_vk::emu::gpass::set_sample_every(n);
+        } else if integrated_gpu() && std::env::var_os("MC_GPU_TIMER").is_none() {
             render_vk::emu::gpass::set_sample_every(16);
         }
         // the device's name, for the modern F3 (`bp_modern_f3`)

@@ -3084,6 +3084,7 @@ impl App {
                     flight::stage_add(st, us);
                     frame_log::count(name, us);
                 }
+                frame_log::count("#gp_stamps", render_vk::emu::gpass::take_written());
             }
         }
         let limiter_at = std::time::Instant::now();

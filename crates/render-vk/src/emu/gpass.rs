@@ -49,6 +49,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 static DONE: [AtomicU64; PASSES] = [const { AtomicU64::new(0) }; PASSES];
 /// 1 = every frame; n = frames whose serial is a multiple of n.
 static EVERY: AtomicU64 = AtomicU64::new(1);
+/// Timestamps written since the last [`take_written`] (the frame log's `#gp_stamps`).
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// The last sampled frame's times (what [`take`] returns while sampling).
 static HELD: [AtomicU64; PASSES] = [const { AtomicU64::new(0) }; PASSES];
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -80,6 +82,11 @@ pub fn sampled(serial: u64, every: u64) -> bool {
 #[inline]
 pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+/// How many pass timestamps were written since the last call.
+pub fn take_written() -> u64 {
+    WRITTEN.swap(0, Ordering::Relaxed)
 }
 
 /// What the frames that finished since the last call spent in each pass, microseconds.
@@ -171,6 +178,7 @@ pub fn stamp(device: &Device, cmd: vk::CommandBuffer, upload_cmd: vk::CommandBuf
         unsafe { raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, s.pool, (slot * MAX + k) as u32) };
         s.tags[slot][k] = ((pass as u8) << 1) | u8::from(begin);
         s.n[slot] = k + 1;
+        WRITTEN.fetch_add(1, Ordering::Relaxed);
     }
 }
 
