@@ -508,6 +508,14 @@ impl Ctx {
         }
     }
 
+    /// A new connection or none: the shared skins of the old server's players (and their textures) go; names are not unique across servers.
+    pub fn clear_remote_skins(&mut self) {
+        for key in self.remote_skins.clear() {
+            self.textures.remove(key);
+        }
+        self.skin_inbox.get_mut().clear();
+    }
+
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
     /// "missing" checkerboard.
     pub fn bind(&mut self, path: &str) {
@@ -1382,6 +1390,7 @@ impl App {
             }
             st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
         }
+        ctx.clear_remote_skins();
         ctx.in_world = true;
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
@@ -1416,6 +1425,9 @@ impl App {
             crate::inv_sort::store::set_scope(None);
         }
         voice::end_session();
+        if let Some(c) = self.ctx.as_mut() {
+            c.clear_remote_skins();
+        }
     }
 
     /// `minecraft.setWorld(null)` for a game that ended by itself.

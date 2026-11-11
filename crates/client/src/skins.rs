@@ -132,6 +132,8 @@ pub const MAX_REMOTE_SKINS: usize = 256;
 #[derive(Default)]
 pub struct RemoteSkins {
     by_name: HashMap<String, (&'static str, Image)>,
+    /// The key made for a name, kept for the whole run so that clearing the skins (a new server) leaks nothing more when a name comes again.
+    keys: HashMap<String, &'static str>,
 }
 
 impl RemoteSkins {
@@ -149,9 +151,15 @@ impl RemoteSkins {
         if self.by_name.len() >= MAX_REMOTE_SKINS {
             return None;
         }
-        let key: &'static str = Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str());
+        let key: &'static str = *self.keys.entry(name.to_string()).or_insert_with(|| Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str()));
         self.by_name.insert(name.to_string(), (key, image));
         Some(key)
+    }
+
+    /// A new connection (or none): the skins of the old server's players are forgotten (names are not unique across servers, and the cap counts
+    /// only the current server's players). Returns the texture keys that were made from them.
+    pub fn clear(&mut self) -> Vec<&'static str> {
+        self.by_name.drain().map(|(_, (key, _))| key).collect()
     }
 
     /// The texture key of `name`'s shared skin.
@@ -191,6 +199,24 @@ mod tests {
         let mut s = vec![0u8; mc_net::skin_channel::SHEET_BYTES];
         s[0] = first;
         s
+    }
+
+    #[test]
+    fn clearing_forgets_every_shared_skin_and_frees_the_cap() {
+        let mut r = RemoteSkins::default();
+        let a = r.insert("Alex", sheet(1)).unwrap();
+        for i in 0..MAX_REMOTE_SKINS - 1 {
+            r.insert(&format!("P{i}"), sheet(2)).unwrap();
+        }
+        assert_eq!(r.insert("Late", sheet(3)), None, "the cap is reached");
+        let keys = r.clear();
+        assert_eq!(keys.len(), MAX_REMOTE_SKINS);
+        assert!(keys.contains(&a));
+        assert_eq!((r.key("Alex"), r.image(a).is_none()), (None, true), "another server's Alex has no skin of the old one");
+        assert!(r.insert("Late", sheet(3)).is_some(), "a new server's players are accepted again");
+        // (the same name gets the same key again: nothing more is leaked)
+        assert_eq!(r.insert("Alex", sheet(4)), Some(a));
+        assert!(r.clear().len() == 2 && r.clear().is_empty());
     }
 
     #[test]
