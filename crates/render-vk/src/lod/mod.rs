@@ -198,6 +198,8 @@ struct Inner {
     serial: u64,
     resident_quads: u64,
     dropped: u64,
+    /// Keys of the uploads that were dropped, until the view takes them ([`LodRenderer::take_failed_uploads`]).
+    failed: Vec<u64>,
     order: Vec<DrawItem>,
     /// The GPU-driven pass' objects (None: the device cannot, or it failed to start).
     gpu: Option<gpu::Gpu>,
@@ -247,8 +249,13 @@ pub struct LodRenderer {
     inner: Mutex<Inner>,
 }
 
-fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
-    quads.iter().flat_map(|q| q.iter().flat_map(|w| w.to_le_bytes()))
+fn bytes_of(quads: &[[u32; 2]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(quads.len() * QUAD_BYTES as usize);
+    for q in quads {
+        out.extend_from_slice(&q[0].to_le_bytes());
+        out.extend_from_slice(&q[1].to_le_bytes());
+    }
+    out
 }
 
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
@@ -364,6 +371,7 @@ impl LodRenderer {
             serial: 0,
             resident_quads: 0,
             dropped: 0,
+            failed: Vec::new(),
             order: Vec::new(),
             gpu_on: gpu.is_some(),
             face_cull: std::env::var("MC_LOD_NO_FACECULL").map_or(true, |v| v != "1"),
@@ -421,6 +429,11 @@ impl LodRenderer {
 
     pub fn remove(&self, key: u64) {
         self.lock().remove(key);
+    }
+
+    /// The keys of the uploads dropped since the last call (no slot, no arena room, a write error): those sections are not resident.
+    pub fn take_failed_uploads(&self) -> Vec<u64> {
+        std::mem::take(&mut self.lock().failed)
     }
 
     /// The hierarchy walk (`Selection::enabled`): from now on only the sections of the nodes it keeps are drawn. The view calls it with each plan.
@@ -709,12 +722,14 @@ impl Inner {
             }
             None => {
                 self.dropped += 1;
+                self.failed.push(key);
                 return false;
             }
         };
         let Some(sp) = self.alloc_part(0, solid.len() as u32) else {
             self.free_slots.push(slot);
             self.dropped += 1;
+            self.failed.push(key);
             return false;
         };
         let Some(wp) = self.alloc_part(1, water.len() as u32) else {
@@ -723,13 +738,14 @@ impl Inner {
             }
             self.free_slots.push(slot);
             self.dropped += 1;
+            self.failed.push(key);
             return false;
         };
         for (l, (part, quads)) in [(sp, &solid[..]), (wp, water)].into_iter().enumerate() {
             if part.count == 0 {
                 continue;
             }
-            let bytes: Vec<u8> = bytes_of(quads).collect();
+            let bytes = bytes_of(quads);
             if let Err(e) = self.layers[l].arenas[part.arena as usize].buf.write(part.first as u64 * QUAD_BYTES as u64, &bytes) {
                 eprintln!("[render-vk] lod: a section could not be written: {e}");
                 for (k, p) in [sp, wp].into_iter().enumerate() {
@@ -739,6 +755,7 @@ impl Inner {
                 }
                 self.free_slots.push(slot);
                 self.dropped += 1;
+                self.failed.push(key);
                 return false;
             }
         }
@@ -1232,7 +1249,7 @@ mod tests {
     #[test]
     fn the_quad_bytes_are_little_endian_words() {
         let q = [[1u32, 2], [0x0403_0201, 5]];
-        let b: Vec<u8> = bytes_of(&q).collect();
+        let b = bytes_of(&q);
         assert_eq!(b.len(), 16);
         assert_eq!(&b[8..12], &[1, 2, 3, 4]);
     }

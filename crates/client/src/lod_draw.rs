@@ -68,6 +68,9 @@ mod real {
                 l.upload(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water);
             });
         }
+        fn take_failed(&mut self) -> Vec<SectionKey> {
+            self.0.take_failed_uploads().into_iter().map(SectionKey::from_raw).collect()
+        }
         fn remove(&mut self, key: SectionKey) {
             let l = self.0.clone();
             in_stream(move || l.remove(key.raw()));
