@@ -1999,8 +1999,13 @@ impl App {
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
-                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code => self.handle(Action::OpenChat(String::new()), event_loop),
-                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code => self.handle(Action::OpenChat("/".into()), event_loop),
+                    // (chat visibility "Hidden": neither key opens the chat, `var11 = chatVisibility != 2`)
+                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                        self.handle(Action::OpenChat(String::new()), event_loop)
+                    }
+                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                        self.handle(Action::OpenChat("/".into()), event_loop)
+                    }
                     // 1-9: the hotbar slot
                     2..=10 => {
                         if let Some(g) = self.game.as_mut() {
