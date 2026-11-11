@@ -852,7 +852,12 @@ fn worker(inbox: Arc<Inbox>, tx: Sender<FromWorker>) {
                             m.masks.remove(&key);
                         }
                     }
-                    m.ver.insert(key, ver);
+                    // (version 0 is "no list": the renderer keeps no entry for it, and so does the mirror)
+                    if ver == 0 {
+                        m.ver.remove(&key);
+                    } else {
+                        m.ver.insert(key, ver);
+                    }
                 }
                 ToWorker::Clear => {
                     m.epoch += 1;
