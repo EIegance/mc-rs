@@ -72,7 +72,7 @@ def parse_run(text):
 def one(a, label, exe, keys, view, rnd):
     import lod_seam_shots as ss  # the fresh world of every run, the LOD cache kept
 
-    g = WORK / f"game-gate-{view}"
+    g = WORK / f"game-gate-{label}-{view}"  # (a game folder a side: builds of another LOD cache format must not share a cache)
     pb.write_options(g, {"viewDistance": "0"})
     ss.fresh_world(g)
     gfx = {"renderer": "vulkan", "render_distance": str(view), "lod_distance": str(min(256, view + 24)), "client_relight": "off", "terrain_path": "native"}

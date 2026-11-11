@@ -175,5 +175,5 @@ Vulkan. Per visible mob ~2.9 us of worker time; most of it is per-call emulation
 - D1 iGPU capture runs by the user: **No** - work from RTX measurements plus estimates (this also overrides BIOME-ATMOSPHERE decision 8's real iGPU run).
 - D2 `entity_parallel` default on once the render-thread items land with a measured frame-time win: **Yes**.
 - D3 SPIN-UMA (threads park instead of spinning) on by default on integrated GPUs only: **Yes**.
-- D4 E-2 entity pose on the GPU: **plan it now** (visually lossless, behind an option; screenshots for the user).
+- D4 E-2 entity pose on the GPU: **plan it now** (visually lossless, behind an option; screenshots for the user). Plan: `E2-GPU-POSE-PLAN.md`.
 - D5 MAP-TEX Vulkan only: yes (Vulkan-only rule).

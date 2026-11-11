@@ -36,6 +36,10 @@ pub trait LodTarget {
     /// Makes the section drawable (replaces an older mesh of the key).
     fn upload(&mut self, key: SectionKey, mesh: Arc<SectionMesh>);
     fn remove(&mut self, key: SectionKey);
+    /// Sections whose upload the target had to drop (no room); the view forgets them as resident and asks again with the next plan.
+    fn take_failed(&mut self) -> Vec<SectionKey> {
+        Vec::new()
+    }
     /// A plan was applied (the numbers the GPU walk reads).
     fn plan(&mut self, _plan: &PlanInfo) {}
     /// All sections of the column node are resident (or no longer).
@@ -334,7 +338,10 @@ impl LodView {
             self.dirty = true;
             if self.layers.contains(k) {
                 self.stale.insert(k);
-                self.request_with_neighbors(k, cam);
+                self.request_with_neighbors(k, cam, true);
+            } else {
+                // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present)
+                self.request_with_neighbors(k, cam, false);
             }
         }
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
@@ -367,7 +374,6 @@ impl LodView {
         let mut taken = 0usize;
         while taken < MAX_UPLOADS && bytes < MAX_UPLOAD_BYTES {
             let Some(r) = self.meshes.poll() else { break };
-            taken += 1;
             self.queued.remove(&r.key);
             self.stats.mesh_ns += r.ns;
             self.mesh_threads.insert(r.thread);
@@ -383,6 +389,7 @@ impl LodView {
                         continue; // (the same content: nothing to send)
                     }
                     self.versions.insert(r.key, r.version);
+                    taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
                     if m.is_empty() {
                         target.remove(r.key);
                     } else {
@@ -393,6 +400,7 @@ impl LodView {
                 }
                 None => {
                     if self.layers.contains(r.key) {
+                        taken += 1;
                         target.remove(r.key);
                         self.layers.remove(r.key);
                         self.versions.remove(&r.key);
@@ -401,14 +409,26 @@ impl LodView {
             }
             self.touched.insert(Node::of_key(r.key));
         }
+        // 4b. uploads the target had to drop are not resident: the node stays unready (the walk draws the coarser parent) and the next plan asks again
+        for k in target.take_failed() {
+            if self.layers.contains(k) {
+                target.remove(k);
+                self.layers.remove(k);
+                self.versions.remove(&k);
+                self.touched.insert(Node::of_key(k));
+                self.dirty = true;
+            }
+        }
         // 5. nodes whose sections are all resident are ready for the GPU walk
         if self.check_all || !self.touched.is_empty() {
             self.update_ready(target);
         }
     }
 
-    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64)) {
-        self.request(k, cam);
+    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool) {
+        if itself {
+            self.request(k, cam);
+        }
         for d in NEIGHBORS {
             let (x, y, z) = (k.x() + d.0, k.y() + d.1, k.z() + d.2);
             if !(-256..256).contains(&y) {
@@ -518,7 +538,12 @@ fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
         sides[i] = o.as_ref();
     }
     let mesh = mesh_section(&section, &Neighbors { sides }, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
-    MeshResult { key, version: section.version(), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64 }
+    // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
+    let mut version = section.version();
+    for o in &owned {
+        version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
+    }
+    MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64 }
 }
 
 #[cfg(test)]
@@ -534,6 +559,7 @@ mod tests {
         removes: Vec<SectionKey>,
         live: HashSet<SectionKey>,
         per_call: usize,
+        to_fail: Vec<SectionKey>,
         ready: HashSet<Node>,
         plans: Vec<PlanInfo>,
     }
@@ -550,6 +576,13 @@ mod tests {
         }
         fn plan(&mut self, plan: &PlanInfo) {
             self.plans.push(*plan);
+        }
+        fn take_failed(&mut self) -> Vec<SectionKey> {
+            let f = std::mem::take(&mut self.to_fail);
+            for k in &f {
+                self.live.remove(k);
+            }
+            f
         }
         fn ready(&mut self, node: Node, ready: bool) {
             if ready {
@@ -843,5 +876,69 @@ mod tests {
         let mut rec = Rec::default();
         drive(&mut view, &mut rec, (0.0, 0.0), &params(500.0, None), &[], |v, _| v.stats().plans >= 1 && v.stats().wanted_nodes > 0);
         assert!(rec.uploads.is_empty() && view.resident().count() == 0);
+    }
+
+    /// Updates until the plan is answered and every wanted section is resident.
+    fn settled(v: &LodView, _: &Rec) -> bool {
+        let s = v.stats();
+        s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+    }
+
+    #[test]
+    fn a_neighbour_is_meshed_again_when_a_section_next_to_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], settled);
+        let (a, b) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 1, 0, 0));
+        let before = rec.uploads.iter().filter(|u| **u == a).count();
+        assert!(before >= 1);
+        // b gets lower: a's wall towards it (hidden before) must now be drawn, though a itself did not change
+        ing.store().put(&ground(b, 4)).unwrap();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[b], |_, r| r.uploads.iter().filter(|u| **u == a).count() > before);
+    }
+
+    #[test]
+    fn a_new_section_meshes_its_resident_neighbours_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        // no section at x = 1: a draws its wall towards it (an absent neighbour counts as open)
+        put_ground(&ing, 0, -2, 0, -2, 2, 8);
+        put_ground(&ing, 0, 2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], settled);
+        let (a, b) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 1, 0, 0));
+        let before = rec.uploads.iter().filter(|u| **u == a).count();
+        assert!(before >= 1 && !view.is_resident(b));
+        ing.store().put(&ground(b, 8)).unwrap();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[b], |_, r| r.uploads.iter().filter(|u| **u == a).count() > before);
+    }
+
+    #[test]
+    fn an_upload_the_target_dropped_is_not_resident_nor_ready_and_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], settled);
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let node = Node::of_key(k);
+        assert!(view.is_resident(k) && rec.ready.contains(&node));
+        let uploads = rec.uploads.iter().filter(|u| **u == k).count();
+        // the renderer reports that it had no room for k
+        rec.to_fail.push(k);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(!view.is_resident(k), "a dropped section is not resident");
+        assert!(!rec.ready.contains(&node), "the node is not announced ready: the walk draws the coarser parent");
+        assert!(!view.column_ready(0, 0));
+        // the next plan asks for it again, and it comes back
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| v.is_resident(k) && r.ready.contains(&node) && r.uploads.iter().filter(|u| **u == k).count() > uploads);
     }
 }

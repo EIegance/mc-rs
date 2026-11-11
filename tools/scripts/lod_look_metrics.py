@@ -1,0 +1,449 @@
+"""The metrics of the LOD look rig (LOD-LOOK LK-0, docs/extensions/lod/LOOK-PLAN.md section 4). Pure Python (no numpy / Pillow): 8-bit RGB images as
+(w, h, bytes) from screendiff.read_png.
+
+Inputs per scene, all the same camera: T = the truth (real chunks to the render distance), L = the test (the ring on, distant terrain from N chunks), M = the
+mask picture (L rendered with `MC_LOD_DEBUG=10`: a distant-terrain pixel is (255, 20 * (class * 4 + band), 255); class 0 terrain, 1 foliage, 2 water; band 0 = under
+128 blocks, 1 = 128-256, 2 = 256-512, 3 = beyond), and T2 = a rerun of T (the noise floor: leaf flicker, animated water).
+
+Per band and class (blocks of 8 x 8 pixels that are at least 75 % one code):
+  dE      mean CIELAB (dE76) of the block means, L against T            colour, brightness, biome tint
+  std     mean 8 x 8 luminance standard deviation, L / T                 texture detail (target 0.8 - 1.25)
+  ssim    SSIM of 8 x 8 windows of the half-size luminance               structure, shading
+Per scene: sky   the share of foliage pixels that look like sky, L and T (cut-outs; within +-25 % of T)
+           seam  mean |dY| across the ring line / beside it, L and T     (the step at the real <-> LOD border)
+           streak connected 1-3 px dark runs in the water mask, L and T  (the dark lines on far water)
+           temporal  mean |d| between neighbouring frames of a pan in the distant-terrain pixels
+A metric passes at <= 1.5 x its noise floor (T against T2).
+"""
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screendiff  # noqa: E402
+
+CLASSES = ["terrain", "foliage", "water"]
+BANDS = ["64-128", "128-256", "256-512"]
+NONE = 255
+BS = 8
+
+
+class Img:
+    def __init__(self, w, h, rgb):
+        self.w, self.h, self.rgb = w, h, rgb
+        self._y = None
+
+    @staticmethod
+    def load(path):
+        return Img(*screendiff.read_png(path))
+
+    def y_rows(self):
+        """Luminance (0..255, integer Rec. 709 weights) as one bytes row a line."""
+        if self._y is None:
+            w, rgb = self.w, self.rgb
+            rows = []
+            for y in range(self.h):
+                row = rgb[y * w * 3:(y + 1) * w * 3]
+                rows.append(bytes((54 * r + 183 * g + 19 * b) >> 8 for r, g, b in zip(row[0::3], row[1::3], row[2::3])))
+            self._y = rows
+        return self._y
+
+    def px(self, x, y):
+        o = (y * self.w + x) * 3
+        return self.rgb[o], self.rgb[o + 1], self.rgb[o + 2]
+
+
+def decode_mask(m):
+    """The code of every pixel of a mask picture: class * 4 + band, or NONE. Returns one bytes row a line."""
+    out = []
+    w = m.w
+    for y in range(m.h):
+        row = m.rgb[y * w * 3:(y + 1) * w * 3]
+        rs, gs, bs = row[0::3], row[1::3], row[2::3]
+        line = bytearray(b"\xff" * w)
+        for x in range(w):
+            if rs[x] > 249 and bs[x] > 249:
+                g = gs[x]
+                k = (g + 10) // 20
+                if k <= 11 and abs(g - 20 * k) <= 6:
+                    line[x] = k
+        out.append(bytes(line))
+    return out
+
+
+def block_codes(codes, w, h, bs=BS, frac=0.75):
+    """Per block the code that at least `frac` of its pixels have, else NONE. Returns a list of rows of codes (h // bs rows of w // bs)."""
+    out = []
+    need = int(bs * bs * frac)
+    for by in range(h // bs):
+        row = []
+        rows = codes[by * bs:(by + 1) * bs]
+        for bx in range(w // bs):
+            cnt = {}
+            for r in rows:
+                for c in r[bx * bs:(bx + 1) * bs]:
+                    cnt[c] = cnt.get(c, 0) + 1
+            code = max(cnt, key=cnt.get)
+            row.append(code if cnt[code] >= need and code != NONE else NONE)
+        out.append(row)
+    return out
+
+
+def block_stats(img, bs=BS):
+    """Per block: ((mean r, g, b), luminance std). Rows of blocks."""
+    w, h = img.w, img.h
+    yr = img.y_rows()
+    out = []
+    n = bs * bs
+    for by in range(h // bs):
+        row = []
+        ys = yr[by * bs:(by + 1) * bs]
+        rgbrows = [img.rgb[(by * bs + k) * w * 3:(by * bs + k + 1) * w * 3] for k in range(bs)]
+        for bx in range(w // bs):
+            s = s2 = 0
+            sr = sg = sb = 0
+            for k in range(bs):
+                seg = ys[k][bx * bs:(bx + 1) * bs]
+                s += sum(seg)
+                s2 += sum(v * v for v in seg)
+                px = rgbrows[k][bx * bs * 3:(bx + 1) * bs * 3]
+                sr += sum(px[0::3])
+                sg += sum(px[1::3])
+                sb += sum(px[2::3])
+            mean = s / n
+            row.append(((sr / n, sg / n, sb / n), math.sqrt(max(0.0, s2 / n - mean * mean))))
+        out.append(row)
+    return out
+
+
+def srgb_to_lab(r, g, b):
+    def lin(c):
+        c /= 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    rl, gl, bl = lin(r), lin(g), lin(b)
+    x = (0.4124 * rl + 0.3576 * gl + 0.1805 * bl) / 0.95047
+    y = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+    z = (0.0193 * rl + 0.1192 * gl + 0.9505 * bl) / 1.08883
+
+    def f(t):
+        return t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+
+    fx, fy, fz = f(x), f(y), f(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def delta_e(a, b):
+    la, lb = srgb_to_lab(*a), srgb_to_lab(*b)
+    return math.sqrt(sum((p - q) ** 2 for p, q in zip(la, lb)))
+
+
+def half_y(img):
+    """The luminance at half size (2 x 2 mean), rows of bytes."""
+    yr = img.y_rows()
+    out = []
+    for y in range(img.h // 2):
+        a, b = yr[2 * y], yr[2 * y + 1]
+        out.append(bytes((a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1]) >> 2 for x in range(img.w // 2)))
+    return out
+
+
+def ssim_window(a, b):
+    n = len(a)
+    ma, mb = sum(a) / n, sum(b) / n
+    va = sum((v - ma) ** 2 for v in a) / n
+    vb = sum((v - mb) ** 2 for v in b) / n
+    cov = sum((p - ma) * (q - mb) for p, q in zip(a, b)) / n
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    return ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2))
+
+
+def ssim_blocks(ha, hb, codes_blocks, w, h):
+    """SSIM per 8 x 8 window of the half-size luminance; the window covers a 16 x 16 pixel block (whose 8 x 8 block codes must agree). Returns {code: [ssim]}."""
+    out = {}
+    for by in range(0, len(codes_blocks) - 1, 2):
+        for bx in range(0, len(codes_blocks[0]) - 1, 2):
+            c = codes_blocks[by][bx]
+            if c == NONE or not (codes_blocks[by][bx + 1] == codes_blocks[by + 1][bx] == codes_blocks[by + 1][bx + 1] == c):
+                continue
+            a = b = None
+            a = [v for k in range(8) for v in ha[by * 4 + k][bx * 4:bx * 4 + 8]]
+            b = [v for k in range(8) for v in hb[by * 4 + k][bx * 4:bx * 4 + 8]]
+            out.setdefault(c, []).append(ssim_window(a, b))
+    return out
+
+
+def sky_like(r, g, b):
+    return b > r + 30 and b > g + 10 and b > 140
+
+
+def sky_fraction(img, codes, cls=1):
+    n = hit = 0
+    for y in range(img.h):
+        row = img.rgb[y * img.w * 3:(y + 1) * img.w * 3]
+        cr = codes[y]
+        for x in range(img.w):
+            c = cr[x]
+            if c != NONE and c // 4 == cls:
+                n += 1
+                if sky_like(row[3 * x], row[3 * x + 1], row[3 * x + 2]):
+                    hit += 1
+    return (hit / n) if n else 0.0, n
+
+
+def seam_step(img, codes):
+    """(mean |dY| across the border, mean |dY| beside it) at the places where a distant-terrain pixel is directly above a pixel that is neither distant terrain nor sky-like:
+    the real <-> distant border of the ring. (None, None, 0) when there is none."""
+    yr = img.y_rows()
+    across = beside = 0.0
+    n = 0
+    for y in range(8, img.h - 8):
+        up, dn = codes[y - 1], codes[y]
+        for x in range(img.w):
+            if up[x] != NONE and dn[x] == NONE and codes[y + 3][x] == NONE and codes[y - 4][x] != NONE:
+                r, g, b = img.px(x, y)
+                if sky_like(r, g, b):
+                    continue
+                across += abs(yr[y + 1][x] - yr[y - 2][x])
+                beside += (abs(yr[y + 6][x] - yr[y + 3][x]) + abs(yr[y - 4][x] - yr[y - 7][x])) / 2 if y + 6 < img.h and y - 7 >= 0 else 0
+                n += 1
+    return (across / n, beside / n, n) if n else (None, None, 0)
+
+
+def streaks(img, codes, min_len=6, ratio=0.8, cls=2, min_ref=30):
+    """Dark 1-3 px runs in the water mask: a water pixel clearly darker than both water pixels 4 px away on opposite sides (vertically or horizontally).
+    Returns (number of connected runs of at least `min_len` pixels, pixels flagged, water pixels)."""
+    yr = img.y_rows()
+    w, h = img.w, img.h
+    water = [[c != NONE and c // 4 == cls for c in row] for row in codes]
+    flagged = set()
+    total = 0
+    for y in range(4, h - 4):
+        for x in range(4, w - 4):
+            if not water[y][x]:
+                continue
+            total += 1
+            v = yr[y][x]
+            if water[y - 4][x] and water[y + 4][x]:
+                ref = min(yr[y - 4][x], yr[y + 4][x])
+                if ref >= min_ref and v < ratio * ref:
+                    flagged.add((x, y))
+                    continue
+            if water[y][x - 4] and water[y][x + 4]:
+                ref = min(yr[y][x - 4], yr[y][x + 4])
+                if ref >= min_ref and v < ratio * ref:
+                    flagged.add((x, y))
+    seen = set()
+    runs = 0
+    for p in flagged:
+        if p in seen:
+            continue
+        stack, size = [p], 0
+        seen.add(p)
+        while stack:
+            cx, cy = stack.pop()
+            size += 1
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    q = (cx + dx, cy + dy)
+                    if q in flagged and q not in seen:
+                        seen.add(q)
+                        stack.append(q)
+        if size >= min_len:
+            runs += 1
+    return runs, len(flagged), total
+
+
+def temporal(frames, codes):
+    """Mean |dY| between neighbouring frames over the distant-terrain pixels (codes of the first frame's mask), per pair."""
+    out = []
+    ys = [f.y_rows() for f in frames]
+    for a, b in zip(ys, ys[1:]):
+        s = n = 0
+        for y in range(len(a)):
+            cr = codes[y]
+            for x in range(len(a[y])):
+                if cr[x] != NONE:
+                    s += abs(a[y][x] - b[y][x])
+                    n += 1
+        out.append(s / n if n else 0.0)
+    return out
+
+
+def measure(T, L, M, T2=None, codes=None):
+    """All metrics of one scene. Returns a dict: 'cells' {(class, band): {...}}, 'sky', 'seam', 'streak'."""
+    codes = codes or decode_mask(M)
+    bc = block_codes(codes, T.w, T.h)
+    st, sl = block_stats(T), block_stats(L)
+    s2 = block_stats(T2) if T2 is not None else None
+    ha, hb = half_y(T), half_y(L)
+    ss = ssim_blocks(ha, hb, bc, T.w, T.h)
+    cells = {}
+    for cls in range(3):
+        for band in range(3):
+            code = cls * 4 + band
+            idx = [(by, bx) for by, row in enumerate(bc) for bx, c in enumerate(row) if c == code]
+            if not idx:
+                continue
+            de = [delta_e(st[by][bx][0], sl[by][bx][0]) for by, bx in idx]
+            sd_t = sum(st[by][bx][1] for by, bx in idx) / len(idx)
+            sd_l = sum(sl[by][bx][1] for by, bx in idx) / len(idx)
+            cell = {"blocks": len(idx), "dE": sum(de) / len(de), "std_ratio": (sd_l / sd_t) if sd_t > 1e-6 else float("nan"), "ssim": (sum(ss.get(code, [])) / len(ss[code])) if ss.get(code) else float("nan")}
+            if s2 is not None:
+                cell["dE_floor"] = sum(delta_e(st[by][bx][0], s2[by][bx][0]) for by, bx in idx) / len(idx)
+                sd2 = sum(s2[by][bx][1] for by, bx in idx) / len(idx)
+                cell["std_floor"] = (sd2 / sd_t) if sd_t > 1e-6 else float("nan")
+            cells[(cls, band)] = cell
+    out = {"cells": cells}
+    out["sky"] = {"L": sky_fraction(L, codes)[0], "T": sky_fraction(T, codes)[0], "pixels": sky_fraction(T, codes)[1]}
+    out["seam"] = {"L": seam_step(L, codes), "T": seam_step(T, codes)}
+    out["streak"] = {"L": streaks(L, codes), "T": streaks(T, codes)}
+    # (the black lines of the first baseline were on sand and grass step faces, not on water: the same test over the terrain class, black = under half of both neighbours)
+    out["streak_terrain"] = {"L": streaks(L, codes, ratio=0.4, cls=0, min_ref=60), "T": streaks(T, codes, ratio=0.4, cls=0, min_ref=60)}
+    if T2 is not None:
+        out["streak"]["T2"] = streaks(T2, codes)
+        out["streak_terrain"]["T2"] = streaks(T2, codes, ratio=0.4, cls=0, min_ref=60)
+    return out
+
+
+def format_scene(name, r):
+    lines = [f"[{name}]"]
+    for (cls, band), c in sorted(r["cells"].items()):
+        f = f"  {CLASSES[cls]:8s} {BANDS[band]:8s} blocks {c['blocks']:6d}  dE {c['dE']:6.2f}"
+        if "dE_floor" in c:
+            f += f" (floor {c['dE_floor']:5.2f})"
+        f += f"  std L/T {c['std_ratio']:5.2f}"
+        if "std_floor" in c:
+            f += f" (T2/T {c['std_floor']:4.2f})"
+        f += f"  ssim {c['ssim']:5.3f}"
+        lines.append(f)
+    s = r["sky"]
+    lines.append(f"  canopy sky fraction: L {s['L']:.3f}  T {s['T']:.3f}  ({s['pixels']} foliage pixels)")
+    a, b = r["seam"]["L"], r["seam"]["T"]
+    if a[0] is not None and b[0] is not None:
+        lines.append(f"  seam step |dY| across / beside: L {a[0]:.2f} / {a[1]:.2f}  T {b[0]:.2f} / {b[1]:.2f}  ({a[2]} border pixels): excess {a[0] - b[0]:+.2f}")
+    else:
+        lines.append("  seam step: no border in this picture")
+    st = r["streak"]
+    lines.append(f"  water streaks: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
+    st = r["streak_terrain"]
+    lines.append(f"  dark lines on terrain: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
+    return "\n".join(lines)
+
+
+def heat(a, b, gain=8):
+    """|A - B| x gain as red over a dimmed grey copy of A."""
+    out = bytearray(a.w * a.h * 3)
+    A, B = a.rgb, b.rgb
+    for i in range(0, len(A), 3):
+        d = max(abs(A[i] - B[i]), abs(A[i + 1] - B[i + 1]), abs(A[i + 2] - B[i + 2]))
+        g = (A[i] + A[i + 1] + A[i + 2]) // 12
+        out[i], out[i + 1], out[i + 2] = (max(g, min(255, d * gain)), g, g) if d else (g, g, g)
+    return Img(a.w, a.h, bytes(out))
+
+
+def half(img):
+    w, h = img.w // 2, img.h // 2
+    out = bytearray(w * h * 3)
+    for y in range(h):
+        a = img.rgb[2 * y * img.w * 3:(2 * y + 1) * img.w * 3]
+        b = img.rgb[(2 * y + 1) * img.w * 3:(2 * y + 2) * img.w * 3]
+        o = y * w * 3
+        for c in range(3):
+            ac, bc_ = a[c::3], b[c::3]
+            out[o + c:o + w * 3:3] = bytes((ac[2 * x] + ac[2 * x + 1] + bc_[2 * x] + bc_[2 * x + 1]) >> 2 for x in range(w))
+    return Img(w, h, bytes(out))
+
+
+def hstack(imgs):
+    h = imgs[0].h
+    rows = bytearray()
+    for y in range(h):
+        for im in imgs:
+            rows += im.rgb[y * im.w * 3:(y + 1) * im.w * 3]
+    return Img(sum(i.w for i in imgs), h, bytes(rows))
+
+
+# ---------------------------------------------------------------- self test on synthetic images
+def _solid(w, h, c):
+    return Img(w, h, bytes(c) * (w * h))
+
+
+def _mask(w, h, code, region=None):
+    """A mask picture with `code` in the region (x0, y0, x1, y1) (default all) and black elsewhere."""
+    px = bytearray(w * h * 3)
+    x0, y0, x1, y1 = region or (0, 0, w, h)
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            o = (y * w + x) * 3
+            px[o], px[o + 1], px[o + 2] = 255, 20 * code, 255
+    return Img(w, h, bytes(px))
+
+
+def selftest():
+    w, h = 64, 64
+    codes = decode_mask(_mask(w, h, 0))
+    assert all(c == 0 for row in codes for c in row), "the terrain band 0 code decodes"
+    assert decode_mask(_mask(w, h, 9))[0][0] == 9, "water band 1"
+    assert all(c == NONE for row in decode_mask(_solid(w, h, (120, 170, 255))) for c in row), "sky is not a code"
+    # identical images: dE 0, std 1, ssim 1
+    import random
+
+    rnd = random.Random(7)
+    noisy = Img(w, h, bytes(rnd.randrange(60, 200) for _ in range(w * h * 3)))
+    r = measure(noisy, noisy, _mask(w, h, 0), T2=noisy)
+    c = r["cells"][(0, 0)]
+    assert c["dE"] < 1e-9 and abs(c["std_ratio"] - 1) < 1e-9 and c["ssim"] > 0.999 and c["dE_floor"] < 1e-9, c
+    # a flat image against a noisy one: the texture detail is lost
+    flat = _solid(w, h, (130, 130, 130))
+    c = measure(noisy, flat, _mask(w, h, 0))["cells"][(0, 0)]
+    assert c["std_ratio"] < 0.05 and c["ssim"] < 0.5, c
+    # a colour shift is a dE
+    c = measure(_solid(w, h, (100, 150, 60)), _solid(w, h, (60, 150, 100)), _mask(w, h, 0))["cells"][(0, 0)]
+    assert c["dE"] > 20, c
+    assert delta_e((10, 20, 30), (10, 20, 30)) == 0 and 0 < delta_e((0, 0, 0), (255, 255, 255)) <= 101
+    # a dark 2 px line across a water mask is one streak; a clean water picture has none
+    water = _mask(w, h, 8)
+    clean = _solid(w, h, (40, 80, 120))
+    assert streaks(clean, decode_mask(water))[0] == 0
+    px = bytearray(clean.rgb)
+    for y in (30, 31):
+        for x in range(8, 56):
+            o = (y * w + x) * 3
+            px[o:o + 3] = bytes((10, 20, 30))
+    assert streaks(Img(w, h, bytes(px)), decode_mask(water))[0] == 1, "one run"
+    # a 20 px wide dark band is a shape, not a streak
+    px = bytearray(clean.rgb)
+    for y in range(20, 40):
+        for x in range(8, 56):
+            o = (y * w + x) * 3
+            px[o:o + 3] = bytes((10, 20, 30))
+    assert streaks(Img(w, h, bytes(px)), decode_mask(water))[0] == 0
+    # canopy sky: foliage pixels that are sky coloured
+    foliage = _mask(w, h, 4)
+    sky = _solid(w, h, (120, 170, 255))
+    assert sky_fraction(sky, decode_mask(foliage))[0] == 1.0 and sky_fraction(_solid(w, h, (40, 120, 30)), decode_mask(foliage))[0] == 0.0
+    # seam step: distant terrain (code) above real (no code), a brightness jump of 60 across the line against no jump
+    top_mask = _mask(w, h, 0, (0, 0, w, 32))
+    a = bytearray(w * h * 3)
+    for y in range(h):
+        v = 100 if y < 32 else 160
+        a[y * w * 3:(y + 1) * w * 3] = bytes((v, v - 20, v - 40)) * w
+    across, beside, n = seam_step(Img(w, h, bytes(a)), decode_mask(top_mask))
+    assert n == w and across > 50 and beside < 1, (across, beside, n)
+    across, beside, n = seam_step(_solid(w, h, (100, 80, 60)), decode_mask(top_mask))
+    assert across == 0 and n == w
+    # temporal: identical frames 0, a shifted noise 'frame' > 0
+    t = temporal([noisy, noisy, flat], decode_mask(_mask(w, h, 0)))
+    assert t[0] == 0 and t[1] > 10, t
+    # the report prints
+    text = format_scene("self", measure(noisy, flat, _mask(w, h, 0), T2=noisy))
+    assert "terrain" in text and "water streaks" in text
+    print("lod_look_metrics selftest OK")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        selftest()
+    else:
+        print(__doc__)

@@ -4,6 +4,9 @@ remote.py - run the heavy headless jobs (verify, testpar, oracle captures, mutat
 the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (cloned from a git bundle; no GitHub
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
+  --summary (anywhere before `--`; env MCR_SUMMARY=1 sets it): a job's full log goes to reports/<job>.log and only failures
+                                                    (failed tests with their panic, errors, `test result:` lines, the final
+                                                    OK / FAILED line) are printed, plus the log path - for agents
   remote.py sync [REV] [--vm azure|oracle|aws|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
   remote.py verify [REV] [--vm azure] [--no-clippy] [--perf-layer] [--export]
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
@@ -19,7 +22,7 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     work alone. Prints the medians table; the JSON comes back to reports/
   remote.py sccache [--vm azure] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
                                                     --no-sccache (cold timing; MCR_NO_SCCACHE=1 for the job)
-  remote.py clippy [--vm auto] [--dry-run]          verify's two clippy passes (default + perf layer) on the current
+  remote.py clippy [--vm auto] [--one-pass [-p CRATE ...]] [--dry-run]          verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
   remote.py capture SUITE... [--vm azure] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
@@ -102,15 +105,16 @@ AUTO_VMS = ("gcp", "oracle")  # the candidates of `--vm auto` (GCP mcrs-build si
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
 GOLDENS_VMS = ("gcp", "oracle")  # goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md)
-NEW_TARGET_GB = {"test": 32, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-10-26: a test target
-# (target-s-Minecraft_Rewrite) 31.2 GiB; a clippy target 0.7 GiB + clippy-perf 5.1 GiB
+NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
+# agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
 PROBE_TTL_S = 60  # a VM's free disk, golden count and target dir sizes are reused this long (else one ssh per probe)
 RESERVE_TTL_S = 600  # a booking whose target dirs have not appeared lapses after this (a started build shows in du at once)
 LOCK_STALE_S = 120  # the probe file's lock (cache_lock) older than this belonged to a crashed job: taken over
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
 PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n' + (
-    'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done; true\n' % REMOTE_WT)
+    'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done\n' % REMOTE_WT) + (
+    '[ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache | cut -f1) /tmp/mcwt-sccache"\ntrue\n')
 CLEAN_AGENT_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 for d in "target-$NAME" "target-$NAME"-*; do
@@ -120,8 +124,8 @@ for d in "target-$NAME" "target-$NAME"-*; do
 done
 """
 # Dirs under ~/mcwt the guard may offer for deletion, with how long they must have been idle (minutes): a mutation
-# target dir (target<N>) 30 min, a porter agent's snapshot or target dir (s-agent-*, target-s-agent-*) 2 h.
-DELETABLE = ((re.compile(r"target\d+"), 30), (re.compile(r"target-s-agent-.+"), 120), (re.compile(r"s-agent-.+"), 120))
+# target dir (target<N>) 30 min, a porter agent's snapshot or target dir (s-agent-*, target-s-agent-*) 30 min (2 h until 2026-11-10).
+DELETABLE = ((re.compile(r"target\d+"), 30), (re.compile(r"target-s-agent-.+"), 30), (re.compile(r"s-agent-.+"), 30))
 
 
 # ---------------------------------------------------------------- ssh plumbing
@@ -346,6 +350,51 @@ def job_result(vm, job, tail_bytes=4000):
     return (int(mark) if mark.lstrip("-").isdigit() else (1 if mark else None)), rest.decode(errors="replace")
 
 
+SUMMARY = False  # set by main() for --summary / MCR_SUMMARY=1: follow() prints failures + result lines only
+SUMMARY_CONTEXT = 30  # lines printed after a failure header / panic / compiler error
+SUMMARY_MAX_LINES = 400  # printed lines cap (the rest stays in the log file)
+_SUM_TRIGGER = re.compile(r"^---- .* stdout ----$|panicked at|^error(\[|:)|^failures:$|\[clippy\] .*FAILED|FAILED: ")
+_SUM_OK_LINE = re.compile(r"^test .* \.\.\. ok$")
+_SUM_ALWAYS = re.compile(r"^test result:|^\[remote\]|^\[clippy\]|^(CLIPPY|VERIFY|PRELAND) |\bFAILED\b")
+_SUM_EMPTY_RESULT = re.compile(r"^test result: ok\. 0 passed")
+
+
+class SummaryFilter:
+    """The line filter of --summary: `feed(text)` returns the lines worth printing. A trigger line (a failed test's
+    `---- x stdout ----` header, a panic, a compiler / clippy error, `failures:`) starts a context of SUMMARY_CONTEXT lines;
+    result lines (`test result:`, `[remote]`, `CLIPPY ...`, anything FAILED) are always kept. Compile progress, `test x ... ok`
+    and empty `test result: ok. 0 passed` lines are dropped; at most SUMMARY_MAX_LINES lines are printed (`dropped` counts the rest)."""
+
+    def __init__(self):
+        self.ctx = 0
+        self.printed = 0
+        self.dropped = 0
+        self.partial = ""
+
+    def feed(self, text, final=False):
+        lines = (self.partial + text).split("\n")
+        self.partial = "" if final else lines.pop()
+        out = []
+        for line in lines:
+            if _SUM_OK_LINE.match(line) or _SUM_EMPTY_RESULT.match(line):
+                continue
+            if _SUM_TRIGGER.search(line):
+                self.ctx = SUMMARY_CONTEXT
+                keep = True
+            elif self.ctx > 0:
+                self.ctx -= 1
+                keep = True
+            else:
+                keep = bool(_SUM_ALWAYS.search(line))
+            if keep:
+                if self.printed < SUMMARY_MAX_LINES:
+                    out.append(line)
+                    self.printed += 1
+                else:
+                    self.dropped += 1
+        return out
+
+
 def follow(vm, job, max_wait=None):
     """Streams the job's log until it ends; returns its exit code. Watchdog: every poll's ssh has a timeout, and after
     `max_wait` seconds (default JOB_MAX_WAIT_S / MCR_JOB_MAX_WAIT_S) without a `done` marker it stops with a clear error (the
@@ -356,6 +405,12 @@ def follow(vm, job, max_wait=None):
     if max_wait is None:
         max_wait = float(os.environ.get("MCR_JOB_MAX_WAIT_S") or JOB_MAX_WAIT_S)
     deadline = time.time() + max_wait
+    sink = SummaryFilter() if SUMMARY else None
+    logf = None
+    if sink is not None:
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        logf = open(REPORTS / f"{job}.log", "ab")
+        print(f"[remote] summary mode: full log {REPORTS / (job + '.log')} (failures and result lines below)", flush=True)
     try:
         while True:
             rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c +{off + 1} {d}/log 2>/dev/null",
@@ -373,10 +428,22 @@ def follow(vm, job, max_wait=None):
             nl = out.find(b"\n")
             done, chunk = out[:nl].decode().strip(), out[nl + 1:]
             if chunk:
-                sys.stdout.write(chunk.decode(errors="replace"))
+                if sink is None:
+                    sys.stdout.write(chunk.decode(errors="replace"))
+                else:
+                    logf.write(chunk)
+                    logf.flush()
+                    for ln in sink.feed(chunk.decode(errors="replace")):
+                        print(ln)
                 sys.stdout.flush()
                 off += len(chunk)
             if done != "":
+                if sink is not None:
+                    for ln in sink.feed("", final=True):
+                        print(ln)
+                    if sink.dropped:
+                        print(f"[remote] summary: {sink.dropped} more lines in {REPORTS / (job + '.log')}")
+                    logf.close()
                 return int(done) if done.lstrip("-").isdigit() else 1
             if time.time() > deadline:
                 raise SystemExit(f"[remote] WATCHDOG: job {job} on {vm} has no done marker after {max_wait:.0f}s "
@@ -451,12 +518,12 @@ def parse_df(text):
 
 def pick_deletable(entries, protected=()):
     """The entries ({name, idle (minutes), bytes, in_use}) the guard may offer for deletion, biggest first: target<N> idle
-    over 30 min, target-s-agent-* / s-agent-* idle over 2 h, never one a running process uses nor one in `protected` (a
+    over 30 min, target-s-agent-* / s-agent-* idle over 30 min (2 h before 2026-11-10), never one a running process uses nor one in `protected` (a
     snapshot whose golden overlay still holds unlanded goldens).
     >>> e = lambda n, i, b, u=False: {"name": n, "idle": i, "bytes": b, "in_use": u}
     >>> [d["name"] for d in pick_deletable([e("target1", 31, 5), e("target2", 29, 9), e("target3", 99, 7, True), e("target0", 60, 12),
     ...                                      e("s-agent-x", 121, 1), e("s-agent-y", 119, 3), e("target-verify", 999, 99)])]
-    ['target0', 'target1', 's-agent-x']
+    ['target0', 'target1', 's-agent-y', 's-agent-x']
     >>> [d["name"] for d in pick_deletable([e("s-agent-x", 121, 1), e("s-agent-z", 500, 2)], protected={"s-agent-z"})]
     ['s-agent-x']
     """
@@ -733,7 +800,7 @@ def new_booking(vm, name, kind, now):
 def new_target_need(kind):
     """Bytes a NEW `kind` target dir needs free after the other bookings: its booking and the headroom.
     >>> new_target_need("test") // GB, new_target_need("clippy") // GB
-    (37, 12)
+    (75, 12)
     """
     return (NEW_TARGET_GB.get(kind, NEW_TARGET_GB["test"]) + NEW_TARGET_HEADROOM_GB) * GB
 
@@ -759,9 +826,9 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'aws'
     >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
-    >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
+    >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
     'gcp'
-    >>> choose_vm({"gcp": None, "oracle": {"free": 60 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # GCP down: Oracle
+    >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # GCP down: Oracle
     'oracle'
     """
     candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists
@@ -798,7 +865,7 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
 def new_target_verdict(free_eff, present, kind="test", force=False):
     """(ok, text) for a job on a VM with `free_eff` bytes free after the bookings: an existing target dir (or this checkout's own
     booking) is always fine; a new one needs new_target_need(kind). `force` (--force-disk) lets it through, and the text says so.
-    >>> [new_target_verdict(10 * GB, True)[0], new_target_verdict(10 * GB, False)[0], new_target_verdict(40 * GB, False)[0],
+    >>> [new_target_verdict(10 * GB, True)[0], new_target_verdict(10 * GB, False)[0], new_target_verdict(80 * GB, False)[0],
     ...  new_target_verdict(10 * GB, False, "test", True)[0], new_target_verdict(12 * GB, False, "clippy")[0]]
     [True, False, True, True, True]
     """
@@ -1055,9 +1122,9 @@ def clean_merged_agents(vm, root=ROOT):
 
 
 # ---------------------------------------------------------------- a landed branch's VM dirs; the free-space GC (before a heavy job)
-GC_TRIGGER_GB = 80  # free disk under this before a heavy job: the idle agent dirs go first (gc_agent_dirs)
-GC_TARGET_GB = 120  # ... until this much is free
-GC_MIN_IDLE_MIN = 360  # an agent dir untouched this long (minutes) may go
+GC_TRIGGER_GB = 150  # free disk under this before a heavy job: the idle agent dirs go first (gc_agent_dirs)
+GC_TARGET_GB = 220  # ... until this much is free
+GC_MIN_IDLE_MIN = 30  # an agent dir untouched this long (minutes) may go
 
 
 def branch_snap(branch):
@@ -1213,6 +1280,46 @@ def job_env(a):
     return {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
 
 
+JOB_JOBS = 8  # CARGO_BUILD_JOBS of every VM cargo job: two heavy slots x 8 = the 16 vCPU (2026-11-10: -j16 per job gave load 50-95)
+CLIPPY_LOCK = "/tmp/mcwt-locks/heavy-clippy.lock"  # one clippy job at a time on a VM (flock); the wait is bounded
+CLIPPY_LOCK_WAIT_S = 7200
+
+
+def clippy_passes(crates=(), one_pass=False):
+    """[(label, cargo args, target dir suffix)] of `remote.py clippy`. Default: verify.CLIPPY_PASSES (the land's two workspace
+    passes). `one_pass` (preland --quick): ONE pass, the shipped feature set (the perf-layer pass: verify.PERF_FEATURES,
+    --all-targets), over `-p crate ...` when `crates` is given (a `pkg/feature` flag only for a selected pkg: cargo refuses it
+    otherwise), else the workspace. Both passes are the same fn the agents' and the land's clippy share.
+    >>> [(l, s) for l, _, s in clippy_passes()]
+    [('clippy', 'clippy'), ('clippy perf-layer', 'clippy-perf')]
+    >>> [a for _, a, _ in clippy_passes(["mc-core"], True)]
+    [('-p', 'mc-core', '--all-targets')]
+    >>> clippy_passes(["client"], True)[0][1][:4]
+    ('-p', 'client', '--all-targets', '--features')
+    >>> clippy_passes([], True)[0][1][:2]
+    ('--workspace', '--all-targets')
+    """
+    if not one_pass:
+        return [(label, cargs, suffix) for (label, cargs, _t), suffix in zip(verify.CLIPPY_PASSES, ("clippy", "clippy-perf"))]
+    sel = ["--workspace"] if not crates else [x for c in crates for x in ("-p", c)]
+    feats = [x for f in verify.PERF_FEATURES if not crates or f.split("/")[0] in crates for x in ("--features", f)]
+    return [("clippy perf-layer", (*sel, "--all-targets", *feats), "clippy-perf")]
+
+
+def clippy_body(name, passes):
+    """The shell body of the clippy job: the passes in order under flock (one clippy at a time per VM, CLIPPY_LOCK_WAIT_S
+    bounded), CARGO_BUILD_JOBS=JOB_JOBS. The cargo path comes first, as before."""
+    lint = "grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120"
+    inner = (f"export CARGO_BUILD_JOBS={JOB_JOBS}; "
+             "C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); rc=0; ")
+    for label, cargs, suffix in passes:
+        inner += (f"$C clippy {' '.join(shlex.quote(x) for x in cargs)} --target-dir \"$HOME/mcwt/target-{name}-{suffix}\" -- -D warnings 2>&1 | {lint}; "
+                  f"[ ${{PIPESTATUS[0]}} -eq 0 ] || {{ rc=1; echo '[clippy] {label} FAILED'; }}; ")
+    inner += "exit $rc"
+    return (f"mkdir -p /tmp/mcwt-locks; flock -w {CLIPPY_LOCK_WAIT_S} -E 99 {CLIPPY_LOCK} bash -c {shlex.quote(inner)} || lrc=$?; "
+            "[ \"${lrc:-0}\" -ne 99 ] || echo '[clippy] FAILED: the clippy lock was not free within the wait'; exit ${lrc:-0}")
+
+
 def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm auto|azure|oracle|aws] [--no-goldens] [--dry-run] -- <testpar args>")
@@ -1225,7 +1332,7 @@ def cmd_test(a):
     sync(vm, [sha])
     args = " ".join(shlex.quote(x) for x in a.args)
     job, rc = run(vm, "test", name, sha,
-                  f"python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"export CARGO_BUILD_JOBS={JOB_JOBS}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
@@ -1236,6 +1343,8 @@ def cmd_clippy(a):
     """verify.py's two clippy passes (default `--workspace --release --tests`, perf layer `--all-targets` with
     PERF_FEATURES) on the current work (uncommitted included, like `test`), in the caller's own snapshot and target dirs,
     so agents can lint without `verify` (which shares one VM dir). Prints the first complaints, then CLIPPY OK / FAILED."""
+    if a.package and not a.one_pass:
+        raise SystemExit("remote.py clippy: -p CRATE needs --one-pass (the two-pass form lints the whole workspace)")
     name = snapname_for_cwd()
     vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run)
     if a.dry_run:
@@ -1243,12 +1352,7 @@ def cmd_clippy(a):
         return 0
     sha = snapshot_commit()
     sync(vm, [sha])
-    lint = ("grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120")
-    cmd = ("C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); rc=0; ")
-    for (label, cargs, _tdir), suffix in zip(verify.CLIPPY_PASSES, ("clippy", "clippy-perf")):
-        cmd += (f"$C clippy {' '.join(cargs)} --target-dir \"$HOME/mcwt/target-{name}-{suffix}\" -- -D warnings 2>&1 | {lint}; "
-                f"[ ${{PIPESTATUS[0]}} -eq 0 ] || {{ rc=1; echo '[clippy] {label} FAILED'; }}; ")
-    cmd += "exit $rc"
+    cmd = clippy_body(name, clippy_passes(a.package, a.one_pass))
     # its own snapshot dir (a `remote.py test` of the same checkout may run at the same time, e.g. under preland.py)
     job, rc = run(vm, "test", name + "-lint", sha, cmd, job_env(a))
     print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {vm})", flush=True)
@@ -1437,11 +1541,14 @@ def cmd_nightly(a):
 
 
 def main(argv):
+    global SUMMARY
     if "--" in argv:
         i = argv.index("--")
         argv, tail = argv[:i], argv[i + 1:]
     else:
         tail = []
+    SUMMARY = "--summary" in argv or os.environ.get("MCR_SUMMARY") == "1"
+    argv = [x for x in argv if x != "--summary"]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1467,6 +1574,8 @@ def main(argv):
     p.add_argument("--dry-run", action="store_true", help="print the VM choice and the disk checks, start nothing")
     p.set_defaults(f=cmd_test)
     p = sub.add_parser("clippy"); vm_arg(p, AUTO); force_arg(p); sccache_arg(p)
+    p.add_argument("-p", "--package", action="append", default=[], metavar="CRATE", help="lint only this crate (repeatable); needs --one-pass")
+    p.add_argument("--one-pass", action="store_true", help="ONE pass, the shipped feature set (perf layer) instead of verify's two workspace passes")
     p.add_argument("--dry-run", action="store_true", help="print the VM choice and the disk checks, start nothing")
     p.set_defaults(f=cmd_clippy)
     p = sub.add_parser("sccache"); vm_arg(p); p.add_argument("--zero", action="store_true", help="reset the hit counters first")

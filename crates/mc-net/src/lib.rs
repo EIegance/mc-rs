@@ -206,7 +206,7 @@ impl<'a> In<'a> {
             return Ok(None);
         }
         let bytes = self.fully(n)?;
-        Ok(Some(nbt::read_compressed(&bytes)?))
+        Ok(Some(nbt::read_compressed_net(&bytes)?))
     }
     /// `Packet.readItem`.
     pub fn item(&mut self) -> Result<Option<NetItem>, NetError> {

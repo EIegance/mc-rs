@@ -1,5 +1,5 @@
 //! The extension `modern-trapdoors` (not vanilla, off by default): a trapdoor placed against the top face of a block is a bottom-half one, against
-//! the bottom face a top-half one, the hinge toward the player; any face works and no support is needed. A click on a side keeps vanilla's rule
+//! the bottom face a top-half one, the hinge on the far side from the player; any face works and no support is needed. A click on a side keeps vanilla's rule
 //! (the half from the hit height). With the option off every click is vanilla's: the top face refuses, a lost support drops the trapdoor.
 
 use mc_core::biome_layer::WorldGeneratorType;
@@ -84,21 +84,52 @@ fn put(server: &mut Server, x: i32, y: i32, z: i32, id: i32) {
 }
 
 #[test]
-fn the_top_face_gives_a_bottom_half_trapdoor_hinged_toward_the_player() {
-    // yaw 0 looks along +z: the player is on the -z side, the hinge at z-1 (direction bits 1); 90 looks along -x, 180 along -z, 270 along +x
-    for (yaw, dir) in [(0.0, 1), (90.0, 2), (180.0, 0), (270.0, 3)] {
+fn the_top_face_gives_a_bottom_half_trapdoor_hinged_on_the_far_side() {
+    // yaw 0 looks along +z: the hinge at z+1 (direction bits 0); 90 looks along -x (x-1, bits 3), 180 along -z (z-1, bits 1), 270 along +x (x+1, bits 2)
+    for (yaw, dir) in [(0.0, 0), (90.0, 3), (180.0, 1), (270.0, 2)] {
         let (mut s, idx) = stage(true, yaw);
         click(&mut s, idx, 10, 69, 10, 1, 8);
-        assert_eq!(at(&mut s, 10, 70, 10), (96, dir), "yaw {yaw}: bottom half, hinge toward the player");
+        assert_eq!(at(&mut s, 10, 70, 10), (96, dir), "yaw {yaw}: bottom half, hinge on the far side");
     }
 }
 
 #[test]
-fn the_bottom_face_gives_a_top_half_trapdoor() {
-    let (mut s, idx) = stage(true, 180.0);
-    put(&mut s, 10, 73, 10, 1);
-    click(&mut s, idx, 10, 73, 10, 0, 8);
-    assert_eq!(at(&mut s, 10, 72, 10), (96, 8), "top half (bit 3), hinge at z+1 for a player looking along -z");
+fn the_bottom_face_gives_a_top_half_trapdoor_hinged_on_the_far_side() {
+    // the same far-side hinge with bit 3 set: 8 looking along +z, 11 along -x, 9 along -z, 10 along +x
+    for (yaw, meta) in [(0.0, 8), (90.0, 11), (180.0, 9), (270.0, 10)] {
+        let (mut s, idx) = stage(true, yaw);
+        put(&mut s, 10, 73, 10, 1);
+        click(&mut s, idx, 10, 73, 10, 0, 8);
+        assert_eq!(at(&mut s, 10, 72, 10), (96, meta), "yaw {yaw}: top half (bit 3), hinge on the far side");
+    }
+}
+
+#[test]
+fn a_wall_click_places_the_same_trapdoor_as_vanilla_for_every_side_and_look() {
+    // side faces 2..5 keep vanilla's placement (the cell and the half from the hit height): the modern ring around the clicked stone matches the off ring
+    for yaw in [0.0, 90.0, 180.0, 270.0] {
+        for face in 2..=5 {
+            for cursor_y in [2u8, 13] {
+                let mut ring = Vec::new();
+                for modern in [true, false] {
+                    let (mut s, idx) = stage(modern, yaw);
+                    put(&mut s, 10, 70, 10, 1);
+                    click(&mut s, idx, 10, 70, 10, face, cursor_y);
+                    let mut cells = Vec::new();
+                    for x in 8..=12 {
+                        for y in 69..=71 {
+                            for z in 8..=12 {
+                                cells.push(at(&mut s, x, y, z));
+                            }
+                        }
+                    }
+                    ring.push(cells);
+                }
+                assert!(ring[0].iter().any(|&(id, _)| id == 96), "yaw {yaw} face {face}: a trapdoor is placed");
+                assert_eq!(ring[0], ring[1], "yaw {yaw} face {face} cursor {cursor_y}: modern matches vanilla on a side");
+            }
+        }
+    }
 }
 
 #[test]

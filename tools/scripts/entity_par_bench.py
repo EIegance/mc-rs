@@ -1,7 +1,11 @@
 """GP-3 C8's bench: the plain mobs' commands made by worker threads (`MC_ENTITY_PAR=1`, `entity_parallel`) against the frame's thread making them all (`0`), Vulkan.
 
-    python -I tools/scripts/entity_par_bench.py [--exe EXE] [--rounds 5] [--sizes 1280x720] [--profile] [SCENE...]
+    python -I tools/scripts/entity_par_bench.py [--exe EXE] [--rounds 5] [--sizes 1280x720] [--profile] [--ab KEY] [--par 0|1] [SCENE...]
         (default scenes: par_mobs_50 par_mobs_150 par_mobs_400: that many mobs in the open, all in view)
+
+`--ab KEY` (E2): the two variants are an environment variable KEY (`MC_EMU_GPU_POSE`) at 0 and at 1 instead of `MC_ENTITY_PAR`; `--par` then fixes
+`MC_ENTITY_PAR` for both (0: the frame's thread makes the commands, the <= 8-core case). The table adds `#gp_ent` and `#gp_pose` (the GPU time of the entity
+batches and of the pose pass, ms; read back a few frames late: compare averages).
 
 Each run is `screens.render_rust` of the scene (a copy of its file with the size set, drawn offscreen with `MC_SCENE_FBO=1`; the world is the scene's
 golden one) with `MC_FRAME_LOG`, `MC_GPU_TIMER=1` and the frame limiter off. The two variants alternate inside every round; the table gives the median
@@ -24,6 +28,8 @@ import screens  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 VARIANTS = [("serial", "0"), ("parallel", "1")]
+AB_KEY = None
+PAR = "0"
 
 
 def other_clients():
@@ -57,12 +63,15 @@ def parse_log(path):
     return out
 
 
-def one(scene, exe, indirect, profile):
+def one(scene, exe, flag, profile):
     log = screens.RUN / scene / "parbench.frames"
     if log.exists():
         log.unlink()
-    env = {"MC_GFX_RENDERER": "vulkan", "MC_GFX_VK_TIER": "modern", "MC_ENTITY_PAR": indirect, "MC_ENTITY_PAR_MIN": "6", "MC_FRAME_LOG": str(log), "MC_GPU_TIMER": "1",
+    env = {"MC_GFX_RENDERER": "vulkan", "MC_GFX_VK_TIER": "modern", "MC_ENTITY_PAR": flag, "MC_ENTITY_PAR_MIN": "6", "MC_FRAME_LOG": str(log), "MC_GPU_TIMER": "1",
            "MC_GFX_FPS_LIMIT": "unlimited", "MC_SCENE_FBO": "1"}
+    if AB_KEY:
+        env["MC_ENTITY_PAR"] = PAR
+        env[AB_KEY] = flag
     if profile:
         env["MC_EMU_PROFILE"] = "100"
     saved = {k: os.environ.get(k) for k in [*env, "MC_EMU_PROFILE"]}
@@ -99,7 +108,13 @@ def main(argv):
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--sizes", default="1280x720")
     ap.add_argument("--profile", action="store_true")
+    ap.add_argument("--ab", default=None, help="an environment variable whose 0 / 1 are the two variants (MC_EMU_GPU_POSE)")
+    ap.add_argument("--par", default="0", help="with --ab: MC_ENTITY_PAR for both variants")
     a = ap.parse_args(argv)
+    global VARIANTS, AB_KEY, PAR
+    if a.ab:
+        AB_KEY, PAR = a.ab, a.par
+        VARIANTS = [("off", "0"), ("on", "1")]
     exe = Path(a.exe) if a.exe else s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
     sizes = a.sizes.split(",")
     with tempfile.TemporaryDirectory() as tmp:
@@ -116,10 +131,10 @@ def main(argv):
                         rows[name].append(spans)
                         print(f"  {scene} {size} round {rnd + 1} {name}: wall {spans.get('(wall per frame)', 0):.3f} ms, gpu {spans.get('#gpu_us', 0) / 1000:.3f} ms", flush=True)
                 print(f"\n{scene} {size}: medians of {a.rounds} interleaved rounds (other mc-client processes at the start of each round: {noisy})")
-                print(f"{'variant':9} {'wall ms':>8} {'cpu ms':>8} {'entities ms':>11} {'rthread ms':>10} {'rt cpu ms':>9} {'gpu ms':>7} {'drawn':>6} {'jobs':>6} {'used':>6}")
+                print(f"{'variant':9} {'wall ms':>8} {'cpu ms':>8} {'entities ms':>11} {'rthread ms':>10} {'rt cpu ms':>9} {'gpu ms':>7} {'gp_ent':>7} {'gp_pose':>7} {'drawn':>6} {'jobs':>6} {'used':>6}")
                 for name, _ in VARIANTS:
                     med = lambda key: statistics.median(r.get(key, 0.0) for r in rows[name])  # noqa: E731
-                    print(f"{name:9} {med('(wall per frame)'):8.3f} {med('cpu_total'):8.3f} {med('entities'):11.3f} {med('#emu_worker_us') / 1000:10.3f} {med('emu_worker_cpu'):9.3f} {med('#gpu_us') / 1000:7.3f} {med('#occ_tested'):6.0f} {med('#par_jobs'):6.0f} {med('#par_used'):6.0f}")
+                    print(f"{name:9} {med('(wall per frame)'):8.3f} {med('cpu_total'):8.3f} {med('entities'):11.3f} {med('#emu_worker_us') / 1000:10.3f} {med('emu_worker_cpu'):9.3f} {med('#gpu_us') / 1000:7.3f} {med('#gp_ent') / 1000:7.3f} {med('#gp_pose') / 1000:7.3f} {med('#occ_tested'):6.0f} {med('#par_jobs'):6.0f} {med('#par_used'):6.0f}")
                 if a.profile:
                     for name, flag in VARIANTS:
                         _, text = one(scene, exe, flag, True)
@@ -127,7 +142,7 @@ def main(argv):
                         last = max((i for i, l in enumerate(lines) if "ms/frame in the emulator" in l), default=None)
                         print(f"\n{scene} {size} {name} MC_EMU_PROFILE:")
                         if last is not None:
-                            print("\n".join(lines[last:last + 12]))
+                            print("\n".join(lines[last:last + 20]))
                 print()
     return 0
 

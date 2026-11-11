@@ -42,6 +42,52 @@ const MAX_END_LIST: i32 = 1 << 24;
 /// array size exceeds VM limit"); smaller ones depend on the real heap in Java (DECISIONS D18).
 const ASSUMED_HEAP_BYTES: u64 = 1 << 30;
 
+thread_local! {
+    /// Network limits (see [`read_compressed_net`]): the decoded bytes still allowed, `i64::MAX` while no limit is set (files, regions).
+    static BUDGET: Cell<i64> = const { Cell::new(i64::MAX) };
+    /// The deepest nesting allowed; 512 (the original's) while no network limit is set.
+    static MAX_DEPTH: Cell<i32> = const { Cell::new(512) };
+}
+
+/// Total decoded size a client-sent NBT tree may have (an element is charged its in-memory size, arrays and strings their payload).
+pub const NET_MAX_BYTES: i64 = 2 * 1024 * 1024;
+/// Nesting depth a client-sent NBT tree may have (items nest a few levels; each level is a few stack frames).
+pub const NET_MAX_DEPTH: i32 = 64;
+/// What one decoded element is charged (about its size in memory, with the map entry that holds it).
+const NODE_COST: i64 = 96;
+
+/// Charges `cost` bytes to the network budget: `OutOfMemory` when it is used up. Free while no limit is set.
+#[inline]
+fn charge(cost: i64) -> Result<(), NbtError> {
+    let b = BUDGET.with(Cell::get);
+    if b == i64::MAX {
+        return Ok(());
+    }
+    if cost > b {
+        return Err(NbtError::OutOfMemory);
+    }
+    BUDGET.with(|c| c.set(b - cost));
+    Ok(())
+}
+
+/// Sets the network limits for the current thread, and restores the unlimited state when dropped.
+struct NetLimits;
+
+impl NetLimits {
+    fn set() -> Self {
+        BUDGET.with(|c| c.set(NET_MAX_BYTES));
+        MAX_DEPTH.with(|c| c.set(NET_MAX_DEPTH));
+        NetLimits
+    }
+}
+
+impl Drop for NetLimits {
+    fn drop(&mut self) {
+        BUDGET.with(|c| c.set(i64::MAX));
+        MAX_DEPTH.with(|c| c.set(512));
+    }
+}
+
 /// Whether allocating `len` elements of `elem_size` bytes would throw `OutOfMemoryError` in the original.
 fn array_oom(len: i32, elem_size: u64) -> bool {
     len >= i32::MAX - 1 || len as u64 * elem_size > ASSUMED_HEAP_BYTES
@@ -187,11 +233,15 @@ impl Nbt {
                 if array_oom(len, 1) {
                     return Err(NbtError::OutOfMemory);
                 }
+                charge(len as i64)?;
                 *v = r.read_fully(len as usize)?;
             }
-            Nbt::String(v) => *v = r.read_utf()?,
+            Nbt::String(v) => {
+                *v = r.read_utf()?;
+                charge(v.0.len() as i64 * 2)?;
+            }
             Nbt::List(l) => {
-                if depth > 512 {
+                if depth > MAX_DEPTH.with(Cell::get) {
                     return Err(NbtError::TooDeep);
                 }
                 let t = r.read_byte()? as u8;
@@ -202,13 +252,14 @@ impl Nbt {
                     return Err(NbtError::OutOfMemory);
                 }
                 for _ in 0..count.max(0) {
+                    charge(NODE_COST)?;
                     let mut e = Nbt::create(t).ok_or(NbtError::NullPointer)?;
                     e.read_payload(r, depth + 1)?;
                     l.elements.push(e);
                 }
             }
             Nbt::Compound(c) => {
-                if depth > 512 {
+                if depth > MAX_DEPTH.with(Cell::get) {
                     return Err(NbtError::TooDeep);
                 }
                 c.map.clear();
@@ -224,6 +275,7 @@ impl Nbt {
                 if array_oom(len, 4) {
                     return Err(NbtError::OutOfMemory);
                 }
+                charge(len as i64 * 4)?;
                 // `new int[len]` then readInt() each: EOF once the input runs out.
                 let mut out = Vec::with_capacity((len as usize).min(1 << 20));
                 for _ in 0..len {
@@ -497,6 +549,7 @@ fn deserialize<S: JavaInputStream>(r: &mut DataInputStream<S>, depth: i32) -> Re
         return Ok(None);
     }
     let name = r.read_utf()?;
+    charge(NODE_COST + name.0.len() as i64 * 2)?;
     // `create` returning null makes the following `read` throw NullPointerException (not an IOException).
     let mut tag = Nbt::create(t).ok_or(NbtError::NullPointer)?;
     match tag.read_payload(r, depth) {
@@ -542,6 +595,14 @@ pub fn read_from<S: JavaInputStream>(r: &mut DataInputStream<S>) -> Result<Named
 pub fn read_compressed(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
     let gz = GzipInputStream::new(ByteArrayInputStream::new(bytes))?;
     read_from(&mut DataInputStream::new(BufferedInputStream::new(gz)))
+}
+
+/// [`read_compressed`] for NBT a client sent: the decoded tree may take at most [`NET_MAX_BYTES`] and nest [`NET_MAX_DEPTH`] levels
+/// (`OutOfMemory` / `TooDeep` past that), so a few bytes cannot claim gigabytes (an item's NBT is read before the player is trusted).
+/// Everything a valid client sends is far below both limits.
+pub fn read_compressed_net(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
+    let _limits = NetLimits::set();
+    read_compressed(bytes)
 }
 
 /// A region chunk as `AnvilChunkStorage` reads it:
@@ -613,5 +674,89 @@ mod lookup_tests {
         z.put("\u{0}", Nbt::Int(1));
         assert!(z.get("").is_none());
         assert!(matches!(z.get("\u{0}"), Some(Nbt::Int(1))) && matches!(z.get("\u{0}\u{0}"), Some(Nbt::Int(2))));
+    }
+}
+
+#[cfg(test)]
+mod net_limit_tests {
+    use super::*;
+    use crate::compression::gzip_compress;
+
+    fn root(body: &[u8]) -> Vec<u8> {
+        let mut v = vec![TAG_COMPOUND, 0, 0];
+        v.extend_from_slice(body);
+        v.push(0);
+        gzip_compress(&v)
+    }
+
+    /// A list of lists of END tags, each inner list claiming 16M elements (5 input bytes each).
+    fn end_list_bomb() -> Vec<u8> {
+        let mut b = vec![TAG_LIST, 0, 1, b'a', TAG_LIST];
+        b.extend_from_slice(&2000i32.to_be_bytes());
+        for _ in 0..2000 {
+            b.push(TAG_END);
+            b.extend_from_slice(&(1i32 << 24).to_be_bytes());
+        }
+        root(&b)
+    }
+
+    fn nested(depth: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        for _ in 0..depth {
+            b.extend_from_slice(&[TAG_COMPOUND, 0, 1, b'a']);
+        }
+        b.extend(std::iter::repeat_n(0u8, depth));
+        root(&b)
+    }
+
+    fn byte_array(len: usize) -> Vec<u8> {
+        let mut b = vec![TAG_BYTE_ARRAY, 0, 1, b'a'];
+        b.extend_from_slice(&(len as i32).to_be_bytes());
+        b.extend(std::iter::repeat_n(7u8, len));
+        root(&b)
+    }
+
+    #[test]
+    fn a_list_of_end_lists_is_refused_not_allocated() {
+        assert_eq!(read_compressed_net(&end_list_bomb()).unwrap_err(), NbtError::OutOfMemory);
+    }
+
+    #[test]
+    fn a_huge_claimed_array_is_refused() {
+        let mut b = vec![TAG_INT_ARRAY, 0, 1, b'a'];
+        b.extend_from_slice(&200_000_000i32.to_be_bytes());
+        assert_eq!(read_compressed_net(&root(&b)).unwrap_err(), NbtError::OutOfMemory);
+        let mut b = vec![TAG_BYTE_ARRAY, 0, 1, b'a'];
+        b.extend_from_slice(&100_000_000i32.to_be_bytes());
+        assert_eq!(read_compressed_net(&root(&b)).unwrap_err(), NbtError::OutOfMemory);
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_for_the_net_and_kept_for_files() {
+        assert!(read_compressed_net(&nested(NET_MAX_DEPTH as usize - 2)).is_ok());
+        assert_eq!(read_compressed_net(&nested(200)).unwrap_err(), NbtError::TooDeep);
+        assert!(read_compressed(&nested(200)).is_ok(), "the file path keeps the original's depth 512");
+        assert_eq!(read_compressed(&nested(600)).unwrap_err(), NbtError::TooDeep);
+    }
+
+    #[test]
+    fn the_limit_is_set_only_for_the_net_call() {
+        let big = byte_array(3 << 20);
+        assert_eq!(read_compressed_net(&big).unwrap_err(), NbtError::OutOfMemory);
+        // the limit is gone again: files and chunks read what they did
+        assert!(read_compressed(&big).is_ok());
+        assert!(read_compressed_net(&byte_array(1 << 20)).is_ok());
+    }
+
+    #[test]
+    fn an_ordinary_item_tag_reads_unchanged() {
+        let mut b = vec![TAG_LIST, 0, 5, b'p', b'a', b'g', b'e', b's', TAG_STRING];
+        b.extend_from_slice(&50i32.to_be_bytes());
+        for _ in 0..50 {
+            b.extend_from_slice(&256u16.to_be_bytes());
+            b.extend(std::iter::repeat_n(b'x', 256));
+        }
+        let r = read_compressed_net(&root(&b)).expect("a 50-page book fits");
+        assert_eq!(r.compound.get_list("pages").map(|l| l.elements.len()), Some(50));
     }
 }

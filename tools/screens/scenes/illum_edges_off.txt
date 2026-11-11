@@ -1,0 +1,16 @@
+# ILLUM-EDGES: the cost scene of illum_edges_cost with no light at all, for the GPU timer A/B of what the position and mask varyings cost everyone. `rustonly=1`.
+golden=sg_village
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+seed=60
+x=179.5
+y=71.62
+z=0.5
+yaw=30
+pitch=25
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0

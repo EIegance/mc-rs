@@ -111,6 +111,9 @@ pub struct PartMatrices {
     pub underflows: u32,
     /// Pushes beyond [`LIMIT`] (GL ignores them, with an error flag).
     pub overflows: u32,
+    /// `Mat4::rotate` cache lookups and misses since [`PartMatrices::take_rot_stats`] (E2-0).
+    rot_calls: u32,
+    rot_misses: u32,
 }
 
 /// One op of the model code's matrix calls inside a region, as a threaded emulator queues it (`emu_thread`: the worker keeps the stack, see
@@ -154,7 +157,53 @@ impl PartMatrices {
             rot: [Rot { key: [0; 4], m: Mat4::IDENTITY, used: false }; ROT_CACHE],
             underflows: 0,
             overflows: 0,
+            rot_calls: 0,
+            rot_misses: 0,
         }
+    }
+
+    /// (`Mat4::rotate` lookups, misses) since the last call (E2-0's profile).
+    pub fn take_rot_stats(&mut self) -> (u32, u32) {
+        (std::mem::take(&mut self.rot_calls), std::mem::take(&mut self.rot_misses))
+    }
+
+    /// Whether the fast (affine, finite) products are still exact for everything so far.
+    #[inline]
+    pub fn is_affine(&self) -> bool {
+        self.affine
+    }
+
+    /// The matrix the outermost region started from.
+    pub fn base(&self) -> &Mat4 {
+        &self.base
+    }
+
+    /// Entries of the stack in use (1 while no push is open).
+    #[inline]
+    pub fn depth_len(&self) -> usize {
+        self.len
+    }
+
+    /// Replaces the stack's entries (E2-1: a region that leaves the pose tape rebuilds what the tape stood for): `mats` bottom to top, at least one,
+    /// at most [`LIMIT`].
+    pub fn restore(&mut self, mats: &[Mat4]) {
+        assert!(!mats.is_empty() && mats.len() <= LIMIT, "a stack of {} entries", mats.len());
+        self.items[..mats.len()].copy_from_slice(mats);
+        self.len = mats.len();
+    }
+
+    /// The `Mat4::rotate` of the cache (or made now), as the stack's own rotation would use it.
+    #[inline]
+    pub fn rotation(&mut self, angle: f32, x: f32, y: f32, z: f32) -> Mat4 {
+        let key = [angle.to_bits(), x.to_bits(), y.to_bits(), z.to_bits()];
+        let h = (key[0] ^ key[1].rotate_left(7) ^ key[2].rotate_left(13) ^ key[3].rotate_left(21)).wrapping_mul(0x9E37_79B1) >> (32 - ROT_CACHE.trailing_zeros());
+        let e = &mut self.rot[h as usize];
+        self.rot_calls += 1;
+        if !(e.used && e.key == key) {
+            *e = Rot { key, m: Mat4::rotate(angle, x, y, z), used: true };
+            self.rot_misses += 1;
+        }
+        e.m
     }
 
     /// Whether a region is open (the ops are this stack's).
@@ -253,13 +302,7 @@ impl PartMatrices {
     /// `glRotatef`.
     #[inline]
     pub fn rotate(&mut self, angle: f32, x: f32, y: f32, z: f32) {
-        let key = [angle.to_bits(), x.to_bits(), y.to_bits(), z.to_bits()];
-        let h = (key[0] ^ key[1].rotate_left(7) ^ key[2].rotate_left(13) ^ key[3].rotate_left(21)).wrapping_mul(0x9E37_79B1) >> (32 - ROT_CACHE.trailing_zeros());
-        let e = &mut self.rot[h as usize];
-        if !(e.used && e.key == key) {
-            *e = Rot { key, m: Mat4::rotate(angle, x, y, z), used: true };
-        }
-        let m = e.m;
+        let m = self.rotation(angle, x, y, z);
         self.mult(&m, angle.is_finite() && x.is_finite() && y.is_finite() && z.is_finite());
     }
 }

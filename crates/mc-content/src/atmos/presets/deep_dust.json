@@ -1,0 +1,51 @@
+{
+  "id": "deep_dust",
+  "title": "Deep dust",
+  "description": "The grey motes of the Deep's void dust (the vanilla aura sprite and motion), for any other biome.",
+  "emitters": {
+    "deep_dust_motes": {
+      "name": "Deep dust",
+      "sprite": "vanilla:0",
+      "size": [
+        0.1,
+        0.4
+      ],
+      "color_over_life": [
+        {
+          "t": 0.0,
+          "color": [
+            0.25,
+            0.25,
+            0.25,
+            1.0
+          ]
+        }
+      ],
+      "lifetime": [
+        20,
+        100
+      ],
+      "rate": 150.0,
+      "area": "air",
+      "radius": 16.0,
+      "velocity": [
+        [
+          -0.01,
+          -0.01,
+          -0.01
+        ],
+        [
+          0.01,
+          0.01,
+          0.01
+        ]
+      ]
+    }
+  },
+  "profile": {
+    "name": "Deep dust",
+    "emitters": [
+      "deep_dust_motes"
+    ]
+  }
+}

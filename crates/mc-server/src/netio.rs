@@ -87,6 +87,18 @@ pub fn is_queued(id: u8) -> bool {
 /// The ids a client may send (`Packet.register(id, s2c, c2s, ..)` with `c2s`): any other id is "Bad packet id", an exception of the reader.
 const C2S: [u8; 33] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 244, 245, 248, 250, 252, 254, 255];
 
+/// The ids the login state handles (`handle`'s `State::Login` arms): any other id is "Protocol error" there, so its body is not parsed.
+const LOGIN_IDS: [u8; 7] = [1, 2, 108, 205, 250, 252, 254];
+
+/// The most bytes that may wait unwritten in a connection's send buffer (`RemoteConnection`: `sendQueueSize > 2097152` is
+/// "disconnect.overflow"). Measured after the socket was written to, so a burst that a reading client takes at once does not count.
+pub const MAX_PENDING_SEND: usize = 2 * 1024 * 1024;
+
+/// The most packets (and bytes) a player may have waiting for the tick's handler; a client that sends faster than the 1001 a tick the
+/// handler reads is "disconnect.overflow" (a valid client sends a few dozen a tick).
+pub const MAX_QUEUED_PACKETS: usize = 4096;
+pub const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+
 /// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
 pub fn strip_formatting(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
@@ -297,6 +309,11 @@ impl Listener {
                 Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
                 break;
             }
+            // (a state's unknown id is `handleUnknownPacket`: the login state does not parse what it will not use)
+            if c.state == State::Login && !LOGIN_IDS.contains(&id) {
+                Self::disconnect(c, "Protocol error");
+                break;
+            }
             let Some(mut p) = mc_net::create(id) else {
                 Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
                 break;
@@ -388,18 +405,26 @@ impl Listener {
                 Self::send_raw(c, out);
             }
         }
-        while !c.wbuf.is_empty() {
-            match c.stream.write(&c.wbuf) {
+        let mut written = 0;
+        while written < c.wbuf.len() {
+            match c.stream.write(&c.wbuf[written..]) {
                 Ok(0) => break,
-                Ok(n) => {
-                    c.wbuf.drain(..n);
-                }
+                Ok(n) => written += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => {
                     c.state = State::Closed;
                     return;
                 }
             }
+        }
+        // (one move of the rest, not one per partial write)
+        c.wbuf.drain(..written);
+        if c.wbuf.len() > MAX_PENDING_SEND && !c.close_after_flush {
+            // `RemoteConnection.send`: a queue past 2 MB is "disconnect.overflow"; the client does not read, so nothing more is sent to it
+            eprintln!("{} lost connection: disconnect.overflow", who(c));
+            c.wbuf.clear();
+            c.state = State::Closed;
+            return;
         }
         if c.close_after_flush && c.wbuf.is_empty() {
             // (`close()`: the writer sends the queue, and `disconnect("disconnect.closed")` follows 2 s later if the socket is still open)
@@ -427,7 +452,11 @@ impl Listener {
                 id if is_queued(id) => {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
-                            server.queue_incoming(idx, next_tick, raw.to_vec());
+                            if server.incoming_full(idx) {
+                                server.disconnect_conn(eid, "disconnect.overflow");
+                            } else {
+                                server.queue_incoming(idx, next_tick, raw.to_vec());
+                            }
                         }
                     }
                 }
@@ -461,7 +490,7 @@ impl Listener {
                     }
                     let name = h.username.to_string();
                     c.name = Some(name.clone());
-                    if name != strip_formatting(&name) {
+                    if name != strip_formatting(&name) || !crate::path_safe(&name) {
                         return Self::disconnect(c, "Invalid username!");
                     }
                     if h.version != 78 {
@@ -592,6 +621,18 @@ mod tests {
         }
         for c in "ghijpqstuvwxyzGHIJPQSTUVWXYZ".chars() {
             assert_eq!(sf(&format!("x\u{a7}{c}y")), format!("x\u{a7}{c}y"), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_a_safe_file_name_or_nothing_is_saved_for_it() {
+        use crate::path_safe as safe;
+        // (what the original accepts stays valid: spaces, accents, dots, a section sign that is no code, even a NUL)
+        for n in ["Steve", "Player 1", "caf\u{e9}", "a.b", "..", "", "a\u{a7}z", "a\0z", "x.dat"] {
+            assert!(safe(n), "{n:?}");
+        }
+        for n in ["../level", "a/b", "a\\b", "C:x", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b"] {
+            assert!(!safe(n), "{n:?}");
         }
     }
 

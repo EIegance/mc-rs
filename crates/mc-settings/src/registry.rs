@@ -556,6 +556,12 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_NATIVE_MODEL_WALK"])
         .hint("The matrix calls of a mob's model parts reach the emulator thread as one command per batch.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
+    tog("vk_gpu_pose", VulkanOptimisations, "GPU Model Pose", "on", Live)
+        .vk()
+        .needs("emu_thread")
+        .env(&["MC_GFX_VK_GPU_POSE"])
+        .hint("A mob's part matrices are made on the graphics card, not the emulator thread; the picture is nearly the same.")
+        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_dry_entities_sink", VulkanOptimisations, "Cheap Hidden Entities", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_DRY_ENTITIES_SINK"])

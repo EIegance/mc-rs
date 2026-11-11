@@ -1100,15 +1100,16 @@ impl World {
     }
 
     /// The extension `modern-trapdoors`: the metadata of a trapdoor placed against a block's top (`face` 1: the bottom half) or bottom face
-    /// (`face` 0: the top half, bit 3). The hinge side is the one toward the player (the closed door lies on the side the player stands on):
-    /// a player looking along +z (yaw direction 0) hinges at z-1 (direction bits 1), -x at x+1 (2), -z at z+1 (0), +x at x-1 (3).
+    /// (`face` 0: the top half, bit 3). The hinge side is the far one, away from the player (modern `getStateForPlacement` turns the open
+    /// trapdoor toward the player): a player looking along +z (yaw direction 0) hinges at z+1 (direction bits 0), -x at x-1 (3), -z at
+    /// z-1 (1), +x at x+1 (2).
     fn modern_trapdoor_meta(face: i32, yaw: f32) -> i32 {
         let look = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3;
         let dir = match look {
-            0 => 1,
-            1 => 2,
-            2 => 0,
-            _ => 3,
+            0 => 0,
+            1 => 3,
+            2 => 1,
+            _ => 2,
         };
         dir | if face == 0 { 8 } else { 0 }
     }
