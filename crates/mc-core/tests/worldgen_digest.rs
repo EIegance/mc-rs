@@ -24,10 +24,9 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// (name, config) of every config of the matrix: the vanilla default, large biomes and every preset.
+/// (name, config) of every config of the matrix: every preset (vanilla default and large biomes included).
 fn configs() -> Vec<(String, Arc<mc_worldgen_config::GenConfig>)> {
     let mut out = Vec::new();
-    out.push(("vanilla".to_string(), Arc::new(initial_config("vanilla", WorldGeneratorType::Default).expect("vanilla").gen)));
     for id in preset_ids() {
         out.push((id.to_string(), Arc::new(initial_config(id, WorldGeneratorType::Default).expect("preset").gen)));
     }
