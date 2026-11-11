@@ -600,18 +600,15 @@ mod tests {
         assert_eq!(quarter.flags & FLAG_ROTATED, FLAG_ROTATED);
         assert!((quarter.rotation() - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
         let (a, b) = (corners(&plain, &v), corners(&quarter, &v));
-        for i in 0..4 {
-            for k in 0..3 {
-                assert!((b[i][k] - a[(i + 3) % 4][k]).abs() < 1e-4, "corner {i} axis {k}: {:?} vs {:?}", b[i], a[(i + 3) % 4]);
-            }
+        for (i, turned) in b.iter().enumerate() {
+            let old = a[(i + 3) % 4];
+            assert!(turned.iter().zip(old).all(|(t, o)| (t - o).abs() < 1e-4), "corner {i}: {turned:?} vs {old:?}");
         }
         // any angle keeps the centre and the corners' distance from it, and the light / shape bits
         let turned = plain.with_rotation(0.7);
         let c = corners(&turned, &v);
         let centre = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).sum::<f32>() / 4.0);
-        for k in 0..3 {
-            assert!((centre[k] - plain.pos[k]).abs() < 1e-5);
-        }
+        assert!(centre.iter().zip(plain.pos).all(|(c, p)| (c - p).abs() < 1e-5), "{centre:?}");
         let dist = |p: &[f32; 3]| ((p[0] - 1.0).powi(2) + (p[1] - 2.0).powi(2) + (p[2] - 3.0).powi(2)).sqrt();
         let d0 = corners(&plain, &v).map(|p| dist(&p));
         let d1 = c.map(|p| dist(&p));
