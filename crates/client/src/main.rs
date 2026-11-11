@@ -3079,11 +3079,13 @@ impl App {
                 // with `gpu`)
                 let g = render_vk::emu::gpass::take();
                 let stages = [flight::Stage::GTerrain, flight::Stage::GLod, flight::Stage::GWater, flight::Stage::GEnt, flight::Stage::GPart, flight::Stage::GPose];
-                const LOG: [&str; 6] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part", "#gp_pose"];
+                const LOG: [&str; 7] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part", "#gp_pose", "#gp_xfer"];
                 for ((st, us), name) in stages.into_iter().zip(g).zip(LOG) {
                     flight::stage_add(st, us);
                     frame_log::count(name, us);
                 }
+                // (P-1: the terrain's transfer block, beside the passes)
+                frame_log::count(LOG[6], g[6]);
             }
         }
         let limiter_at = std::time::Instant::now();
@@ -3171,6 +3173,13 @@ impl App {
                 flight::stage_add(S::RtBreaks, breaks);
                 flight::stage_add(S::RtUploadsKb, upload_kb);
                 flight::stage_add(S::RtVkCmds, vkcmds);
+                // (P-1: what the render thread spent staging section uploads, and the arena growths)
+                let (stage_us, stage_kb, grows, copy_kb) = v.take_stream_figures();
+                frame_log::count("#rt_stage_us", stage_us);
+                frame_log::count("#rt_stage_kb", stage_kb);
+                frame_log::count("#arena_grows", grows);
+                frame_log::count("#arena_copy_kb", copy_kb);
+                flight::stage_add(S::RtStage, stage_us);
             }
         }
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());

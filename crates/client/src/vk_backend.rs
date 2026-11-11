@@ -20,6 +20,8 @@ pub type EmuFigures = (u64, u64, u64, u64, (u64, &'static str, u32), (u64, u64, 
 /// P-0: what the render thread did in a frame (`render_vk::emu::rt_stats`): microseconds by subsystem (other, ent, be, terrain, part, gui, sky, frame),
 /// idle us, queue entries run, rendering-scope breaks, uploads in KiB, draw commands recorded.
 pub type RtFigures = ([u64; 8], u64, u64, u64, u64, u64);
+/// P-1: the render thread's streaming figures: microseconds and KiB staged, arena buffers made, KiB the growth copies moved.
+pub type StreamFigures = (u64, u64, u64, u64);
 
 /// Whether the fog is measured from the eye rather than by depth when the GL context cannot say. On by default (`MC_VK_FOG_RADIAL=0` turns it
 /// off): the original asks for `GL_EYE_RADIAL_NV` where the driver has `GL_NV_fog_distance`, which NVIDIA's do, and the oracle's screens were
@@ -1044,6 +1046,12 @@ mod real {
             (f.busy_us, f.idle_us, f.calls, f.breaks, f.upload_kb, f.vkcmds)
         }
 
+        /// P-1: the staging time / bytes and the arena growths since the last call.
+        pub fn take_stream_figures(&self) -> StreamFigures {
+            let f = render_vk::emu::rt_stats::take_stream();
+            (f.stage_us, f.stage_kb, f.arena_grows, f.arena_copy_kb)
+        }
+
         /// P-0: whether the emulator's worker keeps its per-subsystem clock (the flight recorder is on).
         pub fn set_rt_accounting(&self, on: bool) {
             render_vk::emu::rt_stats::set_enabled(on);
@@ -1356,6 +1364,10 @@ mod none {
         }
 
         pub fn take_rt_figures(&self) -> RtFigures {
+            match *self {}
+        }
+
+        pub fn take_stream_figures(&self) -> StreamFigures {
             match *self {}
         }
 

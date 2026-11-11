@@ -179,6 +179,47 @@ pub fn upload(bytes: u64) {
     }
 }
 
+static STAGE_NS: AtomicU64 = AtomicU64::new(0);
+static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+static ARENA_GROWS: AtomicU64 = AtomicU64::new(0);
+static ARENA_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// P-1: the render thread spent `ns` writing `bytes` of section vertices and palettes into the staging buffer (`record_transfers_of`).
+#[inline]
+pub fn stage(ns: u64, bytes: u64) {
+    if enabled() {
+        STAGE_NS.fetch_add(ns, Ordering::Relaxed);
+        STAGE_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// P-1: a region arena grew (a new buffer, the old contents copied: `copied` bytes).
+#[inline]
+pub fn arena_grow(copied: u64) {
+    if enabled() {
+        ARENA_GROWS.fetch_add(1, Ordering::Relaxed);
+        ARENA_COPY_BYTES.fetch_add(copied, Ordering::Relaxed);
+    }
+}
+
+/// The streaming figures since the last [`take_stream`]: microseconds and kilobytes staged, arena growths and kilobytes they copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamFigures {
+    pub stage_us: u64,
+    pub stage_kb: u64,
+    pub arena_grows: u64,
+    pub arena_copy_kb: u64,
+}
+
+pub fn take_stream() -> StreamFigures {
+    StreamFigures {
+        stage_us: STAGE_NS.swap(0, Ordering::Relaxed) / 1000,
+        stage_kb: STAGE_BYTES.swap(0, Ordering::Relaxed) / 1024,
+        arena_grows: ARENA_GROWS.swap(0, Ordering::Relaxed),
+        arena_copy_kb: ARENA_COPY_BYTES.swap(0, Ordering::Relaxed) / 1024,
+    }
+}
+
 /// What the render thread did since the last [`take`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RtFigures {

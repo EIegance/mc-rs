@@ -4,7 +4,13 @@ scripted flight over a pregenerated world, per render distance, for single-playe
     python -I tools/scripts/chunk_insert_bench.py gen --exe mc-client.exe                       the bench world (shared with chunk_insert_bench)
     python -I tools/scripts/load_hitch_bench.py run --exe mc-client.exe [--serve mc_serve.exe] --label before [--modes sp] [--views 12,16,24] [--rounds 1]
     python -I tools/scripts/load_hitch_bench.py table LABEL...
+    python -I tools/scripts/load_hitch_bench.py p1 LABEL...      the P-1 streaming spans / counts of the flight windows (medians over the rounds)
     python -I tools/scripts/load_hitch_bench.py spans LABEL-MODE-VIEW-ROUND   the stage table of one run (frames over 25 ms: which span carried them)
+    python -I tools/scripts/load_hitch_bench.py run ... --fresh 7777 --off 0 --speed 1.5 [--cpus 4]
+        P-1 STREAM-REAL (docs/extensions/perf/CLIENT-PLAN-3.md section 2): no pregenerated world: the run starts a NEW world of that seed (single-player: the
+        integrated server generates the flight's path while the client meshes it; `ded`: the server makes it, `chunk-send-rate` 12) and flies into terrain
+        that has never been generated. `--cpus N`: the client (the integrated server inside it) runs on the first N logical CPUs (SetProcessAffinityMask: the
+        weak-laptop stand-in). `table` then also prints the streaming spans of the flight window (P-1 columns).
     python -I tools/scripts/load_hitch_bench.py tp --exe mc-client.exe --label L --views 12,16    teleports into new terrain: frame stats and fill times per fill
     python -I tools/scripts/load_hitch_bench.py fills L-tp-16-0                  the fill times (50 / 90 / 95 % of the sections meshed) of a tp run again
 
@@ -29,6 +35,68 @@ import perf_bench as pb  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 LIMITS = (16.7, 25.0, 33.4)
+
+
+# P-1: the spans and counts of a fresh-terrain flight, in the table's order (frame log names; flight stages marked in CLIENT-PLAN-3)
+P1_SPANS = ("release_held", "integ_scan", "collect_dirty", "remesh", "ticks", "net_tick", "updatechunks", "ahead_start", "defer_rush", "ahead_take", "integrate", "mesh_upload", "mesh_inline")
+P1_COUNTS = ("#held", "#settle", "#parked", "#integrated", "#chunks_in", "#block_cells", "#light_cells", "#mark_boxes", "#snap_copied", "#snap_copied_kb", "#snap_reused",
+             "#rt_stage_us", "#rt_stage_kb", "#arena_grows", "#arena_copy_kb", "#gp_xfer", "#emu_pickup_us", "#swap_us")
+
+
+def pin_cpus(proc, n):
+    """The process runs on the first `n` logical CPUs (Windows `SetProcessAffinityMask`); no-op off Windows or when `n` is 0."""
+    if not n or sys.platform != "win32":
+        return
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    h = k32.OpenProcess(0x0200 | 0x0400, False, proc.pid)  # PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION
+    if not h:
+        print(f"[cpus] cannot open pid {proc.pid}")
+        return
+    ok = k32.SetProcessAffinityMask(h, (1 << n) - 1)
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle(h)
+    print(f"[cpus] pid {proc.pid} pinned to {n} logical CPUs: {'ok' if ok else 'FAILED'}", flush=True)
+
+
+def run_client_pinned(cmd, env, log, cwd, timeout, cpus):
+    """`chunk_insert_bench.run_client`, pinned to `cpus` logical CPUs right after the start when asked to (the threads it makes inherit the mask)."""
+    if not cpus:
+        return cb.run_client(cmd, env, log, cwd, timeout)
+    proc = None
+    try:
+        with open(log, "w", encoding="utf-8") as lf:
+            proc = bgproc.popen_background(cmd, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)
+            pin_cpus(proc, cpus)
+            proc.wait(timeout=timeout)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def fresh_spawn(a):
+    """The spawn (x, z) of a new world of the seed `--fresh`: one short run that creates it (cached in the work dir)."""
+    f = cb.WORK / f"spawn-fresh-{a.fresh}.txt"
+    if not f.exists():
+        game = cb.WORK / f"game-spawn-{a.fresh}"
+        if game.exists():
+            shutil.rmtree(game)
+        pb.write_options(game, {"viewDistance": "0"})
+        sp = cb.WORK / f"spec-spawn-{a.fresh}.txt"
+        sp.write_text(cb.spec(0.5, 100, 0.5, 60))
+        log = cb.RESULTS / f"spawn-fresh-{a.fresh}.log"
+        cb.wait_idle()
+        cb.run_client(cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}"], cb.env_for(sp, cb.RESULTS / f"spawn-fresh-{a.fresh}.frames", 4, ["MC_INTEGRATED_VIEW=4"]), log, game, 300)
+        m = re.search(r"spawned at ([-\d.]+) ([-\d.]+) ([-\d.]+)", log.read_text(errors="replace"))
+        if not m:
+            raise SystemExit("no spawn in the log: " + log.read_text(errors="replace")[-1500:])
+        f.write_text(f"{m.group(1)} {m.group(3)}\n")
+        shutil.rmtree(game, ignore_errors=True)
+    x, z = f.read_text().split()
+    return float(x), float(z)
 
 
 def fly_spec(x, z, warm, fly, speed):
@@ -204,9 +272,10 @@ def run_one(a, mode, view, rnd):
         if d.exists():
             shutil.rmtree(d)
     pb.write_options(game, {"viewDistance": "0"})
-    x, z = cb.spawn()
+    x, z = fresh_spawn(a) if a.fresh else cb.spawn()
     sp = cb.WORK / f"spec-{tag}.txt"
-    sp.write_text(fly_spec(x + (a.off if a.off is not None else -a.fly * a.speed / 2), z, a.warm, a.fly, a.speed))
+    off = a.off if a.off is not None else (0.0 if a.fresh else -a.fly * a.speed / 2)
+    sp.write_text(fly_spec(x + off, z, a.warm, a.fly, a.speed))
     frames = cb.RESULTS / f"{tag}.frames"
     if frames.exists():
         frames.unlink()
@@ -216,20 +285,27 @@ def run_one(a, mode, view, rnd):
     try:
         cb.wait_idle()
         if mode == "sp":
-            shutil.copytree(cb.WORLD, game / "saves" / "bench")
-            cmd = cb.client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")]
+            if a.fresh:
+                cmd = cb.client_cmd(a.exe, game) + ["--open", f"new:{a.fresh}"]
+            else:
+                shutil.copytree(cb.WORLD, game / "saves" / "bench")
+                cmd = cb.client_cmd(a.exe, game) + ["--integrated", str(game / "saves" / "bench")]
             env = cb.env_for(sp, frames, view, [f"MC_INTEGRATED_VIEW={view}", *extra])
         else:
             files.mkdir(parents=True)
-            shutil.copytree(cb.WORLD, files / "world")
-            (files / "server.properties").write_text(cb.SERVER_PROPS.format(port=cb.PORT, view=view))
+            props = cb.SERVER_PROPS.format(port=cb.PORT, view=view)
+            if a.fresh:
+                props += f"level-seed={a.fresh}\nchunk-send-rate=12\n"
+            else:
+                shutil.copytree(cb.WORLD, files / "world")
+            (files / "server.properties").write_text(props)
             slog = open(cb.RESULTS / f"{tag}.server.log", "w", encoding="utf-8")
             server = bgproc.popen_background([a.serve, "--host", "127.0.0.1", "--port", str(cb.PORT), "--world", str(files / "world"), "--files", str(files),
                                               "--jar", str(s.GAME / "client.jar")], cwd=files, stdout=slog, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             time.sleep(8)
             cmd = cb.client_cmd(a.exe, game) + ["--connect", f"127.0.0.1:{cb.PORT}"]
             env = cb.env_for(sp, frames, view, extra)
-        cb.run_client(cmd, env, log, game, a.timeout)
+        run_client_pinned(cmd, env, log, game, a.timeout, a.cpus)
     finally:
         if server is not None and server.poll() is None:
             server.kill()
@@ -267,6 +343,49 @@ def run(a):
     table(out, a.label)
 
 
+def p1_row(path, warm, fly):
+    """The P-1 figures of one run's flight window: wall percentiles, the mean ms per frame of each streaming span (all frames, and the frames over 4 ms of
+    wall), the per-frame mean of each streaming count."""
+    win = window(path, warm, fly)
+    if not win:
+        return None
+    n = len(win)
+    walls = [w for w, _ in win]
+    heavy = [(w, c) for w, c in win if w > 4.0]
+    row = {"frames": n, "p50": cb.q(walls, 0.5), "p99": cb.q(walls, 0.99), "over16.7": sum(1 for w in walls if w > 16.7), "over25": sum(1 for w in walls if w > 25.0),
+           "cpu": sum(c.get("cpu_total", 0.0) for _, c in win) / n, "chunks": sum(c.get("#chunks_in", 0) for _, c in win), "heavy": len(heavy)}
+    for k in P1_SPANS:
+        row[k] = sum(c.get(k, 0.0) for _, c in win) / n
+        row[k + "|h"] = sum(c.get(k, 0.0) for _, c in heavy) / max(1, len(heavy))
+        row[k + "|p99"] = cb.q([c.get(k, 0.0) for _, c in win], 0.99)
+    for k in P1_COUNTS:
+        v = [c.get(k, 0.0) for _, c in win]
+        row[k] = sum(v) / n
+        row[k + "|max"] = max(v)
+    return row
+
+
+def p1_cmd(a):
+    """`p1 LABEL...`: the P-1 table: per mode / render distance the median over the rounds of the flight window's figures (CLIENT-PLAN-3 section 2.3)."""
+    for label in a.labels:
+        sub = {}
+        for f in sorted(cb.RESULTS.glob(f"{label}-*.frames")):
+            m = re.match(r"(.+)-(sp|ded)-(\d+)-(\d+)\.frames", f.name)
+            r = p1_row(f, a.warm, a.fly) if m and m.group(1) == label else None
+            if r:
+                sub.setdefault((m.group(2), int(m.group(3))), []).append(r)
+        for (mode, view), rs in sorted(sub.items()):
+            med = lambda k: statistics.median(r[k] for r in rs)  # noqa: E731
+            print(f"\n{label} {mode} RD {view}: {len(rs)} round(s), {med('frames'):.0f} flight frames, {med('chunks'):.0f} chunks, wall p50 {med('p50'):.2f} p99 {med('p99'):.2f} ms, "
+                  f">16.7 {med('over16.7'):.0f}  >25 {med('over25'):.0f}  (frames > 4 ms: {med('heavy'):.0f}); main cpu {med('cpu'):.2f} ms/frame")
+            print(f"  {'span':16} {'ms/frame':>9} {'on >4ms':>8} {'p99':>7}")
+            for k in P1_SPANS:
+                print(f"  {k:16} {med(k):9.3f} {med(k + '|h'):8.3f} {med(k + '|p99'):7.2f}")
+            print(f"  {'count':16} {'per frame':>9} {'max':>9}")
+            for k in P1_COUNTS:
+                print(f"  {k:16} {med(k):9.1f} {med(k + '|max'):9.0f}")
+
+
 def table_cmd(a):
     for label in a.labels:
         sub = {}
@@ -291,7 +410,7 @@ def main():
     tp.add_argument("--settle", type=int, default=500)
     tp.add_argument("--timeout", type=int, default=900)
     tp.add_argument("--env", action="append", default=[])
-    for name in ("run", "table", "spans"):
+    for name in ("run", "table", "spans", "p1"):
         p = sub.add_parser(name)
         p.add_argument("--warm", type=int, default=600)
         p.add_argument("--fly", type=int, default=300)
@@ -307,13 +426,15 @@ def main():
             p.add_argument("--off", type=float, default=None, help="start x offset from the spawn (default: centred on it; the bench world is generated only +-240 blocks round it)")
             p.add_argument("--timeout", type=int, default=900)
             p.add_argument("--env", action="append", default=[], help="K=V for the client")
-        elif name == "table":
+            p.add_argument("--fresh", type=int, default=None, metavar="SEED", help="P-1: a new world of this seed, generated during the run (no pregenerated copy); --off then defaults to 0")
+            p.add_argument("--cpus", type=int, default=0, help="P-1: pin the client (and its integrated server) to the first N logical CPUs (0: all)")
+        elif name in ("table", "p1"):
             p.add_argument("labels", nargs="+")
         else:
             p.add_argument("tag")
             p.add_argument("--over", type=float, default=25.0)
     a = ap.parse_args()
-    {"run": run, "table": table_cmd, "spans": spans, "tp": run_tp, "fills": lambda a: tp_report(cb.RESULTS / f"{a.tag}.frames")}[a.cmd](a)
+    {"run": run, "table": table_cmd, "p1": p1_cmd, "spans": spans, "tp": run_tp, "fills": lambda a: tp_report(cb.RESULTS / f"{a.tag}.frames")}[a.cmd](a)
 
 
 if __name__ == "__main__":

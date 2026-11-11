@@ -1394,6 +1394,21 @@ impl MeshQueue {
         }
     }
 
+    /// What a position's notice marks: the +-1 box of sections round it and the column the position is in (the lean skip / air lists read the
+    /// 3 x 3 columns round that one). Two positions with the same key make the same marks, in the same order (P-1 counts the distinct keys of a
+    /// frame's notices; NOTIFY-DEDUP skips the repeats).
+    #[inline]
+    pub fn notice_key(x: i32, y: i32, z: i32) -> (i32, i32, i32, u8) {
+        let (x0, y0, z0) = ((x - 1).div_euclid(16), (y - 1).div_euclid(16), (z - 1).div_euclid(16));
+        let dx = ((x + 1).div_euclid(16) - x0) as u8;
+        let dy = ((y + 1).div_euclid(16) - y0) as u8;
+        let dz = ((z + 1).div_euclid(16) - z0) as u8;
+        // (the position's own column is x0 or x0 + 1: one bit each)
+        let ox = (x.div_euclid(16) - x0) as u8;
+        let oz = (z.div_euclid(16) - z0) as u8;
+        (x0, y0, z0, dx | dy << 1 | dz << 2 | ox << 3 | oz << 4)
+    }
+
     /// `notifyBlockChanged` / `notifyLightChanged`.
     pub fn notify_position(&mut self, x: i32, y: i32, z: i32) {
         self.mark_box((x - 1, y - 1, z - 1), (x + 1, y + 1, z + 1));

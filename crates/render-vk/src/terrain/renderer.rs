@@ -446,6 +446,8 @@ struct Inner {
     drawn: usize,
     /// The transfers of this frame are recorded (`draw_pass_in_frame` does them once, at the first pass).
     transferred: bool,
+    /// P-1: the serial of the frame whose transfers are being recorded in the emulator's frame (GPU timestamps round the block; None: the WorldPass flow).
+    xfer_serial: Option<u64>,
     /// `record_transfers` is running: what it retires is still read by the frame being recorded (see `retire`).
     recording: bool,
     /// A frame is in progress (`begin_frame` called, `end_frame` not yet): what is freed now may be read by it (see `retire_tag`).
@@ -1195,6 +1197,7 @@ impl Inner {
             passes: Vec::new(),
             drawn: 0,
             transferred: false,
+            xfer_serial: None,
             recording: false,
             in_frame: false,
             check: None,
@@ -1812,9 +1815,11 @@ impl Inner {
         if !self.transferred {
             // (RENDER-AUDIT: a failed upload (a buffer that cannot be made) must not blank the terrain: the uploads stay pending and the passes draw
             // what the arenas hold)
+            self.xfer_serial = Some(nf.serial);
             if let Err(e) = self.record_transfers(nf.upload_cmd, nf.target.slot) {
                 self.note_transfer_failure(&e);
             }
+            self.xfer_serial = None;
             self.transferred = true;
         }
         let from = self.drawn;
@@ -1872,6 +1877,7 @@ impl Inner {
         )?;
         let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want, stride });
         let mut copied = false;
+        let mut copy_bytes = 0u64;
         if let Some(old) = old {
             // (an arena of the other vertex form holds nothing that is alive: the sections were dropped when the form changed; frames in flight keep reading it)
             if old.stride == stride {
@@ -1879,9 +1885,12 @@ impl Inner {
                 let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
                 unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
                 copied = true;
+                copy_bytes = copy.size;
             }
             self.retire(Retired::Buf(old.buf));
         }
+        // (P-1: a buffer made: the first of a region's layer or a growth with its copy)
+        crate::emu::rt_stats::arena_grow(copy_bytes);
         Ok(copied)
     }
 
@@ -1969,7 +1978,15 @@ impl Inner {
         if !rest.is_empty() {
             self.audit.lock().unwrap_or_else(|e| e.into_inner()).summary.deferred_uploads += rest.len() as u64;
         }
+        // (P-1: GPU timestamps round the transfer block, when the frame had uploads)
+        let stamped = self.xfer_serial.filter(|_| !pending.is_empty() && crate::emu::gpass::enabled());
+        if let Some(serial) = stamped {
+            crate::emu::gpass::stamp(&self.dev, cmd, cmd, serial, crate::emu::gpass::Pass::Xfer, true);
+        }
         let r = self.record_transfers_of(cmd, slot, &pending);
+        if let Some(serial) = stamped {
+            crate::emu::gpass::stamp(&self.dev, cmd, cmd, serial, crate::emu::gpass::Pass::Xfer, false);
+        }
         if r.is_err() {
             // (P8-4: a buffer that could not be made must not lose the uploads of the frame: they are recorded again next frame, the sections' ranges
             // are reserved and would otherwise stay empty until the section is made again)
@@ -2190,6 +2207,8 @@ impl Inner {
         {
             let Some(stage) = self.slots[slot].staging.as_mut() else { return Ok(()) };
             let mapped = stage.mapped().ok_or(VkError::Missing("a mapped staging buffer"))?;
+            let stage_t0 = crate::emu::rt_stats::enabled().then(std::time::Instant::now);
+            let stage_c0 = cursor;
             for p in pending {
                 let Some(rec) = self.book.section(p.slot) else { continue };
                 let Some(arena) = self.phys.get(&(rec.region, p.layer)) else { continue };
@@ -2210,6 +2229,9 @@ impl Inner {
                     copies.entry(pal_buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: u64::from(*first) * 4, size: n });
                     cursor += align16(n);
                 }
+            }
+            if let Some(t0) = stage_t0 {
+                crate::emu::rt_stats::stage(t0.elapsed().as_nanos() as u64, cursor - stage_c0);
             }
             if let Some(a) = self.atlas.as_mut() {
                 stage_atlas(a, mapped, &mut cursor, &mut image_copies);

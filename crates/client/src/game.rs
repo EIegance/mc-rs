@@ -2059,8 +2059,14 @@ impl Game {
             // (lean marking in a live world: the sections of columns outside the renderer's window wait until it holds them)
             let window = if self.remote.is_some() { self.renderer.window_chunks() } else { None };
             self.mesh.set_window(std::time::Instant::now(), window);
-            self.release_held(cam, frustum);
-            self.release_settled_sections();
+            // (P-1: the gate's per-frame scans, with what they hold)
+            crate::frame_log::span("release_held", || {
+                self.release_held(cam, frustum);
+                self.release_settled_sections();
+            });
+            crate::frame_log::count("#held", self.mesh.held_len() as u64);
+            crate::frame_log::count("#settle", self.mesh.settling_len() as u64);
+            crate::frame_log::count("#parked", self.mesh.parked_len() as u64);
         }
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
@@ -2194,6 +2200,19 @@ impl Game {
         let (smin, scount) = self.mesh.span();
         let loaded = |x: i32, z: i32| render_world::column_air_mask(chunks, x, z, smin, scount);
         let lod_now = std::time::Instant::now();
+        // (P-1: how many positions the notices of this call hold, and how many distinct boxes they mark)
+        if crate::frame_log::enabled() && !(dirty.is_empty() && light.is_empty()) {
+            let mut boxes = std::collections::HashSet::new();
+            for &(x, y, z) in &dirty {
+                boxes.insert((0u8, mesh_queue::MeshQueue::notice_key(x, y, z)));
+            }
+            for &(x, y, z) in &light {
+                boxes.insert((1u8, mesh_queue::MeshQueue::notice_key(x, y, z)));
+            }
+            crate::frame_log::count("#block_cells", dirty.len() as u64);
+            crate::frame_log::count("#light_cells", light.len() as u64);
+            crate::frame_log::count("#mark_boxes", boxes.len() as u64);
+        }
         for (x, y, z) in dirty {
             if let Some(l) = self.lod.as_mut() {
                 l.block_changed(x, z, lod_now);
@@ -2389,6 +2408,14 @@ impl Game {
         crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
         crate::frame_log::count("#mq_parked", st.parked);
         crate::frame_log::count("#mq_unparked", st.unparked);
+        // (P-1: the mesh-ahead column snapshots of the frame)
+        #[cfg(feature = "perf-layer")]
+        if let Some(a) = self.mesh_ahead.as_mut() {
+            let (cols, kb, reused) = a.take_snap_figures();
+            crate::frame_log::count("#snap_copied", cols);
+            crate::frame_log::count("#snap_copied_kb", kb);
+            crate::frame_log::count("#snap_reused", reused);
+        }
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
@@ -2481,7 +2508,7 @@ impl Game {
             // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
             if self.remote.is_some() {
                 if let Some(w) = self.world.as_mut() {
-                    w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16);
+                    crate::frame_log::span("integ_scan", || w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16));
                 }
             }
         }
@@ -2489,9 +2516,11 @@ impl Game {
         // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
         if self.remote.is_some() {
             if let Some(w) = self.world.as_mut() {
-                for (k, _) in &meshed {
-                    create_block_entities(w, *k);
-                }
+                crate::frame_log::span("integ_scan", || {
+                    for (k, _) in &meshed {
+                        create_block_entities(w, *k);
+                    }
+                });
             }
         }
     }
