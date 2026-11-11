@@ -136,7 +136,8 @@ fn tally(cfg: &EnchConfig, item: i32, offer: i32, n: usize, seed: i64, vanilla: 
 
 #[test]
 fn k1_is_the_vanilla_generator_draw_for_draw() {
-    let cfg = EnchConfig { bias_candidates: 1, ..EnchConfig::default() };
+    // vanilla's table: one candidate and no modern extras (table.unbreaking-any defaults on since 2026-11-10)
+    let cfg = EnchConfig { bias_candidates: 1, table_unbreaking_any: false, ..EnchConfig::default() };
     for (_, id) in ITEMS {
         for offer in [1, 8, 15, 30, 45] {
             let (a, b) = (JavaRandom::new(7 + i64::from(id)), JavaRandom::new(7 + i64::from(id)));
