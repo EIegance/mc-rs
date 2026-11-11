@@ -16,6 +16,12 @@ Heading = 1.6.4 yaw = modern yaw + 90. User 2026-11-11: "boats feel terrible, do
 4. **Air to water snap** `boats_modern.rs:96`: modern sets a boat that comes down onto the water onto the surface and zeroes its fall speed; ours let it
    plunge and bob. Now set to `REST_DEPTH` under the surface (this port's resting depth, not modern's 0.39), vy 0.
 
+   The snap only applies to falls under 0.5 blocks/tick (about 3 blocks): a hard fall still plunges and splashes like 1.6.4 (`SNAP_MAX_FALL`).
+
+## Decisions (pick-closest-to-spec)
+- Submerged boats rise at ~0.12 blocks/tick (differs from modern, where they sink); tune `RISE` in `bp_ext/boats.rs`.
+- Placement heading is not snapped (modern); dispensers use the facing.
+
 ## Same as modern (checked, no change)
 - Controls `control()` (:102): left/right +-1 to `deltaRotation` (rate damped by the friction, 10 deg/tick top), creep 0.005 on a lone turn key, W 0.04,
   S 0.005, push along the heading; floating -> control -> move order.
