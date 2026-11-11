@@ -43,12 +43,16 @@ pub fn egg_entity_name(damage: i32) -> Option<&'static str> {
 }
 
 impl World {
-    /// Whether the block below (x, y, z) carries a floor lever or button at (x, y, z): a solid top, or with `bp_post_mounts` the top of a post.
+    /// Whether the block below (x, y, z) keeps a floor lever or button at (x, y, z) standing: a solid top or the top of a post. Not behind `bp_post_mounts`:
+    /// 1.6.4 cannot make a floor lever on a post, so a world that has one got it with the switch on, and it stays when the switch is turned off (the
+    /// switch only gates placing, [`World::floor_mount_place_ok`]).
     pub(crate) fn floor_mount_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
-        if self.has_solid_top(x, y - 1, z) {
-            return true;
-        }
-        self.backports.is(Feature::PostMounts) && is_post(self.get_block(x, y - 1, z))
+        self.has_solid_top(x, y - 1, z) || is_post(self.get_block(x, y - 1, z))
+    }
+
+    /// [`World::floor_mount_ok`] for putting a new lever or button there: the top of a post only with `bp_post_mounts`.
+    pub(crate) fn floor_mount_place_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.has_solid_top(x, y - 1, z) || (self.backports.is(Feature::PostMounts) && is_post(self.get_block(x, y - 1, z)))
     }
 
     /// `bp_cart_stacking`: a player holding a minecart item who right-clicks a minecart standing on a rail puts a new cart on that rail instead of

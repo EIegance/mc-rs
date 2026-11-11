@@ -164,8 +164,9 @@ impl World {
                 }
                 let f = m & 7;
                 let on = matches!((f, dir), (5, 1) | (4, 2) | (3, 3) | (2, 4) | (1, 5))
-                    // (`bp_floor_buttons`: the lever's floor 6 and ceiling 7, 0)
-                    || (self.backports.is(mc_backports::Feature::FloorButtons) && matches!((f, dir), (6, 1) | (7, 0) | (0, 0)));
+                    // (`bp_floor_buttons`: the lever's floor 6 and ceiling 7, 0; not behind the switch, a button placed with it keeps working when it is
+                    // turned off, and 1.6.4 has no button of those metadata)
+                    || matches!((f, dir), (6, 1) | (7, 0) | (0, 0));
                 if on { 15 } else { 0 }
             }
             // PressurePlateBlock (stone, wooden): getRedstoneOutput(metadata) = metadata == 1 ? 15 : 0; the direct

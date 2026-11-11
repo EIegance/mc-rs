@@ -131,9 +131,11 @@ fn the_boxes_and_the_signal_of_a_floor_button_follow_its_side() {
     w.set_block_metadata(14, 65, 12, m | 8, 3);
     assert_eq!(w.block_signal(77, 14, 65, 12, 0, true), 15);
     assert_eq!(w.block_signal(77, 14, 65, 12, 1, true), 0);
-    // with the switch off the same metadata keeps 1.6.4's box (the last bounds) and signal
+    // with the switch off a button already placed keeps working: the same box and signal (1.6.4 has no such metadata)
     w.backports = Backports::none();
-    assert_eq!(w.block_signal(77, 14, 65, 12, 0, true), 0);
+    assert_eq!(w.block_signal(77, 14, 65, 12, 0, true), 15);
+    assert_eq!(w.block_signal(77, 14, 65, 12, 1, true), 0);
+    assert_eq!(w.ray_extra_bounds(77, 12, 64, 12).expect("a button's box"), [0.3125, 0.0, 0.375, 0.6875, 0.125, 0.625]);
 }
 
 #[test]
@@ -393,4 +395,53 @@ fn the_crafting_grid_re_dyes_wool_and_carpet_only_with_the_switch() {
     // the client's menu has no world: it takes the set its server announced
     let r = crate::bp_ext::render::scoped(only(&[Feature::DyeWool]), || crate::crafting::result_in(2, 2, &mut grid(&red_lime), None));
     assert_eq!(r.map(|s| (s.id, s.metadata)), Some((35, 5)));
+}
+
+#[test]
+fn floor_and_ceiling_buttons_already_placed_stay_when_the_switch_goes_off() {
+    for button in [77, 143] {
+        let (mut w, mut p) = plateau(only(&[FLOOR]));
+        click(&mut w, &mut p, button, (12, 63, 12), 1);
+        w.set_block_with_metadata(14, 66, 12, 1, 0, 3);
+        click(&mut w, &mut p, button, (14, 66, 12), 0);
+        assert_eq!((w.get_block(12, 64, 12), w.get_block(14, 65, 12)), (button, button));
+        w.backports = Backports::none();
+        // neighbour updates around them (a block next to it changes; the block it is on is told too)
+        w.update_neighbors(12, 63, 12, 1);
+        w.update_neighbors(14, 66, 12, 1);
+        w.set_block_with_metadata(13, 64, 12, 1, 0, 3);
+        w.set_block_with_metadata(13, 65, 12, 1, 0, 3);
+        assert_eq!((w.get_block(12, 64, 12), w.get_block(14, 65, 12)), (button, button), "they stay");
+        // a ceiling button pressed powers the block above it
+        let m = w.get_block_metadata(14, 65, 12);
+        w.set_block_metadata(14, 65, 12, m | 8, 3);
+        assert_eq!(w.block_signal(button, 14, 65, 12, 0, true), 15);
+        // still held by their blocks
+        w.set_block_with_metadata(12, 63, 12, 0, 0, 3);
+        assert_eq!(w.get_block(12, 64, 12), 0, "the floor went: the button is gone");
+        // and with the switch off no new one is made
+        click(&mut w, &mut p, button, (12, 62, 12), 1);
+        assert_ne!(w.get_block(12, 63, 12), button, "no floor button placed with the switch off");
+    }
+}
+
+#[test]
+fn levers_and_buttons_on_posts_stay_when_the_switch_goes_off_and_nothing_new_is_placed() {
+    let (mut w, mut p) = plateau(only(&[FLOOR, POSTS]));
+    w.set_block_with_metadata(12, 64, 12, 85, 0, 3);
+    w.set_block_with_metadata(14, 64, 12, 139, 0, 3);
+    click(&mut w, &mut p, 69, (12, 64, 12), 1);
+    click(&mut w, &mut p, 77, (14, 64, 12), 1);
+    assert_eq!((w.get_block(12, 65, 12), w.get_block(14, 65, 12)), (69, 77));
+    w.backports = Backports::none();
+    w.update_neighbors(12, 64, 12, 85);
+    w.update_neighbors(14, 64, 12, 139);
+    w.set_block_with_metadata(13, 65, 12, 1, 0, 3);
+    assert_eq!((w.get_block(12, 65, 12), w.get_block(14, 65, 12)), (69, 77), "they stay");
+    // the post going still takes them
+    w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+    assert_eq!(w.get_block(12, 65, 12), 0);
+    // nothing new goes on a post with the switch off
+    w.set_block_with_metadata(16, 64, 12, 85, 0, 3);
+    assert_eq!(click(&mut w, &mut p, 69, (16, 64, 12), 1).1, 1);
 }
