@@ -53,9 +53,12 @@ oracle/golden-overlay (jobs from the main checkout get MCR_GOLDEN_OVERLAY=0 and 
 first. A capture's disk estimate adds the overlay copy of each suite's shared golden; `status` / the guard list the overlays;
 `clean` and the guard never delete a snapshot whose overlay still holds files; land.py promotes them (promote_overlays).
 
-`--vm auto` (test and clippy; their default): the VM with room (choose_vm). A checkout keeps the VM that already holds its
-target dir; a job that reads no golden file goes to a VM without the goldens first (none today); otherwise the most free space among the VMs that hold the
-goldens (GOLDENS_VMS) and pass the guard. A NEW agent target dir needs its NEW_TARGET_GB booking plus
+`--vm auto` (test and clippy; their default, and the only form agents use: never name a VM): the least loaded VM (choose_vm).
+The probe reads the VM's testpar jobs (running + waiting for a slot), cores and load; the rank is jobs per slot (plus the jobs
+this PC booked since the probe), then load per core, then free space; disk only gates. A checkout keeps the VM that already
+holds its target dir unless that VM's queue is more than QUEUE_SLACK jobs per slot longer; a job that reads no golden file goes
+to a VM without the goldens first (none today). The VMs must hold the goldens (GOLDENS_VMS) and pass the guard. A NEW agent
+target dir needs its booking (new_target_gb: 1.3 x the biggest live agent target dir on that VM, NEW_TARGET_GB when none) plus
 NEW_TARGET_HEADROOM_GB free after the other bookings; the booking shrinks as the dir fills (du in the probe) and a
 dir that never appears lapses after RESERVE_TTL_S. Decisions run under cache_lock, so concurrent jobs queue.
 `--no-goldens` marks a test job that reads no golden file (preland.py runs its plain crates that way).
@@ -80,11 +83,14 @@ import perfbench  # noqa: E402  (SCENES / resolve_phases: the perf phase lists)
 
 ROOT = worktree.ROOT
 VMS = {
-    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build"},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
-    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
+    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
+    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
 }
+DEFAULT_SLOTS, DEFAULT_JOBS = 2, 8  # heavy slots per VM and CARGO_BUILD_JOBS per slot when a VMS row has no "slots" / "jobs"
+# 2026-11-11 (docs/decisions/pending/compute-efficiency.md item 5): gcp 2 x 8 (16 vCPU, cpu pressure 76 %: a third slot adds nothing),
+# oracle 2 x 10 (20 vCPU, idle). Measure again once the merged test binaries land: read `cpu some avg60` under a full queue (40-70 %).
 DEFAULT_VM = "gcp"  # the heavy-job VM when --vm is not given (GCP mcrs-build since 2026-11-06; Azure 2026-10-28..11-05, before that "oracle", "aws")
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
@@ -107,6 +113,12 @@ AUTO_VMS = ("gcp", "oracle")  # the candidates of `--vm auto` (GCP mcrs-build si
 GOLDENS_VMS = ("gcp", "oracle")  # goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md)
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
+TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
+MIN_TEST_TARGET_GB = 15  # ... but never less
+QUEUE_SLACK = 2  # jobs per slot: the VM holding this checkout's target dir wins while its queue is at most this much longer than the best
+# VM's (moving costs one cold build, 8-18 min; a queued job costs about 60 min at 15 builders)
+BOOKING_SEEN_S = 45  # a job booked up to this long before the probe may not show in its testpar count yet (sync, snapshot)
+JOB_BOOKING_TTL_S = 180  # a job booking counts for the queue this long
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
 PROBE_TTL_S = 60  # a VM's free disk, golden count and target dir sizes are reused this long (else one ssh per probe)
 RESERVE_TTL_S = 600  # a booking whose target dirs have not appeared lapses after this (a started build shows in du at once)
@@ -114,7 +126,10 @@ LOCK_STALE_S = 120  # the probe file's lock (cache_lock) older than this belonge
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
 PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n' + (
     'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done\n' % REMOTE_WT) + (
-    '[ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache | cut -f1) /tmp/mcwt-sccache"\ntrue\n')
+    '[ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache | cut -f1) /tmp/mcwt-sccache"\n') + (
+    # the load of the VM: 1-minute load average, cores, and the testpar jobs there (running + waiting for a slot; anchored,
+    # so the `bash -c` wrapper of a job, which holds the same words, does not count twice)
+    'echo "LOAD $(cut -d" " -f1 /proc/loadavg) $(nproc) $(pgrep -fc "^python3 -I tools/scripts/testpar.py --root")"\ntrue\n')
 CLEAN_AGENT_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 for d in "target-$NAME" "target-$NAME"-*; do
@@ -734,6 +749,55 @@ def parse_dirs(text):
     return out
 
 
+def vm_slots(vm):
+    """Heavy slots of a VM (its VMS row; MCR_HEAVY_SLOTS of its test jobs). >>> [vm_slots("gcp"), vm_slots("oracle"), vm_slots("nope")]
+    [2, 2, 2]"""
+    return int(VMS.get(vm, {}).get("slots", DEFAULT_SLOTS))
+
+
+def vm_jobs(vm):
+    """CARGO_BUILD_JOBS of a job on a VM (its VMS row). >>> [vm_jobs("gcp"), vm_jobs("oracle"), vm_jobs("nope")]
+    [8, 10, 8]"""
+    return int(VMS.get(vm, {}).get("jobs", DEFAULT_JOBS))
+
+
+def parse_load(text):
+    """{"load" (1-minute average), "cores", "tp" (testpar jobs running or waiting)} from PROBE_SH's `LOAD <load> <cores> <n>`
+    line; {} when it is missing or garbled (an old probe cache, a VM that did not print it).
+    >>> parse_load("GOLDENS 1\\nLOAD 66.5 16 24\\n")
+    {'load': 66.5, 'cores': 16, 'tp': 24}
+    >>> [parse_load("GOLDENS 1"), parse_load("LOAD x 16 2"), parse_load("LOAD 1.0 16")]
+    [{}, {}, {}]
+    """
+    for ln in text.splitlines():
+        parts = ln.split()
+        if len(parts) == 4 and parts[0] == "LOAD":
+            try:
+                return {"load": float(parts[1]), "cores": max(1, int(parts[2])), "tp": max(0, int(parts[3]))}
+            except ValueError:
+                return {}
+    return {}
+
+
+def new_target_gb(kind, dirs=None):
+    """GB a NEW `kind` target dir books on a VM whose target dir sizes are `dirs`. A test dir: TARGET_MEASURE_FACTOR x the biggest
+    live agent build dir there (`target-s-agent-*`, not the clippy ones), at least MIN_TEST_TARGET_GB; with none to measure the
+    NEW_TARGET_GB constant (the cold estimate). It falls by itself when the dirs shrink (debug 0, merged test binaries). Clippy: constant.
+    >>> [new_target_gb("test"), new_target_gb("test", {}), new_target_gb("clippy", {"target-s-agent-a": 50 * GB})]
+    [70, 70, 7]
+    >>> [new_target_gb("test", {"target-s-agent-a": 10 * GB, "target-s-agent-a-clippy": 40 * GB, "target-verify": 90 * GB}),
+    ...  new_target_gb("test", {"target-s-agent-a": 20 * GB, "target-s-agent-b": 30 * GB}), new_target_gb("test", {"target-s-agent-a": GB})]
+    [15, 39, 15]
+    """
+    const = NEW_TARGET_GB.get(kind, NEW_TARGET_GB["test"])
+    if kind == "clippy":
+        return const
+    sizes = [b for d, b in (dirs or {}).items() if d.startswith("target-s-agent-") and "-clippy" not in d]
+    if not sizes:
+        return const
+    return max(MIN_TEST_TARGET_GB, int(max(sizes) * TARGET_MEASURE_FACTOR / GB + 0.999))
+
+
 def load_cache():
     """The probe file: {"probes": {vm: {"t", "free", "total", "goldens", "dirs"}}, "reserve": [booking]}; {} when absent."""
     try:
@@ -843,18 +907,34 @@ def live_reserves(reserves, dirs_by_vm, now):
     return [r for r in reserves if isinstance(r, dict) and booking_left(r, dirs_by_vm.get(r.get("vm")), now) > 0]
 
 
-def new_booking(vm, name, kind, now):
-    """The booking a job that starts `kind` target dirs of checkout `name` on `vm` leaves in the probe file."""
-    return {"vm": vm, "t": now, "key": f"{name}:{kind}", "gb": NEW_TARGET_GB.get(kind, NEW_TARGET_GB["test"]),
-            "dirs": target_dirs(name, kind)}
+def new_booking(vm, name, kind, now, dirs=None):
+    """The booking a job that starts `kind` target dirs of checkout `name` on `vm` leaves in the probe file (`dirs` = that VM's
+    target dir sizes: new_target_gb measures the booking from them)."""
+    return {"vm": vm, "t": now, "key": f"{name}:{kind}", "gb": new_target_gb(kind, dirs), "dirs": target_dirs(name, kind)}
 
 
-def new_target_need(kind):
-    """Bytes a NEW `kind` target dir needs free after the other bookings: its booking and the headroom.
-    >>> new_target_need("test") // GB, new_target_need("clippy") // GB
-    (75, 12)
+def new_target_need(kind, gb=None):
+    """Bytes a NEW `kind` target dir needs free after the other bookings: its booking (`gb`, measured by new_target_gb; the
+    constant without) and the headroom.
+    >>> new_target_need("test") // GB, new_target_need("clippy") // GB, new_target_need("test", 20) // GB
+    (75, 12, 25)
     """
-    return (NEW_TARGET_GB.get(kind, NEW_TARGET_GB["test"]) + NEW_TARGET_HEADROOM_GB) * GB
+    return ((new_target_gb(kind) if gb is None else gb) + NEW_TARGET_HEADROOM_GB) * GB
+
+
+def queue_pressure(vm, p):
+    """Jobs per heavy slot on a VM: the testpar jobs the probe saw (running + waiting: `jobs`) plus the jobs this PC booked since
+    (`pending`), over its slots. 0 for a probe that carries neither (old cache, tests).
+    >>> [queue_pressure("gcp", {"jobs": 24, "pending": 2}), queue_pressure("oracle", {"jobs": 1}), queue_pressure("gcp", {})]
+    [13.0, 0.5, 0.0]
+    """
+    return (p.get("jobs", 0) + p.get("pending", 0)) / vm_slots(vm)
+
+
+def vm_rank(vm, p):
+    """Sort key of a VM for `--vm auto`, smallest first: jobs per slot, then the 1-minute load per core, then (last, a
+    tie-break only: disk is a gate) the most free space."""
+    return (queue_pressure(vm, p), p.get("load", 0.0) / max(1, p.get("cores", 1)), -p["free"])
 
 
 def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind="test", goldens_vms=None):
@@ -863,9 +943,11 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     are for new target dirs), "goldens" (entries in its golden dir, for the notes), "target" (this checkout's target dir is
     there, or its own booking is on that VM)}, or to None when the VM does not answer. A VM is out when the job needs the
     goldens and is not in GOLDENS_VMS, when it has less free than the job needs, or when a NEW `kind` target dir would not
-    fit (new_target_need). Among the rest: the VM already holding this checkout's target (one target, not two); then, for a
-    job that reads no golden file, a VM that lacks the goldens (the golden VMs keep the room for the golden jobs); then the most free space. `force`
-    (--force-disk) skips the free-space floors, not the goldens.
+    fit (new_target_need; "new_gb" = its measured booking there). Among the rest: for a job that reads no golden file, a VM that
+    lacks the goldens (the golden VMs keep the room for the golden jobs); else the least loaded (vm_rank: queued jobs per slot,
+    then load per core; "jobs" / "pending" / "load" / "cores" of the probe, none = idle), where the VM holding this checkout's
+    target dir wins while its queue is at most QUEUE_SLACK jobs per slot longer than the best's (one cold build costs less
+    than a long queue, not than a short one). `force` (--force-disk) skips the free-space floors, not the goldens.
     >>> both = {"candidates": ("aws", "oracle"), "goldens_vms": ("aws",)}  # two VMs named here (the production lists hold azure and oracle, both with the goldens)
     >>> pr = {"aws": {"free": 100 * GB, "goldens": 544, "target": False}, "oracle": {"free": 150 * GB, "goldens": 20, "target": False}}
     >>> [choose_vm(pr, 10, False, **both)[0], choose_vm(pr, 10, True, **both)[0]]
@@ -882,6 +964,16 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'gcp'
     >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # GCP down: Oracle
     'oracle'
+    >>> busy = {"gcp": {"free": 400 * GB, "goldens": 640, "target": False, "jobs": 24, "load": 66.0, "cores": 16},
+    ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 1, "load": 0.3, "cores": 20}}
+    >>> choose_vm(busy, 10, True)[0]  # the loaded gcp has the room, the idle oracle gets the job
+    'oracle'
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True)[0]  # its dir is on gcp, but 12 jobs/slot vs 0.5: move
+    'oracle'
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True, jobs=3)), 10, True)[0]  # 1.5 vs 0.5 jobs/slot: stay
+    'gcp'
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], jobs=0, load=0.1), oracle=dict(busy["oracle"], new_gb=200)), 10, True)[0]  # the disk gate
+    'gcp'
     """
     candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists
     goldens_vms = GOLDENS_VMS if goldens_vms is None else goldens_vms
@@ -897,31 +989,36 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
             notes.append(f"{desc} (out: the job needs the goldens, which this VM lacks)")
         elif (p.get("raw", p["free"]) if p["target"] else p["free"]) < need_gb * GB and not force:
             notes.append(f"{desc} (out: the job needs about {need_gb} GB)")
-        elif not p["target"] and p["free"] < new_target_need(kind) and not force:
-            notes.append(f"{desc} (out: a new {kind} target dir needs {new_target_need(kind) / GB:.0f} GB)")
+        elif not p["target"] and p["free"] < new_target_need(kind, p.get("new_gb")) and not force:
+            notes.append(f"{desc} (out: a new {kind} target dir needs {new_target_need(kind, p.get('new_gb')) / GB:.0f} GB)")
         else:
             ok.append(vm)
-            notes.append(f"{desc} (ok)")
+            notes.append(f"{desc}, {queue_pressure(vm, p):.1f} jobs/slot, load {p.get('load', 0.0):.1f}/{p.get('cores', '?')} (ok)")
     if not ok:
         return None, "no VM qualifies", notes
+    best = min(ok, key=lambda v: vm_rank(v, probes[v]))
     held = [v for v in ok if probes[v]["target"]]
     if held:
-        return held[0], "holds this checkout's target dir", notes
+        h = min(held, key=lambda v: vm_rank(v, probes[v]))
+        if queue_pressure(h, probes[h]) <= queue_pressure(best, probes[best]) + QUEUE_SLACK:
+            return h, "holds this checkout's target dir", notes
+        notes.append(f"{h} holds this checkout's target dir, but its queue is more than {QUEUE_SLACK} jobs/slot longer than {best}'s: moving")
     if not needs_goldens:
         plain = [v for v in ok if v not in goldens_vms]
         if plain:
             return plain[0], "a job that reads no golden file goes to a VM without the goldens first", notes
-    return max(ok, key=lambda v: probes[v]["free"]), "most free space", notes
+    ranks = {vm_rank(v, probes[v])[:2] for v in ok}
+    return best, ("least loaded" if len(ranks) > 1 else "most free space"), notes
 
 
-def new_target_verdict(free_eff, present, kind="test", force=False):
+def new_target_verdict(free_eff, present, kind="test", force=False, gb=None):
     """(ok, text) for a job on a VM with `free_eff` bytes free after the bookings: an existing target dir (or this checkout's own
     booking) is always fine; a new one needs new_target_need(kind). `force` (--force-disk) lets it through, and the text says so.
     >>> [new_target_verdict(10 * GB, True)[0], new_target_verdict(10 * GB, False)[0], new_target_verdict(80 * GB, False)[0],
     ...  new_target_verdict(10 * GB, False, "test", True)[0], new_target_verdict(12 * GB, False, "clippy")[0]]
     [True, False, True, True, True]
     """
-    need = new_target_need(kind)
+    need = new_target_need(kind, gb)
     if present or free_eff >= need:
         return True, ""
     return force, (f"only {free_eff / GB:.1f} GB free after bookings; a new {kind} target dir needs {need / GB:.0f} GB "
@@ -929,7 +1026,7 @@ def new_target_verdict(free_eff, present, kind="test", force=False):
 
 
 def probe_vm(vm, now):
-    """{"free", "total", "goldens", "dirs" ({target dir: bytes})} of a VM: the probe file's entry when under PROBE_TTL_S old, else
+    """{"free", "total", "goldens", "dirs" ({target dir: bytes}), "probe_t", and "load" / "cores" / "tp" when the probe has them} of a VM: the probe file's entry when under PROBE_TTL_S old, else
     one ssh (written back). None when the VM does not answer."""
     cache = load_cache()
     probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
@@ -943,11 +1040,23 @@ def probe_vm(vm, now):
             goldens, total, _used, free = parse_probe(text)
         except (ValueError, IndexError):
             return None
-        e = {"t": now, "free": free, "total": total, "goldens": goldens, "dirs": parse_dirs(text)}
+        e = {"t": now, "free": free, "total": total, "goldens": goldens, "dirs": parse_dirs(text), **parse_load(text)}
         probes[vm] = e
         cache["probes"] = probes
         save_cache(cache)
-    return {"free": e["free"], "total": e["total"], "goldens": e["goldens"], "dirs": e.get("dirs") or {}}
+    return {"free": e["free"], "total": e["total"], "goldens": e["goldens"], "dirs": e.get("dirs") or {}, "probe_t": e["t"],
+            **{k: e[k] for k in ("load", "cores", "tp") if k in e}}
+
+
+def pending_jobs(booked, vm, probe_t, now):
+    """Jobs this PC started on `vm` that the probe may not show yet: booked within JOB_BOOKING_TTL_S and at most BOOKING_SEEN_S
+    before the probe (or after it).
+    >>> b = [{"vm": "a", "t": 990}, {"vm": "a", "t": 900}, {"vm": "b", "t": 995}, {"vm": "a", "t": 700}, {"vm": "a", "t": 940}]
+    >>> pending_jobs(b, "a", 950, 1000), pending_jobs(b, "b", 950, 1000), pending_jobs([], "a", 950, 1000)
+    (2, 1, 0)
+    """
+    return sum(1 for j in booked if isinstance(j, dict) and j.get("vm") == vm and now - j.get("t", 0) < JOB_BOOKING_TTL_S
+               and j.get("t", 0) > probe_t - BOOKING_SEEN_S)
 
 
 def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
@@ -963,13 +1072,17 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
                 if probes[v] and probes[v]["free"] < GC_TRIGGER_GB * GB:
                     probes[v]["free"] = gc_agent_dirs(v, probes[v]["free"])
         live = live_reserves(load_cache().get("reserve") or [], {v: p["dirs"] for v, p in probes.items() if p}, now)
+        booked = load_cache().get("jobs") or []
         key = f"{name}:{what}"
         own = {r.get("vm") for r in live if r.get("key") == key}  # the VMs where this checkout's `what` job already booked
         info = {}
         for v in cands:
             p = probes[v]
             info[v] = None if p is None else {"free": p["free"] - reserved_bytes(live, v, now, p["dirs"]), "raw": p["free"],
-                                              "goldens": p["goldens"], "target": target_present(p["dirs"], name) or v in own}
+                                              "goldens": p["goldens"], "target": target_present(p["dirs"], name) or v in own,
+                                              "new_gb": new_target_gb(what, p["dirs"]), "jobs": p.get("tp", 0),
+                                              "pending": pending_jobs(booked, v, p.get("probe_t", now), now),
+                                              "load": p.get("load", 0.0), "cores": p.get("cores", 1)}
         if vm == AUTO:
             chosen, reason, notes = choose_vm(info, need_gb, needs_goldens, force, kind=what)
             for n in notes:
@@ -983,7 +1096,7 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
             disk_guard(vm, need_gb, what, force)
             if info[vm] is None:
                 raise SystemExit(f"[remote] {vm} does not answer")
-            ok, text = new_target_verdict(info[vm]["free"], info[vm]["target"], what, force)
+            ok, text = new_target_verdict(info[vm]["free"], info[vm]["target"], what, force, info[vm]["new_gb"])
             if not ok:
                 raise SystemExit(f"[remote] {vm}: {text}. Not starting. `remote.py clean-agent --vm {vm}` frees this checkout's old "
                                  f"target dirs there, or run on the other VM (--vm auto).")
@@ -993,7 +1106,9 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
         if not dry:
             present = info[chosen]["target"]
             cache = load_cache()
-            cache["reserve"] = live if present else live + [new_booking(chosen, name, what, now)]
+            cache["reserve"] = live if present else live + [new_booking(chosen, name, what, now, probes[chosen]["dirs"])]
+            if what == "test":  # a slot job: the next decision counts it until the probe sees its testpar process
+                cache["jobs"] = [j for j in booked if now - j.get("t", 0) < JOB_BOOKING_TTL_S] + [{"vm": chosen, "t": now}]
             save_cache(cache)
     return chosen
 
@@ -1328,11 +1443,18 @@ def cmd_verify(a):
 
 def job_env(a):
     """Extra exports for a job: --no-sccache sets MCR_NO_SCCACHE=1 (tools/env.sh and testpar.cargo_env then skip the shared
-    compile cache; for timing a cold build or ruling the cache out)."""
-    return {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
+    compile cache; for timing a cold build or ruling the cache out). MCR_HEAVY_CLASS of this process (land.py sets 0: the land's
+    check goes first in the VM slot queue, testpar.job_class) is passed on.
+    >>> job_env(argparse.Namespace(no_sccache=True))
+    {'MCR_NO_SCCACHE': '1'}
+    """
+    env = {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
+    if os.environ.get("MCR_HEAVY_CLASS", "").isdigit():
+        env["MCR_HEAVY_CLASS"] = os.environ["MCR_HEAVY_CLASS"]
+    return env
 
 
-JOB_JOBS = 8  # CARGO_BUILD_JOBS of every VM cargo job: two heavy slots x 8 = the 16 vCPU (2026-11-10: -j16 per job gave load 50-95)
+JOB_JOBS = DEFAULT_JOBS  # CARGO_BUILD_JOBS of a VM cargo job without a VMS "jobs" row: slots x jobs = the vCPU (2026-11-10: -j16 per job gave load 50-95)
 CLIPPY_LOCK = "/tmp/mcwt-locks/heavy-clippy.lock"  # one clippy job at a time on a VM (flock); the wait is bounded
 CLIPPY_LOCK_WAIT_S = 7200
 
@@ -1358,11 +1480,11 @@ def clippy_passes(crates=(), one_pass=False):
     return [("clippy perf-layer", (*sel, "--all-targets", *feats), "clippy-perf")]
 
 
-def clippy_body(name, passes):
+def clippy_body(name, passes, jobs=JOB_JOBS):
     """The shell body of the clippy job: the passes in order under flock (one clippy at a time per VM, CLIPPY_LOCK_WAIT_S
-    bounded), CARGO_BUILD_JOBS=JOB_JOBS. The cargo path comes first, as before."""
+    bounded), CARGO_BUILD_JOBS=`jobs` (vm_jobs of the VM). The cargo path comes first, as before."""
     lint = "grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120"
-    inner = (f"export CARGO_BUILD_JOBS={JOB_JOBS}; "
+    inner = (f"export CARGO_BUILD_JOBS={jobs}; "
              "C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); rc=0; ")
     for label, cargs, suffix in passes:
         inner += (f"$C clippy {' '.join(shlex.quote(x) for x in cargs)} --target-dir \"$HOME/mcwt/target-{name}-{suffix}\" -- -D warnings 2>&1 | {lint}; "
@@ -1384,7 +1506,7 @@ def cmd_test(a):
     sync(vm, [sha])
     args = " ".join(shlex.quote(x) for x in a.args)
     job, rc = run(vm, "test", name, sha,
-                  f"export CARGO_BUILD_JOBS={JOB_JOBS}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
@@ -1404,7 +1526,7 @@ def cmd_clippy(a):
         return 0
     sha = snapshot_commit()
     sync(vm, [sha])
-    cmd = clippy_body(name, clippy_passes(a.package, a.one_pass))
+    cmd = clippy_body(name, clippy_passes(a.package, a.one_pass), vm_jobs(vm))
     # its own snapshot dir (a `remote.py test` of the same checkout may run at the same time, e.g. under preland.py)
     job, rc = run(vm, "test", name + "-lint", sha, cmd, job_env(a))
     print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {vm})", flush=True)
