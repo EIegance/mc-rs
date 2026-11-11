@@ -16,7 +16,12 @@ const DONE: i32 = 2;
 
 /// The label of a picked option and of its word, from the registry (a key it does not know shows as it is).
 fn label_of(key: &str) -> String {
-    mc_settings::setting(key).map_or_else(|| key.to_string(), |s| s.label.to_string())
+    match (mc_settings::setting(key), key) {
+        (Some(s), _) => s.label.to_string(),
+        // (the row of the render thread's wait comes with MB-3)
+        (None, "vk_spin") => "Render Thread Wait".to_string(),
+        (None, k) => k.to_string(),
+    }
 }
 
 fn word_label(key: &str, word: &str) -> String {

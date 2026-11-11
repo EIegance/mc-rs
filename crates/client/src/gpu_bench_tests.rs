@@ -326,7 +326,7 @@ fn the_screen_shows_the_card_the_class_the_numbers_and_the_picks() {
     assert!(text.contains(&"Texture 200 Gtex/s   Aniso 16x keeps 90 %".to_string()), "{text:?}");
     assert!(text.contains(&"Compute 15 TFLOP/s   Memory 250 GB/s".to_string()), "{text:?}");
     assert!(text.iter().any(|l| l == "Auto picks:"));
-    assert!(text.iter().any(|l| l == "  vk_spin: Spin"), "{text:?}");
+    assert!(text.iter().any(|l| l == "  Render Thread Wait: Spin"), "{text:?}");
     assert!(text.iter().any(|l| l.starts_with("  Early-Z Terrain: Off")), "{text:?}");
     // a failed test says so, and nothing known says nothing about numbers
     let mut failed = GpuEntry::bare(FP, "Card", DeviceKind::Integrated);
