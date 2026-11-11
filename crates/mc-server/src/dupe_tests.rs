@@ -1,0 +1,132 @@
+//! Item duplication / loss guards of the container click path (docs/decisions/pending/dupe-audit.md): a container that is gone
+//! under an open menu leaves the viewer nothing to take, as in vanilla where `breakBlock` drains the shared stacks.
+
+use crate::Server;
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::entity::{Entity, PlayerEntity};
+use mc_core::item::ItemStack;
+use mc_net::packets_gen::InventoryMenuClickSlot;
+use mc_net::{Out, Packet};
+
+const COAL: i32 = 263;
+
+fn server() -> Server {
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    world.spawn_animals = false;
+    world.spawn_monsters = false;
+    world.do_mob_spawning = false;
+    let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
+    server.net().keep_bytes_up_to = 1 << 20;
+    server
+}
+
+fn raw(p: &dyn Packet) -> Vec<u8> {
+    let mut o = Out::new();
+    p.write(&mut o).expect("the packet encodes");
+    let mut bytes = vec![p.id()];
+    bytes.extend_from_slice(&o.buf);
+    bytes
+}
+
+fn with_player<R>(server: &mut Server, idx: usize, f: impl FnOnce(&mut PlayerEntity) -> R) -> R {
+    server.with_net(|net, world| {
+        let eid = net.players[idx].eid;
+        match world.entity_map.get_mut(&eid) {
+            Some(Entity::Player(p)) => f(p),
+            _ => panic!("the player is in the world"),
+        }
+    })
+}
+
+/// How many of item `id` the player carries (inventory and cursor).
+fn carried(server: &mut Server, idx: usize, id: i32) -> i32 {
+    with_player(server, idx, |p| {
+        let inv: i32 = p.inventory.items.iter().flatten().chain(p.inventory.armor.iter().flatten()).filter(|s| s.id == id).map(|s| s.size).sum();
+        inv + p.inventory.cursor.iter().filter(|s| s.id == id).map(|s| s.size).sum::<i32>()
+    })
+}
+
+/// A server with one logged-in player and the block `block` (meta `meta`) three blocks east of them.
+fn site(block: i32, meta: i32) -> (Server, usize, (i32, i32, i32)) {
+    let mut server = server();
+    let idx = server.login("dupe");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
+    let at = (px + 3, py, pz);
+    let tick = server.net().ticks + 1;
+    server.world_edit_at(tick, |w| {
+        w.set_block_with_metadata(at.0, at.1, at.2, block, meta, 3);
+    });
+    server.tick();
+    (server, idx, at)
+}
+
+/// Opens the menu with `open`, breaks the block, and clicks slot 0 (pick the stack up) in the same tick, before the viewer's own
+/// tick closes the window. Returns the coal the player carries afterwards.
+fn break_then_click(server: &mut Server, idx: usize, at: (i32, i32, i32), open: impl FnOnce(&mut crate::Net, &mut mc_core::world::World)) -> i32 {
+    server.with_net(|net, w| open(net, w));
+    server.tick();
+    let menu_id = server.net().players[idx].open_id;
+    assert!(menu_id > 0, "the menu is open");
+    let tick = server.net().ticks + 1;
+    server.world_edit_at(tick, |w| {
+        w.set_block_with_metadata(at.0, at.1, at.2, 0, 0, 3);
+    });
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 0, clickData: 0, interactionId: 1, item: None, action: 0 }));
+    server.tick();
+    carried(server, idx, COAL)
+}
+
+#[test]
+fn a_furnace_broken_under_an_open_menu_cannot_be_emptied() {
+    let (mut server, idx, at) = site(61, 2);
+    server.with_net(|_n, w| w.furnace_store(at.0, at.1, at.2, &[Some(ItemStack::new(COAL, 64, 0)), None, None]));
+    let got = break_then_click(&mut server, idx, at, |n, w| n.open_furnace(w, idx, at));
+    assert_eq!(got, 0, "the scattered coal is not also in the clicker's hands");
+}
+
+#[test]
+fn a_brewing_stand_broken_under_an_open_menu_cannot_be_emptied() {
+    let (mut server, idx, at) = site(117, 0);
+    server.with_net(|_n, w| w.brewing_store(at.0, at.1, at.2, &[Some(ItemStack::new(COAL, 20, 0)), None, None, None]));
+    let got = break_then_click(&mut server, idx, at, |n, w| n.open_brewing_stand(w, idx, at));
+    assert_eq!(got, 0);
+}
+
+#[test]
+fn a_dispenser_broken_under_an_open_menu_cannot_be_emptied() {
+    let (mut server, idx, at) = site(23, 2);
+    let mut items = vec![None; 9];
+    items[0] = Some(ItemStack::new(COAL, 30, 0));
+    server.with_net(|_n, w| w.simple_container_store(at.0, at.1, at.2, &items));
+    let got = break_then_click(&mut server, idx, at, |n, w| n.open_dispenser(w, idx, at, false));
+    assert_eq!(got, 0);
+}
+
+#[test]
+fn a_hopper_broken_under_an_open_menu_cannot_be_emptied() {
+    let (mut server, idx, at) = site(154, 0);
+    let mut items = vec![None; 5];
+    items[0] = Some(ItemStack::new(COAL, 30, 0));
+    server.with_net(|_n, w| w.simple_container_store(at.0, at.1, at.2, &items));
+    let got = break_then_click(&mut server, idx, at, |n, w| n.open_hopper(w, idx, at));
+    assert_eq!(got, 0);
+}
+
+/// The same click on a container that is still there takes the stack (the guard only empties the menu of a gone container).
+#[test]
+fn an_intact_furnace_still_gives_its_stack() {
+    let (mut server, idx, at) = site(61, 2);
+    server.with_net(|_n, w| w.furnace_store(at.0, at.1, at.2, &[Some(ItemStack::new(COAL, 64, 0)), None, None]));
+    server.with_net(|n, w| n.open_furnace(w, idx, at));
+    server.tick();
+    let menu_id = server.net().players[idx].open_id;
+    let tick = server.net().ticks + 1;
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 0, clickData: 0, interactionId: 1, item: None, action: 0 }));
+    server.tick();
+    assert_eq!(carried(&mut server, idx, COAL), 64);
+}
