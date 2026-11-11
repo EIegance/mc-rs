@@ -1,0 +1,149 @@
+# RAGDOLL: the collapse key easter egg (QUEUE row RAGDOLL)
+
+User roadmap 2026-11-03: "ragdoll key easter egg: the player collapses into a physics ragdoll". User 2026-11-10 (section 8): only that
+key, no death ragdolls (deaths keep vanilla's tip-over), both renderers, no on/off setting for the effect (the key binding is the
+control). Client-side visual plus a relay so other players see it; no gameplay change.
+
+## 1. What the player sees
+
+- Press the ragdoll key (`key.ragdoll`, Controls): your player goes limp and collapses on the spot, keeping the pose and speed it had
+  (running = falls forward and tumbles). The view swings out to a third-person camera on the body (orbit-camera controls: mouse orbits,
+  wheel zooms).
+- While limp you cannot walk, jump, attack, use, drop or open the inventory; chat, Esc and F-keys work. The body still has physics:
+  gravity, knock-back and water push the player entity, and the ragdoll follows it.
+- **Getting up**: press the key again, or any movement / jump key (D7; being hurt is not a trigger: the player stays limp if they
+  want). The limbs blend from where they lie back to the standing pose over 6 ticks (0.3 s), the player entity stands where it
+  already is, the camera returns to the view it had before. Automatic get-up: death, respawn, dimension change, mounting (cannot happen while
+  limp: use is blocked), being teleported more than 8 blocks, game mode change to spectator, disconnect.
+- Other players with our client see you collapse and get up, with their own physics (not the same frames: the body's bounce differs per
+  client; nothing depends on it). A vanilla client sees a player standing still.
+- Single player: works the same (the own view only).
+
+## 2. Ideas from mods and literature (ideas only, no code)
+
+- **Physics Mod (Haubna)**: model cuboids become rigid bodies joined at their pivots and collide with block shapes. Takeaway: per-part
+  rigid bodies from the existing player model, block-shape collisions.
+- Solver: Jakobsen, "Advanced Character Physics" (Verlet + constraints, 2001); Mueller et al., "Meshless deformations based on shape
+  matching" (2005); "A robust method to extract the rotational part of deformations" (2016).
+
+## 3. Design
+
+### 3.1 The trick: a pose override, not a new renderer
+`entity_render.rs::render_living_with` (~line 1994) draws every model part with its pivot (`Part.x/y/z`) and its rotations Z, Y, X
+(`PartDraw::render`) after the root transform (translate to the entity, `rotate(180 - bodyYaw, Y)`, `scale(-1,-1,1)`, `applyScale`
+0.9375 for players, the lift). For a ragdolled player, after `setup(anim)` it **overwrites each top-level part's pivot and rotation** with
+the values that put the part where the physics says, in the model space of a root frozen at the collapse yaw and anchored at the torso.
+The normal draw then runs: skin, armor (the armor model gets the same override), held item and head item (vanilla draws them through
+`arm.postRender` / `head.postRender`, so they follow), stuck arrows, the hurt tint.
+- Works through the same calls on OpenGL and Vulkan (`emu` + N1 instanced parts): no renderer code, no extra GPU work.
+- Root: translate to the torso's centre each frame (light, shadow, frustum, occlusion use where the body is), `rotate(180 - yaw0)`, flip,
+  scale, lift. Model space = inverse(root) * world. Part rotation back to Euler: R = Rz * Ry * Rx (the `glRotatef` order of
+  `ModelPart.render`); at |ry| = 90 degrees take rz = 0 (exact for drawing).
+- Cape: `PlayerRenderer` draws it in root space with its own swing; while limp it is drawn in the body part's frame (offset 0.125 behind,
+  hanging along the body, no swing).
+- Name tag: above the anchor, as for any player.
+- Own body: the local player is drawn by the third-person path while limp (the camera is outside it); the first-person hand is hidden.
+
+### 3.2 Physics: position-based rigid parts (CPU)
+Body = 6 parts (head, body, right arm, left arm, right leg, left leg; the hat follows the head). Each part = the 8 corners of its box as
+particles. Per step:
+1. Verlet integrate: `x' = x + (x - x_prev) * 0.98 + g * dt^2`, g = 0.08 blocks / tick^2 (vanilla living gravity).
+2. 4 iterations of: **shape matching** per part (best-fit rotation by the iterative quaternion method, warm-started; corners moved onto the
+   rigid fit), **joints** (neck, shoulders, hips: the child's pivot point stored in both parts' rest frames, pulled together by inverse
+   mass), **limits** (cone: head 50 degrees from the torso axis, arms 150, legs 110 forward / 30 sideways; twist +-45), **blocks** (every
+   particle against the block collision boxes gathered once per tick with `World::get_block_collisions` (mc-core `world/entities.rs`,
+   public) over the body's bounds grown by its speed: pushed out along the smallest penetration, tangential move scaled by 1 - friction,
+   0.6 most blocks, 0.02 ice), **anchor** (soft: the torso centre pulled toward the player entity's box centre with stiffness 0.2, so the
+   body follows the entity when it is pushed or falls, but can flop around it).
+3. Water / lava: a part whose centre is in a liquid gets buoyancy -0.5 g and drag 0.8.
+4. Sleep when every particle moved < 0.002 blocks for 10 ticks; wake when the entity moves or a block in the bounds changes.
+
+3 substeps per client tick (60 Hz); drawing lerps / slerps each part between the last two ticks by the partial tick. Safety: per-step
+correction clamped to 0.2 blocks, speed to 1 block / tick; a body that goes NaN or gains energy for 10 ticks is rebuilt from the
+standing pose lying flat. Start: the parts' world frames from the player model posed by the current `Anim` (computed with
+`mc_model::mesh::part_frames`, see files), initial velocity = the entity's motion of the last tick plus a small spin from a `JavaRandom`
+seeded by the relay `seed` (never the entity's own Random). Cost: 48 particles, ~20-40 us per awake body per tick; only collapsed players
+exist, so it is negligible.
+
+### 3.3 Getting up
+- Blend 6 ticks: each part's frame goes from its ragdoll frame (frozen at the start of the blend) to the animated standing pose by
+  position lerp and slerp, smoothstep in time; the root moves from the torso anchor back to the entity's root. Then the override ends and
+  the normal draw resumes.
+- The player entity's position never jumped (it stayed under the body thanks to the anchor), so the server sees nothing special: the
+  client sends its normal movement packets throughout (standing still, falling if it falls).
+- Camera: back to the perspective it had before (first person / F5 / F5 front), blending like orbit camera's exit.
+
+### 3.4 The relay to other players (`MCRS|Ragdoll`)
+- `crates/mc-net/src/ragdoll_channel.rs`: client -> server `Collapse { on: bool, seed: u32 }`; server -> client `Collapse { entity:
+  i32, on: bool, seed: u32 }`. Versioned first byte.
+- Server (`crates/mc-server/src/ragdoll_net.rs`, the relay pattern of `skin_share.rs`, channel registration as in `ext_net.rs`): keeps the
+  set of limp players; forwards a change to the players that track the sender (`tracker.rs`); when a player starts tracking a limp player
+  (`tracker_update_player`), sends `Collapse{on}` after the spawn packet so late viewers see the body; clears the flag and tells trackers
+  on death, respawn, dimension change, disconnect, spectator mode. Rate limit 4 messages / s per player (more are dropped). A spectator's
+  message is dropped (invisible anyway).
+- Client receive (`net_client/mod.rs` 250 arm): builds / ends a body for that entity id (`ragdoll::Bodies`), posed from the remote
+  player's current animation.
+- **Switch**: the effect has no setting (user). The relay is a server extension, so per the house rule it gets the server key and the
+  single-player switch: `ragdoll_relay` (World Rules, `NextWorld`, `.integrated("ragdoll-relay")`, default **on**, `Shown::FileOnly` so
+  no screen offers it, matching "not a feature to turn on or off"). With it off the server drops the messages: others never see you
+  collapse; your own collapse still works locally.
+- The client sends only to a server that announced the channel (`MCRS|Ext` / channel registration); on a vanilla server the collapse is
+  local only.
+
+### 3.5 Key
+`key.ragdoll`, `KEY_INDEX = 22` (21 is the inventory-sort deposit key; check the `options.rs` key list when building), default unbound
+(D3, section 8) with the vanilla-style label "Ragdoll". Pressing it while a screen is open, while dead, sleeping, riding or in spectator
+mode does nothing.
+
+## 4. Files
+
+New:
+- `crates/client/src/ragdoll/mod.rs`: `Bodies` (by entity id, the own one included): start / end / tick / `publish_frame` / clear on
+  disconnect or dimension change.
+- `crates/client/src/ragdoll/sim.rs`: `Body`, parts, joints, limits, blocks, anchor, sleep, get-up blend. Pure, no GL; block boxes come
+  through a `FnMut(&Aabb) -> Vec<Aabb>` so tests run without a world.
+- `crates/client/src/ragdoll/pose.rs`: world frame <-> model-space pivot + Euler ZYX; the player rig (parts, joints, limits, masses).
+- `crates/client/src/ragdoll/collapse.rs`: the key, the input block, camera hand-off, the client side of the channel.
+- `crates/client/src/ragdoll/tests.rs`; `crates/mc-net/src/ragdoll_channel.rs`; `crates/mc-server/src/ragdoll_net.rs`.
+
+Changed:
+- `crates/mc-model/src/mesh.rs`: `Aff` public as `Frame`; `pub fn part_frames(parts: &[Part], scale: f32) -> Vec<Frame>` (the matrices
+  of `flatten` for the top-level parts). World Studio unaffected.
+- `crates/client/src/entity_render.rs` `render_living_with` and `render_player` (~944): the override for a ragdolled player (read from an
+  `Arc<HashMap<i32, PartPoses>>` the main thread publishes per frame, so `entity_par` side threads can draw it too); cape in body frame.
+- `crates/client/src/game/remote.rs` `tick_remote`: input block next to the `orbit` one; `Bodies::tick` after the entities' tick.
+- `crates/client/src/game/orbit.rs`, `orbit_cam.rs`: the orbit view targeting a point (the torso) instead of the player's eyes.
+- `crates/client/src/net_client/mod.rs`: the channel in the 250 arm; `crates/client/src/options.rs` (key 22);
+  `crates/mc-settings/src/registry.rs` (`ragdoll_relay`); `crates/mc-server` channel registration and tracker hook.
+
+## 5. Slices (each lands with its own tests; `preland.py --quick`)
+
+| # | Slice | Size | Tests |
+|---|---|---|---|
+| RD-1 | Solver + player rig + pose override; the key collapses the OWN player (local only): input block, orbit view on the torso, get up by key / movement key with the blend, automatic get-up cases | M | sim: a body dropped on a floor rests on it (penetration < 0.01) and sleeps within 60 ticks; part boxes keep their size within 1 %; joint gaps < 0.01 after settling; limits hold; a body on a stair edge slides off; anchor keeps the torso within 1 block of the entity; pose round trip: frames captured from a posed `Humanoid` turned back into overrides give the same `flatten` vertices (max error 1e-4); get-up blend ends exactly on the animated pose; no override = the drawn call list unchanged (dry-draw compare); input blocked while limp, released after |
+| RD-2 | Relay: `MCRS|Ragdoll` codec, server relay with tracker hook and rate limit, `ragdoll_relay` row with the SP switch, remote bodies on viewers | M | codec round trip; integrated two-client test: A collapses, B receives `Collapse{A, on}`, then `off` on get-up; a client that starts tracking A while limp gets `on` after the spawn; death / dimension change / disconnect end it; switch off = nothing relayed; 5 messages in 1 s = 4 relayed; spectator's message dropped |
+| RD-3 | Polish: cape in the body frame, armor / held item / head item follow (checked by screenshot), water and lava, ice friction | S | buoyancy keeps a body at the surface; a screenshot pair (standing / limp on stairs, in armor with a sword) for the user |
+
+## 6. Risks
+
+- **Pose extraction errors** (the model is drawn flipped by `scale(-1,-1,1)`): limbs swapped or mirrored. The round-trip test catches it.
+- **Exploding bodies** when collapsing in a 1-block tunnel or against a corner: clamps, then the lie-flat rebuild.
+- **Desync is fine** but a long-limp player who is pushed far must not leave the body behind: the anchor plus the 8-block teleport rule.
+- **Late viewers** must get the state: the tracker hook in RD-2 (a missing message = a standing player, harmless).
+- **`entity_par`**: the per-frame snapshot is published before the entity pass; a missing entry = the vanilla draw.
+- **Parity**: no setting changes vanilla; with nobody pressing the key nothing runs. The relay sends nothing until someone collapses.
+
+## 7. Open user decisions (recommendation first)
+
+D1, D2, D4, D5, D6 of the first draft are settled or dropped by section 8.
+- **D3 Key default**: (a) **unbound** (recommended, stands per section 8) / (b) bound to K.
+- **D7 Get-up triggers**: (a) **key again or any movement / jump key** (recommended) / (b) the key only.
+- **D8 Can others push a limp player around** (a hit knocks the body): (a) **yes, through the normal knock-back of the entity**
+  (recommended; no new gameplay) / (b) bodies of others ignore hits.
+
+## 8. User decisions (2026-11-10)
+
+- **No death ragdolls.** User: "it's not a ragdoll death. It's just a funny Easter egg where someone can hit a key to totally ragdoll
+  themselves." Build only the collapse key (and its relay to other players); deaths keep the vanilla tip-over. Drop D1, D2, D5.
+- Renderers / switch: "Both, it's not a feature to turn on or off" - works on both renderers, no on/off setting for the effect itself
+  (the key binding is the control; D3 unbound-by-default recommendation stands unless the user says otherwise).
