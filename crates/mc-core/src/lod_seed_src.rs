@@ -51,6 +51,8 @@ pub struct SeedStats {
     /// Most workers that ran at the same moment since the start (never above the thread count).
     pub peak_running: usize,
     pub threads: usize,
+    /// Nodes made and the sampler's wall nanoseconds, by level (ms per chunk column of a level: `ns / nodes / (2 << level)^2`).
+    pub by_level: [(u64, u64); 8],
 }
 
 struct Queue {
@@ -72,6 +74,8 @@ struct Shared {
     made: AtomicU64,
     skipped: AtomicU64,
     gen_ns: AtomicU64,
+    level_nodes: [AtomicU64; 8],
+    level_ns: [AtomicU64; 8],
     threads: usize,
 }
 
@@ -103,6 +107,8 @@ impl SeedSource {
             made: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             gen_ns: AtomicU64::new(0),
+            level_nodes: Default::default(),
+            level_ns: Default::default(),
             threads,
         });
         let workers = (0..threads)
@@ -166,6 +172,7 @@ impl SeedSource {
             running: s.running.load(Ordering::Relaxed),
             peak_running: s.peak.load(Ordering::Relaxed),
             threads: s.threads,
+            by_level: std::array::from_fn(|l| (s.level_nodes[l].load(Ordering::Relaxed), s.level_ns[l].load(Ordering::Relaxed))),
         }
     }
 
@@ -191,16 +198,14 @@ impl Drop for SeedSource {
 fn lower_priority() {
     #[cfg(windows)]
     {
-        // SAFETY: `GetCurrentThread` returns a pseudo handle that is always valid for the calling thread; `SetThreadPriority` only reads its arguments.
-        #[allow(unsafe_code)]
-        unsafe {
-            extern "system" {
-                fn GetCurrentThread() -> *mut std::ffi::c_void;
-                fn SetThreadPriority(h: *mut std::ffi::c_void, priority: i32) -> i32;
-            }
-            // THREAD_PRIORITY_BELOW_NORMAL
-            SetThreadPriority(GetCurrentThread(), -1);
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(h: *mut std::ffi::c_void, priority: i32) -> i32;
         }
+        // SAFETY: `GetCurrentThread` returns a pseudo handle that is always valid for the calling thread; `SetThreadPriority` only reads its arguments.
+        // THREAD_PRIORITY_BELOW_NORMAL
+        unsafe { SetThreadPriority(GetCurrentThread(), -1) };
     }
     #[cfg(unix)]
     {
@@ -208,10 +213,7 @@ fn lower_priority() {
             fn nice(inc: i32) -> i32;
         }
         // SAFETY: `nice` takes an int and only changes the calling thread's niceness on Linux.
-        #[allow(unsafe_code)]
-        unsafe {
-            nice(5);
-        }
+        unsafe { nice(5) };
     }
 }
 
@@ -251,7 +253,10 @@ fn worker(sh: Arc<Shared>, purge: bool) {
             c => {
                 let t0 = Instant::now();
                 let sections = sampler.node(level, x, z);
-                sh.gen_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                let ns = t0.elapsed().as_nanos() as u64;
+                sh.gen_ns.fetch_add(ns, Ordering::Relaxed);
+                sh.level_nodes[level as usize & 7].fetch_add(1, Ordering::Relaxed);
+                sh.level_ns[level as usize & 7].fetch_add(ns, Ordering::Relaxed);
                 sh.sink.put_node(level, x, z, sh.stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
             }

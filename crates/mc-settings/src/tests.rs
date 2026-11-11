@@ -416,7 +416,7 @@ const SAME_PICTURE: &[&str] = &[
 
 /// What stays on the Performance page: the rows that trade quality or looks for speed (and the renderer and the diagnostics).
 const TRADE_OFFS: &[&str] = &[
-    "renderer", "perf_layer", "vk_tier", "chunk_audit", "fill_order", "chunk_send_rate", "far_chunks", "lod_cache_mb", "fps_limit", "background_fps", "uncapped_fps",
+    "renderer", "perf_layer", "vk_tier", "chunk_audit", "fill_order", "chunk_send_rate", "far_chunks", "lod_cache_mb", "lod_seed_threads", "fps_limit", "background_fps", "uncapped_fps",
     "cull_leaves", "fog_cull", "non_native_rendering", "render_scale", "upscaler", "upscale_sharpness", "taau_sharpness", "far_block_particles", "potion_particles",
     "rain_radius", "flight_recorder", "flight_seconds", "flight_key",
 ];
