@@ -5,6 +5,7 @@ message, remote listing parse) and oracle.py's drop of a matching rerun golden. 
 Run: python -I tools/scripts/test_remote.py
 """
 import doctest
+import io
 import json
 import os
 import sys
@@ -626,6 +627,67 @@ class BranchDirsAndGc(unittest.TestCase):
 
     def test_guard_numbers_2026_11_10(self):
         self.assertEqual((remote.NEW_TARGET_GB["test"], remote.GC_TRIGGER_GB, remote.GC_TARGET_GB), (70, 150, 220))
+
+
+class SummaryMode(unittest.TestCase):
+    """--summary (2026-11-10): the full log goes to a file, only failures and result lines are printed."""
+    LOG = (
+        "   Compiling mc-core v0.1.0\nwarning: unused import\n"
+        "running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\n"
+        "failures:\n\n---- b stdout ----\nthread 'b' panicked at src/x.rs:1:1:\nboom\n\nfailures:\n    b\n\n"
+        "test result: FAILED. 2 passed; 1 failed; 0 ignored\n"
+        "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+        "[remote] gcp job x (abc)\n")
+
+    def run_filter(self, text, chunk=7):
+        f = remote.SummaryFilter()
+        out = []
+        for i in range(0, len(text), chunk):  # arbitrary chunk boundaries: partial lines must be carried
+            out += f.feed(text[i:i + chunk])
+        out += f.feed("", final=True)
+        return out, f
+
+    def test_drops_progress_and_ok_lines_keeps_the_failure(self):
+        out, _ = self.run_filter(self.LOG)
+        joined = "\n".join(out)
+        self.assertNotIn("Compiling", joined)
+        self.assertNotIn("test a ... ok", joined)
+        self.assertNotIn("0 passed", joined)
+        for want in ("test b ... FAILED", "---- b stdout ----", "boom", "test result: FAILED. 2 passed", "[remote] gcp job x"):
+            self.assertIn(want, joined)
+
+    def test_clean_run_is_a_few_lines(self):
+        log = "".join(f"test t{i} ... ok\n" for i in range(500)) + "test result: ok. 500 passed; 0 failed\n"
+        out, _ = self.run_filter(log, chunk=1000)
+        self.assertEqual(out, ["test result: ok. 500 passed; 0 failed"])
+
+    def test_compiler_error_has_context(self):
+        log = "error[E0425]: cannot find value\n" + "".join(f"  line {i}\n" for i in range(1000))
+        out, _ = self.run_filter(log, chunk=4096)
+        self.assertEqual(out[0], "error[E0425]: cannot find value")
+        self.assertEqual(len(out), 1 + remote.SUMMARY_CONTEXT)
+
+    def test_follow_writes_the_full_log_and_prints_the_summary(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        reply = b"0\n" + self.LOG.encode()
+        buf = io.StringIO()
+        with mock.patch.object(remote, "SUMMARY", True), mock.patch.object(remote, "REPORTS", Path(td.name)), \
+                mock.patch.object(remote, "ssh", return_value=(0, reply, b"")), mock.patch("sys.stdout", buf):
+            rc = remote.follow("gcp", "job-1")
+        self.assertEqual(rc, 0)
+        self.assertEqual((Path(td.name) / "job-1.log").read_text(), self.LOG)
+        out = buf.getvalue()
+        self.assertIn("job-1.log", out)
+        self.assertIn("boom", out)
+        self.assertNotIn("Compiling", out)
+
+    def test_main_strips_the_flag(self):
+        with mock.patch.object(remote, "cmd_status", return_value=0) as st, mock.patch.dict(os.environ, {"MCR_SUMMARY": ""}):
+            remote.main(["status", "--summary"])
+            self.assertTrue(remote.SUMMARY)
+        remote.SUMMARY = False
+        self.assertTrue(st.called)
 
 
 if __name__ == "__main__":

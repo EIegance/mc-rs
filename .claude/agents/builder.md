@@ -39,8 +39,11 @@ Work fast and stay in scope.
 - In a worktree: first `python -I tools/scripts/worktree.py link`, then `git merge --ff-only main`.
 - **Never run cargo / rustc / clippy on the user's PC** (user 2026-10-28: it fully loads their CPU). All compiling
   and testing runs on the GCP VM (`gcp`, the default; `--vm auto` picks the VM with room): iterate with `python -I
-  tools/scripts/remote.py test -- --profile release -k <filter>` and `python -I tools/scripts/remote.py clippy --one-pass
-  -p <crate>` on your committed branch (see `remote.py --help`).
+  tools/scripts/remote.py test --summary -- --profile release -k <filter>` and `python -I tools/scripts/remote.py clippy
+  --summary --one-pass -p <crate>` on your committed branch (see `remote.py --help`). **Always pass `--summary`**: the full
+  log goes to `U:/mcwt/reports/<job>.log` and only the failures (failed tests with their panic, compiler / clippy errors),
+  the `test result:` lines and the OK / FAILED line come back (~30 lines instead of 8k tokens). Need more of a log? `grep -n
+  "FAILED\|panicked\|error\[" <that file>` and read a range; never `cat` or `tail -f` a whole log.
   The PC is only for GPU work the brief asks for; skip screenshots that would need a local build (describe the UI).
 - What `preland.py --quick` runs (VM mode, the real scope): ONE clippy pass with the shipped feature set
   (`--all-targets`, perf layer + client/vulkan) over the touched crates only (`-p NAME ...`; the two workspace passes are
@@ -78,6 +81,15 @@ Work fast and stay in scope.
 - Unsure about a feature decision that the spec doesn't settle: pick the option closest to the spec, note it in
   `docs/decisions/pending/<branch-slug>.md` (<= 30 lines), and list it in the report.
 
+## Reading (the biggest token sink after cargo logs; review 2026-11-10)
+- `grep -n` for the symbol first, then `Read` with `offset` / `limit` of at most ~250 lines. Never Read a file over 500 lines
+  without an offset (hook files: `game.rs` 5.7k lines, `main.rs` 5.3k, `game/remote.rs` 5.2k, `block_renderer.rs` 4.6k,
+  `gfx_options.rs` 2.9k, `ext_options.rs` 1.5k, `registry.rs` 1.4k). Never re-Read a file after your own Edit.
+- Design docs are big (inventory-sorting 70 KB, enchanting 56 KB, DMD 54 KB, backports/PLAN 46 KB): read only the section the
+  brief names (`grep -n '^##' <doc>`, then that line range). A brief says "Spec: `<doc>` section N, lines a-b".
+- Budget: aim under ~200k tokens. Past ~300k: stop, commit what works, report what is left. Advisor: at most twice (once on
+  the plan when the brief is M or larger, once when stuck after two failed fixes); never for compile errors.
+
 ## Token and time discipline (the coordinator pays for every token you read and every time you stop)
 - This file is your primer: do NOT read CLAUDE.md, docs/history/*, docs/AGENTS_LEDGER.md, docs/PERF.md or
   docs/DECISIONS.md (509 KB) in full. Need an earlier decision? `grep -n "^## D123" docs/DECISIONS.md` and read only that
@@ -101,8 +113,12 @@ Work fast and stay in scope.
   such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo root.
 - Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
 
-## Report (<= 200 words)
+## Report (the coordinator's context is the scarce thing)
+Write the FULL report (<= 200 words) to `U:/mcwt/reports/agent-<your id>.md` (your id = the worktree directory name
+`agent-<id>`):
 - Branch / commit hash.
 - What the feature does now, the setting (key, default, page).
 - Evidence: the test lines, the `PRELAND OK` line, screenshot path / A/B numbers if visual or perf.
-- Open: decisions you made, what is left. Commit only in your worktree; never push.
+- Open: decisions you made (the `docs/decisions/pending/<slug>.md` file), what is left.
+Your FINAL MESSAGE is <= 50 words and nothing else: `<branch> <sha> / PRELAND OK <hash> / done-checklist <n>/5 / decisions:
+<file or none> / report: <path>`. The coordinator opens the file only on a failed checklist. Commit only in your worktree; never push.

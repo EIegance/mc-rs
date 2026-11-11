@@ -4,6 +4,9 @@ remote.py - run the heavy headless jobs (verify, testpar, oracle captures, mutat
 the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (cloned from a git bundle; no GitHub
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
+  --summary (anywhere before `--`; env MCR_SUMMARY=1 sets it): a job's full log goes to reports/<job>.log and only failures
+                                                    (failed tests with their panic, errors, `test result:` lines, the final
+                                                    OK / FAILED line) are printed, plus the log path - for agents
   remote.py sync [REV] [--vm azure|oracle|aws|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
   remote.py verify [REV] [--vm azure] [--no-clippy] [--perf-layer] [--export]
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
@@ -347,6 +350,51 @@ def job_result(vm, job, tail_bytes=4000):
     return (int(mark) if mark.lstrip("-").isdigit() else (1 if mark else None)), rest.decode(errors="replace")
 
 
+SUMMARY = False  # set by main() for --summary / MCR_SUMMARY=1: follow() prints failures + result lines only
+SUMMARY_CONTEXT = 30  # lines printed after a failure header / panic / compiler error
+SUMMARY_MAX_LINES = 400  # printed lines cap (the rest stays in the log file)
+_SUM_TRIGGER = re.compile(r"^---- .* stdout ----$|panicked at|^error(\[|:)|^failures:$|\[clippy\] .*FAILED|FAILED: ")
+_SUM_OK_LINE = re.compile(r"^test .* \.\.\. ok$")
+_SUM_ALWAYS = re.compile(r"^test result:|^\[remote\]|^\[clippy\]|^(CLIPPY|VERIFY|PRELAND) |\bFAILED\b")
+_SUM_EMPTY_RESULT = re.compile(r"^test result: ok\. 0 passed")
+
+
+class SummaryFilter:
+    """The line filter of --summary: `feed(text)` returns the lines worth printing. A trigger line (a failed test's
+    `---- x stdout ----` header, a panic, a compiler / clippy error, `failures:`) starts a context of SUMMARY_CONTEXT lines;
+    result lines (`test result:`, `[remote]`, `CLIPPY ...`, anything FAILED) are always kept. Compile progress, `test x ... ok`
+    and empty `test result: ok. 0 passed` lines are dropped; at most SUMMARY_MAX_LINES lines are printed (`dropped` counts the rest)."""
+
+    def __init__(self):
+        self.ctx = 0
+        self.printed = 0
+        self.dropped = 0
+        self.partial = ""
+
+    def feed(self, text, final=False):
+        lines = (self.partial + text).split("\n")
+        self.partial = "" if final else lines.pop()
+        out = []
+        for line in lines:
+            if _SUM_OK_LINE.match(line) or _SUM_EMPTY_RESULT.match(line):
+                continue
+            if _SUM_TRIGGER.search(line):
+                self.ctx = SUMMARY_CONTEXT
+                keep = True
+            elif self.ctx > 0:
+                self.ctx -= 1
+                keep = True
+            else:
+                keep = bool(_SUM_ALWAYS.search(line))
+            if keep:
+                if self.printed < SUMMARY_MAX_LINES:
+                    out.append(line)
+                    self.printed += 1
+                else:
+                    self.dropped += 1
+        return out
+
+
 def follow(vm, job, max_wait=None):
     """Streams the job's log until it ends; returns its exit code. Watchdog: every poll's ssh has a timeout, and after
     `max_wait` seconds (default JOB_MAX_WAIT_S / MCR_JOB_MAX_WAIT_S) without a `done` marker it stops with a clear error (the
@@ -357,6 +405,12 @@ def follow(vm, job, max_wait=None):
     if max_wait is None:
         max_wait = float(os.environ.get("MCR_JOB_MAX_WAIT_S") or JOB_MAX_WAIT_S)
     deadline = time.time() + max_wait
+    sink = SummaryFilter() if SUMMARY else None
+    logf = None
+    if sink is not None:
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        logf = open(REPORTS / f"{job}.log", "ab")
+        print(f"[remote] summary mode: full log {REPORTS / (job + '.log')} (failures and result lines below)", flush=True)
     try:
         while True:
             rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c +{off + 1} {d}/log 2>/dev/null",
@@ -374,10 +428,22 @@ def follow(vm, job, max_wait=None):
             nl = out.find(b"\n")
             done, chunk = out[:nl].decode().strip(), out[nl + 1:]
             if chunk:
-                sys.stdout.write(chunk.decode(errors="replace"))
+                if sink is None:
+                    sys.stdout.write(chunk.decode(errors="replace"))
+                else:
+                    logf.write(chunk)
+                    logf.flush()
+                    for ln in sink.feed(chunk.decode(errors="replace")):
+                        print(ln)
                 sys.stdout.flush()
                 off += len(chunk)
             if done != "":
+                if sink is not None:
+                    for ln in sink.feed("", final=True):
+                        print(ln)
+                    if sink.dropped:
+                        print(f"[remote] summary: {sink.dropped} more lines in {REPORTS / (job + '.log')}")
+                    logf.close()
                 return int(done) if done.lstrip("-").isdigit() else 1
             if time.time() > deadline:
                 raise SystemExit(f"[remote] WATCHDOG: job {job} on {vm} has no done marker after {max_wait:.0f}s "
@@ -1475,11 +1541,14 @@ def cmd_nightly(a):
 
 
 def main(argv):
+    global SUMMARY
     if "--" in argv:
         i = argv.index("--")
         argv, tail = argv[:i], argv[i + 1:]
     else:
         tail = []
+    SUMMARY = "--summary" in argv or os.environ.get("MCR_SUMMARY") == "1"
+    argv = [x for x in argv if x != "--summary"]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -56,9 +56,16 @@ other big docs whole.
 4. Visual feature: a screenshot path; perf option: A/B numbers (GPU ms).
 5. Decisions the agent made are in `docs/decisions/pending/<slug>.md` and in the report.
 
+Reports (2026-11-10): the agent writes its full report to `U:/mcwt/reports/agent-<id>.md` and its final message is <= 50 words
+(`branch sha / PRELAND OK hash / checklist n/5 / decisions file / report path`); the coordinator opens the file only on a failed
+checklist or before telling the user. Agents call `remote.py test|clippy|attach --summary` (full log in `U:/mcwt/reports/<job>.log`,
+only failures and result lines printed; env `MCR_SUMMARY=1` does the same); `preland.py` already keeps its logs in files and
+prints only tails. Briefs name the exact spec section / line range (builders read in <= 250-line ranges, builder.md "Reading").
+
 ## Landing
 - VM mode (2026-10-28, default): CPU-heavy work (preland, the land check, the `--full` verify) runs on the GCP build VM
-  (`--vm gcp`, Oracle second); the PC keeps the GPU jobs. PC mode is the fallback: `preland.py --local` (default when no VM
+  (`--vm gcp`, Oracle second); the PC keeps the GPU jobs. PC mode is the COORDINATOR's fallback only (`land.py --local`; agents never pass `--local` and stop and report when
+  the VM does not answer, builder.md): `preland.py --local` (default when no VM
   answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
   `target/preland`: ONE clippy pass (perf-layer + client/vulkan, `--all-targets`) and the release tests, touched crates only
   (`--deps` adds dependents). A pass on a clean committed tree writes `U:/mcwt/reports/preland-ok/<tree hash>.txt`.
@@ -96,11 +103,25 @@ other big docs whole.
   timeouts and a 4 h limit (`MCR_JOB_MAX_WAIT_S`). Every land ends with a LANDED / LAND FAILED line, also after an exception.
 - A build gate that fails: the auto-bisect names the first bad commit; fix it in the lane it belongs to, run the gate again.
   Don't ship a build from a failed gate.
-- Pending decision notes are numbered into `docs/DECISIONS.md` by the land (`cat >>`), then `git rm`'d.
+- Pending decision notes: the land only renames `worktree-agent-*.md` to a slug of its first heading (`rename_pending`); it does NOT
+  append to `docs/DECISIONS.md` (551 KB, frozen history). After the merges the land (step `archive-pending`, `archive_pending.py`)
+  moves pending files whose last commit is older than 7 days and that are <= 8 KB into `docs/decisions/archive/YYYY-MM.md` and
+  `git rm`s them (`grep -rn WORD docs/decisions/` still finds them; larger ones are design docs: move them to `docs/extensions/`
+  by hand). A failure there never fails the land. Need an old decision? grep the archive, read the range.
+- `docs/QUEUE.md` holds open rows only: after a land batch run `python -I tools/scripts/queue_archive.py` (closed rows and old
+  dated sections without an open row move verbatim to `docs/history/queue-YYYY-MM.md`; `grep -n ID docs/history/queue-*.md`).
+  Edit QUEUE with `Read offset/limit` around the grep'd row, never a whole-file Read.
 
 ## Builds for the user
 `land.py --full` on main, then `python -I tools/scripts/package_personal.py` (the user's assets, `dist/`); commit
 VERSION + docs/BUILDS.md (`docs/BUILDS.md` lists what each build contains). Tell the user the zip path and what is new.
+
+## Hourly check (the cron / loop prompt)
+One command, no skill load and no QUEUE read on a hold hour: `python -I tools/scripts/pace.py <weekly used %>` (the `/pace` skill:
+99.9 % at the Tue 03:00 UTC reset, line = 99.9 - rate x hours_left, no 5-hour caps). It prints `GO` / `HOLD`, the margin and the
+first `todo` row. `HOLD` (or 2 agents already working and nothing finished): answer with that one line and stop, no other tool
+calls. `GO`: start the printed item with the right model (Haiku: INTEG merges, docs-only edits, queue archiving, one registry row;
+Sonnet: a slice with new logic; Opus: only the plan rule above).
 
 ## Wake-ups
 Agents run their long jobs with `run_in_background` and wait for the completion notification, then report once (builder.md).
