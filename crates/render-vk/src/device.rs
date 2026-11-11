@@ -58,9 +58,184 @@ pub struct Device {
     bindless: bool,
     /// `samplerAnisotropy` is enabled, and the device's `maxSamplerAnisotropy` (F5); 1.0 without the feature.
     max_anisotropy: f32,
+    /// What was retired while frames that may still use it were in flight ([`Device::retire`]).
+    grave: Mutex<Grave>,
+}
+
+type DeadFn = Box<dyn FnOnce(&Device) + Send>;
+
+/// The device's deferred frees, counted in frames: `begun` frames have been started by the frame loop and all frames up to `done` are
+/// complete (their fences were waited for).
+#[derive(Default)]
+struct Grave {
+    /// Frames in flight of the loop that drives the device; 0 until a [`crate::Renderer`] is running on it.
+    in_flight: u64,
+    begun: u64,
+    done: u64,
+    dead: Vec<(u64, DeadFn)>,
+}
+
+/// A list of things its owner retired while frames that may still use them were in flight: tagged with the frame counter, handed back
+/// by [`Graveyard::take_done`] once those frames are complete. For objects whose destruction needs the owner's other objects (a descriptor
+/// set of the owner's pool) and so cannot go through [`Device::retire`].
+pub struct Graveyard<T> {
+    items: Vec<(u64, T)>,
+}
+
+impl<T> Default for Graveyard<T> {
+    fn default() -> Self {
+        Graveyard { items: Vec::new() }
+    }
+}
+
+impl<T> Graveyard<T> {
+    pub fn push(&mut self, device: &Device, item: T) {
+        self.push_at(device.frames_begun(), item);
+    }
+
+    fn push_at(&mut self, tag: u64, item: T) {
+        self.items.push((tag, item));
+    }
+
+    /// The items no frame in flight can use any more.
+    pub fn take_done(&mut self, device: &Device) -> Vec<T> {
+        self.take_upto(device.frames_done())
+    }
+
+    fn take_upto(&mut self, done: u64) -> Vec<T> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i].0 <= done {
+                out.push(self.items.swap_remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Everything (the device is idle).
+    pub fn take_all(&mut self) -> Vec<T> {
+        self.items.drain(..).map(|(_, t)| t).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
 }
 
 impl Device {
+    /// The frame loop starts driving the device with `frames_in_flight` frame slots: [`Device::retire`] defers from now on.
+    pub fn grave_start(&self, frames_in_flight: usize) {
+        self.grave.lock().unwrap_or_else(|e| e.into_inner()).in_flight = frames_in_flight as u64;
+    }
+
+    /// Whether a frame loop drives the device (deferred frees are swept).
+    pub fn driven(&self) -> bool {
+        self.grave.lock().unwrap_or_else(|e| e.into_inner()).in_flight > 0
+    }
+
+    /// Frames started so far (the tag of a retire made now).
+    pub fn frames_begun(&self) -> u64 {
+        self.grave.lock().unwrap_or_else(|e| e.into_inner()).begun
+    }
+
+    /// The frames up to this number are complete.
+    pub fn frames_done(&self) -> u64 {
+        self.grave.lock().unwrap_or_else(|e| e.into_inner()).done
+    }
+
+    /// A frame starts, after the wait for the fence of its slot: the frames before the last `frames_in_flight - 1` are complete. Runs the
+    /// frees that are due. Returns the new frame number.
+    pub fn frame_begun(&self) -> u64 {
+        let (n, due) = {
+            let mut g = self.grave.lock().unwrap_or_else(|e| e.into_inner());
+            g.begun += 1;
+            let done = g.begun.saturating_sub(g.in_flight);
+            g.done = g.done.max(done);
+            (g.begun, Self::take_due(&mut g))
+        };
+        self.run_dead(due);
+        n
+    }
+
+    /// Every submitted frame is complete (the loop waited for all the slots' fences, or the device is idle): runs all frees due.
+    pub fn all_frames_done(&self) {
+        let due = {
+            let mut g = self.grave.lock().unwrap_or_else(|e| e.into_inner());
+            g.done = g.begun;
+            Self::take_due(&mut g)
+        };
+        self.run_dead(due);
+    }
+
+    fn take_due(g: &mut Grave) -> Vec<DeadFn> {
+        let done = g.done;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < g.dead.len() {
+            if g.dead[i].0 <= done {
+                out.push(g.dead.swap_remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn run_dead(&self, fs: Vec<DeadFn>) {
+        for f in fs {
+            f(self);
+        }
+    }
+
+    /// Runs `free` once every frame that may still use the thing it frees is complete: the replacement for "wait for the device, then
+    /// destroy", which does not cover the command buffer being recorded. Without a frame loop on the device the device is waited for and
+    /// `free` runs at once (nothing is in flight but one-time submissions).
+    pub fn retire(&self, free: impl FnOnce(&Device) + Send + 'static) {
+        {
+            let mut g = self.grave.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight > 0 {
+                let tag = g.begun;
+                g.dead.push((tag, Box::new(free)));
+                return;
+            }
+        }
+        // SAFETY: the device is alive; the call only waits
+        unsafe {
+            let _ = self.raw.device_wait_idle();
+        }
+        free(self);
+    }
+
+    /// [`Device::retire`] of a target made by `create_target`.
+    pub fn retire_target(&self, mut t: Target) {
+        if t.image == vk::Image::null() && t.view == vk::ImageView::null() && t.alloc.is_none() {
+            return;
+        }
+        self.retire(move |d| d.destroy_target(&mut t));
+    }
+
+    /// Frees still waiting for their frames (tests, the exit log).
+    pub fn retired_pending(&self) -> usize {
+        self.grave.lock().unwrap_or_else(|e| e.into_inner()).dead.len()
+    }
+
+    /// Runs every deferred free. The device must be idle.
+    pub fn drain_retired(&self) {
+        let all = {
+            let mut g = self.grave.lock().unwrap_or_else(|e| e.into_inner());
+            g.done = g.begun;
+            std::mem::take(&mut g.dead)
+        };
+        self.run_dead(all.into_iter().map(|(_, f)| f).collect());
+    }
+
     /// Creates the device on the instance's chosen physical device. With a surface, the queue family must be able to present to it and
     /// the swapchain extension is enabled. Errors name what the device lacks (`Missing`).
     pub fn new(instance: Arc<Instance>, surface: Option<(&ash::khr::surface::Instance, vk::SurfaceKHR)>) -> Result<Arc<Device>, VkError> {
@@ -208,6 +383,7 @@ impl Device {
             fragment_stores,
             bindless,
             max_anisotropy,
+            grave: Mutex::new(Grave::default()),
         }))
     }
 
@@ -520,6 +696,7 @@ impl Drop for Device {
         unsafe {
             let _ = self.raw.device_wait_idle();
         }
+        self.drain_retired();
         if let Ok(mut a) = self.allocator.lock() {
             *a = None;
         }
@@ -530,6 +707,44 @@ impl Drop for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_graveyard_gives_back_only_what_its_frames_have_finished() {
+        let mut g: Graveyard<&str> = Graveyard::default();
+        g.push_at(3, "a");
+        g.push_at(5, "b");
+        g.push_at(3, "c");
+        assert_eq!(g.len(), 3);
+        assert!(g.take_upto(2).is_empty());
+        let mut got = g.take_upto(3);
+        got.sort_unstable();
+        assert_eq!(got, ["a", "c"]);
+        assert_eq!(g.take_upto(4), Vec::<&str>::new());
+        assert_eq!(g.take_all(), ["b"]);
+        assert!(g.is_empty());
+    }
+
+    #[test]
+    fn deferred_frees_come_due_when_the_frames_in_flight_are_done() {
+        // frames in flight 2: the frame begun as number n finds the frames up to n - 2 complete
+        let mut g = Grave { in_flight: 2, ..Grave::default() };
+        let begin = |g: &mut Grave| {
+            g.begun += 1;
+            g.done = g.done.max(g.begun.saturating_sub(g.in_flight));
+            Device::take_due(g).len()
+        };
+        let free: DeadFn = Box::new(|_| {});
+        assert_eq!(begin(&mut g), 0);
+        assert_eq!(begin(&mut g), 0);
+        // retired while frame 2 is in progress: due at the begin of frame 4
+        g.dead.push((g.begun, free));
+        assert_eq!(begin(&mut g), 0, "frame 3 begins: frame 2 may still be running");
+        assert_eq!(begin(&mut g), 1, "frame 4 begins: frame 2 is complete");
+        // a skipped frame (no begin): everything submitted is complete
+        g.dead.push((g.begun, Box::new(|_| {})));
+        g.done = g.begun;
+        assert_eq!(Device::take_due(&mut g).len(), 1);
+    }
 
     #[test]
     fn the_first_graphics_family_that_can_present_is_taken() {

@@ -570,7 +570,7 @@ impl World {
             }
         }
         if t == 1 {
-            self.entity_notify(EntityEvent::GlobalEvent { event: 1018, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0 });
+            self.entity_notify(EntityEvent::GlobalEvent { event: 1018, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0 });
         }
         Self::move_no_clip(e, 0.0, 0.1f32 as f64, 0.0);
         e.yaw += 20.0f32;

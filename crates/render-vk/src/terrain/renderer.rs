@@ -1748,6 +1748,26 @@ impl Inner {
         self.in_frame = true;
         self.frames_in_flight = frames_in_flight.max(1);
         let threshold = release_threshold(submitted, self.frames_in_flight);
+        self.release_upto(threshold);
+        self.stats.uploaded_bytes = 0;
+        self.gpu_record_us = 0;
+        // (a frame that began but never ended, a minimised window: nothing of it was submitted)
+        self.passes.clear();
+        self.drawn = 0;
+        self.transferred = false;
+    }
+
+    /// A frame was skipped (minimised window, no image) and all `submitted` frames are complete: no frame is in progress, and everything
+    /// retired up to now is due. Without this the begin of a skipped frame leaves `in_frame` set and the threshold where it was, and the
+    /// frees of a world that goes on changing pile up until the window is restored.
+    fn idle_release(&mut self, submitted: u64) {
+        self.submitted = submitted;
+        self.in_frame = false;
+        self.release_upto(submitted);
+    }
+
+    /// Frees the book ranges, section buffers and retired buffers whose tag is `threshold` or older.
+    fn release_upto(&mut self, threshold: u64) {
         self.check_verify(Some(threshold));
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
@@ -1768,12 +1788,6 @@ impl Inner {
                 None => {}
             }
         }
-        self.stats.uploaded_bytes = 0;
-        self.gpu_record_us = 0;
-        // (a frame that began but never ended, a minimised window: nothing of it was submitted)
-        self.passes.clear();
-        self.drawn = 0;
-        self.transferred = false;
     }
 
     fn end_frame(&mut self) {
@@ -3062,6 +3076,8 @@ fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd]
     }
     st.commands += cmds.len() as u32;
     st.quads_drawn += cmds.iter().map(DrawCmd::quads).sum::<u32>();
+    // (the calls made here alone: `st` may hold more from before)
+    crate::emu::rt_stats::vkcmd(if env.counted || env.indirect { cmds.chunks(draw::MAX_COUNT).count() as u64 } else { cmds.len() as u64 });
     Ok(())
 }
 
@@ -3080,6 +3096,7 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
         st.calls += 1;
         st.gpu_regions += 1;
     }
+    crate::emu::rt_stats::vkcmd(plan.regions.len() as u64);
     st.regions = plan.regions.len() as u32 + plan.regions_out;
     st
 }
@@ -3363,6 +3380,10 @@ impl WorldPass for Terrain {
 
     fn end_frame(&self) {
         self.lock().end_frame();
+    }
+
+    fn idle(&self, submitted: u64) {
+        self.lock().idle_release(submitted);
     }
 }
 

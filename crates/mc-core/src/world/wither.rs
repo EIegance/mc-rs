@@ -284,7 +284,7 @@ impl World {
                 let griefing = self.mob_griefing;
                 let (id, x, y, z) = (e.id, e.x, e.y + l.eye_height(e) as f64, e.z);
                 self.explode_full(Some(id), x, y, z, 7.0f32, griefing, false);
-                self.entity_notify(EntityEvent::GlobalEvent { event: 1013, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0 });
+                self.entity_notify(EntityEvent::GlobalEvent { event: 1013, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0 });
             }
             l.wither.as_mut().expect("a wither").invulnerability = t;
             if e.ticks % 10 == 0 {
@@ -376,7 +376,7 @@ impl World {
                     }
                 }
                 if broke {
-                    self.do_event(None, 1012, e.x as i32, e.y as i32, e.z as i32, 0);
+                    self.do_event(None, 1012, e.x as i32, self.path_trunc(e.y), e.z as i32, 0);
                 }
             }
         }
@@ -414,7 +414,7 @@ impl World {
 
     /// `shootSkullAt(head, x, y, z, charged)`: the world event 1014, the skull from the head's position aimed at the point.
     fn wither_shoot_skull_at_pos(&mut self, e: &mut EntityBase, l: &mut LivingBase, head: i32, tx: f64, ty: f64, tz: f64, charged: bool) {
-        self.do_event(None, 1014, e.x as i32, e.y as i32, e.z as i32, 0);
+        self.do_event(None, 1014, e.x as i32, self.path_trunc(e.y), e.z as i32, 0);
         let hx = Self::wither_head_xz(e, l, head, false);
         let hy = Self::wither_head_y(e, head);
         let hz = Self::wither_head_xz(e, l, head, true);
