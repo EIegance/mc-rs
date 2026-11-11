@@ -2233,3 +2233,77 @@ mod carried_tracking_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod send_once_tests {
+    //! SP3-SEND: a tracker packet is encoded once for all its viewers and the viewers are found by index; what each viewer's log gets is
+    //! what `Net::send` gives it, and the index lookup follows any change of `Net::players`.
+    use super::*;
+    use crate::Server;
+    use mc_core::biome_layer::WorldGeneratorType;
+
+    fn server_with(names: &[&str]) -> (Server, Vec<usize>) {
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let mut world = started.world;
+        world.spawn_animals = false;
+        world.do_mob_spawning = false;
+        let mut server = Server::new(world, 3, 20, 16);
+        let idx = names.iter().map(|n| server.login(n)).collect();
+        (server, idx)
+    }
+
+    #[test]
+    fn the_viewers_get_what_send_gives_each_of_them() {
+        let (mut server, idx) = server_with(&["alice", "bob", "carol"]);
+        let net = server.net();
+        let pkt = EntityHeadAngles { id: 77, headYaw: 5 };
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        // (carol is listed twice and an unknown id is among them: the unknown one has no departed connection and is skipped)
+        let viewers = vec![nids[2], 123_456_789, nids[0], nids[2], nids[1]];
+        let before: Vec<usize> = idx.iter().map(|&i| net.players[i].sent.len()).collect();
+        net.send_to_viewers(viewers.clone(), &pkt);
+        let tick = net.ticks;
+        for &nid in &viewers {
+            if let Some(i) = net.players.iter().position(|p| p.network_id == nid) {
+                net.send(i, tick, &pkt);
+            }
+        }
+        for (k, &i) in idx.iter().enumerate() {
+            let sent = &net.players[i].sent[before[k]..];
+            let times = viewers.iter().filter(|&&v| v == nids[k]).count();
+            assert_eq!(sent.len(), 2 * times, "player {k}");
+            // the first half is the tracker's, the second `send`'s: equal field by field
+            let (a, b) = sent.split_at(times);
+            for (x, y) in a.iter().zip(b) {
+                assert_eq!((x.tick, x.id, x.len, x.hash, &x.bytes), (y.tick, y.id, y.len, y.hash, &y.bytes));
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_lookup_follows_logins_leaves_and_reorders() {
+        let (mut server, idx) = server_with(&["alice", "bob", "carol"]);
+        let net = server.net();
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        for (k, &nid) in nids.iter().enumerate() {
+            assert_eq!(net.player_index_of(nid), Some(idx[k]));
+        }
+        assert_eq!(net.player_index_of(-5), None);
+        // the order of the list changes: the guesses are checked, not trusted
+        net.players.swap(0, 2);
+        for &nid in &nids {
+            let want = net.players.iter().position(|p| p.network_id == nid);
+            assert_eq!(net.player_index_of(nid), want);
+        }
+        // a player leaves the list: its id is unknown, the others shift down
+        let gone = net.players.remove(0);
+        assert_eq!(net.player_index_of(gone.network_id), None);
+        for p in 0..net.players.len() {
+            let nid = net.players[p].network_id;
+            assert_eq!(net.player_index_of(nid), Some(p));
+        }
+        // an empty list
+        net.players.clear();
+        assert_eq!(net.player_index_of(nids[0]), None);
+    }
+}
