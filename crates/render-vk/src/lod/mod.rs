@@ -250,7 +250,7 @@ pub struct LodRenderer {
 }
 
 fn bytes_of(quads: &[[u32; 2]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(quads.len() * QUAD_BYTES as usize);
+    let mut out = Vec::with_capacity(quads.len() * QUAD_BYTES);
     for q in quads {
         out.extend_from_slice(&q[0].to_le_bytes());
         out.extend_from_slice(&q[1].to_le_bytes());
