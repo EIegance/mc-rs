@@ -147,7 +147,7 @@ fn a_client_predicts_modern_trapdoors_like_the_server_and_vanilla_when_off() {
         let mut st = trap.clone();
         w.client_item_use_on(&mut b, &mut st, 8, 63, 8, 1, (0.5, 1.0, 0.5), &[], &[], &[]);
         if modern {
-            assert_eq!((w.get_block(8, 64, 8), w.get_block_metadata(8, 64, 8)), (96, 0), "bottom half, hinge toward a player looking along -z");
+            assert_eq!((w.get_block(8, 64, 8), w.get_block_metadata(8, 64, 8)), (96, 1), "bottom half, hinge on the far side from a player looking along -z");
             assert_eq!(st.size, 4);
         } else {
             assert_eq!(w.get_block(8, 64, 8), 0);
