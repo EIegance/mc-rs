@@ -131,6 +131,7 @@ pub fn elevate_script(exe: &Path, args: &[String]) -> String {
 }
 
 /// The command line of the elevated step.
+#[cfg(test)]
 pub fn elevated_args(install: &Path, base: &str) -> Vec<String> {
     elevated_args_with(install, base, &Approved::default())
 }
@@ -205,6 +206,7 @@ pub struct Elevated {
 }
 
 /// The normal launcher's side: runs the elevated step and reads its result.
+#[cfg(test)]
 pub fn run_elevated_update(elev: &dyn Elevator, exe: &Path, install: &Path, base: &str) -> Result<Elevated, String> {
     run_elevated_update_with(elev, exe, install, base, &Approved::default())
 }
@@ -247,6 +249,7 @@ pub fn elevated_main(install: &Path, base: &str, approved: &Approved) -> i32 {
 }
 
 /// The elevated step's work. Ok(launcher_staged). `start_helper(rel, sha256)` starts the self-update helper.
+#[cfg(test)]
 pub(crate) fn elevated_inner(
     install: &Path,
     base: &str,

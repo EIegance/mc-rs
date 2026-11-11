@@ -90,7 +90,7 @@ fn the_error_file_is_never_in_the_user_writable_data_folder() {
     assert_eq!(error_file(t.path()).parent().unwrap(), t.path(), "a setup install too");
     // and the elevated main source writes only through error_file
     let src = include_str!("elevated_update.rs");
-    assert!(!src[..src.find("#[cfg(test)]").unwrap()].contains("installed_data_dir"));
+    assert!(!src[..src.rfind("#[cfg(test)]").unwrap()].contains("installed_data_dir"));
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn the_powershell_command_quotes_paths_with_spaces_and_quotes() {
 #[test]
 fn powershell_is_started_by_absolute_path() {
     let src = include_str!("elevated_update.rs");
-    let prod = &src[..src.find("#[cfg(test)]").unwrap()];
+    let prod = &src[..src.rfind("#[cfg(test)]").unwrap()];
     assert!(!prod.contains("Command::new(\"powershell"), "bare powershell");
     assert!(prod.contains("sysutil::powershell_exe()"));
 }
