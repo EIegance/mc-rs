@@ -17,7 +17,6 @@ use mc_core::sonar::{self, Bin, SonarCell};
 use mc_core::world::World;
 use mc_net::sonar_channel::{self as ch, Blob, Msg};
 use mc_net::packets::*;
-use mc_net::packets_gen::*;
 
 /// Chunk columns scanned per server tick, over all jobs (one column is 16 x 16 x about 200 cells: a few ms for the lot).
 pub const CHUNKS_PER_TICK: usize = 8;
