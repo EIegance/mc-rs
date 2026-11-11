@@ -238,7 +238,7 @@ fn the_file_round_trips() {
     let text = p.text_of();
     assert!(text.starts_with(HEADER));
     assert!(text.contains("[gpu 10de:2803:1660893:NVIDIA_PROPRIETARY]\nname=NVIDIA GeForce RTX 4060 Ti\ntype=discrete\n"), "{text}");
-    assert!(text.contains("fill=90 v1\n") && text.contains("aniso=0.9 v1\n") && text.contains("picks=vk_solid_split:off,vk_spin:spin\n"), "{text}");
+    assert!(text.contains("fill=125 v1\n") && text.contains("aniso=0.07 v1\n") && text.contains("picks=vk_solid_split:off,vk_spin:spin\n"), "{text}");
     assert_eq!(GpuProfile::parse(&text), p);
     // one device's report is a whole file of one section
     let report = p.entries[0].report();
