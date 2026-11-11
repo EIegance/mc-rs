@@ -50,10 +50,8 @@ impl World {
             if let Some(Entity::PathMob(s)) = self.entity_map.get(&id) {
                 Self::mob_animate_spawn(&s.living);
             }
-        } else {
-            // (not added: the unadded mob still animates its spawn on its own Random)
-            panic!("a silverfish made in an unloaded chunk is not ported");
         }
+        // (`addEntity` answers false for a chunk that is not loaded: the unadded mob animates its spawn on its own Random and is gone)
     }
 
     /// `SilverfishEntity.takeDamage` before `super.takeDamage`: a blow from an entity or magic starts the call for help (20 ticks).

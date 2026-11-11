@@ -33,7 +33,10 @@ fn a_held_map_over_unloaded_chunks_loads_them_like_vanilla() {
         for _ in 0..16 {
             w.map_item_tick(&mut p, 0, true);
         }
-        assert!(w.has_chunk(view + 1, 0), "view {view}: the window reaches past the view and loads the chunk");
+        // (the window covers the blocks -120..=120: the chunks -8..=7)
+        if view <= 7 {
+            assert!(w.has_chunk(-view - 1, 0), "view {view}: the window reaches past the view and loads the chunk");
+        }
     }
 }
 
