@@ -1748,6 +1748,26 @@ impl Inner {
         self.in_frame = true;
         self.frames_in_flight = frames_in_flight.max(1);
         let threshold = release_threshold(submitted, self.frames_in_flight);
+        self.release_upto(threshold);
+        self.stats.uploaded_bytes = 0;
+        self.gpu_record_us = 0;
+        // (a frame that began but never ended, a minimised window: nothing of it was submitted)
+        self.passes.clear();
+        self.drawn = 0;
+        self.transferred = false;
+    }
+
+    /// A frame was skipped (minimised window, no image) and all `submitted` frames are complete: no frame is in progress, and everything
+    /// retired up to now is due. Without this the begin of a skipped frame leaves `in_frame` set and the threshold where it was, and the
+    /// frees of a world that goes on changing pile up until the window is restored.
+    fn idle_release(&mut self, submitted: u64) {
+        self.submitted = submitted;
+        self.in_frame = false;
+        self.release_upto(submitted);
+    }
+
+    /// Frees the book ranges, section buffers and retired buffers whose tag is `threshold` or older.
+    fn release_upto(&mut self, threshold: u64) {
         self.check_verify(Some(threshold));
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
@@ -1768,12 +1788,6 @@ impl Inner {
                 None => {}
             }
         }
-        self.stats.uploaded_bytes = 0;
-        self.gpu_record_us = 0;
-        // (a frame that began but never ended, a minimised window: nothing of it was submitted)
-        self.passes.clear();
-        self.drawn = 0;
-        self.transferred = false;
     }
 
     fn end_frame(&mut self) {
@@ -3366,6 +3380,10 @@ impl WorldPass for Terrain {
 
     fn end_frame(&self) {
         self.lock().end_frame();
+    }
+
+    fn idle(&self, submitted: u64) {
+        self.lock().idle_release(submitted);
     }
 }
 
