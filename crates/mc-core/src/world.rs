@@ -3512,6 +3512,10 @@ mod bp_dispenser_jukebox_tests;
 #[cfg(test)]
 #[path = "world/bp_jukebox_auto_tests.rs"]
 mod bp_jukebox_auto_tests;
+
+#[cfg(test)]
+#[path = "world/bp_hopper_bowl_tests.rs"]
+mod bp_hopper_bowl_tests;
 #[cfg(test)]
 #[path = "world/dispenser_bonemeal_tests.rs"]
 mod dispenser_bonemeal_tests;
