@@ -284,7 +284,9 @@ where
 
 impl<K, I, O> Drop for Pool<K, I, O> {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.shared.state.lock() {
+        // (THREADS-AUDIT 11: a poisoned lock must still wake the workers, or the joins below wait for ever)
+        {
+            let mut g = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             g.shutdown = true;
             g.queue.clear();
             g.queued.clear();
@@ -337,6 +339,25 @@ mod tests {
         assert_eq!(p.take(&1000), None);
         let s = p.stats;
         assert_eq!(s.taken_ready + s.taken_waited + s.withdrawn, 200);
+    }
+
+    #[test]
+    fn dropping_a_pool_with_a_poisoned_lock_still_returns() {
+        let p: Pool<i32, (), i32> = Pool::new("t", 2, 10, None, || (), |_, k, _| k);
+        let shared = p.shared.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = shared.state.lock().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(p.shared.state.is_poisoned());
+        // (the workers die on the poisoned lock; the drop must neither panic nor wait for them)
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(p);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "the drop hung");
     }
 
     #[test]
