@@ -5,7 +5,7 @@ use mc_worldgen_config::*;
 /// A config with one custom biome that scatters one height stamp (a tiny cone).
 fn stamped() -> (WorldgenConfig, String) {
     use mc_worldgen_config::stamps::{self, Shape, Stamp, StampRef, StampScatter};
-    let side = 8usize;
+    let side = 16usize;
     let samples: Vec<i16> = (0..side * side).map(|i| (i % 7) as i16 * 10).collect();
     let bytes = Stamp::new(Shape::Height { w: side, h: side, cell: 4, unit: 8, samples }).encode();
     let sha = stamps::register(&bytes).unwrap();

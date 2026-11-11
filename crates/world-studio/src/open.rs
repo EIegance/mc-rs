@@ -205,8 +205,8 @@ mod tests {
     #[test]
     fn a_world_with_a_missing_stamp_file_is_refused_with_the_stamp_named() {
         use mc_worldgen_config::stamps::{self, Shape, Stamp, StampRef, StampScatter};
-        let samples: Vec<i16> = (0..64).map(|i| (i % 7) as i16 * 10).collect();
-        let sha = stamps::register(&Stamp::new(Shape::Height { w: 8, h: 8, cell: 4, unit: 8, samples }).encode()).unwrap();
+        let samples: Vec<i16> = (0..256).map(|i| (i % 7) as i16 * 10).collect();
+        let sha = stamps::register(&Stamp::new(Shape::Height { w: 16, h: 16, cell: 4, unit: 8, samples }).encode()).unwrap();
         let mut b = mc_worldgen_config::BandBiome::frozen_peaks();
         b.name = "hills_open".into();
         b.id = 41;
