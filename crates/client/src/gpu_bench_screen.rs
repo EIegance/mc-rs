@@ -105,12 +105,14 @@ pub struct GpuBenchScreen {
     base: Base,
     lines: Vec<String>,
     phase: Phase,
+    /// Ticks since the test was asked for: a screen that is not drawn (a scripted run) runs it after a few ticks anyway.
+    asked_ticks: u32,
     note: String,
 }
 
 impl GpuBenchScreen {
     pub fn new() -> Self {
-        let mut s = GpuBenchScreen { base: Base::default(), lines: Vec::new(), phase: Phase::Idle, note: String::new() };
+        let mut s = GpuBenchScreen { base: Base::default(), lines: Vec::new(), phase: Phase::Idle, asked_ticks: 0, note: String::new() };
         s.refresh();
         s
     }
@@ -139,6 +141,12 @@ impl Screen for GpuBenchScreen {
     }
 
     fn tick(&mut self, _ctx: &mut Ctx) {
+        if self.phase == Phase::Asked {
+            self.asked_ticks += 1;
+            if self.asked_ticks >= 3 {
+                self.phase = Phase::Drawn;
+            }
+        }
         if self.phase == Phase::Drawn {
             self.phase = Phase::Idle;
             self.note = match gpu_bench::retest() {
@@ -178,6 +186,7 @@ impl Screen for GpuBenchScreen {
         match hit.first() {
             Some(&TEST_AGAIN) if self.phase == Phase::Idle => {
                 self.phase = Phase::Asked;
+                self.asked_ticks = 0;
                 self.note.clear();
                 self.base.button(TEST_AGAIN).active = false;
                 Action::None
