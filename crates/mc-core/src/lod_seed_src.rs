@@ -1,0 +1,265 @@
+//! SEEDGEN-LOD slice S1/S4 (`docs/extensions/lod/SEEDGEN-LOD-PLAN.md` sections 2.5 to 2.7; **not vanilla**, an extension): the seed source. Worker threads
+//! make the column nodes the view asks for from the world's seed ([`crate::lod_seed::Sampler`]) and put them in the LOD cache through the ingest's
+//! [`SeedSink`], so the cache, the draw side and `node_landed` are the ones a server-fed cache uses. The frame thread only calls [`SeedSource::want`]
+//! (a lock around a queue swap), [`SeedSource::set_paused`] and reads [`SeedSource::stats`]; it never generates.
+//!
+//! **CPU budget:** at most `threads` workers run, each at below-normal priority, one node at a time, nearest-first in the order the view lists them. The
+//! view lists its wanted nodes again every few ticks; a node that is no longer listed is dropped from the queue (the player moved on), a node being made
+//! finishes (a few milliseconds). Nothing is made while paused (a join or a dimension change: the real chunks come first).
+
+use crate::lod_ingest::{Coverage, SeedSink};
+use crate::lod_seed::{Sampler, SeedInfo};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// `(level, x, z)` of a column node.
+pub type Node = (u8, i32, i32);
+
+/// Most worker threads the Auto setting uses.
+pub const AUTO_MAX_THREADS: usize = 6;
+/// Most worker threads a manual setting allows.
+pub const MAX_THREADS: usize = 16;
+
+/// The number of workers for the setting `lod_seed_threads` (0 = Auto: logical cores / 4, at least 1, at most 6; else 1..=16) on a machine with `logical` cores.
+pub fn thread_count(setting: u32, logical: usize) -> usize {
+    if setting == 0 {
+        (logical / 4).clamp(1, AUTO_MAX_THREADS)
+    } else {
+        (setting as usize).clamp(1, MAX_THREADS)
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the source did (the debug line, the measurements).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeedStats {
+    /// Nodes made and put.
+    pub made: u64,
+    /// Nodes the cache already had (answered without generating).
+    pub skipped: u64,
+    /// Wall nanoseconds the workers spent in the sampler.
+    pub gen_ns: u64,
+    /// Nodes waiting, and being made now.
+    pub queued: usize,
+    pub running: usize,
+    /// Most workers that ran at the same moment since the start (never above the thread count).
+    pub peak_running: usize,
+    pub threads: usize,
+}
+
+struct Queue {
+    list: VecDeque<Node>,
+    in_flight: HashSet<Node>,
+}
+
+struct Shared {
+    sink: SeedSink,
+    info: SeedInfo,
+    stamp: u32,
+    q: Mutex<Queue>,
+    cv: Condvar,
+    stop: AtomicBool,
+    paused: AtomicBool,
+    pause_until: Mutex<Option<Instant>>,
+    running: AtomicUsize,
+    peak: AtomicUsize,
+    made: AtomicU64,
+    skipped: AtomicU64,
+    gen_ns: AtomicU64,
+    threads: usize,
+}
+
+pub struct SeedSource {
+    shared: Arc<Shared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl SeedSource {
+    /// Starts `threads` workers; `None` when the sampler cannot make this world (see [`SeedInfo::supported`]). Stale seed sections of another stamp are
+    /// purged on a worker first.
+    pub fn start(info: SeedInfo, sink: SeedSink, threads: usize, pause: Duration) -> Option<SeedSource> {
+        if !info.supported() {
+            return None;
+        }
+        let stamp = info.stamp();
+        let threads = threads.clamp(1, MAX_THREADS);
+        let shared = Arc::new(Shared {
+            sink,
+            info,
+            stamp,
+            q: Mutex::new(Queue { list: VecDeque::new(), in_flight: HashSet::new() }),
+            cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            pause_until: Mutex::new((!pause.is_zero()).then(|| Instant::now() + pause)),
+            running: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            made: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
+            gen_ns: AtomicU64::new(0),
+            threads,
+        });
+        let workers = (0..threads)
+            .map(|i| {
+                let sh = shared.clone();
+                std::thread::Builder::new().name(format!("lod-seed-{i}")).spawn(move || worker(sh, i == 0)).expect("spawn lod-seed worker")
+            })
+            .collect();
+        Some(SeedSource { shared, workers })
+    }
+
+    pub fn stamp(&self) -> u32 {
+        self.shared.stamp
+    }
+
+    pub fn threads(&self) -> usize {
+        self.shared.threads
+    }
+
+    /// The nodes the view wants now, most important first: they replace the queue (a node that is not listed is dropped, the player has moved on); a node
+    /// being made is not queued again. Returns at once.
+    pub fn want(&self, nodes: &[Node]) {
+        let mut q = lock(&self.shared.q);
+        let busy = std::mem::take(&mut q.in_flight);
+        q.list = nodes.iter().copied().filter(|n| !busy.contains(n)).collect();
+        q.in_flight = busy;
+        let any = !q.list.is_empty();
+        drop(q);
+        if any {
+            self.shared.cv.notify_all();
+        }
+    }
+
+    /// Whether the node is waiting or being made.
+    pub fn is_known(&self, n: Node) -> bool {
+        let q = lock(&self.shared.q);
+        q.in_flight.contains(&n) || q.list.contains(&n)
+    }
+
+    /// Nothing is made while paused (the queue is kept).
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Relaxed);
+        if !paused {
+            self.shared.cv.notify_all();
+        }
+    }
+
+    /// Nothing is made for this long from now.
+    pub fn pause_for(&self, d: Duration) {
+        *lock(&self.shared.pause_until) = Some(Instant::now() + d);
+    }
+
+    pub fn stats(&self) -> SeedStats {
+        let s = &self.shared;
+        let q = lock(&s.q);
+        SeedStats {
+            made: s.made.load(Ordering::Relaxed),
+            skipped: s.skipped.load(Ordering::Relaxed),
+            gen_ns: s.gen_ns.load(Ordering::Relaxed),
+            queued: q.list.len(),
+            running: s.running.load(Ordering::Relaxed),
+            peak_running: s.peak.load(Ordering::Relaxed),
+            threads: s.threads,
+        }
+    }
+
+    /// Nothing queued and nothing running.
+    pub fn idle(&self) -> bool {
+        let q = lock(&self.shared.q);
+        q.list.is_empty() && q.in_flight.is_empty()
+    }
+}
+
+impl Drop for SeedSource {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        lock(&self.shared.q).list.clear();
+        self.shared.cv.notify_all();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+/// The workers run below normal priority: they must never take a core from the frame thread. (Windows `SetThreadPriority`; elsewhere `nice`.)
+fn lower_priority() {
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetCurrentThread` returns a pseudo handle that is always valid for the calling thread; `SetThreadPriority` only reads its arguments.
+        #[allow(unsafe_code)]
+        unsafe {
+            extern "system" {
+                fn GetCurrentThread() -> *mut std::ffi::c_void;
+                fn SetThreadPriority(h: *mut std::ffi::c_void, priority: i32) -> i32;
+            }
+            // THREAD_PRIORITY_BELOW_NORMAL
+            SetThreadPriority(GetCurrentThread(), -1);
+        }
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn nice(inc: i32) -> i32;
+        }
+        // SAFETY: `nice` takes an int and only changes the calling thread's niceness on Linux.
+        #[allow(unsafe_code)]
+        unsafe {
+            nice(5);
+        }
+    }
+}
+
+fn worker(sh: Arc<Shared>, purge: bool) {
+    lower_priority();
+    // (the sampler holds a generator that is not `Send`: it is made here, on the worker)
+    let Some(mut sampler) = Sampler::new(&sh.info) else { return };
+    if purge {
+        sh.sink.purge_stale(sh.stamp);
+    }
+    loop {
+        let node = {
+            let mut q = lock(&sh.q);
+            loop {
+                if sh.stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let pause_left = lock(&sh.pause_until).and_then(|t| t.checked_duration_since(Instant::now()));
+                if !sh.paused.load(Ordering::Relaxed) && pause_left.is_none() {
+                    if let Some(n) = q.list.pop_front() {
+                        q.in_flight.insert(n);
+                        break n;
+                    }
+                }
+                let wait = pause_left.unwrap_or(Duration::from_millis(250)).min(Duration::from_millis(250));
+                q = sh.cv.wait_timeout(q, wait).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        };
+        let now = sh.running.fetch_add(1, Ordering::AcqRel) + 1;
+        sh.peak.fetch_max(now, Ordering::AcqRel);
+        let (level, x, z) = node;
+        match sh.sink.coverage(level, x, z, sh.stamp) {
+            Coverage::Full => {
+                sh.sink.put_node(level, x, z, sh.stamp, std::collections::BTreeMap::new(), false);
+                sh.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            c => {
+                let t0 = Instant::now();
+                let sections = sampler.node(level, x, z);
+                sh.gen_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                sh.sink.put_node(level, x, z, sh.stamp, sections, c == Coverage::Missing);
+                sh.made.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        sh.running.fetch_sub(1, Ordering::AcqRel);
+        lock(&sh.q).in_flight.remove(&node);
+    }
+}
+
+#[cfg(test)]
+mod tests;

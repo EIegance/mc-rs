@@ -196,9 +196,14 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
                 }
             }
         }
-        let fresh = Section::from_voxels(key, Source::Real, stamp, dense, table);
+        // (a section that held distant terrain made from the seed keeps the parts the chunks did not replace: it is Mixed from now on)
+        let source = match old.as_ref().map(|o| o.source) {
+            Some(Source::Seed) | Some(Source::Mixed) => Source::Mixed,
+            _ => Source::Real,
+        };
+        let fresh = Section::from_voxels(key, source, stamp, dense, table);
         match &old {
-            Some(o) if o.version() == fresh.version() && o.source == Source::Real => continue,
+            Some(o) if o.version() == fresh.version() && o.source == source => continue,
             None if fresh.is_all_air() => continue,
             _ => {}
         }

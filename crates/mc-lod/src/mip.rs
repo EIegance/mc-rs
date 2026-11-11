@@ -106,10 +106,22 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
 /// The mip of eight child sections (index = [`SectionKey::child_index`]; `None` = absent = all air) as the section `parent`.
 /// Source: all children Real -> Real, all Seed -> Seed, otherwise Mixed; stamp = the largest child stamp.
 pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &ClassTable) -> Section {
+    downsample_over(parent, kids, table, None)
+}
+
+/// [`downsample`] over what the parent held before (SEEDGEN-LOD, `base`): a voxel the children leave as open air with no biome ([`voxel::OPEN_AIR`]: a child that
+/// is not stored, or the part of one that was never filled) keeps the base's voxel when the base is not `Real` and holds a block there (distant terrain
+/// made from the seed at this level stays where the children have no data yet). A parent that took anything from the base is `Mixed`.
+pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: &ClassTable, base: Option<&Section>) -> Section {
     let source = kids.iter().flatten().map(|s| Some(s.source)).fold(None, Source::combine).unwrap_or(Source::Real);
     let stamp = kids.iter().flatten().map(|s| s.stamp).max().unwrap_or(0);
+    let base = base.filter(|b| b.source != Source::Real && !b.is_all_air());
     if kids.iter().all(|k| k.is_none()) {
-        return Section::empty(parent, source, stamp);
+        return match base {
+            // (no child at all: the base stays as it is)
+            Some(b) => Section::from_parts_copy(parent, b),
+            None => Section::empty(parent, source, stamp),
+        };
     }
     let child_level = parent.level().saturating_sub(1);
     // (an octant whose child is not stored is air under the open sky, not light 0: see `voxel::OPEN_AIR`)
@@ -127,6 +139,22 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
                     out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
                 }
             }
+        }
+    }
+    let mut source = source;
+    if let Some(b) = base {
+        let mut took = false;
+        for (i, o) in out.iter_mut().enumerate() {
+            if *o == voxel::OPEN_AIR {
+                let bv = b.get_index(i);
+                if voxel::block_id(bv) != 0 {
+                    *o = bv;
+                    took = true;
+                }
+            }
+        }
+        if took {
+            source = Source::combine(Some(source), Some(b.source)).unwrap_or(Source::Mixed);
         }
     }
     Section::from_voxels(parent, source, stamp, out, table)
@@ -154,7 +182,8 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
                 kids.push(store.get(p.child(i))?);
             }
             let refs: [Option<&Section>; 8] = std::array::from_fn(|i| kids[i].as_ref());
-            let m = downsample(p, &refs, table);
+            let base = store.get(p)?;
+            let m = downsample_over(p, &refs, table, base.as_ref());
             let old = store.meta(p);
             // (L2: a changed stamp alone is not a change: re-ingesting identical blocks must stop here, not rewrite every level above)
             let write_needed = if m.is_all_air() {

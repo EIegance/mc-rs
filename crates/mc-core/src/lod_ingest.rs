@@ -15,7 +15,7 @@
 use crate::far_read::{FarRead, FarReader};
 use crate::lod_vox::{self, ChunkColumn, ChunkSnapshot};
 use mc_lod::mip::update_pyramid;
-use mc_lod::{JobPool, LodStore, SectionKey};
+use mc_lod::{voxel, JobPool, LodStore, Section, SectionKey, Source};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,10 +58,15 @@ pub struct IngestStats {
     pub import_ns: u64,
     pub mips_ns: u64,
     pub remote_ns: u64,
+    /// SEEDGEN-LOD: column nodes the seed source put in the store, and the wall nanoseconds of the puts (the generating itself is counted by the source).
+    pub seed_nodes: u64,
+    pub seed_put_ns: u64,
 }
 
 #[derive(Default)]
 struct Counters {
+    seed_nodes: AtomicU64,
+    seed_put_ns: AtomicU64,
     live_chunks: AtomicU64,
     imported_chunks: AtomicU64,
     imported_regions: AtomicU64,
@@ -218,6 +223,114 @@ pub enum RemoteItem {
     Same { dim: i8, level: u8, x: i32, z: i32 },
 }
 
+/// How much of a column node the store already holds (see [`SeedSink::coverage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// Nothing, or seed sections of another stamp: make the node.
+    Missing,
+    /// Real data over part of the node: make the node, its open air is filled from the seed.
+    Partial,
+    /// The node is made (from the seed with this stamp) or real all over: nothing to do.
+    Full,
+}
+
+/// SEEDGEN-LOD (slice S4): where the seed source's workers put what the sampler made. Every call runs on the caller's (worker) thread under the ingest's commit
+/// lock, like a commit of chunks; real data always wins: a seed section never replaces voxels that real chunks wrote, it only fills the open air of a section
+/// that has real data over part of it (which becomes `Mixed`).
+#[derive(Clone)]
+pub struct SeedSink(Arc<Core>);
+
+impl SeedSink {
+    /// Removes the seed sections made with another stamp (a changed config or sampler); the keys, so the view can ask for them again.
+    pub fn purge_stale(&self, current: u32) -> Vec<SectionKey> {
+        let _g = lock(&self.0.commit);
+        match self.0.store.purge_stale_seed(current) {
+            Ok(keys) => {
+                lock(&self.0.changed).extend(keys.iter().copied());
+                keys
+            }
+            Err(e) => {
+                self.0.fail("seed purge", &e);
+                Vec::new()
+            }
+        }
+    }
+
+    /// What the store holds of node `(level, x, z)` of the overworld, judged by its lowest row (every column has bedrock there): a seed section of this
+    /// `stamp` is `Full`; real sections are `Full` when the lowest layer of the voxels has no open air, `Partial` otherwise.
+    pub fn coverage(&self, level: u8, x: i32, z: i32, stamp: u32) -> Coverage {
+        let key = SectionKey::new(0, level, x, 0, z);
+        let Some(m) = self.0.store.meta(key) else { return Coverage::Missing };
+        if m.source == Source::Seed {
+            return if m.stamp == stamp { Coverage::Full } else { Coverage::Missing };
+        }
+        match self.0.store.get(key) {
+            Ok(Some(s)) => {
+                if (0..32).all(|z| (0..32).all(|x| !voxel::is_air(s.get(x, 0, z)))) {
+                    Coverage::Full
+                } else {
+                    Coverage::Partial
+                }
+            }
+            _ => Coverage::Missing,
+        }
+    }
+
+    /// Puts the node's sections (by row) in the store and reports the node as answered (`take_remote_done`). With `prune` (the whole node was made) rows the
+    /// store holds as seed that the node no longer has are removed; real rows are never removed.
+    pub fn put_node(&self, level: u8, x: i32, z: i32, stamp: u32, sections: std::collections::BTreeMap<i32, Section>, prune: bool) {
+        let core = &self.0;
+        let t0 = Instant::now();
+        let _g = lock(&core.commit);
+        let mut changed: Vec<SectionKey> = Vec::new();
+        for s in sections.values() {
+            let key = s.key;
+            let put = match core.store.meta(key) {
+                Some(m) if m.source == Source::Seed && m.stamp == stamp && m.version == s.version() => None,
+                Some(m) if m.source != Source::Seed => match core.store.get(key) {
+                    Ok(Some(old)) => {
+                        let mut dense = old.to_dense();
+                        let mut took = false;
+                        for (i, v) in dense.iter_mut().enumerate() {
+                            if *v == voxel::OPEN_AIR {
+                                let sv = s.get_index(i);
+                                if voxel::block_id(sv) != 0 {
+                                    *v = sv;
+                                    took = true;
+                                }
+                            }
+                        }
+                        took.then(|| Section::from_voxels(key, Source::Mixed, old.stamp, dense, crate::lod_vox::class_table()))
+                    }
+                    _ => None,
+                },
+                _ => Some(s.clone()),
+            };
+            if let Some(p) = put {
+                match core.store.put(&p) {
+                    Ok(true) => changed.push(key),
+                    Ok(false) => {}
+                    Err(e) => core.fail("seed section", &e),
+                }
+            }
+        }
+        for y in mc_lod::select::column_y_range(level).filter(|_| prune) {
+            let key = SectionKey::new(0, level, x, y, z);
+            if !sections.contains_key(&y) && core.store.meta(key).is_some_and(|m| m.source == Source::Seed) {
+                match core.store.remove(key) {
+                    Ok(true) => changed.push(key),
+                    Ok(false) => {}
+                    Err(e) => core.fail("seed remove", &e),
+                }
+            }
+        }
+        core.stats.seed_nodes.fetch_add(1, Ordering::Relaxed);
+        lock(&core.changed).extend(changed);
+        lock(&core.remote_done).push((0, level, x, z));
+        core.stats.seed_put_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
 /// A shared handle on the ingest's store, for the renderer's mesh workers (L3): reads only; it keeps the store open while a job holds it.
 #[derive(Clone)]
 pub struct StoreHandle(Arc<Core>);
@@ -293,6 +406,8 @@ impl LodIngest {
             import_ns: c.import_ns.load(Ordering::Relaxed),
             mips_ns: c.mips_ns.load(Ordering::Relaxed),
             remote_ns: c.remote_ns.load(Ordering::Relaxed),
+            seed_nodes: c.seed_nodes.load(Ordering::Relaxed),
+            seed_put_ns: c.seed_put_ns.load(Ordering::Relaxed),
         }
     }
 
@@ -434,6 +549,11 @@ impl LodIngest {
             core.stats.remote_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
+    }
+
+    /// SEEDGEN-LOD: a handle the seed source's workers put distant terrain made from the seed through (see [`SeedSink`]).
+    pub fn seed_sink(&self) -> SeedSink {
+        SeedSink(self.core.clone())
     }
 
     /// The column nodes the server answered for whose answer is in the store now (since the last call).
