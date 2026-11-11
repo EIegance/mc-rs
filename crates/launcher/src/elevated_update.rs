@@ -132,7 +132,7 @@ pub fn elevate_script(exe: &Path, args: &[String]) -> String {
 
 /// The command line of the elevated step.
 pub fn elevated_args(install: &Path, base: &str) -> Vec<String> {
-    elevated_args_with(install, base, false)
+    elevated_args_with(install, base, &Approved::default())
 }
 
 /// Asks for an older build explicitly (the user pressed "Install the older version"); without it the elevated step refuses one.
