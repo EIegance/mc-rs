@@ -3462,6 +3462,9 @@ mod deep_hunt_tests;
 #[path = "world/enderman_reach_tests.rs"]
 mod enderman_reach_tests;
 #[cfg(test)]
+#[path = "world/dmd_ai_tests.rs"]
+mod dmd_ai_tests;
+#[cfg(test)]
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
 #[cfg(test)]

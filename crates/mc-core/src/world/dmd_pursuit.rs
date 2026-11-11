@@ -44,6 +44,9 @@ impl World {
     /// The searches until `dmd_search_off` end at an approach point and stop after `range x ai.node-budget-factor` expanded nodes.
     pub(super) fn dmd_search_on(&mut self, cfg: AiCfg, range: f32) {
         self.path_dmd = Some(DmdSearch { sight: cfg.sight, goal: (0.0, 0.0, 0.0) });
+        if let Some(d) = self.dmd.as_deref_mut() {
+            d.ai_searches += 1;
+        }
         if cfg.budget_factor > 0 && self.path_budget == 0 {
             self.path_budget = ((range * cfg.budget_factor as f32) as u32).max(1);
         }

@@ -214,13 +214,15 @@ pub struct DmdWorld {
     /// Parkour statistics: jump searches run, leaps started (tests and the tick-cost bench read them).
     pub parkour_searches: u64,
     pub parkour_leaps: u64,
+    /// Path searches made in the pursuit's approach mode (tests and the tick-cost bench read it).
+    pub ai_searches: u64,
 }
 
 impl DmdWorld {
     /// The runtime of a world with `seed`, starting from `config` (its `exempt.players` become the exempt set).
     pub fn new(config: Arc<DmdConfig>, seed: i64) -> DmdWorld {
         let exempt = config.exempt_players.iter().map(|n| n.to_lowercase()).collect();
-        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), ai_random: JavaRandom::new(seed ^ AI_SEED_MIX), max_detect_bonus: 0.0, parkour_searches: 0, parkour_leaps: 0 }
+        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), ai_random: JavaRandom::new(seed ^ AI_SEED_MIX), max_detect_bonus: 0.0, parkour_searches: 0, parkour_leaps: 0, ai_searches: 0 }
     }
 
     /// Replaces the config (a `/mobdifficulty reload`): the exempt set follows it and every mob re-applies.
