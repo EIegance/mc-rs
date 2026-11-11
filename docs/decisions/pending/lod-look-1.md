@@ -52,3 +52,21 @@ beside an absent mip child came out black (shade x lightmap(0)). A section that 
 and the mesher disagreed. Fix: `voxel::OPEN_AIR` (air, sky 15) in those three places (light does not make a section non-empty). The shore streaks are gone in
 the lk2 pictures; the dark bars inside terrain that remain are the world's own (they are in the real chunks too: unlit cells of the generated world).
 This goes beyond "water fixes" but it is the confirmed cause of the reported streaks and three lines; cache format 2 (unshipped) covers it.
+
+## Numbers (bench world, rd 32, ring N = 4, 1920x1080, warm 3000 ticks; `U:/mcwt/reports/lod-look/{lk0-base,lk1,lk2}/numbers.txt`)
+- The noise floor (T against a rerun) is 0.0-0.7 dE: the rig is deterministic. The distant terrain streams in at ~1 column a tick, so at tick 3000 the LOD covers
+  to ~300-450 blocks: bands 64-128 and 128-256 are full, 256-512 partial (block counts are in the tables). Pictures of one run share their coverage (`name@n.png`).
+- Water dE (L vs T), base -> lk2: N 64-128 4.8 -> 1.0, S 64-128 5.6 -> 2.0, S 128-256 18.8 -> 16.1, W 64-128 7.5 -> 3.8, W 128-256 5.4 -> 2.6, E 64-128 7.7 -> 4.3,
+  E 128-256 21.4 -> 18.3. Terrain dark runs (scene E) 15 -> 9 (the real chunks have 4), S 12 -> 10, E-forced-level-3 7 -> 0.
+- Baseline texture detail (std L/T, target 0.8-1.25): terrain 0.43-0.85 at 64-256 blocks, foliage 0.68-0.88; canopy sky fraction 0.000 against 0.006-0.014 in
+  the real chunks (solid canopies); seam step excess -0.4..-2.3 (no worse than the real chunks beside it); pan |dY| 26.8 (L) against 26.9 (T). These are LK-2 / LK-3's.
+- Forced coarser levels (level sweep, scene E): water dE stays 35-90 at levels 1-3 and terrain dE grows 12 -> 29 (level 1 -> 3): the coarse water look is still off
+  (the samples are a handful of blocks; the sea at L2+ is dark / its colour is not the tile's). Left for LK-2 (the tile array) and a look at the level-2 sea.
+- GPU (RTX 4060 Ti, other agents' clients on the GPU at times, 3 rounds, medians, lod pass ms): 1080p base 0.58 -> lk2 0.54 (gpu p50 1.51 -> 1.49); proxy 4k
+  0.67 -> 0.41 (the base side shared the GPU with another client in two rounds, so read it as "not heavier", not as a gain). Within the +0.1 ms budget.
+
+## Left / next
+- LK-2 onwards as in the plan; "voxel light of stored air in deep caves reads as open sky now" (an all-air cave section is bright in the distance; hidden inside terrain).
+- The 6 biome cameras (needs a world survey); depth dumps as separate files (the metrics read views 6 / 10 instead).
+- The coarse-level water colour (above); the real-chunk dark bars (the world's own lighting).
+- `remote.py` / VM: disk and slots were short for hours (other agents); the first VM test run failed with "No space left on device" once.
