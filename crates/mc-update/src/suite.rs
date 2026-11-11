@@ -55,6 +55,11 @@ pub struct SuiteManifest {
     /// 2026-11-11, finding 4). 0 = a manifest from before this field existed.
     #[serde(default)]
     pub sequence: u64,
+    /// Lowercase hex sha256 of the web setup (`/setup.exe` of the build host), signed with the rest: the setup is the root of trust of a new
+    /// install (it carries the public key), so the host only publishes and serves a `setup.exe` that matches this, and anyone holding the key can
+    /// check a downloaded copy against the signed manifest (update audit 2026-11-11, finding 3). Empty = the build names no setup.
+    #[serde(default)]
+    pub setup_sha256: String,
     pub files: Vec<SuiteFile>,
     /// "What's new" (plain text).
     #[serde(default)]
@@ -155,6 +160,16 @@ fn check_manifest(m: &SuiteManifest) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// Whether `bytes` is the web setup this (verified) manifest names: its `setup_sha256` is set and equals the hash of the bytes.
+pub fn setup_matches(manifest: &SuiteManifest, bytes: &[u8]) -> bool {
+    !manifest.setup_sha256.is_empty() && manifest.setup_sha256 == crate::sha::hex(&crate::sha::sha256(bytes))
+}
+
+/// [`setup_matches`] for a file (streamed; false when it cannot be read).
+pub fn setup_file_matches(manifest: &SuiteManifest, path: &Path) -> bool {
+    !manifest.setup_sha256.is_empty() && crate::bundle::file_sha256(path).is_ok_and(|h| manifest.setup_sha256 == crate::sha::hex(&h))
+}
+
 /// Checks a manifest and its signature (the bytes as stored) against the key, then parses and checks it.
 pub fn verify(manifest_bytes: &[u8], signature: &[u8], pubkey: Option<&[u8; 32]>) -> Result<SuiteVerified, UpdateError> {
     let key = pubkey.ok_or(UpdateError::NoPublicKey)?;
@@ -203,6 +218,7 @@ pub mod testing {
             compat: crate::COMPAT,
             created: "2026-10-31T12:00:00Z".into(),
             sequence: 0,
+            setup_sha256: String::new(),
             files: files.iter().map(|(p, d)| SuiteFile { path: (*p).into(), size: d.len() as u64, sha256: hex(&sha256(d)) }).collect(),
             notes: "test build".into(),
         }
