@@ -52,6 +52,16 @@ fn same(a: Option<&ItemStack>, b: &Option<NetItem>) -> bool {
     }
 }
 
+/// The block entity under an open container menu is gone (broken, exploded, replaced). Vanilla's `breakBlock` drains the
+/// *shared* stacks to size 0 as it scatters them (`stackSize -= n`), so the viewer's open menu sees empty ghosts. The port
+/// scatters a clone and removes the block entity, which would leave the menu its last copy to take from (a dupe until the
+/// viewer's next tick closes the window): empty the menu's copy as vanilla's drain does.
+fn drain_gone(grid: &mut [Option<mc_core::item::ItemStack>]) {
+    for s in grid.iter_mut() {
+        *s = None;
+    }
+}
+
 impl Net {
     /// The network id of the player's current menu.
     pub(crate) fn menu_id(&self, idx: usize) -> i32 {
@@ -107,14 +117,16 @@ impl Net {
             }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = furnace {
-                if let Some((items, ..)) = w.furnace_state(x, y, z) {
-                    menu.grid = items;
+                match w.furnace_state(x, y, z) {
+                    Some((items, ..)) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             let brewing = if let MenuKind::Brewing(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = brewing {
-                if let Some((items, _)) = w.brewing_state(x, y, z) {
-                    menu.grid = items;
+                match w.brewing_state(x, y, z) {
+                    Some((items, _)) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             // a dispenser, dropper or hopper menu likewise
@@ -123,8 +135,9 @@ impl Net {
                 _ => None,
             };
             if let Some((x, y, z)) = simple {
-                if let Some(items) = w.simple_container_contents(x, y, z) {
-                    menu.grid = items;
+                match w.simple_container_contents(x, y, z) {
+                    Some(items) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             w.enchant_prepare(menu);
@@ -470,18 +483,21 @@ impl Net {
                 }
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {
-                if let Some((items, ..)) = world.furnace_state(x, y, z) {
-                    m.grid = items;
+                match world.furnace_state(x, y, z) {
+                    Some((items, ..)) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) = m.kind {
-                if let Some(items) = world.simple_container_contents(x, y, z) {
-                    m.grid = items;
+                match world.simple_container_contents(x, y, z) {
+                    Some(items) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Brewing(x, y, z) = m.kind {
-                if let Some((items, _)) = world.brewing_state(x, y, z) {
-                    m.grid = items;
+                match world.brewing_state(x, y, z) {
+                    Some((items, _)) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
         }
