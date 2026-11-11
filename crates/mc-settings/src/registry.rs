@@ -995,9 +995,9 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
         .at(U::Gameplay, "Statistics"),
-    tog("entity_net_smooth", Gameplay, "Smooth Mob Movement", "on", NextWorld)
+    tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
         .integrated("entity-net-smooth")
-        .hint("Mobs in crowds stop appearing to walk through walls and fences and snapping back: exact positions from the server, no sliding into blocks.")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
