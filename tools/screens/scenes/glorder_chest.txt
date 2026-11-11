@@ -1,20 +1,22 @@
-# GLORDER: chip particles of a chest being mined (`mine` = ParticleManager.handleBlockMining, the north faces of the chests at (8,4,8) and (9,4,8), the top of the first):
-# vanilla draws the particles after the block entities (GameRenderer.renderWorld: renderEntities holds the tile entity loop), so they show in front of the models
+# GLORDER: crumbs of red wool in front of the backs of two chests, as the chip particles of a chest being mined hang there (`tilecrack_<id>_<meta>`, no motion).
+# Vanilla draws the particles after the block entities (GameRenderer.renderWorld: renderEntities holds the tile entity loop), so they show in front of the models.
 world=chestgrid
 seed=1
 x=9.0
-y=5.4
-z=5.5
+y=5.1
+z=5.8
 yaw=0
-pitch=25
+pitch=22
 time=6000
 weather=clear
 wait=100
-p1=mine 8 4 8 2
-p2=mine 8 4 8 2
-p3=mine 8 4 8 2
-p4=mine 9 4 8 2
-p5=mine 9 4 8 2
-p6=mine 9 4 8 2
-p7=mine 8 4 8 1
-p8=mine 9 4 8 2
+p1=tilecrack_35_14 8.3 4.35 7.93 0 0 0 age=1
+p2=tilecrack_35_14 8.6 4.6 7.93 0 0 0 age=1
+p3=tilecrack_35_14 8.8 4.4 7.93 0 0 0 age=2
+p4=tilecrack_35_14 8.5 4.8 7.93 0 0 0 age=1
+p5=tilecrack_35_14 9.3 4.5 7.93 0 0 0 age=1
+p6=tilecrack_35_14 9.6 4.7 7.93 0 0 0 age=2
+p7=tilecrack_35_14 9.45 4.35 7.93 0 0 0 age=1
+p8=tilecrack_35_14 9.75 4.45 7.93 0 0 0 age=1
+p9=tilecrack_35_14 8.7 4.95 7.97 0 0 0 age=1
+p10=tilecrack_35_14 9.5 4.95 7.97 0 0 0 age=2

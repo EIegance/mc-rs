@@ -10,9 +10,11 @@ z=22.0
 yaw=8
 pitch=22
 table=1:7
-p1=enchantmenttable 16.3 5.2 24.0 0 0 0 age=1
-p2=enchantmenttable 16.6 5.35 24.1 0 0 0 age=2
-p3=enchantmenttable 16.9 5.15 24.0 0 0 0 age=1
-p4=enchantmenttable 16.45 5.5 24.2 0 0 0 age=3
-p5=enchantmenttable 16.75 5.45 24.15 0 0 0 age=2
-p6=enchantmenttable 16.5 5.25 23.9 0 0 0 age=1
+p1=enchantmenttable 16.7 5.4 23.0 0 0 0 age=1
+p2=enchantmenttable 16.6 5.3 23.4 0 0 0 age=2
+p3=enchantmenttable 16.5 5.2 23.8 0 0 0 age=1
+p4=enchantmenttable 16.45 5.1 23.9 0 0 0 age=3
+p5=enchantmenttable 16.55 5.3 23.6 0 0 0 age=2
+p6=enchantmenttable 16.4 5.2 23.7 0 0 0 age=1
+p7=enchantmenttable 16.6 5.15 23.85 0 0 0 age=1
+p8=enchantmenttable 16.5 5.0 23.95 0 0 0 age=2
