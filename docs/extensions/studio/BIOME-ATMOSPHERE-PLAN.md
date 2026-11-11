@@ -169,3 +169,6 @@ Order: ATM-1 -> ATM-2 -> ATM-3 -> ATM-5 (the user can build atmospheres now) -> 
 9. Sprites: **pack PNG strips plus vanilla particles.png frames**.
 10. Particle randomness: **separate per client** (no synced seeds).
 11. (User 2026-11-10) Before ATM-4 (and ATM-7/8): research open-source cheap volumetric techniques online and pick the best fit for weak iGPUs (e.g. analytic exponential height fog with noise, low-res froxel/clustered volumes with temporal reprojection, ray-marched fog at quarter resolution with blue-noise jitter + bilateral upsample, Shadertoy-style tricks, shader packs' fog for Minecraft such as Complementary/BSL/Iris ideas, engine write-ups (Frostbite, UE, Godot volumetric fog, Bevy)); record sources and their licences in docs/research/, take ideas only unless the code is permissively licensed and the licence is kept.
+    **Done 2026-11-10: `VOLUMETRICS-RESEARCH.md`** (survey, iGPU costs, sources + licences in its section 7). It refines ATM-4 (analytic +
+    sun lobe + dither, `auto` quality tier) and replaces ATM-7 / ATM-8 with ATM-8a..d (small froxel grid lit by the game's own sky / block
+    light, voxel sun rays); its section 8 holds the new user decisions.
