@@ -56,7 +56,7 @@
 //!   thread and reach the worker as one command (`render-vk`'s `entities::walk`), not one command each. Default [`VK_NATIVE_MODEL_WALK_DEFAULT`]. Applies at once.
 //! - `vk_gpu_pose=on|off` (E2, `renderer=vulkan` with `emu_thread`; the picture is nearly the same, not bit for bit: the normal matrices are made in `f32`): the part
 //!   matrices of a mob's model (the push / translate / rotate / scale chain of each part) are not multiplied on the emulator thread; they go to a tape and one compute
-//!   dispatch before the frame's draws fills the entity records (`render-vk`'s `entities::pose`). Default [`VK_GPU_POSE_DEFAULT`] (off). Applies at once.
+//!   dispatch before the frame's draws fills the entity records (`render-vk`'s `entities::pose`). Default [`VK_GPU_POSE_DEFAULT`] (on). Applies at once.
 //! - `vk_sky_after_opaque=on|off` (SOD-22, `renderer=vulkan`; the picture is the same): the sky is drawn after the opaque terrain, only where the terrain left the depth
 //!   buffer clear (viewport depth range `[0, 0]`, depth function EQUAL); not when clouds are drawn before the terrain. Default [`VK_SKY_AFTER_OPAQUE_DEFAULT`]. Applies at once.
 //! - `vk_early_alpha=on|off` (PERF-RAIN, `renderer=vulkan`; the picture is the same): a draw with the alpha test GREATER / GEQUAL (rain, snow, entities) whose
@@ -1075,9 +1075,9 @@ pub const VK_DRY_ENTITIES_SINK_DEFAULT: bool = true;
 /// The default of `vk_native_model_walk` (SOD-18): on. The worker runs the same region ops in the same order, only as one command per batch
 /// (`render_vk::entities::walk`, `MC_GFX_DIFF=vk_native_model_walk`); only the Vulkan renderer with `emu_thread` reads it.
 pub const VK_NATIVE_MODEL_WALK_DEFAULT: bool = true;
-/// The default of `vk_gpu_pose` (E2): off until the user has seen the side-by-side pictures. The part matrices of the entity models are made by a compute pass
+/// The default of `vk_gpu_pose` (E2): on (user decision 2026-11-10, after the side-by-side pictures: 0 differing pixels in 9 scenes). The part matrices of the entity models are made by a compute pass
 /// before the frame's draws (`render_vk::entities::pose`, `MC_GFX_DIFF=vk_gpu_pose` with `MC_GFX_DIFF_LOOK=1`); only the Vulkan renderer with `emu_thread` reads it.
-pub const VK_GPU_POSE_DEFAULT: bool = false;
+pub const VK_GPU_POSE_DEFAULT: bool = true;
 /// The default of `vk_cached_clouds` (SOD-20): on. The fancy clouds are drawn from a mesh kept on the graphics card; every frame is byte-identical to the
 /// tesselator batch's (`MC_GFX_DIFF=vk_cached_clouds`); only the Vulkan renderer with `sky_path=native` reads it.
 pub const VK_CACHED_CLOUDS_DEFAULT: bool = true;
@@ -2439,16 +2439,16 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn vk_gpu_pose_is_off_by_default_and_takes_the_file_and_the_environment() {
-        assert!(!GfxOptions::default().vk_gpu_pose, "off until the user has seen the pictures");
+    fn vk_gpu_pose_is_on_by_default_and_takes_the_file_and_the_environment() {
+        assert!(GfxOptions::default().vk_gpu_pose, "on by default (user decision 2026-11-10)");
         assert_eq!(GfxOptions::default().vk_gpu_pose, VK_GPU_POSE_DEFAULT);
-        let (o, w) = options("vk_gpu_pose=on", &[]);
-        assert_eq!((o.vk_gpu_pose, w.len()), (true, 0));
-        assert!(!options("vk_gpu_pose=on", &[("MC_GFX_VK_GPU_POSE", "off")]).0.vk_gpu_pose);
+        let (o, w) = options("vk_gpu_pose=off", &[]);
+        assert_eq!((o.vk_gpu_pose, w.len()), (false, 0));
+        assert!(options("vk_gpu_pose=off", &[("MC_GFX_VK_GPU_POSE", "on")]).0.vk_gpu_pose);
         let (o, w) = options("vk_gpu_pose=maybe", &[]);
         assert_eq!((o.vk_gpu_pose, w.len()), (VK_GPU_POSE_DEFAULT, 1));
-        let e = entries(&GfxOptions { vk_gpu_pose: true, ..GfxOptions::default() });
-        assert!(e.contains(&("vk_gpu_pose".to_string(), "on".to_string())));
+        let e = entries(&GfxOptions { vk_gpu_pose: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_gpu_pose".to_string(), "off".to_string())));
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_gpu_pose"), at("vk_native_model_walk") + 1);

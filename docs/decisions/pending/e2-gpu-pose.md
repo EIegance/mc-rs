@@ -1,7 +1,7 @@
 # E2 GPU entity pose (branch worktree-agent-a19032c66fb38441e)
 
 Plan: `docs/extensions/perf/E2-GPU-POSE-PLAN.md`. Option `vk_gpu_pose` ("GPU Model Pose", Advanced Performance > Vulkan Optimisations, Live, needs
-`emu_thread`, default OFF until the user has seen the shots). Env `MC_GFX_VK_GPU_POSE`; bench override `MC_EMU_GPU_POSE=0|1`; check mode
+`emu_thread`, default ON since user decision 2026-11-10 (0 differing pixels in the 9 shot scenes)). Env `MC_GFX_VK_GPU_POSE`; bench override `MC_EMU_GPU_POSE=0|1`; check mode
 `MC_GFX_VK_GPU_POSE_CHECK=1`.
 
 Decisions made (spec silent):
@@ -22,4 +22,6 @@ A/B (5 interleaved rounds, medians, render thread ms `off -> on`): ENT-BAKE off:
 (rt CPU 1.152 -> 1.063); ENT-BAKE on (default): 150 1.298 -> 1.255, 400 1.841 -> 1.747. GPU: `#gpu_us` unchanged (0.143 / 0.221 ms), pose pass 0.005-0.008 ms.
 Check mode on the RTX (par_near_150, ents_hurt, ents_glint, ents_horses, ents_players): rows 0 ulp (bit-exact: E2-3 works), normals <= 4.8e-7, 0 unexpanded.
 
-Open: default (user, after the shots); E2-4 compact jobs (only if `inst_write_ticks` matters, see numbers); the measured win decides landing default-on.
+Open: E2-4 compact jobs (only if `inst_write_ticks` matters, see numbers); the measured win decides landing default-on.
+
+Default flipped to ON (user 2026-11-10), stays on the Advanced page: registry, VK_GPU_POSE_DEFAULT, gfx_options tests, rust-graphics-sample.txt (now `off`), SETTINGS.md regenerated.
