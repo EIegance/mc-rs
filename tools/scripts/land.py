@@ -3,14 +3,18 @@
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
     python -I tools/scripts/land.py [BRANCH ...] [--full [--full-both]] [--local|--remote] [--no-push] [--no-screens]
-                                    [--no-verify] [--no-trial] [--no-bisect] [--vm azure|oracle|aws] [--dry-run]
+                                    [--no-verify] [--no-trial] [--no-bisect] [--vm gcp|oracle] [--dry-run]
+
+Docs-only fast path (not with --full): when every path the merged set changes is a *.md file or under docs/, the land is the
+merge and the push: no vm-target, no check, no bisect, no NOT_PORTED regeneration, no VM contact for a check ("docs only, no
+check" in the final line).
 
 Two modes (docs/ref/WORKFLOW.md, "Landing"):
   default  the FAST land: merge, then the check on the merged main, push. No full verify, no screenshot gate. The check is
            skipped ("check OK (stamp)") when the merged tree already has a preland-ok stamp (a branch based on the current main,
            preland-ed clean and committed by its agent: the merged tree is the branch's tree). Otherwise it is
-           `preland.py --quick --base origin/main --keep` on the VM (--vm, default azure: two full clippy passes and the tests of
-           the touched crates there, so the PC stays free); when no VM answers, --local or MCR_LOCAL=1: `preland.py --quick --local
+           `preland.py --quick --base origin/main --keep` on the VM (--vm, default gcp: `--full-clippy` = the two workspace clippy passes and the tests
+           of the touched crates there, so the PC stays free); when no VM answers, --local or MCR_LOCAL=1: `preland.py --quick --local
            --deps --base origin/main --keep` on the PC (PC mode: one clippy pass, the shipped feature set, and the release tests
            of the touched crates and their dependents, at below-normal priority in target/preland).
   --full   the FULL gate: verify with the shipped build only (release profile + perf-layer + export; one clippy pass) and ONE
@@ -35,7 +39,7 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    A merge that conflicts ONLY in GENERATED_FILES (docs/NOT_PORTED.md, docs/reports/np-triage.md) is
                    resolved: take ours, np_triage.py --write-not-ported, add, commit the merge
   2a regen-np      after all merges (also with no BRANCH): np_triage.py --write-not-ported; a change is committed as
-                   "docs: regenerate NOT_PORTED" (so np_triage --check in verify passes)
+                   "docs: regenerate NOT_PORTED" (so np_triage --check in verify passes); not for a docs-only set
   2b promote-vm    the same on each VM (remote.py promote_overlays: ~/mcwt/s-<worktree>/oracle/golden-overlay ->
                    ~/mc-rs/oracle/golden), for the merged worktrees and for every agent branch already merged into main
                    (also with no BRANCH); a VM that cannot be reached, or a snapshot a job still runs in, is only
@@ -170,6 +174,7 @@ class Ctx:
         self.clean_phase = None  # "start" / "end" while the clean-merged step runs
         self.cleaned_start = False  # the start clean-merged ran, so the end one is owed (also after a failure)
         self.regenerated = False  # step_regen_np committed a changed NOT_PORTED
+        self.docs_only = False  # the merged set changes only docs (*.md, docs/**): no check, no VM contact, no NOT_PORTED regeneration
         self.gate_started = False  # the --full verify ran (its VM targets are cleaned after it, also on failure)
         self.step = "start"  # the step that runs now (the name of an unexpected failure)
         self.skipped = []  # [(branch, why)] the trial left out (conflicts), not merged
@@ -728,7 +733,7 @@ def step_check(c):
         c.say(f"[land] preland-ok stamp for tree {tree}: the check is skipped")
         c.verify_note = "check OK (stamp)"
         return
-    mode = ["--vm", c.args.vm] if gate_remote(c) else ["--local", "--deps"]
+    mode = ["--vm", c.args.vm, "--full-clippy"] if gate_remote(c) else ["--local", "--deps"]  # the land keeps verify's two workspace passes
     rc, out = watched(c, "check", [sys.executable, "-I", SCRIPTS / "preland.py", "--quick", *mode, "--base", "origin/main", "--keep"])
     ll = last_line(out)
     if rc != 0 or not ll.startswith("PRELAND OK"):
@@ -742,6 +747,37 @@ def changed_paths(c):
         base = "origin/main"
     rc, out = c.git("diff", "--name-only", base, "HEAD")
     return out.split() if rc == 0 else []
+
+
+def is_docs_path(path):
+    """A docs-only path: any *.md or anything under docs/.
+    >>> [is_docs_path(p) for p in ("README.md", "docs/x.txt", "crates/a/NOTES.md", "tools/a.py", "docsx/a.txt", "docs")]
+    [True, True, True, False, False, False]
+    """
+    return path.endswith(".md") or path.startswith("docs/")
+
+
+def dry_run_docs_only(c):
+    """--dry-run's prediction of merged_docs_only: every path of every BRANCH against main is docs (nothing merged yet)."""
+    if c.args.full or not c.args.branches:
+        return False
+    paths = []
+    for b in c.args.branches:
+        rc, out = c.git("diff", "--name-only", f"main...{b}")
+        if rc != 0:
+            return False
+        paths += out.split()
+    return bool(paths) and all(is_docs_path(x) for x in paths)
+
+
+def merged_docs_only(c):
+    """True when something merged and every path the merged set changes (against origin/main, else the pre-land head) is docs:
+    such a land needs no check, no VM contact (vm-target) and no NOT_PORTED regeneration, only the merge and the push. A land
+    with no branch, a --full land or one with no changed path is never docs-only."""
+    if not c.merged or c.args.full:
+        return False
+    paths = changed_paths(c)
+    return bool(paths) and all(is_docs_path(p) for p in paths)
 
 
 def screens_line(text):
@@ -990,8 +1026,8 @@ STEPS = [
     ("promote-vm", step_promote_vm, lambda c: True),
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged) and not defer_clean(c)),
     ("vm-disk", step_vm_disk, lambda c: c.args.full and not c.args.no_verify and gate_remote(c)),
-    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and gate_remote(c)),
-    ("check", step_check, lambda c: not c.args.full and not c.args.no_verify),
+    ("vm-target", step_vm_target, lambda c: not c.args.full and not c.args.no_verify and not c.docs_only and gate_remote(c)),
+    ("check", step_check, lambda c: not c.args.full and not c.args.no_verify and not c.docs_only),
     # a land of 2+ branches cleans their worktrees only after the check: a culprit the bisect leaves unmerged keeps its branch
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged) and defer_clean(c)),
     ("verify", step_verify, lambda c: c.args.full and not c.args.no_verify),
@@ -1002,7 +1038,7 @@ STEPS = [
 
 
 def defer_clean(c):
-    return len(c.args.branches) >= 2 and not c.args.full and not c.args.no_verify
+    return len(c.args.branches) >= 2 and not c.args.full and not c.args.no_verify and not c.docs_only
 
 
 def final_line(c, ok, err=None):
@@ -1046,12 +1082,20 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
     try:
         step_preconditions(c)
         if args.dry_run:
+            c.docs_only = dry_run_docs_only(c)
             names = ["merge " + b for b in args.branches] + [n for n, _, on in STEPS if on(c) or (n == "clean-worktrees" and args.branches)]
+            if c.docs_only:
+                names.append("(docs only: no vm-target, no check, no NOT_PORTED regeneration)")
             c.say("dry run, would: " + "; ".join(names))
             return f"LAND DRY-RUN: {len(args.branches)} branch(es); would run: {', '.join(names) or 'nothing'} (log {c.log_path})", 0
         clean_merged(c, "start")
         c.hooks.get("merge", step_merge)(c)
-        c.hooks.get("regen-np-commit", step_regen_np)(c)
+        c.docs_only = merged_docs_only(c)
+        if c.docs_only:
+            c.say("[land] docs-only set (*.md, docs/**): no vm-target, no check, no bisect, no NOT_PORTED regeneration")
+            c.verify_note = "docs only, no check"
+        else:
+            c.hooks.get("regen-np-commit", step_regen_np)(c)
         for name, fn, on in STEPS:
             if on(c):
                 c.say(f"==== {name}")

@@ -403,6 +403,15 @@ class PcMode(unittest.TestCase):
             self.assertTrue(pl.vm_reachable(["oracle"]))
         self.assertFalse(pl.vm_reachable([]))
 
+    def test_vm_clippy_args_quick_is_one_pass_over_the_touched_crates(self):
+        p = {"touched": ["mc-core", "client"], "test_crates": ["client", "mc-core", "launcher"]}
+        self.assertEqual(pl.remote_clippy_args("gcp", p, True),
+                         ["clippy", "--vm", "gcp", "--one-pass", "-p", "mc-core", "-p", "client"])  # touched, not the dependents
+        self.assertEqual(pl.remote_clippy_args("gcp", {"touched": [], "test_crates": None}, True),
+                         ["clippy", "--vm", "gcp", "--one-pass"])  # whole workspace (root Cargo.toml / toolchain)
+        self.assertEqual(pl.remote_clippy_args("gcp", p, True, full_clippy=True), ["clippy", "--vm", "gcp"])  # land.py's check
+        self.assertEqual(pl.remote_clippy_args("gcp", p, False), ["clippy", "--vm", "gcp"])  # no --quick: both workspace passes
+
     def test_clippy_is_one_pass_over_the_touched_crates_with_the_shipped_features(self):
         a = pl.local_clippy_args(["client", "mc-core"])
         self.assertEqual(a[:5], ["clippy", "-p", "client", "-p", "mc-core"])
