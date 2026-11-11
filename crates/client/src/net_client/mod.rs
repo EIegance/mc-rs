@@ -2517,6 +2517,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,

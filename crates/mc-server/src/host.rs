@@ -55,6 +55,8 @@ pub struct HostConfig {
     pub server_relight: bool,
     /// The extension `modern-trapdoors`: trapdoors place on floors and ceilings and need no support. Default false (vanilla); applied to the three dimensions.
     pub modern_trapdoors: bool,
+    /// The extension `craft-shift-into-grid`: the server serves the grid shift-click (button 2 of mode 1) and says so to its clients. Applied to the three dimensions.
+    pub craft_shift_grid: bool,
     /// The backports in force (`mc_backports`, BP-1; the registry's `bp_*` rows). None (the default here) is vanilla; applied to the three
     /// dimensions and announced to the clients (`MCRS|Ext` v2).
     pub backports: mc_backports::Backports,
@@ -602,6 +604,7 @@ impl Host {
         server.set_loot(loot);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
+        server.set_craft_shift_grid(cfg.craft_shift_grid);
         server.set_backports(cfg.backports);
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
@@ -1141,6 +1144,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,

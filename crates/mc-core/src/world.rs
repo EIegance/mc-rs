@@ -759,6 +759,9 @@ pub struct World {
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
     /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
     pub modern_trapdoors: bool,
+    /// The extension `craft-shift-into-grid` (server side): a window click in mode 1 with button 2 puts a stack into the crafting grid first
+    /// (`menu::CRAFT_SHIFT_BUTTON`). False (the default here) is vanilla: that button does nothing. A menu without a world (the client's) always allows it.
+    pub craft_shift_grid: bool,
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
@@ -1223,6 +1226,7 @@ impl World {
             band_light_dirty: Vec::new(),
             band_light_seen: Default::default(),
             modern_trapdoors: false,
+            craft_shift_grid: false,
             enderman_griefing: true,
             snow_golem_damage: 0,
             bedrock_tnt: None,

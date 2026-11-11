@@ -237,6 +237,7 @@ fn main() {
         mob_caps: s.mob_caps,
         server_relight: s.server_relight,
         modern_trapdoors: s.modern_trapdoors,
+        craft_shift_grid: s.craft_shift_grid,
         backports: s.backports,
         enderman_griefing: s.enderman_griefing,
         snow_golem_damage: s.snow_golem_damage,
