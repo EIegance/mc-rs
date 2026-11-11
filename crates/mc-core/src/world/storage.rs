@@ -189,6 +189,8 @@ impl Core {
         let oversize = (compressed.len() as i64 + 5) / 4096 + 1 >= 256;
         if oversize {
             let side = self.side_path(cx, cz);
+            // (a world that was never flushed has no region folder yet)
+            let _ = std::fs::create_dir_all(self.dir.join("region"));
             if let Err(e) = write_file_atomically(&side, compressed) {
                 eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed) and its side file {} could not be written: {e}; the old copy stays", compressed.len(), side.display());
                 return None;
