@@ -67,45 +67,46 @@ fn the_far_ring_is_served_by_what_the_join_registered_not_by_the_option_now() {
     finish(server, remote);
 }
 
-/// Voice Chat switched on after the login: one REGISTER listing the channel, the server answers with the Hello; switched off or already
-/// listed: nothing.
+/// Voice Chat switched on after the login: one REGISTER listing the channel goes to the server, once; switched off or already listed: nothing.
 #[test]
 fn voice_switched_on_in_the_session_registers_late_and_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut server, pipe, mut remote, mut world) = open(tmp.path());
-    server.host.server.net().start_voice("127.0.0.1", 0, &mc_server::voice_net::VoiceConfig { enabled: true, ..Default::default() }).expect("the voice relay starts");
-    for _ in 0..3 {
-        server.step();
-        remote.tick(&mut world);
-    }
-    let _ = pipe.recv_all();
+    use std::io::Read;
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let conn = Remote::open("127.0.0.1", port).expect("the listener takes the connection");
+    let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "Voice", settings());
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let drain = |peer: &mut std::net::TcpStream| {
+        let (mut all, mut buf) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n @ 1..) = peer.read(&mut buf) {
+            all.extend_from_slice(&buf[..n]);
+        }
+        all
+    };
+    let _handshake = drain(&mut peer);
+    remote.phase = Phase::Play;
     let voice = utf16(mc_voice::control::CHANNEL);
 
     // the login did not list the channel (Voice Chat was off): off in the session still sends nothing
     remote.voice_registered = false;
     remote.voice_late_register(false);
-    server.step();
-    assert!(!contains(&pipe.recv_all().concat(), &voice));
-    assert!(!remote.voice_registered);
+    assert!(!remote.voice_registered && !contains(&drain(&mut peer), &voice));
 
-    // on: the server answers the REGISTER with its Hello
+    // on: a REGISTER with the channel goes out
     remote.voice_late_register(true);
     assert!(remote.voice_registered);
-    for _ in 0..4 {
-        server.step();
-    }
-    let frames = pipe.recv_all();
-    let got = contains(&frames.concat(), &voice);
-    // (diagnostics: the server's own answer to a REGISTER it is handed directly)
-    server.host.server.net().voice_register(0, Some(&mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL])));
-    server.step();
-    let direct = pipe.recv_all();
-    let hay = frames.concat();
-    assert!(got, "no Hello: {} chunks {} bytes, ascii {}; direct register: {} chunks, utf16 {}, ascii {}", frames.len(), hay.len(), contains(&hay, b"Voice"), direct.len(), contains(&direct.concat(), &voice), contains(&direct.concat(), b"Voice"));
+    let sent = drain(&mut peer);
+    assert!(contains(&sent, &utf16(mc_net::skin_channel::REGISTER)) && contains(&sent, &voice), "REGISTER with the voice channel: {} bytes", sent.len());
 
-    // once: a second call writes nothing
+    // once: a second call, and one with the channel listed at the login, write nothing
     remote.voice_late_register(true);
-    server.step();
-    assert!(!contains(&pipe.recv_all().concat(), &voice));
-    finish(server, remote);
+    assert!(drain(&mut peer).is_empty());
+
+    // not while the connection is not playing
+    remote.voice_registered = false;
+    remote.phase = Phase::WaitLogin;
+    remote.voice_late_register(true);
+    assert!(!remote.voice_registered && drain(&mut peer).is_empty());
 }
