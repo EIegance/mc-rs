@@ -54,6 +54,8 @@ fn bob_sees(y: i32, bob_v2: bool) -> Vec<u8> {
         for (i, v2) in [(alice, true), (bob, bob_v2)] {
             if v2 {
                 net.players[i].v2.registered = true;
+                // (`told` too: the window pass drops `active` when the bounds it told differ from the world's)
+                net.players[i].v2.told = WorldBounds::TALL;
                 net.players[i].v2.active = Some(WorldBounds::TALL);
             }
             let eid = net.players[i].eid;
