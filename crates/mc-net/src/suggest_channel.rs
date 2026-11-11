@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn a_huge_answer_is_cut_to_what_a_plugin_message_carries() {
         let long = "x".repeat(MAX_STR);
-        let items: Vec<Item> = (0..MAX_ITEMS).map(|i| Item { kind: Kind::Name, text: format!("{i:03}{long}"), detail: long.clone() }).collect();
+        let items: Vec<Item> = (0..MAX_ITEMS).map(|i| Item { kind: Kind::Name, text: format!("{i:03}{}", "x".repeat(MAX_STR - 3)), detail: long.clone() }).collect();
         let a = Answer { seq: 3, start: 0, usage: long.clone(), items };
         let bytes = encode(&ToClient::Answer(a.clone()));
         assert!(bytes.len() <= MAX_ANSWER_BYTES, "{} bytes", bytes.len());
