@@ -1425,6 +1425,7 @@ impl App {
             crate::inv_sort::store::set_scope(None);
         }
         voice::end_session();
+        client_light::release();
         if let Some(c) = self.ctx.as_mut() {
             c.clear_remote_skins();
         }
