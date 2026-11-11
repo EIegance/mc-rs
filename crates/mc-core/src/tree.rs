@@ -1,6 +1,7 @@
 //! Tree features (`net.minecraft.world.gen.feature.*Tree*`, `BushFeature`, `HugeMushroomFeature`), bug-for-bug.
 //! Worldgen trees are constructed with `notifyNeighbors = false`: their `setBlock` uses flags 2. Saplings construct
 //! them with `true` (flags 3); [`World::feature_notify`] carries that flag while a sapling grows.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 // Conditions and constants are kept in the original's form (e.g. `y + height + 1 <= top(world, 256)`, `!(h < x)`, 3.14159).
 #![allow(

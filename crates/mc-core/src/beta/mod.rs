@@ -5,6 +5,7 @@
 //! * [`BetaGenerator::generate`] = `OverworldChunkGenerator.getChunk` up to the block array and the climate.
 //! * [`populate`] = `populateChunk` on a [`world::BWorld`], a model of the b1.7.3 world.
 //! * `world/beta_pop.rs` runs a populate for a chunk of the 1.6.4 [`crate::world::World`] (copy the 2 x 2 chunks, populate, write back the changes).
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 pub mod caves;
 pub mod climate;

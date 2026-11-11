@@ -1,6 +1,7 @@
 //! Structures (`net.minecraft.world.gen.structure`), bug-for-bug: `StructureBox`, `StructurePiece` helpers,
 //! `StructureStart`, `StructureFeature` (the per-type start map, created during `getChunk`, placed during
 //! population), and the piece types (`mineshaft`, ...). Piece and start NBT as `StructureManager` writes it.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 // Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

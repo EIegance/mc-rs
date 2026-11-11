@@ -24,7 +24,8 @@ use crate::validate::Context;
 
 /// The generator engine version this code is. A chunk made by engine N must keep coming out of engine N's code (the frozen-output
 /// goldens of WG-A5 pin it); a change of output bumps this number and the old code stays runnable.
-pub const ENGINE_VERSION: u32 = 1;
+/// (2: the generators call the deterministic `mc_jvm::det_math` instead of the platform libm, so a Windows client and a Linux server make the same terrain; some Studio-preset blocks moved by an ulp's worth.)
+pub const ENGINE_VERSION: u32 = 2;
 
 /// The folder inside a world.
 pub const FOLDER: &str = "worldgen";

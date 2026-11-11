@@ -12,6 +12,7 @@
 //!
 //! Existing chunks are never rewritten: their deep band comes from the pure deep generator when they load (the bedrock layer at y 0..4
 //! stays as it was), their high band is empty. A failure after step 2 removes the `worldgen/` folder again (the backup stays).
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

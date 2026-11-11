@@ -2,6 +2,7 @@
 //!
 //! `BiomeCache` only memoizes `getBiomes(chunk origin, 16, 16)`; layer results are independent of the queried window
 //! (see D22), so lookups compute the same values directly. Cache expiry (wall-clock based) never changes a value.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use crate::biome::{Biome, CustomBiomes};
 use crate::biome_layer::{Layer, WorldGeneratorType};

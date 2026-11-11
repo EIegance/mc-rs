@@ -6,6 +6,7 @@
 //! * A world **created** with the extension on gets the folder, with the chosen preset as version 0.
 //! * Chunks are stamped with the active version's hash and the engine version when they are generated; saved chunks keep their stamp
 //!   and are never regenerated, whatever the active version becomes.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use std::path::Path;
 use std::sync::Arc;

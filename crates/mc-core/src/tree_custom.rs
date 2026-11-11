@@ -9,6 +9,7 @@
 //! Notes on the places a parameter cannot be literal: the big oak is a fresh instance per tree (vanilla keeps one per biome and with it the
 //! first tree's height for good, a bug that stays with the vanilla `big_oak` entry); a custom leaf block other than 18 counts as leaves for
 //! the generator's own "may I grow through this" tests, a custom log other than 17 as a log.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 #![allow(clippy::int_plus_one, clippy::too_many_arguments, clippy::needless_range_loop, clippy::if_same_then_else)]
 
