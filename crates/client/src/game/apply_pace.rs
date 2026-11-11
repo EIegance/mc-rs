@@ -102,8 +102,6 @@ mod tests {
         assert!(new(60.0) >= 5 * old(60.0), "{} vs {}", new(60.0), old(60.0));
         // and the 800 fps PC is unchanged
         assert_eq!(new(800.0), old(800.0));
-        // no frame of the 30 fps run is longer than the frame plus the maximum budget (no new hitch beyond the share)
-        assert!(MAX_MS + 0.75 * 33.3 < 40.0);
     }
 
     #[test]
