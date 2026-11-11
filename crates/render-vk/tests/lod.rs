@@ -901,7 +901,7 @@ fn a_far_stone_field_is_not_flat_and_a_block_of_sixteen_pixels_is_point_sampled(
     let n = lumas.len() as f64;
     let mean = lumas.iter().sum::<f64>() / n;
     let std = (lumas.iter().map(|l| (l - mean) * (l - mean)).sum::<f64>() / n).sqrt();
-    assert!(std > 8.0, "the far ground is not flat: luminance std {std:.1}: {:?}", lumas.iter().map(|l| *l as i32).collect::<Vec<_>>());
+    assert!(std > 8.0, "the far ground is not flat: luminance std {std:.1}: {:?}", (H / 2 - 3..H / 2 + 3).flat_map(|y| (W / 2 - 3..W / 2 + 3).map(move |x| (x, y))).map(|(x, y)| px(&f, x, y)[..3].to_vec()).collect::<Vec<_>>());
     assert!(sr / n > 50.0 && sb / n > 50.0, "both colours of the tile are in the noise: r {:.0} b {:.0}", sr / n, sb / n);
 
     // near: a block is 16 pixels (the camera 5.4 blocks up), a texel one pixel (rate 1): tier A, the level-0 texels point sampled, no blended pixel
