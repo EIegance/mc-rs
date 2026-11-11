@@ -317,7 +317,7 @@ class JobEnv(unittest.TestCase):
 
     def test_test_job_caps_cargo_jobs_and_the_probe_counts_sccache(self):
         import inspect
-        self.assertIn("CARGO_BUILD_JOBS={JOB_JOBS}", inspect.getsource(remote.cmd_test))
+        self.assertIn("CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}", inspect.getsource(remote.cmd_test))
         self.assertIn("/tmp/mcwt-sccache", remote.PROBE_SH)
         self.assertEqual(remote.parse_dirs("DIR 5 /tmp/mcwt-sccache\nDIR 2 target-s-x"), {"/tmp/mcwt-sccache": 5120, "target-s-x": 2048})
 
@@ -381,6 +381,82 @@ class VmFetch(unittest.TestCase):
         self.assertIn(f"flock ~/mc-rs/.git/{remote.FETCH_LOCK} git fetch -q /tmp/mcrs-aws-x.bundle {spec}", cmd)
         self.assertTrue(cmd.endswith("&& rm -f /tmp/mcrs-aws-x.bundle"))
         self.assertLess(cmd.index("flock"), cmd.index("git fetch"))
+
+
+class LoadAware(unittest.TestCase):
+    """--vm auto ranks by queue and load (compute-efficiency.md item 1), the disk only gates."""
+    GOLD = ("gcp", "oracle")
+
+    def p(self, free_gb, jobs=0, load=0.0, cores=16, target=False, pending=0):
+        return {"free": free_gb * GB, "goldens": 544, "target": target, "jobs": jobs, "pending": pending, "load": load, "cores": cores}
+
+    def pick(self, probes, goldens=True):
+        return remote.choose_vm(probes, 10, goldens, candidates=("gcp", "oracle"), goldens_vms=self.GOLD)
+
+    def test_probe_script_reports_load_cores_and_testpar_jobs(self):
+        self.assertIn("/proc/loadavg", remote.PROBE_SH)
+        self.assertIn("nproc", remote.PROBE_SH)
+        self.assertIn("^python3 -I tools/scripts/testpar.py --root", remote.PROBE_SH)  # anchored: the bash -c wrapper does not count
+        self.assertEqual(remote.parse_load("GOLDENS 3\nLOAD 66.5 16 24\nDIR 1 x"), {"load": 66.5, "cores": 16, "tp": 24})
+        self.assertEqual(remote.parse_load("GOLDENS 3\nLOAD 1.0 0 0"), {"load": 1.0, "cores": 1, "tp": 0})
+        self.assertEqual(remote.parse_load("nothing"), {})
+        self.assertEqual(remote.parse_load("LOAD 1.0 16"), {})
+
+    def test_the_idle_vm_wins_over_the_one_with_more_free_disk(self):
+        vm, reason, _ = self.pick({"gcp": self.p(400, jobs=24, load=66), "oracle": self.p(100, jobs=1, load=0.3, cores=20)})
+        self.assertEqual((vm, reason), ("oracle", "least loaded"))
+
+    def test_load_breaks_a_tie_and_disk_breaks_the_last_tie(self):
+        self.assertEqual(self.pick({"gcp": self.p(400, load=30), "oracle": self.p(100, load=2, cores=20)})[0], "oracle")
+        self.assertEqual(self.pick({"gcp": self.p(400), "oracle": self.p(100, cores=16)})[:2], ("gcp", "most free space"))
+
+    def test_disk_is_a_gate_not_a_rank(self):
+        # the idle VM has no room for a new 75 GB target: the loaded one takes the job
+        self.assertEqual(self.pick({"gcp": self.p(400, jobs=24, load=66), "oracle": self.p(30)})[0], "gcp")
+        # a job whose dir is already there needs only its estimate
+        self.assertEqual(self.pick({"gcp": self.p(400, jobs=8), "oracle": self.p(30, target=True)})[0], "oracle")
+
+    def test_pending_bookings_count_as_queue(self):
+        self.assertEqual(self.pick({"gcp": self.p(400, jobs=1), "oracle": self.p(100, jobs=0, pending=3)})[0], "gcp")
+
+    def test_the_held_target_stays_unless_its_queue_is_much_longer(self):
+        def held(jobs):
+            return {"gcp": self.p(400, jobs=jobs, target=True), "oracle": self.p(100, jobs=1)}
+        self.assertEqual(self.pick(held(5))[:2], ("gcp", "holds this checkout's target dir"))  # 2.5 vs 0.5 jobs/slot: exactly 2 more
+        vm, _, notes = self.pick(held(6))  # 3.0 vs 0.5: more than 2 longer: move, say so
+        self.assertEqual(vm, "oracle")
+        self.assertTrue(any("moving" in n for n in notes), notes)
+
+    def test_a_dead_vm_leaves_the_other(self):
+        self.assertEqual(self.pick({"gcp": None, "oracle": self.p(100, jobs=9)})[0], "oracle")
+        self.assertIsNone(self.pick({"gcp": None, "oracle": None})[0])
+
+    def test_pending_jobs_window(self):
+        b = [{"vm": "a", "t": 990}, {"vm": "a", "t": 700}, {"vm": "b", "t": 990}, {"vm": "a", "t": 880}, "junk"]
+        self.assertEqual(remote.pending_jobs(b, "a", 950, 1000), 1)  # 880 is older than the probe by more than BOOKING_SEEN_S
+        self.assertEqual(remote.pending_jobs(b, "a", 1000, 1000), 1)  # 880 is 120 s before the probe: the probe saw it
+        self.assertEqual(remote.pending_jobs(b, "a", 1000, 1500), 0)  # all older than the booking TTL
+
+    def test_slot_and_job_constants_per_vm(self):
+        self.assertEqual((remote.vm_slots("gcp"), remote.vm_jobs("gcp")), (2, 8))
+        self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle")), (2, 10))
+        self.assertEqual((remote.vm_slots("aws"), remote.vm_jobs("aws")), (remote.DEFAULT_SLOTS, remote.DEFAULT_JOBS))
+        body = remote.clippy_body("s-agent-x", remote.clippy_passes(["mc-core"], True), remote.vm_jobs("oracle"))
+        self.assertIn("CARGO_BUILD_JOBS=10;", body)
+        self.assertIn("CARGO_BUILD_JOBS=8;", remote.clippy_body("s-agent-x", remote.clippy_passes(["mc-core"], True)))
+
+    def test_resolve_books_the_job_and_the_next_choice_sees_it(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        now = time.time()
+        table = {"gcp": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now},
+                 "oracle": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 1, "load": 0.5, "cores": 20, "probe_t": now}}
+        with mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
+                mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
+                mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
+            picks = [remote.resolve_vm("auto", f"s-agent-{i}", "test", 10, True) for i in range(4)]
+        # gcp 0 jobs, oracle 1: gcp, then (0.5 vs 0.5, load/core 0.03 vs 0.025) oracle, then gcp, oracle: the jobs alternate
+        self.assertEqual(picks, ["gcp", "oracle", "gcp", "oracle"])
 
 
 class VmAuto(unittest.TestCase):
@@ -507,11 +583,12 @@ class VmAuto(unittest.TestCase):
         now = time.time()
         booked = {"vm": "aws", "t": now - 100, "key": "s-agent-x:test", "gb": 70, "dirs": ["target-s-agent-x"]}
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
-        # 20 GB already written by the build: 50 GB still to come, so 130 GB free leaves 80 for a new 75 GB target
+        # 20 GB already written by the build: 50 GB still to come; the new target books 1.3 x the biggest agent dir there (26 GB),
+        # so it needs 31 GB: 130 - 50 = 80 free is enough, 80 - 50 = 30 is not
         with self.probes_for(130, 20, aws_dirs={"target-s-agent-x": 20 * GB}):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
-        with self.probes_for(120, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 120 - 50 = 70: refused
+        with self.probes_for(80, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 80 - 50 = 30 < 31: refused
             with self.assertRaises(SystemExit):
                 remote.resolve_vm("auto", "s-agent-y", "test", 10, True)
         # a booking whose dir never appeared lapses after RESERVE_TTL_S: the 70 GB stop counting
@@ -519,6 +596,22 @@ class VmAuto(unittest.TestCase):
         self.probe_file.write_text(json.dumps({"reserve": [stale]}), encoding="utf-8")
         with self.probes_for(90, 20):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
+
+    def test_booking_is_measured_from_the_vm_target_dirs(self):
+        with self.probes_for(300, 20, aws_dirs={"target-s-agent-big": 40 * GB, "target-s-agent-big-clippy": 90 * GB}):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
+        b = json.loads(self.probe_file.read_text(encoding="utf-8"))["reserve"][0]
+        self.assertEqual(b["gb"], 52)  # 1.3 x 40 GB: the clippy dir does not count
+        self.assertEqual(remote.new_target_gb("test", {}), 70)  # nothing to measure: the cold constant
+        self.assertEqual(remote.new_target_gb("test", {"target-s-agent-a": 2 * GB}), remote.MIN_TEST_TARGET_GB)
+        self.assertEqual(remote.new_target_gb("clippy", {"target-s-agent-a": 50 * GB}), 7)
+
+    def test_a_small_measured_booking_lets_a_small_vm_take_a_test_target(self):
+        # oracle 40 GB free: refused at the constant 70 GB, fine once the agent dirs there are small (debug 0 era)
+        probes = {"aws": None, "oracle": dict(self.pr(40, goldens=666), new_gb=15)}
+        self.assertEqual(remote.choose_vm(probes, 10, True, goldens_vms=("aws", "oracle"))[0], "oracle")
+        probes["oracle"]["new_gb"] = 70
+        self.assertIsNone(remote.choose_vm(probes, 10, True, goldens_vms=("aws", "oracle"))[0])
 
     def test_dry_run_books_nothing(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 60 * GB, "total": 0, "goldens": 544, "dirs": {}}):
