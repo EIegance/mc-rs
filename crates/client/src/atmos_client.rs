@@ -557,10 +557,6 @@ impl AtmosClient {
         self.deactivate();
     }
 
-    pub fn quality(&self) -> Quality {
-        self.sim.quality()
-    }
-
     pub fn stats(&self) -> mc_content::atmos::sim::Stats {
         self.sim.stats
     }
@@ -643,7 +639,7 @@ impl AtmosClient {
         let adapter = ClientAtmosWorld { w, light: input.light };
         let (cx, cy, cz) = (cam[0].floor() as i32, cam[1].floor() as i32, cam[2].floor() as i32);
         let weather = weather_of(w);
-        let time = w.day_time as i64;
+        let time = w.day_time;
         let biome_fog = w
             .band_id_at(cx, cy, cz)
             .and_then(mc_core::client_bands::get)
