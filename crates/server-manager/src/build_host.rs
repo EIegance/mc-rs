@@ -36,7 +36,11 @@ impl Read for DeadlineReader<'_> {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the request head took too long"));
         }
         self.stream.set_read_timeout(Some(left.min(READ_TIMEOUT)))?;
-        self.stream.read(buf)
+        // (a read that waits out its socket timeout is `WouldBlock` on Unix and `TimedOut` on Windows: both mean the same here)
+        self.stream.read(buf).map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => std::io::Error::new(std::io::ErrorKind::TimedOut, "the request head took too long"),
+            _ => e,
+        })
     }
 }
 
