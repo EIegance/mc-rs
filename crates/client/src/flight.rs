@@ -336,6 +336,11 @@ pub enum Stage {
     /// E2: the pose pass (compute, part matrices of the entity records), at the start of the frame.
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GPose,
+    /// CLIENT-PLAN-3 P-1: the gate's per-frame scans of the held and settling sections (`release_held` span), the integrate step's two scans of
+    /// every section (`integ_scan`), and the render thread's time writing section uploads into the staging buffer (`rt_stage_us`).
+    ReleaseHeld,
+    IntegScan,
+    RtStaging,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,
     /// The number of client ticks run in the frame.
@@ -347,7 +352,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "release_held", "integ_scan", "rt_stage_us", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -376,6 +381,8 @@ pub fn stage_of(name: &str) -> Option<Stage> {
         "particles" => Stage::Particles,
         "gui" => Stage::Gui,
         "swap" => Stage::Swap,
+        "release_held" => Stage::ReleaseHeld,
+        "integ_scan" => Stage::IntegScan,
         _ => return None,
     })
 }
@@ -1359,6 +1366,11 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::RtVkCmds as usize + 1], "gpu");
         assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
         assert_eq!(stage_of("mesh_upload"), None);
+        // (P-1)
+        assert_eq!(stage_of("release_held"), Some(Stage::ReleaseHeld));
+        assert_eq!(stage_of("integ_scan"), Some(Stage::IntegScan));
+        assert_eq!(STAGE_NAMES[Stage::RtStaging as usize], "rt_stage_us");
+        assert_eq!(STAGE_NAMES[Stage::GPose as usize + 1], "release_held");
         assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));
         assert_eq!(lap_stage("l_terrain"), None);
         assert_eq!(STAGE_NAMES[Stage::WHand as usize], "w_hand");

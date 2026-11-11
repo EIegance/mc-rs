@@ -2060,8 +2060,14 @@ impl Game {
             // (lean marking in a live world: the sections of columns outside the renderer's window wait until it holds them)
             let window = if self.remote.is_some() { self.renderer.window_chunks() } else { None };
             self.mesh.set_window(std::time::Instant::now(), window);
-            self.release_held(cam, frustum);
-            self.release_settled_sections();
+            // (P-1: the gate's per-frame scans, with what they hold)
+            crate::frame_log::span("release_held", || {
+                self.release_held(cam, frustum);
+                self.release_settled_sections();
+            });
+            crate::frame_log::count("#held", self.mesh.held_len() as u64);
+            crate::frame_log::count("#settle", self.mesh.settling_len() as u64);
+            crate::frame_log::count("#parked", self.mesh.parked_len() as u64);
         }
         #[cfg(not(feature = "perf-layer"))]
         let _ = (cam, frustum);
@@ -2193,21 +2199,69 @@ impl Game {
         let light = std::mem::take(&mut w.light_dirty);
         let chunks = w.chunk_map();
         let (smin, scount) = self.mesh.span();
-        let loaded = |x: i32, z: i32| render_world::column_air_mask(chunks, x, z, smin, scount);
         let lod_now = std::time::Instant::now();
-        for (x, y, z) in dirty {
-            if let Some(l) = self.lod.as_mut() {
-                l.block_changed(x, z, lod_now);
+        if crate::cp3_switch::off("notify") {
+            // (the notices one by one, as before NOTIFY-DEDUP; P-1 counts what the dedup would have skipped)
+            let loaded = |x: i32, z: i32| render_world::column_air_mask(chunks, x, z, smin, scount);
+            if crate::frame_log::enabled() && !(dirty.is_empty() && light.is_empty()) {
+                let mut boxes = std::collections::HashSet::new();
+                for &(x, y, z) in &dirty {
+                    boxes.insert((0u8, mesh_queue::MeshQueue::notice_key(x, y, z)));
+                }
+                for &(x, y, z) in &light {
+                    boxes.insert((1u8, mesh_queue::MeshQueue::notice_key(x, y, z)));
+                }
+                crate::frame_log::count("#block_cells", dirty.len() as u64);
+                crate::frame_log::count("#light_cells", light.len() as u64);
+                crate::frame_log::count("#mark_boxes", boxes.len() as u64);
             }
-            crate::mesh_order_log::changed(1, x, y, z);
-            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
+            for (x, y, z) in dirty {
+                if let Some(l) = self.lod.as_mut() {
+                    l.block_changed(x, z, lod_now);
+                }
+                crate::mesh_order_log::changed(1, x, y, z);
+                self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Block, &loaded);
+            }
+            for (x, y, z) in light {
+                if let Some(l) = self.lod.as_mut() {
+                    l.light_changed(x, z, lod_now);
+                }
+                crate::mesh_order_log::changed(2, x, y, z);
+                self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
+            }
+            return;
         }
-        for (x, y, z) in light {
-            if let Some(l) = self.lod.as_mut() {
-                l.light_changed(x, z, lod_now);
+        // NOTIFY-DEDUP: the world does not change in this call, so a column's air mask is asked once; a notice whose box (and column) an earlier one of
+        // the same cause made is skipped (`NoticeSet`); the distant terrain hears of a column once (its debounce takes the same instant either way)
+        let masks: std::cell::RefCell<mc_core::pos_hash::ChunkMap<Option<u64>>> = Default::default();
+        let loaded = |x: i32, z: i32| *masks.borrow_mut().entry((x, z)).or_insert_with(|| render_world::column_air_mask(chunks, x, z, smin, scount));
+        let mut lod_cols: mc_core::pos_hash::PosSet<(i32, i32)> = Default::default();
+        let (n_block, n_light) = (dirty.len() as u64, light.len() as u64);
+        let mut boxes = 0u64;
+        for (cause, cells) in [(crate::mesh_queue::Cause::Block, dirty), (crate::mesh_queue::Cause::Light, light)] {
+            let block = cause == crate::mesh_queue::Cause::Block;
+            let mut seen = mesh_queue::NoticeSet::default();
+            for (x, y, z) in cells {
+                if let Some(l) = self.lod.as_mut() {
+                    if lod_cols.insert((x >> 4, z >> 4)) {
+                        if block {
+                            l.block_changed(x, z, lod_now);
+                        } else {
+                            l.light_changed(x, z, lod_now);
+                        }
+                    }
+                }
+                crate::mesh_order_log::changed(if block { 1 } else { 2 }, x, y, z);
+                if seen.first(x, y, z) {
+                    self.mesh.notify_position_as(x, y, z, cause, &loaded);
+                }
             }
-            crate::mesh_order_log::changed(2, x, y, z);
-            self.mesh.notify_position_as(x, y, z, crate::mesh_queue::Cause::Light, &loaded);
+            boxes += seen.len() as u64;
+        }
+        if n_block + n_light > 0 {
+            crate::frame_log::count("#block_cells", n_block);
+            crate::frame_log::count("#light_cells", n_light);
+            crate::frame_log::count("#mark_boxes", boxes);
         }
     }
 
@@ -2390,6 +2444,14 @@ impl Game {
         crate::frame_log::count("#mq_dropped_settled", st.dropped_settled);
         crate::frame_log::count("#mq_parked", st.parked);
         crate::frame_log::count("#mq_unparked", st.unparked);
+        // (P-1: the mesh-ahead column snapshots of the frame)
+        #[cfg(feature = "perf-layer")]
+        if let Some(a) = self.mesh_ahead.as_mut() {
+            let (cols, kb, reused) = a.take_snap_figures();
+            crate::frame_log::count("#snap_copied", cols);
+            crate::frame_log::count("#snap_copied_kb", kb);
+            crate::frame_log::count("#snap_reused", reused);
+        }
     }
 
     /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
@@ -2482,7 +2544,13 @@ impl Game {
             // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
             if self.remote.is_some() {
                 if let Some(w) = self.world.as_mut() {
-                    w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16);
+                    crate::frame_log::span("integ_scan", || {
+                        if crate::cp3_switch::off("integ") {
+                            w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16)
+                        } else {
+                            w.render_section_bounds_fast(key.0 * 16, key.1 * 16, key.2 * 16)
+                        }
+                    });
                 }
             }
         }
@@ -2490,9 +2558,16 @@ impl Game {
         // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
         if self.remote.is_some() {
             if let Some(w) = self.world.as_mut() {
-                for (k, _) in &meshed {
-                    create_block_entities(w, *k);
-                }
+                crate::frame_log::span("integ_scan", || {
+                    let old = crate::cp3_switch::off("integ");
+                    for (k, _) in &meshed {
+                        if old {
+                            create_block_entities(w, *k);
+                        } else {
+                            w.touch_section_block_entities(k.0 * 16, k.1 * 16, k.2 * 16);
+                        }
+                    }
+                });
             }
         }
     }
