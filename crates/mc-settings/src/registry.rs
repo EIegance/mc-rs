@@ -560,7 +560,7 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .needs("emu_thread")
         .env(&["MC_GFX_VK_GPU_POSE"])
-        .hint("The matrices of a mob's model parts are worked out on the graphics card instead of the emulator thread; the picture is nearly the same.")
+        .hint("A mob's part matrices are made on the graphics card, not the emulator thread; the picture is nearly the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_dry_entities_sink", VulkanOptimisations, "Cheap Hidden Entities", "on", Live)
         .vk()
