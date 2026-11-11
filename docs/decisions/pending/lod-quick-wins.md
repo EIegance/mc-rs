@@ -52,3 +52,9 @@ Small independent items in the current LOD code, each about a builder-day. Not r
 ## Check intent (picture changes)
 11. `select.rs` 79: `focal_px` is fixed to 1080 px at 70 deg FOV. "Quality px" therefore ignores the real window height and FOV: at 4K a voxel spans
     twice the set pixels, and FOV changes are ignored. Pass the real focal length if the setting is meant in screen pixels. User decision.
+
+## Status (2026-11-10, branch worktree-agent-ad8f5901978b739e5)
+Done: 1 (mesh version = hash of own + 6 neighbour versions; a new section also re-requests its resident neighbours), 2 (renderer records dropped
+uploads; `LodTarget::take_failed` lets the view forget them as resident, node goes not-ready, next plan retries; no retry cap, replans at most once a
+second), 3 partly (budget counts only real uploads/removes; MAX_UPLOADS / MAX_UPLOAD_BYTES NOT raised: no hitch bench run), 4 (Vec with capacity,
+no bytemuck dependency). Left: 5 onward; `NodeSet::insert` failure (16384 nodes) still lets `column_ready` report covered.
