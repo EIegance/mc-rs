@@ -1902,7 +1902,7 @@ impl App {
                 let screen = self.stack.last().map_or("game", |s| s.type_name());
                 match input {
                     Input::Key { code, .. } => {
-                        flight::event("input", format_args!("key {code} screen={screen}"));
+                        flight::event("input", format_args!("{}", flight::key_line(code, screen)));
                         // F3 + R: the flight recorder (the key is not used by 1.6.4's F3 combinations)
                         if code == flight::key() && self.ctx.as_ref().is_some_and(|c| c.keys_down.contains(&keys::F3)) {
                             flight::request_capture();

@@ -678,7 +678,19 @@ pub(crate) fn redact_packet(id: u8, text: String) -> String {
     if id == 250 && text.contains(mc_voice::control::CHANNEL) {
         return String::from("(MCRS|Voice payload left out)");
     }
+    // 248: a frame of the voice fallback (the audio and the speaker's session): size only
+    if id == 248 {
+        return String::from("(voice frame left out)");
+    }
     text
+}
+
+/// The recorder's line of a key press: the keys typed into the Voice screen (a group's name and password) are not kept, only that a key was pressed.
+pub(crate) fn key_line(code: i32, screen: &str) -> String {
+    if screen == "VoiceScreen" {
+        return String::from("key (left out) screen=VoiceScreen");
+    }
+    format!("key {code} screen={screen}")
 }
 
 fn packet_text(dir: char, id: u8, size: usize, text: String) {
@@ -1303,6 +1315,14 @@ mod tests {
 
     /// The recorder is one global: the tests that start it run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn voice_frames_and_the_voice_screens_keys_are_not_recorded() {
+        assert_eq!(redact_packet(248, "VoiceFrame { pcm: [1, 2] }".into()), "(voice frame left out)");
+        assert_eq!(redact_packet(3, "chat".into()), "chat");
+        assert_eq!(key_line(30, "VoiceScreen"), "key (left out) screen=VoiceScreen");
+        assert_eq!(key_line(30, "game"), "key 30 screen=game");
+    }
 
     #[test]
     fn a_ring_keeps_the_newest_lines_in_order() {
