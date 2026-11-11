@@ -1828,6 +1828,24 @@ def world_bpglass():
 WORLDS["bpglass"] = (world_bpglass, (12, 4, 4))
 
 
+def world_bptex():
+    """The user's own textures (stained glass, panes, sponges; `tools/scripts/bp_tex_shots.py`): the 16 stained glass blocks (x 8..23, z 20) and the 16
+    stained panes (z 22) in front of a white wool backdrop (z 26), a dry sponge (x 14) and a wet one (x 16) at z 17, and a clear glass block beside them."""
+    w = World()
+    w.fill(4, 3, 14, 28, 3, 26, 1)
+    w.fill(6, 4, 26, 26, 8, 26, 35, 0)
+    for k in range(16):
+        w.set(8 + k, 5, 20, 201, k)
+        w.set(8 + k, 5, 22, 202, k)
+    w.set(14, 4, 17, 19, 0)
+    w.set(16, 4, 17, 19, 1)
+    w.set(18, 4, 17, 20)
+    return w
+
+
+WORLDS["bptex"] = (world_bptex, (16, 4, 4))
+
+
 def world_ctmedge():
     """CTM-EDGE (2026-11-06, `tools/scripts/ctm_edge_shots.py`): rows of 4 joined stained glass blocks on a dark spruce floor: white (x 10..13, z 10),
     light blue (x 10..13, z 13) and a 4 x 2 wall of white glass (x 10..13, y 4..5, z 16)."""
