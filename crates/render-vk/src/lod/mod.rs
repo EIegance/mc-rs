@@ -251,6 +251,22 @@ fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
     quads.iter().flat_map(|q| q.iter().flat_map(|w| w.to_le_bytes()))
 }
 
+/// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG=n` draws the distant terrain as a debug view (`lod.wgsl`: 1 level colour, 2 light only, 3 face id, 4 quad
+/// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 11 faces without sky light, 10 class and distance band for the metrics). Unset: 0, the normal picture.
+pub fn debug_view() -> u32 {
+    debug_cell().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Switches the debug view while the game runs (the shot script's `file@n.png`: a picture of the normal view and one of view n from the same run).
+pub fn set_debug_view(n: u32) {
+    debug_cell().store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn debug_cell() -> &'static std::sync::atomic::AtomicU32 {
+    static V: std::sync::OnceLock<std::sync::atomic::AtomicU32> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::sync::atomic::AtomicU32::new(std::env::var("MC_LOD_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)))
+}
+
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
 pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<u8> {
     uniform_bytes_ring(p, window, mask, false)
@@ -267,7 +283,8 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
         f(v);
     }
     // (radial fog, the opaque pass' alpha reference, the water's alpha, the layer)
-    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 0.75, if p.layer == 0 { 0.0 } else { 1.0 }] {
+    // (LK-1: the water's alpha is the texture's own, 0.70 in vanilla, from the texel near and from the tile's mean alpha far; it was scaled by 0.75 here)
+    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 1.0, if p.layer == 0 { 0.0 } else { 1.0 }] {
         f(v);
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
@@ -275,7 +292,7 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
         f(v);
     }
-    for v in [floor[0], floor[1], floor[2], 0] {
+    for v in [floor[0], floor[1], floor[2], debug_view() as i32] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
@@ -782,7 +799,7 @@ impl Inner {
         // (the viewport's negative height keeps GL's winding: counter-clockwise is front)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if layer == 0 { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);

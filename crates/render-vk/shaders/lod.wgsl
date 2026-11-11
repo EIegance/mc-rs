@@ -14,7 +14,7 @@ struct Frame {
     misc: vec4<f32>,
     // the camera's block position (floored, exact in f32 inside the world)
     cam: vec4<f32>,
-    // the same floored position as integers (the indirect path forms a section's offset in integers) and the camera's fraction
+    // the same floored position as integers (the indirect path forms a section's offset in integers); w: the debug view (LK-0, `MC_LOD_DEBUG`, 0 = none)
     cami: vec4<i32>,
     camf: vec4<f32>,
     // the cover window: the lowest chunk x and z, the edge in chunks, the ring flag
@@ -52,6 +52,8 @@ struct VsOut {
     @location(2) @interpolate(flat) face: u32,
     @location(3) fog_coord: f32,
     @location(4) cpos: vec2<f32>,
+    // the quad's size in blocks and the blocks a voxel spans (the level and the quad edges of the debug views)
+    @location(5) @interpolate(flat) qd: vec3<f32>,
 }
 
 @vertex
@@ -107,11 +109,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     }
     p[au] = p[au] + cu * w;
     p[av] = p[av] + cv * h;
-    // GP-1 R1: with the full detail ring on (win.w), a still water surface (mc-lod mesh.rs FLAG_WATER_TOP, level 0 only) lies 1/9 of a block below the top of
-    // its block, as vanilla's fluid renderer has it: the top face, and the top edge of the side faces
-    if (frame.win.w != 0 && (q.x & 0x10000000u) != 0u) {
+    // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
+    // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
+    // top edge of the side faces.
+    if ((q.x & 0x10000000u) != 0u) {
         if (face == 1u || (face >= 2u && cv > 0.5)) {
-            p[1] = p[1] - 0.11111111;
+            var drop = 0.11111111;
+            if (scale > 1.5) {
+                let m = q.y & 15u;
+                drop = 1.0 - select(f32(m), 16.0, m == 0u) / 16.0;
+            }
+            p[1] = p[1] - drop;
         }
     }
     let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;
@@ -123,6 +131,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     out.uvb = vec2<f32>(cu * w, cv * h) * scale;
     out.word1 = q.y;
     out.face = face;
+    out.qd = vec3<f32>(w * scale, h * scale, scale);
     if (frame.misc.x != 0.0) {
         out.fog_coord = length(eye.xyz);
     } else {
@@ -140,9 +149,30 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     return out;
 }
 
+fn shade_of(face: u32) -> f32 {
+    var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
+    return shade[face];
+}
+
 fn lm_color(light: u32) -> vec3<f32> {
     let px = frame.lightmap[light / 4u][light % 4u];
     return vec3<f32>(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
+}
+
+// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (none
+// yet: white), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
+// of the metrics (magenta-blue with the class and band in green).
+fn level_color(l: u32) -> vec3<f32> {
+    var c = array<vec3<f32>, 8>(
+        vec3<f32>(0.2, 0.8, 0.2), vec3<f32>(0.9, 0.9, 0.1), vec3<f32>(1.0, 0.5, 0.1), vec3<f32>(0.9, 0.1, 0.1),
+        vec3<f32>(0.8, 0.2, 0.8), vec3<f32>(0.2, 0.4, 1.0), vec3<f32>(0.1, 0.9, 0.9), vec3<f32>(1.0, 1.0, 1.0));
+    return c[min(l, 7u)];
+}
+
+fn face_color(f: u32) -> vec3<f32> {
+    var c = array<vec3<f32>, 6>(
+        vec3<f32>(0.4, 0.4, 0.4), vec3<f32>(0.2, 0.9, 0.2), vec3<f32>(0.9, 0.2, 0.2), vec3<f32>(0.2, 0.2, 0.9), vec3<f32>(0.9, 0.9, 0.2), vec3<f32>(0.2, 0.9, 0.9));
+    return c[f];
 }
 
 @fragment
@@ -166,6 +196,65 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let e = faces[state * 6u + in.face];
     let tile = tiles[e & 65535u];
     let kind = (e >> 16u) & 7u;
+    let dbg = u32(frame.cami.w);
+    if (dbg != 0u) {
+        let water_layer = frame.misc.w >= 0.5;
+        if (dbg == 8u && water_layer && in.face != 1u) {
+            discard;
+        }
+        if (dbg == 9u && water_layer && in.face == 1u) {
+            discard;
+        }
+        if (dbg == 1u) {
+            return vec4<f32>(level_color(u32(round(log2(in.qd.z)))) * shade_of(in.face), 1.0);
+        }
+        if (dbg == 2u) {
+            return vec4<f32>(lm_color(light) * shade_of(in.face), 1.0);
+        }
+        if (dbg == 3u) {
+            return vec4<f32>(face_color(in.face), 1.0);
+        }
+        if (dbg == 4u) {
+            let e2 = min(min(in.uvb.x, in.qd.x - in.uvb.x), min(in.uvb.y, in.qd.y - in.uvb.y));
+            let px = max(max(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)), 1e-6);
+            let on_edge = e2 < px;
+            return vec4<f32>(select(level_color(u32(round(log2(in.qd.z)))) * shade_of(in.face), vec3<f32>(0.0), on_edge), 1.0);
+        }
+        if (dbg == 5u) {
+            return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+        }
+        if (dbg == 6u) {
+            let v = u32(clamp(in.fog_coord, 0.0, 1023.0) * 64.0);
+            return vec4<f32>(f32(v >> 8u) / 255.0, f32(v & 255u) / 255.0, 0.0, 1.0);
+        }
+        if (dbg == 11u) {
+            // faces whose light has no sky (the face colour), the rest grey: the dark streaks of the first baseline
+            return vec4<f32>(select(vec3<f32>(0.5), face_color(in.face), (light >> 4u) == 0u), 1.0);
+        }
+        if (dbg == 12u) {
+            // the chunk grid (a checker of 16 x 16 block columns), faces without sky light red
+            let c = floor(in.cpos / 16.0);
+            let chk = f32((i32(c.x) + i32(c.y)) & 1);
+            return vec4<f32>(select(vec3<f32>(0.3 + 0.4 * chk) * shade_of(in.face), vec3<f32>(1.0, 0.0, 0.0), (light >> 4u) == 0u), 1.0);
+        }
+        if (dbg == 10u) {
+            var cls = 0u;
+            if (water_layer) {
+                cls = 2u;
+            } else if (kind == 2u || kind == 4u || kind == 5u || (tile.w & 1u) != 0u) {
+                cls = 1u;
+            }
+            var band = 3u;
+            if (in.fog_coord < 128.0) {
+                band = 0u;
+            } else if (in.fog_coord < 256.0) {
+                band = 1u;
+            } else if (in.fog_coord < 512.0) {
+                band = 2u;
+            }
+            return vec4<f32>(1.0, f32(20u * (cls * 4u + band)) / 255.0, 1.0, 1.0);
+        }
+    }
     let edge_texels = f32(tile.y & 65535u);
     let avg = unpack4x8unorm(tile.z);
     var col = avg;

@@ -127,7 +127,8 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
     let mut out: Option<Vec<Voxel>> = None;
     for half in 0..2usize {
         let Some(sec) = snap.sections.get(&(sy * 2 + half as i32)) else { continue };
-        let slab = out.get_or_insert_with(|| vec![0; SLAB_VOLUME]);
+        // (the half section without blocks, that is not in the snapshot, is air under the open sky: `voxel::OPEN_AIR`, with the column's biome)
+        let slab = out.get_or_insert_with(|| (0..SLAB_VOLUME).map(|i| voxel::pack(0, snap.biomes[i & 255], 0xF0)).collect());
         let base = half * 4096;
         for i in 0..4096usize {
             let id = sec.blocks.get(i).copied().unwrap_or(0) as u16 | (sec.add.as_deref().map_or(0, |a| nib(a, i)) as u16) << 8;
@@ -178,7 +179,7 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
     let mut commit = Commit::default();
     for (key, list) in parts {
         let old = store.get(key)?;
-        let mut dense = old.as_ref().map(Section::to_dense).unwrap_or_else(|| vec![0; SECTION_VOLUME]);
+        let mut dense = old.as_ref().map(Section::to_dense).unwrap_or_else(|| vec![voxel::OPEN_AIR; SECTION_VOLUME]);
         let mut stamp = 0;
         for &(ci, si) in &list {
             let c = &cols[ci];
@@ -189,7 +190,8 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
                     let dst = voxel::index(ox, y, oz + z);
                     match &c.slabs[si] {
                         Some(v) => dense[dst..dst + 16].copy_from_slice(&v[(y << 8) | (z << 4)..][..16]),
-                        None => dense[dst..dst + 16].fill(0),
+                        // (a chunk column with no block in this row: open air)
+                        None => dense[dst..dst + 16].fill(voxel::OPEN_AIR),
                     }
                 }
             }
@@ -257,6 +259,18 @@ mod tests {
 
     fn at(s: &Section, x: usize, y: usize, z: usize) -> Voxel {
         s.get(x, y, z)
+    }
+
+    #[test]
+    fn the_half_section_without_blocks_is_open_air_not_light_zero() {
+        // the floor reaches y = 39: row 1 (32..63) has blocks in its lower half section only; the upper half (48..63) is not in the snapshot
+        let mut c = floor_chunk(0, 0, 39);
+        c.biomes = vec![4; 256];
+        let col = voxelize_chunk(&mut c, 0, true, 1);
+        let row1 = col.slabs[1].as_ref().unwrap();
+        let air = row1[(20 << 8) | (5 << 4) | 3];
+        assert!(voxel::is_air(air) && voxel::sky_light(air) == 15, "y 52: {air:#x}");
+        assert_eq!(voxel::biome(air), 4, "the column's biome");
     }
 
     #[test]

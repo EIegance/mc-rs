@@ -62,11 +62,14 @@ fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
     }
 }
 
-/// The average colour of a sprite's first frame over its non-transparent pixels, `r | g << 8 | b << 16 | 255 << 24`, and whether it has holes.
+/// The average colour of a sprite's first frame over its pixels that are at least half opaque, `r | g << 8 | b << 16 | alpha << 24`, and whether it has
+/// holes. The alpha is the sprite's mean alpha over **all** its pixels (LK-1: water's is 0.70 and stays 0.70 when the shader goes from the texel to the
+/// average; it used to be 255 for every tile, which made far water more opaque and darker than the near one). A tile of opaque pixels is 255.
 fn average(argb: &[u32]) -> (u32, bool) {
-    let (mut r, mut g, mut b, mut n, mut holes) = (0u64, 0u64, 0u64, 0u64, false);
+    let (mut r, mut g, mut b, mut n, mut holes, mut alpha) = (0u64, 0u64, 0u64, 0u64, false, 0u64);
     for &p in argb {
         let a = p >> 24;
+        alpha += a as u64;
         if a < 128 {
             holes = true;
             continue;
@@ -79,7 +82,7 @@ fn average(argb: &[u32]) -> (u32, bool) {
     if n == 0 {
         return (0, true);
     }
-    ((r / n) as u32 | ((g / n) as u32) << 8 | ((b / n) as u32) << 16 | 255 << 24, holes)
+    ((r / n) as u32 | ((g / n) as u32) << 8 | ((b / n) as u32) << 16 | ((alpha / argb.len() as u64) as u32) << 24, holes)
 }
 
 /// The tables for an atlas and the colour maps. The most tiles are `render_vk::lod::MAX_TILES`; more sprites than that fall back to tile 0.
@@ -152,11 +155,30 @@ mod tests {
         assert_eq!(c & 255, 0x20, "red");
         assert_eq!((c >> 8) & 255, 0x30, "green");
         assert_eq!((c >> 16) & 255, 0x40, "blue");
-        assert_eq!(c >> 24, 255);
+        assert_eq!(c >> 24, 127, "the alpha is the mean over all pixels, holes included");
+        // water: 0.70 alpha everywhere stays 0.70, and it is not a hole
+        let (c, holes) = average(&[0xB210_2030; 16]);
+        assert!(!holes);
+        assert_eq!(c >> 24, 0xB2);
         let (c, holes) = average(&[0xFF00_0000; 4]);
         assert!(!holes);
         assert_eq!(c, 0xFF00_0000);
         assert_eq!(average(&[0; 3]), (0, true));
+    }
+
+    #[test]
+    fn water_looks_the_same_whatever_its_meta_so_the_fill_height_can_live_there() {
+        // LK-1: the mip stores a coarse water voxel's fill height (1..=16 sixteenths) in the meta nibble of its state
+        for id in [8, 9] {
+            let br = crate::backport_blocks::render(id).expect("water has a render row");
+            for face in 0..6 {
+                let s0 = br.sprite_index(face, 0);
+                assert_ne!(s0, 0);
+                for meta in 1..16 {
+                    assert_eq!(br.sprite_index(face, meta), s0, "water {id} face {face} meta {meta}");
+                }
+            }
+        }
     }
 
     #[test]
