@@ -6,8 +6,10 @@ Six land failures in one day were all things this catches: a clippy lint that on
 a test sample file that changed without the launcher test that also reads it, a real-clock test that was flaky on the
 loaded VM, a fixed port that clashed. It runs, on the work in this checkout (committed and uncommitted):
 
-  clippy   on a VM (`remote.py clippy`, --vm auto), the passes verify.py runs (verify.CLIPPY_PASSES: default features and the
-           perf-layer feature set mc-server/perf-layer + client/perf-layer + client/vulkan, both --all-targets);
+  clippy   on a VM (`remote.py clippy`, --vm auto). With --quick (the agents' check) ONE pass, the shipped feature set
+           (verify.PERF_FEATURES: mc-server/perf-layer + client/perf-layer + client/vulkan, --all-targets), over the touched
+           crates only (`-p NAME ...`). Without --quick, or with --full-clippy (land.py's check), the passes verify.py runs
+           (verify.CLIPPY_PASSES: default features and the perf-layer set, both over the whole workspace);
   tests    of the crates the branch touched (`git diff --name-only <merge-base with main>` plus untracked files, mapped to
            crates) AND of every crate that depends on them, and of every crate whose sources mention a changed non-source
            file (a changed crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). A root Cargo.toml,
@@ -39,7 +41,7 @@ Stamp: when the run passes on a clean, committed checkout it writes <reports>/pr
 dirty tree, a dry run or --no-remote). land.py skips its check when the merged tree has a stamp.
 
 Usage:
-  python -I tools/scripts/preland.py [--vm auto|azure|oracle|aws] [--base main] [--quick] [--dry-run] [--no-remote] [--keep]
+  python -I tools/scripts/preland.py [--vm auto|gcp|oracle] [--base main] [--quick [--full-clippy]] [--dry-run] [--no-remote] [--keep]
                                       [--crate NAME ...] [--profiles checked,release] [--local|--remote] [--deps]
   --vm           auto (default): each remote job goes to the VM with room (remote.py choose_vm); a VM name pins every job
   --quick        release profile only (a faster, weaker test pass; the land runs both)
@@ -360,6 +362,16 @@ def local_clippy_args(crates):
     return ["clippy", *sel, "--all-targets", *feats, "--target-dir", str(LOCAL_TARGET), "--", "-D", "warnings"]
 
 
+def remote_clippy_args(vm, p, quick, full_clippy=False):
+    """The `remote.py clippy` arguments of VM mode. --quick (an agent's check): ONE pass, the shipped feature set (perf layer,
+    --all-targets), over the touched crates only (`-p NAME ...`; the whole workspace when a root Cargo.toml / toolchain change
+    selects it). Without --quick, or with `full_clippy` (land.py's check): verify.py's two workspace passes."""
+    if not quick or full_clippy:
+        return ["clippy", "--vm", vm]
+    crates = local_crates(p, False)
+    return ["clippy", "--vm", vm, "--one-pass", *[x for c in (crates or []) for x in ("-p", c)]]
+
+
 def local_test_cmd(p, crates, profiles):
     """The testpar command line of PC mode's test pass (the crates of `local_crates`)."""
     return [sys.executable, "-I", str(SCRIPTS / "testpar.py"), "--root", str(ROOT), "--target-dir", str(LOCAL_TARGET), "--nice",
@@ -597,6 +609,7 @@ def main(argv):
     ap.add_argument("--vm", default="auto", help="auto (the VM with room per job) or a VM name for every job")
     ap.add_argument("--base", default="main")
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--full-clippy", action="store_true", help="VM mode with --quick: verify's two workspace clippy passes (land.py's check)")
     ap.add_argument("--profiles", default="checked,release")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-remote", action="store_true")
@@ -653,7 +666,7 @@ def main(argv):
                 print("[preland] tests: " + " ".join(local_test_cmd(p, lcrates, profiles)))
         elif p["rust"] and not a.no_remote:
             print(f"[preland] clippy on --vm {a.vm}:")
-            remote_plan(["clippy", "--vm", a.vm])
+            remote_plan(remote_clippy_args(a.vm, p, a.quick, a.full_clippy))
             for gold, crates in jobs:
                 print(f"[preland] tests on --vm {a.vm} ({'goldens' if gold else '--no-goldens'}):")
                 remote_plan(["test", "--vm", a.vm, *([] if gold else ["--no-goldens"]), "--", *test_args(p, profiles, crates)])
@@ -663,7 +676,7 @@ def main(argv):
     clippy_log = REPORTS / f"preland-{tag}-clippy.log"
     procs, logs = {}, {}  # job key -> Popen / log path
     if p["rust"] and not a.no_remote and not local:
-        procs["clippy"], logs["clippy"] = start_remote(["clippy", "--vm", a.vm], clippy_log), clippy_log
+        procs["clippy"], logs["clippy"] = start_remote(remote_clippy_args(a.vm, p, a.quick, a.full_clippy), clippy_log), clippy_log
         # each test job starts once the previous job has synced: two syncs of one checkout at once would race on the bundle
         wait_for(clippy_log, " job ", 180)
         for gold, crates in jobs:

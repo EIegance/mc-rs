@@ -938,6 +938,8 @@ impl Inner {
     /// waited for, and the frame resumes with `LOAD` ops.
     pub(super) fn read_pixels(&mut self, rect: (i32, i32, i32, i32), bytes_per_pixel: usize, out: &mut [u8], row_bytes: usize) {
         self.flush_batches();
+        // (E2: this submits the frame so far)
+        self.pose_dispatch();
         let (x, y, w, h) = rect;
         let Inner { gpu, frame, renderer, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {

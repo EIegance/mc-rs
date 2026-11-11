@@ -198,6 +198,8 @@ struct Inner {
     serial: u64,
     resident_quads: u64,
     dropped: u64,
+    /// Keys of the uploads that were dropped, until the view takes them ([`LodRenderer::take_failed_uploads`]).
+    failed: Vec<u64>,
     order: Vec<DrawItem>,
     /// The GPU-driven pass' objects (None: the device cannot, or it failed to start).
     gpu: Option<gpu::Gpu>,
@@ -247,8 +249,29 @@ pub struct LodRenderer {
     inner: Mutex<Inner>,
 }
 
-fn bytes_of(quads: &[[u32; 2]]) -> impl Iterator<Item = u8> + '_ {
-    quads.iter().flat_map(|q| q.iter().flat_map(|w| w.to_le_bytes()))
+fn bytes_of(quads: &[[u32; 2]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(quads.len() * QUAD_BYTES);
+    for q in quads {
+        out.extend_from_slice(&q[0].to_le_bytes());
+        out.extend_from_slice(&q[1].to_le_bytes());
+    }
+    out
+}
+
+/// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG=n` draws the distant terrain as a debug view (`lod.wgsl`: 1 level colour, 2 light only, 3 face id, 4 quad
+/// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 11 faces without sky light, 10 class and distance band for the metrics). Unset: 0, the normal picture.
+pub fn debug_view() -> u32 {
+    debug_cell().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Switches the debug view while the game runs (the shot script's `file@n.png`: a picture of the normal view and one of view n from the same run).
+pub fn set_debug_view(n: u32) {
+    debug_cell().store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn debug_cell() -> &'static std::sync::atomic::AtomicU32 {
+    static V: std::sync::OnceLock<std::sync::atomic::AtomicU32> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::sync::atomic::AtomicU32::new(std::env::var("MC_LOD_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)))
 }
 
 /// The per-pass uniform block (`lod.wgsl` `Frame`), for the tests and `record`.
@@ -267,7 +290,8 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
         f(v);
     }
     // (radial fog, the opaque pass' alpha reference, the water's alpha, the layer)
-    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 0.75, if p.layer == 0 { 0.0 } else { 1.0 }] {
+    // (LK-1: the water's alpha is the texture's own, 0.70 in vanilla, from the texel near and from the tile's mean alpha far; it was scaled by 0.75 here)
+    for v in [if p.fog.radial { 1.0 } else { 0.0 }, 0.1, 1.0, if p.layer == 0 { 0.0 } else { 1.0 }] {
         f(v);
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
@@ -275,7 +299,7 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
         f(v);
     }
-    for v in [floor[0], floor[1], floor[2], 0] {
+    for v in [floor[0], floor[1], floor[2], debug_view() as i32] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
@@ -364,6 +388,7 @@ impl LodRenderer {
             serial: 0,
             resident_quads: 0,
             dropped: 0,
+            failed: Vec::new(),
             order: Vec::new(),
             gpu_on: gpu.is_some(),
             face_cull: std::env::var("MC_LOD_NO_FACECULL").map_or(true, |v| v != "1"),
@@ -421,6 +446,11 @@ impl LodRenderer {
 
     pub fn remove(&self, key: u64) {
         self.lock().remove(key);
+    }
+
+    /// The keys of the uploads dropped since the last call (no slot, no arena room, a write error): those sections are not resident.
+    pub fn take_failed_uploads(&self) -> Vec<u64> {
+        std::mem::take(&mut self.lock().failed)
     }
 
     /// The hierarchy walk (`Selection::enabled`): from now on only the sections of the nodes it keeps are drawn. The view calls it with each plan.
@@ -709,12 +739,14 @@ impl Inner {
             }
             None => {
                 self.dropped += 1;
+                self.failed.push(key);
                 return false;
             }
         };
         let Some(sp) = self.alloc_part(0, solid.len() as u32) else {
             self.free_slots.push(slot);
             self.dropped += 1;
+            self.failed.push(key);
             return false;
         };
         let Some(wp) = self.alloc_part(1, water.len() as u32) else {
@@ -723,13 +755,14 @@ impl Inner {
             }
             self.free_slots.push(slot);
             self.dropped += 1;
+            self.failed.push(key);
             return false;
         };
         for (l, (part, quads)) in [(sp, &solid[..]), (wp, water)].into_iter().enumerate() {
             if part.count == 0 {
                 continue;
             }
-            let bytes: Vec<u8> = bytes_of(quads).collect();
+            let bytes = bytes_of(quads);
             if let Err(e) = self.layers[l].arenas[part.arena as usize].buf.write(part.first as u64 * QUAD_BYTES as u64, &bytes) {
                 eprintln!("[render-vk] lod: a section could not be written: {e}");
                 for (k, p) in [sp, wp].into_iter().enumerate() {
@@ -739,6 +772,7 @@ impl Inner {
                 }
                 self.free_slots.push(slot);
                 self.dropped += 1;
+                self.failed.push(key);
                 return false;
             }
         }
@@ -782,7 +816,7 @@ impl Inner {
         // (the viewport's negative height keeps GL's winding: counter-clockwise is front)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if layer == 0 { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
@@ -1232,7 +1266,7 @@ mod tests {
     #[test]
     fn the_quad_bytes_are_little_endian_words() {
         let q = [[1u32, 2], [0x0403_0201, 5]];
-        let b: Vec<u8> = bytes_of(&q).collect();
+        let b = bytes_of(&q);
         assert_eq!(b.len(), 16);
         assert_eq!(&b[8..12], &[1, 2, 3, 4]);
     }

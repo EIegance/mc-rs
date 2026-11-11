@@ -113,6 +113,11 @@ impl ToServer {
         v
     }
 
+    /// Whether the payload is a `Want` (by its two header bytes; it may still not decode): the server counts these before decoding one.
+    pub fn is_want(d: &[u8]) -> bool {
+        d.len() >= 2 && d[0] == VERSION && d[1] == K_WANT
+    }
+
     pub fn decode(d: &[u8]) -> Option<ToServer> {
         if d.len() < 2 || d[0] != VERSION {
             return None;

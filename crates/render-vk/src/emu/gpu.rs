@@ -32,6 +32,8 @@ pub struct SlotRings {
     pub inst: Ring,
     /// The indirect draw commands of the bindless entity batches (N1c).
     pub indirect: Ring,
+    /// The pose tape of the frame, read by the expand pass (E2).
+    pub pose: Ring,
 }
 
 /// Something retired while frames that may still use it are in flight.
@@ -165,6 +167,7 @@ impl Gpu {
                 staging: Ring::new("emulator staging", vk::BufferUsageFlags::TRANSFER_SRC, 4 << 20),
                 inst: Ring::new("emulator entity instances", vk::BufferUsageFlags::STORAGE_BUFFER, 1 << 20),
                 indirect: Ring::new("emulator entity draws", vk::BufferUsageFlags::INDIRECT_BUFFER, 64 << 10),
+                pose: Ring::new("emulator pose tape", vk::BufferUsageFlags::STORAGE_BUFFER, 256 << 10),
             })
             .collect();
         let mut gpu = Gpu {
@@ -686,6 +689,7 @@ impl Gpu {
             s.staging.destroy(&self.device);
             s.inst.destroy(&self.device);
             s.indirect.destroy(&self.device);
+            s.pose.destroy(&self.device);
         }
         self.quad_ib.destroy(&self.device);
         for m in self.cloud_meshes.iter_mut().filter_map(Option::as_mut) {

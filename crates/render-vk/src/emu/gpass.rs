@@ -28,12 +28,14 @@ pub enum Pass {
     Entities,
     /// The particle pass.
     Particles,
+    /// E2's pose pass (the part matrices of the entity records, a compute dispatch at the start of the frame).
+    Pose,
 }
 
 /// The number of [`Pass`]es.
-pub const PASSES: usize = 5;
+pub const PASSES: usize = 6;
 /// The names the flight recorder's columns use (`g_<name>`).
-pub const NAMES: [&str; PASSES] = ["terrain", "lod", "water", "ent", "part"];
+pub const NAMES: [&str; PASSES] = ["terrain", "lod", "water", "ent", "part", "pose"];
 
 const RING: usize = 8;
 /// Stamps a frame can hold (a begin and an end per pass; the entity batches are the many).

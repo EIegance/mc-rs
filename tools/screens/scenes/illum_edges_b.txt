@@ -1,0 +1,18 @@
+# ILLUM-EDGES: an Illumination III helmet's cone (probe) lighting the rough walls of the dark cave of `sg_cave`, the camera turned to yaw 40 (the frames a, b, c
+# are the same view turned 20 degrees at a time). `rustonly=1`: no original to compare with.
+golden=sg_cave
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_DYN_PROBE=cone:3
+seed=5
+x=-8.5
+y=22.62
+z=-200.5
+yaw=40
+pitch=10
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0

@@ -1,0 +1,17 @@
+# ILLUM-EDGES: the cost scene, an Illumination III cone (probe) over the open village of seed 60 (many lit pixels), for the GPU timer A/B. `rustonly=1`.
+golden=sg_village
+rustonly=1
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_DYN_PROBE=cone:3
+seed=60
+x=179.5
+y=71.62
+z=0.5
+yaw=30
+pitch=25
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.viewDistance=0

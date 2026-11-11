@@ -90,6 +90,13 @@ pub fn level_for_distance(d: f64, focal_px: f64, quality_px: f64) -> u8 {
     }
 }
 
+/// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG_LEVEL=n` raises the finest drawn level to at least `n` (a level sweep: every level can be put
+/// next to the real chunks for a comparison). Unset or 0: the selection is exactly the distance rule.
+pub fn debug_min_level() -> u8 {
+    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_DEBUG_LEVEL").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(crate::MAX_LEVEL))
+}
+
 fn inside(r: (i64, i64, i64, i64), c: (i64, i64, i64, i64)) -> bool {
     r.0 >= c.0 && r.1 >= c.1 && r.2 <= c.2 && r.3 <= c.3
 }
@@ -118,7 +125,7 @@ fn walk(n: Node, p: &SelectParams, out: &mut Vec<Node>) {
     if p.cover.is_some_and(|c| inside(n.rect(), c)) {
         return;
     }
-    if n.level == 0 || n.level <= level_for_distance(d, p.focal_px, p.quality_px) {
+    if n.level == 0 || n.level <= level_for_distance(d, p.focal_px, p.quality_px).max(debug_min_level()) {
         out.push(n);
         return;
     }

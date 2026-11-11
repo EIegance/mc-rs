@@ -5,6 +5,7 @@ message, remote listing parse) and oracle.py's drop of a matching rerun golden. 
 Run: python -I tools/scripts/test_remote.py
 """
 import doctest
+import io
 import json
 import os
 import sys
@@ -54,9 +55,10 @@ class Deletable(unittest.TestCase):
         got = remote.pick_deletable([
             entry("target0", 31, 12), entry("target1", 30, 18),  # exactly 30 min is not idle for more than 30
             entry("target2", 90, 15, True),  # a process uses it
-            entry("target-s-agent-ab", 121, 26), entry("target-s-agent-cd", 119, 26),
+            entry("target-s-agent-ab", 31, 26), entry("target-s-agent-cd", 29, 26),  # agent dirs: idle over 30 min
             entry("s-agent-ab", 500, 1), entry("target-verify", 9999, 36), entry("target-s-mc", 9999, 26)])
         self.assertEqual([d["name"] for d in got], ["target-s-agent-ab", "target0", "s-agent-ab"])
+        self.assertEqual(remote.GC_MIN_IDLE_MIN, 30)
 
     def test_listing_roundtrip(self):
         free, entries = remote.parse_listing("DF /dev/sda1 250 240 10 97% /\nDIR target1 45 1048576 0\nDIR target2 99 1024 1\nnoise\n")
@@ -283,8 +285,41 @@ class JobEnv(unittest.TestCase):
     def test_clippy_runs_verifys_passes_in_its_own_snapshot(self):
         import inspect
         src = inspect.getsource(remote.cmd_clippy)
-        self.assertIn("verify.CLIPPY_PASSES", src)
+        self.assertIn("clippy_passes(", src)
         self.assertIn('name + "-lint"', src)
+        self.assertIn("verify.CLIPPY_PASSES", inspect.getsource(remote.clippy_passes))
+        self.assertEqual([a for _, a, _ in remote.clippy_passes()], [a for _, a, _ in remote.verify.CLIPPY_PASSES])
+
+    def test_one_pass_is_the_perf_feature_set_over_the_touched_crates(self):
+        (label, args, suffix), = remote.clippy_passes(["client", "mc-core"], True)
+        self.assertEqual(suffix, "clippy-perf")
+        self.assertEqual(args[:5], ("-p", "client", "-p", "mc-core", "--all-targets"))
+        feats = [args[i + 1] for i, x in enumerate(args) if x == "--features"]
+        self.assertEqual(feats, [f for f in remote.verify.PERF_FEATURES if f.split("/")[0] in ("client", "mc-core")])
+        (_, args, _), = remote.clippy_passes([], True)  # no crate named: the workspace, every perf feature
+        self.assertEqual(args[:2], ("--workspace", "--all-targets"))
+        self.assertEqual([args[i + 1] for i, x in enumerate(args) if x == "--features"], list(remote.verify.PERF_FEATURES))
+
+    def test_clippy_job_is_locked_and_capped_to_eight_jobs(self):
+        body = remote.clippy_body("s-agent-x", remote.clippy_passes(["mc-core"], True))
+        self.assertIn("flock -w 7200 -E 99 /tmp/mcwt-locks/heavy-clippy.lock bash -c", body)
+        self.assertIn("CARGO_BUILD_JOBS=8", body)
+        self.assertIn("target-s-agent-x-clippy-perf", body)
+        self.assertEqual(body.count("clippy -p mc-core"), 1)
+        two = remote.clippy_body("s-agent-x", remote.clippy_passes())
+        self.assertIn('target-s-agent-x-clippy"', two)  # the two workspace passes: unchanged dirs
+        self.assertIn("target-s-agent-x-clippy-perf", two)
+
+    def test_package_needs_one_pass(self):
+        import argparse
+        with self.assertRaises(SystemExit):
+            remote.cmd_clippy(argparse.Namespace(package=["mc-core"], one_pass=False))
+
+    def test_test_job_caps_cargo_jobs_and_the_probe_counts_sccache(self):
+        import inspect
+        self.assertIn("CARGO_BUILD_JOBS={JOB_JOBS}", inspect.getsource(remote.cmd_test))
+        self.assertIn("/tmp/mcwt-sccache", remote.PROBE_SH)
+        self.assertEqual(remote.parse_dirs("DIR 5 /tmp/mcwt-sccache\nDIR 2 target-s-x"), {"/tmp/mcwt-sccache": 5120, "target-s-x": 2048})
 
 
 class JobIds(unittest.TestCase):
@@ -379,7 +414,7 @@ class VmAuto(unittest.TestCase):
         self.assertTrue(any(n.startswith("oracle:") and "out" in n and "goldens" in n for n in notes), notes)
 
     def test_golden_free_job_prefers_oracle(self):
-        probes = {"aws": self.pr(300), "oracle": self.pr(60, goldens=544)}
+        probes = {"aws": self.pr(300), "oracle": self.pr(100, goldens=544)}
         self.assertEqual(remote.choose_vm(probes, 10, False)[0], "oracle")
 
     def test_checkout_stays_where_its_target_dir_is(self):
@@ -398,7 +433,7 @@ class VmAuto(unittest.TestCase):
         self.assertIsNone(remote.choose_vm({"aws": self.pr(5), "oracle": None}, 10, False)[0])
 
     def test_unreachable_vm_is_skipped_and_noted(self):
-        vm, _, notes = remote.choose_vm({"aws": None, "oracle": self.pr(60, goldens=544)}, 10, False)
+        vm, _, notes = remote.choose_vm({"aws": None, "oracle": self.pr(100, goldens=544)}, 10, False)
         self.assertEqual(vm, "oracle")
         self.assertIn("aws: does not answer", notes)
 
@@ -417,9 +452,9 @@ class VmAuto(unittest.TestCase):
         self.assertEqual(remote.new_target_verdict(40 * GB, True), (True, ""))
         ok, text = remote.new_target_verdict(20 * GB, False)
         self.assertFalse(ok)
-        self.assertIn("needs 37 GB", text)
+        self.assertIn("needs 75 GB", text)
         self.assertTrue(remote.new_target_verdict(20 * GB, False, "test", force=True)[0])
-        self.assertTrue(remote.new_target_verdict(37 * GB, False)[0])
+        self.assertTrue(remote.new_target_verdict(75 * GB, False)[0])
 
     def test_probe_is_cached_for_the_ttl(self):
         out = f"GOLDENS 666\nFilesystem 1-blocks Used Available Use% Mounted on\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\n".encode()
@@ -449,20 +484,20 @@ class VmAuto(unittest.TestCase):
                 mock.patch.object(remote, "probe_vm", return_value={"free": 10 * GB, "total": 0, "goldens": 0, "dirs": {}}):
             with self.assertRaises(SystemExit) as cm:
                 remote.resolve_vm("oracle", "s-agent-x", "test", 10, True, False, False)
-            self.assertIn("needs 37 GB", str(cm.exception))
+            self.assertIn("needs 75 GB", str(cm.exception))
             self.assertEqual(remote.resolve_vm("oracle", "s-agent-x", "test", 10, True, True, False), "oracle")
 
     def test_auto_books_a_new_target_and_the_booking_is_seen_by_the_next_choice(self):
-        with self.probes_for(40, 20):
+        with self.probes_for(90, 20):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
             self.assertTrue(self.probe_file.exists())
-            # aws: 40 - 32 booked = 8 GB free after bookings, under the 37 GB a new test target needs: no VM qualifies
+            # aws: 90 - 70 booked = 20 GB free after bookings, under the 75 GB a new test target needs: no VM qualifies
             with self.assertRaises(SystemExit) as cm:
                 remote.resolve_vm("auto", "s-agent-y", "test", 10, True)
             self.assertIn("no VM qualifies", str(cm.exception))
 
     def test_one_checkout_books_once_per_kind_and_VM(self):
-        with self.probes_for(40, 20):
+        with self.probes_for(90, 20):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
             # tests-plain of the same preland run: its checkout's booking is on aws, so aws is held for it and nothing stacks
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, False), "aws")
@@ -470,19 +505,19 @@ class VmAuto(unittest.TestCase):
 
     def test_booking_shrinks_as_the_dir_fills_and_unseen_ones_lapse(self):
         now = time.time()
-        booked = {"vm": "aws", "t": now - 100, "key": "s-agent-x:test", "gb": 32, "dirs": ["target-s-agent-x"]}
+        booked = {"vm": "aws", "t": now - 100, "key": "s-agent-x:test", "gb": 70, "dirs": ["target-s-agent-x"]}
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
-        # 20 GB already written by the build: 12 GB still to come, so 63 GB free leaves 51 for a new 37 GB target
-        with self.probes_for(63, 20, aws_dirs={"target-s-agent-x": 20 * GB}):
+        # 20 GB already written by the build: 50 GB still to come, so 130 GB free leaves 80 for a new 75 GB target
+        with self.probes_for(130, 20, aws_dirs={"target-s-agent-x": 20 * GB}):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
-        with self.probes_for(40, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 40 - 12 = 28: refused
+        with self.probes_for(120, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 120 - 50 = 70: refused
             with self.assertRaises(SystemExit):
                 remote.resolve_vm("auto", "s-agent-y", "test", 10, True)
-        # a booking whose dir never appeared lapses after RESERVE_TTL_S: the 32 GB stop counting
+        # a booking whose dir never appeared lapses after RESERVE_TTL_S: the 70 GB stop counting
         stale = dict(booked, t=now - remote.RESERVE_TTL_S - 100)
         self.probe_file.write_text(json.dumps({"reserve": [stale]}), encoding="utf-8")
-        with self.probes_for(40, 20):
+        with self.probes_for(90, 20):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
 
     def test_dry_run_books_nothing(self):
@@ -575,7 +610,7 @@ class BranchDirsAndGc(unittest.TestCase):
 
     def test_gc_skips_live_busy_recent_protected_and_non_agent_dirs(self):
         entries = [gc_entry("s-agent-old", 900, 20), gc_entry("target-s-agent-old", 900, 30), gc_entry("s-agent-live", 900, 20),
-                   gc_entry("s-agent-busy", 900, 20, True), gc_entry("s-agent-new", 60, 20), gc_entry("s-agent-ov", 900, 20),
+                   gc_entry("s-agent-busy", 900, 20, True), gc_entry("s-agent-new", 20, 20), gc_entry("s-agent-ov", 900, 20),
                    gc_entry("target0", 900, 20)]
         plan = remote.gc_plan(entries, 10 * remote.GB, {"live"}, {"s-agent-ov"}, target=200 * remote.GB)
         self.assertEqual(plan, [("s-agent-old", 20 * remote.GB), ("target-s-agent-old", 30 * remote.GB)])
@@ -586,9 +621,73 @@ class BranchDirsAndGc(unittest.TestCase):
                          ["s-agent-b", "s-agent-c"])
         self.assertEqual(remote.gc_plan(entries, 130 * remote.GB, set(), target=120 * remote.GB), [])  # enough free already
 
-    def test_gc_needs_six_idle_hours(self):
-        self.assertEqual(remote.gc_plan([gc_entry("s-agent-x", 359, 5)], 0, set()), [])
-        self.assertEqual([n for n, _ in remote.gc_plan([gc_entry("s-agent-x", 360, 5)], 0, set())], ["s-agent-x"])
+    def test_gc_needs_thirty_idle_minutes(self):
+        self.assertEqual(remote.gc_plan([gc_entry("s-agent-x", 29, 5)], 0, set()), [])
+        self.assertEqual([n for n, _ in remote.gc_plan([gc_entry("s-agent-x", 30, 5)], 0, set())], ["s-agent-x"])
+
+    def test_guard_numbers_2026_11_10(self):
+        self.assertEqual((remote.NEW_TARGET_GB["test"], remote.GC_TRIGGER_GB, remote.GC_TARGET_GB), (70, 150, 220))
+
+
+class SummaryMode(unittest.TestCase):
+    """--summary (2026-11-10): the full log goes to a file, only failures and result lines are printed."""
+    LOG = (
+        "   Compiling mc-core v0.1.0\nwarning: unused import\n"
+        "running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\n"
+        "failures:\n\n---- b stdout ----\nthread 'b' panicked at src/x.rs:1:1:\nboom\n\nfailures:\n    b\n\n"
+        "test result: FAILED. 2 passed; 1 failed; 0 ignored\n"
+        "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+        "[remote] gcp job x (abc)\n")
+
+    def run_filter(self, text, chunk=7):
+        f = remote.SummaryFilter()
+        out = []
+        for i in range(0, len(text), chunk):  # arbitrary chunk boundaries: partial lines must be carried
+            out += f.feed(text[i:i + chunk])
+        out += f.feed("", final=True)
+        return out, f
+
+    def test_drops_progress_and_ok_lines_keeps_the_failure(self):
+        out, _ = self.run_filter(self.LOG)
+        joined = "\n".join(out)
+        self.assertNotIn("Compiling", joined)
+        self.assertNotIn("test a ... ok", joined)
+        self.assertNotIn("0 passed", joined)
+        for want in ("test b ... FAILED", "---- b stdout ----", "boom", "test result: FAILED. 2 passed", "[remote] gcp job x"):
+            self.assertIn(want, joined)
+
+    def test_clean_run_is_a_few_lines(self):
+        log = "".join(f"test t{i} ... ok\n" for i in range(500)) + "test result: ok. 500 passed; 0 failed\n"
+        out, _ = self.run_filter(log, chunk=1000)
+        self.assertEqual(out, ["test result: ok. 500 passed; 0 failed"])
+
+    def test_compiler_error_has_context(self):
+        log = "error[E0425]: cannot find value\n" + "".join(f"  line {i}\n" for i in range(1000))
+        out, _ = self.run_filter(log, chunk=4096)
+        self.assertEqual(out[0], "error[E0425]: cannot find value")
+        self.assertEqual(len(out), 1 + remote.SUMMARY_CONTEXT)
+
+    def test_follow_writes_the_full_log_and_prints_the_summary(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        reply = b"0\n" + self.LOG.encode()
+        buf = io.StringIO()
+        with mock.patch.object(remote, "SUMMARY", True), mock.patch.object(remote, "REPORTS", Path(td.name)), \
+                mock.patch.object(remote, "ssh", return_value=(0, reply, b"")), mock.patch("sys.stdout", buf):
+            rc = remote.follow("gcp", "job-1")
+        self.assertEqual(rc, 0)
+        self.assertEqual((Path(td.name) / "job-1.log").read_text(), self.LOG)
+        out = buf.getvalue()
+        self.assertIn("job-1.log", out)
+        self.assertIn("boom", out)
+        self.assertNotIn("Compiling", out)
+
+    def test_main_strips_the_flag(self):
+        with mock.patch.object(remote, "cmd_status", return_value=0) as st, mock.patch.dict(os.environ, {"MCR_SUMMARY": ""}):
+            remote.main(["status", "--summary"])
+            self.assertTrue(remote.SUMMARY)
+        remote.SUMMARY = False
+        self.assertTrue(st.called)
 
 
 if __name__ == "__main__":

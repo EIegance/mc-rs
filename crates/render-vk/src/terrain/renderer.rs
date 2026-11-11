@@ -1134,11 +1134,13 @@ impl Inner {
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
         let (atlas_sampler, anisotropy) = make_atlas_sampler(&dev, filter)?;
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
-        // SHINE: the mask: nearest up close (the texel's edge is the pixel art's), linear between the levels, clamped
+        // SHINE: the mask: nearest inside a level (up close the texel's edge is the pixel art's; and a linear minification filter read the texels of the
+        // NEIGHBOURING sprite at a tile's edge: a white line along the edge of a redstone ore at a distance), linear between the levels, clamped. A texel of
+        // a level (at most 8 x 8 atlas texels, `glowed` reads up to level 3) lies inside one tile, so the mask never leaves the sprite.
         let emis_sampler = {
             let info = vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::NEAREST)
-                .min_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::NEAREST)
                 .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
                 .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                 .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
@@ -2438,13 +2440,30 @@ impl Inner {
         let palette = self.palette;
         // (the solid quads' pass has its own fragment entry point while a section fades: the dither's `discard` would cost the other its early-Z)
         let fade_solid = variant == VARIANT_SOLID && self.fade_seconds > 0.0;
-        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 }, format, target.samples.as_raw(), a2c);
+        // (ILLUM-EDGES: a frame with dynamic lights draws with the lit entry points, which carry the position and the light mask to the fragment shader; a frame
+        // without lights keeps the plain ones and pays nothing for them)
+        let lit = self.dyn_lights.is_some();
+        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 } | if lit { 0x20 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if fade_solid { c"fs_solid_fade" } else if variant == VARIANT_SOLID { c"fs_solid" } else if a2c { c"fs_ms" } else { c"fs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(match (palette, lit) {
+                (true, true) => c"vs_pal_l",
+                (true, false) => c"vs_pal",
+                (false, true) => c"vs_main_l",
+                (false, false) => c"vs_main",
+            }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(match (fade_solid, variant == VARIANT_SOLID, a2c, lit) {
+                (true, _, _, false) => c"fs_solid_fade",
+                (true, _, _, true) => c"fs_solid_fade_l",
+                (false, true, _, false) => c"fs_solid",
+                (false, true, _, true) => c"fs_solid_l",
+                (false, false, true, false) => c"fs_ms",
+                (false, false, true, true) => c"fs_ms_l",
+                (false, false, false, false) => c"fs_main",
+                (false, false, false, true) => c"fs_main_l",
+            }),
         ];
         let bindings = gpu::vertex_bindings(palette);
         let attributes = if palette { gpu::palette_vertex_attributes() } else { gpu::vertex_attributes() };

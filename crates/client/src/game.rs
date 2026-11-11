@@ -3586,6 +3586,10 @@ impl Game {
         }
         // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
         let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
+            Some(dl::Probe::Cone(level)) => {
+                let (yaw, pitch) = self.view_angles();
+                dl::cone_source(level, [cam.0, cam.1, cam.2], yaw, pitch).into_iter().collect()
+            }
             Some(p) => dl::probe_sources(p, cam),
             None => {
                 let mut all = if mode == dl::Mode::Off { Vec::new() } else { dl::scale_strength(self.dyn_light_sources(mode, cam, partial), dl::strength()) };

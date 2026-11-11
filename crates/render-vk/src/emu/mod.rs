@@ -259,7 +259,10 @@ impl Inner {
             s.staging.reset();
             s.inst.reset();
             s.indirect.reset();
+            s.pose.reset();
         }
+        self.pose_begin_frame(ctx.slot);
+        let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(b) = gpu.bindless.as_mut() {
             b.begin_frame(ctx.slot);
         }
@@ -278,6 +281,8 @@ impl Inner {
         // (a world that was not closed is closed here: the picture must reach the frame's image)
         self.world_close();
         self.flush_batches();
+        // (E2: the part matrices of the frame's tagged records, before the frame's command buffers are submitted)
+        self.pose_dispatch();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
         }

@@ -1,0 +1,51 @@
+{
+  "id": "falling_leaves",
+  "title": "Falling leaves",
+  "description": "Leaves drifting down from under the tree tops, in the biome's foliage colour.",
+  "emitters": {
+    "falling_leaves_leaf": {
+      "name": "Leaf",
+      "sprite": "vanilla:0",
+      "size": [
+        0.1,
+        0.2
+      ],
+      "tint": "biome_foliage",
+      "lifetime": [
+        80,
+        160
+      ],
+      "fade_out": 15,
+      "rate": 12.0,
+      "area": "leaves",
+      "radius": 14.0,
+      "velocity": [
+        [
+          -0.01,
+          -0.03,
+          -0.01
+        ],
+        [
+          0.01,
+          -0.015,
+          0.01
+        ]
+      ],
+      "gravity": 0.0004,
+      "wind": 1.0,
+      "turbulence": {
+        "strength": 0.02,
+        "scale": 3.0,
+        "speed": 2.0
+      },
+      "spin": 8.0,
+      "collide": "die"
+    }
+  },
+  "profile": {
+    "name": "Falling leaves",
+    "emitters": [
+      "falling_leaves_leaf"
+    ]
+  }
+}

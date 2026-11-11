@@ -137,6 +137,8 @@ pub enum Probe {
     Far,
     /// `n` level 14 lights on a ring of 4 blocks round the camera.
     Near(u32),
+    /// An Illumination cone of that level (1..=3) at the camera along its view, as a helmet makes (`MC_GFX_DYN_PROBE=cone:<level>`, the screenshot scenes of ILLUM-EDGES).
+    Cone(i32),
 }
 
 static PROBE: AtomicU8 = AtomicU8::new(0);
@@ -148,6 +150,8 @@ pub fn force_probe(p: Option<Probe>) {
         None => (0, 0),
         Some(Probe::Far) => (1, 0),
         Some(Probe::Near(n)) => (2, n.min(32) as u8),
+        // (the cone probe is the environment's only)
+        Some(Probe::Cone(_)) => (0, 0),
     };
     PROBE_N.store(n, Ordering::Relaxed);
     PROBE.store(code, Ordering::Relaxed);
@@ -169,6 +173,9 @@ fn env_probe() -> Option<Probe> {
         let v = v.trim().to_ascii_lowercase();
         if v == "far" {
             return Some(Probe::Far);
+        }
+        if let Some(l) = v.strip_prefix("cone:") {
+            return l.parse().ok().filter(|l| (1..=3).contains(l)).map(Probe::Cone);
         }
         let n: u32 = v.strip_prefix("near:")?.parse().ok().filter(|n| (1..=32).contains(n))?;
         Some(Probe::Near(n))
@@ -378,6 +385,8 @@ pub fn select(mut sources: Vec<Source>, cam: (f64, f64, f64), far: f64, max: usi
 pub fn probe_sources(p: Probe, cam: (f64, f64, f64)) -> Vec<Source> {
     match p {
         Probe::Far => vec![Source::point([cam.0 + 1.0e6, 64.0, cam.2], 15.0)],
+        // (the cone needs the view's angles: the game makes it, `Game::update_dyn_lights`)
+        Probe::Cone(_) => Vec::new(),
         Probe::Near(n) => (0..n)
             .map(|i| {
                 let a = f64::from(i) / f64::from(n.max(1)) * std::f64::consts::TAU;

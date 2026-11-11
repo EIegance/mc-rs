@@ -9,6 +9,7 @@
 //! | `manifest.json` | manifest | 64 KiB |
 //! | `worldgen/config.json`, `worldgen/biomes.json` | world gen (the `.mcwg` content) | 8 MiB, 1 MiB |
 //! | `entities/<name>.json`, `spawns.json`, `loot/<name>.json`, `structures/<name>.json` / `.schematic`, `textures/entity/<name>.png` | the later slices' types (ST-4..6): checked as JSON / PNG and kept as they are | per entry, see [`classify`] |
+//! | `particles/<name>.json`, `atmosphere/<name>.json`, `textures/particle/<name>.png` | biome atmosphere (ATM-1, [`crate::atmos`]) | 32 KiB, 64 KiB, 64 KiB |
 //! | `preview.png` | preview | 4 MiB |
 //!
 //! Anything else is an **unknown section**: kept (a newer pack from a newer game still travels through this one unchanged) and reported as a
@@ -63,6 +64,12 @@ pub enum Section {
     Loot,
     Structures,
     Textures,
+    /// `particles/<name>.json`: one particle emitter (ATM-1).
+    Particles,
+    /// `atmosphere/<name>.json`: a profile of biomes, emitters and fog (ATM-1).
+    Atmosphere,
+    /// `textures/particle/<name>.png`: a strip of square particle frames (ATM-1).
+    ParticleTextures,
     Preview,
     /// Not an entry of this version: kept and warned about.
     Unknown,
@@ -78,6 +85,9 @@ impl Section {
             Section::Loot => "loot",
             Section::Structures => "structures",
             Section::Textures => "textures",
+            Section::Particles => "particles",
+            Section::Atmosphere => "atmosphere",
+            Section::ParticleTextures => "particle textures",
             Section::Preview => "preview",
             Section::Unknown => "unknown",
         }
@@ -85,7 +95,7 @@ impl Section {
 
     /// Whether a client draws or must know it before the world shows (a publish marks these "pending restart", PLAN section 1).
     pub fn client_facing(self) -> bool {
-        matches!(self, Section::Entities | Section::Textures)
+        matches!(self, Section::Entities | Section::Textures | Section::Particles | Section::Atmosphere | Section::ParticleTextures)
     }
 }
 
@@ -153,6 +163,18 @@ pub fn classify(name: &str) -> (Section, u64) {
             } else if let Some(r) = name.strip_prefix("textures/entity/") {
                 if item(r, ".png") {
                     return (Section::Textures, 1 << 20);
+                }
+            } else if let Some(r) = name.strip_prefix("textures/particle/") {
+                if item(r, ".png") {
+                    return (Section::ParticleTextures, crate::atmos::MAX_STRIP_BYTES);
+                }
+            } else if let Some(r) = name.strip_prefix("particles/") {
+                if item(r, ".json") {
+                    return (Section::Particles, crate::atmos::def::MAX_EMITTER_JSON as u64);
+                }
+            } else if let Some(r) = name.strip_prefix("atmosphere/") {
+                if item(r, ".json") {
+                    return (Section::Atmosphere, crate::atmos::def::MAX_PROFILE_JSON as u64);
                 }
             }
             UNKNOWN
@@ -282,6 +304,10 @@ pub struct Summary {
     pub loot: usize,
     pub structures: usize,
     pub textures: usize,
+    /// Particle emitters (`particles/`).
+    pub particles: usize,
+    /// Atmosphere profiles (`atmosphere/`).
+    pub atmospheres: usize,
     pub unknown: usize,
 }
 
@@ -307,6 +333,12 @@ impl Summary {
         }
         if self.textures > 0 {
             parts.push(n(self.textures, "texture", "textures"));
+        }
+        if self.particles > 0 {
+            parts.push(n(self.particles, "particle emitter", "particle emitters"));
+        }
+        if self.atmospheres > 0 {
+            parts.push(n(self.atmospheres, "atmosphere", "atmospheres"));
         }
         if self.unknown > 0 {
             parts.push(n(self.unknown, "unknown file", "unknown files"));
@@ -435,6 +467,8 @@ impl ContentPack {
                 (Section::Loot, _) => s.loot += 1,
                 (Section::Structures, _) if name.ends_with(".json") => s.structures += 1,
                 (Section::Textures, _) => s.textures += 1,
+                (Section::Particles, _) => s.particles += 1,
+                (Section::Atmosphere, _) => s.atmospheres += 1,
                 (Section::Unknown, _) => s.unknown += 1,
                 _ => {}
             }
@@ -567,7 +601,7 @@ pub fn read(bytes: &[u8]) -> Result<ContentPack, PackError> {
 
     let mut warnings = Vec::new();
     let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let (mut total, mut textures) = (0u64, 0u64);
+    let (mut total, mut textures, mut particle_textures) = (0u64, 0u64, 0u64);
     let names: Vec<String> = index.keys().filter(|n| n.as_str() != MANIFEST).cloned().collect();
     for name in names {
         let (section, limit) = classify(&name);
@@ -583,6 +617,12 @@ pub fn read(bytes: &[u8]) -> Result<ContentPack, PackError> {
             textures += data.len() as u64;
             if textures > MAX_TEXTURE_BYTES {
                 return Err(PackError::TooBig(format!("the textures are over {MAX_TEXTURE_BYTES} bytes")));
+            }
+        }
+        if section == Section::ParticleTextures {
+            particle_textures += data.len() as u64;
+            if particle_textures > crate::atmos::MAX_TEXTURE_BYTES {
+                return Err(PackError::TooBig(format!("the particle textures are over {} bytes", crate::atmos::MAX_TEXTURE_BYTES)));
             }
         }
         check_entry(&name, section, &data)?;
@@ -621,6 +661,10 @@ pub fn read(bytes: &[u8]) -> Result<ContentPack, PackError> {
                 warnings.push(format!("the stamp \"{}\" is not in the pack or in this game's stamp library: the carvers that use it make nothing (export the pack again)", r.name));
             }
         }
+    }
+    if entries.keys().any(|n| matches!(classify(n).0, Section::Particles | Section::Atmosphere)) {
+        // a wrong emitter or profile does not refuse the pack (the rest is used); the person is told which entry and why
+        warnings.extend(crate::atmos::read_entries(&entries).problems);
     }
     if let Some(png) = entries.get(PREVIEW) {
         wg::check_png(png).map_err(|e| PackError::Entry(PREVIEW.into(), e.to_string().trim_start_matches("preview.png: ").to_string()))?;
@@ -748,6 +792,13 @@ fn check_entry(name: &str, section: Section, data: &[u8]) -> Result<(), PackErro
                 return Err(bad("must be a JSON object".into()));
             }
         }
+        Section::Particles | Section::Atmosphere => {
+            let v: Value = serde_json::from_slice(data).map_err(|e| bad(format!("not valid JSON: {e}")))?;
+            if !v.is_object() {
+                return Err(bad("must be a JSON object".into()));
+            }
+        }
+        Section::ParticleTextures => crate::atmos::check_texture_entry(data).map_err(bad)?,
         Section::Textures => {
             const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
             if data.len() < 33 || data[..8] != SIG || &data[12..16] != b"IHDR" {
