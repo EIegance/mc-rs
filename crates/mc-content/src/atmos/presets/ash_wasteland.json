@@ -1,0 +1,90 @@
+{
+  "id": "ash_wasteland",
+  "title": "Ash wasteland",
+  "description": "Grey flakes falling on the wind and a low brown haze.",
+  "emitters": {
+    "ash_flakes": {
+      "name": "Ash flakes",
+      "sprite": "vanilla:0",
+      "size": [
+        0.06,
+        0.14
+      ],
+      "color_over_life": [
+        {
+          "t": 0.0,
+          "color": [
+            0.55,
+            0.55,
+            0.55,
+            0.9
+          ]
+        },
+        {
+          "t": 1.0,
+          "color": [
+            0.3,
+            0.3,
+            0.3,
+            0.0
+          ]
+        }
+      ],
+      "lifetime": [
+        120,
+        260
+      ],
+      "fade_out": 20,
+      "rate": 60.0,
+      "area": "sky",
+      "radius": 20.0,
+      "height": 14.0,
+      "velocity": [
+        [
+          -0.01,
+          -0.03,
+          -0.01
+        ],
+        [
+          0.01,
+          -0.015,
+          0.01
+        ]
+      ],
+      "gravity": 0.0005,
+      "wind": 1.0,
+      "turbulence": {
+        "strength": 0.015,
+        "scale": 6.0,
+        "speed": 1.0
+      },
+      "spin": 6.0,
+      "collide": "die"
+    }
+  },
+  "profile": {
+    "name": "Ash wasteland",
+    "emitters": [
+      "ash_flakes"
+    ],
+    "fog": {
+      "color": [
+        0.35,
+        0.3,
+        0.27
+      ],
+      "density": 0.012,
+      "base_y": 64.0,
+      "falloff": 0.04,
+      "start": 8.0,
+      "noise": {
+        "amount": 0.25,
+        "scale": 24.0,
+        "speed": 0.5,
+        "wind": 0.5
+      },
+      "sky_tint": 0.4,
+      "max_opacity": 0.75
+    }
+  }
+}
