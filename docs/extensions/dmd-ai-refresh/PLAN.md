@@ -133,3 +133,11 @@ touch DMD state but not the same files (mobs.rs vs old_ai.rs) and can run in par
 - **D3** Enderman blink next to a hidden player: **on from level 40** / vanilla teleports only.
 - **D4** Diagonal path moves (modern, smoother routes, up to 2x neighbours per node): **later, only if the AI-8 bench has room** / now.
 - **D5** Skeleton strafing: **from level 20** / from level 0 / off.
+
+## User decisions (2026-11-11)
+
+- D1: refresh from level 0 with DMD on.
+- D2: creeper fuse through walls: off.
+- D3: enderman: vanilla teleport rules only (approach and wait at the opening).
+- D4: not asked; recommendation stands.
+- D5: skeleton strafing from level 20.
