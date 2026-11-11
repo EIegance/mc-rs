@@ -59,7 +59,7 @@ impl Net {
     }
 
     /// Runs `f` on the player's current menu and acts on what it asked for, in order.
-    fn with_menu<R>(&mut self, world: &mut World, idx: usize, f: impl FnOnce(&mut Menu) -> R) -> R {
+    pub(crate) fn with_menu<R>(&mut self, world: &mut World, idx: usize, f: impl FnOnce(&mut Menu) -> R) -> R {
         self.with_menu_of(world, idx, false, f)
     }
 

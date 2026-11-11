@@ -6,12 +6,12 @@ It works on **vanilla 1.6.4 servers** using only the window click packets a vani
 optionally do the same sort in one step (`MCRS|Sort`). Everything is set in game: a settings page and a layout editor
 screen. No file needs editing.
 
-Status: design only. Slices are in section 15, the queue rows in `docs/QUEUE.md` (EXT-SORT).
+Status: built (section 17). Slices are in section 15, the queue rows in `docs/QUEUE.md` (EXT-SORT).
 
 Contents: 1 principles, 2 features vs Inventory-Sorter, 3 item model and sort order, 4 best-item ranking, 5 player
 layouts (templates), 6 container layouts, 7 the click planner (with proofs), 8 the executor and the vanilla protocol,
 9 the Rust server path, 10 triggers and modifiers, 11 settings rows, 12 editor screens (mockups), 13 persistence, 14 tests,
-15 slices, 16 open questions.
+15 slices, 16 decisions, 17 status.
 
 ---
 
@@ -494,7 +494,7 @@ path) instead. The client applies nothing itself: the 103s arrive before Done.
 
 Server setting: `sort-assist` (dedicated `server.properties`, Server Manager row on the Server page; the integrated
 server enables it). Default **on**: it acts only on a Rust client's request and gives exactly the layout the clicks
-would give (open question 16.3).
+would give (decision 16.3).
 
 ---
 
@@ -878,14 +878,24 @@ Every slice: work in a worktree (`python -I tools/scripts/worktree.py link`, `gi
 
 ---
 
-## 16. Open questions for the user
+## 16. Decisions (the user accepted every recommendation, 2026-11-11)
 
-1. **Default key R** (no 1.6.4 binding, Inventory Tweaks' key), or **unbound** until the player sets one? R is
-   proposed. An unused R changes nothing, but a player who presses R by habit gets a sort.
-2. **Middle-click**: off by default (it is vanilla's pick-item click), on as an option. Should it be on by default for
-   players coming from Inventory Tweaks?
-3. **`sort-assist` default on** on Rust servers (no effect on vanilla clients, same result as clicks), or off like the
-   other server extensions?
-4. **Group regions**: one region per `group` (23 groups) is proposed. Should food and brewing (or the four building
-   groups) share a region in small containers?
-5. **Save Worn Tools threshold**: 5 % of durability, at least 2 uses. Is that right, or should it be a slider?
+1. **Sort key R.** The default key is R (Inventory Tweaks' key; no 1.6.4 binding). It acts only while the master toggle `inv_sort`
+   (off by default, user 2026-10-25) is on, after vanilla's own keys.
+2. **Middle-click sort: off by default**, available as the option `inv_sort_middle` (it is vanilla's pick-item click).
+3. **`sort-assist` (server): ON by default** on Rust servers. It acts only on a Rust client's request on `MCRS|Sort`, gives the layout the
+   clicks would give, and a vanilla client or server never sees a byte of it. Dedicated: `sort-assist` in `server.properties` (Server page of
+   the Server Manager, restart); the integrated server always runs it. (The 2026-10-25 note that sorting is client side only is superseded:
+   EXT-SORT-8 is built, the click path stays the fallback.)
+4. **Group regions:** one region per `group` (the 23 groups of the table), no shared regions for food / brewing or the building groups.
+5. **Save Worn Tools:** 5 % of durability and at least 2 uses, fixed (no slider).
+
+---
+
+## 17. Status of the slices
+
+Slices 1 to 7 and 9 are landed (see QUEUE). Slice 8 (`MCRS|Sort`, section 9) is built: `mc_core::inv_sort::assist` (entries, hash, the
+conservation check), `mc_net::sort_channel` (codec), `mc-server/src/sort_net.rs`, the client's Apply path in `inv_sort/executor.rs`
+(state Applying; Refused or 40 silent ticks fall back to clicks; "not allowed" / "not conserved" switch the path off for the connection) and
+the registry row `sort-assist`. The Apply names the section's slots, a hash of what the client saw and per slot the source stack and count;
+`mc_net` COMPAT went to 28. The client lists the channel only while Inventory Sorting is on at login.

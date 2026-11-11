@@ -7,7 +7,7 @@ use mc_core::inv_sort::{
     deposit_with, layout_container, merged_multiset, quick_stack, resolve, restock, section_stacks, DepositMode, FreeHotbar, Grid, Layout, Options, Order, RankOptions, SlotState,
 };
 use mc_core::item::ItemStack;
-use mc_core::menu::{MenuKind, PlayerMenu};
+use mc_core::menu::PlayerMenu;
 
 /// What a plan works on: the window, its section (window slot ids) and the layout wanted (`target[i]` for `section[i]`).
 #[derive(Clone, Debug)]
@@ -19,17 +19,9 @@ pub struct Goal {
 
 /// The container part of an open window that may be sorted (design 6.1: chests, ender chest, minecart chest, dispenser and dropper, hopper
 /// and hopper minecart, a donkey's or mule's chest; never a furnace, brewing stand, anvil, beacon, table, trade or crafting table): the window
-/// slot ids and the grid of the layouts.
+/// slot ids and the grid of the layouts. (The list is `mc_core::inv_sort::assist::container_section`: the server checks the same one.)
 pub fn container_section(menu: &PlayerMenu) -> Option<(Vec<usize>, Grid)> {
-    match &menu.kind {
-        MenuKind::Chest(_) | MenuKind::EnderChest(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Cart(..) => {
-            let n = menu.grid.len();
-            Grid::for_slots(n).map(|g| ((0..n).collect(), g))
-        }
-        // (slots 0 and 1 are the saddle and the armour: never moved)
-        MenuKind::Horse(c) if c.chest && menu.grid.len() == 17 => Some(((2..17).collect(), Grid::new(5, 3))),
-        _ => None,
-    }
+    mc_core::inv_sort::assist::container_section(menu)
 }
 
 /// The player's own part of a window: the 27 slots of the main inventory (the hotbar is left as it is until the slot rules of EXT-SORT-5).

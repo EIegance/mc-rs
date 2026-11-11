@@ -282,6 +282,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.sort_assist = s.sort_assist;
         net.chunk_send_rate = mc_server::chunk_send_rate_for(s.chunk_send_rate);
         // (HZ-2: Auto paces by the client's acks; a dedicated server's links are capped in raw bytes a tick)
         net.chunk_send_auto = mc_server::chunk_send_auto_for(s.chunk_send_rate);

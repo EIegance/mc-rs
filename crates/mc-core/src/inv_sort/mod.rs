@@ -13,10 +13,12 @@
 //! * [`deposit`]: the target of the Deposit bind (EXT-SORT-9): the player's items into an open container.
 //! * [`remember`]: remembered chest layouts (EXT-SORT-7, Ctrl+R) and the `chest` lines of the file.
 //! * [`quick`]: Quick Stack and Restock (EXT-SORT-7, Shift+R).
+//! * [`assist`]: the `MCRS|Sort` one-step path (EXT-SORT-8): entries, hash and the server's conservation check.
 //!
 //! Nothing here sends a click or touches a vanilla code path: it is display / arrangement logic only.
 
 pub mod assign;
+pub mod assist;
 pub mod deposit;
 pub mod groups_table;
 pub mod key;

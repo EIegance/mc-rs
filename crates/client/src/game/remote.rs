@@ -2250,6 +2250,20 @@ impl Game {
                     crate::item_render::set_rework_tooltips(true);
                 }
             }
+            // the sorting one-step path (EXT-SORT-8): the server's Hello turns it on for this connection, Done / Refused answer an Apply
+            Event::Sort(m) => {
+                use mc_net::sort_channel::ToClient;
+                let mut p = self.player.borrow_mut();
+                match m {
+                    ToClient::Hello { version, flags } => {
+                        if version == mc_net::sort_channel::VERSION {
+                            p.sort.set_assist(flags);
+                        }
+                    }
+                    ToClient::Done { txn } => p.sort.observe(crate::inv_sort::Obs::SortDone { txn }),
+                    ToClient::Refused { txn, reason } => p.sort.observe(crate::inv_sort::Obs::SortRefused { txn, reason }),
+                }
+            }
             Event::Skin { name, rgba } => {
                 let mut inbox = ctx.skin_inbox.borrow_mut();
                 // (a server could send without end; the inbox is emptied by every texture bind)
