@@ -20,7 +20,7 @@ fn float(min: f64, max: f64) -> ExtKind {
 
 /// Every key of the file, in the order the file lists them (grouped by section).
 pub fn keys() -> Vec<ExtKey> {
-    let mut v: Vec<ExtKey> = Vec::with_capacity(162);
+    let mut v: Vec<ExtKey> = Vec::with_capacity(163);
     let mut add = |section: &str, key: &str, kind: ExtKind, default: &str, help: &[&str]| v.push(ExtKey::new(section, key, kind, default, help));
     add("Jobs and beds", "jobs.claim-interval", int(1, 24000), "100", &["Ticks between the workstation searches of a jobless villager (staggered by entity id).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Jobs and beds", "jobs.search-radius", int(8, 128), "48", &["Horizontal blocks around a villager in which it looks for a workstation.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -127,6 +127,7 @@ pub fn keys() -> Vec<ExtKey> {
     add("Economy and prices", "size.cap", float(0.0, 10.0), "0.5", &["Most the village size can raise prices.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.min", float(0.01, 10.0), "0.7", &["Lowest price multiplier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.max", float(0.01, 10.0), "1.65", &["Highest price multiplier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Economy and prices", "price.stranger-fee", float(0.0, 10.0), "0.5", &["Extra price (0.5 is +50 %) that a player who is not a member of the village pays; a village without a Ledger treats everyone as a stranger.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.level-factor-4", float(0.01, 100.0), "1.5", &["Price factor of Expert sell offers.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.level-factor-5", float(0.01, 100.0), "2.5", &["Price factor of Master sell offers.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.block-threshold", int(9, 1000), "64", &["Emerald price above which emerald blocks are used.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -223,7 +224,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 162);
+        assert_eq!(keys.len(), 163);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

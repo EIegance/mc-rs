@@ -81,7 +81,7 @@ impl Prof {
             Prof::Leatherworker => CAULDRON,
             Prof::Mason => ids::STONECUTTER,
             Prof::Guard => ids::GUARD_POST,
-            Prof::Consul => ids::TOWN_HALL,
+            Prof::Consul => ids::LEDGER,
         })
     }
 
@@ -301,10 +301,25 @@ pub struct VoxVillage {
     pub mourning: Vec<Mourning>,
     pub last_day: i64,
     pub last_cycle: i32,
-    /// The village's name (empty: unnamed), shown on entering, in the Consul UI and on maps (plan section 6).
+    /// The village's name (empty: unnamed), shown on entering, in the Ledger UI and on maps (plan section 6).
     pub name: String,
-    /// The player names that may edit the village in the Consul UI; empty: anyone nearby may.
-    pub governors: Vec<String>,
-    /// The Town Hall block of the village, when it has a valid one.
-    pub town_hall: Option<BlockPos>,
+    /// The kingdom the village belongs to (plan 6.1).
+    pub kingdom: Option<KingdomId>,
+    /// The Kings: they edit the village (rename, manage Kings and members). The first claimer of the Ledger is the first King.
+    pub kings: Vec<String>,
+    /// The members (player names); members and strangers can view. Strangers pay the stranger fee.
+    pub members: Vec<String>,
+    /// The Ledger block of the village, when it has a valid one; without it everyone is a stranger.
+    pub ledger: Option<BlockPos>,
+}
+
+/// The id of a kingdom in `mcrs_villages.dat`.
+pub type KingdomId = i32;
+
+/// A group of villages under one name (plan 6.1: an empire); stored in `mcrs_villages.dat` next to the villages.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Kingdom {
+    pub id: KingdomId,
+    pub name: String,
+    pub kings: Vec<String>,
 }

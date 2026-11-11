@@ -11,8 +11,8 @@
 //! | S2C | 1 Offers | `[window i8][entity i32][prof u8][level u8][count u8]{slot A, slot B, slot R, uses i16, max i16, tier u8}` |
 //! | S2C | 2 Needs | `[entity i32][prog f32][days_next u8][bad u8][n u8]{need u8, state u8, hint u8, have i16, want i16}[H u8][size_pct i16][happy_pct i16][mourn_pct u8][mourn_days u8][days_to_reroll u8][supply iron i16, diamond i16]` |
 //! | C2S | 3 Pick | `[window i8][offer u8]` (click-to-fill: the server moves the payment from the inventory into slots 0 and 1) |
-//! | S2C | 4 VillageInfo | the Consul UI (plan section 6): `[village i32][can_edit u8][name str][n u8]{governor str}[has_hall u8]{x i32, y i32, z i32}[H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
-//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a governor, 2 remove a governor (the server checks the permission) |
+//! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
+//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: leave); the server checks the permission |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
 
@@ -39,11 +39,20 @@ pub const KIND_VILLAGE_EDIT: u8 = 5;
 
 /// The operations of a VillageEdit.
 pub const EDIT_RENAME: u8 = 0;
-pub const EDIT_ADD_GOVERNOR: u8 = 1;
-pub const EDIT_REMOVE_GOVERNOR: u8 = 2;
-/// The longest village name and player name (bytes) and the most governors and villager rows a message carries.
+pub const EDIT_ADD_KING: u8 = 1;
+pub const EDIT_REMOVE_KING: u8 = 2;
+pub const EDIT_ADD_MEMBER: u8 = 3;
+pub const EDIT_REMOVE_MEMBER: u8 = 4;
+pub const EDIT_JOIN: u8 = 5;
+pub const EDIT_SET_KINGDOM: u8 = 6;
+/// `VillageInfo.role`.
+pub const ROLE_STRANGER: u8 = 0;
+pub const ROLE_MEMBER: u8 = 1;
+pub const ROLE_KING: u8 = 2;
+/// The longest village, kingdom and player name (bytes) and the most Kings, members and villager rows a message carries.
 pub const MAX_NAME: usize = 64;
-pub const MAX_GOVERNORS: usize = 32;
+pub const MAX_KINGS: usize = 32;
+pub const MAX_MEMBERS: usize = 64;
 pub const MAX_VILLAGERS: usize = 128;
 
 /// Hint codes of a Needs row (the client keeps the English text, vanilla-style wording). 0 means no hint; WP-A and WP-C add codes at the end.
@@ -157,10 +166,14 @@ pub enum Message {
     Pick { window: i8, offer: u8 },
     VillageInfo {
         village: i32,
-        can_edit: bool,
+        /// [`ROLE_STRANGER`], [`ROLE_MEMBER`] or [`ROLE_KING`] (only Kings edit).
+        role: u8,
         name: String,
-        governors: Vec<String>,
-        town_hall: Option<[i32; 3]>,
+        /// The kingdom's name; empty without one.
+        kingdom: String,
+        kings: Vec<String>,
+        members: Vec<String>,
+        ledger: Option<[i32; 3]>,
         happiness: u8,
         population: i16,
         size_pct: i16,
@@ -271,19 +284,24 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(*window as u8);
             out.push(*offer);
         }
-        Message::VillageInfo { village, can_edit, name, governors, town_hall, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
-            if governors.len() > MAX_GOVERNORS || villagers.len() > MAX_VILLAGERS {
+        Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
+            if kings.len() > MAX_KINGS || members.len() > MAX_MEMBERS || villagers.len() > MAX_VILLAGERS {
                 return Err(VoxError::Count);
             }
             out.push(KIND_VILLAGE_INFO);
             out.extend_from_slice(&village.to_be_bytes());
-            out.push(*can_edit as u8);
+            out.push(*role);
             put_str(&mut out, name)?;
-            out.push(governors.len() as u8);
-            for g in governors {
+            put_str(&mut out, kingdom)?;
+            out.push(kings.len() as u8);
+            for g in kings {
                 put_str(&mut out, g)?;
             }
-            match town_hall {
+            out.push(members.len() as u8);
+            for g in members {
+                put_str(&mut out, g)?;
+            }
+            match ledger {
                 None => out.push(0),
                 Some(p) => {
                     out.push(1);
@@ -440,17 +458,26 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
         KIND_PICK => Message::Pick { window: r.u8()? as i8, offer: r.u8()? },
         KIND_VILLAGE_INFO => {
             let village = r.i32()?;
-            let can_edit = r.u8()? != 0;
+            let role = r.u8()?;
             let name = r.string()?;
+            let kingdom = r.string()?;
             let n = r.u8()? as usize;
-            if n > MAX_GOVERNORS {
+            if n > MAX_KINGS {
                 return Err(VoxError::Count);
             }
-            let mut governors = Vec::with_capacity(n);
+            let mut kings = Vec::with_capacity(n);
             for _ in 0..n {
-                governors.push(r.string()?);
+                kings.push(r.string()?);
             }
-            let town_hall = if r.u8()? != 0 { Some([r.i32()?, r.i32()?, r.i32()?]) } else { None };
+            let n = r.u8()? as usize;
+            if n > MAX_MEMBERS {
+                return Err(VoxError::Count);
+            }
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push(r.string()?);
+            }
+            let ledger = if r.u8()? != 0 { Some([r.i32()?, r.i32()?, r.i32()?]) } else { None };
             let happiness = r.u8()?;
             let population = r.i16()?;
             let size_pct = r.i16()?;
@@ -468,7 +495,7 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
                 let need_bits = u16::from_be_bytes([r.u8()?, r.u8()?]);
                 villagers.push(VillagerRow { entity, prof, level, days_next, bad_days, need_bits });
             }
-            Message::VillageInfo { village, can_edit, name, governors, town_hall, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
+            Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
         }
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
@@ -520,10 +547,12 @@ mod tests {
             Message::Pick { window: 3, offer: 12 },
             Message::VillageInfo {
                 village: 4,
-                can_edit: true,
+                role: ROLE_KING,
                 name: "Oakvale".to_string(),
-                governors: vec!["Steve".to_string(), "Alex".to_string()],
-                town_hall: Some([-120, 64, 33]),
+                kingdom: "Westmark".to_string(),
+                kings: vec!["Steve".to_string()],
+                members: vec!["Alex".to_string(), "Sam".to_string()],
+                ledger: Some([-120, 64, 33]),
                 happiness: 72,
                 population: 23,
                 size_pct: 26,
@@ -537,10 +566,12 @@ mod tests {
             },
             Message::VillageInfo {
                 village: 0,
-                can_edit: false,
+                role: ROLE_STRANGER,
                 name: String::new(),
-                governors: vec![],
-                town_hall: None,
+                kingdom: String::new(),
+                kings: vec![],
+                members: vec![],
+                ledger: None,
                 happiness: 0,
                 population: 0,
                 size_pct: 0,
@@ -550,7 +581,9 @@ mod tests {
                 villagers: vec![],
             },
             Message::VillageEdit { village: 4, op: EDIT_RENAME, text: "New Oakvale".to_string() },
-            Message::VillageEdit { village: 4, op: EDIT_ADD_GOVERNOR, text: "Steve".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_ADD_MEMBER, text: "Steve".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_JOIN, text: String::new() },
+            Message::VillageEdit { village: 4, op: EDIT_SET_KINGDOM, text: "Westmark".to_string() },
         ]
     }
 

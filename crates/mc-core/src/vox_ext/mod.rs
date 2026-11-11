@@ -6,7 +6,7 @@ pub mod config;
 pub mod types;
 
 pub use config::{VoxConfig, VoxParts};
-pub use types::{Need, NeedReport, NeedState, Prof, VoxOffer, VoxVillage, VoxVillager};
+pub use types::{Kingdom, KingdomId, Need, NeedReport, NeedState, Prof, VoxOffer, VoxVillage, VoxVillager};
 
 use std::sync::Arc;
 
@@ -15,11 +15,12 @@ use std::sync::Arc;
 pub struct VoxWorld {
     pub cfg: Arc<VoxConfig>,
     pub villages: Vec<VoxVillage>,
+    pub kingdoms: Vec<Kingdom>,
 }
 
 impl VoxWorld {
     pub fn new(cfg: Arc<VoxConfig>) -> Self {
-        VoxWorld { cfg, villages: Vec::new() }
+        VoxWorld { cfg, villages: Vec::new(), kingdoms: Vec::new() }
     }
 }
 

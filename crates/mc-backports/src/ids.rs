@@ -33,10 +33,10 @@ pub const GRINDSTONE: u16 = 214;
 pub const SMITHING_TABLE: u16 = 215;
 pub const BELL: u16 = 216;
 pub const GUARD_POST: u16 = 217;
-/// The Town Hall (plan section 6): the Consul's workstation; player-built, never generated.
-pub const TOWN_HALL: u16 = 218;
+/// The Ledger (plan section 6.1; the town hall): the Consul's workstation and where players join a village; player-built, never generated.
+pub const LEDGER: u16 = 218;
 /// The VOX block ids, in id order.
-pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=TOWN_HALL;
+pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=LEDGER;
 
 /// Enchantments: 1.7's own ids for Luck of the Sea and Lure.
 pub const ENCHANT_LUCK_OF_THE_SEA: u8 = 61;
