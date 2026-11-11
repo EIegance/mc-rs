@@ -39,6 +39,7 @@ impl Integrated {
     fn stop(mut self) {
         // (a connection that never got into the game says goodbye as it is dropped)
         drop(self.remote.take());
+        crate::exit_save::clear();
         self.pipe.close_client();
         self.pipe.request_stop();
         if let Some(h) = self.handle.take() {
@@ -278,6 +279,7 @@ impl App {
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
         let pipe = handle.pipe.clone();
+        crate::exit_save::register(&handle.pipe);
         self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false, save_dir });
         self.clear_stack();
         self.stack.push(Box::new(LoadingScreen::new(title)));

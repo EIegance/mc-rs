@@ -978,7 +978,7 @@ mod real {
                 }
                 Err(e) => {
                     eprintln!("mc-client: Vulkan: {e}");
-                    std::process::exit(1);
+                    crate::exit_save::exit_saving(1);
                 }
             }
         }
@@ -987,7 +987,7 @@ mod real {
         fn check(emu: &render_vk::emu::Emu) {
             if let Some(e) = emu.take_frame_error() {
                 eprintln!("mc-client: Vulkan: {e}");
-                std::process::exit(1);
+                crate::exit_save::exit_saving(1);
             }
         }
 
@@ -1007,7 +1007,7 @@ mod real {
             }
             if let Err(e) = self.lock().end_frame() {
                 eprintln!("mc-client: Vulkan: {e}");
-                std::process::exit(1);
+                crate::exit_save::exit_saving(1);
             }
         }
 
