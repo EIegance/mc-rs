@@ -32,6 +32,7 @@ pub const LECTERN: u16 = 213;
 pub const GRINDSTONE: u16 = 214;
 pub const SMITHING_TABLE: u16 = 215;
 pub const BELL: u16 = 216;
+pub const GUARD_POST: u16 = 217;
 /// The Town Hall (plan section 6): the Consul's workstation; player-built, never generated.
 pub const TOWN_HALL: u16 = 218;
 /// The VOX block ids, in id order.
