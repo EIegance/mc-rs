@@ -14,6 +14,7 @@ pub mod deferred;
 pub mod dimension;
 pub mod handler;
 pub mod host;
+pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
 pub mod tracker;
@@ -1123,11 +1124,11 @@ impl Net {
             // (a name with a path separator would write outside `players/`; logins refuse them, a memory connection's name is the user's own)
             return;
         }
-        let tmp = dir.join(format!("{name}.dat.tmp"));
         let dat = dir.join(format!("{name}.dat"));
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::remove_file(&dat);
-            let _ = std::fs::rename(&tmp, &dat);
+        // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
+        // or a crash in between lost the player's inventory); a failure is reported, the old file stays
+        if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
+            eprintln!("Failed to save player data for {name}: {e}");
         }
     }
 
@@ -1848,7 +1849,15 @@ impl Server {
                                 riding = Some(c.clone());
                             }
                         }
-                        Err(e) => eprintln!("Failed to load player data for {name}: {e:?}"),
+                        Err(e) => {
+                            eprintln!("Failed to load player data for {name}: {e:?}");
+                            // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
+                            let bad = dir.join(format!("{name}.dat.corrupt"));
+                            match std::fs::write(&bad, &bytes) {
+                                Ok(()) => eprintln!("(the unreadable file is kept as {})", bad.display()),
+                                Err(e2) => eprintln!("(the unreadable file could not be kept: {e2})"),
+                            }
+                        }
                     }
                 }
             }

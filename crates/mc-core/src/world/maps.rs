@@ -319,7 +319,7 @@ impl World {
             c.put("map", crate::nbt::Nbt::Short(v));
             let result = crate::nbt::write_ref(&mc_jvm::JString::new(), &c)
                 .map_err(|e| format!("{e:?}"))
-                .and_then(|raw| file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(file, raw)).map_err(|e| e.to_string()));
+                .and_then(|raw| file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::atomic_io::write_atomic(file.as_ref(), &raw)).map_err(|e| e.to_string()));
             if let Err(e) = result {
                 eprintln!("Failed to save idcounts.dat: {e}");
             }

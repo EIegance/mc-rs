@@ -19,6 +19,7 @@ mod atlas;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod exit_save;
 mod click_gate;
 mod flight;
 mod stall_stack;
@@ -5075,6 +5076,8 @@ fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Se
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let text = mc_server::crash::crash_report_text(secs, "Unexpected error in the client", &record, -1);
     eprintln!("{text}");
+    // SAVE-AUDIT 2: the single-player world is saved first (best effort, bounded)
+    let _ = std::panic::catch_unwind(|| exit_save::save_open_world(exit_save::SAVE_WAIT));
     let dir = game_dir.join("crash-reports");
     let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
