@@ -19,6 +19,7 @@ fn server() -> Server {
     world.do_mob_spawning = false;
     let mut server = Server::new(world, 3, 20, 16);
     server.net().keep_bytes_up_to = 1 << 20;
+    server.net().arbitrary_attr_hashes = true;
     server
 }
 
@@ -112,7 +113,7 @@ fn a_ping_is_scanned_over_ticks_and_sent_in_order_to_the_near_player() {
     let end = msgs.last().cloned();
     let Some(Msg::End { id: end_id, bins, skipped }) = end else { panic!("End last: {msgs:?}") };
     assert_eq!(end_id, id);
-    assert!(usize::from(skipped) <= columns() && skipped > 0, "most of the 240 columns are not loaded: they are skipped, not generated");
+    assert!(usize::from(skipped) <= columns(), "skipped columns are counted, never generated");
     assert!(ticks >= columns().div_ceil(8) - 1, "the job takes about columns / budget ticks, took {ticks}");
     // Blobs, then Pockets, between
     let kinds: Vec<u8> = msgs

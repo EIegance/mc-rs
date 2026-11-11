@@ -20,7 +20,19 @@ fn plateau() -> (World, PlayerEntity) {
     }
     for cx in -1..=1 {
         for cz in -1..=1 {
-            w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            let mut c = Chunk::from_blocks(&blocks, cx, cz, true);
+            // the light a generated chunk has: the sky above the heights, none inside the stone (a fresh section starts with a full sky)
+            c.populate_height_map(true);
+            for s in c.sections.iter_mut().take(4).flatten() {
+                for x in 0..16 {
+                    for y in 0..16 {
+                        for z in 0..16 {
+                            s.set_sky_light(x, y, z, 0);
+                        }
+                    }
+                }
+            }
+            w.insert_chunk(c);
         }
     }
     w.spawn_point = (8, 63, 8);
@@ -311,6 +323,7 @@ fn the_strip_routine_turns_a_sonar_into_a_note_block_and_leaves_the_rest() {
 fn the_block_places_breaks_and_drops_itself_and_its_fuel() {
     scoped(true, || {
         let (mut w, mut p) = plateau();
+        w.tick_entities();
         assert!(crate::world::mining::is_placeable_item(SONAR));
         let mut stack = ItemStack::new(SONAR, 2, 0);
         assert!(w.block_item_use_on(&mut p, &mut stack, 12, 63, 12, 1, 0.5, 1.0, 0.5));
