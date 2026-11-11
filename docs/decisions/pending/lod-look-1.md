@@ -39,3 +39,16 @@ far = per-block average colour plus a subtle coloured noise instead of a flat ti
   no longer applies to water (it would make every top 1/9 too high). Water groups of different flow level but the same block id count as one candidate.
 - **Cache format 1 -> 2** (`mc_lod::codec::FORMAT`; mips of water changed): client caches and server LOD stores rebuild (a cache, the server's store empties itself
   on a codec change). `mc_update::COMPAT` 26 -> 27 (the server's LOD stream content changed). A game folder needs its own `--tag` per build in the shot rig.
+- Level 5 rounds the sea to full (a 32-block voxel's 16ths are 2 blocks wide): top at 64.0 instead of 62.89, sub-pixel at that distance. Levels 1-4: <= 0.125.
+
+## D7 (dark streaks on far water / beaches): the cause, measured (LK-0 diagnosis) and fixed here
+Not the water. Evidence (bench world, scene E, `U:/mcwt/reports/lod-look/lk0-base/`): the streaks stay with water tops only (view 8) and with water sides only
+(view 9) and the water-class streak count is 0; the light-only view (2) is black at the same places; 99 % of the dark LOD pixels are terrain faces (UP 40 %, WEST
+28 %, NORTH 15 %). Views 11 / 12 (faces without sky light, on the chunk grid) show thin strips of faces with sky light 0 along the shore and at terraces; 25 % of the
+level-1 pixels have sky 0 against 1.4 % of level 0. **Cause: air that is not stored is light 0.** `commit_l0` filled a chunk quarter without blocks in a section row
+with 0, `voxelize_slab` left the half section without blocks at 0, `mip::downsample` left the octant of an absent child at 0: all "air, sky 0". The mesher lights a
+face with the voxel in front of it, so a beach top at the edge of a row whose neighbour quarter held no block (typical at sea level beside a hill) and every face
+beside an absent mip child came out black (shade x lightmap(0)). A section that is not there at all was already read as open sky (`mesh.rs` OPEN_LIGHT): the data
+and the mesher disagreed. Fix: `voxel::OPEN_AIR` (air, sky 15) in those three places (light does not make a section non-empty). The shore streaks are gone in
+the lk2 pictures; the dark bars inside terrain that remain are the world's own (they are in the real chunks too: unlit cells of the generated world).
+This goes beyond "water fixes" but it is the confirmed cause of the reported streaks and three lines; cache format 2 (unshipped) covers it.
