@@ -34,6 +34,8 @@ pub struct TextField {
     editable: bool,
     /// `setFocusUnlocked`: whether a click may change the focus.
     pub focus_unlocked: bool,
+    /// The text is drawn as stars (a password field); the text itself is kept and returned as typed.
+    pub masked: bool,
 }
 
 impl TextField {
@@ -56,6 +58,7 @@ impl TextField {
             uneditable_color: 7368816,
             editable: true,
             focus_unlocked: true,
+            masked: false,
         }
     }
 
@@ -372,7 +375,7 @@ impl TextField {
         let color = if self.editable { self.editable_color } else { self.uneditable_color };
         let cur = self.selection_start as i32 - self.first_char as i32;
         let mut end = self.selection_end as i32 - self.first_char as i32;
-        let visible: Vec<char> = self.trimmed_from(&ctx.font, self.first_char).chars().collect();
+        let visible: Vec<char> = shown_chars(self.trimmed_from(&ctx.font, self.first_char).chars().collect(), self.masked);
         let cursor_in = cur >= 0 && cur <= visible.len() as i32;
         let blink = self.focused && self.focused_ticks / 6 % 2 == 0 && cursor_in;
         let tx = if self.has_border { self.x + 4 } else { self.x };
@@ -410,6 +413,11 @@ impl TextField {
             render_selection(ctx, caret, ty - 1, ex - 1, ty + 1 + 9);
         }
     }
+}
+
+/// The characters a field draws: its own, or a star for each when it is masked (a password).
+fn shown_chars(visible: Vec<char>, masked: bool) -> Vec<char> {
+    if masked { vec!['*'; visible.len()] } else { visible }
 }
 
 /// `renderSelection`: an inverted (logic-op OR_REVERSE) rectangle.
@@ -772,6 +780,14 @@ impl ListWidget {
 
 #[cfg(test)]
 mod tests {
+    /// Voice audit 2026-11-11 (10): a masked field draws one star per character and keeps the typed text.
+    #[test]
+    fn a_masked_field_draws_stars() {
+        assert_eq!(super::shown_chars("abc".chars().collect(), true), vec!['*'; 3]);
+        assert_eq!(super::shown_chars("abc".chars().collect(), false), vec!['a', 'b', 'c']);
+        assert!(super::shown_chars(Vec::new(), true).is_empty());
+    }
+
     use super::*;
 
     /// `getSelectedText()`: the text between the selection's ends, whichever comes first (Ctrl+C / Ctrl+X copy it to the clipboard).

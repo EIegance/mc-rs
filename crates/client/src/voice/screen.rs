@@ -608,6 +608,8 @@ impl Screen for VoiceScreen {
             f.set_max_length(mc_voice::control::MAX_GROUP_TEXT);
             f.set_text(&ctx.font, &old);
         }
+        // (the password is not shown on a stream or in a screenshot)
+        self.pw_field.masked = true;
         self.name_field.set_focused(true);
         self.base.buttons.push(Button::sized(DONE, width / 2 - 100, height - 28, 200, 20, &ctx.lang.translate("gui.done")));
         self.last_edit = None;
