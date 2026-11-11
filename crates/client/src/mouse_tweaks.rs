@@ -712,14 +712,14 @@ mod tests {
             for _ in 0..40 {
                 let mut v = with_kind(kind.clone());
                 for s in 0..v.menu.slots() {
-                    if next(&mut rng) % 3 != 0 {
+                    if !next(&mut rng).is_multiple_of(3) {
                         let id = ids[(next(&mut rng) % ids.len() as u64) as usize];
                         let max = if matches!(id, 276 | 298 | 373) { 1 } else { 64 };
                         let n = 1 + (next(&mut rng) % max as u64) as i32;
                         put(&mut v, s, stack(id, n));
                     }
                 }
-                if next(&mut rng) % 2 == 0 {
+                if next(&mut rng).is_multiple_of(2) {
                     let id = ids[(next(&mut rng) % 4) as usize];
                     v.inv.cursor = stack(id, 1 + (next(&mut rng) % 8) as i32);
                 }
@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn segments_visit_the_slots_between_two_far_points() {
         // slots 18 px apart on a row; a flick over four of them with one motion event (the slot under the start is in the walk: the caller skips handled ones)
-        let at = |x: i32, y: i32| (y >= 0 && y < 16 && x >= 0).then(|| (x / 18) as usize).filter(|&s| x % 18 < 16 && s < 9);
+        let at = |x: i32, y: i32| ((0..16).contains(&y) && x >= 0).then_some((x / 18) as usize).filter(|&s| x % 18 < 16 && s < 9);
         assert_eq!(slots_on_segment((8, 8), (8 + 18 * 3, 8), at), vec![0, 1, 2, 3]);
         assert_eq!(slots_on_segment((8, 8), (8, 8), at), vec![0]);
         assert_eq!(slots_on_segment((8 + 36, 8), (8, 8), at), vec![2, 1, 0]);
