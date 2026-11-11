@@ -461,3 +461,11 @@ interaction; raids (backport, later).
 | 18 | Breed: throw bread, free beds | a baby appears only if a free bed exists |
 | 19 | Zombie infects a villager, cure it | it returns with its profession at level - 1; the mourning entry is removed |
 | 20 | Turn Villager Overhaul off, reload | 1.6.4 villagers and trades again; turn it on: levels and offers back |
+
+## 6. Consul and Town Hall (user, 2026-11-11, alpha 1)
+- New profession CONSUL; workstation TOWN HALL block (craftable, player-built, never generated; next free block id after 217).
+- Valid Town Hall: the block inside the village in a qualifying room (>= 40 floor blocks, a bell or banner within 16 blocks); an unemployed villager claims it and becomes the Consul (one per village).
+- Control: anyone nearby can open the Consul UI and view; governors (player list, stored per village) can edit; with no governors set, anyone nearby can edit.
+- Consul UI (WP-D): village overview (happiness H, population, mourning, size price multiplier, guard morale), villager list with needs (ticks/crosses + hints, days to next level / decay), rename village (name shown on entering, in the UI, on maps), manage governors (add/remove by player name).
+- Data (WP-0/C): `VoxVillage { name, governors: Vec<String>, town_hall: Option<BlockPos> }` in mcrs_villages.dat; network messages VillageInfo / VillageEdit (WP-0 codec, WP-D UI, WP-C server handling with the permission check).
+- Later: village banner designer.
