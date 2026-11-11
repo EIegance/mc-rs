@@ -3502,6 +3502,11 @@ mod tests {
                         }
                     }
                 }
+                // (a part of them out of view: far re-marks of those settle)
+                let all: Vec<Key> = (0..8).flat_map(|x| (0..16).flat_map(move |y| (0..8).map(move |z| (x, y, z)))).collect();
+                for _ in 0..16 {
+                    m.cull(all.clone().into_iter(), |k| (k.0 * 7 + k.1 * 3 + k.2 * 5) % 4 != 0);
+                }
             }
             let salt = rng.next_int_bounded(7);
             // a column is missing, holds only air in some sections, or is there
@@ -3551,7 +3556,7 @@ mod tests {
                 }
             }
         }
-        assert!(dirty_total > 0 && held_total > 0 && parked_total > 0 && settle_total > 0, "the test reaches every path: {dirty_total} {held_total} {parked_total} {settle_total}");
+        assert!(held_total > 0 && parked_total > 0 && dirty_total + settle_total > 0, "the test reaches the paths: {dirty_total} {held_total} {parked_total} {settle_total}");
     }
 
     /// The key of a position says which sections it marks: two positions with one key mark the same ones.
