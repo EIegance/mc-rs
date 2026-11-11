@@ -174,6 +174,7 @@ impl Body {
     }
 
     /// The torso's centre.
+    #[cfg(test)]
     pub fn torso(&self) -> V3 {
         self.part_centre(BODY)
     }
@@ -203,17 +204,20 @@ impl Body {
     }
 
     /// The eight corners of a part's box in the fitted frame.
+    #[cfg(test)]
     pub fn corners(&self, i: usize) -> [V3; 8] {
         let f = self.frames()[i];
         corner_offsets(&self.rig.parts[i]).map(|o| add(f.pos, f.rot.rotate(o)))
     }
 
     /// The lowest point of the fitted boxes.
+    #[cfg(test)]
     pub fn lowest(&self) -> f64 {
         (0..PARTS).flat_map(|i| self.corners(i)).map(|c| c[1]).fold(f64::MAX, f64::min)
     }
 
     /// How far the particles are from their parts' rigid fit, the largest, in blocks (the parts' boxes keep their size when this is small).
+    #[cfg(test)]
     pub fn max_deviation(&self) -> f64 {
         let mut worst: f64 = 0.0;
         for s in &self.parts {
@@ -226,6 +230,7 @@ impl Body {
     }
 
     /// How far each child's pivot is from its place on the parent, in blocks (0 for the torso).
+    #[cfg(test)]
     pub fn joint_gaps(&self) -> [f64; PARTS] {
         let f = self.frames();
         std::array::from_fn(|i| match self.rig.parts[i].parent {
@@ -238,6 +243,7 @@ impl Body {
     }
 
     /// The angle between a child's limit axis and its parent's, radians.
+    #[cfg(test)]
     pub fn swing(&self, i: usize) -> f64 {
         let Some(p) = self.rig.parts[i].parent else { return 0.0 };
         let f = self.frames();
