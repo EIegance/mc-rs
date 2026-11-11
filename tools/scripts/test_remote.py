@@ -322,6 +322,19 @@ class JobEnv(unittest.TestCase):
         self.assertEqual(remote.parse_dirs("DIR 5 /tmp/mcwt-sccache\nDIR 2 target-s-x"), {"/tmp/mcwt-sccache": 5120, "target-s-x": 2048})
 
 
+class HeavyClass(unittest.TestCase):
+    def test_job_env_forwards_the_heavy_class_only_when_set(self):
+        import argparse
+        ns = argparse.Namespace(no_sccache=False)
+        with mock.patch.dict(os.environ, {"MCR_HEAVY_CLASS": "0"}):
+            self.assertEqual(remote.job_env(ns), {"MCR_HEAVY_CLASS": "0"})
+        with mock.patch.dict(os.environ, {"MCR_HEAVY_CLASS": "x"}):
+            self.assertEqual(remote.job_env(ns), {})
+        env = {k: v for k, v in os.environ.items() if k != "MCR_HEAVY_CLASS"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(remote.job_env(argparse.Namespace(no_sccache=True)), {"MCR_NO_SCCACHE": "1"})
+
+
 class JobIds(unittest.TestCase):
     """Two jobs started in the same second must not share a job dir (the second would overwrite the first's job.sh while
     bash reads it). No VM touched: ssh is mocked."""

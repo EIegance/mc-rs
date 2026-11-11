@@ -1443,8 +1443,15 @@ def cmd_verify(a):
 
 def job_env(a):
     """Extra exports for a job: --no-sccache sets MCR_NO_SCCACHE=1 (tools/env.sh and testpar.cargo_env then skip the shared
-    compile cache; for timing a cold build or ruling the cache out)."""
-    return {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
+    compile cache; for timing a cold build or ruling the cache out). MCR_HEAVY_CLASS of this process (land.py sets 0: the land's
+    check goes first in the VM slot queue, testpar.job_class) is passed on.
+    >>> job_env(argparse.Namespace(no_sccache=True))
+    {'MCR_NO_SCCACHE': '1'}
+    """
+    env = {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
+    if os.environ.get("MCR_HEAVY_CLASS", "").isdigit():
+        env["MCR_HEAVY_CLASS"] = os.environ["MCR_HEAVY_CLASS"]
+    return env
 
 
 JOB_JOBS = DEFAULT_JOBS  # CARGO_BUILD_JOBS of a VM cargo job without a VMS "jobs" row: slots x jobs = the vCPU (2026-11-10: -j16 per job gave load 50-95)
