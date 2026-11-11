@@ -6,6 +6,7 @@
 //! `retire_image`), which destroys it once the frames in flight are done with it, so freeing here is safe at any point of a frame.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// What a stored value does when the map lets it go.
 pub trait Free {
@@ -21,11 +22,14 @@ impl Free for render_gl::Texture {
 /// A `HashMap<String, T>` that frees every value it drops.
 pub struct TexMap<T: Free> {
     map: HashMap<String, T>,
+    /// When a *volatile* entry (a painting's picture, a pack's entity texture: see [`Self::mark_used`]) was last bound; entries without a
+    /// stamp are never evicted for being idle.
+    used: HashMap<String, Instant>,
 }
 
 impl<T: Free> Default for TexMap<T> {
     fn default() -> Self {
-        Self { map: HashMap::new() }
+        Self { map: HashMap::new(), used: HashMap::new() }
     }
 }
 
@@ -52,6 +56,7 @@ impl<T: Free> TexMap<T> {
 
     /// Stores `value`; the one it replaces is freed.
     pub fn insert(&mut self, key: String, value: T) {
+        self.used.remove(&key);
         if let Some(old) = self.map.insert(key, value) {
             old.free();
         }
@@ -59,6 +64,7 @@ impl<T: Free> TexMap<T> {
 
     /// Drops the entry and frees it. `true` when there was one.
     pub fn remove(&mut self, key: &str) -> bool {
+        self.used.remove(key);
         match self.map.remove(key) {
             Some(old) => {
                 old.free();
@@ -77,8 +83,30 @@ impl<T: Free> TexMap<T> {
         keys.len()
     }
 
+    /// Notes that the entry `key` is bound at `now` (a no-op for a key that is not stored): it becomes evictable by [`Self::evict_idle`].
+    pub fn mark_used(&mut self, key: &str, now: Instant) {
+        if self.map.contains_key(key) {
+            match self.used.get_mut(key) {
+                Some(t) => *t = now,
+                None => {
+                    self.used.insert(key.to_string(), now);
+                }
+            }
+        }
+    }
+
+    /// Frees the stamped entries not bound for `max_age`; the number freed.
+    pub fn evict_idle(&mut self, now: Instant, max_age: Duration) -> usize {
+        let idle: Vec<String> = self.used.iter().filter(|(_, t)| now.saturating_duration_since(**t) >= max_age).map(|(k, _)| k.clone()).collect();
+        for k in &idle {
+            self.remove(k);
+        }
+        idle.len()
+    }
+
     /// Drops and frees everything (a resource reload).
     pub fn clear(&mut self) {
+        self.used.clear();
         for (_, t) in self.map.drain() {
             t.free();
         }
@@ -139,6 +167,26 @@ mod tests {
             }
         }
         assert_eq!((m.len(), freed()), (1, 299));
+    }
+
+    #[test]
+    fn idle_stamped_entries_are_evicted_and_unstamped_ones_stay() {
+        FREED.with(|f| f.set(0));
+        let mut m = TexMap::new();
+        let t0 = Instant::now();
+        for k in ["ca:a", "ca:b", "gui"] {
+            m.insert(k.into(), Fake);
+        }
+        m.mark_used("ca:a", t0);
+        m.mark_used("ca:b", t0);
+        m.mark_used("nothing", t0);
+        m.mark_used("ca:b", t0 + Duration::from_secs(200));
+        let five = Duration::from_secs(300);
+        assert_eq!(m.evict_idle(t0 + Duration::from_secs(299), five), 0);
+        assert_eq!(m.evict_idle(t0 + Duration::from_secs(301), five), 1, "only ca:a: ca:b was bound later");
+        assert!(!m.contains_key("ca:a") && m.contains_key("ca:b") && m.contains_key("gui"));
+        assert_eq!(m.evict_idle(t0 + Duration::from_secs(10_000), five), 1);
+        assert_eq!((m.len(), freed()), (1, 2), "the unstamped GUI texture stays");
     }
 
     #[test]

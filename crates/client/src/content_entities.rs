@@ -35,6 +35,13 @@ fn registry() -> &'static RwLock<Registry> {
     R.get_or_init(|| RwLock::new(Registry::default()))
 }
 
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the pack sets (`set_packs`): the client frees the GPU textures of the previous set when it changes.
+pub fn epoch() -> u64 {
+    EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A short hash of some bytes (FNV-1a, 64 bit): a changed texture gets a new key, so a texture the GPU already holds is never stale.
 fn fnv(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -47,6 +54,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 /// The registry from the packs of a world (in order: a later pack's variant of the same key wins). An empty list empties it.
 pub fn set_packs(packs: &[(String, mc_content::ContentPack)]) {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut reg = Registry::default();
     for (_, pack) in packs {
         let (list, _problems) = ce::read_pack(pack);

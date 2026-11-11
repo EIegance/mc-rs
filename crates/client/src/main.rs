@@ -247,6 +247,9 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 #[cfg(mcrs_window_icon)]
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
 
+/// A picture or entity-pack texture not bound for this long is freed.
+const ART_TEXTURE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// What the GUI code needs: resources, the tesselator, the font, translations, textures, the timer, the display
 /// size, the options and the input state screens poll (LWJGL's `Mouse.isButtonDown`, `Keyboard.isKeyDown`).
 pub struct Ctx {
@@ -257,6 +260,8 @@ pub struct Ctx {
     pub galactic: font::TextRenderer,
     pub lang: lang::Lang,
     textures: tex_store::TexMap<Texture>,
+    /// The connection / pack-set counts the `ca:` and `content:` textures were made under (see `Ctx::sweep_art_textures`).
+    art_epochs: (u64, u64),
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
     /// The frame each animated sprite of the blocks atlas shows now (RGBA, by sprite name): `TextureAtlas.updateAnimations` writes
@@ -512,6 +517,21 @@ impl Ctx {
         }
     }
 
+    /// The textures made from a server's pictures (`ca:`: custom paintings, the Easel preview) and packs (`content:`) are freed when a new
+    /// connection (or pack set) replaces what they were made from, and when they were not bound for [`ART_TEXTURE_IDLE`]; they are made
+    /// again from the picture when a painting comes into view. Called when one is about to be made: the growth point.
+    fn sweep_art_textures(&mut self) {
+        let (ca, content) = (custom_painting::epoch(), content_entities::epoch());
+        if ca != self.art_epochs.0 {
+            self.textures.remove_prefix("ca:");
+        }
+        if content != self.art_epochs.1 {
+            self.textures.remove_prefix("content:");
+        }
+        self.art_epochs = (ca, content);
+        self.textures.evict_idle(std::time::Instant::now(), ART_TEXTURE_IDLE);
+    }
+
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
     /// "missing" checkerboard.
     pub fn bind(&mut self, path: &str) {
@@ -522,6 +542,9 @@ impl Ctx {
         }
         if let Some(t) = self.textures.get(path) {
             t.bind();
+            if path.starts_with("ca:") || path.starts_with("content:") {
+                self.textures.mark_used(path, std::time::Instant::now());
+            }
             return;
         }
         if let Some(img) = self.remote_skins.image(path) {
@@ -532,6 +555,7 @@ impl Ctx {
             return;
         }
         if let Some(rest) = path.strip_prefix("ca:") {
+            self.sweep_art_textures();
             // CUSTOM-ART: a custom painting's picture (by hash) or the Easel's preview, from `custom_painting`; one that is not there (yet) binds the grey
             // placeholder and is not remembered, so the next frame asks again
             return match custom_painting::texture_image(rest) {
@@ -552,6 +576,7 @@ impl Ctx {
             };
         }
         if path.starts_with("content:") {
+            self.sweep_art_textures();
             // ST-5: the texture of an entity variant, from the pack the server sent (the key holds a hash of the picture, so it is never stale)
             let img = content_entities::texture_png(path).and_then(|png| Image::decode_png(&png).ok());
             let t = match img {
@@ -4857,6 +4882,7 @@ impl ApplicationHandler for App {
             galactic,
             lang,
             textures: tex_store::TexMap::new(),
+            art_epochs: (custom_painting::epoch(), content_entities::epoch()),
             timer: timer::TickTimer::new(20.0),
             mouse_px: (0, 0),
             display_width: size.width.max(1) as i32,

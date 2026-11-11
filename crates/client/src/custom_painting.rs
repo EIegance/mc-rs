@@ -766,8 +766,16 @@ pub fn scene_picture(path: &Path, size: (i32, i32), clear: bool) -> Option<Strin
     Some(ch::hex(&hash))
 }
 
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the connections (`new_connection`): the client frees the GPU textures of the pictures of an earlier one when it changes.
+pub fn epoch() -> u64 {
+    EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A new connection: no pictures, and the Easel forgets the old server.
 pub fn new_connection() {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     pictures(|p| {
         p.by_hash.clear();
         p.fallback = PaintingFallback::Canvas;
