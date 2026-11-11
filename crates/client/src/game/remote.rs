@@ -22,9 +22,6 @@ use mc_core::world::EntityEvent;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
-/// `chunk_apply_cap`: the most received columns put in the world per frame (a teleport's burst is spread over frames).
-const CHUNK_APPLY_CAP: u32 = 64;
-
 pub(super) struct RemoteGame {
     pub net: Box<Remote>,
     pub inter: Interaction,
@@ -1533,9 +1530,13 @@ impl Game {
     /// The start of a frame: the main thread's time for putting chunks in the world starts again (1 ms; the screen of the first download takes more:
     /// nothing moves behind it).
     pub fn begin_remote_frame(&mut self) {
-        let budget = if self.downloading_screen { std::time::Duration::from_millis(8) } else { std::time::Duration::from_millis(1) };
-        // `chunk_apply_cap`: a burst of arrivals (a teleport: hundreds of columns at once) is put in over a few frames; the download screen takes all it can
-        let cap = if self.downloading_screen || !crate::ext_options::chunk_apply_cap() { u32::MAX } else { CHUNK_APPLY_CAP };
+        // `chunk_apply_cap` on: the budget and the cap are a share of the frame (`apply_pace`: 1 ms / 64 columns at 500+ fps, more on a slow frame);
+        // off: the fixed 1 ms of the port
+        let on = crate::ext_options::chunk_apply_cap();
+        let (paced, paced_cap) = if on { super::apply_pace::begin(std::time::Instant::now()) } else { (std::time::Duration::from_millis(1), u32::MAX) };
+        let budget = if self.downloading_screen { paced.max(std::time::Duration::from_millis(8)) } else { paced };
+        // a burst of arrivals (a teleport: hundreds of columns at once) is put in over a few frames; the download screen takes all it can
+        let cap = if self.downloading_screen || !on { u32::MAX } else { paced_cap };
         if let Some(r) = self.remote.as_mut() {
             r.net.begin_frame(budget);
             r.net.set_chunk_cap(cap);

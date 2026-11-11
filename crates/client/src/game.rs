@@ -38,6 +38,7 @@ pub mod message_line;
 mod play;
 mod play_d210;
 pub mod remote;
+mod apply_pace;
 mod pickup;
 mod scene_sim;
 mod stairs_aim;
