@@ -186,6 +186,11 @@ pub struct ParticleManager {
     light_epoch: u32,
     /// VK12: the instances of the layer being drawn (kept between frames: no allocation per frame).
     scratch: Vec<ParticleInstance>,
+    /// ATM-2 (not vanilla): the biome atmosphere's particles of the frame, set by the game before `render` and handed to the sink just before its
+    /// flush. Empty (always, with the atmosphere off) it changes nothing.
+    pub content: Vec<crate::atmos_client::ContentParticle>,
+    /// ATM-2: the content atlas (generation, image) the `content` particles sample.
+    pub content_atlas: Option<(u64, std::sync::Arc<crate::atmos_client::ContentAtlas>)>,
 }
 
 /// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
@@ -243,6 +248,8 @@ impl ParticleManager {
             sink_native: (crate::vk_backend::particles_native(), crate::vk_backend::terrain_active()),
             light_epoch: 0,
             scratch: Vec::new(),
+            content: Vec::new(),
+            content_atlas: None,
         }
     }
 
@@ -619,6 +626,13 @@ impl ParticleManager {
             self.sink.end_layer(ctx, l);
         }
         self.scratch = batch;
+        if !self.content.is_empty() {
+            let content = std::mem::take(&mut self.content);
+            let atlas = self.content_atlas.as_ref().map(|(g, a)| (*g, &**a));
+            self.sink.draw_content(ctx, &crate::atmos_client::ContentBatch { view, particles: &content, atlas });
+            self.content = content;
+            self.content.clear();
+        }
         self.sink.flush(ctx);
     }
 

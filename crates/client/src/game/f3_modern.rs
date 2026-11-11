@@ -62,6 +62,10 @@ impl Game {
             v.push(String::new());
             v.extend(vk);
         }
+        // ATM-2 (not vanilla): the biome atmosphere's line, only while it runs
+        if let Some(l) = crate::atmos_client::f3_line() {
+            v.push(l);
+        }
         v
     }
 

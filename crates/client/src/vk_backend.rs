@@ -593,6 +593,8 @@ mod real {
         let info = renderer.info();
         // the device's name, for the modern F3 (`bp_modern_f3`)
         crate::debug_info::set_gpu("", &info.device_name, "Vulkan");
+        // (ATM-2: the biome atmosphere's `auto` quality follows the device type until the micro-bench exists)
+        crate::atmos_client::set_device_type(&renderer.device().instance().caps().device_type);
         eprintln!(
             "[client] Vulkan renderer: {} ({}), {}x{} {:?}, {} frames in flight{}{}",
             info.device_name,

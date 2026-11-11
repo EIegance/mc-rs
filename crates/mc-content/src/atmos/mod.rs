@@ -27,6 +27,8 @@ pub use def::{EmitterDef, FogDef, ProfileDef};
 use crate::entities::png_size;
 use crate::pack::{valid_item_name, ContentPack};
 
+/// The most emitters in a set (the simulation keeps an emitter index in a `u16`).
+pub const MAX_EMITTERS: usize = u16::MAX as usize;
 /// The most bytes of particle textures in one pack.
 pub const MAX_TEXTURE_BYTES: u64 = 1 << 20;
 /// One particle strip's most bytes.
@@ -201,14 +203,21 @@ pub struct AtmosSet {
 impl AtmosSet {
     /// The set of these packs (in order; they are the active ones). Biome ids are not resolved yet.
     pub fn from_packs<'a>(packs: impl IntoIterator<Item = &'a ContentPack>) -> AtmosSet {
+        AtmosSet::from_reads(packs.into_iter().map(|p| (p.manifest.id.clone(), read_pack(p))))
+    }
+
+    fn from_reads(reads: impl IntoIterator<Item = (String, PackAtmos)>) -> AtmosSet {
         let mut set = AtmosSet::default();
-        for pack in packs {
-            let id = &pack.manifest.id;
-            let read = read_pack(pack);
+        for (id, read) in reads {
             set.problems.extend(read.problems.into_iter().map(|p| format!("{id}: {p}")));
             let base = set.emitters.len();
-            let names: Vec<String> = read.emitters.iter().map(|e| e.0.clone()).collect();
+            let names: Vec<String> = read.emitters.iter().take(MAX_EMITTERS.saturating_sub(base)).map(|e| e.0.clone()).collect();
             for (name, def, texture) in read.emitters {
+                // the simulation stores an emitter index as u16
+                if set.emitters.len() >= MAX_EMITTERS {
+                    set.problems.push(format!("{id}: more than {MAX_EMITTERS} emitters in all, \"{name}\" and the rest are left out"));
+                    break;
+                }
                 set.emitters.push(EmitterEntry { key: format!("{id}:{name}"), def, texture });
             }
             for (name, def) in read.profiles {
@@ -308,6 +317,17 @@ mod tests {
         v.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0, 0]);
         v.resize(40, 0);
         v
+    }
+
+    #[test]
+    fn emitter_count_is_capped() {
+        let reads = (0..2).map(|k| {
+            let emitters = (0..MAX_EMITTERS / 2 + 3).map(|i| (format!("e{i}"), EmitterDef::default(), None)).collect();
+            (format!("p{k}"), PackAtmos { emitters, ..PackAtmos::default() })
+        });
+        let set = AtmosSet::from_reads(reads);
+        assert_eq!(set.emitters.len(), MAX_EMITTERS);
+        assert!(set.problems.iter().any(|p| p.contains("left out")));
     }
 
     #[test]

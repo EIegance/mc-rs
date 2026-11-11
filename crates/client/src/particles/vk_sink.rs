@@ -16,7 +16,7 @@ use crate::atlas::Atlas;
 use crate::terrain_sink::{FogKind, FogState, ViewState};
 use crate::Ctx;
 use render_gl::gl;
-use render_vk::particles::{Batch, Fog, FogMode, FrameState, Instance, ParticlePass, Shape as VkShape, TextureSlot, View};
+use render_vk::particles::{Batch, Fog, FogMode, FrameState, Instance, ParticlePass, RunBlend, Shape as VkShape, TextureSlot, View};
 use render_vk::terrain::Terrain;
 use std::sync::{Arc, Mutex};
 
@@ -389,6 +389,32 @@ impl ParticleSink for NativeParticleSink {
                 self.push(slot, view, inst);
             }
             None => self.report(path),
+        }
+    }
+
+    fn draw_content(&mut self, ctx: &mut Ctx, batch: &crate::atmos_client::ContentBatch) {
+        use crate::atmos_client::Sheet;
+        if batch.particles.is_empty() {
+            return;
+        }
+        if batch.particles.iter().any(|p| p.sheet == Sheet::Vanilla) {
+            self.ensure_png(ctx, TextureSlot::Sheet, "textures/particle/particles.png");
+        }
+        if let Some((generation, atlas)) = batch.atlas {
+            // (the atlas image goes up once per generation; `forget_textures` makes it again after a resource reload)
+            if !atlas.rgba.is_empty() && self.shared.sent()[TextureSlot::Content.index()] != Some(generation) {
+                self.upload(TextureSlot::Content, crate::atmos_client::ATLAS_SIZE, crate::atmos_client::ATLAS_SIZE, atlas.rgba.clone(), generation);
+            }
+        }
+        self.vectors = Some(view_of(batch.view));
+        for p in batch.particles {
+            let slot = match p.sheet {
+                Sheet::Vanilla => TextureSlot::Sheet,
+                Sheet::Content => TextureSlot::Content,
+            };
+            let inst = Instance::new(p.pos, p.half, p.uv, p.color, Some(p.light), VkShape::Billboard);
+            let inst = if p.rot != 0.0 { inst.with_rotation(p.rot) } else { inst };
+            self.batch.push_blend(slot, if p.additive { RunBlend::Additive } else { RunBlend::Alpha }, inst);
         }
     }
 

@@ -120,3 +120,5 @@ light_overlay_radius=24
 light_overlay_red=3
 light_overlay_source=both
 light_overlay_hide_safe=on
+biome_atmosphere=on
+atmos_particles=high

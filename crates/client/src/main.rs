@@ -16,6 +16,7 @@ mod audio_stats;
 mod anim_lazy;
 mod animal_models;
 mod atlas;
+mod atmos_client;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
