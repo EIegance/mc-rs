@@ -11,6 +11,10 @@
 //! | S2C | 1 Offers | `[window i8][entity i32][prof u8][level u8][count u8]{slot A, slot B, slot R, uses i16, max i16, tier u8}` |
 //! | S2C | 2 Needs | `[entity i32][prog f32][days_next u8][bad u8][n u8]{need u8, state u8, hint u8, have i16, want i16}[H u8][size_pct i16][happy_pct i16][mourn_pct u8][mourn_days u8][days_to_reroll u8][supply iron i16, diamond i16]` |
 //! | C2S | 3 Pick | `[window i8][offer u8]` (click-to-fill: the server moves the payment from the inventory into slots 0 and 1) |
+//! | S2C | 4 VillageInfo | the Consul UI (plan section 6): `[village i32][can_edit u8][name str][n u8]{governor str}[has_hall u8]{x i32, y i32, z i32}[H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
+//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a governor, 2 remove a governor (the server checks the permission) |
+//!
+//! A `str` is `[u16 len][UTF-8]`.
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
 pub const CHANNEL: &str = "MCRS|Vox";
@@ -30,6 +34,17 @@ pub const KIND_HELLO: u8 = 0;
 pub const KIND_OFFERS: u8 = 1;
 pub const KIND_NEEDS: u8 = 2;
 pub const KIND_PICK: u8 = 3;
+pub const KIND_VILLAGE_INFO: u8 = 4;
+pub const KIND_VILLAGE_EDIT: u8 = 5;
+
+/// The operations of a VillageEdit.
+pub const EDIT_RENAME: u8 = 0;
+pub const EDIT_ADD_GOVERNOR: u8 = 1;
+pub const EDIT_REMOVE_GOVERNOR: u8 = 2;
+/// The longest village name and player name (bytes) and the most governors and villager rows a message carries.
+pub const MAX_NAME: usize = 64;
+pub const MAX_GOVERNORS: usize = 32;
+pub const MAX_VILLAGERS: usize = 128;
 
 /// Hint codes of a Needs row (the client keeps the English text, vanilla-style wording). 0 means no hint; WP-A and WP-C add codes at the end.
 pub mod hint {
@@ -107,6 +122,18 @@ pub struct NeedRow {
     pub want: i16,
 }
 
+/// One villager of the Consul UI's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VillagerRow {
+    pub entity: i32,
+    pub prof: u8,
+    pub level: u8,
+    pub days_next: u8,
+    pub bad_days: u8,
+    /// Bit n: need n (`mc_core::vox_ext::Need`) is met.
+    pub need_bits: u16,
+}
+
 /// A decoded message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -128,6 +155,22 @@ pub enum Message {
         supply_diamond: i16,
     },
     Pick { window: i8, offer: u8 },
+    VillageInfo {
+        village: i32,
+        can_edit: bool,
+        name: String,
+        governors: Vec<String>,
+        town_hall: Option<[i32; 3]>,
+        happiness: u8,
+        population: i16,
+        size_pct: i16,
+        mourn_pct: u8,
+        mourn_days: u8,
+        /// The guards' average morale, -1 without guards.
+        guard_morale: i8,
+        villagers: Vec<VillagerRow>,
+    },
+    VillageEdit { village: i32, op: u8, text: String },
 }
 
 /// Why a payload was refused.
@@ -141,6 +184,8 @@ pub enum VoxError {
     Kind(u8),
     /// A count above the limits.
     Count,
+    /// A text too long, or not UTF-8.
+    Text,
 }
 
 fn put_slot(out: &mut Vec<u8>, s: &WireSlot) -> Result<(), VoxError> {
@@ -160,6 +205,15 @@ fn put_slot(out: &mut Vec<u8>, s: &WireSlot) -> Result<(), VoxError> {
             out.extend_from_slice(t);
         }
     }
+    Ok(())
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) -> Result<(), VoxError> {
+    if s.len() > MAX_NAME {
+        return Err(VoxError::Text);
+    }
+    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
     Ok(())
 }
 
@@ -217,6 +271,44 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(*window as u8);
             out.push(*offer);
         }
+        Message::VillageInfo { village, can_edit, name, governors, town_hall, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
+            if governors.len() > MAX_GOVERNORS || villagers.len() > MAX_VILLAGERS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_VILLAGE_INFO);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(*can_edit as u8);
+            put_str(&mut out, name)?;
+            out.push(governors.len() as u8);
+            for g in governors {
+                put_str(&mut out, g)?;
+            }
+            match town_hall {
+                None => out.push(0),
+                Some(p) => {
+                    out.push(1);
+                    for c in p {
+                        out.extend_from_slice(&c.to_be_bytes());
+                    }
+                }
+            }
+            out.push(*happiness);
+            out.extend_from_slice(&population.to_be_bytes());
+            out.extend_from_slice(&size_pct.to_be_bytes());
+            out.extend_from_slice(&[*mourn_pct, *mourn_days, *guard_morale as u8]);
+            out.push(villagers.len() as u8);
+            for v in villagers {
+                out.extend_from_slice(&v.entity.to_be_bytes());
+                out.extend_from_slice(&[v.prof, v.level, v.days_next, v.bad_days]);
+                out.extend_from_slice(&v.need_bits.to_be_bytes());
+            }
+        }
+        Message::VillageEdit { village, op, text } => {
+            out.push(KIND_VILLAGE_EDIT);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(*op);
+            put_str(&mut out, text)?;
+        }
     }
     if out.len() > MAX_PAYLOAD {
         return Err(VoxError::TooBig);
@@ -254,6 +346,14 @@ impl<'a> Reader<'a> {
     fn f32(&mut self) -> Result<f32, VoxError> {
         let b = self.take(4)?;
         Ok(f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn string(&mut self) -> Result<String, VoxError> {
+        let len = u16::from_be_bytes([self.u8()?, self.u8()?]) as usize;
+        if len > MAX_NAME {
+            return Err(VoxError::Text);
+        }
+        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| VoxError::Text)
     }
 
     fn slot(&mut self) -> Result<WireSlot, VoxError> {
@@ -338,6 +438,39 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond }
         }
         KIND_PICK => Message::Pick { window: r.u8()? as i8, offer: r.u8()? },
+        KIND_VILLAGE_INFO => {
+            let village = r.i32()?;
+            let can_edit = r.u8()? != 0;
+            let name = r.string()?;
+            let n = r.u8()? as usize;
+            if n > MAX_GOVERNORS {
+                return Err(VoxError::Count);
+            }
+            let mut governors = Vec::with_capacity(n);
+            for _ in 0..n {
+                governors.push(r.string()?);
+            }
+            let town_hall = if r.u8()? != 0 { Some([r.i32()?, r.i32()?, r.i32()?]) } else { None };
+            let happiness = r.u8()?;
+            let population = r.i16()?;
+            let size_pct = r.i16()?;
+            let mourn_pct = r.u8()?;
+            let mourn_days = r.u8()?;
+            let guard_morale = r.u8()? as i8;
+            let m = r.u8()? as usize;
+            if m > MAX_VILLAGERS {
+                return Err(VoxError::Count);
+            }
+            let mut villagers = Vec::with_capacity(m);
+            for _ in 0..m {
+                let entity = r.i32()?;
+                let (prof, level, days_next, bad_days) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+                let need_bits = u16::from_be_bytes([r.u8()?, r.u8()?]);
+                villagers.push(VillagerRow { entity, prof, level, days_next, bad_days, need_bits });
+            }
+            Message::VillageInfo { village, can_edit, name, governors, town_hall, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
+        }
+        KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
     if r.at != data.len() {
@@ -385,6 +518,39 @@ mod tests {
                 supply_diamond: 3,
             },
             Message::Pick { window: 3, offer: 12 },
+            Message::VillageInfo {
+                village: 4,
+                can_edit: true,
+                name: "Oakvale".to_string(),
+                governors: vec!["Steve".to_string(), "Alex".to_string()],
+                town_hall: Some([-120, 64, 33]),
+                happiness: 72,
+                population: 23,
+                size_pct: 26,
+                mourn_pct: 30,
+                mourn_days: 4,
+                guard_morale: -1,
+                villagers: vec![
+                    VillagerRow { entity: 9, prof: 5, level: 3, days_next: 2, bad_days: 0, need_bits: 0b0011_1111 },
+                    VillagerRow { entity: -3, prof: 17, level: 1, days_next: 0, bad_days: 2, need_bits: 0 },
+                ],
+            },
+            Message::VillageInfo {
+                village: 0,
+                can_edit: false,
+                name: String::new(),
+                governors: vec![],
+                town_hall: None,
+                happiness: 0,
+                population: 0,
+                size_pct: 0,
+                mourn_pct: 0,
+                mourn_days: 0,
+                guard_morale: 55,
+                villagers: vec![],
+            },
+            Message::VillageEdit { village: 4, op: EDIT_RENAME, text: "New Oakvale".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_ADD_GOVERNOR, text: "Steve".to_string() },
         ]
     }
 
@@ -413,6 +579,16 @@ mod tests {
         let mut many = vec![VERSION, KIND_OFFERS, 0, 0, 0, 0, 0, 5, 1, (MAX_OFFERS + 1) as u8];
         many.extend(vec![0xFFu8; 64]);
         assert_eq!(decode(&many), Err(VoxError::Count));
+    }
+
+    #[test]
+    fn village_texts_are_limited_and_must_be_utf8() {
+        let long = Message::VillageEdit { village: 1, op: EDIT_RENAME, text: "x".repeat(MAX_NAME + 1) };
+        assert_eq!(encode(&long), Err(VoxError::Text));
+        let mut bad = vec![VERSION, KIND_VILLAGE_EDIT, 0, 0, 0, 1, EDIT_RENAME, 0, 2, 0xFF, 0xFE];
+        assert_eq!(decode(&bad), Err(VoxError::Text));
+        bad[8] = 200;
+        assert_eq!(decode(&bad), Err(VoxError::Text), "a length above the limit");
     }
 
     #[test]

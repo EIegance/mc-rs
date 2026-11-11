@@ -29,11 +29,15 @@ mod tests {
 
     #[test]
     fn the_profession_table_matches_the_plan() {
-        for (i, p) in Prof::ALL.iter().enumerate() {
-            assert_eq!(p.id() as usize, i);
-            assert_eq!(Prof::from_id(i as u8), Some(*p));
+        for p in Prof::ALL {
+            assert_eq!(Prof::from_id(p.id()), Some(p));
         }
-        assert_eq!(Prof::from_id(16), None);
+        // ids 0..=15 are the plan's table in order; 16 is kept for the alpha-2 bandit; the Consul is 17
+        for i in 0..16u8 {
+            assert_eq!(Prof::ALL[i as usize].id(), i);
+        }
+        assert_eq!((Prof::from_id(16), Prof::from_id(17), Prof::from_id(18)), (None, Some(Prof::Consul), None));
+        assert_eq!(Prof::Consul.workstation(), Some(218));
         assert_eq!(Prof::Librarian.workstation(), Some(213));
         assert_eq!(Prof::Guard.workstation(), Some(217));
         assert_eq!(Prof::for_workstation(208), Some(Prof::Armorer));

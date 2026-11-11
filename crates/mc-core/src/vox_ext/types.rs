@@ -1,6 +1,7 @@
 //! VOX data types (`docs/extensions/villagers/PLAN.md` 2.1 and 2.2): the profession table, the needs, the per-villager and per-village state
 //! (the shapes of the `Vox` entity compound and of `mcrs_villages.dat`). Pure data, no world access; WP-A/C fill in the behaviour.
 
+use crate::chunk::BlockPos;
 use crate::item::ItemStack;
 use mc_backports::ids;
 
@@ -24,6 +25,8 @@ pub enum Prof {
     Mason = 13,
     Nitwit = 14,
     Guard = 15,
+    /// The village's Consul (plan section 6; id 16 is kept for the alpha-2 bandit).
+    Consul = 17,
 }
 
 /// The block ids that are not backport blocks: the brewing stand and the cauldron (1.6.4's own).
@@ -32,7 +35,7 @@ pub const CAULDRON: u16 = 118;
 
 impl Prof {
     /// Every profession, in id order.
-    pub const ALL: [Prof; 16] = [
+    pub const ALL: [Prof; 17] = [
         Prof::Unemployed,
         Prof::Farmer,
         Prof::Fisherman,
@@ -49,6 +52,7 @@ impl Prof {
         Prof::Mason,
         Prof::Nitwit,
         Prof::Guard,
+        Prof::Consul,
     ];
 
     pub fn id(self) -> u8 {
@@ -56,7 +60,7 @@ impl Prof {
     }
 
     pub fn from_id(id: u8) -> Option<Prof> {
-        Prof::ALL.get(id as usize).copied()
+        Prof::ALL.iter().copied().find(|p| p.id() == id)
     }
 
     /// The workstation block (the job site) of the profession; none for the unemployed and the nitwit.
@@ -77,6 +81,7 @@ impl Prof {
             Prof::Leatherworker => CAULDRON,
             Prof::Mason => ids::STONECUTTER,
             Prof::Guard => ids::GUARD_POST,
+            Prof::Consul => ids::TOWN_HALL,
         })
     }
 
@@ -88,7 +93,7 @@ impl Prof {
     /// The 1.6.4 `Profession` int (the family; 5 is the generic one of the unemployed and the nitwit).
     pub fn family(self) -> i32 {
         match self {
-            Prof::Unemployed | Prof::Nitwit => 5,
+            Prof::Unemployed | Prof::Nitwit | Prof::Consul => 5,
             Prof::Farmer | Prof::Fisherman | Prof::Shepherd | Prof::Fletcher => 0,
             Prof::Librarian | Prof::Cartographer => 1,
             Prof::Cleric => 2,
@@ -116,6 +121,7 @@ impl Prof {
             Prof::Mason => "Mason",
             Prof::Nitwit => "Nitwit",
             Prof::Guard => "Guard",
+            Prof::Consul => "Consul",
         }
     }
 }
@@ -295,4 +301,10 @@ pub struct VoxVillage {
     pub mourning: Vec<Mourning>,
     pub last_day: i64,
     pub last_cycle: i32,
+    /// The village's name (empty: unnamed), shown on entering, in the Consul UI and on maps (plan section 6).
+    pub name: String,
+    /// The player names that may edit the village in the Consul UI; empty: anyone nearby may.
+    pub governors: Vec<String>,
+    /// The Town Hall block of the village, when it has a valid one.
+    pub town_hall: Option<BlockPos>,
 }

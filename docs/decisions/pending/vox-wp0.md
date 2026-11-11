@@ -16,3 +16,4 @@
 - **Channel:** `MCRS|Vox` slots carry the vanilla gzip NBT tag bytes (`[i16 len][bytes]`) so enchanted-book results fit; hint codes 0-13 are a
   starter table in `vox_channel::hint` (WP-A/C append).
 - ExtSpec order: `villager-overhaul` is last in `ext_files::SPECS` (after mob-difficulty); schema pages are always listed by the Server Manager.
+- **Consul (plan section 6):** `Prof::Consul` has id **17** (16 stays free for the alpha-2 bandit of 1.14); workstation `TOWN_HALL` = block id **218** (VOX_BLOCKS is 206..=218); family 5 (any unemployed villager may claim it). `VoxVillage` gained `name`, `governors`, `town_hall: Option<BlockPos>`. `MCRS|Vox` gained kinds 4 VillageInfo (S2C, with the villager list rows) and 5 VillageEdit (C2S: rename / add / remove governor); names are limited to 64 bytes.
