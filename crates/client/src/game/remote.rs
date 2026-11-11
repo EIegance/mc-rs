@@ -2140,8 +2140,11 @@ impl Game {
             Event::Slot { window, slot, item } => self.player.borrow_mut().slot_content(window, slot, item),
             Event::Items { window, items } => self.player.borrow_mut().net_items(window, items),
             Event::MenuData { window, id, value } => {
-                // `menu.setData(id, value)` of the open menu
+                // `menu.setData(id, value)` of the open menu (the stonecutter's data 0 is the server's chosen cut, DESYNC-7)
                 let mut guard = self.player.borrow_mut();
+                if id == 0 {
+                    guard.net_cutter_choice(window, value);
+                }
                 if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
                     match &o.menu.kind {
                         MenuKind::Furnace(..) => match id {
