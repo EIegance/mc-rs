@@ -135,3 +135,42 @@ fn an_angry_enderman_far_from_an_unreachable_player_teleports_towards_them() {
 fn an_angry_enderman_far_from_an_unreachable_player_teleports_with_dynamic_mob_difficulty() {
     far_case(true);
 }
+
+/// The whole playtest story: the player stands in the low tunnel facing out (yaw 90 looks along -x) and stares at an enderman in the open; six ticks of
+/// the stare make it angry and give it the target; it cannot get in, and keeps the target (it neither forgets the player nor goes wandering).
+fn stare_case(dmd: bool) {
+    let mut w = scene(dmd);
+    let level = if dmd { 30 } else { 0 };
+    let pid = add_player(&mut w, 9.5, level);
+    {
+        let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) else { panic!("the player") };
+        p.base.yaw = 90.0;
+        p.living.pitch = 0.0;
+    }
+    let eid = add_enderman(&mut w, -2.5, None);
+    let mut first = None;
+    let mut lost = 0;
+    for t in 0..400 {
+        w.tick_entities();
+        let s = state(&w, eid);
+        if s.0.is_some() && first.is_none() {
+            first = Some(t);
+        }
+        if first.is_some() && s.0.is_none() {
+            lost += 1;
+        }
+    }
+    eprintln!("stare dmd {dmd}: first target at {first:?}, ticks lost after {lost}, state {:?}", state(&w, eid));
+    assert!(first.is_some_and(|t| t < 40), "the stare gives the enderman its target (dmd {dmd}, first {first:?})");
+    assert_eq!(lost, 0, "it keeps the target while the player is out of its reach (dmd {dmd})");
+}
+
+#[test]
+fn a_stared_at_enderman_keeps_its_target_when_the_player_is_in_a_low_space() {
+    stare_case(false);
+}
+
+#[test]
+fn a_stared_at_enderman_keeps_its_target_in_a_low_space_with_dynamic_mob_difficulty() {
+    stare_case(true);
+}
