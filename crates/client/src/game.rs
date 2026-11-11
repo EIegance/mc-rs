@@ -810,6 +810,8 @@ fn camera_entity_in_frustum(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64
 
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
+        // (MAP-TEX: a new game has no maps: the textures and stamps of the last one go)
+        crate::map_render::reset();
         let atlas = w.atlas.expect("the world is loaded with its atlas");
         let mut renderer = match crate::vk_backend::terrain_sink() {
             Some(sink) => WorldRenderer::with_sink(&atlas, 0, ctx.options.window_key(), &w.meshes, sink),

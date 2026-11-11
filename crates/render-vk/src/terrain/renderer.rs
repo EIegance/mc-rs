@@ -3062,6 +3062,8 @@ fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd]
     }
     st.commands += cmds.len() as u32;
     st.quads_drawn += cmds.iter().map(DrawCmd::quads).sum::<u32>();
+    // (the calls made here alone: `st` may hold more from before)
+    crate::emu::rt_stats::vkcmd(if env.counted || env.indirect { cmds.chunks(draw::MAX_COUNT).count() as u64 } else { cmds.len() as u64 });
     Ok(())
 }
 
@@ -3080,6 +3082,7 @@ fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawS
         st.calls += 1;
         st.gpu_regions += 1;
     }
+    crate::emu::rt_stats::vkcmd(plan.regions.len() as u64);
     st.regions = plan.regions.len() as u32 + plan.regions_out;
     st
 }
