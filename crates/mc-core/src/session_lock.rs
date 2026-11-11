@@ -64,6 +64,10 @@ pub fn acquire(world: &Path) -> (Found, i64) {
 
 /// `checkSessionLock` for the owner that got `token` from [`acquire`] (two owners in one process tell themselves apart by it).
 pub fn check_token(world: &Path, token: i64) -> Result<(), String> {
+    // (token 0 is no start time: a host that never went through `acquire` - a test's hand-built one - owns no lock and loses none)
+    if token == 0 {
+        return Ok(());
+    }
     match read_token(world) {
         Some(t) if t != token => Err(LOST_MESSAGE.to_string()),
         _ => Ok(()),
@@ -112,7 +116,10 @@ pub fn guard_file(path: &Path) -> std::io::Result<()> {
 pub fn touch(world: &Path) {
     let lock = world.join("session.lock");
     if !lock.exists() {
-        let _ = crate::atomic_io::write_atomic(&lock, &now_ms().to_be_bytes());
+        // (a lock that was deleted under a running world: this owner's own start time goes back in, not a new one that would make every later
+        // save look like another owner's; a world this process never acquired gets a new start time)
+        let token = owned().iter().find(|(d, _)| d == world).map_or_else(now_ms, |(_, t)| *t);
+        let _ = crate::atomic_io::write_atomic(&lock, &token.to_be_bytes());
         return;
     }
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&lock) {
@@ -178,6 +185,20 @@ mod tests {
         assert_ne!(t1, t2);
         release(&w);
         assert_eq!(acquire(&w).0, Found::Free, "a released world is free");
+        let _ = std::fs::remove_dir_all(&w);
+    }
+
+    #[test]
+    fn a_deleted_lock_comes_back_with_the_owners_token_and_saves_go_on() {
+        let w = temp("deleted");
+        let (_, token) = acquire(&w);
+        std::fs::remove_file(w.join("session.lock")).unwrap();
+        touch(&w);
+        assert_eq!(read_token(&w), Some(token), "the owner's start time, not a new one");
+        assert!(check_token(&w, token).is_ok());
+        assert!(guard_file(&w.join("region").join("r.0.0.mca")).is_ok());
+        // a host that never acquired a lock (token 0) loses none
+        assert!(check_token(&w, 0).is_ok());
         let _ = std::fs::remove_dir_all(&w);
     }
 
