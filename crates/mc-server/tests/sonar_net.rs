@@ -192,8 +192,10 @@ fn a_far_player_gets_nothing_and_with_nobody_near_nothing_is_scanned() {
     assert!(messages(&mut server, far, from_far).is_empty(), "the far player sees nothing");
     assert!(messages(&mut server, idx, from_near).iter().any(|m| matches!(m, Msg::Begin { .. })), "the near one does");
     // nobody near: no job at all
-    server.disconnect_conn(server.net().players[idx].conn);
-    server.disconnect_conn(server.net().players[0].conn);
+    let conns: Vec<u32> = server.net().players.iter().map(|p| p.conn).collect();
+    for conn in conns {
+        server.disconnect_conn(conn, "bye");
+    }
     ping(&mut server, at);
     server.tick();
     assert!(server.net().sonar.jobs.is_empty());
@@ -211,7 +213,7 @@ fn a_recipient_that_leaves_mid_scan_does_no_harm() {
     server.tick();
     assert_eq!(server.net().sonar.jobs.len(), 1, "a scan runs");
     let conn = server.net().players[idx].conn;
-    server.disconnect_conn(conn);
+    server.disconnect_conn(conn, "bye");
     for _ in 0..60 {
         server.tick();
     }
