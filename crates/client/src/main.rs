@@ -507,6 +507,9 @@ impl Ctx {
         if let Some(key) = self.remote_skins.insert(name, rgba) {
             self.textures.remove(key);
         }
+        for key in self.remote_skins.take_evicted() {
+            self.textures.remove(key);
+        }
     }
 
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
