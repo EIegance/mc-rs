@@ -329,8 +329,7 @@ pub fn pockets(bins: &mut [Bin]) -> Vec<u32> {
         }
         i
     }
-    for i in 0..bins.len() {
-        let b = bins[i];
+    for (i, &b) in bins.iter().enumerate() {
         for (dx, dy, dz) in [(1i8, 0i8, 0i8), (0, 1, 0), (0, 0, 1)] {
             let (nx, ny, nz) = (b.bx.checked_add(dx), b.by.checked_add(dy), b.bz.checked_add(dz));
             let (Some(nx), Some(ny), Some(nz)) = (nx, ny, nz) else { continue };
@@ -344,15 +343,15 @@ pub fn pockets(bins: &mut [Bin]) -> Vec<u32> {
     }
     let mut ids: HashMap<usize, u16> = HashMap::new();
     let mut weights: Vec<u32> = Vec::new();
-    for i in 0..bins.len() {
+    for (i, bin) in bins.iter_mut().enumerate() {
         let root = find(&mut parent, i);
         let next = ids.len().min(usize::from(u16::MAX)) as u16;
         let id = *ids.entry(root).or_insert(next);
         if usize::from(id) >= weights.len() {
             weights.resize(usize::from(id) + 1, 0);
         }
-        weights[usize::from(id)] += bins[i].eighths;
-        bins[i].pocket = id;
+        weights[usize::from(id)] += bin.eighths;
+        bin.pocket = id;
     }
     weights
 }

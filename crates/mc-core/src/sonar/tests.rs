@@ -207,7 +207,7 @@ fn cells_are_binned_with_weight_centroid_and_the_inner_flag() {
     assert_eq!(bins.len(), 3);
     let b = bins.iter().find(|b| (b.bx, b.by, b.bz) == (3, 0, 0)).unwrap();
     assert_eq!((b.eighths, b.cells), (20, 3));
-    assert_eq!(b.centroid, ((0 + 1 + 3) / 3, (0 + 0 + 3) / 3, (0 + 0 + 3) / 3));
+    assert_eq!(b.centroid, (1, 1, 1));
     assert!(b.inner, "(12, 0, 0) is within 24 of the centre");
 }
 
