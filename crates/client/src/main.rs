@@ -168,6 +168,9 @@ mod custom_art_blocks;
 mod modern_f3;
 mod options_screens;
 mod particles;
+mod mouse_tweaks;
+#[cfg(test)]
+mod mouse_tweaks_screen_tests;
 mod pick_block;
 mod chunk_pace_client;
 mod pickup_fx;

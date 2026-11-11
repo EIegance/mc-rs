@@ -177,7 +177,7 @@ impl UiPage {
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Resolution", "Particles", "Low-End", "Diagnostics"],
             UiPage::PerfAdvanced => &["Chunk Loading", "Culling", "Frame Rate", "Optimisations", "Vulkan Optimisations", "Render Paths"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
-            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
+            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Mouse Tweaks"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
