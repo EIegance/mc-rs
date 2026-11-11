@@ -24,5 +24,8 @@ Beyond `docs/extensions/studio/BIOME-ATMOSPHERE-PLAN.md` (sections 2, 3, 7); all
 - **Time of day**: day 0..12000, dusk 12000..13800, night 13800..22200, dawn 22200..24000 (`dusk_dawn` = dusk or dawn).
 - **Presets use `vanilla:0` only** (no PNG in the repo). "Falling leaves" therefore draws foliage-tinted dots until a leaf strip is added
   in the Studio; "Deep dust" copies the aura's size, grey, lifetime (20..100) and tiny random drift.
+- **Setting default (coordinator, 2026-11-10): all graphics features are OFF by default.** ATM-1 adds no registry row. When ATM-2 adds
+  `biome_atmosphere` (and ATM-3 `atmos_fog`) the default is **off**, not the "on" of plan decisions 1 and 4; `atmos_particles` quality follows
+  (Off until switched on). Without a pack nothing changes in any case.
 - **Not done here** (later slices): rendering and atlas (ATM-2), fog application and tint math (ATM-3), the closed-form optical depth CPU
   mirror (ATM-4), Studio UI (ATM-5), the GPU-based default of `atmos_particles` (ATM-2, decision 4), settings rows.
