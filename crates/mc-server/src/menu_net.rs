@@ -116,9 +116,14 @@ impl Net {
             }
             // a chest or hopper minecart's menu works on the cart's slots
             let cart = if let MenuKind::Cart(id, _) = &menu.kind { Some(*id) } else { None };
+            let mut cart_live = false;
             if let Some(cid) = cart {
-                if let Some(inv) = w.cart_inventory(cid) {
-                    menu.grid = inv;
+                match w.cart_inventory(cid) {
+                    Some(inv) => {
+                        menu.grid = inv;
+                        cart_live = true;
+                    }
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
@@ -167,7 +172,7 @@ impl Net {
                 let item = menu.grid[0].clone();
                 w.beacon_store(x, y, z, item);
             }
-            if let Some(cid) = cart {
+            if let Some(cid) = cart.filter(|_| cart_live) {
                 let items = menu.grid.clone();
                 w.cart_store_inventory(cid, &items);
             }
@@ -487,8 +492,9 @@ impl Net {
                 }
             }
             if let MenuKind::Cart(id, _) = m.kind {
-                if let Some(inv) = world.cart_inventory(id) {
-                    m.grid = inv;
+                match world.cart_inventory(id) {
+                    Some(inv) => m.grid = inv,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {

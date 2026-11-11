@@ -133,6 +133,64 @@ fn an_intact_furnace_still_gives_its_stack() {
 
 const IRON_HORSE_ARMOR: i32 = 417;
 
+/// A chest minecart with 30 coal in slot 0 next to the player, its menu open; `guards`: `bp_dupe_guards`.
+fn cart_site(guards: bool) -> (Server, usize, u64) {
+    let mut server = server();
+    server.with_net(|_n, w| {
+        if guards {
+            w.backports = mc_backports::Backports::none().with(mc_backports::Feature::DupeGuards, true);
+        }
+    });
+    let idx = server.login("dupe");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x, p.base.y, p.base.z));
+    let cart = server.with_net(|_n, w| w.summon_entity("MinecartChest", px + 2.0, py, pz, &mc_core::nbt::NbtCompound::new())).expect("the cart is summoned");
+    server.with_net(|n, w| {
+        if let Some(Entity::Minecart(m)) = w.entity_map.get_mut(&cart) {
+            m.items[0] = Some(ItemStack::new(COAL, 30, 0));
+        }
+        n.open_cart_menu(w, idx, cart, false);
+    });
+    server.tick();
+    assert!(server.net().players[idx].open_id > 0, "the cart menu is open");
+    (server, idx, cart)
+}
+
+/// What a portal leaves of the old cart: flagged removed, items still in it (its copy lives in the other dimension).
+fn portal_the_cart(server: &mut Server, cart: u64) {
+    server.with_net(|_n, w| {
+        if let Some(Entity::Minecart(m)) = w.entity_map.get_mut(&cart) {
+            m.base.removed = true;
+        }
+    });
+}
+
+#[test]
+fn a_cart_sent_through_a_portal_cannot_be_emptied_with_the_guard() {
+    let (mut server, idx, cart) = cart_site(true);
+    portal_the_cart(&mut server, cart);
+    click_slot(&mut server, idx, 0);
+    assert_eq!(carried(&mut server, idx, COAL), 0);
+}
+
+/// Vanilla 1.6.4's dupe stays with the guard off.
+#[test]
+fn a_cart_sent_through_a_portal_is_vanilla_with_the_guard_off() {
+    let (mut server, idx, cart) = cart_site(false);
+    portal_the_cart(&mut server, cart);
+    click_slot(&mut server, idx, 0);
+    assert_eq!(carried(&mut server, idx, COAL), 30);
+}
+
+#[test]
+fn an_intact_cart_still_gives_its_stack_with_the_guard() {
+    let (mut server, idx, _cart) = cart_site(true);
+    click_slot(&mut server, idx, 0);
+    assert_eq!(carried(&mut server, idx, COAL), 30);
+}
+
 /// A horse with iron horse armour in its armour slot, summoned next to the player, with its menu open.
 fn horse_site() -> (Server, usize, u64) {
     let mut server = server();

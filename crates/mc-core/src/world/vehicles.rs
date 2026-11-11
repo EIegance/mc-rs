@@ -1366,10 +1366,11 @@ impl World {
         true
     }
 
-    /// The slots of an inventory minecart (for a menu over it).
+    /// The slots of an inventory minecart (for a menu over it). `bp_dupe_guards`: a removed cart (one that went through a portal
+    /// keeps its items, flagged removed, while its copy lives on in the other dimension) has none.
     pub fn cart_inventory(&self, cart: u64) -> Option<Vec<Option<ItemStack>>> {
         match self.entity_map.get(&cart) {
-            Some(Entity::Minecart(m)) if matches!(m.variant, 1 | 5) => Some(m.items.clone()),
+            Some(Entity::Minecart(m)) if matches!(m.variant, 1 | 5) && !(m.base.removed && self.backports.is(mc_backports::Feature::DupeGuards)) => Some(m.items.clone()),
             _ => None,
         }
     }
