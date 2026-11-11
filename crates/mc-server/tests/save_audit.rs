@@ -20,7 +20,7 @@ fn server(tag: &str) -> (Server, PathBuf) {
 
 #[test]
 fn a_player_save_replaces_the_file_whole_and_leaves_no_temporary() {
-    let (mut server, dir) = server(&"replace");
+    let (mut server, dir) = server("replace");
     let dat = dir.join("players").join("alice.dat");
     // an older save of the same player
     std::fs::write(&dat, b"old bytes that are not a player").unwrap();
@@ -41,7 +41,7 @@ fn a_player_save_replaces_the_file_whole_and_leaves_no_temporary() {
 
 #[test]
 fn a_process_that_lost_the_session_lock_writes_no_player_file() {
-    let (mut server, dir) = server(&"lock");
+    let (mut server, dir) = server("lock");
     server.login("bob");
     mc_core::session_lock::acquire(&dir);
     server.save_players();
