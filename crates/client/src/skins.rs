@@ -151,7 +151,14 @@ impl RemoteSkins {
         if self.by_name.len() >= MAX_REMOTE_SKINS {
             return None;
         }
-        let key: &'static str = *self.keys.entry(name.to_string()).or_insert_with(|| Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str()));
+        let key: &'static str = match self.keys.get(name) {
+            Some(&key) => key,
+            None => {
+                let key: &'static str = Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str());
+                self.keys.insert(name.to_string(), key);
+                key
+            }
+        };
         self.by_name.insert(name.to_string(), (key, image));
         Some(key)
     }
