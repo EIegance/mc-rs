@@ -215,8 +215,8 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
 | **Villagers** | | | | | | | |
-| `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get professions with workstations, needs, five levels, a village economy and guards; the numbers are in villagers.properties. |
-| `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, social life, freedom and work area are good, and lose levels when they are not. |
+| `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
+| `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
 | `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
 | `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
 | `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |

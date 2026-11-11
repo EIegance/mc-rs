@@ -1016,12 +1016,12 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
     tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
         .integrated("villager-overhaul")
-        .hint("Villagers get professions with workstations, needs, five levels, a village economy and guards; the numbers are in villagers.properties.")
+        .hint("Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_levels", Villagers, "Needs & Levels", "on", NextWorld)
         .integrated("vox-levels")
         .needs("villager_overhaul")
-        .hint("Villagers level up when their home, food, social life, freedom and work area are good, and lose levels when they are not.")
+        .hint("Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_economy", Villagers, "Village Economy", "on", NextWorld)
         .integrated("vox-economy")
