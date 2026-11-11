@@ -13,7 +13,7 @@ use gpu_allocator::MemoryLocation;
 use super::draw::{build_uniform, build_uniform_with, quad_index_count, usable_vertices, Push, PUSH_SIZE, UB_SIZE};
 use super::flat;
 use super::glenum as g;
-use super::gpu::{Dead, Gpu};
+use super::gpu::{Dead, Gpu, QueuedCopy};
 use super::lines::{self, LineParams};
 use super::list::{DisplayList, DrawOp};
 use super::matrix::Mat4;
@@ -74,6 +74,24 @@ pub struct FrameState {
     ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
     /// Render Scale (LOWEND-2): the world target is bound in place of the frame's (`ctx` is the target's; the frame's own is in here).
     pub world: Option<super::world_target::WorldScope>,
+    /// IGPU-5: the texture uploads for `upload_cmd` (textures this frame has not sampled yet), recorded together by [`FrameState::flush_uploads`] at the end of the frame.
+    pub(crate) upload_queue: Vec<QueuedCopy>,
+    /// IGPU-2: the frame's targets have not been cleared yet: no scope is open until the first command needs one. A whole-target `glClear` of the colour
+    /// and the depth then becomes the scope's `CLEAR` load ops (no `vkCmdClearAttachments`); any other first command opens it with the black / far clear the
+    /// frame always began with.
+    pub(crate) fresh: bool,
+}
+
+impl FrameState {
+    /// Records the queued texture uploads on the frame's `upload_cmd` with one barrier before them and one after (IGPU-5). Counts the uploads' barriers.
+    pub(crate) fn flush_uploads(&mut self, device: &Device, prof: &mut Profile) {
+        if self.upload_queue.is_empty() {
+            return;
+        }
+        Gpu::record_copies(device, self.ctx.upload_cmd, &self.upload_queue);
+        prof.totals_mut().upload_barriers += 2;
+        self.upload_queue.clear();
+    }
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -179,7 +197,7 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
+        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None, upload_queue: Vec::new(), fresh: true }
     }
 
     /// The sample count of the attachments a draw goes into now: the multisampled world's, else 1.
@@ -193,6 +211,8 @@ impl FrameState {
     /// In a multisampled world the scope draws into the multisampled targets (resolved into the world's colour image when it ends); the first
     /// scope of the world clears them, the later ones keep what they hold.
     pub fn begin_rendering(&mut self, device: &Device, load: bool) {
+        // (the frame's first scope clears; see `fresh`)
+        let load = load && !self.fresh;
         let load = match &mut self.msaa {
             Some(m) => {
                 let l = load && m.started;
@@ -207,6 +227,17 @@ impl FrameState {
 
     /// [`FrameState::begin_rendering`] with a load op for the colour and one for the depth.
     pub fn begin_rendering_ops(&mut self, device: &Device, color_op: vk::AttachmentLoadOp, depth_op: vk::AttachmentLoadOp) {
+        self.begin_rendering_values(device, color_op, depth_op, [0.0, 0.0, 0.0, 1.0], 0.0);
+    }
+
+    /// The frame's first scope with the game's clear values as its load ops (IGPU-2): `color` as GL gave it, `depth` already reverse-Z.
+    pub fn begin_rendering_cleared(&mut self, device: &Device, color: [f32; 4], depth: f32) {
+        self.begin_rendering_values(device, vk::AttachmentLoadOp::CLEAR, vk::AttachmentLoadOp::CLEAR, color, depth);
+    }
+
+    /// [`FrameState::begin_rendering_ops`] with the values a `CLEAR` op clears to.
+    fn begin_rendering_values(&mut self, device: &Device, color_op: vk::AttachmentLoadOp, depth_op: vk::AttachmentLoadOp, clear_color: [f32; 4], clear_depth: f32) {
+        self.fresh = false;
         let (color_view, depth_view, resolve) = match self.msaa {
             Some(m) => (m.color_view, m.depth_view, true),
             None => (self.ctx.color_view, self.ctx.depth_view, false),
@@ -216,7 +247,7 @@ impl FrameState {
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(color_op)
             .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } });
+            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: clear_color } });
         if resolve {
             color_att = color_att
                 .resolve_mode(vk::ResolveModeFlags::AVERAGE)
@@ -230,7 +261,7 @@ impl FrameState {
             .load_op(depth_op)
             // (kept: a scope that ends for a texture upload or a read-back continues with the depth it had)
             .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+            .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: clear_depth, stencil: 0 } });
         let info = vk::RenderingInfo::default()
             .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: self.ctx.extent })
             .layer_count(1)
@@ -242,6 +273,10 @@ impl FrameState {
     }
 
     pub fn end_rendering(&mut self, device: &Device) {
+        if self.fresh && !self.rendering {
+            // (whoever ends the scope wants the frame as it is: the frame's clear is part of it)
+            self.begin_rendering(device, false);
+        }
         if self.rendering {
             // SAFETY: a scope is open on `ctx.cmd`
             unsafe { device.cmd_end_rendering(self.ctx.cmd) };
@@ -787,6 +822,11 @@ impl Inner {
             return;
         };
         let dev = Arc::clone(&gpu.device);
+        if frame.fresh && !frame.rendering && color && depth && frame.msaa.is_none() && frame.world.is_none() {
+            // IGPU-2: the frame's first command is a whole-target clear of both: its values are the scope's load ops (the same pixels, no second clear)
+            frame.begin_rendering_cleared(&dev, st.clear_color, (1.0 - st.clear_depth).clamp(0.0, 1.0) as f32);
+            return;
+        }
         if !frame.rendering {
             frame.begin_rendering(&dev, true);
         }
@@ -850,14 +890,15 @@ impl Inner {
                     let Some(tex) = gpu.textures.get_mut(&name) else { return Ok(()) };
                     let used = tex.last_used == frame.ctx.serial;
                     let Some(img) = tex.image.as_mut() else { return Ok(()) };
-                    let cmd = if used {
+                    if used {
                         frame.end_rendering(&dev);
                         prof.totals_mut().pass_breaks += 1;
-                        frame.ctx.cmd
+                        prof.totals_mut().upload_barriers += 2;
+                        Gpu::record_copy(&dev, frame.ctx.cmd, img, rect, sl.buffer, sl.offset);
                     } else {
-                        frame.ctx.upload_cmd
-                    };
-                    Gpu::record_copy(&dev, cmd, img, rect, sl.buffer, sl.offset);
+                        // (IGPU-5: batched with the frame's other uploads, one barrier pair for all)
+                        frame.upload_queue.push(Gpu::queue_copy(img, rect, sl.buffer, sl.offset));
+                    }
                     prof.totals_mut().uploads += 1;
                     prof.totals_mut().uploaded_bytes += bytes as u64;
                     Ok(())
@@ -891,7 +932,7 @@ impl Inner {
                 // SAFETY: the slice is `rgba.len()` writable bytes
                 unsafe { std::ptr::copy_nonoverlapping(p.rgba.as_ptr(), sl.ptr, p.rgba.len()) };
                 let Some(img) = gpu.textures.get_mut(&p.name).and_then(|t| t.image.as_mut()) else { return Ok(()) };
-                Gpu::record_copy(&dev, frame.ctx.upload_cmd, img, (p.x, p.y, p.w, p.h), sl.buffer, sl.offset);
+                frame.upload_queue.push(Gpu::queue_copy(img, (p.x, p.y, p.w, p.h), sl.buffer, sl.offset));
                 prof.totals_mut().uploads += 1;
                 prof.totals_mut().uploaded_bytes += p.rgba.len() as u64;
                 Ok(())
@@ -930,7 +971,7 @@ impl Inner {
         // (E2: this submits the frame so far)
         self.pose_dispatch();
         let (x, y, w, h) = rect;
-        let Inner { gpu, frame, renderer, unsup, .. } = self;
+        let Inner { gpu, frame, renderer, unsup, prof, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
             unsup.warn_once("glReadPixels outside a frame; the buffer is left as it was");
             return;
@@ -941,6 +982,8 @@ impl Inner {
         };
         let dev = Arc::clone(&gpu.device);
         frame.end_rendering(&dev);
+        // (the queued uploads are part of what is submitted)
+        frame.flush_uploads(&dev, prof);
         let image = match renderer.lock() {
             Ok(mut r) => r.read_frame(),
             Err(_) => Err(VkError::Missing("the renderer lock")),

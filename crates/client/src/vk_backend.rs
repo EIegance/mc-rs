@@ -345,6 +345,20 @@ mod real {
     /// the game meshes every section again (`Game::reload_renderers`) to have all of them in the form the option names.
     static SOLID_SPLIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+    /// The device is an integrated GPU (`MC_VK_IGPU=0|1` overrides it, for stand-in measurements on a discrete card): `vk_solid_split=auto` and the sampled
+    /// per-pass GPU timestamps follow it (IGPU-VULKAN-AUDIT I-1, I-3).
+    static INTEGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Whether the device counts as an integrated GPU.
+    pub fn integrated_gpu() -> bool {
+        INTEGRATED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `vk_solid_split` as the device resolves it (`auto` = on for integrated GPUs).
+    fn solid_split_on(o: crate::gfx_options::SolidSplit) -> bool {
+        o.resolve(integrated_gpu())
+    }
+
     /// How often `vk_solid_split` changed since the start.
     pub fn solid_split_generation() -> u64 {
         SOLID_SPLIT_GEN.load(std::sync::atomic::Ordering::Relaxed)
@@ -591,6 +605,19 @@ mod real {
         .map_err(|e| e.to_string())?;
         let counters = renderer.device().instance().counters();
         let info = renderer.info();
+        INTEGRATED.store(
+            std::env::var("MC_VK_IGPU").ok().and_then(|v| match v.trim() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            }).unwrap_or(renderer.device().instance().caps().integrated),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        // IGPU-VULKAN-AUDIT I-3: every timestamp stalls an integrated GPU's command streamer; there the per-pass marks are written one frame in 16
+        // (the frame pair stays; `MC_GPU_TIMER`, the gate's variable, keeps every mark)
+        if integrated_gpu() && std::env::var_os("MC_GPU_TIMER").is_none() {
+            render_vk::emu::gpass::set_sample_every(16);
+        }
         // the device's name, for the modern F3 (`bp_modern_f3`)
         crate::debug_info::set_gpu("", &info.device_name, "Vulkan");
         eprintln!(
@@ -649,7 +676,7 @@ mod real {
             }
             // `vk_solid_split` (SOD-10): the solid quads without the alpha test (the environment variable of the bench tools wins)
             if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                terrain.set_solid_split(paths.vk_solid_split);
+                terrain.set_solid_split(solid_split_on(paths.vk_solid_split));
             }
             // `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`MC_VK_TERRAIN_OCCLUSION=0|1|always` wins)
             apply_occlusion(&terrain, paths.vk_gpu_occlusion);
@@ -800,10 +827,10 @@ mod real {
                     apply_occlusion(&t, now.vk_gpu_occlusion);
                 }
             }
-            if now.vk_solid_split != was.vk_solid_split {
+            if solid_split_on(now.vk_solid_split) != solid_split_on(was.vk_solid_split) {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                        set_solid_split_of(&t, now.vk_solid_split);
+                        set_solid_split_of(&t, solid_split_on(now.vk_solid_split));
                     }
                 }
             }
@@ -934,7 +961,7 @@ mod real {
                         terrain.set_front_to_back(now.vk_opaque_front_to_back);
                     }
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                        terrain.set_solid_split(now.vk_solid_split);
+                        terrain.set_solid_split(solid_split_on(now.vk_solid_split));
                     }
                     apply_occlusion(&terrain, now.vk_gpu_occlusion);
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {

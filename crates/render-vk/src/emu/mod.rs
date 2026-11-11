@@ -263,10 +263,8 @@ impl Inner {
             b.begin_frame(ctx.slot);
         }
         self.last_serial = ctx.serial;
-        let mut frame = FrameState::new(ctx);
-        let dev = Arc::clone(&gpu.device);
-        frame.begin_rendering(&dev, false);
-        self.frame = Some(frame);
+        // (IGPU-2: the scope opens with the first command that needs it, so a whole-target glClear can be its clear)
+        self.frame = Some(FrameState::new(ctx));
         self.flush_pending();
         self.st.viewport.get_or_insert([0, 0, ctx.extent.width as i32, ctx.extent.height as i32]);
         // (SOD-22: a sky bracket the game left open ends with the frame)
@@ -281,6 +279,7 @@ impl Inner {
         self.pose_dispatch();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
+            f.flush_uploads(&gpu.device, &mut self.prof);
         }
         let counts = self.counts();
         if let Some(report) = self.prof.end_frame(&counts) {

@@ -17,6 +17,36 @@ use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
 use crate::shaders::{emu_bindless_spirv, emu_spirv};
 
+/// A texture upload waiting for its frame's `upload_cmd` (IGPU-5): the copy of `rect` (x, y, w, h) from `buffer` at `offset` into `image`.
+#[derive(Clone, Copy, Debug)]
+pub struct QueuedCopy {
+    pub image: vk::Image,
+    /// The image is written for the first time (its layout is `UNDEFINED`).
+    pub first: bool,
+    pub rect: (u32, u32, u32, u32),
+    pub buffer: vk::Buffer,
+    pub offset: u64,
+}
+
+/// Whether two (x, y, w, h) rectangles share a texel.
+pub fn rects_overlap(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::rects_overlap;
+
+    #[test]
+    fn rectangles_overlap_only_when_they_share_a_texel() {
+        assert!(rects_overlap((0, 0, 16, 16), (8, 8, 16, 16)));
+        assert!(rects_overlap((0, 0, 16, 16), (0, 0, 16, 16)));
+        assert!(!rects_overlap((0, 0, 16, 16), (16, 0, 16, 16)), "touching edges share no texel");
+        assert!(!rects_overlap((0, 0, 16, 16), (0, 16, 16, 16)));
+        assert!(!rects_overlap((0, 0, 0, 0), (0, 0, 16, 16)), "an empty rectangle overlaps nothing");
+    }
+}
+
 /// The texture format of every emulated texture.
 pub const TEX_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -334,32 +364,57 @@ impl Gpu {
     /// Records the copy of `rect` (x, y, w, h) of tightly packed RGBA from `buffer` at `offset` into the image, with the layout transitions
     /// (`SHADER_READ_ONLY_OPTIMAL` -> `TRANSFER_DST_OPTIMAL` -> back). `cmd` must be outside a rendering scope.
     pub fn record_copy(device: &Device, cmd: vk::CommandBuffer, img: &mut TexImage, rect: (u32, u32, u32, u32), buffer: vk::Buffer, offset: u64) {
-        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let q = Self::queue_copy(img, rect, buffer, offset);
+        Self::record_copies(device, cmd, &[q]);
+    }
+
+    /// The copy of `rect` into `img` as a value to record later with [`Gpu::record_copies`] (marks the image as written: the first copy leaves `UNDEFINED`).
+    pub fn queue_copy(img: &mut TexImage, rect: (u32, u32, u32, u32), buffer: vk::Buffer, offset: u64) -> QueuedCopy {
         let first = !img.initialized;
-        let to_dst = vk::ImageMemoryBarrier::default()
-            .old_layout(if first { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL })
-            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .src_access_mask(if first { vk::AccessFlags::empty() } else { vk::AccessFlags::SHADER_READ })
-            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(img.target.image)
-            .subresource_range(range);
-        let to_read = vk::ImageMemoryBarrier::default()
-            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::SHADER_READ)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(img.target.image)
-            .subresource_range(range);
-        let region = vk::BufferImageCopy::default()
-            .buffer_offset(offset)
-            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
-            .image_offset(vk::Offset3D { x: rect.0 as i32, y: rect.1 as i32, z: 0 })
-            .image_extent(vk::Extent3D { width: rect.2, height: rect.3, depth: 1 });
-        // SAFETY: `cmd` is recording outside a rendering scope; the image and buffer are alive until the frame that uses them is done
+        img.initialized = true;
+        QueuedCopy { image: img.target.image, first, rect, buffer, offset }
+    }
+
+    /// Records `copies` (in order) with ONE barrier before them (every image to `TRANSFER_DST_OPTIMAL`) and ONE after (back to
+    /// `SHADER_READ_ONLY_OPTIMAL`) instead of a pair each (IGPU-5: a barrier drains the pipeline on Intel). Two copies that overlap in the same image
+    /// get a transfer-to-transfer barrier between them (what the per-copy pairs gave). `cmd` must be outside a rendering scope.
+    pub fn record_copies(device: &Device, cmd: vk::CommandBuffer, copies: &[QueuedCopy]) {
+        if copies.is_empty() {
+            return;
+        }
+        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let mut to_dst: Vec<vk::ImageMemoryBarrier> = Vec::new();
+        let mut to_read: Vec<vk::ImageMemoryBarrier> = Vec::new();
+        let mut seen: Vec<vk::Image> = Vec::new();
+        for c in copies {
+            if seen.contains(&c.image) {
+                continue;
+            }
+            seen.push(c.image);
+            to_dst.push(
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(if c.first { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL })
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_access_mask(if c.first { vk::AccessFlags::empty() } else { vk::AccessFlags::SHADER_READ })
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(c.image)
+                    .subresource_range(range),
+            );
+            to_read.push(
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(c.image)
+                    .subresource_range(range),
+            );
+        }
+        // SAFETY: `cmd` is recording outside a rendering scope; the images and buffers are alive until the frame that uses them is done
         unsafe {
             let raw = device.raw();
             raw.cmd_pipeline_barrier(
@@ -369,9 +424,24 @@ impl Gpu {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[to_dst],
+                &to_dst,
             );
-            raw.cmd_copy_buffer_to_image(cmd, buffer, img.target.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+            // the rectangles written since the last transfer barrier
+            let mut written: Vec<(vk::Image, (u32, u32, u32, u32))> = Vec::new();
+            for c in copies {
+                if written.iter().any(|(i, r)| *i == c.image && rects_overlap(*r, c.rect)) {
+                    let mb = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                    raw.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mb], &[], &[]);
+                    written.clear();
+                }
+                written.push((c.image, c.rect));
+                let region = vk::BufferImageCopy::default()
+                    .buffer_offset(c.offset)
+                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                    .image_offset(vk::Offset3D { x: c.rect.0 as i32, y: c.rect.1 as i32, z: 0 })
+                    .image_extent(vk::Extent3D { width: c.rect.2, height: c.rect.3, depth: 1 });
+                raw.cmd_copy_buffer_to_image(cmd, c.buffer, c.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+            }
             raw.cmd_pipeline_barrier(
                 cmd,
                 vk::PipelineStageFlags::TRANSFER,
@@ -379,10 +449,9 @@ impl Gpu {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[to_read],
+                &to_read,
             );
         }
-        img.initialized = true;
     }
 
     /// Records the copy of `size` bytes of `src` (at `offset`) into the device-local buffer `dst`, and the barrier that makes them readable as

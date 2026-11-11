@@ -135,6 +135,7 @@ const CA_FALLBACK_DISC: &[(&str, &str)] = &[
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
+const SOLID_SPLITS: &[(&str, &str)] = &[("auto", "Auto"), ("on", "On"), ("off", "Off")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
 const CHUNK_AUDITS: &[(&str, &str)] = &[("off", "Off"), ("light", "Light"), ("full", "Full")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
@@ -525,10 +526,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
         .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", "off", Live)
+    choice("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", SOLID_SPLITS, "auto", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
-        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same.")
+        .hint("Quads no alpha test can discard are drawn without it, for early depth rejection; Auto is on for integrated cards. The picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()

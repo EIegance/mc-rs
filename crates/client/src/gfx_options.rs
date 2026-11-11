@@ -201,8 +201,8 @@ pub struct GfxOptions {
     pub entity_graph_cull: bool,
     /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
     pub vk_opaque_front_to_back: bool,
-    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it).
-    pub vk_solid_split: bool,
+    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it): `Auto` is on for integrated GPUs ([`SolidSplit::resolve`]).
+    pub vk_solid_split: SolidSplit,
     /// `vk_gpu_occlusion` (two-phase GPU occlusion culling of the opaque terrain; only the Vulkan renderer's native terrain reads it).
     pub vk_gpu_occlusion: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
@@ -509,7 +509,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.draw_lists = resolve_switch(&value, "draw_lists", DRAW_LISTS_DEFAULT, warnings);
     o.entity_graph_cull = resolve_switch(&value, "entity_graph_cull", ENTITY_GRAPH_CULL_DEFAULT, warnings);
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
-    o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
+    o.vk_solid_split = resolve_solid_split(&value, warnings);
     o.vk_gpu_occlusion = resolve_switch(&value, "vk_gpu_occlusion", VK_GPU_OCCLUSION_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
@@ -976,10 +976,53 @@ pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 /// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
 pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
-/// The default of `vk_solid_split` (SOD-10): off. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
-/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate), but on the dev PC's RTX 4060 Ti the second pass costs more than early-Z saves
-/// (`docs/decisions/pending/sod10-solid-split.md`). It is there for the weak and integrated cards it is meant for.
-pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
+/// `vk_solid_split` (SOD-10, IGPU-1): the opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
+/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate). On an NVIDIA card the second pass costs more than early-Z saves
+/// (`docs/decisions/pending/sod10-solid-split.md`), but the discard shader loses early-Z on AMD integrated GPUs, so the default is `auto`:
+/// on for integrated GPUs, off otherwise (`docs/extensions/perf/IGPU-VULKAN-AUDIT.md` I-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolidSplit {
+    Auto,
+    On,
+    Off,
+}
+
+impl SolidSplit {
+    /// Whether the split is on for a device that is (not) an integrated GPU.
+    pub fn resolve(self, integrated_gpu: bool) -> bool {
+        match self {
+            SolidSplit::Auto => integrated_gpu,
+            SolidSplit::On => true,
+            SolidSplit::Off => false,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SolidSplit::Auto => "auto",
+            SolidSplit::On => "on",
+            SolidSplit::Off => "off",
+        }
+    }
+}
+
+pub const VK_SOLID_SPLIT_DEFAULT: SolidSplit = SolidSplit::Auto;
+
+/// `vk_solid_split` from the file / environment value (`auto`, `on` / `off` and their spellings): a bad value warns and keeps the default.
+fn resolve_solid_split(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> SolidSplit {
+    match value("vk_solid_split") {
+        None => VK_SOLID_SPLIT_DEFAULT,
+        Some(v) if v.trim().eq_ignore_ascii_case("auto") => SolidSplit::Auto,
+        Some(v) => match parse_bool(&v) {
+            Some(true) => SolidSplit::On,
+            Some(false) => SolidSplit::Off,
+            None => {
+                warnings.push(format!("vk_solid_split '{v}' is not auto, on or off, using auto"));
+                VK_SOLID_SPLIT_DEFAULT
+            }
+        },
+    }
+}
 
 /// The default of `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`render-vk` `terrain/occlude.rs`). The picture is the same
 /// (`MC_GFX_DIFF=vk_gpu_occlusion`); see `docs/decisions/pending/gpu-occlusion.md` for the measurements behind the default.
@@ -1599,7 +1642,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
     v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
-    v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
+    v.push(("vk_solid_split".into(), o.vk_solid_split.key().into()));
     v.push(("vk_gpu_occlusion".into(), onoff(o.vk_gpu_occlusion)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
@@ -2365,17 +2408,26 @@ lazy_animation=on", &none).lazy_animation);
 
     #[test]
     fn vk_solid_split_takes_its_default_the_file_and_the_environment() {
-        assert_eq!(GfxOptions::default().vk_solid_split, VK_SOLID_SPLIT_DEFAULT);
+        assert_eq!(GfxOptions::default().vk_solid_split, SolidSplit::Auto);
         let (o, w) = options("vk_solid_split=off", &[]);
-        assert_eq!((o.vk_solid_split, w.len()), (false, 0));
-        assert!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split);
+        assert_eq!((o.vk_solid_split, w.len()), (SolidSplit::Off, 0));
+        assert_eq!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split, SolidSplit::On);
+        assert_eq!(options("vk_solid_split=Auto", &[]).0.vk_solid_split, SolidSplit::Auto);
         let (o, w) = options("vk_solid_split=maybe", &[]);
         assert_eq!((o.vk_solid_split, w.len()), (VK_SOLID_SPLIT_DEFAULT, 1));
-        let e = entries(&GfxOptions { vk_solid_split: false, ..GfxOptions::default() });
+        let e = entries(&GfxOptions { vk_solid_split: SolidSplit::Off, ..GfxOptions::default() });
         assert!(e.contains(&("vk_solid_split".to_string(), "off".to_string())));
+        let e = entries(&GfxOptions::default());
+        assert!(e.contains(&("vk_solid_split".to_string(), "auto".to_string())));
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_solid_split"), at("vk_opaque_front_to_back") + 1);
+    }
+
+    #[test]
+    fn solid_split_auto_follows_the_device_type() {
+        assert!(SolidSplit::Auto.resolve(true) && !SolidSplit::Auto.resolve(false));
+        assert!(SolidSplit::On.resolve(false) && !SolidSplit::Off.resolve(true));
     }
 
     #[test]
