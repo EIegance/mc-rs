@@ -222,7 +222,7 @@ DEFAULTS = {
     # 2.2 lapis per option
     "lapis": (1, 2, 3),
     # table.unbreaking-any: Unbreaking may roll at the table on every damageable item (swords, armour, bows, tools)
-    "table_unbreaking_any": False,
+    "table_unbreaking_any": True,
     # 2.4 quality bias
     "bias_candidates": 3,  # K: candidate outcomes drawn with the vanilla generator
     "bias_beta_max": 2.0,  # beta at offer level >= bias_full_level
@@ -680,6 +680,7 @@ def cmd_golden(a, c=DEFAULTS):
     """Cross-implementation goldens for the Rust slices (ENCH-2/3/5): one line per case."""
     items = {"diamond_pickaxe": 278, "iron_pickaxe": 257, "gold_pickaxe": 285, "diamond_sword": 276,
              "diamond_chestplate": 311, "diamond_boots": 313, "bow": 261}
+    c = dict(c, table_unbreaking_any=False)  # the golden file pins the 1.6.4-only table; the rework default is on
     for name, iid in items.items():
         for offer in (1, 5, 15, 22, 30):
             rng = JavaRandom(a.seed * 1000 + iid * 31 + offer)
