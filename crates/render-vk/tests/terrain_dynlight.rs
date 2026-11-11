@@ -183,6 +183,26 @@ fn the_light_is_per_pixel_so_a_face_shows_no_triangles() {
     finish(r, t, "per pixel");
 }
 
+/// A section next to a lit one that the light does not reach (mask 0) is drawn exactly as without the light, in the same frame, while the lit one changes.
+#[test]
+fn a_section_the_light_does_not_reach_next_to_a_lit_one_is_unchanged() {
+    let Some((mut r, t)) = setup() else { return };
+    let a = t.upload_section((0, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    let b = t.upload_section((1, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
+    // (the camera in the middle of the second section's quad, the first one at the left edge of the view)
+    let cam = (24.0, 8.0, 30.0);
+    let dark = frame(&mut r, &t, 0, cam, &[a[0], b[0]]);
+    // level 5 at the middle of the first section reaches 5 blocks: the second starts 8 blocks away
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 5.0)]));
+    let lit = frame(&mut r, &t, 0, cam, &[a[0], b[0]]);
+    assert_eq!(lit.pixel(W / 2, H / 2), dark.pixel(W / 2, H / 2), "the second section's quad is as it was");
+    // every pixel of the second quad (x 20..28 of the view) matches; the first section's quad did change somewhere
+    let changed: Vec<u32> = (0..W).filter(|&x| (0..H).any(|y| lit.pixel(x, y) != dark.pixel(x, y))).collect();
+    assert!(!changed.is_empty(), "the light shows in the first section");
+    assert!(changed.iter().all(|&x| x < W / 2), "only the left half (the first section) changed: {changed:?}");
+    finish(r, t, "neighbour");
+}
+
 #[test]
 fn no_light_an_empty_list_a_far_light_and_a_light_taken_away_all_give_the_same_frame() {
     let Some((mut r, t)) = setup() else { return };

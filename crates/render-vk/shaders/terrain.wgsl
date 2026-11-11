@@ -237,8 +237,12 @@ fn dyn_light(f: VertexOut) -> vec2<f32> {
         return f.light;
     }
     var d = 0.0;
-    for (var i = 0u; i < pass_u.dyn_count.x; i = i + 1u) {
-        if ((m >> i) & 1u) != 0u {
+    // (the set bits only: bit i = light i, and only lights of this frame have a bit)
+    var bits = m;
+    while bits != 0u {
+        let i = firstTrailingBit(bits);
+        bits = bits & (bits - 1u);
+        {
             let l = pass_u.dyn_lights[i];
             let v = f.rel - l.xyz;
             // (squared distances first: the root is taken only where a light or its cone can reach, which most pixels of a touched section are out of)
