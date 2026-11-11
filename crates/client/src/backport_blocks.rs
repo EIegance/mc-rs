@@ -22,16 +22,19 @@ pub const SPRITE_BASE: u16 = 0x8000;
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
 /// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
 /// other side, bottom).
-pub static SPRITES: [&str; 43] = [
+pub static SPRITES: [&str; 59] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
     "bp_wither_rose",
     "bp_observer_front", "bp_observer_back", "bp_observer_back_on", "bp_observer_side", "bp_observer_top",
     "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_bottom",
+    // 43..=58: the opaque stained glass of Fast graphics (`GLASS_OPAQUE_FIRST`), in metadata order
+    "bp_glass_white_opaque", "bp_glass_orange_opaque", "bp_glass_magenta_opaque", "bp_glass_light_blue_opaque", "bp_glass_yellow_opaque", "bp_glass_lime_opaque", "bp_glass_pink_opaque", "bp_glass_gray_opaque", "bp_glass_silver_opaque", "bp_glass_cyan_opaque", "bp_glass_purple_opaque", "bp_glass_blue_opaque", "bp_glass_brown_opaque", "bp_glass_green_opaque", "bp_glass_red_opaque", "bp_glass_black_opaque",
 ];
 
 const STONECUTTER_FIRST: usize = 39;
+const GLASS_OPAQUE_FIRST: usize = 43;
 
 /// The sprite of the face `face` (0 bottom, 1 top, 2 north, 3 south, 4 west, 5 east) of a stonecutter with metadata `meta` (0 south, 1 west, 2 north, 3 east:
 /// the way its front faces, `bp_ext::stonecutter::facing_for_yaw`): Bedrock's classic full block, the top, the bottom, the side texture on the two faces
@@ -128,6 +131,11 @@ pub fn stained_glass_sprites() -> &'static [&'static str] {
 /// The sprite of stained glass (and the side of a stained pane) of colour `meta`.
 pub fn glass_sprite(meta: i32) -> &'static str {
     SPRITES[GLASS_FIRST + (meta & 15) as usize]
+}
+
+/// The opaque stained glass of colour `meta`: what Fast graphics draw instead of [`glass_sprite`] (in the solid pass, like the opaque leaves; `bp_glass_<colour>_opaque`).
+pub fn glass_opaque_sprite(meta: i32) -> &'static str {
+    SPRITES[GLASS_OPAQUE_FIRST + (meta & 15) as usize]
 }
 
 /// The top strip of a stained pane of colour `meta`.
@@ -531,7 +539,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), SPRITES.len());
         for e in mc_backports::assets::entries_for("bp_stained_glass") {
-            assert_eq!(e.version, "1.12.2");
+            assert_eq!((e.source, e.version.as_str()), (mc_backports::assets::Source::User, "user"), "the user's own textures");
             assert!(SPRITES.iter().any(|s| e.dest == format!("textures/blocks/{s}.png")), "{}", e.dest);
         }
         // the fallback names a sprite of the vanilla atlas
@@ -644,6 +652,23 @@ mod tests {
         assert_eq!(crate::item_render::hover_name(&stack, &lang), "Wither Rose");
         // a flower pot's wither rose is the pot's plant (metadata 12)
         assert_eq!(mc_core::world::World::flower_pot_metadata(&mc_core::item::ItemStack::new(204, 1, 0)), 12);
+    }
+
+    #[test]
+    fn the_opaque_glass_names_follow_the_colours_and_have_manifest_rows() {
+        assert_eq!(glass_opaque_sprite(0), "bp_glass_white_opaque");
+        assert_eq!(glass_opaque_sprite(8), "bp_glass_silver_opaque", "light grey is `silver`, the user's file is light_gray");
+        assert_eq!(glass_opaque_sprite(16 + 15), "bp_glass_black_opaque");
+        for m in 0..16 {
+            let s = glass_opaque_sprite(m);
+            let row = mc_backports::assets::manifest().iter().find(|e| e.dest == format!("textures/blocks/{s}.png")).unwrap_or_else(|| panic!("{s}"));
+            assert!(row.path.ends_with("_stained_glass_opaque.png"), "{}", row.path);
+        }
+        // the sponge's two files are the user's too
+        for (dest, file) in [("textures/blocks/bp_sponge.png", "sponge.png"), ("textures/blocks/bp_sponge_wet.png", "wet_sponge.png")] {
+            let e = mc_backports::assets::manifest().iter().find(|e| e.dest == dest).unwrap();
+            assert_eq!((e.source, e.path.as_str()), (mc_backports::assets::Source::User, file));
+        }
     }
 
     #[test]

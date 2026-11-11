@@ -80,7 +80,9 @@ class Manifest(unittest.TestCase):
         entries = ba.load_manifest()
         self.assertGreaterEqual(len(entries), 70)
         self.assertEqual(len({e.dest for e in entries}), len(entries))
-        self.assertTrue(all(e.sha1 and len(e.sha1) == 40 for e in entries), "run backport_assets.py --pin")
+        self.assertTrue(all(e.sha1 and len(e.sha1) == 40 for e in entries if e.source != "user"), "run backport_assets.py --pin")
+        self.assertTrue(all(not e.sha1 and e.version == "user" for e in entries if e.source == "user"), "the user's own files are never pinned")
+        self.assertGreaterEqual(sum(e.source == "user" for e in entries), 50)
         self.assertTrue({"1.12.2", "1.21.7"} <= {e.version for e in entries})
         self.assertTrue(all(ba.safe_rel(e.dest) and ba.safe_rel(e.path) for e in entries))
 
@@ -97,6 +99,44 @@ class Manifest(unittest.TestCase):
             ba.parse_manifest(tsv(good, good))
         with self.assertRaises(ba.ToolError):
             ba.parse_manifest(tsv(good[:6]))
+
+
+class UserTextures(unittest.TestCase):
+    """`user` rows: the user's own files from vendor-private/textures/, copied unpinned and re-copied when they change."""
+
+    def test_a_user_file_is_copied_recopied_when_edited_and_never_pinned(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            (tmp / "textures" / "Stained Glass").mkdir(parents=True)
+            src = tmp / "textures" / "Stained Glass" / "red_stained_glass.png"
+            src.write_bytes(PNG)
+            row = ("textures/blocks/bp_glass_red.png", "user", "user", "Stained Glass/red_stained_glass.png", "-", "tint:red:glass", "bp_stained_glass")
+            man = tmp / "assets.tsv"
+            man.write_text(tsv(row), encoding="utf-8")
+            entries = ba.load_manifest(man)
+            s = FakeSources(tmp, {}, {})
+            s.user_dir = tmp / "textures"
+            out = tmp / "out"
+            self.assertEqual([e.source for e in entries], ["user"])
+            self.assertEqual(ba.versions_of(entries), ["your textures in vendor-private/textures"])
+            copied, there, problems, hashes = ba.extract(entries, s, out)
+            self.assertEqual((len(copied), len(there), problems), (1, 0, []))
+            self.assertEqual((out / row[0]).read_bytes(), PNG)
+            copied, there, _, _ = ba.extract(entries, s, out)
+            self.assertEqual((len(copied), len(there)), (0, 1))
+            src.write_bytes(PNG + b"edited")
+            copied, there, _, hashes = ba.extract(entries, s, out)
+            self.assertEqual((len(copied), len(there)), (1, 0))
+            self.assertEqual((out / row[0]).read_bytes(), PNG + b"edited")
+            self.assertEqual(ba.pin_manifest(man, entries, hashes), 0, "a user row is never pinned")
+            self.assertEqual(ba.write_extracted(entries, out)[0]["version"], "user")
+            src.unlink()
+            _, there, problems, _ = ba.extract(entries, s, out)
+            self.assertEqual((len(there), problems), (1, []), "a source that went away keeps the copy")
+            (out / row[0]).unlink()
+            _, _, problems, _ = ba.extract(entries, s, out)
+            self.assertEqual(len(problems), 1)
+            s.close()
 
 
 class Network(unittest.TestCase):

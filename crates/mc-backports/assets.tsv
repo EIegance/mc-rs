@@ -1,6 +1,7 @@
 # Backport assets: one row per file the backports need (docs/extensions/backports/ASSETS.md). Tab-separated, 7 columns:
 #   dest      path under vendor-private/backports/ (1.6.4's layout); the game and package_personal.py read it from there
-#   source    jar = a path inside the client jar of the Mojang version; index = a sound of that version's asset index
+#   source    user = a file of the user's own textures in vendor-private/textures/ (never committed; the version column is `user`, the sha1 stays `-`:
+#             the user edits them), jar = a path inside the client jar of the Mojang version; index = a sound of that version's asset index
 #             (minecraft/sounds/...); bedrock = a file of Mojang's bedrock-samples repository at the tag in `version`
 #   version   a Mojang version id (1.12.2, 1.21.7) or, for bedrock, the bedrock-samples tag
 #   path      the file inside the source
@@ -8,41 +9,59 @@
 #   fallback  what the game uses when the file is absent: tint:<colour>:<vanilla sprite>, sprite:<vanilla sprite>, sound:<1.6.4 key>, none
 #   setting   the registry key (crates/mc-settings) that needs the file
 # The files are Mojang's: they are fetched by the tool into vendor-private/ (never committed) and only personal packages ship them.
-# stained glass and panes (BP-11): the 1.12.2 textures, 16 colours (light grey is `silver`)
-textures/blocks/bp_glass_white.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_white.png	a0589a96e8a89129cd350d662f38fad9819072ea	tint:white:glass	bp_stained_glass
-textures/blocks/bp_glass_orange.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_orange.png	66258761628be2d3f72db63982b561df2ac777cf	tint:orange:glass	bp_stained_glass
-textures/blocks/bp_glass_magenta.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_magenta.png	d541b27bb473bd17ca275ccf9eb0a8f9f033f8d3	tint:magenta:glass	bp_stained_glass
-textures/blocks/bp_glass_light_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_light_blue.png	256537b0a2eb7ee7f1c8b30bed27b8a8b6c04c1a	tint:light_blue:glass	bp_stained_glass
-textures/blocks/bp_glass_yellow.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_yellow.png	dd933ba883ce953efbd214bd491a0108013f4b52	tint:yellow:glass	bp_stained_glass
-textures/blocks/bp_glass_lime.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_lime.png	453487f14844a637c45d775565c4f037a7a2b651	tint:lime:glass	bp_stained_glass
-textures/blocks/bp_glass_pink.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pink.png	47865a883ec7eba17f9528805d90eb31acbf7cf6	tint:pink:glass	bp_stained_glass
-textures/blocks/bp_glass_gray.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_gray.png	564c393e9a23460d04255e39bc03223da804c3e8	tint:gray:glass	bp_stained_glass
-textures/blocks/bp_glass_silver.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_silver.png	d43f483d71a0f0743e6861ce0c4ff6148fb7ed22	tint:silver:glass	bp_stained_glass
-textures/blocks/bp_glass_cyan.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_cyan.png	d390d46bc84512a6b6fa4299794ef2ae04562f53	tint:cyan:glass	bp_stained_glass
-textures/blocks/bp_glass_purple.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_purple.png	dfb0bf07a2d3d5195a8549d79a60092883cd7fe8	tint:purple:glass	bp_stained_glass
-textures/blocks/bp_glass_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_blue.png	ea6f731bc948bd257742b8c5316e2b05a91a5a5e	tint:blue:glass	bp_stained_glass
-textures/blocks/bp_glass_brown.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_brown.png	1364dcf9951997368a66dfd81506479b0cd22232	tint:brown:glass	bp_stained_glass
-textures/blocks/bp_glass_green.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_green.png	8a24d929118587cb60a077241539ac39d7616538	tint:green:glass	bp_stained_glass
-textures/blocks/bp_glass_red.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_red.png	7134d1ebf0fe272aac0f601ddc344af5a6721403	tint:red:glass	bp_stained_glass
-textures/blocks/bp_glass_black.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_black.png	777c9f07ef845ca1d2359befd19a1ccb6c1d562b	tint:black:glass	bp_stained_glass
-textures/blocks/bp_glass_pane_top_white.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_white.png	e55fd0ab7b736b00422eb0b999a10407ca210b6a	tint:white:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_orange.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_orange.png	84acc570dd4389baac30e64897aea4a4f658e423	tint:orange:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_magenta.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_magenta.png	bed0a6569bd7fb92647fcf566335a572749c1783	tint:magenta:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_light_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_light_blue.png	38c8706aa76165554c200a01e2b12bbd8661b3ce	tint:light_blue:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_yellow.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_yellow.png	544a375ea7433bb8a2fc7139896ca2f35dcddf4f	tint:yellow:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_lime.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_lime.png	9ed8b804450c4bac312f2ee72aeb102eb5e62d89	tint:lime:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_pink.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_pink.png	5d448eac52fee4c27ac4a726e5f868fe87f36a71	tint:pink:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_gray.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_gray.png	ea64b56cb37d4c6f283f91b1d43e7d09d8bf9827	tint:gray:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_silver.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_silver.png	bde1458ec28fa44230166797c30e8fa9343ae6f8	tint:silver:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_cyan.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_cyan.png	695e09644274ac96ec08c13694b1fff0991d61fd	tint:cyan:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_purple.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_purple.png	458bf1dda627b64076b6b71c06ecd7e7ecb1d6a9	tint:purple:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_blue.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_blue.png	100508aa354e404f308eb93509d2322046c0ca0c	tint:blue:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_brown.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_brown.png	670013c96652ea081deffaaea7cdc29ce5411f9e	tint:brown:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_green.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_green.png	c2c23864b2405147f5e2974cb4508aee6c82bb49	tint:green:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_red.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_red.png	4d1e9dce9f24fb8c3d402910cdbce84aaf007afc	tint:red:glass_pane_top	bp_stained_glass
-textures/blocks/bp_glass_pane_top_black.png	jar	1.12.2	assets/minecraft/textures/blocks/glass_pane_top_black.png	b0536d74823834110c06bad1f7333aa5824ec590	tint:black:glass_pane_top	bp_stained_glass
-# modern sponge (BP-6)
-textures/blocks/bp_sponge_wet.png	jar	1.12.2	assets/minecraft/textures/blocks/sponge_wet.png	b68abce016256287fd8d60088e572d205a08b82a	sprite:sponge	bp_sponge
+# stained glass and panes (BP-11): the user's own textures (vendor-private/textures/Stained Glass/), 16 colours (light grey is `silver`, the user's `light_gray`);
+# `_opaque` is the Fast-graphics glass (drawn in the solid pass, like the opaque leaves)
+textures/blocks/bp_glass_white.png	user	user	Stained Glass/white_stained_glass.png	-	tint:white:glass	bp_stained_glass
+textures/blocks/bp_glass_white_opaque.png	user	user	Stained Glass/white_stained_glass_opaque.png	-	tint:white:glass	bp_stained_glass
+textures/blocks/bp_glass_orange.png	user	user	Stained Glass/orange_stained_glass.png	-	tint:orange:glass	bp_stained_glass
+textures/blocks/bp_glass_orange_opaque.png	user	user	Stained Glass/orange_stained_glass_opaque.png	-	tint:orange:glass	bp_stained_glass
+textures/blocks/bp_glass_magenta.png	user	user	Stained Glass/magenta_stained_glass.png	-	tint:magenta:glass	bp_stained_glass
+textures/blocks/bp_glass_magenta_opaque.png	user	user	Stained Glass/magenta_stained_glass_opaque.png	-	tint:magenta:glass	bp_stained_glass
+textures/blocks/bp_glass_light_blue.png	user	user	Stained Glass/light_blue_stained_glass.png	-	tint:light_blue:glass	bp_stained_glass
+textures/blocks/bp_glass_light_blue_opaque.png	user	user	Stained Glass/light_blue_stained_glass_opaque.png	-	tint:light_blue:glass	bp_stained_glass
+textures/blocks/bp_glass_yellow.png	user	user	Stained Glass/yellow_stained_glass.png	-	tint:yellow:glass	bp_stained_glass
+textures/blocks/bp_glass_yellow_opaque.png	user	user	Stained Glass/yellow_stained_glass_opaque.png	-	tint:yellow:glass	bp_stained_glass
+textures/blocks/bp_glass_lime.png	user	user	Stained Glass/lime_stained_glass.png	-	tint:lime:glass	bp_stained_glass
+textures/blocks/bp_glass_lime_opaque.png	user	user	Stained Glass/lime_stained_glass_opaque.png	-	tint:lime:glass	bp_stained_glass
+textures/blocks/bp_glass_pink.png	user	user	Stained Glass/pink_stained_glass.png	-	tint:pink:glass	bp_stained_glass
+textures/blocks/bp_glass_pink_opaque.png	user	user	Stained Glass/pink_stained_glass_opaque.png	-	tint:pink:glass	bp_stained_glass
+textures/blocks/bp_glass_gray.png	user	user	Stained Glass/gray_stained_glass.png	-	tint:gray:glass	bp_stained_glass
+textures/blocks/bp_glass_gray_opaque.png	user	user	Stained Glass/gray_stained_glass_opaque.png	-	tint:gray:glass	bp_stained_glass
+textures/blocks/bp_glass_silver.png	user	user	Stained Glass/light_gray_stained_glass.png	-	tint:silver:glass	bp_stained_glass
+textures/blocks/bp_glass_silver_opaque.png	user	user	Stained Glass/light_gray_stained_glass_opaque.png	-	tint:silver:glass	bp_stained_glass
+textures/blocks/bp_glass_cyan.png	user	user	Stained Glass/cyan_stained_glass.png	-	tint:cyan:glass	bp_stained_glass
+textures/blocks/bp_glass_cyan_opaque.png	user	user	Stained Glass/cyan_stained_glass_opaque.png	-	tint:cyan:glass	bp_stained_glass
+textures/blocks/bp_glass_purple.png	user	user	Stained Glass/purple_stained_glass.png	-	tint:purple:glass	bp_stained_glass
+textures/blocks/bp_glass_purple_opaque.png	user	user	Stained Glass/purple_stained_glass_opaque.png	-	tint:purple:glass	bp_stained_glass
+textures/blocks/bp_glass_blue.png	user	user	Stained Glass/blue_stained_glass.png	-	tint:blue:glass	bp_stained_glass
+textures/blocks/bp_glass_blue_opaque.png	user	user	Stained Glass/blue_stained_glass_opaque.png	-	tint:blue:glass	bp_stained_glass
+textures/blocks/bp_glass_brown.png	user	user	Stained Glass/brown_stained_glass.png	-	tint:brown:glass	bp_stained_glass
+textures/blocks/bp_glass_brown_opaque.png	user	user	Stained Glass/brown_stained_glass_opaque.png	-	tint:brown:glass	bp_stained_glass
+textures/blocks/bp_glass_green.png	user	user	Stained Glass/green_stained_glass.png	-	tint:green:glass	bp_stained_glass
+textures/blocks/bp_glass_green_opaque.png	user	user	Stained Glass/green_stained_glass_opaque.png	-	tint:green:glass	bp_stained_glass
+textures/blocks/bp_glass_red.png	user	user	Stained Glass/red_stained_glass.png	-	tint:red:glass	bp_stained_glass
+textures/blocks/bp_glass_red_opaque.png	user	user	Stained Glass/red_stained_glass_opaque.png	-	tint:red:glass	bp_stained_glass
+textures/blocks/bp_glass_black.png	user	user	Stained Glass/black_stained_glass.png	-	tint:black:glass	bp_stained_glass
+textures/blocks/bp_glass_black_opaque.png	user	user	Stained Glass/black_stained_glass_opaque.png	-	tint:black:glass	bp_stained_glass
+textures/blocks/bp_glass_pane_top_white.png	user	user	Stained Glass/white_stained_glass_pane_top.png	-	tint:white:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_orange.png	user	user	Stained Glass/orange_stained_glass_pane_top.png	-	tint:orange:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_magenta.png	user	user	Stained Glass/magenta_stained_glass_pane_top.png	-	tint:magenta:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_light_blue.png	user	user	Stained Glass/light_blue_stained_glass_pane_top.png	-	tint:light_blue:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_yellow.png	user	user	Stained Glass/yellow_stained_glass_pane_top.png	-	tint:yellow:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_lime.png	user	user	Stained Glass/lime_stained_glass_pane_top.png	-	tint:lime:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_pink.png	user	user	Stained Glass/pink_stained_glass_pane_top.png	-	tint:pink:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_gray.png	user	user	Stained Glass/gray_stained_glass_pane_top.png	-	tint:gray:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_silver.png	user	user	Stained Glass/light_gray_stained_glass_pane_top.png	-	tint:silver:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_cyan.png	user	user	Stained Glass/cyan_stained_glass_pane_top.png	-	tint:cyan:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_purple.png	user	user	Stained Glass/purple_stained_glass_pane_top.png	-	tint:purple:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_blue.png	user	user	Stained Glass/blue_stained_glass_pane_top.png	-	tint:blue:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_brown.png	user	user	Stained Glass/brown_stained_glass_pane_top.png	-	tint:brown:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_green.png	user	user	Stained Glass/green_stained_glass_pane_top.png	-	tint:green:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_red.png	user	user	Stained Glass/red_stained_glass_pane_top.png	-	tint:red:glass_pane_top	bp_stained_glass
+textures/blocks/bp_glass_pane_top_black.png	user	user	Stained Glass/black_stained_glass_pane_top.png	-	tint:black:glass_pane_top	bp_stained_glass
+# modern sponge (BP-6): the user's sponge.png (the dry sponge) and wet_sponge.png
+textures/blocks/bp_sponge_wet.png	user	user	wet_sponge.png	-	sprite:sponge	bp_sponge
+textures/blocks/bp_sponge.png	user	user	sponge.png	-	sprite:sponge	bp_sponge
 sound/bp/sponge/absorb1.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb1.ogg	225b26ba6d8842e364ace9d8b0c64831c18c16e7	sound:random.drink	bp_sponge
 sound/bp/sponge/absorb2.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb2.ogg	b7d69f7b5bb8c1b16592f831a7eb21b8ca35bcab	sound:random.drink	bp_sponge
 sound/bp/sponge/absorb3.ogg	index	1.21.7	minecraft/sounds/block/sponge/absorb3.ogg	b75918507a7a30d84baa72b6279dfd30139d956c	sound:random.drink	bp_sponge

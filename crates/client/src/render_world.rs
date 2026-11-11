@@ -298,7 +298,9 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                                 r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
                             }
                             if let Some(b) = crate::backport_blocks::render(id) {
-                                if b.render_layer != layer {
+                                // (`bp_stained_glass`, Fast graphics: the glass block is drawn opaque, in the solid pass: `backport::opaque_glass`)
+                                let block_layer = if id == mc_backports::ids::STAINED_GLASS as i32 && crate::backport::opaque_glass(fancy) { 0 } else { b.render_layer };
+                                if block_layer != layer {
                                     other = true;
                                 } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
                                     glass_sweep |= sweep == 0;

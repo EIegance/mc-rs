@@ -24,7 +24,12 @@ pub enum Source {
     Index,
     /// A file of Mojang's bedrock-samples repository at the tag in `version`.
     Bedrock,
+    /// One of the user's own textures, a file under `vendor-private/textures/` (never committed; `version` is `user`, no sha1 pin: the user edits the files).
+    User,
 }
+
+/// Where the user's own textures are, below the project root ([`Source::User`]).
+pub const USER_DIR: &str = "vendor-private/textures";
 
 /// What the game uses when the file is absent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +86,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
             "jar" => Source::Jar,
             "index" => Source::Index,
             "bedrock" => Source::Bedrock,
+            "user" => Source::User,
             other => return Err(format!("assets.tsv line {n}: source {other:?}")),
         };
         if version.is_empty() || !safe_rel(&version.replace('-', "_")) {
@@ -187,7 +193,11 @@ pub fn status_of(entries: &[Entry], root: &Path) -> Status {
     for e in entries {
         if !root.join(&e.dest).is_file() {
             missing.push(e.dest.clone());
-            let v = if e.source == Source::Bedrock { format!("bedrock-samples {}", e.version) } else { e.version.clone() };
+            let v = match e.source {
+                Source::Bedrock => format!("bedrock-samples {}", e.version),
+                Source::User => format!("your textures in {USER_DIR}"),
+                _ => e.version.clone(),
+            };
             if !versions.contains(&v) {
                 versions.push(v);
             }
@@ -245,10 +255,12 @@ mod tests {
                 Source::Jar => assert!(e.path.starts_with("assets/minecraft/"), "{}", e.path),
                 Source::Index => assert!(e.path.starts_with("minecraft/sounds/") && e.dest.starts_with("sound/"), "{}", e.path),
                 Source::Bedrock => assert!(e.path.starts_with("resource_pack/") && e.version.starts_with('v'), "{}", e.path),
+                Source::User => assert!(e.version == "user" && e.path.ends_with(".png") && e.sha1.is_none(), "{}", e.path),
             }
             assert!(e.dest.starts_with("sound/") == (e.source == Source::Index));
             // the committed manifest is pinned: a file that comes out different is refused
-            assert!(e.sha1.is_some(), "{} is not pinned (python -I tools/scripts/backport_assets.py --pin)", e.dest);
+            // (the user's own files are not pinned: they edit them)
+            assert!(e.sha1.is_some() != (e.source == Source::User), "{} is not pinned (python -I tools/scripts/backport_assets.py --pin)", e.dest);
         }
     }
 
@@ -263,7 +275,8 @@ mod tests {
         for k in ["bp_stained_glass", "bp_sponge", "bp_observer", "bp_inverted_detector", "bp_wither_rose", "bp_stonecutter", "bp_ender_chest_sound", "bp_witch_sounds", "bp_fishing", "bp_leads"] {
             assert!(keys.contains(k), "{k} has no asset rows");
         }
-        assert_eq!(entries_for("bp_stained_glass").count(), 32, "16 colours of glass and of pane tops");
+        assert_eq!(entries_for("bp_stained_glass").count(), 48, "16 colours of glass, of pane tops and of the Fast-graphics opaque glass");
+        assert!(entries_for("bp_stained_glass").chain(entries_for("bp_sponge")).filter(|e| e.dest.ends_with(".png")).all(|e| e.source == Source::User), "the glass and the sponge are the user's own textures");
         assert_eq!(entries_for("bp_witch_sounds").count(), 11);
         assert_eq!(entries_for("bp_ender_chest_sound").count(), 2);
         // the fallbacks the plan names
