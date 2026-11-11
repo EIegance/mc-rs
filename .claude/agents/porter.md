@@ -66,8 +66,11 @@ the coordinator merges. In the main checkout: do not commit.
 - Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a
   golden.
 - While iterating run only your test (`-k`); the regression run once, at the end.
-- Never end your turn while a background job (test run, capture, monitor) is still going: wait for it in the
-  foreground (Bash timeout up to 600000 ms, rerun the wait if needed). Every stop wakes the coordinator.
+- Run every long job (`preland.py`, a test run, a capture, a bench) with `run_in_background: true` and WAIT for its
+  completion notification: never end your turn while a job runs and never send an interim message (every stop wakes the
+  coordinator, which re-reads its whole context; a foreground Bash call is capped at 10 min and the job outlives it).
+  The VM jobs are detached: if a call did time out, `remote.py attach <job id>` (the id is in the log's `[remote] ... job`
+  line) re-follows the same job instead of starting a second one.
 - Stay within the brief's scope. If a stronger scenario or a neighbouring feature looks worthwhile, list it in your
   report instead of doing it - unless the brief says "scope: extend freely".
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
@@ -78,7 +81,7 @@ the coordinator merges. In the main checkout: do not commit.
   root (2026-10-25 an agent emptied `U:/mcwt/`, the coordinator's logs and land lock).
 - Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy` (`--vm auto`: the VM with room; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
-- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 25 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
+- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 75 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
   tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on the VM you used (oracle):
   `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
   Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.

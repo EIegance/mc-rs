@@ -38,15 +38,20 @@ Work fast and stay in scope.
 ## Commands (bash: `. tools/env.sh` first; Python always `python -I`)
 - In a worktree: first `python -I tools/scripts/worktree.py link`, then `git merge --ff-only main`.
 - **Never run cargo / rustc / clippy on the user's PC** (user 2026-10-28: it fully loads their CPU). All compiling
-  and testing runs on the Azure VM (the default VM): iterate with `python -I tools/scripts/remote.py test -- --profile
-  release -k <filter>` and `python -I tools/scripts/remote.py clippy` on your committed branch (see `remote.py --help`).
+  and testing runs on the GCP VM (`gcp`, the default; `--vm auto` picks the VM with room): iterate with `python -I
+  tools/scripts/remote.py test -- --profile release -k <filter>` and `python -I tools/scripts/remote.py clippy --one-pass
+  -p <crate>` on your committed branch (see `remote.py --help`).
   The PC is only for GPU work the brief asks for; skip screenshots that would need a local build (describe the UI).
-- Run your OWN new / changed tests and clippy of the touched crates only, not a full preland: commit, then
-  `python -I tools/scripts/preland.py --quick` (on the VM: one clippy pass with the shipped features over the touched
-  crates, the release tests of the touched crates). Never pass `--local`. Its last line must be `PRELAND OK ...`; on a
-  clean committed tree it also writes the stamp that lets `land.py` skip its check. If the VM does not answer, stop and
+- What `preland.py --quick` runs (VM mode, the real scope): ONE clippy pass with the shipped feature set
+  (`--all-targets`, perf layer + client/vulkan) over the touched crates only (`-p NAME ...`; the two workspace passes are
+  the land's), the release tests of the touched crates and their dependents, the flake gate (3 runs of each new or changed
+  test), the python tests of scripts you changed, the np check. Never pass `--local`. Its last line must be `PRELAND OK ...`;
+  on a clean committed tree it also writes the stamp that lets `land.py` skip its check. If the VM does not answer, stop and
   report it instead of building locally.
-  The dependents of the touched crates are checked once, by the land (`--deps`).
+- **ONE preland, as your last command before the report.** While iterating run only your own tests
+  (`remote.py test -- --profile release -k <test>`) and `remote.py clippy --one-pass -p <crate>`. A fix after the preland:
+  rerun only the failing part, then ONE final `preland.py --quick` for the stamp. Never re-run it after a small fix just to
+  see it pass (three prelands per branch cost about 3 VM-hours and 90 GB).
 - Benches and fuzzers use their quick modes (`--quick`, few rounds / iterations) unless the brief says otherwise.
 - Do NOT run: oracle captures, `mutgen.py` / `mutate`, `remote.py verify`, the full `screens.py all`, `preland.py`
   without `--quick`, `preland.py --deps`. (Parity work is a different lane: `docs/ref/PARITY.md`, the `porter` agent.)
@@ -68,9 +73,33 @@ Work fast and stay in scope.
 - Never edit `docs/QUEUE.md` (the coordinator owns it; agent edits there conflicted at every land). Put status notes in
   your report and decision file.
 - Big edits: write a Python edit script with the Write tool and run it.
-- Wait for your own background jobs in the foreground; never end your turn while one runs.
+- Wait for your own background jobs (`run_in_background: true`, then the completion notification); never end your turn
+  while one runs; no interim messages.
 - Unsure about a feature decision that the spec doesn't settle: pick the option closest to the spec, note it in
   `docs/decisions/pending/<branch-slug>.md` (<= 30 lines), and list it in the report.
+
+## Token and time discipline (the coordinator pays for every token you read and every time you stop)
+- This file is your primer: do NOT read CLAUDE.md, docs/history/*, docs/AGENTS_LEDGER.md, docs/PERF.md or
+  docs/DECISIONS.md (509 KB) in full. Need an earlier decision? `grep -n "^## D123" docs/DECISIONS.md` and read only that
+  entry's lines.
+- Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a golden.
+- While iterating run only your test (`-k`) and `remote.py clippy --one-pass -p <crate>`; `preland.py --quick` ONCE, at the end.
+- Run every long job (`preland.py`, a test run, a capture, a bench) with `run_in_background: true` and WAIT for its
+  completion notification: never end your turn while a job runs and never send an interim message (every stop wakes the
+  coordinator, which re-reads its whole context; a foreground Bash call is capped at 10 min and the job outlives it).
+  The VM jobs are detached: if a call did time out, `remote.py attach <job id>` (the id is in the log's `[remote] ... job`
+  line) re-follows the same job instead of starting a second one.
+- Stay within the brief's scope. If a stronger scenario or a neighbouring feature looks worthwhile, list it in your report
+  instead of doing it - unless the brief says "scope: extend freely".
+- VM disk: test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 75 GB free). `preland.py`
+  deletes your target dirs on the VM when it ends unless `--keep`; before your report also run
+  `python -I tools/scripts/remote.py clean-agent` for the VM you used. Never delete a `target*` dir you did not create.
+- Kill every helper process you start (load generators, servers, monitors) before you report; check with
+  `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
+- Never delete a worktree, or any directory containing junctions. `rm -rf` / `Remove-Item -Recurse` only on an explicit path
+  that contains your own agent id (`*agent-<your id>*`) or a scratch dir you created this session; never on a glob or parent
+  such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo root.
+- Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
 
 ## Report (<= 200 words)
 - Branch / commit hash.

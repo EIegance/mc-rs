@@ -176,6 +176,41 @@ class LandTests(Repo):
         self.assertEqual(rc, 0, line)
         self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-target", "check"])
 
+    def test_docs_only_land_is_merge_and_push(self):
+        self.branch("d1", {"docs/a.txt": "a\n", "NOTES.md": "n\n"}, "docs: one")
+        self.branch("d2", {"docs/decisions/pending/worktree-agent-d2.md": "## D-pending: Two\n"}, "docs: two")
+        line, rc = self.land("d1", "d2")
+        self.assertEqual(rc, 0, line)
+        self.assertIn("docs only, no check", line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees"])  # no vm-target, no check, no deferred clean
+        self.assertEqual(self.regen_calls, 0)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
+
+    def test_a_code_file_in_the_set_keeps_the_check_and_the_regeneration(self):
+        self.branch("d1", {"docs/a.txt": "a\n"}, "docs: one")
+        self.branch("c1", {"tools/x.py": "x\n"}, "feat: code")
+        line, rc = self.land("d1", "c1", "--no-push")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "vm-target", "check", "clean-worktrees"])
+        self.assertEqual(self.regen_calls, 1)
+
+    def test_dry_run_predicts_the_docs_only_path(self):
+        self.branch("d1", {"docs/a.txt": "a\n"}, "docs: one")
+        self.branch("c1", {"tools/x.py": "x\n"}, "feat: code")
+        line, rc = self.land("d1", "--dry-run")
+        self.assertIn("docs only", line)
+        self.assertNotIn("check", line.replace("no check", ""))
+        line, rc = self.land("d1", "c1", "--dry-run")
+        self.assertNotIn("docs only", line)
+        self.assertIn("check", line)
+
+    def test_docs_only_never_with_full(self):
+        self.branch("d1", {"docs/a.txt": "a\n"}, "docs: one")
+        line, rc = self.land("d1", "--full", "--no-push")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-disk", "verify", "screens"])
+        self.assertEqual(self.regen_calls, 1)
+
     def test_fast_check_failure_stops_before_push(self):
         def bad(c):
             raise land.Fail("check", "PRELAND FAILED: clippy")
@@ -192,7 +227,7 @@ class LandTests(Repo):
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
         land.step_check(c)
         self.assertEqual(c.verify_note, "check OK")
-        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "gcp", "--base", "origin/main", "--keep"], seen)
+        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "gcp", "--full-clippy", "--base", "origin/main", "--keep"], seen)
         c = land.Ctx(land.parse_args([]), self.root, self.reports)  # no VM answers: the land fails, never the PC by itself
         self.addCleanup(c.close)
         with mock.patch.object(land, "vm_available", lambda vm: False):
@@ -212,7 +247,7 @@ class LandTests(Repo):
         self.addCleanup(c.close)
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "PRELAND OK 3 crates"))[1]
         land.step_check(c)
-        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "gcp", "--base", "origin/main", "--keep"])
+        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "gcp", "--full-clippy", "--base", "origin/main", "--keep"])
 
     def stamp(self, tree):
         f = self.reports / "preland-ok" / f"{tree}.txt"
@@ -668,8 +703,8 @@ class CleanMergedTests(Repo):
 
     def test_generated_conflict_is_regenerated_not_hand_merged(self):
         self.regen_text = "regenerated\n"
-        self.branch("g1", {"docs/NOT_PORTED.md": "one\n"}, "feat: one")
-        self.branch("g2", {"docs/NOT_PORTED.md": "two\n"}, "feat: two")
+        self.branch("g1", {"docs/NOT_PORTED.md": "one\n", "g1.txt": "1\n"}, "feat: one")  # code too: a docs-only set skips the regeneration
+        self.branch("g2", {"docs/NOT_PORTED.md": "two\n", "g2.txt": "2\n"}, "feat: two")
         line, rc = self.land("g1", "g2", "--no-push")
         self.assertEqual(rc, 0, line)
         subjects = git(self.root, "log", "--format=%s", "-3").splitlines()
