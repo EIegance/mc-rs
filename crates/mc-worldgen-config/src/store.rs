@@ -154,6 +154,17 @@ impl WorldGenStore {
     /// Open the folder of a world: `Ok(None)` when it has none (vanilla). An unreadable or inconsistent folder is an error (the
     /// caller refuses to open the world: generating other terrain than the world's would be worse).
     pub fn open(world_dir: &Path) -> Result<Option<Self>> {
+        Self::open_impl(world_dir, true)
+    }
+
+    /// What is wrong with the stamps of a world's folder (see `open`), `None` when they are fine or the folder is not usable otherwise (the
+    /// other problems are `open`'s). For a tool that opens a world gently (the Studio) and still has to say so.
+    pub fn stamp_problem(world_dir: &Path) -> Option<String> {
+        let store = Self::open_impl(world_dir, false).ok()??;
+        store.check_stamps().err().map(|e| e.0)
+    }
+
+    fn open_impl(world_dir: &Path, stamps: bool) -> Result<Option<Self>> {
         let root = Self::folder(world_dir);
         if !root.is_dir() {
             return Ok(None);
@@ -191,7 +202,40 @@ impl WorldGenStore {
         crate::stamps::load_dir(&store.root.join("stamps"));
         // the active file must hold what its name says (a hand-edited version would change every new chunk silently)
         store.active_config()?;
+        // and every stamp a version names must be in the world's folder: a missing one would make new chunks come out without the sculpted
+        // features (a seam against the old terrain) and the hash check would still pass
+        if stamps {
+            store.check_stamps()?;
+        }
         Ok(Some(store))
+    }
+
+    /// Every stamp a readable version refers to is a good file in `worldgen/stamps/` (the folder, not the process-wide library another pack read
+    /// may have filled: the world must generate the same in every process).
+    fn check_stamps(&self) -> Result<()> {
+        let dir = self.root.join("stamps");
+        for v in &self.versions {
+            let Ok(cfg) = self.load_version(v) else { continue }; // (a damaged old version is reported where it is read)
+            for r in crate::stamps::referenced(&cfg.gen) {
+                let path = dir.join(format!("{}.stamp", r.sha));
+                let problem = match std::fs::read(&path) {
+                    Err(_) => Some("is missing"),
+                    Ok(bytes) if crate::canonical::sha256_hex(&bytes) != r.sha => Some("does not hold the stamp its name says (damaged or edited)"),
+                    Ok(bytes) if crate::stamps::Stamp::decode(&bytes).is_err() => Some("is damaged"),
+                    Ok(_) => None,
+                };
+                if let Some(p) = problem {
+                    return Err(StoreError(format!(
+                        "{}: version {} uses the stamp \"{}\" ({}), whose file {p}; the world is not opened because its new chunks would come out different (restore the file in worldgen/stamps)",
+                        self.root.display(),
+                        v.number,
+                        r.name,
+                        path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn versions(&self) -> &[VersionInfo] {

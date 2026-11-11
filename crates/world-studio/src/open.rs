@@ -75,6 +75,11 @@ pub fn open_world(folder: &Path, now: SystemTime) -> Result<(WorldSummary, World
     if dat.is_none() && old.is_none() {
         return Err(format!("{}: not a world (no level.dat)", folder.display()));
     }
+    // a stamp file the world's versions name is gone or damaged: the game refuses this world (its new chunks would come out different), so the
+    // Studio says so instead of showing a config that looks fine
+    if let Some(p) = mc_worldgen_config::WorldGenStore::stamp_problem(folder) {
+        return Err(p);
+    }
     let data = match load_level(dat.as_deref(), old.as_deref()) {
         LevelLoad::Loaded { data, .. } => data,
         LevelLoad::NewWorld { primary_error, .. } => {
@@ -195,6 +200,31 @@ mod tests {
         assert_eq!(cfg.gen, GenConfig::default());
         assert!(s.config_source.starts_with("vanilla draft"));
         assert_eq!(s.lock, Lock::Free);
+    }
+
+    #[test]
+    fn a_world_with_a_missing_stamp_file_is_refused_with_the_stamp_named() {
+        use mc_worldgen_config::stamps::{self, Shape, Stamp, StampRef, StampScatter};
+        let samples: Vec<i16> = (0..64).map(|i| (i % 7) as i16 * 10).collect();
+        let sha = stamps::register(&Stamp::new(Shape::Height { w: 8, h: 8, cell: 4, unit: 8, samples }).encode()).unwrap();
+        let mut b = mc_worldgen_config::BandBiome::frozen_peaks();
+        b.name = "hills_open".into();
+        b.id = 41;
+        b.title = "hills open".into();
+        b.decorator.biome = 41;
+        b.stamps = vec![StampScatter { spacing: 64, chance: 1.0, ..StampScatter::new(StampRef { name: "cone".into(), sha: sha.clone() }) }];
+        let mut gen = GenConfig::default();
+        gen.band_biomes.push(b);
+        gen.layers.placements.push(mc_worldgen_config::BiomePlacement { biome: 41, climate: mc_worldgen_config::Climate::Any, weight: 8.0 });
+        let cfg = WorldgenConfig::new("stamped", BaseKind::VanillaDefault, gen);
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+        let tmp = tempfile::tempdir().unwrap();
+        let w = world(tmp.path(), "Stamped", None);
+        mc_worldgen_config::WorldGenStore::create(&w, &cfg).unwrap();
+        assert!(open_world(&w, SystemTime::now()).is_ok());
+        std::fs::remove_file(w.join("worldgen").join("stamps").join(format!("{sha}.stamp"))).unwrap();
+        let e = open_world(&w, SystemTime::now()).unwrap_err();
+        assert!(e.contains("cone") && e.contains("missing"), "{e}");
     }
 
     #[test]
