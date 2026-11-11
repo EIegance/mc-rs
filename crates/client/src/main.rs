@@ -28,6 +28,7 @@ mod gl_no_error;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_cull;
+mod smooth_camera;
 mod fog_options;
 mod light_overlay;
 mod lod_cfg;
@@ -1973,6 +1974,11 @@ impl App {
                             g.f3_combo = false;
                         }
                     }
+                    // F8: the cinematic camera (`options.smoothCamera`)
+                    66 => {
+                        let o = &mut self.ctx.as_mut().unwrap().options;
+                        o.smooth_camera = !o.smooth_camera;
+                    }
                     // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
                     c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
                         let whole = self.ctx.as_ref().unwrap().ctrl;
@@ -2862,6 +2868,12 @@ impl App {
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
+        // F8 (the cinematic camera): the frame's turn of the camera, while the game has the mouse
+        if self.grabbed && self.stack.is_empty() {
+            if let Some(g) = self.game.as_mut() {
+                g.smooth_look_frame(ctx, partial);
+            }
+        }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
         voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
