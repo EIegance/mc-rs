@@ -167,6 +167,11 @@ impl Drop for Tmp {
 }
 
 fn send_payload(c: &mut Client, channel: &str, data: Vec<u8>) {
+    // (a client of our protocol says its compat before its REGISTER: the listener kicks one that does not)
+    if channel == "REGISTER" && mc_net::compat_channel::registers_ours(&data) {
+        let compat = mc_net::compat_channel::encode(mc_update::COMPAT);
+        c.send_packet(&CustomPayload { channel: JString::from(mc_net::compat_channel::CHANNEL), size: compat.len() as i32, data: Some(compat) });
+    }
     c.send_packet(&CustomPayload { channel: JString::from(channel), size: data.len() as i32, data: Some(data) });
 }
 

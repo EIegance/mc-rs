@@ -160,6 +160,11 @@ fn sheet(first: u8) -> Vec<u8> {
 }
 
 fn send_payload(c: &mut Client, channel: &str, data: Vec<u8>) {
+    // (a client of our protocol says its compat before its REGISTER: the listener kicks one that does not)
+    if channel == "REGISTER" && mc_net::compat_channel::registers_ours(&data) {
+        let compat = mc_net::compat_channel::encode(mc_update::COMPAT);
+        c.send_packet(&CustomPayload { channel: JString::from(mc_net::compat_channel::CHANNEL), size: compat.len() as i32, data: Some(compat) });
+    }
     c.send_packet(&CustomPayload { channel: JString::from(channel), size: data.len() as i32, data: Some(data) });
 }
 
@@ -335,4 +340,76 @@ fn the_mc_serve_binary_relays_skins_between_two_clients() {
 fn share_skins_false_in_server_properties_stops_the_relay() {
     let (a, b) = run_binary("share-skins=false\n");
     assert!(a.is_empty() && b.is_empty(), "nothing is relayed: {} / {}", a.len(), b.len());
+}
+
+/// Whether the bytes hold `text` as a UTF-16BE string (the kick reason of packet 255).
+fn has_text(buf: &[u8], text: &str) -> bool {
+    let needle: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    buf.windows(needle.len()).any(|w| w == needle.as_slice())
+}
+
+/// A payload with no compat added (the test plays an older client too).
+fn send_payload_raw(c: &mut Client, channel: &str, data: Vec<u8>) {
+    c.send_packet(&CustomPayload { channel: JString::from(channel), size: data.len() as i32, data: Some(data) });
+}
+
+#[test]
+fn join_compat_check_kicks_other_builds_of_ours_and_leaves_vanilla_alone() {
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    world.spawn_animals = false;
+    world.do_mob_spawning = false;
+    let mut server = Server::new(world, 3, 20, 16);
+    server.net().net_mode = true;
+    let mut listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
+    listener.server_compat = 27;
+    let port = listener.local_port();
+    let round = |server: &mut Server, listener: &mut Listener, clients: &mut [&mut Client]| {
+        listener.poll(server);
+        server.tick();
+        listener.poll(server);
+        std::thread::sleep(Duration::from_millis(3));
+        for c in clients.iter_mut() {
+            c.read_available();
+        }
+    };
+    let mut clients: Vec<(Client, &str)> = ["old", "lower", "higher", "same", "vanilla"].iter().map(|n| (Client::connect(port), *n)).collect();
+    for (c, name) in clients.iter_mut() {
+        log_in(c, port, name, &mut |c| round(&mut server, &mut listener, &mut [c]));
+        let t = Instant::now();
+        while !server.net().players.iter().any(|p| p.name == *name) {
+            round(&mut server, &mut listener, &mut [c]);
+            assert!(t.elapsed() < Duration::from_secs(60), "{name} did not log in");
+        }
+        c.inbuf.clear();
+    }
+    let compat = mc_net::compat_channel::encode;
+    // a build from before the check: REGISTER with our channels and no compat
+    send_payload_raw(&mut clients[0].0, "REGISTER", ch::register_payload());
+    send_payload_raw(&mut clients[1].0, mc_net::compat_channel::CHANNEL, compat(26));
+    send_payload_raw(&mut clients[1].0, "REGISTER", ch::register_payload());
+    send_payload_raw(&mut clients[2].0, mc_net::compat_channel::CHANNEL, compat(28));
+    send_payload_raw(&mut clients[2].0, "REGISTER", ch::register_payload());
+    send_payload_raw(&mut clients[3].0, mc_net::compat_channel::CHANNEL, compat(27));
+    send_payload_raw(&mut clients[3].0, "REGISTER", ch::register_payload());
+    // the vanilla protocol: no REGISTER of ours, no compat
+    send_payload_raw(&mut clients[4].0, "REGISTER", b"MC|Other".to_vec());
+    for _ in 0..10 {
+        listener.poll(&mut server);
+        server.tick();
+        listener.poll(&mut server);
+        std::thread::sleep(Duration::from_millis(3));
+        for (c, _) in clients.iter_mut() {
+            c.read_available();
+        }
+    }
+    let text = |i: usize| clients[i].0.inbuf.clone();
+    assert!(has_text(&text(0), "Outdated client: please update to"), "a build with no compat is kicked");
+    assert!(has_text(&text(1), "Outdated client: please update to"), "a lower compat is kicked");
+    assert!(has_text(&text(2), "Outdated server"), "a higher compat is kicked");
+    assert!(!has_text(&text(3), "Outdated"), "the same compat joins");
+    assert!(!has_text(&text(4), "Outdated"), "a vanilla-protocol client is not checked");
+    let names: Vec<String> = server.net().players.iter().map(|p| p.name.clone()).collect();
+    assert!(names.contains(&"same".to_string()) && names.contains(&"vanilla".to_string()), "{names:?}");
+    assert!(!names.contains(&"old".to_string()) && !names.contains(&"higher".to_string()), "{names:?}");
 }
