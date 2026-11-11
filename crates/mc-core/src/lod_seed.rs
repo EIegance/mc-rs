@@ -110,6 +110,8 @@ pub struct Sampler {
     height: usize,
     buf: Vec<u8>,
     pub stats: SamplerStats,
+    /// Ice and snow by the population's rule (on; the tests switch it off to compare with the generator's stages alone).
+    pub freeze: bool,
 }
 
 impl Sampler {
@@ -124,7 +126,7 @@ impl Sampler {
         }
         gen.set_top(info.bounds.max_y);
         let height = gen.column_height();
-        Some(Sampler { info: info.clone(), gen, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default() })
+        Some(Sampler { info: info.clone(), gen, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -243,7 +245,7 @@ impl Sampler {
 
     /// The level-0 column of a chunk with the population's freeze: what the distant terrain shows of it.
     pub fn column(&mut self, cx: i32, cz: i32) -> ChunkColumn {
-        self.column_with(cx, cz, true)
+        self.column_with(cx, cz, self.freeze)
     }
 
     fn l0_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
