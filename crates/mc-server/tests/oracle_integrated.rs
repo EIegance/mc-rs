@@ -325,10 +325,7 @@ fn first_session(records: &[Record], tmp: &Temp, variant: Variant) -> (Integrate
     };
     server.net().default_game_mode = level.game_type;
     server.net().hardcore = level.hardcore;
-    // (the host's open takes the world's session lock; a host built by hand takes it here, or its first save writes a lock nobody owns and the next one aborts)
-    let _ = std::fs::create_dir_all(&dir);
-    let (_, session_token) = mc_core::session_lock::acquire(&dir);
-    let mut host = Host { server, worldgen: None, content: None, content_enabled: false, level, dir: dir.clone(), files: tmp.0.clone(), session_token };
+    let mut host = Host { server, worldgen: None, content: None, content_enabled: false, level, dir: dir.clone(), files: tmp.0.clone(), session_token: 0 };
     apply_rules(&mut host, "probe");
     let pipe = MemoryPipe::new();
     let mut s = IntegratedServer::from_host(host, pipe.clone(), "probe");
