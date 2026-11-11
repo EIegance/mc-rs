@@ -301,11 +301,6 @@ impl LodClient {
         }
     }
 
-    /// SEEDGEN-LOD: whether the seed source runs.
-    pub fn seed_running(&self) -> bool {
-        self.seed.is_some()
-    }
-
     pub fn seed_stats(&self) -> Option<SeedStats> {
         self.seed.as_ref().map(|s| s.src.stats())
     }
