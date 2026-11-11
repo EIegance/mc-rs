@@ -1605,7 +1605,7 @@ impl World {
     }
 
     /// [`World::block_collisions_list`] appending to `out`.
-    fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
+    pub(super) fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));

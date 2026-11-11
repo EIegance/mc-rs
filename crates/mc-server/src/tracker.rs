@@ -1748,6 +1748,8 @@ impl Net {
                 }
             }
         }
+        // (`entity-net-smooth`: this tick's exact positions follow its position packets)
+        self.prec_flush();
     }
 
     /// `TrackedEntity.tick(players)`.
@@ -1957,16 +1959,20 @@ impl Net {
             };
             let (ddx, ddy, ddz) = (nx.wrapping_sub(lx), ny.wrapping_sub(ly), nz.wrapping_sub(lz));
             let mut pkt: Option<Box<dyn Packet>> = None;
+            let mut has_position = false;
             let moved = ddx.abs() >= 4 || ddy.abs() >= 4 || ddz.abs() >= 4 || ticks % 60 == 0;
             let turned = (yaw - lyaw).abs() >= 4 || (pitch - lpitch).abs() >= 4;
             if ticks > 0 || is_arrow {
                 if !(-128..128).contains(&ddx) || !(-128..128).contains(&ddy) || !(-128..128).contains(&ddz) || twv > 400 || riding {
                     self.tracked_mut(nid).ticks_without_vehicle = 0;
                     pkt = Some(Box::new(EntityTeleport { id: nid, x: nx, y: ny, z: nz, yaw: yaw as i8, pitch: pitch as i8 }));
+                    has_position = true;
                 } else if moved && turned {
                     pkt = Some(Box::new(EntityMovePositionAndAngles { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
+                    has_position = true;
                 } else if moved {
                     pkt = Some(Box::new(EntityMovePosition { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: 0, pitch: 0, hasAngles: false }));
+                    has_position = true;
                 } else if turned {
                     pkt = Some(Box::new(EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
                 }
@@ -1985,6 +1991,10 @@ impl Net {
             }
             if let Some(p) = pkt {
                 self.tracker_send(nid, p.as_ref());
+                // (`entity-net-smooth`: the exact position the packet rounded off, for the trackers that registered `MCRS|Prec`)
+                if has_position {
+                    self.prec_note(nid, (b.x, b.y, b.z), (nx, ny, nz));
+                }
             }
             self.send_data_and_attributes(world, eid, nid);
             let t = self.tracked_mut(nid);

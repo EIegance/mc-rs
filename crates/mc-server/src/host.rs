@@ -71,6 +71,8 @@ pub struct HostConfig {
     pub deep_rules: mc_core::world::DeepRules,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
+    /// The extension `entity-net-smooth` (MOB-WALL-SNAP; default on): clients that list `MCRS|Prec` are sent the exact positions of the entities they track.
+    pub entity_net_smooth: bool,
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
     pub spectator_mode: bool,
@@ -621,6 +623,7 @@ impl Host {
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;
         server.net().stats_survival_only = cfg.stats_survival_only;
+        server.net().entity_net_smooth = cfg.entity_net_smooth;
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
         server.net().modern_commands = cfg.modern_commands;
@@ -1148,6 +1151,7 @@ mod tests {
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,

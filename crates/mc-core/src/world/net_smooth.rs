@@ -1,0 +1,290 @@
+//! MOB-WALL-SNAP (`entity_net_smooth`), the client's half: a remote body (a mob, a bat, another player) is never carried into a block by what the
+//! server told the client. Vanilla's client moves it 1/3 of the way to each position packet with `setPosition` and then runs its physics with the
+//! packet's velocity; neither looks at blocks, and the collision of `Entity.move` only stops a box that is wholly on one side of a block, so a mob
+//! that is a hair inside a wall (the packet's 1/32 block rounding, a lerp that cut a corner) is carried further in until the next packet pulls it back:
+//! mobs seem to walk through walls and fences and snap back. With [`World::remote_net_smooth`] on:
+//!
+//! * a lerp step that is not the last is clipped by the blocks (`y`, then `x`, then `z`, as `Entity.move` does, without its step-up, sounds or
+//!   zeroed velocity); the last step puts the body at the exact place the server gave, so nothing accumulates and a body that really moved (a piston, a
+//!   teleport of more than two blocks) still arrives;
+//! * before a remote mob travels, a velocity component that points deeper into a block its box already overlaps is dropped.
+//!
+//! With the flag off (the default of a `World`) none of this runs and the client is the vanilla one.
+
+use super::*;
+use crate::entity::{Aabb, EntityBase, LivingBase};
+use crate::math_helper::wrap_degrees_d;
+use client_mobs::ClientLerp;
+
+/// How far a box is shrunk before the blocks are asked (touching a face is not overlapping it).
+const EPS: f64 = 1.0E-7;
+/// A step of more than this many blocks (squared) is a teleport: placed at once.
+const TELEPORT_SQ: f64 = 4.0;
+
+impl World {
+    /// [`World::client_lerp`] with the blocks in the way of an intermediate step (see the module). The same as `client_lerp` with the flag off.
+    pub fn client_lerp_smooth(&mut self, e: &mut EntityBase, l: &mut LivingBase, lerp: &mut ClientLerp) -> bool {
+        if !self.remote_net_smooth {
+            return World::client_lerp(e, l, lerp);
+        }
+        if l.jumping_cooldown > 0 {
+            l.jumping_cooldown -= 1;
+        }
+        if lerp.steps <= 0 {
+            return false;
+        }
+        let n = lerp.steps as f64;
+        let x = e.x + (lerp.x - e.x) / n;
+        let y = e.y + (lerp.y - e.y) / n;
+        let z = e.z + (lerp.z - e.z) / n;
+        let dyaw = wrap_degrees_d(lerp.yaw as f64 - e.yaw as f64);
+        e.yaw = (e.yaw as f64 + dyaw / n) as f32;
+        l.pitch = (l.pitch as f64 + (lerp.pitch as f64 - l.pitch as f64) / n) as f32;
+        let last = lerp.steps == 1;
+        lerp.steps -= 1;
+        self.smooth_place(e, x, y, z, last);
+        e.yaw %= 360.0;
+        l.pitch %= 360.0;
+        true
+    }
+
+    /// Puts `e` at `(x, y, z)`, one step of an interpolation: with the flag on and `last` false, as far as the blocks let its box go.
+    pub fn smooth_place(&mut self, e: &mut EntityBase, x: f64, y: f64, z: f64, last: bool) {
+        if !self.remote_net_smooth || last || e.no_clip || e.vehicle.is_some() || e.rider.is_some() {
+            e.set_position(x, y, z);
+            return;
+        }
+        let (dx, dy, dz) = (x - e.x, y - e.y, z - e.z);
+        if (dx == 0.0 && dy == 0.0 && dz == 0.0) || dx * dx + dy * dy + dz * dz > TELEPORT_SQ {
+            e.set_position(x, y, z);
+            return;
+        }
+        let mut shape = e.shape.contract(EPS, EPS, EPS);
+        let mut boxes = std::mem::take(&mut self.collide_buf);
+        boxes.clear();
+        self.block_collisions_into(&shape.expanded(dx, dy, dz), &mut boxes);
+        if boxes.is_empty() {
+            self.collide_buf = boxes;
+            e.set_position(x, y, z);
+            return;
+        }
+        let (mut cx, mut cy, mut cz) = (dx, dy, dz);
+        for b in &boxes {
+            cy = b.intersect_y(&shape, cy);
+        }
+        shape.move_by(0.0, cy, 0.0);
+        for b in &boxes {
+            cx = b.intersect_x(&shape, cx);
+        }
+        shape.move_by(cx, 0.0, 0.0);
+        for b in &boxes {
+            cz = b.intersect_z(&shape, cz);
+        }
+        self.collide_buf = boxes;
+        e.set_position(e.x + cx, e.y + cy, e.z + cz);
+    }
+
+    /// Before a remote mob travels (flag on): a velocity component that points deeper into a block its box already overlaps is dropped. A box that
+    /// only touches a block is not overlapping it ([`EPS`]), so a mob pressed against a wall keeps `Entity.move`'s own clamp.
+    pub(super) fn net_smooth_guard(&mut self, e: &mut EntityBase) {
+        if e.no_clip || e.vehicle.is_some() || (e.velocity_x == 0.0 && e.velocity_y == 0.0 && e.velocity_z == 0.0) {
+            return;
+        }
+        let probe = e.shape.contract(EPS, EPS, EPS);
+        let mut boxes = std::mem::take(&mut self.collide_buf);
+        boxes.clear();
+        self.block_collisions_into(&probe, &mut boxes);
+        let centre = |b: &Aabb| ((b.min_x + b.max_x) * 0.5, (b.min_y + b.max_y) * 0.5, (b.min_z + b.max_z) * 0.5);
+        let (ex, ey, ez) = centre(&e.shape);
+        for b in boxes.iter().filter(|b| probe.intersects(b)) {
+            let (bx, by, bz) = centre(b);
+            if e.velocity_x * (bx - ex) > 0.0 {
+                e.velocity_x = 0.0;
+            }
+            if e.velocity_y * (by - ey) > 0.0 {
+                e.velocity_y = 0.0;
+            }
+            if e.velocity_z * (bz - ez) > 0.0 {
+                e.velocity_z = 0.0;
+            }
+        }
+        self.collide_buf = boxes;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{MobKind, PathMob};
+    use client_mobs::ClientMobCtx;
+
+    /// A client world: a stone floor (top at y 4) over x, z 0..40, nothing else.
+    fn client_world(smooth: bool) -> World {
+        let mut w = World::new(true);
+        w.is_multiplayer = true;
+        for cx in 0..3 {
+            for cz in 0..3 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        for x in 0..40 {
+            for z in 0..40 {
+                w.set_block_with_metadata(x, 3, z, 1, 0, 0);
+            }
+        }
+        w.remote_net_smooth = smooth;
+        w
+    }
+
+    fn zombie(w: &mut World, x: f64, z: f64) -> PathMob {
+        let mut m = w.new_animal(MobKind::Zombie, x, 4.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 4.0, z, 0.0, 0.0);
+        m
+    }
+
+    /// One client tick of a remote mob as the client's entity table runs it.
+    fn tick(w: &mut World, m: &mut PathMob, lerp: &mut ClientLerp) {
+        let lookup = |_: i32| None;
+        let lerped = w.client_lerp_smooth(&mut m.base, &mut m.living, lerp);
+        let ctx = ClientMobCtx { rider: None, crystals: &[], entity: &lookup };
+        w.client_mob_tick(m, lerped, lerp, &ctx);
+    }
+
+    /// The vanilla packet's value of a coordinate and the precise one the channel gives.
+    fn as_sent(x: f64, precise: bool) -> f64 {
+        let sent = (x * 32.0).floor() as i32;
+        if precise {
+            mc_net_apply(sent, x)
+        } else {
+            sent as f64 / 32.0
+        }
+    }
+
+    /// `prec_channel::apply(sent, residual(x, sent))` without the dependency (mc-core does not use mc-net): the fixed-point of the channel, 2^20.
+    fn mc_net_apply(sent: i32, x: f64) -> f64 {
+        const SCALE: f64 = 1_048_576.0;
+        let r = ((x * 32.0 - sent as f64) * SCALE).round();
+        (sent as f64 + r / SCALE) / 32.0
+    }
+
+    /// The doc's test: a zombie pressed against a wall on its -x side (box min x == the wall's max x), the server's position in 1/32 blocks (floor),
+    /// a velocity packet of (-0.1, 0, 0) and a move packet every 3 ticks for 30 ticks.
+    fn wall_run(smooth: bool) -> (f64, f64) {
+        let mut w = client_world(smooth);
+        // the wall: x 19 (its max x is 20.0), over the floor
+        for z in 0..40 {
+            for y in 4..7 {
+                w.set_block_with_metadata(19, y, z, 1, 0, 0);
+            }
+        }
+        let half = 0.6f32 as f64 / 2.0;
+        let server_x = 20.0 + half;
+        let mut m = zombie(&mut w, server_x, 25.5);
+        let mut lerp = ClientLerp::default();
+        let (mut deepest, mut off_at_final) = (0.0f64, 0.0f64);
+        for t in 0..30 {
+            if t % 3 == 0 {
+                lerp = ClientLerp { steps: 3, x: as_sent(server_x, smooth), y: 4.0, z: 25.5, yaw: 0.0, pitch: 0.0 };
+                m.base.velocity_x = -0.1;
+            }
+            tick(&mut w, &mut m, &mut lerp);
+            deepest = deepest.max(20.0 - m.base.shape.min_x);
+            if t % 3 == 2 {
+                off_at_final = off_at_final.max((m.base.x - server_x).abs());
+            }
+        }
+        (deepest, off_at_final)
+    }
+
+    #[test]
+    fn off_a_wall_pressed_mob_is_drawn_inside_the_wall_as_in_vanilla() {
+        let (deepest, _) = wall_run(false);
+        assert!(deepest > 1.0 / 32.0 * 0.5, "vanilla penetrates by the rounding: {deepest}");
+    }
+
+    #[test]
+    fn on_a_wall_pressed_mob_never_enters_the_wall_and_ends_each_lerp_at_the_servers_position() {
+        let (deepest, off) = wall_run(true);
+        assert!(deepest <= 1e-6, "penetration {deepest}");
+        assert!(off <= 1e-6, "the position after the last step is the server's: {off}");
+    }
+
+    /// Without the channel (no residual) the client alone still never goes deeper than the rounding put it: the velocity into the wall is dropped.
+    #[test]
+    fn on_without_exact_positions_the_mob_is_not_carried_further_in() {
+        let mut w = client_world(true);
+        for z in 0..40 {
+            for y in 4..7 {
+                w.set_block_with_metadata(19, y, z, 1, 0, 0);
+            }
+        }
+        let half = 0.6f32 as f64 / 2.0;
+        let server_x = 20.0 + half;
+        let mut m = zombie(&mut w, server_x, 25.5);
+        let mut lerp = ClientLerp::default();
+        let mut deepest = 0.0f64;
+        for t in 0..30 {
+            if t % 3 == 0 {
+                lerp = ClientLerp { steps: 3, x: as_sent(server_x, false), y: 4.0, z: 25.5, yaw: 0.0, pitch: 0.0 };
+                m.base.velocity_x = -0.1;
+            }
+            tick(&mut w, &mut m, &mut lerp);
+            deepest = deepest.max(20.0 - m.base.shape.min_x);
+        }
+        let rounding = server_x - as_sent(server_x, false);
+        assert!(deepest <= rounding + 1e-6, "{deepest} vs the rounding {rounding}");
+    }
+
+    /// The doc's second case: two server positions on either side of a post; the straight line between them cuts the post's corner.
+    fn corner_run(smooth: bool) -> (bool, f64) {
+        let mut w = client_world(smooth);
+        for y in 4..7 {
+            w.set_block_with_metadata(22, y, 20, 1, 0, 0);
+        }
+        let post = Aabb::new(22.0, 4.0, 20.0, 23.0, 7.0, 21.0);
+        let (a, b) = ((21.5, 20.5), (22.5, 19.5));
+        let mut m = zombie(&mut w, a.0, a.1);
+        let mut lerp = ClientLerp { steps: 3, x: b.0, y: 4.0, z: b.1, yaw: 0.0, pitch: 0.0 };
+        let mut entered = false;
+        let mut miss = f64::MAX;
+        for t in 0..3 {
+            tick(&mut w, &mut m, &mut lerp);
+            if t < 2 {
+                entered |= m.base.shape.contract(1e-6, 1e-6, 1e-6).intersects(&post);
+            } else {
+                miss = (m.base.x - b.0).abs().max((m.base.z - b.1).abs());
+            }
+        }
+        (entered, miss)
+    }
+
+    #[test]
+    fn off_the_lerp_cuts_the_posts_corner_as_in_vanilla() {
+        assert!(corner_run(false).0);
+    }
+
+    #[test]
+    fn on_no_tick_of_the_lerp_enters_the_post_and_the_last_step_arrives() {
+        let (entered, miss) = corner_run(true);
+        assert!(!entered);
+        assert!(miss < 1e-9, "{miss}");
+    }
+
+    /// A body far from the last place (a teleport, a piston) is put there at once, and an empty neighbourhood is the plain lerp.
+    #[test]
+    fn a_teleport_and_an_open_field_are_not_held() {
+        let mut w = client_world(true);
+        let mut m = zombie(&mut w, 5.5, 5.5);
+        let mut lerp = ClientLerp { steps: 3, x: 15.5, y: 4.0, z: 5.5, yaw: 0.0, pitch: 0.0 };
+        w.smooth_place(&mut m.base, 15.5, 4.0, 5.5, false);
+        assert_eq!(m.base.x, 15.5, "more than two blocks: at once");
+        let mut m2 = zombie(&mut w, 5.5, 5.5);
+        w.smooth_place(&mut m2.base, 6.5, 4.0, 5.5, false);
+        assert_eq!(m2.base.x, 6.5);
+        // the same with the flag off is `client_lerp`'s own step
+        w.remote_net_smooth = false;
+        let mut m3 = zombie(&mut w, 5.5, 5.5);
+        assert!(w.client_lerp_smooth(&mut m3.base, &mut m3.living, &mut lerp));
+        assert!((m3.base.x - (5.5 + 10.0 / 3.0)).abs() < 1e-12);
+    }
+}

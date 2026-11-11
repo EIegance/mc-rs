@@ -159,6 +159,8 @@ pub struct DedicatedSettings {
     /// The extension `stats-survival-only` (STATS-SURVIVAL; not a vanilla property): no statistic counts while a player is in creative or
     /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
     pub stats_survival_only: bool,
+    /// The extension `entity-net-smooth` (MOB-WALL-SNAP; not a vanilla property): Rust clients are sent exact entity positions. Default on; never added to the file.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
@@ -387,6 +389,7 @@ impl DedicatedSettings {
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
+        let entity_net_smooth = if p.contains("entity-net-smooth") { p.get_bool("entity-net-smooth", true) } else { true };
         let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
@@ -458,6 +461,7 @@ impl DedicatedSettings {
             voice,
             announce_achievements,
             stats_survival_only,
+            entity_net_smooth,
             fix_traveller_position,
             spectator_mode,
             modern_commands,

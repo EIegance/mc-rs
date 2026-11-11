@@ -105,6 +105,7 @@ fn host_config(
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         stats_survival_only: ext.stats_survival_only,
+        entity_net_smooth: ext.entity_net_smooth,
         fix_traveller_position: ext.fix_traveller_position,
         spectator_mode: ext.spectator_mode,
         modern_commands: ext.modern_commands,
