@@ -582,6 +582,7 @@ mod tests {
     fn a_band_light_snapshot_does_not_put_out_a_torch_placed_after_it_was_made() {
         use mc_core::world::LightType;
         let mut w = World::new(true);
+        w.is_multiplayer = true;
         w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
         w.insert_chunk(Chunk::empty(0, 0));
         {
