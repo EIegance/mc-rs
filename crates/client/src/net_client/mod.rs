@@ -409,6 +409,11 @@ pub struct Remote {
     chunk_max: u32,
     /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
     pub far: far::FarSet,
+    /// `MCRS|Far` was listed in this connection's REGISTER (Far Chunks was on at login). The option is read at the join only (NextWorld): a server
+    /// that sends far chunks keeps being served (the distance, the pruning) when the option is switched off in the session.
+    far_registered: bool,
+    /// `MCRS|Voice` was listed in a REGISTER of this connection (at login, or late: Voice Chat switched on in the session).
+    voice_registered: bool,
     /// `MCRS|Lod` (LOD-SERVER-CACHE): the server's messages not yet taken by the game's LOD code (`lod_remote`).
     lod_inbox: Vec<Vec<u8>>,
 }
@@ -538,6 +543,8 @@ impl Remote {
             chunk_done: 0,
             chunk_max: u32::MAX,
             far: Default::default(),
+            far_registered: false,
+            voice_registered: false,
             lod_inbox: Vec::new(),
         }
     }
@@ -741,6 +748,7 @@ impl Remote {
         if self.phase != Phase::Play {
             return;
         }
+        self.voice_late_register(crate::voice::Settings::current().enabled);
         let (control, tcp) = crate::voice::net::take_outgoing();
         if control.is_empty() && tcp.is_empty() {
             return;
@@ -757,10 +765,11 @@ impl Remote {
     }
 
     /// `MCRS|Far` (SRV-RD), once a tick after the packets: tells the server our render distance when it changed, and every 20th tick drops the far
-    /// chunks that are beyond it (their events are returned). Nothing without the setting or on a server that runs no far ring.
+    /// chunks that are beyond it (their events are returned). Nothing without the setting at the join (it is latched, see `far_registered`) or on a
+    /// server that runs no far ring.
     pub fn far_tick(&mut self, world: &mut World, center: (i32, i32), render_distance: i32) -> Vec<Event> {
         let mut ev = Vec::new();
-        if !crate::ext_options::current().far_chunks || self.phase != Phase::Play {
+        if !self.far_registered || self.phase != Phase::Play {
             return ev;
         }
         if self.far.due() {
@@ -777,6 +786,23 @@ impl Remote {
             }
         }
         ev
+    }
+
+    /// LIVE-APPLY: Voice Chat switched on in the session (it was off at the login, so the channel is not in the REGISTER sent then) lists the channel
+    /// in a REGISTER of its own, once: the server (which takes any REGISTER) then gives it the session and the Hello, as at a join. Nothing when the
+    /// channel was listed already, with the switch off, and in the tests' vanilla-like client.
+    fn voice_late_register(&mut self, enabled: bool) {
+        #[cfg(test)]
+        if self.vanilla {
+            return;
+        }
+        if !enabled || self.voice_registered || self.phase != Phase::Play {
+            return;
+        }
+        self.voice_registered = true;
+        let data = mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL]);
+        self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
+        self.conn.flush();
     }
 
     /// `MCRS|Lod` (LOD-SERVER-CACHE): sends a payload (the client's Hello and Wants).
@@ -815,10 +841,12 @@ impl Remote {
             // (VOICE: a client with Voice Chat off does not list the channel, so the server sends it no Hello and its microphone is never opened for a session)
             if crate::voice::Settings::current().enabled {
                 channels.push(mc_voice::control::CHANNEL);
+                self.voice_registered = true;
             }
             // (SRV-RD: a client with Far Chunks off does not list it, and the server sends it no far chunk)
             if crate::ext_options::current().far_chunks {
                 channels.push(mc_net::far_ring::CHANNEL);
+                self.far_registered = true;
             }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
@@ -2093,6 +2121,7 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod live_apply_tests;
     mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
