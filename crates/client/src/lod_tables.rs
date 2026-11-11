@@ -60,7 +60,7 @@ fn scale_frame(frame: &[u32], src: usize, edge: usize) -> Vec<Texel> {
     let mut px = vec![[0u32; 4]; edge * edge];
     for y in 0..edge {
         for x in 0..edge {
-            px[y * edge + x] = if src > edge && src % edge == 0 {
+            px[y * edge + x] = if src > edge && src.is_multiple_of(edge) {
                 let k = src / edge;
                 let mut acc = [0u32; 4];
                 for dy in 0..k {
@@ -73,10 +73,9 @@ fn scale_frame(frame: &[u32], src: usize, edge: usize) -> Vec<Texel> {
                         acc[3] += a;
                     }
                 }
-                if acc[3] == 0 {
-                    [0; 4]
-                } else {
-                    [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3], acc[3] / (k * k) as u32]
+                match acc[0].checked_div(acc[3]) {
+                    None => [0; 4],
+                    Some(r) => [r, acc[1] / acc[3], acc[2] / acc[3], acc[3] / (k * k) as u32],
                 }
             } else {
                 nearest(x, y)
@@ -107,8 +106,8 @@ pub fn mip_chain(frame: &[u32], edge: usize) -> Vec<Vec<u8>> {
         }
         n += 1;
     }
-    if n > 0 {
-        let mean = [(sum[0] / n) as u32, (sum[1] / n) as u32, (sum[2] / n) as u32];
+    if let Some(m0) = sum[0].checked_div(n) {
+        let mean = [m0 as u32, (sum[1] / n) as u32, (sum[2] / n) as u32];
         for p in px.iter_mut().filter(|p| p[3] == 0) {
             p[..3].copy_from_slice(&mean);
         }
@@ -126,7 +125,8 @@ pub fn mip_chain(frame: &[u32], edge: usize) -> Vec<Vec<u8>> {
                 let mut o = [0u32; 4];
                 for (c, v) in o.iter_mut().enumerate().take(3) {
                     // (no covered texel: the plain mean of the four)
-                    *v = if w == 0 { q.iter().map(|p| p[c]).sum::<u32>() / 4 } else { (q.iter().map(|p| p[c] * p[3]).sum::<u32>() + w / 2) / w };
+                    let weighted = q.iter().map(|p| p[c] * p[3]).sum::<u32>() + w / 2;
+                    *v = weighted.checked_div(w).unwrap_or_else(|| q.iter().map(|p| p[c]).sum::<u32>() / 4);
                 }
                 o[3] = (w + 2) / 4;
                 next[y * h + x] = o;
@@ -224,7 +224,7 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
                     let animated = spr.frames.len() > 1 && spr.anim.is_some();
                     let edge = spr.frames.first().and_then(|f| frame_edge(f)).unwrap_or(0) as u32;
                     // [layer (the tile's own index), edge, mean, flags]
-                    tiles.push([tiles.len() as u32, edge, avg, u32::from(holes) * FLAG_HOLES | u32::from(animated) * FLAG_ANIMATED]);
+                    tiles.push([tiles.len() as u32, edge, avg, (u32::from(holes) * FLAG_HOLES) | (u32::from(animated) * FLAG_ANIMATED)]);
                     tile_sprite.push(sprite_at.get(&(spr.x, spr.y)).copied());
                     (tiles.len() - 1) as u32
                 });
