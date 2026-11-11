@@ -2827,6 +2827,8 @@ impl App {
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
             frame_log::count("#hidden", 1);
+            // (a push-to-talk key held while the window was hidden is never reported released: the microphone closes)
+            voice::release_keys();
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
@@ -4985,6 +4987,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.has_focus = false;
+                // (a key held when the focus went is never reported released: push-to-talk must not stay on)
+                voice::release_keys();
                 if self.no_focus {
                     // a background test window gives the cursor back at once
                     self.set_grab(false);

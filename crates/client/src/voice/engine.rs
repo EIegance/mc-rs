@@ -69,6 +69,12 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Push-to-talk and whisper are up (the window lost the focus: the key-up would never arrive).
+    pub fn release_keys(&self) {
+        self.key_down.store(false, Ordering::Relaxed);
+        self.whisper_down.store(false, Ordering::Relaxed);
+    }
+
     pub fn set(&self, s: Settings, key_down: bool, whisper_down: bool, out_gain: f32) {
         *self.settings.lock().unwrap() = s;
         self.key_down.store(key_down, Ordering::Relaxed);
@@ -144,6 +150,11 @@ impl Shared {
 pub struct Engine {
     pub shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Where a frame of the microphone goes: `(played back locally, sent to the server)`. The Mic Test (`voice_mic_test`) is local only.
+pub(crate) fn mic_frame_goes(mic_test: bool) -> (bool, bool) {
+    (mic_test, !mic_test)
 }
 
 /// The one engine of the client (the game thread creates and drops it from `voice::frame`).
@@ -363,11 +374,15 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                     last_sent_ms = Some(now_ms);
                     // (V4: a whisper is a flag on the frame; the server relays it to the players within eight blocks)
                     let flags = if whisper { p.flags | FLAG_WHISPER } else { p.flags };
-                    if s.mic_test {
+                    // (the Mic Test plays the voice back to its owner only: it never goes to the server, so nobody in range hears a test)
+                    let (local, network) = mic_frame_goes(s.mic_test);
+                    if local {
                         stream.push(p.seq, flags, &p.data, now_ms);
                     }
-                    if let Some(l) = link.as_mut() {
-                        l.send_mic(p.seq, flags, &p.data);
+                    if network {
+                        if let Some(l) = link.as_mut() {
+                            l.send_mic(p.seq, flags, &p.data);
+                        }
                     }
                 }
             }

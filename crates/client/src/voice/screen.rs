@@ -371,6 +371,9 @@ impl VoiceScreen {
         gui::draw_string(ctx, "Password (optional)", x, G_PW_LABEL, 0xA0A0A0);
         self.name_field.render(ctx);
         self.pw_field.render(ctx);
+        if self.name_field.is_focused() || self.pw_field.is_focused() {
+            crate::voice::set_typing();
+        }
         if let Some(n) = net::notice() {
             gui::draw_centered_string(ctx, n.text(), mid, G_NOTICE_Y, 0xFF5555);
         }
