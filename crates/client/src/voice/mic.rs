@@ -87,6 +87,9 @@ where
         .map_err(|e| e.to_string())
 }
 
+/// A microphone open (the "voice-mic" thread in `cpal`'s setup) has not returned yet.
+static OPENER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl MicInput {
     /// Opens input device number `device` (1 is the first of [`input_device_names`]) or the system default.
     pub fn open(device: Option<usize>) -> Result<MicInput, String> {
@@ -135,6 +138,10 @@ impl MicInput {
         if let Some(kind) = null_mic() {
             return Self::open_null(kind, device);
         }
+        // (THREADS-AUDIT 3: an open that timed out leaves its thread in the driver; no second one starts while it is there)
+        if OPENER_BUSY.swap(true, Ordering::SeqCst) {
+            return Err("an earlier microphone open has not returned yet".into());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, String, Arc<Ring>), String>>();
         let stop2 = stop.clone();
@@ -164,7 +171,9 @@ impl MicInput {
                     stream.play().map_err(|e| e.to_string())?;
                     Ok((rate, name, ring, stream))
                 };
-                match setup() {
+                let done = setup();
+                OPENER_BUSY.store(false, Ordering::SeqCst);
+                match done {
                     Ok((rate, name, ring, stream)) => {
                         let _ = tx.send(Ok((rate, name, ring)));
                         while !stop2.load(Ordering::Relaxed) {
@@ -177,7 +186,10 @@ impl MicInput {
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                OPENER_BUSY.store(false, Ordering::SeqCst);
+                e.to_string()
+            })?;
         match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok((rate, name, ring))) => Ok(MicInput { rate, ring, name, device, stop, thread: Some(thread) }),
             Ok(Err(e)) => {

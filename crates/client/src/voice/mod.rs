@@ -275,8 +275,12 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
     let want = s.enabled && (s.mic_test || net::has_session());
     let mut host = engine::HOST.lock().unwrap();
     if !want {
-        if host.is_some() {
-            *host = None;
+        // (THREADS-AUDIT 2: the engine's drop joins the voice thread, which can sit in a microphone open for seconds; the lock is let go
+        // first and the engine is closed off the frame thread)
+        let old = host.take();
+        drop(host);
+        if let Some(e) = old {
+            engine::close_off_thread(e);
         }
         return;
     }
