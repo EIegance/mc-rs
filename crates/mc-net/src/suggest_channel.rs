@@ -60,8 +60,8 @@ impl Kind {
             2 => Kind::Position,
             3 => Kind::Name,
             4 => Kind::Option,
-            5 => Kind::Other,
-            _ => return None,
+            // (a kind a newer peer made up is shown as the plain candidate it is: one new kind must not make an older peer refuse the whole answer)
+            _ => Kind::Other,
         })
     }
 }
@@ -290,7 +290,8 @@ mod tests {
         let mut bad = a.clone();
         let kind_at = a.len() - 7; // kind byte of the one item (kind, text length and "on", detail length)
         bad[kind_at] = 9;
-        assert_eq!(decode(&bad), None, "an unknown kind");
+        let Some(ToClient::Answer(back)) = decode(&bad) else { panic!("an unknown kind still decodes") };
+        assert_eq!(back.items, vec![Item::new(Kind::Other, "on")], "an unknown kind is an Other candidate");
     }
 
     #[test]

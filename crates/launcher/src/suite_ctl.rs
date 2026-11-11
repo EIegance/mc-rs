@@ -118,6 +118,11 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
             }
         }
     }
+    // the host is plain HTTP and a signed manifest does not expire: a replayed old one (a lower version or compat than the install's record)
+    // is never offered as an update (an explicit "install an older build" is not in this check)
+    if record.as_ref().is_some_and(|r| is_downgrade(&r.manifest, &v.manifest)) {
+        return Ok(Check::UpToDate { version: record.map_or_else(String::new, |r| r.manifest.version) });
+    }
     let plan = suite_update::plan(install, &v.manifest, key);
     let newer = record.as_ref().is_none_or(|r| r.manifest.version != v.manifest.version);
     if plan.is_empty() && (record.is_none() || !newer) {
@@ -136,6 +141,11 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         download_bytes: plan.download_bytes(),
         verified: v,
     })))
+}
+
+/// Whether the host's manifest is older than the installed one: a lower version, or a lower compat (the suite's wire compatibility).
+pub fn is_downgrade(installed: &mc_update::suite::SuiteManifest, host: &mc_update::suite::SuiteManifest) -> bool {
+    host.compat < installed.compat || mc_update::server::version_tuple(&host.version) < mc_update::server::version_tuple(&installed.version)
 }
 
 /// What an installed update leaves to do.

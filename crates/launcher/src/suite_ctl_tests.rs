@@ -374,3 +374,26 @@ fn the_elevated_step_without_a_launcher_change_starts_no_helper_and_refuses_bad_
     let e = crate::elevated_update::elevated_inner(&inst2, &base2, Some(&key()), Some("mc-launcher.exe"), &mut |_, _| Err("no copy".into())).unwrap_err();
     assert!(e.contains("could not replace itself") && e.contains("no copy"), "{e}");
 }
+
+#[test]
+fn an_older_suite_on_the_host_is_never_offered_as_an_update() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    // a replayed older signed manifest: 0.6.0 is below the installed 0.6.1 (its files differ, which alone would have made it "available")
+    let m0 = manifest("0.6.0", &V2, "old");
+    let host = host_with(&d.path().join("host"), &m0, &V2);
+    let base = base_url(&host.base).unwrap();
+    for full in [false, true] {
+        assert!(matches!(check(&inst, &base, Some(&key()), full).unwrap(), Check::UpToDate { version } if version == "0.6.1"), "full {full}");
+    }
+    // a lower compat at the same version is refused too; a higher one is an update
+    let mut installed = manifest("0.6.1", &V1, "");
+    installed.compat = 5;
+    let mut lower = manifest("0.6.1", &V2, "");
+    lower.compat = 4;
+    assert!(is_downgrade(&installed, &lower));
+    let mut higher = manifest("0.6.2", &V2, "");
+    higher.compat = 6;
+    assert!(!is_downgrade(&installed, &higher));
+    assert!(!is_downgrade(&installed, &installed));
+}

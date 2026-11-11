@@ -33,7 +33,7 @@ fn bit_of(channel: &str) -> Option<u8> {
 pub(crate) fn channel_of(body: &[u8]) -> Option<String> {
     let n = u16::from_be_bytes([*body.first()?, *body.get(1)?]) as usize;
     let raw = body.get(2..2 + n * 2)?;
-    Some(String::from_utf16_lossy(&raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()))
+    Some(String::from_utf16_lossy(&(0..n).map(|i| u16::from_be_bytes([raw[i * 2], raw[i * 2 + 1]])).collect::<Vec<_>>()))
 }
 
 /// The gated channels a `REGISTER` message lists.
