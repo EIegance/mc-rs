@@ -102,10 +102,16 @@ impl Net {
             }
             // a horse menu works on the horse's inventory
             let horse = if let MenuKind::Horse(c) = &menu.kind { Some((c.horse, c.slots())) } else { None };
+            let mut horse_live = false;
             if let Some((hid, slots)) = horse {
-                if let Some(mut inv) = w.horse_inventory(hid) {
-                    inv.truncate(slots);
-                    menu.grid = inv;
+                match w.horse_inventory(hid) {
+                    Some(mut inv) => {
+                        inv.truncate(slots);
+                        menu.grid = inv;
+                        horse_live = true;
+                    }
+                    // dead or gone: nothing to take (and nothing to write back to)
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             // a chest or hopper minecart's menu works on the cart's slots
@@ -173,7 +179,7 @@ impl Net {
                 let items = menu.grid.clone();
                 w.brewing_store(x, y, z, &items);
             }
-            if let Some(hid) = horse {
+            if let Some(hid) = horse.filter(|_| horse_live) {
                 was_horse = true;
                 // (the horse's listener: the leather and armour sounds)
                 let items = menu.grid.clone();
@@ -472,9 +478,12 @@ impl Net {
                 }
             }
             if let MenuKind::Horse(c) = &m.kind {
-                if let Some(mut inv) = world.horse_inventory(c.horse) {
-                    inv.truncate(c.slots());
-                    m.grid = inv;
+                match world.horse_inventory(c.horse) {
+                    Some(mut inv) => {
+                        inv.truncate(c.slots());
+                        m.grid = inv;
+                    }
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Cart(id, _) = m.kind {

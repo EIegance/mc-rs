@@ -125,10 +125,12 @@ impl World {
         self.entity_map.insert(horse, Entity::PathMob(m));
     }
 
-    /// The horse's inventory, for the menu.
+    /// The horse's inventory, for the menu. A horse that has died or is removed has none: `die` dropped its stacks as clones, and
+    /// vanilla hands the *same* stacks to the item entities (a later pickup shrinks the menu's copy), so the viewer's menu must not
+    /// keep serving them.
     pub fn horse_inventory(&self, horse: u64) -> Option<Vec<Option<ItemStack>>> {
         match self.entity_map.get(&horse) {
-            Some(Entity::PathMob(m)) => m.living.horse.as_ref().map(|h| h.inventory.clone()),
+            Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => m.living.horse.as_ref().map(|h| h.inventory.clone()),
             _ => None,
         }
     }

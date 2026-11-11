@@ -130,3 +130,66 @@ fn an_intact_furnace_still_gives_its_stack() {
     server.tick();
     assert_eq!(carried(&mut server, idx, COAL), 64);
 }
+
+const IRON_HORSE_ARMOR: i32 = 417;
+
+/// A horse with iron horse armour in its armour slot, summoned next to the player, with its menu open.
+fn horse_site() -> (Server, usize, u64) {
+    let mut server = server();
+    let idx = server.login("dupe");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = with_player(&mut server, idx, |p| (p.base.x, p.base.y, p.base.z));
+    let horse = server
+        .with_net(|_n, w| w.summon_entity("EntityHorse", px + 2.0, py, pz, &mc_core::nbt::NbtCompound::new()))
+        .expect("the horse is summoned");
+    server.with_net(|n, w| {
+        w.horse_set_slot(horse, 1, Some(ItemStack::new(IRON_HORSE_ARMOR, 1, 0)));
+        n.open_horse_menu(w, idx, horse);
+    });
+    server.tick();
+    assert!(server.net().players[idx].open_id > 0, "the horse menu is open");
+    (server, idx, horse)
+}
+
+fn click_slot(server: &mut Server, idx: usize, slot: i32) {
+    let menu_id = server.net().players[idx].open_id;
+    let tick = server.net().ticks + 1;
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot, clickData: 0, interactionId: 1, item: None, action: 0 }));
+    server.tick();
+}
+
+#[test]
+fn a_horse_killed_under_an_open_menu_cannot_be_emptied() {
+    let (mut server, idx, horse) = horse_site();
+    let tick = server.net().ticks + 1;
+    server.world_edit_at(tick, |w| {
+        assert!(w.kill_entity(horse));
+    });
+    // (the horse is dead but not yet removed; the viewer's click arrives before their tick closes the window)
+    let menu_id = server.net().players[idx].open_id;
+    server.queue_incoming(idx, tick, raw(&InventoryMenuClickSlot { menuId: menu_id, slot: 1, clickData: 0, interactionId: 1, item: None, action: 0 }));
+    server.tick();
+    assert_eq!(carried(&mut server, idx, IRON_HORSE_ARMOR), 0, "the dropped armour is not also in the clicker's hands");
+}
+
+#[test]
+fn a_living_horse_still_gives_its_armour() {
+    let (mut server, idx, _horse) = horse_site();
+    click_slot(&mut server, idx, 1);
+    assert_eq!(carried(&mut server, idx, IRON_HORSE_ARMOR), 1);
+}
+
+/// A horse that is gone from the world (despawned, unloaded) under an open menu: the click must not panic (a panic in the click skips
+/// the write-back and kicks the player) and gives nothing.
+#[test]
+fn a_horse_gone_under_an_open_menu_gives_nothing() {
+    let (mut server, idx, horse) = horse_site();
+    server.with_net(|_n, w| {
+        w.entity_map.remove(&horse);
+    });
+    click_slot(&mut server, idx, 1);
+    assert_eq!(carried(&mut server, idx, IRON_HORSE_ARMOR), 0);
+    assert!(server.net().players.len() > idx, "the player is still connected");
+}
