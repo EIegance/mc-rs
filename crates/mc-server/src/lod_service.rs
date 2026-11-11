@@ -37,6 +37,10 @@ pub const SECTIONS_PER_TICK: usize = 16;
 pub const MAX_INFLIGHT: usize = 24;
 /// Wanted nodes held per player (the client asks for what its view needs and paces itself).
 pub const MAX_QUEUE: usize = 4096;
+/// `Want` messages of one player handled in a tick (the client sends about one; the rest of a flood is dropped before it is decoded).
+pub const MAX_WANTS_PER_TICK: u32 = 16;
+/// Nodes a player may ask again (already wanted, so the older entry is replaced: a scan of the list) in a tick.
+pub const MAX_REASKS_PER_TICK: u32 = 64;
 /// Entries of the wanted list looked at in a tick.
 const SCAN_PER_TICK: usize = 64;
 /// A wanted node whose region is not imported yet waits this long (ticks), then is answered from what the store has.
@@ -60,6 +64,11 @@ const BRAKE_PAUSE_IMPORT: i32 = 3;
 
 type Node = (u8, i32, i32);
 
+/// Whether a node's corner is inside the section key's range (`unsigned_abs`: `i32::MIN` has no `abs()`).
+fn node_in_range(node: Node) -> bool {
+    node.1.unsigned_abs() < (1 << 20) && node.2.unsigned_abs() < (1 << 20)
+}
+
 /// What a read job found.
 enum Answer {
     Same(Node),
@@ -82,6 +91,13 @@ pub struct LodLink {
     pub(crate) st: LodState,
 }
 
+impl LodLink {
+    /// The nodes wanted and not read yet (tests).
+    pub fn queued_len(&self) -> usize {
+        self.st.queue.len()
+    }
+}
+
 impl std::fmt::Debug for LodLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "LodLink {{ distance: {}, held: {}, queued: {} }}", self.distance, self.st.held.len(), self.st.queue.len())
@@ -95,6 +111,12 @@ pub(crate) struct LodState {
     dim: Option<i8>,
     /// Asked for and not read yet: the node, the version the client has, and the tick it was asked.
     queue: VecDeque<(Node, u32, i32)>,
+    /// The nodes in `queue` (a new node is not looked for in the list).
+    queued: HashSet<Node>,
+    /// The tick `wants` and `reasks` count for.
+    want_tick: i32,
+    wants: u32,
+    reasks: u32,
     /// Nodes answered: they get a `Dirty` when they change.
     held: HashSet<Node>,
     dirty: HashSet<Node>,
@@ -385,6 +407,17 @@ impl Net {
             return;
         }
         let t0 = Instant::now();
+        // (the Want messages of a tick are counted before one is decoded: a flood costs a compare each)
+        if data.is_some_and(lc::ToServer::is_want) {
+            let (tick, l) = (self.ticks, &mut self.players[idx].lod);
+            if l.st.want_tick != tick {
+                (l.st.want_tick, l.st.wants, l.st.reasks) = (tick, 0, 0);
+            }
+            l.st.wants += 1;
+            if l.st.wants > MAX_WANTS_PER_TICK {
+                return;
+            }
+        }
         match data.and_then(lc::ToServer::decode) {
             Some(lc::ToServer::Hello { distance_chunks }) => {
                 let l = &mut self.players[idx].lod;
@@ -397,16 +430,26 @@ impl Net {
                     return;
                 }
                 let tick = self.ticks;
+                if l.st.want_tick != tick {
+                    (l.st.want_tick, l.st.wants, l.st.reasks) = (tick, 0, 0);
+                }
                 for (node, have) in nodes {
                     if l.st.queue.len() >= MAX_QUEUE {
                         break;
                     }
                     // (a node no client's view can ask for: a level above the pyramid's top, a corner outside the section key's range)
-                    if node.0 > DEFAULT_TOP_LEVEL || node.1.abs() >= (1 << 20) || node.2.abs() >= (1 << 20) {
+                    if node.0 > DEFAULT_TOP_LEVEL || !node_in_range(node) {
                         continue;
                     }
-                    // (asked again: the older entry goes, and what the client holds is not "held" any more until it is answered)
-                    l.st.queue.retain(|e| e.0 != node);
+                    // (asked again: the older entry goes, and what the client holds is not "held" any more until it is answered; a
+                    // flood of asks again is left with the older entry, which is answered all the same)
+                    if !l.st.queued.insert(node) {
+                        if l.st.reasks >= MAX_REASKS_PER_TICK {
+                            continue;
+                        }
+                        l.st.reasks += 1;
+                        l.st.queue.retain(|e| e.0 != node);
+                    }
                     l.st.queue.push_back((node, have, tick));
                 }
                 if let Some(s) = self.lod_svc.as_mut() {
@@ -491,6 +534,7 @@ impl Net {
                     st.queue.push_back((node, have, asked));
                     continue;
                 }
+                st.queued.remove(&node);
                 st.inflight += 1;
                 svc.stats.nodes_read += 1;
                 let (s2, epoch) = (store.clone(), st.epoch);

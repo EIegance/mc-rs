@@ -390,3 +390,160 @@ fn a_panic_of_the_server_tick_writes_a_crash_report_saves_everything_and_stops()
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// ---- robustness audit (docs/decisions/pending/channel-audit.md): what a hostile client can no longer do
+
+/// The body of a `PlayerUse` (15) whose item carries `gz` as its NBT.
+fn use_packet_with_nbt(gz: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0i32.to_be_bytes());
+    b.push(64);
+    b.extend_from_slice(&0i32.to_be_bytes());
+    b.push(1);
+    b.extend_from_slice(&1i16.to_be_bytes()); // item id
+    b.push(1); // count
+    b.extend_from_slice(&0i16.to_be_bytes()); // damage
+    b.extend_from_slice(&(gz.len() as i16).to_be_bytes());
+    b.extend_from_slice(gz);
+    b.extend_from_slice(&[8, 8, 8]);
+    b
+}
+
+/// A root compound holding a list of 2000 lists of END tags, each claiming 16M elements: 5 bytes per list on the wire.
+fn nbt_bomb() -> Vec<u8> {
+    let mut raw = vec![10u8, 0, 0, 9, 0, 1, b'a', 9];
+    raw.extend_from_slice(&2000i32.to_be_bytes());
+    for _ in 0..2000 {
+        raw.push(0);
+        raw.extend_from_slice(&(1i32 << 24).to_be_bytes());
+    }
+    raw.push(0);
+    mc_core::compression::gzip_compress(&raw)
+}
+
+fn small_server() -> (Server, Listener, u16) {
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    world.spawn_animals = false;
+    world.do_mob_spawning = false;
+    let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
+    server.net().net_mode = true;
+    let listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
+    let port = listener.local_port();
+    (server, listener, port)
+}
+
+/// Logs `name` in and runs the server until the player is in the game.
+fn join(server: &mut Server, listener: &mut Listener, port: u16, name: &str) -> Client {
+    let mut c = Client::connect(port);
+    log_in(&mut c, port, name, &mut |c| drive(server, listener, c));
+    let started = Instant::now();
+    while !server.net().players.iter().any(|p| p.name == name) {
+        drive(server, listener, &mut c);
+        assert!(started.elapsed() < Duration::from_secs(60), "{name} did not log in");
+    }
+    c
+}
+
+/// Runs the server until the client was sent a Disconnect, or `secs` pass.
+fn wait_disconnect(server: &mut Server, listener: &mut Listener, c: &mut Client, secs: u64) -> Option<String> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(secs) {
+        drive(server, listener, c);
+        if let Some(r) = disconnect_reason(&c.inbuf) {
+            return Some(r);
+        }
+        if c.closed {
+            return None;
+        }
+    }
+    None
+}
+
+#[test]
+fn an_item_nbt_bomb_before_login_is_a_protocol_error_and_the_server_lives() {
+    let (mut server, mut listener, port) = small_server();
+    let mut c = Client::connect(port);
+    c.send(15, &use_packet_with_nbt(&nbt_bomb()));
+    let reason = wait_disconnect(&mut server, &mut listener, &mut c, 30);
+    assert_eq!(reason.as_deref(), Some("Protocol error"), "the login state does not parse packet 15");
+    // the server goes on
+    let t0 = server.net().ticks;
+    for _ in 0..5 {
+        drive(&mut server, &mut listener, &mut c);
+    }
+    assert!(server.net().ticks > t0);
+}
+
+#[test]
+fn an_item_nbt_bomb_from_a_player_closes_that_connection_only() {
+    let (mut server, mut listener, port) = small_server();
+    let mut bad = join(&mut server, &mut listener, port, "bomber");
+    let mut good = join(&mut server, &mut listener, port, "bystander");
+    bad.send(15, &use_packet_with_nbt(&nbt_bomb()));
+    let started = Instant::now();
+    while !bad.closed && started.elapsed() < Duration::from_secs(30) {
+        pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
+    }
+    assert!(bad.closed, "the bomber's connection was closed (the item NBT is refused)");
+    for _ in 0..5 {
+        pump(&mut server, &mut listener, &mut [&mut good]);
+    }
+    let names: Vec<String> = server.net().players.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(names, vec!["bystander".to_string()]);
+    assert!(!good.closed);
+}
+
+#[test]
+fn a_login_name_that_is_a_path_is_refused() {
+    let (mut server, mut listener, port) = small_server();
+    for name in ["../level", "a/b", "a b", "x.dat"] {
+        let mut c = Client::connect(port);
+        let hs = Handshake { version: 78, username: JString::from(name), address: JString::from("localhost"), port: port.into() };
+        c.send_packet(&hs);
+        let reason = wait_disconnect(&mut server, &mut listener, &mut c, 30);
+        assert_eq!(reason.as_deref(), Some("Invalid username!"), "{name}");
+    }
+    assert!(server.net().players.is_empty());
+    // a valid name still logs in
+    let _ok = join(&mut server, &mut listener, port, "Steve_1");
+}
+
+#[test]
+fn a_client_that_floods_packets_faster_than_the_handler_reads_is_kicked_with_overflow() {
+    let (mut server, mut listener, port) = small_server();
+    let mut c = join(&mut server, &mut listener, port, "flooder");
+    // 6000 SelectSlot packets (3 bytes each) in one write: more than the queue holds
+    // (`send` writes the first packet's id 16; its short, then 5999 more `id short`)
+    let mut bytes = vec![0u8, 2];
+    for _ in 1..6000 {
+        bytes.extend_from_slice(&[16u8, 0, 2]);
+    }
+    c.send(16, &bytes);
+    let started = Instant::now();
+    while server.net().players.iter().any(|p| p.name == "flooder") && started.elapsed() < Duration::from_secs(30) {
+        pump(&mut server, &mut listener, &mut [&mut c]);
+    }
+    assert!(server.net().players.is_empty(), "the flooder was let go");
+}
+
+#[test]
+fn a_client_that_never_reads_is_let_go_at_the_send_limit() {
+    let (mut server, mut listener, port) = small_server();
+    let _deaf = join(&mut server, &mut listener, port, "deaf");
+    let _other = join(&mut server, &mut listener, port, "listener");
+    // far more than the socket buffers take; the client reads nothing
+    for _ in 0..40 {
+        let p = server.net().players.iter_mut().find(|p| p.name == "deaf").unwrap();
+        p.outbox.extend(std::iter::repeat_n(0u8, 2 * 1024 * 1024));
+        listener.poll(&mut server);
+        server.tick();
+        listener.poll(&mut server);
+        if !server.net().players.iter().any(|p| p.name == "deaf") {
+            break;
+        }
+    }
+    assert!(!server.net().players.iter().any(|p| p.name == "deaf"), "the deaf client was let go (disconnect.overflow)");
+    assert!(server.net().players.iter().any(|p| p.name == "listener"), "the other player stays");
+}

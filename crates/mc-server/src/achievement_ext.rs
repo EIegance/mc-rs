@@ -33,6 +33,7 @@ pub fn announcement_json(display: &str, key: &str) -> String {
 
 /// The record file of a player: `<players>/<name>.achievements`.
 fn record_path(player_dir: &Path, name: &str) -> std::path::PathBuf {
+    let name = if crate::path_safe(name) { name.to_string() } else { name.replace(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control(), "_") };
     player_dir.join(format!("{name}.achievements"))
 }
 

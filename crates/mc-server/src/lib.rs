@@ -189,6 +189,8 @@ pub struct ServerPlayer {
     pub complete_health: f32,
     /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
     pub incoming: Vec<(i32, Vec<u8>)>,
+    /// The bytes in `incoming` (the queue's limit).
+    pub incoming_bytes: usize,
     /// An integrated game's use packets' cursors as the client's packet objects held them, in order (`LocalConnection` passes the object, so
     /// `(int)(faceX * 16.0F)` never rounds them): `handle_player_use` takes the front one when it quantizes to what the bytes say.
     pub exact_use: std::collections::VecDeque<[f32; 3]>,
@@ -297,6 +299,7 @@ impl ServerPlayer {
             last_sent_xp: -99999999,
             complete_health: f32::from_bits(1),
             incoming: Vec::new(),
+            incoming_bytes: 0,
             exact_use: std::collections::VecDeque::new(),
             close_requested: false,
             memory: false,
@@ -1116,6 +1119,10 @@ impl Net {
         let raw = mc_core::nbt::write_ref(&JString::new(), &nbt).expect("player NBT encodes");
         let bytes = mc_core::compression::gzip_compress(&raw);
         let _ = std::fs::create_dir_all(dir);
+        if !path_safe(name) {
+            // (a name with a path separator would write outside `players/`; logins refuse them, a memory connection's name is the user's own)
+            return;
+        }
         let tmp = dir.join(format!("{name}.dat.tmp"));
         let dat = dir.join(format!("{name}.dat"));
         if std::fs::write(&tmp, bytes).is_ok() {
@@ -1266,14 +1273,14 @@ impl Net {
         let mut due: Vec<Vec<u8>> = {
             let inc = &mut self.players[idx].incoming;
             let mut due = Vec::new();
-            inc.retain(|(t, b)| {
-                if *t == tick {
-                    due.push(b.clone());
-                    false
+            // (moved, not cloned: the packets of other ticks stay in order)
+            for (t, b) in std::mem::take(inc) {
+                if t == tick {
+                    due.push(b);
                 } else {
-                    true
+                    inc.push((t, b));
                 }
-            });
+            }
             due
         };
         let conn = self.players[idx].conn;
@@ -1326,6 +1333,7 @@ impl Net {
             // (the packets left stay first in the queue; a removed handler is never ticked again, they are dropped with it)
             let mut queue: Vec<(i32, Vec<u8>)> = leftover.into_iter().map(|b| (tick + 1, b)).collect();
             queue.append(&mut self.players[i].incoming);
+            self.players[i].incoming_bytes = queue.iter().map(|(_, b)| b.len()).sum();
             self.players[i].incoming = queue;
         }
         // `LocalConnection.tick`'s end: `if (closed && readQueue.isEmpty()) listener.onDisconnect(...)`. Closed: a 255 was handled
@@ -1776,7 +1784,15 @@ impl Server {
 
     /// A packet the client sends, to be handled by the connection at the given server tick (`bytes`: the id, then the body).
     pub fn queue_incoming(&mut self, player: usize, tick: i32, bytes: Vec<u8>) {
-        self.net().players[player].incoming.push((tick, bytes));
+        let p = &mut self.net().players[player];
+        p.incoming_bytes += bytes.len();
+        p.incoming.push((tick, bytes));
+    }
+
+    /// Whether player `player`'s queue of packets for the handler is at its limit (a socket client that sends faster than the handler reads).
+    pub fn incoming_full(&mut self, player: usize) -> bool {
+        let p = &self.net().players[player];
+        p.incoming.len() >= netio::MAX_QUEUED_PACKETS || p.incoming_bytes >= netio::MAX_QUEUED_BYTES
     }
 
     /// `PlayerManager.onLogin(connection, new ServerPlayerEntity(...))`: returns the player's index.
@@ -1806,7 +1822,7 @@ impl Server {
                     riding = Some(r.clone());
                 }
                 eprintln!("loading single player");
-            } else if let Some(dir) = &net.player_dir {
+            } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
@@ -2076,5 +2092,11 @@ impl Server {
             net.far_brake.tick(started.elapsed().as_secs_f32() * 1000.0);
         }
     }
+}
+
+/// Whether a player name can be a file name under `players/` (no path separator, drive colon or control character): the world's own
+/// files stay out of reach of a name like `../level`. Logins already refuse such names; this guards the save and load themselves.
+pub(crate) fn path_safe(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control()) && name != "." && name != ".."
 }
 
