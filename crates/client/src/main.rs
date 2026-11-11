@@ -1532,6 +1532,7 @@ impl App {
                     let (items, tab) = self.scene.as_ref().map_or((Vec::new(), None), |s| (s.extra.inv_items.clone(), s.extra.creative_tab));
                     let books = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_books.clone());
                     let effects = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_effects.clone());
+                    let (dyes, fws, stored) = self.scene.as_ref().map_or_else(Default::default, |s| (s.extra.inv_dye.clone(), s.extra.inv_fw.clone(), s.extra.inv_stored.clone()));
                     {
                         // a fresh survival player (`creative=<tab>`: a creative one): nothing in the inventory but the scene's stacks
                         let mut p = g.player.borrow_mut();
@@ -1548,6 +1549,66 @@ impl App {
                             if let Some(a) = author {
                                 tag.put("author", mc_core::nbt::Nbt::String(mc_jvm::JString::from(a.as_str())));
                             }
+                            if let Some(st) = p.inv.items[slot].as_mut() {
+                                st.nbt = Some(tag);
+                            }
+                        }
+                    }
+                    {
+                        // `invdye=` / `invfw=` / `invstored=` (PARITY-CLIENT): the tags the oracle's SceneShot puts on those stacks
+                        use mc_core::nbt::{Nbt, NbtCompound, NbtList};
+                        let mut p = g.player.borrow_mut();
+                        for (slot, rgb) in dyes {
+                            let mut display = NbtCompound::new();
+                            display.put("color", Nbt::Int(rgb));
+                            let mut tag = NbtCompound::new();
+                            tag.put("display", Nbt::Compound(display));
+                            if let Some(st) = p.inv.items[slot].as_mut() {
+                                st.nbt = Some(tag);
+                            }
+                        }
+                        for (slot, spec) in fws {
+                            let f: Vec<&str> = spec.split(':').collect();
+                            let colors = |s: &str| -> Vec<i32> { s.split('+').filter_map(|c| c.parse().ok()).collect() };
+                            let mut ex = NbtCompound::new();
+                            ex.put("Type", Nbt::Byte(f[1].parse().unwrap_or(0)));
+                            if !colors(f[2]).is_empty() {
+                                ex.put("Colors", Nbt::IntArray(colors(f[2])));
+                            }
+                            if !colors(f[3]).is_empty() {
+                                ex.put("FadeColors", Nbt::IntArray(colors(f[3])));
+                            }
+                            if f[4] == "1" {
+                                ex.put("Trail", Nbt::Byte(1));
+                            }
+                            if f[5] == "1" {
+                                ex.put("Flicker", Nbt::Byte(1));
+                            }
+                            let mut tag = NbtCompound::new();
+                            let Some(st) = p.inv.items[slot].as_mut() else { continue };
+                            if st.id == 402 {
+                                tag.put("Explosion", Nbt::Compound(ex));
+                            } else {
+                                let mut fw = NbtCompound::new();
+                                fw.put("Flight", Nbt::Byte(f[0].parse().unwrap_or(0)));
+                                let mut list = NbtList::new();
+                                list.add(Nbt::Compound(ex));
+                                fw.put("Explosions", Nbt::List(list));
+                                tag.put("Fireworks", Nbt::Compound(fw));
+                            }
+                            st.nbt = Some(tag);
+                        }
+                        for (slot, spec) in stored {
+                            let mut list = NbtList::new();
+                            for e in spec.split('+') {
+                                let Some((id, lvl)) = e.split_once('-') else { continue };
+                                let mut c = NbtCompound::new();
+                                c.put("id", Nbt::Short(id.parse().unwrap_or(0)));
+                                c.put("lvl", Nbt::Short(lvl.parse().unwrap_or(0)));
+                                list.add(Nbt::Compound(c));
+                            }
+                            let mut tag = NbtCompound::new();
+                            tag.put("StoredEnchantments", Nbt::List(list));
                             if let Some(st) = p.inv.items[slot].as_mut() {
                                 st.nbt = Some(tag);
                             }
@@ -3666,6 +3727,30 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 .map(|s| {
                     let f: Vec<&str> = s.trim().split(':').collect();
                     (f[0].trim().parse().unwrap_or(0), f.get(1).unwrap_or(&"").trim().to_string(), f.get(2).map(|a| a.trim().to_string()))
+                })
+                .collect()
+        }),
+        inv_dye: keys.get("invdye").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rgb) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rgb.trim().parse().ok()?))
+                })
+                .collect()
+        }),
+        inv_fw: keys.get("invfw").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rest) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rest.to_string()))
+                })
+                .collect()
+        }),
+        inv_stored: keys.get("invstored").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rest) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rest.to_string()))
                 })
                 .collect()
         }),
