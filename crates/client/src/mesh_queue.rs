@@ -392,6 +392,28 @@ pub fn bounds(key: Key) -> ([f64; 3], [f64; 3]) {
     ([(x as f32 - 6.0) as f64, (y as f32 - 6.0) as f64, (z as f32 - 6.0) as f64], [(x as f32 + 22.0) as f64, (y as f32 + 22.0) as f64, (z as f32 + 22.0) as f64])
 }
 
+/// NOTIFY-DEDUP: the notices of one cause in one `collect_dirty` call that were made already. A second notice with the same [`MeshQueue::notice_key`]
+/// marks the same sections with the same cause from the same lean lists: every section it reaches is dirty, held, settling or parked by then, so it
+/// only renews what the first one set (`settle.last`, `parked`'s instant, `merged` statistics, a `touched` duplicate) within the same call. A new
+/// set per cause: the block notices of a call all come before its light notices.
+#[derive(Default)]
+pub struct NoticeSet {
+    seen: mc_core::pos_hash::PosSet<(i32, i32, i32)>,
+}
+
+impl NoticeSet {
+    /// Whether this is the first notice with this position's key (then it must be made).
+    #[inline]
+    pub fn first(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.seen.insert(MeshQueue::notice_key(x, y, z))
+    }
+
+    /// Distinct keys so far.
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+}
+
 impl MeshQueue {
     pub fn new(chunk_count: i32) -> Self {
         Self {
@@ -1396,17 +1418,18 @@ impl MeshQueue {
 
     /// What a position's notice marks: the +-1 box of sections round it and the column the position is in (the lean skip / air lists read the
     /// 3 x 3 columns round that one). Two positions with the same key make the same marks, in the same order (P-1 counts the distinct keys of a
-    /// frame's notices; NOTIFY-DEDUP skips the repeats).
+    /// frame's notices; [`NoticeSet`] skips the repeats). Packed into three ints: the box's low corner, the extent and own-column bits in the low
+    /// five bits of the z.
     #[inline]
-    pub fn notice_key(x: i32, y: i32, z: i32) -> (i32, i32, i32, u8) {
+    pub fn notice_key(x: i32, y: i32, z: i32) -> (i32, i32, i32) {
         let (x0, y0, z0) = ((x - 1).div_euclid(16), (y - 1).div_euclid(16), (z - 1).div_euclid(16));
-        let dx = ((x + 1).div_euclid(16) - x0) as u8;
-        let dy = ((y + 1).div_euclid(16) - y0) as u8;
-        let dz = ((z + 1).div_euclid(16) - z0) as u8;
+        let dx = (x + 1).div_euclid(16) - x0;
+        let dy = (y + 1).div_euclid(16) - y0;
+        let dz = (z + 1).div_euclid(16) - z0;
         // (the position's own column is x0 or x0 + 1: one bit each)
-        let ox = (x.div_euclid(16) - x0) as u8;
-        let oz = (z.div_euclid(16) - z0) as u8;
-        (x0, y0, z0, dx | dy << 1 | dz << 2 | ox << 3 | oz << 4)
+        let ox = x.div_euclid(16) - x0;
+        let oz = z.div_euclid(16) - z0;
+        (x0, y0, z0 * 32 + (dx | dy << 1 | dz << 2 | ox << 3 | oz << 4))
     }
 
     /// `notifyBlockChanged` / `notifyLightChanged`.
@@ -3442,5 +3465,117 @@ mod tests {
         assert!(m.parked_len() > 0);
         m.prune_columns(|_, _| true);
         assert_eq!(m.parked_len(), 0);
+    }
+
+    /// NOTIFY-DEDUP: a call's notices through a `NoticeSet` (one per cause, block notices first) leave the queue exactly as every notice made one by one:
+    /// the dirty list in order, the held, settling and parked sections, and what the next picks are. Positions come in runs inside a section and
+    /// jump about, over columns that are missing, hold only air or are not in the window, with the gate and lean marking on.
+    #[test]
+    fn a_dedup_of_the_notices_of_a_call_changes_nothing() {
+        let rng = mc_jvm::JavaRandom::new(2024);
+        let t0 = now();
+        let (mut dirty_total, mut held_total, mut parked_total, mut settle_total) = (0, 0, 0, 0);
+        for round in 0..60 {
+            let (mut a, mut b) = (q(), q());
+            for m in [&mut a, &mut b] {
+                m.set_gate(true);
+                m.set_lean(true);
+                m.keep_touched();
+                m.fake_now = Some(t0);
+                m.set_window(t0, Some((0, 7, 0, 7)));
+            }
+            // some sections compiled before, so that re-marks settle or go dirty instead of being held
+            for _ in 0..30 {
+                let k = (rng.next_int_bounded(8), rng.next_int_bounded(16), rng.next_int_bounded(8));
+                for m in [&mut a, &mut b] {
+                    m.mark_section(k);
+                }
+            }
+            for m in [&mut a, &mut b] {
+                let _ = m.take_next((8.0, 72.0, 8.0), true);
+                for sx in 0..8 {
+                    for sy in 0..16 {
+                        for sz in 0..8 {
+                            if (sx + sy + sz + round) % 3 != 0 {
+                                m.compiled((sx, sy, sz), false);
+                            }
+                        }
+                    }
+                }
+            }
+            let salt = rng.next_int_bounded(7);
+            // a column is missing, holds only air in some sections, or is there
+            let cols = |x: i32, z: i32| -> Option<u64> {
+                match (x * 31 + z * 17 + salt).rem_euclid(5) {
+                    0 => None,
+                    1 => Some(0b0000_0000_1111_0000),
+                    _ => Some(0),
+                }
+            };
+            for batch in 0..6 {
+                let (mut block, mut light) = (Vec::new(), Vec::new());
+                for list in [&mut block, &mut light] {
+                    // (runs inside one section, then a jump)
+                    for _ in 0..1 + rng.next_int_bounded(6) {
+                        let (bx, by, bz) = (rng.next_int_bounded(150) - 10, rng.next_int_bounded(250), rng.next_int_bounded(150) - 10);
+                        for _ in 0..1 + rng.next_int_bounded(40) {
+                            list.push((bx + rng.next_int_bounded(3), by + rng.next_int_bounded(3), bz + rng.next_int_bounded(3)));
+                        }
+                    }
+                }
+                for (cause, cells) in [(Cause::Block, &block), (Cause::Light, &light)] {
+                    let mut seen = NoticeSet::default();
+                    for &(x, y, z) in cells {
+                        a.notify_position_as(x, y, z, cause, &cols);
+                        if seen.first(x, y, z) {
+                            b.notify_position_as(x, y, z, cause, &cols);
+                        }
+                    }
+                    assert!(seen.len() <= cells.len());
+                }
+                assert_eq!(a.keys(), b.keys(), "round {round} batch {batch}: the dirty list");
+                assert_eq!((a.held_len(), a.settling_len(), a.parked_len()), (b.held_len(), b.settling_len(), b.parked_len()), "round {round} batch {batch}");
+                let (mut ta, mut tb) = (a.take_touched(), b.take_touched());
+                for t in [&mut ta, &mut tb] {
+                    t.sort_unstable();
+                    t.dedup();
+                }
+                assert_eq!(ta, tb, "round {round} batch {batch}: the sections marked");
+                dirty_total += a.len();
+                held_total += a.held_len();
+                parked_total += a.parked_len();
+                settle_total += a.settling_len();
+                if batch % 2 == 1 {
+                    let cam = (rng.next_int_bounded(100) as f64, 72.0, rng.next_int_bounded(100) as f64);
+                    assert_eq!(a.take_next(cam, false), b.take_next(cam, false), "round {round} batch {batch}: the picks");
+                }
+            }
+        }
+        assert!(dirty_total > 0 && held_total > 0 && parked_total > 0 && settle_total > 0, "the test reaches every path: {dirty_total} {held_total} {parked_total} {settle_total}");
+    }
+
+    /// The key of a position says which sections it marks: two positions with one key mark the same ones.
+    #[test]
+    fn a_notice_key_names_the_marked_box_and_the_column() {
+        let cells = |x: i32, y: i32, z: i32| {
+            let mut m = MeshQueue::new(33);
+            m.notify_position(x, y, z);
+            m.keys()
+        };
+        let mut by_key: std::collections::HashMap<(i32, i32, i32), (i32, i32, i32)> = std::collections::HashMap::new();
+        for x in -3..35 {
+            for y in [0, 1, 15, 16, 17, 30, 31, 32, 255] {
+                for z in [-2, 0, 1, 14, 15, 16, 17, 31, 32] {
+                    let k = MeshQueue::notice_key(x, y, z);
+                    match by_key.get(&k) {
+                        Some(&(ox, oy, oz)) => assert_eq!(cells(x, y, z), cells(ox, oy, oz), "({x},{y},{z}) and ({ox},{oy},{oz}) share {k:?}"),
+                        None => {
+                            by_key.insert(k, (x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(by_key.len() > 50);
     }
 }
