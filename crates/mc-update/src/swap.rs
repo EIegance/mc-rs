@@ -74,6 +74,15 @@ pub fn pending_at(install: &Path) -> Option<PathBuf> {
     (p.file_name().and_then(|n| n.to_str()) == Some(STAGING_DIR) && p.join(bundle::STAGED_MARK).is_file()).then_some(p)
 }
 
+/// Forgets a waiting update: the pointer and the staging folder it names (best effort). Used when the update can never apply (an older build than
+/// the install, see [`apply_staged_checked`]) and after a suite update, which brings newer binaries than any update staged before it.
+pub fn discard_pending(install: &Path) {
+    if let Some(staging) = pending_at(install) {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    let _ = std::fs::remove_file(install.join(PENDING_FILE));
+}
+
 /// The client's executable name in the install folder.
 pub fn client_exe() -> &'static str {
     if cfg!(windows) {
@@ -189,6 +198,30 @@ pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -
     Ok((manifest, relaunch))
 }
 
+/// [`apply_staged`] for an install that already runs `own_compat` (the applying launcher's [`crate::COMPAT`]): update audit 2026-11-11, finding 5.
+/// A bundle staged long ago stays staged (the pointer survives a failed apply) and used to be applied at a later launcher start, AFTER a suite
+/// update had installed newer binaries: a silent downgrade. The staged bundle is therefore checked again NOW, at apply time:
+/// - its compat must be above both the launcher's own and the compat of the installed suite record (the same rule the client used to stage it);
+/// - its version must be above the installed suite record's (numbers, so `0.7.10` beats `0.7.9`).
+///
+/// A bundle that fails this can never become applicable (the install only moves forward): its staging folder and pointer are dropped.
+pub fn apply_staged_checked(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>, own_compat: u32) -> Result<(Manifest, Option<Relaunch>), UpdateError> {
+    let manifest = bundle::verify_staged(staging, pubkey)?;
+    let record = crate::suite::read_installed(install, pubkey).map(|r| r.manifest);
+    let floor = own_compat.max(record.as_ref().map_or(0, |r| r.compat));
+    let stale = bundle::check_compat(&manifest, floor, 0).err().or_else(|| {
+        record.as_ref().filter(|r| crate::suite::version_numbers(&manifest.version) <= crate::suite::version_numbers(&r.version)).map(|r| {
+            UpdateError::Refused(format!("the staged update (version {}) is not newer than the installed suite (version {})", manifest.version, r.version))
+        })
+    });
+    if let Some(e) = stale {
+        discard_pending(install);
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(e);
+    }
+    apply_staged(install, staging, pubkey)
+}
+
 fn log(install: &Path, line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(install.join(LOG_FILE)) {
         let _ = writeln!(f, "{line}");
@@ -199,8 +232,13 @@ fn log(install: &Path, line: &str) {
 /// was installed (or there was nothing to do), 1 when it was not (the old files are back). Writes `update-apply.log` in the install folder.
 /// With `start_client` the new client is started (with the staged relaunch arguments and `then_connect`).
 pub fn updater_main(install: &Path, staging: &Path, then_connect: Option<&str>, pubkey: Option<&[u8; 32]>, start_client: bool) -> i32 {
+    updater_main_with(install, staging, then_connect, pubkey, start_client, crate::COMPAT)
+}
+
+/// [`updater_main`] with the compat of the build that applies (the launcher's; a test passes its own).
+pub fn updater_main_with(install: &Path, staging: &Path, then_connect: Option<&str>, pubkey: Option<&[u8; 32]>, start_client: bool, own_compat: u32) -> i32 {
     log(install, &format!("applying {}", staging.display()));
-    match apply_staged(install, staging, pubkey) {
+    match apply_staged_checked(install, staging, pubkey, own_compat) {
         Ok((m, relaunch)) => {
             log(install, &format!("installed v{} (compat {}): {}", m.version, m.compat, m.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")));
             if start_client {
@@ -364,7 +402,7 @@ mod tests {
         let client = inst.join(client_exe());
         std::fs::write(&client, "#!/bin/sh\npwd > started.tmp\nfor a in \"$@\"; do echo \"$a\" >> started.tmp; done\nmv started.tmp started.txt\n").unwrap();
         std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(updater_main(&inst, &st, None, Some(&pk), true), 0);
+        assert_eq!(updater_main_with(&inst, &st, None, Some(&pk), true, 1), 0);
         assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary", "the files were swapped first");
         let started = game.join("started.txt");
         for _ in 0..200 {
@@ -385,13 +423,82 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (st, pk) = staged(d.path());
         let inst = install_with_old(d.path());
-        assert_eq!(updater_main(&inst, &st, Some("127.0.0.1:1"), Some(&pk), false), 0);
+        assert_eq!(updater_main_with(&inst, &st, Some("127.0.0.1:1"), Some(&pk), false, 1), 0);
         assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
         let log = std::fs::read_to_string(inst.join(LOG_FILE)).unwrap();
         assert!(log.contains("installed v0.7.0"), "{log}");
         // nothing staged any more: the second run fails and says so, the install is untouched
-        assert_eq!(updater_main(&inst, &st, None, Some(&pk), false), 1);
+        assert_eq!(updater_main_with(&inst, &st, None, Some(&pk), false, 1), 1);
         assert!(std::fs::read_to_string(inst.join(LOG_FILE)).unwrap().contains("NOT installed"));
         assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+    }
+
+    // ---- update audit 2026-11-11, finding 5: a staged bundle is re-checked at apply time ----
+
+    /// An install whose suite record is `version` / `compat` (what a suite update left behind).
+    fn with_record(inst: &Path, version: &str, compat: u32) {
+        let mut m = crate::suite::testing::manifest_for(version, &[("mc-client.exe", b"x")]);
+        m.compat = compat;
+        crate::suite::write_installed(inst, &crate::suite::testing::signed(&SEED, &m)).unwrap();
+    }
+
+    #[test]
+    fn an_old_staged_bundle_is_not_applied_over_newer_binaries() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path()); // a bundle: version 0.7.0, compat 2
+        let inst = install_with_old(d.path());
+        write_pending(&inst, &st).unwrap();
+        assert!(pending_at(&inst).is_some());
+        // the launcher that applies it is already newer (compat 5): refused, nothing changed, the pointer and the staging folder are dropped
+        let e = apply_staged_checked(&inst, &st, Some(&pk), 5).unwrap_err();
+        assert!(matches!(e, UpdateError::Refused(_)), "{e}");
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"old client");
+        assert!(pending_at(&inst).is_none() && !st.exists() && !inst.join(PENDING_FILE).exists());
+        let log_exit = {
+            std::fs::create_dir_all(d.path().join("again")).unwrap();
+            let (st2, pk2) = staged(&d.path().join("again"));
+            write_pending(&inst, &st2).unwrap();
+            updater_main_with(&inst, &st2, None, Some(&pk2), false, 5)
+        };
+        assert_eq!(log_exit, 1);
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"old client");
+    }
+
+    #[test]
+    fn the_suite_record_also_sets_the_floor_and_a_newer_bundle_still_applies() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        // the installed suite is already compat 3: the bundle (compat 2) is older, whatever the running launcher says
+        with_record(&inst, "0.6.9", 3);
+        assert!(matches!(apply_staged_checked(&inst, &st, Some(&pk), 1), Err(UpdateError::Refused(_))));
+        // a record of an OLDER suite (compat 1, version 0.6.9): the same bundle is an update and installs
+        let d2 = tempfile::tempdir().unwrap();
+        let (st2, pk2) = staged(d2.path());
+        let inst2 = install_with_old(d2.path());
+        with_record(&inst2, "0.6.9", 1);
+        write_pending(&inst2, &st2).unwrap();
+        let (m, _) = apply_staged_checked(&inst2, &st2, Some(&pk2), 1).unwrap();
+        assert_eq!(m.version, "0.7.0");
+        assert_eq!(std::fs::read(inst2.join("mc-client.exe")).unwrap(), b"MZ new client binary");
+        assert!(pending_at(&inst2).is_none());
+    }
+
+    #[test]
+    fn a_bundle_that_is_not_newer_by_version_is_refused_even_at_a_higher_compat() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path()); // 0.7.0, compat 2
+        let inst = install_with_old(d.path());
+        with_record(&inst, "0.7.10", 1); // 0.7.10 > 0.7.0 by number
+        assert!(matches!(apply_staged_checked(&inst, &st, Some(&pk), 1), Err(UpdateError::Refused(m)) if m.contains("not newer")));
+    }
+
+    #[test]
+    fn discarding_nothing_is_fine_and_a_tampered_staging_is_still_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        discard_pending(d.path());
+        let (st, pk) = staged(d.path());
+        std::fs::remove_file(st.join(bundle::STAGED_MARK)).unwrap();
+        assert!(apply_staged_checked(d.path(), &st, Some(&pk), 1).is_err());
     }
 }

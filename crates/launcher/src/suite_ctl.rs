@@ -97,12 +97,18 @@ pub struct Available {
     pub removed: usize,
     pub download_bytes: u64,
     pub verified: SuiteVerified,
+    /// The host's build is OLDER than the installed one (update audit 2026-11-11, finding 4): installing it is a downgrade, which only happens
+    /// when the user asked for it ([`Check::Older`], the "Install the older version" button). [`run_update`] refuses it otherwise.
+    pub downgrade: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Check {
     UpToDate { version: String },
     Available(Box<Available>),
+    /// The host serves a build older than the installed one (a replayed old signed manifest, or the owner rolled the host back). Not an update:
+    /// shown as such, installed only by an explicit request.
+    Older(Box<Available>),
 }
 
 /// Asks the host and compares. A cheap check (`full` false) trusts the install record: the record equal to the host's manifest means up to date
@@ -119,15 +125,19 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         }
     }
     let plan = suite_update::plan(install, &v.manifest, key);
-    let newer = record.as_ref().is_none_or(|r| r.manifest.version != v.manifest.version);
-    if plan.is_empty() && (record.is_none() || !newer) {
+    let fresh = record.as_ref().map(|r| suite::freshness(&v.manifest, &r.manifest));
+    // (an old signed manifest, replayed: never an update. Only a build that is newer than the record, or the same one repairing damaged files, is.)
+    let older = fresh == Some(suite::Freshness::Older);
+    let newer = fresh.is_none_or(|f| f == suite::Freshness::Newer);
+    if plan.is_empty() && !older && (record.is_none() || !newer) {
         if record.as_ref().is_none_or(|r| r.manifest_bytes != v.manifest_bytes) {
             // (the files are exactly the signed ones: remember that, so removed files can be cleaned at the next update)
             let _ = suite::write_installed(install, &v);
         }
         return Ok(Check::UpToDate { version: v.manifest.version.clone() });
     }
-    Ok(Check::Available(Box::new(Available {
+    let a = Box::new(Available {
+        downgrade: older,
         version: v.manifest.version.clone(),
         commit: v.manifest.commit.clone(),
         notes: v.manifest.notes.clone(),
@@ -135,7 +145,8 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         removed: plan.remove.len(),
         download_bytes: plan.download_bytes(),
         verified: v,
-    })))
+    });
+    Ok(if older { Check::Older(a) } else { Check::Available(a) })
 }
 
 /// What an installed update leaves to do.
@@ -170,6 +181,12 @@ pub fn run_update(
     if !is_suite_install(install) {
         return Err("this folder is a source checkout, not an installed copy; it is not updated".into());
     }
+    // (the rollback rule holds here too, whoever calls: an older build than the record is installed only when `check` marked it as the user's request)
+    if let Some(r) = suite::read_installed(install, key) {
+        if !a.downgrade && suite::freshness(&a.verified.manifest, &r.manifest) == suite::Freshness::Older {
+            return Err(format!("version {} is older than the installed version {}; it is not installed unless you ask for the older version", a.version, r.manifest.version));
+        }
+    }
     if let Some(why) = blocked_by(&running_apps(install, in_use)) {
         return Err(why);
     }
@@ -178,6 +195,8 @@ pub fn run_update(
     // (the record is of the suite as installed; a launcher still staged is replaced by the helper next, and a failed replacement shows as a
     // difference in the next check)
     suite::write_installed(install, &a.verified).map_err(|e| format!("installed, but the install record could not be written: {e}"))?;
+    // (a server update staged before this suite update would put older binaries over the new ones at the next launcher start)
+    mc_update::swap::discard_pending(install);
     let launcher_staged = own.is_some_and(|o| report.deferred.iter().any(|d| d.eq_ignore_ascii_case(o)));
     Ok(Outcome { report, launcher_staged })
 }

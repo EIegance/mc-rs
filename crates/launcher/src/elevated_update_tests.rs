@@ -66,10 +66,10 @@ fn a_failed_step_shows_its_reason_and_a_declined_prompt_changes_nothing() {
     std::fs::create_dir_all(t.path().join("data")).unwrap();
     std::fs::write(t.path().join("install-info.json"), b"{}").unwrap();
     let exe = Path::new("mc-launcher.exe");
-    // the reason the elevated step left in the data folder
+    // the reason the elevated step left (in the install folder: never in the user-writable data folder)
     let mut failing = FakeElevator::new(Ok(EXIT_FAILED));
     failing.leaves = Some((error_file(t.path()), "Close the game to install the update.\n".into()));
-    assert_eq!(error_file(t.path()), t.path().join("data").join(ERROR_FILE));
+    assert_eq!(error_file(t.path()), t.path().join(ERROR_FILE));
     assert_eq!(run_elevated_update(&failing, exe, t.path(), "b").unwrap_err(), "Close the game to install the update.");
     // a stale file from an earlier run is not mistaken for this run's reason
     std::fs::write(error_file(t.path()), "old reason").unwrap();
@@ -82,9 +82,31 @@ fn a_failed_step_shows_its_reason_and_a_declined_prompt_changes_nothing() {
 }
 
 #[test]
-fn the_error_file_is_next_to_the_exe_for_a_folder_the_setup_did_not_make() {
+fn the_error_file_is_never_in_the_user_writable_data_folder() {
     let t = tempfile::tempdir().unwrap();
     assert_eq!(error_file(t.path()), t.path().join(ERROR_FILE));
+    std::fs::write(t.path().join("install-info.json"), b"{}").unwrap();
+    std::fs::create_dir_all(t.path().join("data")).unwrap();
+    assert_eq!(error_file(t.path()).parent().unwrap(), t.path(), "a setup install too");
+    // and the elevated main source writes only through error_file
+    let src = include_str!("elevated_update.rs");
+    assert!(!src[..src.find("#[cfg(test)]").unwrap()].contains("installed_data_dir"));
+}
+
+#[test]
+fn the_elevated_step_runs_only_in_its_own_setup_made_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let exe = t.path().join("mc-launcher.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    assert!(check_target(t.path(), &exe).unwrap_err().contains("not an install made by the setup"));
+    std::fs::write(t.path().join("install-info.json"), b"{}").unwrap();
+    assert_eq!(check_target(t.path(), &exe), Ok(()));
+    // another folder (even a made one) than the exe's own is refused
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("install-info.json"), b"{}").unwrap();
+    assert!(check_target(other.path(), &exe).unwrap_err().contains("not the folder of this launcher"));
+    assert!(check_target(&t.path().join("missing"), &exe).is_err());
+    assert!(check_target(Path::new("/"), &exe).is_err());
 }
 
 #[test]
@@ -99,4 +121,27 @@ fn the_powershell_command_quotes_paths_with_spaces_and_quotes() {
     assert!(script.contains("-FilePath 'C:\\Program Files\\Minecraft 1.6.4 RS\\mc-launcher.exe'"), "{script}");
     assert!(script.contains("--elevated-update \"C:\\Program Files\\Minecraft 1.6.4 RS\" http://h:25580'"), "{script}");
     assert!(script.contains("catch { exit 1223 }"));
+}
+
+/// Update audit 2026-11-11: the elevation helper starts PowerShell by its absolute system path (never a bare name an exe-folder plant could shadow).
+#[test]
+fn powershell_is_started_by_absolute_path() {
+    let src = include_str!("elevated_update.rs");
+    let prod = &src[..src.find("#[cfg(test)]").unwrap()];
+    assert!(!prod.contains("Command::new(\"powershell"), "bare powershell");
+    assert!(prod.contains("sysutil::powershell_exe()"));
+}
+
+#[test]
+fn the_downgrade_request_rides_on_the_elevated_command_line() {
+    let i = Path::new("C:\\Program Files\\X");
+    assert_eq!(elevated_args(i, "b"), vec![FLAG.to_string(), i.to_string_lossy().into_owned(), "b".to_string()]);
+    assert_eq!(elevated_args_with(i, "b", &Approved { allow_downgrade: true, manifest_sha256: None }).last().unwrap(), ALLOW_DOWNGRADE);
+    let ok = FakeElevator::new(Ok(EXIT_OK));
+    let t = tempfile::tempdir().unwrap();
+    let ap = Approved { allow_downgrade: true, manifest_sha256: Some("cd".repeat(32)) };
+    run_elevated_update_with(&ok, Path::new("l.exe"), t.path(), "b", &ap).unwrap();
+    let args = ok.calls.borrow()[0].1.clone();
+    assert!(args.contains(&ALLOW_DOWNGRADE.to_string()) && args.ends_with(&[MANIFEST_ARG.to_string(), "cd".repeat(32)]));
+    assert_eq!(parse_approved(&args[3..]), ap);
 }
