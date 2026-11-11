@@ -109,6 +109,7 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
 /// The microphones by position in the system's list (the game shows the device's name in place of "Device 3").
 const MIC_DEVICES: &[(&str, &str)] =
     &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8")];
+const MT_WHEELS: &[(&str, &str)] = &[("off", "Off"), ("down", "Down Moves Out"), ("up", "Up Moves Out")];
 const TALK_MODES: &[(&str, &str)] = &[("ptt", "Push to Talk"), ("activation", "Activation")];
 const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s"), ("32", "32 kbit/s"), ("48", "48 kbit/s")];
 /// LOD: how small a far voxel may get on screen before a finer level is drawn (`docs/extensions/lod/PLAN.md` section 5).
@@ -970,6 +971,19 @@ pub static SETTINGS: &[Setting] = &[
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied.")
         .at(U::Interface, "Inventory Sorting"),
+    // MOUSETWEAKS (docs/extensions/mousetweaks/PLAN.md): client only, no server row (every gesture is a few ordinary window clicks); all act on gestures vanilla ignores
+    tog("mouse_tweaks", InventorySorting, "Mouse Tweaks", "on", Live)
+        .hint("Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's.")
+        .at(U::Interface, "Mouse Tweaks"),
+    tog("mt_collect", InventorySorting, "Drag to Collect", "on", Live)
+        .hint("Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand.")
+        .at(U::Interface, "Mouse Tweaks"),
+    tog("mt_shift_drag", InventorySorting, "Shift-Drag to Move", "on", Live)
+        .hint("Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too.")
+        .at(U::Interface, "Mouse Tweaks"),
+    choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
+        .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
+        .at(U::Interface, "Mouse Tweaks"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
         .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla.")
         .at(U::Gameplay, "Controls"),

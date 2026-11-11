@@ -74,6 +74,9 @@ pub struct FrameState {
     ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
     /// Render Scale (LOWEND-2): the world target is bound in place of the frame's (`ctx` is the target's; the frame's own is in here).
     pub world: Option<super::world_target::WorldScope>,
+    /// A world scope (render scale / anti-aliasing targets) was begun in this frame: a second one must not make its targets again (the
+    /// command buffer being recorded already uses the images and descriptor sets a wait for the device does not cover).
+    pub world_used: bool,
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -179,7 +182,7 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
+        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None, world_used: false }
     }
 
     /// The sample count of the attachments a draw goes into now: the multisampled world's, else 1.
