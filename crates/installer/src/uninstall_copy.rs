@@ -39,6 +39,7 @@ pub fn is_copy(exe: &Path) -> bool {
 }
 
 /// The `cmd /C` text that deletes the copy after a pause (and its private folder when it has one).
+#[cfg_attr(not(windows), allow(dead_code))] // (only the Windows `delete_file_later` runs it)
 pub fn delete_command(file: &Path) -> String {
     let mut s = format!("ping -n 4 127.0.0.1 >nul & del /f /q \"{}\"", file.display());
     if let Some(dir) = file.parent().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(COPY_PREFIX))) {
