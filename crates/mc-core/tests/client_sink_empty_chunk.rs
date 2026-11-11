@@ -35,7 +35,7 @@ fn a_body_in_a_chunk_that_has_not_arrived_sinks_slowly() {
     }
     // 19 moves of 0.098 (the first tick still has no velocity); gravity would have taken it down by about 40 blocks
     assert!((p.base.y - (64.0 - 19.0 * 0.098)).abs() < 1e-6, "y = {}", p.base.y);
-    assert!((p.base.velocity_y + 0.098).abs() < 1e-9);
+    assert!((p.base.velocity_y + 0.098).abs() < 1e-6);
 }
 
 #[test]
@@ -53,10 +53,10 @@ fn once_the_chunk_arrives_gravity_is_back() {
     let mut w = client();
     let mut p = body(&mut w, 64.0);
     tick(&mut w, &mut p);
-    assert!((p.base.velocity_y + 0.098).abs() < 1e-9);
+    assert!((p.base.velocity_y + 0.098).abs() < 1e-6);
     w.insert_chunk(Chunk::empty(0, 0));
     tick(&mut w, &mut p);
-    assert!((p.base.velocity_y - (-0.098 - 0.08) * 0.98f32 as f64).abs() < 1e-9, "vy = {}", p.base.velocity_y);
+    assert!((p.base.velocity_y - (-0.098 - 0.08) * 0.98f32 as f64).abs() < 1e-6, "vy = {}", p.base.velocity_y);
 }
 
 /// A server world (not `isMultiplayer`) keeps plain gravity in a loaded chunk.

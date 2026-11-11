@@ -12,7 +12,12 @@ fn held_map_world(with_source: bool) -> (World, mc_core::entity::PlayerEntity) {
     if with_source {
         w.source = Some(Box::new(ChunkSource::new(3, WorldGeneratorType::Default, false)));
     }
-    w.insert_chunk(Chunk::empty(0, 0));
+    // (the player's own chunk and its neighbours: the body takes its place near the spawn)
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+    }
     let mut p = w.new_server_player("t", (0, 64, 0), 0, 0);
     p.inventory.items[0] = Some(ItemStack::new(358, 1, 0));
     (w, p)
