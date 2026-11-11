@@ -14,6 +14,10 @@ var<immediate> pc: Pc;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    // (the factors in registers: a read of the push constants in the loop would cost as much as the arithmetic)
+    let m = pc.mul;
+    let c = pc.add;
+    let rounds = pc.iters;
     let s = f32(gid.x) * 1.0e-6;
     var a0 = s;
     var a1 = s + 0.1;
@@ -23,17 +27,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var a5 = s + 0.5;
     var a6 = s + 0.6;
     var a7 = s + 0.7;
-    for (var i = 0u; i < pc.iters; i = i + 1u) {
+    for (var i = 0u; i < rounds; i = i + 1u) {
         // (four times the eight chains per round: the loop's own counter and branch are a small part of the work)
         for (var k = 0u; k < 4u; k = k + 1u) {
-            a0 = fma(a0, pc.mul, pc.add);
-            a1 = fma(a1, pc.mul, pc.add);
-            a2 = fma(a2, pc.mul, pc.add);
-            a3 = fma(a3, pc.mul, pc.add);
-            a4 = fma(a4, pc.mul, pc.add);
-            a5 = fma(a5, pc.mul, pc.add);
-            a6 = fma(a6, pc.mul, pc.add);
-            a7 = fma(a7, pc.mul, pc.add);
+            a0 = fma(a0, m, c);
+            a1 = fma(a1, m, c);
+            a2 = fma(a2, m, c);
+            a3 = fma(a3, m, c);
+            a4 = fma(a4, m, c);
+            a5 = fma(a5, m, c);
+            a6 = fma(a6, m, c);
+            a7 = fma(a7, m, c);
         }
     }
     out[gid.x] = (a0 + a1) + (a2 + a3) + (a4 + a5) + (a6 + a7);

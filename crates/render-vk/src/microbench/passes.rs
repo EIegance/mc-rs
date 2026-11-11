@@ -88,6 +88,7 @@ pub struct Gpu {
     tex_pipe: vk::Pipeline,
     alu_pipe: vk::Pipeline,
     bw_pipe: vk::Pipeline,
+    noise_pipe: vk::Pipeline,
     buf_a: GpuBuffer,
     buf_b: GpuBuffer,
     query_pool: vk::QueryPool,
@@ -165,6 +166,7 @@ impl Gpu {
             tex_pipe: vk::Pipeline::null(),
             alu_pipe: vk::Pipeline::null(),
             bw_pipe: vk::Pipeline::null(),
+            noise_pipe: vk::Pipeline::null(),
             buf_a: GpuBuffer { buffer: vk::Buffer::null(), alloc: None },
             buf_b: GpuBuffer { buffer: vk::Buffer::null(), alloc: None },
             query_pool: vk::QueryPool::null(),
@@ -186,13 +188,7 @@ impl Gpu {
         me.upload_texture(mips)?;
         me.buf_a = GpuBuffer::new(device, plan.buffer_bytes, "microbench buffer a")?;
         me.buf_b = GpuBuffer::new(device, plan.buffer_bytes, "microbench buffer b")?;
-        // the source of the copy holds data (not whatever the memory had): the compute test writes the other one
         let (a, b) = (me.buf_a.buffer, me.buf_b.buffer);
-        let size = plan.buffer_bytes;
-        crate::particles::tex::one_time_submit(device, |cmd| unsafe {
-            d.cmd_fill_buffer(cmd, a, 0, size, 0x3f80_0000);
-            d.cmd_fill_buffer(cmd, b, 0, size, 0);
-        })?;
 
         let sampler = |aniso: f32| {
             let mut info = vk::SamplerCreateInfo::default()
@@ -257,6 +253,16 @@ impl Gpu {
         unsafe { d.update_descriptor_sets(&writes, &[]) };
 
         me.build_pipelines()?;
+        // both buffers hold noise (constant data may be compressed and read as bandwidth that is not there)
+        {
+            let (pipe, layout, set, groups) = (me.noise_pipe, me.buf_layout, me.buf_set, (plan.buffer_bytes / 16 / 256) as u32);
+            crate::particles::tex::one_time_submit(device, |cmd| unsafe {
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe);
+                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, layout, 0, &[set], &[]);
+                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::COMPUTE, 0, &push_bytes([0; 4]));
+                d.cmd_dispatch(cmd, groups, 1, 1);
+            })?;
+        }
 
         me.query_pool = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2), None) }.ctx("vkCreateQueryPool")?;
         me.cmd_pool = unsafe { d.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(device.family()), None) }.ctx("vkCreateCommandPool")?;
@@ -345,8 +351,8 @@ impl Gpu {
                 .layout(layout)];
             Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
         };
-        let compute = |m: vk::ShaderModule, layout: vk::PipelineLayout| -> Result<vk::Pipeline, VkError> {
-            let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(m).name(c"cs_main");
+        let compute = |m: vk::ShaderModule, layout: vk::PipelineLayout, entry: &'static std::ffi::CStr| -> Result<vk::Pipeline, VkError> {
+            let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(m).name(entry);
             let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)];
             Ok(unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0])
         };
@@ -355,10 +361,11 @@ impl Gpu {
             let a = s.spawn(|| graphics(fill, fill_layout, false));
             let b = s.spawn(|| graphics(fill, fill_layout, true));
             let c = s.spawn(|| graphics(tex, tex_layout, false));
-            let e = s.spawn(|| compute(alu, buf_layout));
-            let f = compute(bw, buf_layout);
+            let e = s.spawn(|| compute(alu, buf_layout, c"cs_main"));
+            let g = s.spawn(|| compute(bw, buf_layout, c"cs_fill"));
+            let f = compute(bw, buf_layout, c"cs_main");
             let join = |h: std::thread::ScopedJoinHandle<'_, Result<vk::Pipeline, VkError>>| h.join().unwrap_or(Err(VkError::Shader("a pipeline thread panicked".into())));
-            [join(a), join(b), join(c), join(e), f]
+            [join(a), join(b), join(c), join(e), f, join(g)]
         });
         let mut it = results.into_iter();
         // (keep every pipeline that was made, so that Drop frees it, before reporting the first error)
@@ -375,6 +382,7 @@ impl Gpu {
         take(&mut self.tex_pipe);
         take(&mut self.alu_pipe);
         take(&mut self.bw_pipe);
+        take(&mut self.noise_pipe);
         match first_err {
             Some(e) => Err(e),
             None => Ok(()),
@@ -532,7 +540,7 @@ impl Drop for Gpu {
             d.destroy_fence(self.fence, None);
             d.destroy_command_pool(self.cmd_pool, None);
             d.destroy_query_pool(self.query_pool, None);
-            for p in [self.fill_opaque, self.fill_blend, self.tex_pipe, self.alu_pipe, self.bw_pipe] {
+            for p in [self.fill_opaque, self.fill_blend, self.tex_pipe, self.alu_pipe, self.bw_pipe, self.noise_pipe] {
                 d.destroy_pipeline(p, None);
             }
             for l in [self.fill_layout, self.tex_layout, self.buf_layout] {
