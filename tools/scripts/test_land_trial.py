@@ -298,6 +298,15 @@ PY = sys.executable
 
 
 class Watchdog(Repo):
+    def setUp(self):
+        super().setUp()
+        # hermetic: a coordinator's MCR_LAND_<STEP>_TIMEOUT_S (e.g. a long check timeout for a busy VM) must not leak in
+        p = mock.patch.dict(os.environ)
+        p.start()
+        self.addCleanup(p.stop)
+        for k in [k for k in os.environ if k.startswith("MCR_LAND_") and k.endswith("_TIMEOUT_S")]:
+            del os.environ[k]
+
     def ctx(self, hooks=None):
         c = land.Ctx(land.parse_args(["--full"]), self.root, self.reports, hooks or {})
         self.addCleanup(c.close)
