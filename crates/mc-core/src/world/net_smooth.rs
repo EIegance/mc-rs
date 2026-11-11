@@ -14,7 +14,7 @@
 use super::*;
 use crate::entity::{Aabb, EntityBase, LivingBase};
 use crate::math_helper::wrap_degrees_d;
-use client_mobs::ClientLerp;
+use super::client_mobs::ClientLerp;
 
 /// How far a box is shrunk before the blocks are asked (touching a face is not overlapping it).
 const EPS: f64 = 1.0E-7;
@@ -68,55 +68,76 @@ impl World {
             e.set_position(x, y, z);
             return;
         }
+        let feet = shape.min_y;
+        let step = e.step_height as f64;
         let (mut cx, mut cy, mut cz) = (dx, dy, dz);
         for b in &boxes {
             cy = b.intersect_y(&shape, cy);
         }
         shape.move_by(0.0, cy, 0.0);
-        for b in &boxes {
+        // (a block the body can step onto - a slab, a stair's low half, a carpet - does not hold it: the walk up is the server's)
+        for b in boxes.iter().filter(|b| !steppable(b, feet, step)) {
             cx = b.intersect_x(&shape, cx);
         }
         shape.move_by(cx, 0.0, 0.0);
-        for b in &boxes {
+        for b in boxes.iter().filter(|b| !steppable(b, feet, step)) {
             cz = b.intersect_z(&shape, cz);
         }
         self.collide_buf = boxes;
         e.set_position(e.x + cx, e.y + cy, e.z + cz);
     }
 
-    /// Before a remote mob travels (flag on): a velocity component that points deeper into a block its box already overlaps is dropped. A box that
-    /// only touches a block is not overlapping it ([`EPS`]), so a mob pressed against a wall keeps `Entity.move`'s own clamp.
+    /// Before a remote mob travels (flag on): a velocity component that points deeper into a block its box overlaps or touches is dropped. The axis
+    /// of a block is the one the box overlaps it least on (a floor under the feet is a y contact, a wall a x or z one). `Entity.move` itself only
+    /// clamps a box that is wholly on one side of a block, so a box a hair inside (the rounding of a position, an exact position that differs from
+    /// the wall by 1e-8) would otherwise be carried through.
     pub(super) fn net_smooth_guard(&mut self, e: &mut EntityBase) {
         if e.no_clip || e.vehicle.is_some() || (e.velocity_x == 0.0 && e.velocity_y == 0.0 && e.velocity_z == 0.0) {
             return;
         }
-        let probe = e.shape.contract(EPS, EPS, EPS);
+        let probe = e.shape.grown(EPS * 10.0, EPS * 10.0, EPS * 10.0);
         let mut boxes = std::mem::take(&mut self.collide_buf);
         boxes.clear();
         self.block_collisions_into(&probe, &mut boxes);
         let centre = |b: &Aabb| ((b.min_x + b.max_x) * 0.5, (b.min_y + b.max_y) * 0.5, (b.min_z + b.max_z) * 0.5);
         let (ex, ey, ez) = centre(&e.shape);
-        for b in boxes.iter().filter(|b| probe.intersects(b)) {
+        let (feet, step) = (e.shape.min_y, e.step_height as f64);
+        let s = e.shape;
+        for b in &boxes {
+            let depth = (
+                s.max_x.min(b.max_x) - s.min_x.max(b.min_x),
+                s.max_y.min(b.max_y) - s.min_y.max(b.min_y),
+                s.max_z.min(b.max_z) - s.min_z.max(b.min_z),
+            );
             let (bx, by, bz) = centre(b);
-            if e.velocity_x * (bx - ex) > 0.0 {
-                e.velocity_x = 0.0;
-            }
-            if e.velocity_y * (by - ey) > 0.0 {
-                e.velocity_y = 0.0;
-            }
-            if e.velocity_z * (bz - ez) > 0.0 {
-                e.velocity_z = 0.0;
+            if depth.1 <= depth.0 && depth.1 <= depth.2 {
+                if e.velocity_y * (by - ey) > 0.0 {
+                    e.velocity_y = 0.0;
+                }
+            } else if !steppable(b, feet, step) {
+                if depth.0 <= depth.2 {
+                    if e.velocity_x * (bx - ex) > 0.0 {
+                        e.velocity_x = 0.0;
+                    }
+                } else if e.velocity_z * (bz - ez) > 0.0 {
+                    e.velocity_z = 0.0;
+                }
             }
         }
         self.collide_buf = boxes;
     }
 }
 
+/// A block box the body can walk up onto: its top is above the feet but within the step height.
+fn steppable(b: &Aabb, feet: f64, step: f64) -> bool {
+    b.max_y > feet + EPS && b.max_y <= feet + step.max(0.5) + EPS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::entity::{MobKind, PathMob};
-    use client_mobs::ClientMobCtx;
+    use super::super::client_mobs::ClientMobCtx;
 
     /// A client world: a stone floor (top at y 4) over x, z 0..40, nothing else.
     fn client_world(smooth: bool) -> World {
