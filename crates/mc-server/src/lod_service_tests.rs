@@ -408,7 +408,7 @@ fn a_node_at_i32_min_is_not_queued() {
 /// format ignores every message, so it gets (and is sent) no LOD data instead of sections it cannot decode.
 #[test]
 fn the_channel_version_is_not_older_than_the_codec_format() {
-    assert!(lc::VERSION >= mc_lod::codec::FORMAT, "bump mc_net::lod_channel::VERSION with mc_lod::codec::FORMAT");
+    const { assert!(lc::VERSION >= mc_lod::codec::FORMAT, "bump mc_net::lod_channel::VERSION with mc_lod::codec::FORMAT") };
     // a Hello of the previous channel version is not a Hello
     assert_eq!(lc::ToServer::decode(&[lc::VERSION - 1, 1, 0, 80]), None);
 }
