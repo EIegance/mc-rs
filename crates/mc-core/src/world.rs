@@ -611,6 +611,8 @@ pub struct World {
     pub block_bounds: BlockBounds,
     /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
     pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
+    /// SPAWN-SONAR: the Sonars that were asked for a ping (their position); the server drains it after the world's tick and runs the scan. Empty while `sonar` is off.
+    pub sonar_requests: Vec<(i32, i32, i32)>,
     /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
     pub maps: std::collections::BTreeMap<i32, MapData>,
     pub map_count: Option<i16>,
@@ -1162,6 +1164,7 @@ impl World {
             item_spawns: Vec::new(),
             block_bounds: BlockBounds::default(),
             menu_snapshots: std::collections::VecDeque::new(),
+            sonar_requests: Vec::new(),
             maps: std::collections::BTreeMap::new(),
             map_count: None,
             id_counts_file: None,
@@ -2423,8 +2426,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
@@ -2713,8 +2716,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;

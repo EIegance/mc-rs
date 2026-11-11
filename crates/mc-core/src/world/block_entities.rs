@@ -225,7 +225,7 @@ impl World {
         }
         // FurnaceBlock.onRemoved with ignoreBlockRemoval set (a lit-state swap) drops nothing
         let skip_drops = (old == 61 || old == 62) && self.ignore_furnace_removal;
-        if !skip_drops && matches!(old, CHEST | 146 | DISPENSER | 158 | 61 | 62 | 154 | 117) {
+        if !skip_drops && matches!(old, CHEST | 146 | DISPENSER | 158 | 61 | 62 | 154 | 117 | 240) {
             // the stored stacks of the block entity there, when one is (vanilla: `getBlockEntity` then `instanceof`)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
@@ -235,6 +235,7 @@ impl World {
                 Some(BlockEntity::Furnace(f)) if old == 61 || old == 62 => Some(f.inventory.clone()),
                 Some(BlockEntity::Hopper(h)) if old == 154 => Some(h.inventory.clone()),
                 Some(BlockEntity::BrewingStand(b)) if old == 117 => Some(b.inventory.clone()),
+                Some(BlockEntity::Sonar(s)) if old == 240 => Some(vec![s.fuel.clone()]),
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {

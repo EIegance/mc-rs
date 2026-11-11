@@ -100,7 +100,7 @@ pub fn scoped<R>(on: bool, f: impl FnOnce() -> R) -> R {
 /// Whether `id` lies in a range this feature reserves (a block id or an item id; registered or not).
 #[inline]
 pub const fn is_reserved(id: i32) -> bool {
-    (id >= BLOCK_FIRST && id <= BLOCK_LAST) || (id >= ITEM_FIRST && id <= ITEM_LAST)
+    (id >= BLOCK_FIRST && id <= BLOCK_LAST) || (id >= ITEM_FIRST && id <= ITEM_LAST) || id == crate::sonar::SONAR
 }
 
 // ---------------------------------------------------------------------------------------------------------------- blocks

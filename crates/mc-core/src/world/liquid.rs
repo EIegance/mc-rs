@@ -178,6 +178,8 @@ impl World {
             200..=203 => {}
             // CUSTOM-ART's Easel and Disc Lathe: `Block`'s no-op
             crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => {}
+            // SPAWN-SONAR: a redstone rising edge pings
+            crate::sonar::SONAR => self.sonar_neighbor_changed(x, y, z),
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {

@@ -348,6 +348,8 @@ pub enum BlockEntity {
     Hopper(HopperBlockEntity),
     /// `BrewingStandBlockEntity` ("Cauldron").
     BrewingStand(BrewingStandBlockEntity),
+    /// SPAWN-SONAR: the Sonar's fuel (redstone dust) and its burn / re-ping counters ("Sonar").
+    Sonar(crate::sonar::SonarBlockEntity),
 }
 
 /// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
@@ -394,6 +396,7 @@ impl BlockEntity {
             84 => Some(BlockEntity::RecordPlayer(None)),
             154 => Some(BlockEntity::Hopper(HopperBlockEntity::default())),
             117 => Some(BlockEntity::BrewingStand(BrewingStandBlockEntity::default())),
+            crate::sonar::SONAR => Some(BlockEntity::Sonar(Default::default())),
             _ => None,
         }
     }
@@ -421,6 +424,7 @@ impl BlockEntity {
             BlockEntity::RecordPlayer(_) => "RecordPlayer",
             BlockEntity::Hopper(_) => "Hopper",
             BlockEntity::BrewingStand(_) => "Cauldron",
+            BlockEntity::Sonar(_) => "Sonar",
         };
         nbt.put_key(crate::nbt_key!("id"), Nbt::String(JString::from(id)));
         nbt.put_key(crate::nbt_key!("x"), Nbt::Int(x));
@@ -480,6 +484,11 @@ impl BlockEntity {
             BlockEntity::BrewingStand(b) => {
                 nbt.put("BrewTime", Nbt::Short(b.timer as i16));
                 write_inventory(&mut nbt, &b.inventory, &b.custom_name, false);
+            }
+            BlockEntity::Sonar(s) => {
+                nbt.put("BurnTime", Nbt::Short(s.burn as i16));
+                nbt.put("RepingTime", Nbt::Short(s.reping as i16));
+                write_inventory(&mut nbt, &[s.fuel.clone()], &None, false);
             }
             BlockEntity::Piston(p) => {
                 let p = p.lock().unwrap();

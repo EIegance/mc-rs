@@ -62,6 +62,7 @@ pub mod art_scan;
 pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
+pub mod sonar;
 pub mod easel_net;
 pub mod far_ring;
 pub mod lod_service;
@@ -449,6 +450,8 @@ pub struct Net {
     pub art_scan: Option<(art_scan::LiveScan, commands::Source)>,
     /// CUSTOM-ART discs: the Custom Discs playing in jukebox, for the players who arrive mid-song (`disc_net`).
     pub discs: disc_net::Discs,
+    /// SPAWN-SONAR: the running scans of Sonar pings (`sonar`).
+    pub sonar: sonar::SonarState,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
@@ -651,6 +654,7 @@ impl Net {
             art: art_net::ArtState::disabled(),
             art_scan: None,
             discs: Default::default(),
+            sonar: Default::default(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
@@ -2023,6 +2027,8 @@ impl Server {
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
+        // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
+        self.with_net(|net, world| net.sonar_tick(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)
@@ -2044,6 +2050,8 @@ impl Server {
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
+            // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
+            self.with_net(|net, world| net.sonar_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
         connection(self);

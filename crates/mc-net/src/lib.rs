@@ -30,6 +30,7 @@ pub mod vehicle_channel;
 pub mod proto2;
 mod registry;
 pub mod skin_channel;
+pub mod sonar_channel;
 pub mod spec_channel;
 pub mod suggest_channel;
 pub mod voice_packet;

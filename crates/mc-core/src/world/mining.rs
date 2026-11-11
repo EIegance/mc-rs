@@ -679,7 +679,7 @@ const PLACEABLE_ITEMS: [i32; 163] = [
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
 pub fn is_placeable_item(id: i32) -> bool {
-    PLACEABLE_ITEMS.contains(&id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)
+    PLACEABLE_ITEMS.contains(&id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)
 }
 
 /// Whether `block_item_use_on` handles the item `id` at all: the block items above and the items whose own `useOn`
@@ -711,7 +711,7 @@ impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
     pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock" | "CauldronBlock" | "FenceBlock"))
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock" | "CauldronBlock" | "FenceBlock" | "SonarBlock"))
     }
 
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
@@ -726,6 +726,10 @@ impl World {
                 "NoteBlock" => {
                     self.note_use(x, y, z);
                     return BlockUse::Used;
+                }
+                // SPAWN-SONAR: dust in hand loads the fuel, else a ping
+                "SonarBlock" => {
+                    return if self.sonar_use(x, y, z, player) { BlockUse::Used } else { BlockUse::Nothing };
                 }
                 // `bp_inverted_detector`: a right-click turns a daylight detector inside out (and an inverted one back)
                 "DaylightDetectorBlock" => {

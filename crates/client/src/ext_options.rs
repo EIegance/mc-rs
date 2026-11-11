@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 76] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -88,6 +88,7 @@ pub const KEYS: [&str; 75] = [
     "world_gen",
     "content_packs",
     "ca_enabled",
+    "sonar",
     "snow_golem_damage",
     "enderman_griefing",
     "monster_spawn_max_light",
@@ -238,6 +239,8 @@ pub struct ExtOptions {
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
+    /// SPAWN-SONAR (`sonar`; default on): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
+    pub sonar: bool,
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
     /// registry's default, 0 is vanilla). Applies to the next world.
     pub snow_golem_damage: u32,
@@ -356,6 +359,7 @@ impl Default for ExtOptions {
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
+            sonar: true,
             snow_golem_damage: 1,
             enderman_griefing: true,
             monster_spawn_max_light: 7,
@@ -455,6 +459,7 @@ impl ExtOptions {
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
+            "sonar" => on_off(self.sonar),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
             "enderman_griefing" => on_off(self.enderman_griefing),
             "monster_spawn_max_light" => self.monster_spawn_max_light.to_string(),
@@ -548,6 +553,7 @@ impl ExtOptions {
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
+            "sonar" => parse_bool(value).map(|v| self.sonar = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
             "enderman_griefing" => parse_bool(value).map(|v| self.enderman_griefing = v).is_some(),
             "monster_spawn_max_light" => parse_number(value, MONSTER_SPAWN_LIGHT_RANGE).map(|v| self.monster_spawn_max_light = v).is_some(),
@@ -1083,6 +1089,7 @@ mod tests {
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
+            sonar: false,
             snow_golem_damage: 5,
             enderman_griefing: false,
             monster_spawn_max_light: 9,
@@ -1414,6 +1421,7 @@ taau_sharpness=30");
             want.content_packs = true;
             // (nor does `ca_enabled`: no launcher flag, the game default, on)
             want.ca_enabled = true;
+            want.sonar = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
             want.snow_golem_damage = 1;
             // (nor do the single-player server rules of SP-SERVER-ROWS: no launcher flag, no key in the file above)
