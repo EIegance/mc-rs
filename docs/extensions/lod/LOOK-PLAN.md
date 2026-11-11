@@ -155,3 +155,5 @@ Alpha Testing" (2017); Castano, "Computing Alpha Mipmaps" (2010); Lysenko (0fps)
 5. Plants at distance: **balanced by distance** (user: "far terrain tint, near terrain renders it or an impostor, farthest idk, just balance it"): near LOD draws plants (real or impostor cards), mid LOD tints the ground by plant cover, farthest whatever looks best for the cost.
 6. Non-vanilla extras (distance haze, valley darkening): **build them, ON with LOD**.
 7. Switches for the look fixes: **none** - they are simply how LOD looks.
+8. Overall direction (user 2026-11-10): "take a lot from how Voxy and DH does it. Heavy on the GPU like Voxy, seamless like DH, full textures on the nearby area like Voxy, and coloured noise texture on far distant like DH" - GPU-heavy LOD (Voxy), seamless transitions (DH), real textures on the near rings (Voxy), averaged colour + subtle coloured noise on the far rings (DH). Ideas only (DH LGPL-3.0; Voxy all rights reserved).
+   User follow-up: "idk how it works exactly, it's up to you to make it look and perform great" - the techniques are ours to choose, judged by real-vs-LOD shots and GPU ms.
