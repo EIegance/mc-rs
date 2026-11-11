@@ -972,7 +972,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Inventory Sorting"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
         .integrated("craft-shift-into-grid")
-        .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla. A server with it off ignores the request.")
+        .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla (a server with it off ignores it).")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
         .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
