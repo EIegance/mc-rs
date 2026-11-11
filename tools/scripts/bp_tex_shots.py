@@ -25,6 +25,9 @@ VIEWS = {
     "off": (15.5, 6.2, 8.0, 0, 6, True, False),
     "sponge_on": (15.5, 5.6, 12.5, 0, 25, True, True),
     "sponge_off": (15.5, 5.6, 12.5, 0, 25, True, False),
+    "panes_top": (15.5, 10.0, 15.5, 0, 52, True, True),
+    "sponge_close": (16.5, 5.4, 14.0, 0, 20, True, True),
+    "sponge_close_off": (16.5, 5.4, 14.0, 0, 20, True, False),
 }
 
 
@@ -54,8 +57,8 @@ def main():
         scene.write_text(f"seed=1\nx={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\ntime=6000\nweather=clear\nwait=60\n", encoding="utf-8")
         png_out = out / f"{view}_{a.renderer}.png"
         env = {**os.environ, "MC_NO_FOCUS": "1", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1"}
-        if on:
-            env.update({"MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on", "MC_OPT_BP_SPONGE": "on"})
+        v = "on" if on else "off"
+        env.update({"MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": v, "MC_OPT_BP_SPONGE": v})
         cmd = [a.exe, "--jar", a.jar, "--gameDir", str(game), "--scene", str(scene), "--screenshot", str(png_out), "--width", "1280", "--height", "720"]
         r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         (out / f"{view}_{a.renderer}.log").write_text(r.stdout or "", encoding="utf-8")
