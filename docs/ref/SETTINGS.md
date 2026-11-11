@@ -298,6 +298,7 @@ Every key of the settings registry: 302 rows on 9 pages, in registry order, one 
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
+| `sonar` | Sonar Block | `on` | on / off | - | Next world | - | Adds the craftable Sonar block: fed redstone dust it shows the dark spawnable cave pockets round it through the ground (Overworld and the Deep). Off hides the recipe; placed ones go inert. |
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |

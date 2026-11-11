@@ -42,6 +42,13 @@ pub struct Job {
     recipients: Vec<u32>,
 }
 
+impl Job {
+    /// (columns done, columns in all).
+    pub fn progress(&self) -> (usize, usize) {
+        (self.next, self.chunks.len())
+    }
+}
+
 /// The jobs and the next ping id.
 #[derive(Debug, Default)]
 pub struct SonarState {
