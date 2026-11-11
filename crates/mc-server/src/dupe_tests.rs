@@ -231,7 +231,7 @@ fn a_panic_in_a_container_click_still_writes_the_container_back() {
     assert!(panicked.is_err());
     assert_eq!(with_player(&mut server, idx, |p| p.inventory.cursor.as_ref().map(|s| s.size)), Some(64));
     let left = server.with_net(|_n, w| w.furnace_state(at.0, at.1, at.2).map(|(items, ..)| items[0].clone()));
-    assert_eq!(left, Some(None), "the furnace's slot is empty: the coal exists once");
+    assert!(matches!(left, Some(None)), "the furnace's slot is empty: the coal exists once");
 }
 
 const IRON_HORSE_ARMOR: i32 = 417;
