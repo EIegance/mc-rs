@@ -2123,6 +2123,9 @@ impl Game {
                     r.travelling = false;
                     r.entered = true;
                     eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
+                } else if self.world.as_ref().is_some_and(|w| super::arrival_hold::must_wait(w, b.base.x, b.base.shape.min_y, b.base.z)) {
+                    // (a respawn in the same dimension at a bed in the Deep, a `/tp` there: the sections of the new place are not here yet either)
+                    r.arrival_hold = super::arrival_hold::MAX_TICKS;
                 }
             }
             Event::Health { health, food, saturation } => {
