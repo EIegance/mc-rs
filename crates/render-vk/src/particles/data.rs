@@ -604,7 +604,9 @@ mod tests {
             let old = a[(i + 3) % 4];
             assert!(turned.iter().zip(old).all(|(t, o)| (t - o).abs() < 1e-4), "corner {i}: {turned:?} vs {old:?}");
         }
-        // any angle keeps the centre and the corners' distance from it, and the light / shape bits
+        // any angle keeps the centre and (with a real camera's orthonormal vectors) the corners' distance from it, and the light / shape bits
+        let (yaw, pitch) = (30.0f32.to_radians(), 20.0f32.to_radians());
+        let v = View { dx: yaw.cos(), dy: pitch.cos(), dz: yaw.sin(), forwards: -yaw.sin() * pitch.sin(), sideways: yaw.cos() * pitch.sin() };
         let turned = plain.with_rotation(0.7);
         let c = corners(&turned, &v);
         let centre = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).sum::<f32>() / 4.0);

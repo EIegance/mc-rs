@@ -138,7 +138,7 @@ fn the_adapter_reads_cells_biomes_heights_and_light() {
     assert_eq!(a.cell(2, 64, 2), Some(Cell::Leaves));
     assert_eq!(a.cell(3, 64, 3), Some(Cell::Other));
     // outside the world's rows, and in a chunk that is not loaded
-    assert_eq!(a.cell(8, 128, 8), None);
+    assert_eq!(a.cell(8, 256, 8), None);
     assert_eq!(a.cell(8, -1, 8), None);
     assert_eq!(a.cell(1000, 70, 1000), None);
     // the band cell before the column; the column elsewhere; an unloaded chunk reads as no biome at all

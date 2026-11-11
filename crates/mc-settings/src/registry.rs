@@ -284,12 +284,12 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
-    tog("biome_atmosphere", Details, "Biome Atmosphere", "off", Live)
+    tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)
         .vk()
         .env(&["MC_GFX_BIOME_ATMOSPHERE"])
         .hint("A world's packs may bring drifting particles for their biomes, such as mist, spores or falling leaves; off draws none.")
         .at(U::Graphics, "Atmosphere").cost(C::LowCost),
-    choice("atmos_particles", Details, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
+    choice("atmos_particles", Particles, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
         .vk()
         .needs("biome_atmosphere")
         .env(&["MC_GFX_ATMOS_PARTICLES"])
