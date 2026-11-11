@@ -200,6 +200,7 @@ mod scene_entities;
 mod screen;
 mod skin_alpha;
 mod skins;
+mod tex_store;
 mod book_screen;
 mod sign_screen;
 mod command_block_screen;
@@ -255,7 +256,7 @@ pub struct Ctx {
     /// `enchantingPhraseRenderer` (the standard galactic alphabet).
     pub galactic: font::TextRenderer,
     pub lang: lang::Lang,
-    textures: HashMap<String, Texture>,
+    textures: tex_store::TexMap<Texture>,
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
     /// The frame each animated sprite of the blocks atlas shows now (RGBA, by sprite name): `TextureAtlas.updateAnimations` writes
@@ -805,9 +806,7 @@ impl Ctx {
         let code = self.options.language.clone();
         self.lang = self.read_lang(&code);
         // TextureManager.reload
-        for (_, t) in self.textures.drain() {
-            t.delete();
-        }
+        self.textures.clear();
         for a in self.atlases.iter_mut() {
             if let Some((_, t)) = a.take() {
                 t.delete();
@@ -4854,7 +4853,7 @@ impl ApplicationHandler for App {
             font,
             galactic,
             lang,
-            textures: HashMap::new(),
+            textures: tex_store::TexMap::new(),
             timer: timer::TickTimer::new(20.0),
             mouse_px: (0, 0),
             display_width: size.width.max(1) as i32,
