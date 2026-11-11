@@ -33,19 +33,6 @@ pub fn rects_overlap(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
-#[cfg(test)]
-mod batch_tests {
-    use super::rects_overlap;
-
-    #[test]
-    fn rectangles_overlap_only_when_they_share_a_texel() {
-        assert!(rects_overlap((0, 0, 16, 16), (8, 8, 16, 16)));
-        assert!(rects_overlap((0, 0, 16, 16), (0, 0, 16, 16)));
-        assert!(!rects_overlap((0, 0, 16, 16), (16, 0, 16, 16)), "touching edges share no texel");
-        assert!(!rects_overlap((0, 0, 16, 16), (0, 16, 16, 16)));
-        assert!(!rects_overlap((0, 0, 0, 0), (0, 0, 16, 16)), "an empty rectangle overlaps nothing");
-    }
-}
 
 /// The texture format of every emulated texture.
 pub const TEX_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -790,5 +777,19 @@ impl Gpu {
         self.ubo_sets.clear();
         self.inst_sets.clear();
         self.set_pool.clear();
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::rects_overlap;
+
+    #[test]
+    fn rectangles_overlap_only_when_they_share_a_texel() {
+        assert!(rects_overlap((0, 0, 16, 16), (8, 8, 16, 16)));
+        assert!(rects_overlap((0, 0, 16, 16), (0, 0, 16, 16)));
+        assert!(!rects_overlap((0, 0, 16, 16), (16, 0, 16, 16)), "touching edges share no texel");
+        assert!(!rects_overlap((0, 0, 16, 16), (0, 16, 16, 16)));
+        assert!(!rects_overlap((0, 0, 0, 0), (0, 0, 16, 16)), "an empty rectangle overlaps nothing");
     }
 }

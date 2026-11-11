@@ -74,7 +74,7 @@ pub fn set_sample_every(n: u64) {
 
 /// Whether the frame `serial` writes stamps when one frame in `every` does.
 pub fn sampled(serial: u64, every: u64) -> bool {
-    every <= 1 || serial % every == 0
+    every <= 1 || serial.is_multiple_of(every)
 }
 
 #[inline]
