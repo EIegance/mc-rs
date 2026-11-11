@@ -312,6 +312,12 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     if let Some(line) = written_book_author_line(stack, lang) {
         lines.insert(1, line);
     }
+    // `EnchantedBookItem.addHoverText`: every stored enchantment (the table has the books with exactly one)
+    if stack.id == mc_core::item::ENCHANTED_BOOK && book_enchantment(stack).is_none() {
+        for (i, l) in enchantment_lines_of(stack, lang, "StoredEnchantments").into_iter().enumerate() {
+            lines.insert(1 + i, l);
+        }
+    }
     // `FireworksItem` / `FireworksChargeItem.addHoverText` (a stack with a tag): right after the name
     for (i, l) in firework_lines(stack, lang).into_iter().enumerate() {
         lines.insert(1 + i, l);
@@ -464,6 +470,10 @@ fn firework_lines(stack: &ItemStack, lang: &Lang) -> Vec<String> {
 /// `getRarity().formatting`: `Item.getRarity` is RARE (aqua, 11) for a stack with an `ench` tag and COMMON (white, 15) otherwise; the items that
 /// override it (enchanted books, golden apples, music discs) are in the table.
 pub fn rarity(stack: &ItemStack) -> i32 {
+    // `EnchantedBookItem.getRarity`: UNCOMMON (yellow) once it stores an enchantment
+    if stack.id == mc_core::item::ENCHANTED_BOOK && stack.nbt.as_ref().and_then(|n| n.get_list("StoredEnchantments")).is_some_and(|l| !l.elements.is_empty()) {
+        return 14;
+    }
     let table = gui(stack).map_or(15, |g| g.rarity);
     if table == 15 && stack.nbt.as_ref().is_some_and(|n| n.contains("ench")) {
         11
@@ -487,7 +497,12 @@ fn enchantment_key(id: i32) -> Option<String> {
 /// `ItemStack.getTooltip`'s enchantment lines: `Enchantment.getName(level)` of every entry of the `ench` list (`getShort` reads a missing
 /// `id` / `lvl` as 0).
 fn enchantment_lines(stack: &ItemStack, lang: &Lang) -> Vec<String> {
-    let Some(list) = stack.nbt.as_ref().and_then(|n| n.get_list("ench")) else { return Vec::new() };
+    enchantment_lines_of(stack, lang, "ench")
+}
+
+/// The lines of the enchantments in the list `key` (`ench`, or an enchanted book's `StoredEnchantments`).
+fn enchantment_lines_of(stack: &ItemStack, lang: &Lang, key: &str) -> Vec<String> {
+    let Some(list) = stack.nbt.as_ref().and_then(|n| n.get_list(key)) else { return Vec::new() };
     let short = |c: &mc_core::nbt::NbtCompound, k: &str| match c.get(k) {
         Some(Nbt::Short(v)) => *v as i32,
         _ => 0,
