@@ -716,6 +716,10 @@ pub struct World {
     /// the same square plus its edge ring). [`VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; the multiplayer client's own ticking set
     /// (`ClientWorld.tickChunks`) keeps 7.
     pub simulation_distance: i32,
+    /// The server's view distance, set by the host ([`World::held_view`]): the random ticks and the spawner never reach past the chunks a
+    /// player holds, so no unheld chunk is generated for them (such a chunk has no holder and never unloads). `None` (tests, the
+    /// oracle, the client's world) leaves the radii as they are.
+    pub held_view: Option<i32>,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): a hostile mob spawns only where the BLOCK light (torches,
     /// lava, glowstone; the sky excluded) is at most this, as well as under vanilla's rule, which keeps its two draws and compares the
     /// combined, sky-darkened brightness with `nextInt(8)`. So the sky at night (brightness 4 on the surface) no longer blocks the
@@ -1206,6 +1210,7 @@ impl World {
             horse_group: None,
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
+            held_view: None,
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
             variants: None,

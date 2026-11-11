@@ -81,3 +81,33 @@ fn an_explicit_7_is_the_default() {
     }
     assert_eq!(a.entity_order.len(), b.entity_order.len());
 }
+
+/// The host sets the view distance as `held_view`: a radius that reaches past the chunks the players hold would generate chunks that no
+/// holder keeps (and that never unload), so ticks and spawns stay inside the held area. A view of 8 or more leaves vanilla's 7 / 8 as is.
+#[test]
+fn the_squares_stay_inside_the_held_view() {
+    for view in 3..=10 {
+        let mut w = world(None);
+        w.held_view = Some(view);
+        w.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        let (tick_r, spawn_r) = (view.min(7), view.min(8));
+        assert_eq!(ticking(&w), square(0, 0, tick_r), "view {view}: random ticks");
+        assert_eq!(spawn_chunks(&w), ((2 * spawn_r + 1) * (2 * spawn_r + 1)) as usize, "view {view}: spawner chunks");
+        for (cx, cz) in [(view + 1, 0), (0, -view - 1), (view + 1, view + 1)] {
+            assert!(!w.has_chunk(cx, cz), "view {view}: chunk {cx},{cz} past the held area was generated");
+        }
+    }
+}
+
+#[test]
+fn a_view_of_8_or_more_changes_nothing() {
+    let (mut a, mut b) = (world(None), world(None));
+    b.held_view = Some(8);
+    for _ in 0..2 {
+        a.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        b.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        assert_eq!(a.ticking_chunk_order(), b.ticking_chunk_order());
+    }
+    assert_eq!(spawn_chunks(&a), spawn_chunks(&b));
+    assert_eq!(a.entity_order.len(), b.entity_order.len());
+}

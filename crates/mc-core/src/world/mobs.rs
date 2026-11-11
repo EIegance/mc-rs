@@ -1464,7 +1464,13 @@ impl World {
             if e.colliding_horizontally && self.is_climbing(e, l) {
                 e.velocity_y = 0.2;
             }
-            e.velocity_y -= 0.08;
+            if self.is_multiplayer && !self.chunks.contains_key(&((e.x as i32) >> 4, (e.z as i32) >> 4)) {
+                // the client, in a chunk that has not arrived (`EmptyChunk`, not `loaded`): a slow sink instead of gravity; none at the
+                // bottom of the world (vanilla's literal 0; a deep world's lower bound)
+                e.velocity_y = if e.y > self.min_y() as f64 { -0.1 } else { 0.0 };
+            } else {
+                e.velocity_y -= 0.08;
+            }
             e.velocity_y *= 0.98f32 as f64;
             e.velocity_x *= friction as f64;
             e.velocity_z *= friction as f64;
