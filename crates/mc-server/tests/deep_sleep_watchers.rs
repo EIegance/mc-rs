@@ -67,6 +67,8 @@ fn bob_sees(y: i32, bob_v2: bool) -> Vec<u8> {
     let before = host.server.net().players[bob].sent.len();
     host.server.with_net(|net, world| {
         let eid = net.players[alice].eid;
+        // (the night: the server's tick works the darkness out again, so it is set here, right before)
+        world.ambient_darkness = 4;
         let mut p = match world.entity_map.remove(&eid) {
             Some(Entity::Player(p)) => p,
             _ => panic!("alice is in the world"),
