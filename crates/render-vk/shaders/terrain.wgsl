@@ -92,9 +92,18 @@ struct VertexOut {
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
     // FADE-IN: the section's opacity, 0 = see-through, 1 = shown (flat: the section's); 1 while the fade is off
     @location(4) @interpolate(flat) fade: f32,
-    // ILLUM-EDGES: the fragment's position relative to the camera, and the dynamic lights that touch its section (bit i = light i; 0 = none, the common case: the
-    // fragment shader then does nothing). The light is worked out per pixel from these (`dyn_light`): per vertex, the cone's soft edge and the max with the
-    // vertices' own light were interpolated over the two triangles of a face, and the triangles showed.
+}
+
+// ILLUM-EDGES: what the vertex shader of the LIT pipeline variants hands over, the outputs of `VertexOut` (the same locations) and, for the light worked out per
+// pixel (`dyn_light`), the fragment's position relative to the camera and the dynamic lights that touch its section (bit i = light i; flat; 0 = none). The plain
+// variants (no light in the frame: the common case) have neither, so nobody pays for the extra interpolants.
+struct VertexOutL {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(1) @interpolate(perspective, centroid) color: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) light: vec2<f32>,
+    @location(3) @interpolate(perspective, centroid) fog_dist: f32,
+    @location(4) @interpolate(flat) fade: f32,
     @location(5) @interpolate(perspective, centroid) rel: vec3<f32>,
     @location(6) @interpolate(flat) dyn_mask: u32,
 }
@@ -121,26 +130,58 @@ fn vs_main(v: VertexIn) -> VertexOut {
     return place(v.section, v.pos, v.uv, v.color, v.light);
 }
 
-@vertex
-fn vs_pal(v: PaletteIn) -> VertexOut {
+struct Decoded {
+    pos: vec3<f32>,
+    uv: vec2<f32>,
+}
+
+fn pal_decode(v: PaletteIn) -> Decoded {
     let e = table[v.section];
     // the layer of the pass (`grp.z`, set by the CPU): its palette
     var base = e.pal0;
     if pass_u.grp.z == 1 {
         base = e.pal1;
     }
-    var pos: vec3<f32>;
-    var uv: vec2<f32>;
+    var d: Decoded;
     if (base & 0x80000000u) == 0u {
-        pos = vec3<f32>(palette[base + v.xyzu.x], palette[base + v.xyzu.y], palette[base + v.xyzu.z]);
-        uv = vec2<f32>(palette[base + v.xyzu.w], palette[base + v.v]);
+        d.pos = vec3<f32>(palette[base + v.xyzu.x], palette[base + v.xyzu.y], palette[base + v.xyzu.z]);
+        d.uv = vec2<f32>(palette[base + v.xyzu.w], palette[base + v.v]);
     } else {
         // the raw form: the vertex's number is in the first two slots, its five values are in the palette unshared
         let at = (base & 0x7fffffffu) + (v.xyzu.x | (v.xyzu.y << 16u)) * 5u;
-        pos = vec3<f32>(palette[at], palette[at + 1u], palette[at + 2u]);
-        uv = vec2<f32>(palette[at + 3u], palette[at + 4u]);
+        d.pos = vec3<f32>(palette[at], palette[at + 1u], palette[at + 2u]);
+        d.uv = vec2<f32>(palette[at + 3u], palette[at + 4u]);
     }
-    return place(v.section, pos, uv, v.color, v.light);
+    return d;
+}
+
+@vertex
+fn vs_pal(v: PaletteIn) -> VertexOut {
+    let d = pal_decode(v);
+    return place(v.section, d.pos, d.uv, v.color, v.light);
+}
+
+// ILLUM-EDGES: the lit variant of a vertex shader: its position relative to the camera and the section's light mask on top of the plain output.
+fn lit_out(o: VertexOut, section: u32, local: vec3<f32>) -> VertexOutL {
+    let e = table[section];
+    let origin = vec3<i32>(e.ox, e.oy, e.oz);
+    let m = dyn_mask[section];
+    var rel = vec3<f32>(0.0);
+    if m != 0u {
+        rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
+    }
+    return VertexOutL(o.clip, o.uv, o.color, o.light, o.fog_dist, o.fade, rel, m);
+}
+
+@vertex
+fn vs_main_l(v: VertexIn) -> VertexOutL {
+    return lit_out(place(v.section, v.pos, v.uv, v.color, v.light), v.section, v.pos);
+}
+
+@vertex
+fn vs_pal_l(v: PaletteIn) -> VertexOutL {
+    let d = pal_decode(v);
+    return lit_out(place(v.section, d.pos, d.uv, v.color, v.light), v.section, d.pos);
 }
 
 fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, light: vec2<u32>) -> VertexOut {
@@ -217,21 +258,13 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
     out.uv = uv;
     out.color = color;
     out.light = vec2<f32>(light);
-    out.rel = vec3<f32>(0.0);
-    out.dyn_mask = 0u;
-    if pass_u.dyn_count.x != 0u {
-        out.dyn_mask = dyn_mask[section];
-        if out.dyn_mask != 0u {
-            out.rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
-        }
-    }
     return out;
 }
 
 // GFXFIX-3 (render-vk/src/terrain/dynlight.rs `shader_level` is this loop), ILLUM-EDGES: the fragment's block light raised to `(level - distance) * 16` of the
 // nearest-brightest light of its section's mask, in the lightmap's 0..240 units, so a dynamic light never darkens anything. The distance is measured at the
 // pixel (the position `rel` is interpolated perspective-correct, camera-relative), euclidean, with no occlusion. No derivatives: the caller may be in a branch.
-fn dyn_light(f: VertexOut) -> vec2<f32> {
+fn dyn_light(f: VertexOutL) -> vec2<f32> {
     let m = f.dyn_mask;
     if m == 0u {
         return f.light;
@@ -449,11 +482,10 @@ fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f3
     return vec4<f32>(mix(lm.rgb, vec3<f32>(1.0), m), lm.a);
 }
 
-@fragment
-fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+fn main_frag(f: VertexOut, light: vec2<f32>) -> vec4<f32> {
     let t = atlas_color(f.uv, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
-    var lm = textureSampleLevel(light_tex, light_sampler, (dyn_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
     }
@@ -498,13 +530,12 @@ fn sample_offset(n: u32, i: u32) -> vec2<f32> {
 // texel edge (a leaf's, a pane's, a flower's) gets the same partial pixels a polygon edge gets, with no dithering and no change of the colours. The
 // pixel's colour is the centre's where it passes, else that of the first sample that does, so the colour of a transparent texel never shows. A quad
 // whose alpha is 1 all over (most terrain) skips the extra lookups. `aa.x` is the sample count (2, 4 or 8).
-@fragment
-fn fs_ms(f: VertexOut) -> MsOut {
+fn ms_frag(f: VertexOut, light: vec2<f32>) -> MsOut {
     // (the gradients are taken here, where every fragment of the quad is still running: the lookups below are in a branch)
     let gx = dpdx(f.uv);
     let gy = dpdy(f.uv);
     let t = atlas_color_g(f.uv, gx, gy, true);
-    var lm = textureSampleLevel(light_tex, light_sampler, (dyn_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, gx, gy);
     }
@@ -552,10 +583,9 @@ fn fs_ms(f: VertexOut) -> MsOut {
 // The same without the alpha test (SOD-10): the solid quads' pass. The meshing workers only send a quad here when its texels, its vertex colours and
 // the lightmap make `c.a` 1.0 at every sample (terrain/solid.rs), so `discard` could never run; without it a GPU may test and write depth before
 // the shader (early-Z).
-@fragment
-fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
+fn solid_frag(f: VertexOut, light: vec2<f32>) -> vec4<f32> {
     let t = atlas_color(f.uv, false);
-    var lm = textureSampleLevel(light_tex, light_sampler, (dyn_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
     }
@@ -564,10 +594,9 @@ fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
 
 // The solid quads' pass while a section fades (FADE-IN): the same with the dither's `discard`, a separate entry point so the pass without the fade keeps
 // the early-Z of `fs_solid`.
-@fragment
-fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
+fn solid_fade_frag(f: VertexOut, light: vec2<f32>) -> vec4<f32> {
     let t = atlas_color(f.uv, false);
-    var lm = textureSampleLevel(light_tex, light_sampler, (dyn_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv), dpdy(f.uv));
     }
@@ -575,6 +604,51 @@ fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     return shade(f, t * f.color * lm);
+}
+
+// The fragment entry points: the plain ones (the block light the vertices carry) and the lit ones (`_l`, the light worked out per pixel).
+fn plain(l: VertexOutL) -> VertexOut {
+    return VertexOut(l.clip, l.uv, l.color, l.light, l.fog_dist, l.fade);
+}
+
+@fragment
+fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+    return main_frag(f, f.light);
+}
+
+@fragment
+fn fs_main_l(l: VertexOutL) -> @location(0) vec4<f32> {
+    return main_frag(plain(l), dyn_light(l));
+}
+
+@fragment
+fn fs_ms(f: VertexOut) -> MsOut {
+    return ms_frag(f, f.light);
+}
+
+@fragment
+fn fs_ms_l(l: VertexOutL) -> MsOut {
+    return ms_frag(plain(l), dyn_light(l));
+}
+
+@fragment
+fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
+    return solid_frag(f, f.light);
+}
+
+@fragment
+fn fs_solid_l(l: VertexOutL) -> @location(0) vec4<f32> {
+    return solid_frag(plain(l), dyn_light(l));
+}
+
+@fragment
+fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
+    return solid_fade_frag(f, f.light);
+}
+
+@fragment
+fn fs_solid_fade_l(l: VertexOutL) -> @location(0) vec4<f32> {
+    return solid_fade_frag(plain(l), dyn_light(l));
 }
 
 fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
