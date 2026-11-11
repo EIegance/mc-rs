@@ -7,13 +7,12 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-10 (coordinator).
-- Latest user build: v0.7.8 = 29b56cc1 (2026-11-10, compat 24); hotfixes 0.7.6 (click lists) and 0.7.7 (y -2 freeze, server + client); VERSION 0.7.9 next. `docs/BUILDS.md`.
-- Landed since 0.7.8 (in the next build, COMPAT 25): command suggestions, has_vehicles parity (oracle_boatload), Disc Lathe video files, GUI timing columns, Studio Beta regions own their biomes.
-- Done this week: Deep (entities/items, view, slow chunks, audit, beacons, block lag, y -2 freeze), culling (farm, async worker, face removal; Table Culling and Hi-Z shelved/removed), jukebox automation + multi, beacon tint/tall beam, content manager M1-M5, Vulkan default + Performance > Advanced, crash/stall reports.
-- Running: SRV-RANDOM-TICK (lossless random ticks / leaves), LOD-SERVER-CACHE (server-built LOD, L5). Open: FARM-DROPS-SCATTER (needs the user's farm details), GP-8 mesh shader spike, LOD ring (user decides).
-- Rules learned this week (memory): big temp on D:, don't land what isn't a measured win, vendor GPU paths only if isolated (no DLSS/Reflex), same-picture options go to Advanced.
-- VM disk (gcp 377 GB) fills with 2 agent prelands + a land: delete idle land targets, Oracle VM for a second preland.
+Updated 2026-11-11 08:45 (coordinator, after the night run; report: https://claude.ai/artifact/RWhRCgbUwSkmSNtjxv9fnh).
+- Latest user build: v0.7.8 = 29b56cc1; VERSION 0.7.9 next. Landed since: 9e71e050f (hotspot, unbreaking-any on, ILLUM per-pixel + item frames, texture edge lines, ATM-1, E-2 GPU pose on, LOD look LK-0/1 COMPAT 27, LOD holes, trapdoor facing, server channel robustness, workflow tooling), df9e93ada (dead VM job detection), 823541aad (plans/audits docs).
+- Next land (integration `coord-integ-1111b`, failed once on 6 cross-branch issues, fixer running): Deep fixes, MAP-TEX, Vulkan lifetimes, unloaded-chunk crash, save fixes, desync, state reset + voice privacy, drops (hopper bowl), LK-2, MouseTweaks, micro-bench, client plan 3. Then: throughput tooling (merged test binaries 9.8 -> 0.78 GB), iGPU wins, wall-snap, protocol, update security, ATM-2, srv3, ragdoll.
+- Running fixes: memory growth, backports interplay, Studio robustness. Queued: live-apply audit fixes, GL-state parity (screens), mob parity probes.
+- Week plan (user 2026-11-11): no usage limit, 100 % by Thursday night; VM disk is the limit (user asked to grow disks; see the report).
+- Rules learned (memory): no spawning during a land; Opus plans only for decisions/proofs/contracts; graphics features off by default, lossless perf on; LODs are client-side.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |
