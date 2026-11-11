@@ -2020,6 +2020,13 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         body_yaw = rider_body_yaw(head_yaw, last, now, t);
     }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
+    // RAGDOLL (not vanilla): a player that went limp is drawn from the frames the physics published (None: every other entity, and every
+    // player with nobody collapsed)
+    let limp = if matches!(k, Kind::Player) { crate::ragdoll::published(base.id) } else { None };
+    if let Some(lp) = limp.filter(|lp| lp.limp) {
+        // (the model does not turn with the player while limp)
+        body_yaw = lp.yaw0;
+    }
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
     let sleep = if matches!(k, Kind::Player) { ctx.look().and_then(|l| l.sleeping) } else { None };
     let so = sleep.map_or((0.0f32, 0.0f32, 0.0f32), |s| s.offset);
@@ -2200,6 +2207,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         invisible: base.invisible,
         ..Default::default()
     };
+    if let Some(lp) = limp {
+        // the model's root as the lines above set it: the entity's feet, turned by `body_yaw`
+        let origin = [v.cam.0 + d.0, v.cam.1 + dy, v.cam.2 + d.2];
+        a.limp = Some(crate::ragdoll::pose::LimpPose { frames: lp.frames, blend: lp.blend, root: crate::ragdoll::pose::Root { origin, yaw_deg: body_yaw as f64 } });
+    }
     if let Kind::IronGolem { attack_ticks, looking_ticks } = k {
         a.golem = GolemAnim { attack_ticks, looking_ticks, partial: t };
     }
@@ -2301,7 +2313,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look()) {
-        if look.cape && !base.invisible {
+        if look.cape && !base.invisible && limp.is_none() {
             draw_cape(ctx.full(), r, &look, l, base.sneaking, t);
         }
     }

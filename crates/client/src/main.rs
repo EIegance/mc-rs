@@ -161,6 +161,7 @@ mod server_ping;
 mod server_update;
 mod options;
 mod orbit_cam;
+mod ragdoll;
 mod backport;
 mod backport_blocks;
 mod beam_tint;
@@ -1727,7 +1728,7 @@ impl App {
     fn open_inventory(&mut self, event_loop: &ActiveEventLoop) {
         let Some(g) = self.game.as_ref() else { return };
         // (SPECTATOR: no inventory)
-        if !g.can_edit() || g.is_spectator() {
+        if !g.can_edit() || g.is_spectator() || g.limp() {
             return;
         }
         // on a horse the key asks the server for the horse's window
@@ -1932,7 +1933,7 @@ impl App {
                 let ctrl = self.ctx.as_ref().unwrap().ctrl;
                 if let Some(g) = self.game.as_mut() {
                     // (ORBIT-CAM: the player stands still while the orbit view is on; the middle button orbits)
-                    let orbit = g.orbit_active();
+                    let orbit = g.input_blocked();
                     match button {
                         0 if !orbit => g.break_block(),
                         1 if !orbit => g.use_item(),
@@ -1969,7 +1970,7 @@ impl App {
                     // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
                     c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
                         let whole = self.ctx.as_ref().unwrap().ctrl;
-                        if let Some(g) = self.game.as_mut().filter(|g| !g.orbit_active()) {
+                        if let Some(g) = self.game.as_mut().filter(|g| !g.input_blocked()) {
                             g.drop_item(whole);
                         }
                     }
@@ -1985,6 +1986,13 @@ impl App {
                     c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
                         if let Some(g) = self.game.as_mut() {
                             g.toggle_orbit();
+                        }
+                    }
+                    // the ragdoll key (no default; RAGDOLL, not vanilla): the own player collapses, or gets up
+                    c if c != ragdoll::NO_KEY && c == self.ctx.as_ref().unwrap().options.keys[ragdoll::KEY_INDEX].code && !options::vanilla_menus() => {
+                        let ctx = self.ctx.as_ref().unwrap();
+                        if let Some(g) = self.game.as_mut() {
+                            g.toggle_ragdoll(ctx);
                         }
                     }
                     // the Voice Chat key (no default; VOICE V4, not vanilla): the Voice screen

@@ -44,6 +44,7 @@ mod stairs_aim;
 pub mod sign;
 mod sleep;
 mod orbit;
+mod limp;
 pub mod third_person;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
@@ -492,6 +493,9 @@ pub struct Game {
     orbit_saved_perspective: i32,
     orbit_dimension: i32,
     orbit_clock: Option<std::time::Instant>,
+    /// RAGDOLL (not vanilla): the bodies that went limp (the own player's, `game/limp.rs`) and the perspective the collapse replaced.
+    ragdoll: crate::ragdoll::Bodies,
+    ragdoll_perspective: Option<i32>,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -935,6 +939,8 @@ impl Game {
             orbit_saved_perspective: 0,
             orbit_dimension: 0,
             orbit_clock: None,
+            ragdoll: Default::default(),
+            ragdoll_perspective: None,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -1959,7 +1965,7 @@ impl Game {
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             // (ORBIT-CAM, not vanilla: the player stands still while the orbit view is on, so no key moves it)
-            let orbit = self.orbit.is_some();
+            let orbit = self.input_blocked();
             let key = |i: usize| !orbit && ctx.keys_down.contains(&ctx.options.keys[i].code);
             // (the Ctrl sprint is not vanilla and off unless `--ctrl-sprint` says so: a server game sprints by the double tap of forward only)
             let sprint = !orbit && crate::ctrl_sprint::sprint_key(crate::ctrl_sprint::enabled(), ctx.keys_down.contains(&crate::ctrl_sprint::LCONTROL));
@@ -1976,6 +1982,8 @@ impl Game {
             let waiting = self.remote.as_ref().is_some_and(|r| crate::instant_travel::holds_body(crate::instant_travel::enabled(), r.travelling, r.started));
             if !paused && !waiting {
                 self.tick_remote(ctx, playing, &keys);
+                // (RAGDOLL, not vanilla: the limp body's physics, after the entity's tick)
+                self.ragdoll_tick(ctx);
             } else if self.downloading_screen || waiting {
                 self.tick_remote_network(ctx);
             }
@@ -4509,6 +4517,8 @@ impl Game {
                 crate::entity_render::set_camera_entity(false);
             }
         };
+        // (RAGDOLL, not vanilla: the frames of the limp bodies for this frame's draw)
+        self.ragdoll.publish(view.partial);
         crate::entity_render::begin();
         // `WorldRenderer.renderEntities`: the global entities first (a lightning bolt, while it strikes: `shouldRender` is `stage >= 0`)
         for bolt in w.global_entities.iter().filter(|b| b.stage >= 0) {
