@@ -112,14 +112,16 @@ fn attack_item_key(name: &str) -> Option<&'static str> {
 /// A player's name as a `&'static str` (the death message and its events carry static names): each distinct name is
 /// leaked once.
 pub(super) fn intern_name(name: &str) -> &'static str {
+    use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
-    static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
-    let mut names = NAMES.get_or_init(|| Mutex::new(Vec::new())).lock().expect("the name table");
-    if let Some(n) = names.iter().find(|n| **n == name) {
+    // (a set, not a list scanned each time: every attack with a renamed item and every team-decorated name comes through here)
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(|| Mutex::new(HashSet::new())).lock().expect("the name table");
+    if let Some(n) = names.get(name) {
         return n;
     }
     let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-    names.push(leaked);
+    names.insert(leaked);
     leaked
 }
 
@@ -642,5 +644,20 @@ impl World {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod intern_tests {
+    use super::intern_name;
+
+    #[test]
+    fn a_name_is_leaked_once_however_often_it_is_asked() {
+        let a = intern_name("Alex the Tester");
+        for _ in 0..1000 {
+            assert!(std::ptr::eq(intern_name("Alex the Tester"), a), "the same string every time");
+        }
+        assert_eq!(a, "Alex the Tester");
+        assert!(!std::ptr::eq(intern_name("Alex the Tester 2"), a));
     }
 }
