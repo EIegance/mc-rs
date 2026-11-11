@@ -19,9 +19,18 @@ const KEY_F5: i32 = 63;
 /// of the frame, before the buffers are swapped (`take_screenshot`).
 static SCREENSHOT_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// F1 and F5 are in `Minecraft.tick`'s `screen == null` branch (a screen's `handleKeyboard` takes the key instead); F2 (the screenshot) is
+/// outside it.
+pub fn acts(code: i32, screen_open: bool) -> bool {
+    !(screen_open && matches!(code, KEY_F1 | KEY_F5))
+}
+
 /// A key press in `Minecraft.runTick`'s keyboard loop (`Keyboard.getEventKey()` with the key down). Screens get the
 /// key as well, as in vanilla: this only toggles the HUD or asks for a screenshot.
-pub fn key_pressed(game: Option<&mut Game>, code: i32) {
+pub fn key_pressed(game: Option<&mut Game>, code: i32, screen_open: bool) {
+    if !acts(code, screen_open) {
+        return;
+    }
     match code {
         KEY_F1 => {
             if let Some(g) = game {
@@ -80,6 +89,15 @@ fn next_file(dir: &Path, stamp: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PARITY-CLIENT 5: F1 (hide the HUD) and F5 (perspective) do nothing while a screen is open; F2 always works.
+    #[test]
+    fn f1_and_f5_need_no_screen() {
+        assert!(acts(KEY_F1, false) && acts(KEY_F5, false));
+        assert!(!acts(KEY_F1, true) && !acts(KEY_F5, true));
+        assert!(acts(KEY_F2, true) && acts(KEY_F2, false));
+        assert!(acts(1, true));
+    }
 
     #[test]
     fn stamp_has_vanilla_shape() {

@@ -1886,7 +1886,7 @@ impl App {
                 }
             }
             if let Input::Key { code, .. } = input {
-                hotkeys::key_pressed(self.game.as_mut(), code);
+                hotkeys::key_pressed(self.game.as_mut(), code, !self.stack.is_empty());
             }
             if let Input::Key { code: keys::F11, .. } = input {
                 self.toggle_fullscreen();
