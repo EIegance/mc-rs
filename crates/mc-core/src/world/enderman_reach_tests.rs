@@ -141,13 +141,14 @@ fn an_angry_enderman_far_from_an_unreachable_player_teleports_with_dynamic_mob_d
 fn stare_case(dmd: bool) {
     let mut w = scene(dmd);
     let level = if dmd { 30 } else { 0 };
-    let pid = add_player(&mut w, 9.5, level);
+    // (the player 3.5 inside the tunnel, the enderman 12 away: the line from the eyes to the enderman's top passes under the roof's mouth)
+    let pid = add_player(&mut w, 7.5, level);
     {
         let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) else { panic!("the player") };
         p.base.yaw = 90.0;
         p.living.pitch = 0.0;
     }
-    let eid = add_enderman(&mut w, -2.5, None);
+    let eid = add_enderman(&mut w, -4.5, None);
     let mut first = None;
     let mut lost = 0;
     for t in 0..400 {
