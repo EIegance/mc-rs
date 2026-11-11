@@ -327,27 +327,58 @@ def start_job(vm, kind, snapname, sha, body, env=None):
 
 
 JOB_POLL_TIMEOUT_S = 90  # one poll's ssh (cat done + tail log) is killed after this
-JOB_MAX_WAIT_S = 4 * 3600  # follow() gives up after this long without a `done` marker (env MCR_JOB_MAX_WAIT_S overrides)
+JOB_MAX_WAIT_S = 4 * 3600  # follow() gives up after this long without a `done` marker of a job that is still running (env MCR_JOB_MAX_WAIT_S overrides)
+JOB_DEAD_GRACE_S = 300  # no process in the job dir and no `done` marker for this long = the job is dead (its wrapper was killed,
+# or the VM's disk was full so `echo $? > done` failed; 2026-11-10: three waiters hung ~4 h on such jobs). follow() then exits 1.
 
 
 def job_dir(job):
     return f"$HOME/mcwt/jobs/{job}"
 
 
+def poll_cmd(job, off=0, tail_bytes=None):
+    """The one ssh poll of a job. Its reply is a header line, then the log from byte `off` (or its last `tail_bytes`):
+    `DONE <text of the done marker>` once the marker file exists (the text is empty when the marker's write failed), else
+    `RUN 1` while a process has the job dir as its cwd (the job's wrapper always does) or `RUN 0` when none does."""
+    d = job_dir(job)
+    tail = f"tail -c {tail_bytes} {d}/log" if tail_bytes is not None else f"tail -c +{off + 1} {d}/log"
+    return (f'd="{d}"; if [ -e "$d/done" ]; then printf "DONE %s\\n" "$(cat "$d/done" 2>/dev/null)"; else '
+            f'w=$(readlink -f "$d" 2>/dev/null); a=0; for p in /proc/[0-9]*; do '
+            f'if [ -n "$w" ] && [ "$(readlink "$p/cwd" 2>/dev/null)" = "$w" ]; then a=1; break; fi; done; '
+            f'printf "RUN %s\\n" "$a"; fi; {tail} 2>/dev/null; true')
+
+
+def parse_poll(out):
+    """(state, value, log bytes) of a poll's reply: ("done", marker text, chunk), ("run", alive bool, chunk) or
+    ("unknown", None, b"") when the reply has no header (the VM answered with something else)."""
+    first, _, rest = out.partition(b"\n")
+    words = first.decode(errors="replace").split()
+    if words[:1] == ["DONE"]:
+        return "done", " ".join(words[1:]), rest
+    if words[:1] == ["RUN"]:
+        return "run", words[1:] == ["1"], rest
+    return "unknown", None, b""
+
+
+def exit_code(marker):
+    """The job's exit code from its done marker's text; 1 when the text is not a number (the marker was written empty)."""
+    t = marker.strip()
+    return int(t) if t.lstrip("-").isdigit() else 1
+
+
 def job_result(vm, job, tail_bytes=4000):
     """(exit code or None, tail of the log) of a VM job: None while it has no `done` marker or the VM cannot be asked.
     One short ssh (the watchdog of land.py asks after a step timed out)."""
-    d = job_dir(job)
     try:
-        rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c {tail_bytes} {d}/log 2>/dev/null",
-                         check=False, retries=2, timeout=JOB_POLL_TIMEOUT_S)
+        rc, out, _ = ssh(vm, poll_cmd(job, tail_bytes=tail_bytes), check=False, retries=2, timeout=JOB_POLL_TIMEOUT_S)
     except (OSError, SystemExit):
         return None, ""
     if rc != 0:
         return None, ""
-    first, _, rest = out.partition(b"\n")
-    mark = first.decode(errors="replace").strip()
-    return (int(mark) if mark.lstrip("-").isdigit() else (1 if mark else None)), rest.decode(errors="replace")
+    state, value, chunk = parse_poll(out)
+    if state == "done":
+        return exit_code(value), chunk.decode(errors="replace")
+    return None, chunk.decode(errors="replace")
 
 
 SUMMARY = False  # set by main() for --summary / MCR_SUMMARY=1: follow() prints failures + result lines only
@@ -395,15 +426,19 @@ class SummaryFilter:
         return out
 
 
-def follow(vm, job, max_wait=None):
-    """Streams the job's log until it ends; returns its exit code. Watchdog: every poll's ssh has a timeout, and after
-    `max_wait` seconds (default JOB_MAX_WAIT_S / MCR_JOB_MAX_WAIT_S) without a `done` marker it stops with a clear error (the
-    job keeps running: remote.py attach). A `done` marker is always read first, so a finished job is never waited for."""
+def follow(vm, job, max_wait=None, dead_grace=None):
+    """Streams the job's log until it ends; returns its exit code (1 when the job is dead or its marker is empty).
+    Every poll reads the `done` marker first, so a finished job is never waited for. A job with no `done` marker and no
+    process in its dir for `dead_grace` seconds (JOB_DEAD_GRACE_S) is dead: its log tail is printed and follow returns 1.
+    Watchdog: after `max_wait` seconds (default JOB_MAX_WAIT_S / MCR_JOB_MAX_WAIT_S) of a live job without a marker it stops
+    with a clear error (the job keeps running: remote.py attach). Every poll's ssh has a timeout."""
     off = 0
-    d = job_dir(job)
     fails = 0
+    dead_since = None
     if max_wait is None:
         max_wait = float(os.environ.get("MCR_JOB_MAX_WAIT_S") or JOB_MAX_WAIT_S)
+    if dead_grace is None:
+        dead_grace = JOB_DEAD_GRACE_S
     deadline = time.time() + max_wait
     sink = SummaryFilter() if SUMMARY else None
     logf = None
@@ -411,10 +446,19 @@ def follow(vm, job, max_wait=None):
         REPORTS.mkdir(parents=True, exist_ok=True)
         logf = open(REPORTS / f"{job}.log", "ab")
         print(f"[remote] summary mode: full log {REPORTS / (job + '.log')} (failures and result lines below)", flush=True)
+
+    def close(rc):
+        if sink is not None:
+            for ln in sink.feed("", final=True):
+                print(ln)
+            if sink.dropped:
+                print(f"[remote] summary: {sink.dropped} more lines in {REPORTS / (job + '.log')}")
+            logf.close()
+        return rc
+
     try:
         while True:
-            rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c +{off + 1} {d}/log 2>/dev/null",
-                             check=False, retries=1, timeout=JOB_POLL_TIMEOUT_S)
+            rc, out, _ = ssh(vm, poll_cmd(job, off), check=False, retries=1, timeout=JOB_POLL_TIMEOUT_S)
             if rc == 255:
                 fails += 1
                 if fails > 40:
@@ -425,8 +469,7 @@ def follow(vm, job, max_wait=None):
                 time.sleep(10)
                 continue
             fails = 0
-            nl = out.find(b"\n")
-            done, chunk = out[:nl].decode().strip(), out[nl + 1:]
+            state, value, chunk = parse_poll(out)
             if chunk:
                 if sink is None:
                     sys.stdout.write(chunk.decode(errors="replace"))
@@ -437,14 +480,23 @@ def follow(vm, job, max_wait=None):
                         print(ln)
                 sys.stdout.flush()
                 off += len(chunk)
-            if done != "":
-                if sink is not None:
-                    for ln in sink.feed("", final=True):
-                        print(ln)
-                    if sink.dropped:
-                        print(f"[remote] summary: {sink.dropped} more lines in {REPORTS / (job + '.log')}")
-                    logf.close()
-                return int(done) if done.lstrip("-").isdigit() else 1
+            if state == "done":
+                if not value.strip():
+                    print(f"[remote] job {job} on {vm}: its done marker is empty (the VM's disk was full when it ended?); exit 1",
+                          flush=True)
+                return close(exit_code(value))
+            if state == "run" and not value:
+                now = time.time()
+                if dead_since is None:
+                    dead_since = now
+                elif now - dead_since >= dead_grace:
+                    print(f"\n[remote] job {job} on {vm} is DEAD: no process in its dir and no done marker for {dead_grace:.0f}s "
+                          f"(the VM's disk was full, or the job was killed); exit 1. Log tail:", flush=True)
+                    _, tail = job_result(vm, job)
+                    print(tail[-2000:], flush=True)
+                    return close(1)
+            else:
+                dead_since = None
             if time.time() > deadline:
                 raise SystemExit(f"[remote] WATCHDOG: job {job} on {vm} has no done marker after {max_wait:.0f}s "
                                  f"(it keeps running: remote.py attach {job} --vm {vm})")

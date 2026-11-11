@@ -409,15 +409,15 @@ class RemoteWatchdog(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_follow_returns_the_exit_code_of_a_done_job_at_once(self):
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"0\nlog line\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"DONE 0\nlog line\n", b"")):
             self.assertEqual(remote.follow("azure", "j", max_wait=5), 0)
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"7\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"DONE 7\n", b"")):
             self.assertEqual(remote.follow("azure", "j", max_wait=5), 7)
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"junk\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"DONE junk\n", b"")):
             self.assertEqual(remote.follow("azure", "j", max_wait=5), 1)
 
     def test_follow_gives_up_after_max_wait(self):
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"RUN 1\n", b"")):
             with self.assertRaises(SystemExit) as cm:
                 remote.follow("azure", "job-1", max_wait=0)
         self.assertIn("WATCHDOG: job job-1 on azure has no done marker", str(cm.exception))
@@ -434,15 +434,15 @@ class RemoteWatchdog(unittest.TestCase):
 
         def ssh(*a, **k):
             seen.append(k.get("timeout"))
-            return 0, b"0\n", b""
+            return 0, b"DONE 0\n", b""
         with mock.patch.object(remote, "ssh", ssh):
             remote.follow("azure", "j", max_wait=5)
         self.assertEqual(seen, [remote.JOB_POLL_TIMEOUT_S])
 
     def test_job_result(self):
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"0\nhello\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"DONE 0\nhello\n", b"")):
             self.assertEqual(remote.job_result("azure", "j"), (0, "hello\n"))
-        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"\ntail\n", b"")):
+        with mock.patch.object(remote, "ssh", lambda *a, **k: (0, b"RUN 1\ntail\n", b"")):
             self.assertEqual(remote.job_result("azure", "j"), (None, "tail\n"))
         with mock.patch.object(remote, "ssh", lambda *a, **k: (255, b"", b"")):
             self.assertEqual(remote.job_result("azure", "j"), (None, ""))

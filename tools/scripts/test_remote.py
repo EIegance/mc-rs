@@ -670,7 +670,7 @@ class SummaryMode(unittest.TestCase):
     def test_follow_writes_the_full_log_and_prints_the_summary(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        reply = b"0\n" + self.LOG.encode()
+        reply = b"DONE 0\n" + self.LOG.encode()
         buf = io.StringIO()
         with mock.patch.object(remote, "SUMMARY", True), mock.patch.object(remote, "REPORTS", Path(td.name)), \
                 mock.patch.object(remote, "ssh", return_value=(0, reply, b"")), mock.patch("sys.stdout", buf):
@@ -688,6 +688,134 @@ class SummaryMode(unittest.TestCase):
             self.assertTrue(remote.SUMMARY)
         remote.SUMMARY = False
         self.assertTrue(st.called)
+
+
+class FakeClock:
+    """Stands in for the time module inside remote: sleep() advances the clock, nothing really waits."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class FakeVm:
+    """A fake ssh: answers each poll with the next scripted reply (the last one repeats) and counts the polls."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = 0
+
+    def __call__(self, vm, cmd, **kw):
+        self.calls += 1
+        out = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
+        return 0, out, b""
+
+
+class JobWait(unittest.TestCase):
+    """The waiter of a VM job (remote.follow): the `done` marker ends it; a dead job (no process in its dir and no marker for
+    JOB_DEAD_GRACE_S) stops it with exit 1; a live job is never called dead. 2026-11-10: three waiters hung ~4 h after
+    their jobs had ended with ENOSPC (no `done` marker, no process). Fake ssh and fake clock: nothing real waits."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        p = mock.patch.object(remote, "time", self.clock)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def follow(self, *replies, **kw):
+        vm = FakeVm(*replies)
+        with mock.patch.object(remote, "ssh", vm), mock.patch("sys.stdout", io.StringIO()) as buf:
+            rc = remote.follow("gcp", "job-1", **kw)
+        return rc, vm.calls, buf.getvalue()
+
+    def test_reply_parse(self):
+        self.assertEqual(remote.parse_poll(b"DONE 0\nx"), ("done", "0", b"x"))
+        self.assertEqual(remote.parse_poll(b"DONE \n"), ("done", "", b""))
+        self.assertEqual(remote.parse_poll(b"RUN 1\n"), ("run", True, b""))
+        self.assertEqual(remote.parse_poll(b"RUN 0\nab"), ("run", False, b"ab"))
+        self.assertEqual(remote.parse_poll(b"nope\n"), ("unknown", None, b""))
+        self.assertEqual([remote.exit_code(t) for t in ("", " 7 ", "junk", "-1", "0")], [1, 7, 1, -1, 0])
+
+    def test_done_marker_ends_the_wait_at_once(self):
+        rc, calls, out = self.follow(b"DONE 3\nlast line\n")
+        self.assertEqual((rc, calls), (3, 1))
+        self.assertIn("last line", out)
+
+    def test_empty_done_marker_is_exit_1(self):
+        rc, _, out = self.follow(b"DONE \n")
+        self.assertEqual(rc, 1)
+        self.assertIn("done marker is empty", out)
+
+    def test_dead_job_exits_1_after_the_grace_with_its_log_tail(self):
+        rc, calls, out = self.follow(b"RUN 0\n", b"RUN 0\n", b"RUN 0\nthe tail line\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("is DEAD", out)
+        self.assertIn("the tail line", out)
+        elapsed = self.clock.t - 1000.0
+        self.assertTrue(remote.JOB_DEAD_GRACE_S <= elapsed < remote.JOB_DEAD_GRACE_S + 16, elapsed)
+
+    def test_dead_grace_is_a_parameter(self):
+        rc, calls, _ = self.follow(b"RUN 0\n", dead_grace=20)
+        self.assertEqual(rc, 1)
+        self.assertLessEqual(calls, 5)
+
+    def test_a_live_job_is_never_called_dead(self):
+        rc, calls, _ = self.follow(*([b"RUN 1\n"] * 100 + [b"DONE 0\n"]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, 101)
+
+    def test_a_process_seen_again_restarts_the_grace(self):
+        # 30 polls without a process (232 s), one with a process, 30 without: only the reset keeps it from being dead
+        rc, _, _ = self.follow(*([b"RUN 0\n"] * 30 + [b"RUN 1\n"] + [b"RUN 0\n"] * 30 + [b"DONE 0\n"]))
+        self.assertEqual(rc, 0)
+
+    def test_done_is_read_even_after_a_long_quiet_spell(self):
+        rc, _, _ = self.follow(*([b"RUN 0\n"] * 20 + [b"DONE 0\n"]))
+        self.assertEqual(rc, 0)
+
+    def test_unknown_reply_is_not_taken_for_dead(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.follow(b"junk\n", max_wait=0)
+        self.assertIn("WATCHDOG", str(cm.exception))
+
+    def _bash(self):
+        bash = next((b for b in ("C:/Program Files/Git/bin/bash.exe", "/usr/bin/bash") if os.path.exists(b)), None)
+        if not bash:
+            self.skipTest("no bash")
+        return bash
+
+    def _run_poll(self, job_files, off=0):
+        """Runs the real poll command in bash against a fake job dir ($HOME/mcwt/jobs/job-1 holding `job_files`)."""
+        import subprocess
+        bash = self._bash()
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        home = Path(td.name)
+        d = home / "mcwt" / "jobs" / "job-1"
+        d.mkdir(parents=True)
+        for name, text in job_files.items():
+            (d / name).write_bytes(text)
+        env = {"HOME": home.as_posix(), "PATH": os.pathsep.join([str(Path(bash).parent), "/usr/bin", "/bin"])}
+        p = subprocess.run([bash, "-c", remote.poll_cmd("job-1", off)], env=env, capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
+        return remote.parse_poll(p.stdout)
+
+    def test_poll_command_reads_the_done_marker_and_the_log_from_an_offset(self):
+        state, value, chunk = self._run_poll({"done": b"0\n", "log": b"abc\nxyz\n"}, off=4)
+        self.assertEqual((state, value, chunk), ("done", "0", b"xyz\n"))
+
+    def test_poll_command_without_a_marker_and_without_a_process_says_run_0(self):
+        state, value, chunk = self._run_poll({"log": b"abc\n"})
+        self.assertEqual((state, value, chunk), ("run", False, b"abc\n"))
+
+    def test_poll_command_with_an_empty_marker(self):
+        state, value, _ = self._run_poll({"done": b""})
+        self.assertEqual((state, value), ("done", ""))
 
 
 if __name__ == "__main__":
