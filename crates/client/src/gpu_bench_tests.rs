@@ -97,7 +97,7 @@ fn a_run_is_folded_into_the_entry() {
     run.unsupported = vec!["anisoX".into()];
     run.fence_clock = true;
     apply_run(&mut e, &run, 1_700_000_000);
-    assert_eq!(e.metric(mc_settings::gpu_profile::Metric::Fill), Some(90.0));
+    assert_eq!(e.metric(mc_settings::gpu_profile::Metric::Fill), Some(125.0));
     assert_eq!(e.test("alu").map(|t| t.version), Some(1));
     assert_eq!(e.measured, "2023-11-14T22:13:20Z");
     assert_eq!((e.clock, e.running, e.bench_ms, e.failed.clone()), (Clock::Fence, false, Some(212), None));
@@ -203,7 +203,7 @@ fn a_cut_off_run_resumes_with_the_missing_tests_and_an_old_version_runs_only_tha
     v2.current = vec![("fill", 1), ("blend", 1), ("tex", 2), ("aniso", 1), ("alu", 1), ("bw", 1)];
     let c = go(&v2, &calls, &ids, BenchRun { values: vec![("tex".into(), 150.0, 2)], wall_ms: 30.0, ..BenchRun::default() });
     assert_eq!(*ids.borrow(), ["tex"]);
-    assert_eq!((c.entry.test("tex").map(|t| (t.value, t.version)), c.entry.test("fill").map(|t| t.value)), (Some((150.0, 2)), Some(90.0)));
+    assert_eq!((c.entry.test("tex").map(|t| (t.value, t.version)), c.entry.test("fill").map(|t| t.value)), (Some((150.0, 2)), Some(125.0)));
     assert_eq!(calls.get(), 3);
 }
 
@@ -243,7 +243,7 @@ fn skip_and_fixture_touch_no_file_and_run_nothing() {
     s2.switches.fixture = Some(fixture);
     let b = go(&s2, &calls, &ids, run_all(1.0));
     assert_eq!((calls.get(), &b.entry.name[..]), (0, "Fixture GPU"));
-    assert_eq!(b.entry.metric(prof::Metric::Fill), Some(90.0));
+    assert_eq!(b.entry.metric(prof::Metric::Fill), Some(125.0));
     assert!(!dir.path().join(prof::FILE_NAME).exists(), "a fixture is never written back");
     // a missing fixture file leaves the device's bare entry
     s2.switches.fixture = Some(PathBuf::from("no/such/file.txt"));
@@ -304,7 +304,7 @@ fn the_games_profile_gives_auto_its_word() {
     assert!(again.switches.force && again.fingerprint == FP);
     let faster = go(&again, &calls, &ids, run_all(1.0));
     publish_retest(&again, faster);
-    assert_eq!(profile().map(|e| e.test("fill").map(|t| t.value)), Some(Some(90.0)));
+    assert_eq!(profile().map(|e| e.test("fill").map(|t| t.value)), Some(Some(125.0)));
     assert_eq!(f3_line().as_deref(), Some("GPU class: Ultra (measured 2026-08-06)"));
     // (the integrated type still parks: the type is a fact, not a speed)
     assert_eq!(word("vk_spin", "auto"), "park");
@@ -322,9 +322,9 @@ fn the_screen_shows_the_card_the_class_the_numbers_and_the_picks() {
     assert_eq!(text[0], "NVIDIA GeForce RTX 4060 Ti (discrete)");
     assert_eq!(text[1], "Measured 2026-08-06 07:06:40, 212 ms, timestamp clock");
     assert_eq!(text[2], "Class: Ultra");
-    assert!(text.contains(&"Fill 90 Gpix/s   Blend 70 Gpix/s".to_string()), "{text:?}");
-    assert!(text.contains(&"Texture 200 Gtex/s   Aniso 16x keeps 90 %".to_string()), "{text:?}");
-    assert!(text.contains(&"Compute 15 TFLOP/s   Memory 250 GB/s".to_string()), "{text:?}");
+    assert!(text.contains(&"Fill 125 Gpix/s   Blend 125 Gpix/s".to_string()), "{text:?}");
+    assert!(text.contains(&"Texture 185 Gtex/s   Aniso 16x keeps 7 %".to_string()), "{text:?}");
+    assert!(text.contains(&"Compute 5.83 TFLOP/s   Memory 262 GB/s".to_string()), "{text:?}");
     assert!(text.iter().any(|l| l == "Auto picks:"));
     assert!(text.iter().any(|l| l == "  Render Thread Wait: Spin"), "{text:?}");
     assert!(text.iter().any(|l| l.starts_with("  Early-Z Terrain: Off")), "{text:?}");
