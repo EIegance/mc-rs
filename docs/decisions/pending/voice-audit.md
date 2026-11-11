@@ -69,3 +69,12 @@ microphone staying live after Quit (separate builder fix). Confidence: H = read 
 
 ## Suggested order
 Findings 1, 3 and 2 first (small client fixes, direct privacy). Then 6 and 7 (caps). Ask the user about 5 and 8. 4 with V5 (server ops).
+
+## Status (agent-statereset, 2026-11-11)
+Fixed with tests: 1 (Mic Test local only, and the push-to-talk key is not a key while a Voice-screen text field has focus), 2 (`voice::release_keys()` on
+`Focused(false)` and in the hidden path), 3 (`flight::redact_packet`: MCRS|Voice packets log no payload), 6 (256 queued frames per connection), 7 (a speaker
+stream only for a known entity or a group voice, at most 64), 9 (place dropped on a dimension change), 10 (the password field draws stars).
+Left: 4 (per-group / per-IP lockout: with V5, server ops), 11 (documented only).
+**User decisions, not made:** 5 (spectators: heard where they stand today; recommended: they hear everyone and are heard only by other spectators) and
+8 (voice-activation mode has no mute and ignores menus / focus loss; option: a Mute Microphone key and/or mute while paused or unfocused). Finding 2's
+release covers push-to-talk and whisper only, so an activation-mode mic still sends while the window is unfocused.
