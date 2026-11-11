@@ -110,7 +110,7 @@ mod tests {
                 let back = apply(sent, residual(x, sent));
                 assert!((back - x).abs() < 2e-8, "{x}: {back}");
             }
-            worst_vanilla = worst_vanilla.max((x - (x * 32.0).floor() as f64 / 32.0).abs());
+            worst_vanilla = worst_vanilla.max((x - (x * 32.0).floor() / 32.0).abs());
         }
         assert!(worst_vanilla > 0.03, "vanilla's error reaches 1/32: {worst_vanilla}");
     }
