@@ -74,7 +74,7 @@ impl Net {
     }
 
     /// [`Net::with_menu`] on the player's own inventory menu (`own`) instead of the open one.
-    fn with_menu_of<R>(&mut self, world: &mut World, idx: usize, own: bool, f: impl FnOnce(&mut Menu) -> R) -> R {
+    pub(crate) fn with_menu_of<R>(&mut self, world: &mut World, idx: usize, own: bool, f: impl FnOnce(&mut Menu) -> R) -> R {
         let eid = self.players[idx].eid;
         let mut was_horse = false;
         let (r, events) = with_player(world, eid, |w, p| {
@@ -155,7 +155,9 @@ impl Net {
             // an anvil's result slot asks whether the player has the levels
             menu.anvil.xp_level = p.xp_level;
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new(), world: Some(&mut *w) };
-            let r = f(&mut m);
+            // (a panic inside the click has moved items between the player's inventory, changed in place, and the menu's copy of the
+            // container: the stores below run before it goes on, or the items moved so far exist twice)
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut m)));
             let events = m.events;
             if let Some((x, y, z)) = simple {
                 let items = menu.grid.clone();
@@ -190,7 +192,10 @@ impl Net {
                 let items = menu.grid.clone();
                 w.horse_store_inventory(hid.0, &items);
             }
-            (r, events)
+            match r {
+                Ok(r) => (r, events),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
         });
         if was_horse {
             self.drain_entity_events(world);

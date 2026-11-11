@@ -212,6 +212,28 @@ fn a_double_click_collect_over_an_anvil_result_is_vanilla_with_the_guard_off() {
     assert_eq!(result, None);
 }
 
+/// A panic inside a container click (after the stack went from the furnace to the cursor) still writes the container back: the 64 coal
+/// are in the cursor only, not also in the furnace.
+#[test]
+fn a_panic_in_a_container_click_still_writes_the_container_back() {
+    let (mut server, idx, at) = site(61, 2);
+    server.with_net(|_n, w| w.furnace_store(at.0, at.1, at.2, &[Some(ItemStack::new(COAL, 64, 0)), None, None]));
+    server.with_net(|n, w| n.open_furnace(w, idx, at));
+    server.tick();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        server.with_net(|n, w| {
+            n.with_menu_of(w, idx, false, |m| {
+                m.click(0, 0, 0);
+                panic!("a panic inside the click");
+            })
+        })
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(with_player(&mut server, idx, |p| p.inventory.cursor.as_ref().map(|s| s.size)), Some(64));
+    let left = server.with_net(|_n, w| w.furnace_state(at.0, at.1, at.2).map(|(items, ..)| items[0].clone()));
+    assert_eq!(left, Some(None), "the furnace's slot is empty: the coal exists once");
+}
+
 const IRON_HORSE_ARMOR: i32 = 417;
 
 /// A chest minecart with 30 coal in slot 0 next to the player, its menu open; `guards`: `bp_dupe_guards`.
