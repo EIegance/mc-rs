@@ -659,6 +659,18 @@ impl Net {
         }
     }
 
+    /// The hook and bite state of the bobber `eid` (network id `nid`) to player `pidx` (it tracks it, or it just listed the channels): only what is set.
+    pub(crate) fn bobber_state_to(&mut self, world: &World, pidx: usize, nid: i32, eid: u64) {
+        let tick = self.ticks;
+        let hooked = Self::hooked_nid(world, eid);
+        if hooked >= 0 {
+            self.send(pidx, tick, &hook_packet(nid, hooked));
+        }
+        if Self::bobber_biting(world, eid) {
+            self.send(pidx, tick, &bite_packet(nid, true));
+        }
+    }
+
     /// Whether the fish at the modern bobber `eid` bites now (`bp_fishing`; false for a 1.6.4 bobber).
     fn bobber_biting(world: &World, eid: u64) -> bool {
         matches!(world.entity_map.get(&eid), Some(Entity::Bobber(b)) if b.modern.as_ref().is_some_and(|m| m.biting))
@@ -1573,7 +1585,7 @@ impl Net {
     }
 
     /// `TrackedEntity.createAddEntityPacket()`.
-    fn create_add_packet(&mut self, _world: &World, nid: i32, e: &Entity) -> Box<dyn Packet> {
+    pub(crate) fn create_add_packet(&mut self, _world: &World, nid: i32, e: &Entity) -> Box<dyn Packet> {
         let b = e.base();
         let add = |type_: i32, data: i32| -> AddEntity {
             let mut p = AddEntity {

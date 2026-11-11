@@ -26,6 +26,9 @@ pub const MAX_ITEMS: usize = 200;
 pub const MAX_STR: usize = 400;
 /// A `REGISTER` over this is refused before it is looked at.
 pub const MAX_PAYLOAD: usize = 16 * 1024;
+/// The most bytes an answer's payload has: a plugin message's length is a signed 16 bit number (a longer one makes the reader parse the rest
+/// as packets), so the items that do not fit are left out (the client shows the first ones; 200 items of two 400 byte strings are ~160 kB).
+pub const MAX_ANSWER_BYTES: usize = 32000;
 
 const KIND_HELLO: u8 = 0;
 const KIND_REQUEST: u8 = 1;
@@ -185,13 +188,22 @@ pub fn encode(m: &ToClient) -> Vec<u8> {
             v.extend_from_slice(&a.seq.to_be_bytes());
             v.extend_from_slice(&(a.start.min(u16::MAX as usize) as u16).to_be_bytes());
             put_str(&mut v, &a.usage);
-            let n = a.items.len().min(MAX_ITEMS);
-            v.extend_from_slice(&(n as u16).to_be_bytes());
-            for i in &a.items[..n] {
+            let want = a.items.len().min(MAX_ITEMS);
+            let count_at = v.len();
+            v.extend_from_slice(&[0, 0]);
+            let mut n = 0usize;
+            for i in &a.items[..want] {
+                let mark = v.len();
                 v.push(i.kind as u8);
                 put_str(&mut v, &i.text);
                 put_str(&mut v, &i.detail);
+                if v.len() > MAX_ANSWER_BYTES {
+                    v.truncate(mark);
+                    break;
+                }
+                n += 1;
             }
+            v[count_at..count_at + 2].copy_from_slice(&(n as u16).to_be_bytes());
             v
         }
     }
@@ -244,6 +256,21 @@ mod tests {
         };
         assert_eq!(decode(&encode(&ToClient::Answer(a.clone()))), Some(ToClient::Answer(a)));
         assert_eq!(decode(&encode(&ToClient::Hello)), Some(ToClient::Hello));
+    }
+
+    #[test]
+    fn a_huge_answer_is_cut_to_what_a_plugin_message_carries() {
+        let long = "x".repeat(MAX_STR);
+        let items: Vec<Item> = (0..MAX_ITEMS).map(|i| Item { kind: Kind::Name, text: format!("{i:03}{long}"), detail: long.clone() }).collect();
+        let a = Answer { seq: 3, start: 0, usage: long.clone(), items };
+        let bytes = encode(&ToClient::Answer(a.clone()));
+        assert!(bytes.len() <= MAX_ANSWER_BYTES, "{} bytes", bytes.len());
+        let Some(ToClient::Answer(back)) = decode(&bytes) else { panic!("an answer") };
+        assert!(!back.items.is_empty() && back.items.len() < MAX_ITEMS, "{} items", back.items.len());
+        assert_eq!(back.items[..], a.items[..back.items.len()], "the first items, in order");
+        // a small answer is untouched
+        let small = Answer { seq: 1, start: 0, usage: String::new(), items: a.items[..5].to_vec() };
+        assert_eq!(decode(&encode(&ToClient::Answer(small.clone()))), Some(ToClient::Answer(small)));
     }
 
     #[test]

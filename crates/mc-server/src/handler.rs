@@ -625,6 +625,9 @@ impl Net {
                 // the Rust port's own skin channel (extension; any other channel is ignored, as `handleCustomPayload` does)
                 if ch == mc_net::skin_channel::REGISTER {
                     // (one REGISTER lists every channel the client listens on: the rework's too, ignored with the switch off)
+                    // (the gated channels first: what the other registrations send may ride them)
+                    let newly = self.channels_register(idx, p.data.as_deref());
+                    self.channels_resend(world, idx, newly);
                     self.ench_register(idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
@@ -633,7 +636,11 @@ impl Net {
                     self.pace_register(idx, p.data.as_deref());
                     self.far_register(idx, p.data.as_deref());
                     self.voice_register(idx, p.data.as_deref());
+                    let art_before = self.art.is_registered(self.players[idx].conn);
                     self.art_register(idx, p.data.as_deref());
+                    if !art_before && self.art.is_registered(self.players[idx].conn) {
+                        self.art_late_spawns(world, idx);
+                    }
                     self.sugg_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }

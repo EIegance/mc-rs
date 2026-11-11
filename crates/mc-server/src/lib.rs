@@ -48,6 +48,7 @@ pub mod skin_share;
 pub mod ench_net;
 pub mod ext_net;
 pub mod spectator;
+pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
@@ -252,6 +253,8 @@ pub struct ServerPlayer {
     pub pace: chunk_pace_net::PaceLink,
     /// `MCRS|Sugg` (CMD-SUGGEST): the client registered the channel (it got the Hello), and its requests of the current tick (tick, count).
     pub sugg_registered: bool,
+    /// The gated extension channels (`chan_gate::CH_*`) the client listed in its `REGISTER`: a message on one of them goes only to a player that did.
+    pub channels: u8,
     pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
@@ -331,6 +334,7 @@ impl ServerPlayer {
             biomes: Default::default(),
             pace: Default::default(),
             sugg_registered: false,
+            channels: 0,
             sugg_budget: (i32::MIN, 0),
             content: Default::default(),
             content_offer: None,
@@ -338,6 +342,9 @@ impl ServerPlayer {
         }
     }
 }
+
+/// The most data bytes of one plugin message (packet 250) the reader takes (`size < 32767`).
+pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -839,6 +846,15 @@ impl Net {
         let tick = self.log_tick.unwrap_or(tick);
         let mut o = Out::new();
         packet.write(&mut o).expect("a server packet encodes");
+        // a plugin message's length is a signed 16 bit number and the reader takes data only below 32767: a longer payload wraps and
+        // the rest is parsed as packets (a desync and a disconnect), so it is dropped here (the channels cap their own payloads)
+        if packet.id() == 250 && !self.channel_allowed(player, &chan_gate::channel_of(&o.buf).unwrap_or_default()) {
+            return;
+        }
+        if packet.id() == 250 && !Self::plugin_payload_fits(&o.buf) {
+            eprintln!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
+            return;
+        }
         let p = &mut self.players[player];
         if self.net_mode {
             p.outbox.push(packet.id());
@@ -847,6 +863,12 @@ impl Net {
         }
         let keep = o.buf.len() <= self.keep_bytes_up_to;
         p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+    }
+
+    /// Whether the body of a packet 250 (the channel string, the length, the data) carries at most [`MAX_PLUGIN_PAYLOAD`] data bytes.
+    pub(crate) fn plugin_payload_fits(body: &[u8]) -> bool {
+        let chars = body.get(..2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
+        body.len().saturating_sub(4 + chars * 2) <= MAX_PLUGIN_PAYLOAD
     }
 
     /// What the packets sent so far to player `idx` are doing on the wire when the tick is not over: they go to the transport now (see
