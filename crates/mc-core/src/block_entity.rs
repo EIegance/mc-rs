@@ -488,7 +488,7 @@ impl BlockEntity {
             BlockEntity::Sonar(s) => {
                 nbt.put("BurnTime", Nbt::Short(s.burn as i16));
                 nbt.put("RepingTime", Nbt::Short(s.reping as i16));
-                write_inventory(&mut nbt, &[s.fuel.clone()], &None, false);
+                write_inventory(&mut nbt, std::slice::from_ref(&s.fuel), &None, false);
             }
             BlockEntity::Piston(p) => {
                 let p = p.lock().unwrap();
