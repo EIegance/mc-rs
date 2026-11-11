@@ -4,7 +4,6 @@ pub type V3 = [f64; 3];
 pub type M3 = [[f64; 3]; 3];
 
 pub const ZERO: V3 = [0.0; 3];
-pub const IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 pub fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]

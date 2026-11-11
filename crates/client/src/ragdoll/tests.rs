@@ -366,7 +366,8 @@ fn a_movement_key_gets_you_up_but_not_the_one_that_was_held_at_the_collapse() {
 #[test]
 fn the_end_conditions_end_the_body_at_once() {
     let st = status();
-    let cases: [(&str, fn(&mut Status), End); 7] = [
+    type Case = (&'static str, fn(&mut Status), End);
+    let cases: [Case; 7] = [
         ("death", |s| s.dead = true, End::Died),
         ("respawn", |s| s.entity = 8, End::Respawn),
         ("dimension", |s| s.dimension = -1, End::Dimension),

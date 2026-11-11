@@ -334,7 +334,7 @@ impl ControlsScreen {
     }
 
     /// The key a row of the screen binds: the row's own number, except that with Inventory Sorting off the last row is the ragdoll key.
-    fn key_at(ctx: &Ctx, row: usize) -> usize {
+    fn key_at(row: usize) -> usize {
         if row >= crate::inv_sort::KEY_INDEX && !crate::options::vanilla_menus() && !crate::inv_sort::enabled() {
             crate::ragdoll::KEY_INDEX
         } else {
@@ -356,7 +356,7 @@ impl ControlsScreen {
 
     /// The label of key `i`: its name translated ("Zoom" and "Light Overlay" for the Rust client's own keys, which no language file knows).
     fn label(ctx: &Ctx, i: usize) -> String {
-        match ctx.options.keys[Self::key_at(ctx, i)].name {
+        match ctx.options.keys[Self::key_at(i)].name {
             crate::ragdoll::KEY_NAME => "Ragdoll".to_string(),
             "key.zoom" => "Zoom".to_string(),
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
@@ -371,13 +371,13 @@ impl ControlsScreen {
     }
 
     fn bound_name(ctx: &Ctx, i: usize) -> String {
-        let code = ctx.options.keys[Self::key_at(ctx, i)].code;
+        let code = ctx.options.keys[Self::key_at(i)].code;
         crate::voice::key_text(code, GameOptions::key_name(code, &ctx.lang))
     }
 
     fn bind(&mut self, ctx: &mut Ctx, code: i32) {
         let i = self.selected as usize;
-        let k = Self::key_at(ctx, i);
+        let k = Self::key_at(i);
         ctx.options.keys[k].code = code;
         ctx.options.save();
         self.base.buttons[i].message = Self::bound_name(ctx, i);
@@ -407,9 +407,9 @@ impl Screen for ControlsScreen {
         let x = self.base.width / 2 - 155;
         let n = Self::rows(ctx);
         for i in 0..n {
-            let code = ctx.options.keys[Self::key_at(ctx, i)].code;
+            let code = ctx.options.keys[Self::key_at(i)].code;
             // (a key with no binding, code 0, clashes with nothing)
-            let clash = code != crate::voice::NO_KEY && (0..n).any(|j| j != i && ctx.options.keys[Self::key_at(ctx, j)].code == code);
+            let clash = code != crate::voice::NO_KEY && (0..n).any(|j| j != i && ctx.options.keys[Self::key_at(j)].code == code);
             self.base.buttons[i].message = if self.selected == i as i32 {
                 "\u{a7}f> \u{a7}e??? \u{a7}f<".into()
             } else if clash {
@@ -445,7 +445,7 @@ impl Screen for ControlsScreen {
     fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
         if self.selected >= 0 {
             // (Escape takes the binding off a voice key that has no default; on any other key it binds Escape, as in vanilla)
-            let name = ctx.options.keys[Self::key_at(ctx, self.selected as usize)].name;
+            let name = ctx.options.keys[Self::key_at(self.selected as usize)].name;
             let unbind = key == crate::keys::ESCAPE && (crate::voice::unbindable(name) || crate::ragdoll::unbindable(name));
             self.bind(ctx, if unbind { crate::voice::NO_KEY } else { key });
             Action::None
