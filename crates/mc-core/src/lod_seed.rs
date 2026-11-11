@@ -299,7 +299,8 @@ impl Sampler {
     pub fn heights(&mut self, level: u8, x: i32, z: i32) -> Vec<(u16, u16)> {
         debug_assert!(level >= 2);
         let mut out = vec![(0u16, 0u16); 32 * 32];
-        let mut by_chunk: HashMap<(i32, i32), Vec<(i32, i32, usize)>> = HashMap::new();
+        type Cols = Vec<(i32, i32, usize)>;
+        let mut by_chunk: HashMap<(i32, i32), Cols> = HashMap::new();
         for vz in 0..32usize {
             for vx in 0..32usize {
                 let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
