@@ -3223,7 +3223,7 @@ mod tests {
     #[test]
     fn a_dimension_change_stops_the_record_and_empties_the_particles() {
         use crate::particles::{fx::Rnd, kinds, ParticleManager};
-        crate::sound::install_test_engine_with(&["records/cat.ogg"]);
+        crate::sound::install_test_engine_with_record();
         crate::sound::with(|e| e.play_record(Some("cat"), 1.0, 2.0, 3.0));
         assert!(crate::sound::test_record_playing(), "the disc plays");
         let mut pm = ParticleManager::new(1);
