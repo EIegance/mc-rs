@@ -44,12 +44,14 @@ pub struct Plan {
     pub fence_timeout_ms: u64,
     /// Timed runs per test (after the warm-up).
     pub runs: usize,
+    /// The warm-up of each test lasts about this long (milliseconds of the test's own work): the clocks are up before the timed runs.
+    pub warm_ms: f64,
 }
 
 impl Plan {
-    /// The real thing: 1920x1080, a 2048^2 texture, 32 MiB buffers, a 2 s cap.
+    /// The real thing: 1920x1080, a 2048^2 texture, 64 MiB buffers (more than a big GPU's L2), a 2 s cap.
     pub fn reference() -> Plan {
-        Plan { extent: (1920, 1080), tex_size: 2048, buffer_bytes: 32 << 20, sizing: Sizing::DEFAULT, cap: Duration::from_secs(2), fence_timeout_ms: 500, runs: 3 }
+        Plan { extent: (1920, 1080), tex_size: 2048, buffer_bytes: 64 << 20, sizing: Sizing::DEFAULT, cap: Duration::from_secs(2), fence_timeout_ms: 500, runs: 5, warm_ms: 25.0 }
     }
 
     /// A small run for a software rasteriser (lavapipe in the tests): the numbers are not comparable, only finite and positive.
@@ -62,6 +64,7 @@ impl Plan {
             cap: Duration::from_secs(60),
             fence_timeout_ms: 20_000,
             runs: 2,
+            warm_ms: 0.0,
         }
     }
 }
@@ -172,7 +175,7 @@ fn per_repeat(gpu: &mut passes::Gpu, plan: &Plan, name: &str, n0: u32, max_n: u3
         })
     };
     let n = pick_n(&mut run_n, n0, &plan.sizing, max_n)?;
-    let ms = min_of_runs(&mut run_n, n, plan.runs)?;
+    let ms = min_of_runs(&mut run_n, n, plan.runs, plan.warm_ms)?;
     Ok(ms / f64::from(n))
 }
 

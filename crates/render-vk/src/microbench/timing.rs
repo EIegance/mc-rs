@@ -27,6 +27,9 @@ impl Sizing {
     pub const DEFAULT: Sizing = Sizing { target_ms: 5.0, ceiling_ms: 20.0, trusted_ms: 1.0 };
 }
 
+/// The most runs a warm-up takes.
+const MAX_WARM_RUNS: usize = 12;
+
 /// The most the repeat count grows in one step (an unreliable short measurement must not launch a 20 ms-sized job on a 1000x misjudgement).
 const MAX_GROWTH: f64 = 32.0;
 
@@ -56,10 +59,17 @@ pub fn pick_n(run: &mut dyn FnMut(u32) -> Result<f64, String>, n0: u32, s: &Sizi
     Ok(n)
 }
 
-/// One warm-up run (the clocks ramp up from idle), then `runs` timed ones: the smallest of them (the peak the GPU reaches when it is busy; noise only
-/// makes a run slower).
-pub fn min_of_runs(run: &mut dyn FnMut(u32) -> Result<f64, String>, n: u32, runs: usize) -> Result<f64, String> {
-    run(n)?;
+/// The warm-up (the clocks ramp up from idle; a GPU measured at its idle clock reads 2-3x too slow): runs of the test until they add up to `warm_ms`
+/// (at least one, at most `MAX_WARM_RUNS`), then `runs` timed ones: the smallest of them (the peak the GPU reaches when it is busy; noise only makes a
+/// run slower).
+pub fn min_of_runs(run: &mut dyn FnMut(u32) -> Result<f64, String>, n: u32, runs: usize, warm_ms: f64) -> Result<f64, String> {
+    let mut warmed = 0.0;
+    for _ in 0..MAX_WARM_RUNS {
+        warmed += run(n)?;
+        if warmed >= warm_ms {
+            break;
+        }
+    }
     let mut best = f64::INFINITY;
     for _ in 0..runs.max(1) {
         best = best.min(run(n)?);
@@ -185,7 +195,7 @@ mod tests {
             Ok(times[i - 1])
         };
         // the first (9.0) is the warm-up and does not count; of 4.0, 3.0, 5.0 the smallest is taken
-        assert_eq!(min_of_runs(&mut run, 10, 3), Ok(3.0));
+        assert_eq!(min_of_runs(&mut run, 10, 3, 0.0), Ok(3.0));
         assert_eq!(i, 4);
         // the warm-up may be the smallest: it is still not used
         let times2 = [1.0, 6.0, 7.0, 8.0];
@@ -194,7 +204,24 @@ mod tests {
             j += 1;
             Ok(times2[j - 1])
         };
-        assert_eq!(min_of_runs(&mut run2, 10, 3), Ok(6.0));
+        assert_eq!(min_of_runs(&mut run2, 10, 3, 0.0), Ok(6.0));
+        // a longer warm-up: runs go on until they add up to 20 ms (9 + 8 + 7), then the two timed ones count
+        let times3 = [9.0, 8.0, 7.0, 4.0, 3.0];
+        let mut k = 0;
+        let mut run3 = |_n: u32| {
+            k += 1;
+            Ok(times3[k - 1])
+        };
+        assert_eq!(min_of_runs(&mut run3, 10, 2, 20.0), Ok(3.0));
+        assert_eq!(k, 5);
+        // a warm-up that never adds up stops at the limit
+        let mut count = 0;
+        let mut tiny = |_n: u32| {
+            count += 1;
+            Ok(0.01)
+        };
+        assert_eq!(min_of_runs(&mut tiny, 10, 3, 1000.0), Ok(0.01));
+        assert_eq!(count, MAX_WARM_RUNS + 3);
     }
 
     #[test]

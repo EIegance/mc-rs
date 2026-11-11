@@ -504,9 +504,9 @@ impl Gpu {
         f64::from(self.extent.width) * f64::from(self.extent.height)
     }
 
-    /// FLOPs of one round of the compute test (every invocation does 8 fused multiply-adds).
+    /// FLOPs of one round of the compute test (every invocation does 4 x 8 fused multiply-adds).
     pub fn alu_flops_per_round(&self) -> f64 {
-        f64::from(ALU_GROUPS) * 64.0 * 16.0
+        f64::from(ALU_GROUPS) * 64.0 * 64.0
     }
 
     /// Bytes one copy of the bandwidth test moves (read and write).
