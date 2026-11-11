@@ -45,21 +45,6 @@ fn pick_pool(live: &[u32], cap: u32, skip: &[usize]) -> Option<usize> {
     (0..live.len()).rev().find(|i| live[*i] < cap && !skip.contains(i))
 }
 
-#[cfg(test)]
-mod pool_tests {
-    use super::pick_pool;
-
-    #[test]
-    fn a_pool_with_freed_slots_is_used_again_before_a_new_one_is_made() {
-        assert_eq!(pick_pool(&[], 4, &[]), None);
-        assert_eq!(pick_pool(&[4, 4], 4, &[]), None, "all full: the caller makes a pool");
-        assert_eq!(pick_pool(&[4, 2], 4, &[]), Some(1));
-        assert_eq!(pick_pool(&[1, 4], 4, &[]), Some(0), "an older pool whose sets were freed");
-        assert_eq!(pick_pool(&[1, 2], 4, &[1]), Some(0), "a pool that ran out of a descriptor type is skipped");
-        assert_eq!(pick_pool(&[1, 2], 4, &[0, 1]), None);
-    }
-}
-
 /// Something retired while frames that may still use it are in flight.
 pub enum Dead {
     Target(Target),
@@ -756,5 +741,20 @@ impl Gpu {
         self.inst_sets.clear();
         self.set_pool.clear();
         self.pool_live.clear();
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::pick_pool;
+
+    #[test]
+    fn a_pool_with_freed_slots_is_used_again_before_a_new_one_is_made() {
+        assert_eq!(pick_pool(&[], 4, &[]), None);
+        assert_eq!(pick_pool(&[4, 4], 4, &[]), None, "all full: the caller makes a pool");
+        assert_eq!(pick_pool(&[4, 2], 4, &[]), Some(1));
+        assert_eq!(pick_pool(&[1, 4], 4, &[]), Some(0), "an older pool whose sets were freed");
+        assert_eq!(pick_pool(&[1, 2], 4, &[1]), Some(0), "a pool that ran out of a descriptor type is skipped");
+        assert_eq!(pick_pool(&[1, 2], 4, &[0, 1]), None);
     }
 }

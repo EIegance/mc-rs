@@ -62,10 +62,6 @@ impl SurfaceLoss {
         self.last_try = None;
     }
 
-    fn lost(&self) -> bool {
-        self.since.is_some()
-    }
-
     fn due(&self, now: std::time::Instant) -> bool {
         self.last_try.is_none_or(|t| now.saturating_duration_since(t) >= SURFACE_RETRY)
     }
@@ -1560,9 +1556,9 @@ mod tests {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();
         let mut l = SurfaceLoss::default();
-        assert!(!l.lost());
+        assert!(l.since.is_none());
         l.lose(t0);
-        assert!(l.lost() && l.due(t0), "the first try is at once");
+        assert!(l.since.is_some() && l.due(t0), "the first try is at once");
         l.tried(t0);
         assert!(!l.due(t0 + Duration::from_millis(100)));
         assert!(l.due(t0 + SURFACE_RETRY));
@@ -1572,7 +1568,7 @@ mod tests {
         l.lose(t0 + Duration::from_secs(20));
         assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
         l.recovered();
-        assert!(!l.lost() && !l.gave_up(t0 + Duration::from_secs(3600)));
+        assert!(l.since.is_none() && !l.gave_up(t0 + Duration::from_secs(3600)));
     }
 
     #[test]

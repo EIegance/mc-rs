@@ -728,7 +728,7 @@ mod tests {
     fn deferred_frees_come_due_when_the_frames_in_flight_are_done() {
         // frames in flight 2: the frame begun as number n finds the frames up to n - 2 complete
         let mut g = Grave { in_flight: 2, ..Grave::default() };
-        let mut begin = |g: &mut Grave| {
+        let begin = |g: &mut Grave| {
             g.begun += 1;
             g.done = g.done.max(g.begun.saturating_sub(g.in_flight));
             Device::take_due(g).len()
