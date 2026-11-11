@@ -323,8 +323,9 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
-    // the look lane (LK-2): x the terrain's mip levels, the rest spare for the next slices
-    for v in [p.mip_levels as f32, 0.0, 0.0, 0.0] {
+    // the look lane (LK-2): x the terrain's mip levels, y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
+    let k = look_knobs();
+    for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     for px in p.lightmap.iter() {
@@ -335,6 +336,15 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
+fn look_knobs() -> [f32; 3] {
+    static K: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let get = |n: &str, d: f32| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS)]
+    })
 }
 
 /// Sets the bit of chunk (cx, cz) in a mask whose window starts at `window`; chunks outside the window are ignored.

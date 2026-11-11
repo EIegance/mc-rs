@@ -23,7 +23,7 @@ struct Frame {
     camf: vec4<f32>,
     // the cover window: the lowest chunk x and z, the edge in chunks, the ring flag
     win: vec4<i32>,
-    // LK-2: x the terrain's mip levels (0 = vanilla point sampling), the rest spare
+    // LK-2: x the terrain's mip levels (0 = vanilla point sampling), y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias
     look: vec4<f32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
@@ -52,12 +52,9 @@ struct Pc {
 @group(0) @binding(6) var s_point: sampler;
 @group(0) @binding(7) var s_tri: sampler;
 
-const TIER_A_RATE: f32 = 2.0;
-const BIAS: f32 = 0.5;
 const NOISE_P0: f32 = 3.0;
 const NOISE_P1: f32 = 1.5;
 const NOISE_CELL_PX: f32 = 2.0;
-const NOISE_I: f32 = 1.0;
 
 var<immediate> pc: Pc;
 
@@ -319,10 +316,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let g_min = min(length(dx), length(dy));
         let rate = g * edge_texels;
         let mips = frame.look.x >= 0.5;
-        if (rate <= TIER_A_RATE && !mips) {
+        if (rate <= frame.look.z && !mips) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
         } else {
-            let bias = select(BIAS, 1.0, mips);
+            let bias = select(frame.look.w, 1.0, mips);
             col = textureSampleGrad(tile_tex, s_tri, uvw, layer, gx * bias, gy * bias);
             // the coverage of a cut-out tile is a fraction here: the half of it is the test
             if (cut_out) {
@@ -343,7 +340,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let t = kf - k0;
             let k = u32(k0);
             let d = mix(noise_delta(blk, in.face, k, layer, lg, mean), noise_delta(blk, in.face, k + 1u, layer, lg, mean), t) / sqrt(t * t + (1.0 - t) * (1.0 - t));
-            col = vec4<f32>(clamp(mix(col.rgb, mean + NOISE_I * d, wc), vec3<f32>(0.0), vec3<f32>(1.0)), col.a);
+            col = vec4<f32>(clamp(mix(col.rgb, mean + frame.look.y * d, wc), vec3<f32>(0.0), vec3<f32>(1.0)), col.a);
         }
     }
     if (kind != 0u) {

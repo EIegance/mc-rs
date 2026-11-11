@@ -30,8 +30,13 @@ pub fn levels_of(edge: u32) -> u32 {
     edge.max(1).ilog2() + 1
 }
 
-/// The anisotropy of the filtered sampler (capped by the device).
+/// The anisotropy of the filtered sampler (capped by the device; `MC_LOD_ANISO` overrides it for measurements).
 pub const ANISOTROPY: f32 = 4.0;
+/// The look's start values (the shader reads them from the frame's look lane): the noise intensity, the point tier's limit in texels a pixel, the gradient
+/// bias of the filtered tier (0.5: one level sharper than the footprint says).
+pub const NOISE_INTENSITY: f32 = 1.0;
+pub const TIER_A_RATE: f32 = 2.0;
+pub const GRAD_BIAS: f32 = 0.5;
 
 pub struct TileArray {
     device: Arc<Device>,
@@ -207,7 +212,8 @@ pub fn make_samplers(device: &Arc<Device>) -> Result<(vk::Sampler, vk::Sampler),
         .max_lod(vk::LOD_CLAMP_NONE);
     let point = unsafe { device.raw().create_sampler(&base.mag_filter(vk::Filter::NEAREST).min_filter(vk::Filter::NEAREST).mipmap_mode(vk::SamplerMipmapMode::NEAREST), None) }.ctx("vkCreateSampler")?;
     let mut tri = base.mag_filter(vk::Filter::LINEAR).min_filter(vk::Filter::LINEAR).mipmap_mode(vk::SamplerMipmapMode::LINEAR);
-    let aniso = ANISOTROPY.min(device.max_anisotropy());
+    let want = std::env::var("MC_LOD_ANISO").ok().and_then(|v| v.parse().ok()).unwrap_or(ANISOTROPY);
+    let aniso = f32::min(want, device.max_anisotropy());
     if aniso > 1.0 {
         tri = tri.anisotropy_enable(true).max_anisotropy(aniso);
     }
