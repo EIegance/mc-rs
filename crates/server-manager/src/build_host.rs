@@ -1,7 +1,7 @@
 //! INST-2: the HTTP host of the published builds (plain HTTP/1.1, std only, one thread per connection).
 //!
 //! Routes (GET and HEAD): `/manifest.json`, `/manifest.sig`, `/files/<sha256>` (Content-Length, single `Range` -> 206 for resume, as
-//! `mc_update::suite_update` expects), `/setup.exe` (INST-4's web setup; 404 until one is in the store), `/` (a line of text). Everything else
+//! `mc_update::suite_update` expects), `/setup.exe` (INST-4's web setup; 404 until one is in the store, and while the current signed manifest does not name exactly that file), `/` (a line of text). Everything else
 //! is 404. Nothing outside the store is reachable: a file name is only ever a 64-digit lowercase hex string looked up in the blob folder, the
 //! path is never percent-decoded and never joined to a directory. No access key (user decision 2026-10-31). The host runs without any game server.
 
@@ -19,6 +19,26 @@ const MAX_CONNECTIONS: usize = 64;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEAD: usize = 8192;
+/// The whole request head (line and headers) must arrive within this, however slowly it trickles in: a client sending one byte per 9 seconds kept
+/// a slot for hours (update audit 2026-11-11, finding 12; the per-read timeout alone never fires).
+const HEAD_DEADLINE: Duration = Duration::from_secs(15);
+
+/// A reader of the stream that fails with `TimedOut` once `deadline` has passed, and never waits longer than [`READ_TIMEOUT`] for one read.
+struct DeadlineReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the request head took too long"));
+        }
+        self.stream.set_read_timeout(Some(left.min(READ_TIMEOUT)))?;
+        self.stream.read(buf)
+    }
+}
 
 /// What the status line shows.
 #[derive(Default)]
@@ -108,7 +128,11 @@ enum Parsed {
 }
 
 fn read_request(stream: &TcpStream) -> std::io::Result<Parsed> {
-    let mut r = BufReader::new(stream.take(MAX_HEAD as u64));
+    read_request_within(stream, HEAD_DEADLINE)
+}
+
+fn read_request_within(stream: &TcpStream, within: Duration) -> std::io::Result<Parsed> {
+    let mut r = BufReader::new(DeadlineReader { stream, deadline: Instant::now() + within }.take(MAX_HEAD as u64));
     let mut line = String::new();
     if r.read_line(&mut line)? == 0 {
         return Ok(Parsed::Bad(400));
@@ -465,10 +489,24 @@ mod tests {
         assert_eq!(get(h.port(), "/manifest.sig", "").0, 404);
         assert_eq!(get(h.port(), "/setup.exe", "").0, 404, "no setup yet");
         assert_eq!(get(h.port(), "/", "").0, 200);
+        // a setup.exe dropped in the store without a published manifest naming it is not served
         std::fs::create_dir_all(empty.root()).unwrap();
         std::fs::write(empty.root().join("setup.exe"), b"MZsetup").unwrap();
+        assert_eq!(get(h.port(), "/setup.exe", "").0, 404, "unsigned, unnamed: never served");
+        // published with a manifest that names it: served
+        let mut m = manifest_for("1.0", &[("a", b"one")]);
+        m.created = "2026-10-31T10:00:00Z".into();
+        m.setup_sha256 = hex(&sha256(b"MZsetup"));
+        let src = t.path().join("src-setup");
+        write_host_dir(&src, &SEED, &m, &[("a", b"one")]);
+        std::fs::write(src.join("setup.exe"), b"MZsetup").unwrap();
+        empty.publish(&src, Some(&key()), &mut |_, _| {}).unwrap();
         let (st, _, body) = get(h.port(), "/setup.exe", "");
         assert_eq!((st, body.as_slice()), (200, &b"MZsetup"[..]));
+        // swapped afterwards in the store: not served any more
+        std::fs::write(empty.root().join("setup.exe"), b"MZevil").unwrap();
+        assert_eq!(get(h.port(), "/setup.exe", "").0, 404);
+        std::fs::write(empty.root().join("setup.exe"), b"MZsetup").unwrap();
         assert_eq!(get(h.port(), "/setup.exe", "Range: bytes=2-\r\n").2, b"setup");
     }
 
@@ -673,5 +711,37 @@ mod tests {
         let r = suite_update::update(&inst2, &base, &v, Some(&key), &[], &cancel, &mut |_| {}).unwrap();
         assert_eq!(std::fs::read(inst2.join("keep.dat")).unwrap(), big);
         assert_eq!(r.bytes_downloaded, (13 + 8 + big.len() - 100_000) as u64, "the first 100000 bytes were not downloaded again");
+    }
+
+    #[test]
+    fn a_request_head_that_trickles_in_is_cut_off_at_the_deadline() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let slow = std::thread::spawn(move || {
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            // one byte every 100 ms: each read arrives well inside the per-read timeout, so only the total deadline can stop it
+            for b in b"GET /manifest.json HTTP/1.1\r\nX-Slow: ".iter().cycle().take(200) {
+                if c.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (s, _) = l.accept().unwrap();
+        let t = Instant::now();
+        let r = read_request_within(&s, Duration::from_millis(600));
+        let took = t.elapsed();
+        assert!(matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::TimedOut), "cut off, not served");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        drop(s);
+        let _ = slow.join();
+        // a normal request is read as before
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p2 = l2.local_addr().unwrap().port();
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", p2)).unwrap();
+        c.write_all(b"GET /setup.exe HTTP/1.1\r\nRange: bytes=2-\r\n\r\n").unwrap();
+        let (s2, _) = l2.accept().unwrap();
+        assert!(matches!(read_request(&s2), Ok(Parsed::Ok(r)) if r.path == "/setup.exe" && r.range.as_deref() == Some("bytes=2-")));
     }
 }

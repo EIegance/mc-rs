@@ -49,6 +49,20 @@ pub struct Published {
     pub new_bytes: u64,
     /// Versions removed to keep [`KEEP`].
     pub pruned: Vec<String>,
+    /// What happened to the web setup (`setup.exe` in the suite folder): see [`SetupState`].
+    pub setup: SetupState,
+}
+
+/// The web setup at a publish (update audit 2026-11-11, finding 3: `/setup.exe` was served without any check, and it is the root of trust of a new
+/// install). It is published only when the SIGNED manifest names it (`setup_sha256`) and the file matches; the stored copy of an older version is
+/// removed otherwise, so the host never serves a `setup.exe` the current signed manifest does not vouch for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupState {
+    /// The suite folder has no `setup.exe`; the stored one (if any) is kept only when it still matches the manifest.
+    None,
+    Published,
+    /// `setup.exe` is there but the signed manifest names no setup or another one: not published, the stored copy was removed.
+    Refused(String),
 }
 
 #[derive(Clone, Debug)]
@@ -186,9 +200,17 @@ impl Store {
     }
 
     /// `setup.exe` of INST-4, when there is one.
+    ///
+    /// Served only when the CURRENT signed manifest names exactly this file (`setup_sha256`): a swapped or stale file in the store is never sent.
     pub fn setup_path(&self) -> Option<PathBuf> {
         let p = self.root.join(SETUP_FILE);
-        p.is_file().then_some(p)
+        if !p.is_file() {
+            return None;
+        }
+        // (the store's own files: the signature was checked when the version was published)
+        let (m, _) = self.current_manifest()?;
+        let manifest: suite::SuiteManifest = serde_json::from_slice(&m).ok()?;
+        suite::setup_file_matches(&manifest, &p).then_some(p)
     }
 
     pub fn current_name(&self) -> Option<String> {
@@ -281,16 +303,33 @@ impl Store {
         fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
         self.set_current(&name)?;
         // INST-4: the web setup package_personal.py leaves in the suite folder is what `/setup.exe` serves (best effort, via a .part + rename)
+        // (verified against the SIGNED manifest first; a stored setup of an older version that this manifest does not name is removed)
         let setup = src.join(SETUP_FILE);
+        let mut setup_state = SetupState::None;
         if setup.is_file() {
-            let part = self.root.join("setup.exe.part");
-            if fs::copy(&setup, &part).is_ok() {
-                let _ = fs::rename(&part, self.root.join(SETUP_FILE));
+            if suite::setup_file_matches(m, &setup) {
+                let part = self.root.join("setup.exe.part");
+                if fs::copy(&setup, &part).is_ok() && suite::setup_file_matches(m, &part) {
+                    let _ = fs::rename(&part, self.root.join(SETUP_FILE));
+                    setup_state = SetupState::Published;
+                } else {
+                    setup_state = SetupState::Refused("setup.exe could not be copied intact".into());
+                    let _ = fs::remove_file(self.root.join(SETUP_FILE));
+                }
+                let _ = fs::remove_file(&part);
+            } else {
+                let why = if m.setup_sha256.is_empty() { "the signed manifest names no setup" } else { "setup.exe is not the one the signed manifest names" };
+                setup_state = SetupState::Refused(why.into());
+                let _ = fs::remove_file(self.root.join(SETUP_FILE));
             }
-            let _ = fs::remove_file(&part);
+        } else if !m.setup_sha256.is_empty() || self.root.join(SETUP_FILE).is_file() {
+            // (no setup in this folder: a stored one stays only when it is the one this manifest names)
+            if !suite::setup_file_matches(m, &self.root.join(SETUP_FILE)) {
+                let _ = fs::remove_file(self.root.join(SETUP_FILE));
+            }
         }
         let pruned = self.prune();
-        Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned })
+        Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned, setup: setup_state })
     }
 
     /// Keeps the current version and the newest others up to [`KEEP`]; deletes the rest and every blob no kept version lists.
@@ -551,12 +590,60 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(&t.path().join("app"));
         let src = make_src(t.path(), "suite-1-x", "1", "2026-10-31T10:00:00Z", &[("a.exe", b"aaa")]);
-        publish(&s, &src).unwrap();
+        assert_eq!(publish(&s, &src).unwrap().setup, SetupState::None);
         assert!(s.setup_path().is_none(), "no setup.exe in the suite folder, none in the store");
-        fs::write(src.join("setup.exe"), b"MZ web setup").unwrap();
-        publish(&s, &src).unwrap();
+        // the SIGNED manifest names the setup: it is published and served
+        let src2 = make_src_with_setup(t.path(), "suite-2-x", "2", "2026-10-31T11:00:00Z", Some(b"MZ web setup"), b"MZ web setup");
+        assert_eq!(publish(&s, &src2).unwrap().setup, SetupState::Published);
         assert_eq!(fs::read(s.setup_path().unwrap()).unwrap(), b"MZ web setup");
         assert!(!s.root.join("setup.exe.part").exists());
+    }
+
+    /// A suite folder of one file whose manifest names `named` as its setup and whose folder holds `file` as setup.exe.
+    fn make_src_with_setup(dir: &Path, name: &str, version: &str, created: &str, named: Option<&[u8]>, file: &[u8]) -> PathBuf {
+        let mut m = manifest_for(version, &[("a.exe", b"aaa")]);
+        m.created = created.into();
+        if let Some(n) = named {
+            m.setup_sha256 = mc_update::sha::hex(&mc_update::sha::sha256(n));
+        }
+        let d = dir.join(name);
+        write_host_dir(&d, &SEED, &m, &[("a.exe", b"aaa")]);
+        fs::write(d.join("setup.exe"), file).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_setup_the_signed_manifest_does_not_name_is_never_published_or_served() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        // (update audit 2026-11-11, finding 3) a swapped setup.exe in the suite folder
+        let swapped = make_src_with_setup(t.path(), "s1", "1", "2026-10-31T10:00:00Z", Some(b"MZ good setup"), b"MZ EVIL setup");
+        let p = publish(&s, &swapped).unwrap();
+        assert!(matches!(p.setup, SetupState::Refused(ref w) if w.contains("not the one")), "{:?}", p.setup);
+        assert!(s.setup_path().is_none());
+        // a manifest that names no setup at all
+        let unnamed = make_src_with_setup(t.path(), "s2", "2", "2026-10-31T11:00:00Z", None, b"MZ some setup");
+        assert!(matches!(publish(&s, &unnamed).unwrap().setup, SetupState::Refused(ref w) if w.contains("names no setup")));
+        assert!(s.setup_path().is_none());
+        // a good one is published; a later version whose setup is refused removes the stored (older) setup
+        let good = make_src_with_setup(t.path(), "s3", "3", "2026-10-31T12:00:00Z", Some(b"MZ good setup"), b"MZ good setup");
+        assert_eq!(publish(&s, &good).unwrap().setup, SetupState::Published);
+        assert!(s.setup_path().is_some());
+        let bad = make_src_with_setup(t.path(), "s4", "4", "2026-10-31T13:00:00Z", Some(b"MZ newer setup"), b"MZ EVIL");
+        assert!(matches!(publish(&s, &bad).unwrap().setup, SetupState::Refused(_)));
+        assert!(s.setup_path().is_none() && !s.root.join("setup.exe").exists(), "a stale setup is not served for the new version");
+        // a good version without setup.exe in its folder: the stored one is kept only if it is the one the manifest names
+        let good5 = make_src_with_setup(t.path(), "s5", "5", "2026-10-31T14:00:00Z", Some(b"MZ good setup"), b"MZ good setup");
+        publish(&s, &good5).unwrap();
+        assert!(s.setup_path().is_some());
+        fs::remove_file(good5.join("setup.exe")).unwrap();
+        let mut m6 = manifest_for("6", &[("a.exe", b"aaa")]);
+        m6.created = "2026-10-31T15:00:00Z".into();
+        m6.setup_sha256 = mc_update::sha::hex(&mc_update::sha::sha256(b"MZ other"));
+        let d6 = t.path().join("s6");
+        write_host_dir(&d6, &SEED, &m6, &[("a.exe", b"aaa")]);
+        assert_eq!(publish(&s, &d6).unwrap().setup, SetupState::None);
+        assert!(s.setup_path().is_none(), "the stored setup is not the one version 6 names");
     }
 
     #[test]

@@ -218,16 +218,17 @@ def main(argv):
         z.writestr("MC-RS/README.txt", readme.replace("\n", "\r\n"))
         z.writestr("MC-RS/VERSION", f"version {version}\ncommit {rev}\n")
     print(f"[personal] {out} ({out.stat().st_size // (1 << 20)} MB) - personal use only, do not share")
+    # INST-4: the web setup is the mc-installer.exe (a newer copy from a side target dir wins, like the programs above); its hash goes into the SIGNED
+    # suite manifest (update audit 2026-11-11: /setup.exe is served over plain http, so the host publishes only a setup the manifest names)
+    setup_exe = rel / "mc-installer.exe"
+    alt = ROOT / "target" / "pkg" / profile / "mc-installer.exe"
+    if not cross and alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
+        setup_exe = alt
     # INST-1: the same files as dist/suite-<version>-<commit8>/ (signed manifest.json + manifest.sig + files/<sha256>): what the Server Manager serves
-    suite_dir, suite_problem = update_sign.package_suite(ROOT / "dist", out, version, rev, notes=a.highlights, label="personal")
+    suite_dir, suite_problem = update_sign.package_suite(ROOT / "dist", out, version, rev, notes=a.highlights, label="personal", setup_exe=setup_exe)
     # INST-4: the offline installer (the setup exe + the suite folder) and the web setup
     installer_problem = None
     if suite_dir is not None:
-        # (a newer copy from a side target dir wins, like the programs above)
-        setup_exe = rel / "mc-installer.exe"
-        alt = ROOT / "target" / "pkg" / profile / "mc-installer.exe"
-        if not cross and alt.is_file() and (not setup_exe.is_file() or alt.stat().st_mtime > setup_exe.stat().st_mtime):
-            setup_exe = alt
         _, _, installer_problem = make_installer.package_installers(setup_exe, suite_dir, version, ROOT / "dist")
     if a.no_bump:
         print(f"[personal] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
