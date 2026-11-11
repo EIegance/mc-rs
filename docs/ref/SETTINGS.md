@@ -199,7 +199,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
 | `command_suggestions` | Command Suggestions | `on` | on / off | - | Live | - | Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla (a server with it off ignores it). |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
 | `craft_shift_into_inv_grid` | Shift-Click to 2x2 Grid | `off` | on / off | - | Live | - | Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
