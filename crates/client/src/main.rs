@@ -1339,11 +1339,7 @@ impl App {
                 self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
             }
             Action::QuitWorld => {
-                sound::world_changed();
-                if let Some(c) = self.ctx.as_ref() {
-                    c.stats.borrow_mut().store.leave();
-                    crate::inv_sort::store::set_scope(None);
-                }
+                self.end_world_session();
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
                 self.stop_integrated();
@@ -1411,13 +1407,20 @@ impl App {
         self.init_top();
     }
 
-    /// `minecraft.setWorld(null)` for a game that ended by itself.
-    fn leave_world(&mut self) {
+    /// What every way out of a world shares (`leave_world`, "Save and Quit"): sounds stop, the stats record and the sort scope close, and the voice session
+    /// ends with the microphone (it must not stay open on the title screen).
+    fn end_world_session(&mut self) {
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
             crate::inv_sort::store::set_scope(None);
         }
+        voice::end_session();
+    }
+
+    /// `minecraft.setWorld(null)` for a game that ended by itself.
+    fn leave_world(&mut self) {
+        self.end_world_session();
         self.game = None;
         self.stop_integrated();
         if let Some(ctx) = self.ctx.as_mut() {

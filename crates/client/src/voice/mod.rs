@@ -237,6 +237,21 @@ pub fn head_icon(name: &str) -> Option<HeadIcon> {
     state_of(name)
 }
 
+/// Whether the engine (and with it the microphone) should run: for the mic test, or while a voice session of the connection exists.
+fn engine_wanted(s: &Settings, has_session: bool) -> bool {
+    s.enabled && (s.mic_test || has_session)
+}
+
+/// The game connection ended (disconnect, kick, Save and Quit): the voice session is over and the microphone is released at once, not on the next frame
+/// (only the mic test of the Voice screen keeps its engine, it is the player's own request).
+pub fn end_session() {
+    net::reset();
+    if !Settings::current().mic_test {
+        let mut host = engine::HOST.lock().unwrap_or_else(|e| e.into_inner());
+        *host = None;
+    }
+}
+
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
 /// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
 pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
@@ -272,7 +287,7 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
         net::sync_state(!s.enabled);
     }
     // (the engine runs for the mic test, or while the server of the game connection has a voice session for this client)
-    let want = s.enabled && (s.mic_test || net::has_session());
+    let want = engine_wanted(&s, net::has_session());
     let mut host = engine::HOST.lock().unwrap();
     if !want {
         if host.is_some() {
