@@ -92,6 +92,34 @@ pub struct Culler<'a> {
     pub shape_of: &'a dyn Fn(u64) -> Option<Aabb>,
 }
 
+/// ITEM-FRAME-CULL: the box the frustum test uses for an entity. Vanilla tests the entity's collision box, which for an item frame
+/// (9 sixteenths, `HangingEntity.width_px`) is smaller than what its renderer draws: the 12-sixteenth frame boards, a map sheet or a 3D block
+/// reach out of it, so a frame near the screen edge vanished while part of it was still in view. The frame is tested by the block cell it is
+/// drawn in (`ItemFrameRenderer`: the block it hangs on moved one step out) instead: 0.6 round the cell's middle across the wall (the item is
+/// at most 0.55 wide), and from the wall's plane out 0.4 (the boards are a sixteenth thick, the item sits 0.05 off the wall and is at most 0.3 deep).
+/// A painting is drawn inside its box (its sections are one sixteenth thick, the box a little more), so its box is used as it is; every other
+/// entity keeps its own box too.
+pub fn view_box(e: &Entity) -> Aabb {
+    if let Entity::Hanging(h) = e {
+        if matches!(h.kind, HangingKind::ItemFrame { .. }) {
+            let dir = (h.dir & 3) as usize;
+            let (dx, dz) = ([0, -1, 0, 1][dir], [1, 0, -1, 0][dir]);
+            let c = [f64::from(h.block_x + dx) + 0.5, f64::from(h.block_y) + 0.5, f64::from(h.block_z + dz) + 0.5];
+            let mut lo = [c[0] - 0.6, c[1] - 0.6, c[2] - 0.6];
+            let mut hi = [c[0] + 0.6, c[1] + 0.6, c[2] + 0.6];
+            // (along the wall's normal: from the wall's plane, half a block from the cell's middle towards the block, out 0.4)
+            let (axis, sign) = if dx != 0 { (0, f64::from(dx)) } else { (2, f64::from(dz)) };
+            let wall = c[axis] - sign * 0.5;
+            let out = wall + sign * 0.4;
+            lo[axis] = wall.min(out) - 0.01;
+            hi[axis] = wall.max(out) + 0.01;
+            let own = h.base.shape;
+            return Aabb::new(lo[0].min(own.min_x), lo[1].min(own.min_y), lo[2].min(own.min_z), hi[0].max(own.max_x), hi[1].max(own.max_y), hi[2].max(own.max_z));
+        }
+    }
+    e.base().shape
+}
+
 impl Culler<'_> {
     fn visible(&self, s: &Aabb) -> bool {
         self.frustum.is_visible(self.cam, [s.min_x, s.min_y, s.min_z], [s.max_x, s.max_y, s.max_z])
@@ -101,7 +129,7 @@ impl Culler<'_> {
         let b = e.base();
         let (dx, dy, dz) = (b.x - self.cam.0, b.y - self.cam.1, b.z - self.cam.2);
         let mut drawn = should_render(e, dx * dx + dy * dy + dz * dz, self.remote, self.factor)
-            && (ignores_frustum(e) || self.visible(&b.shape) || (self.own_id.is_some() && b.rider == self.own_id));
+            && (ignores_frustum(e) || self.visible(&view_box(e)) || (self.own_id.is_some() && b.rider == self.own_id));
         if !drawn {
             // a leashed mob is drawn when the entity it is tied to is in view (its holder's own distance does not count)
             let holder = match e {
@@ -210,6 +238,61 @@ mod tests {
         near(limit(&frame, false, 1.0), 1024.0);
         let knot = entity("knot 4 64 4");
         near(limit(&knot, false, 1.0), 32.0);
+    }
+
+    /// ITEM-FRAME-CULL: the test box holds the collision box and the 12-sixteenth boards for every facing, and is not the whole cell deep.
+    #[test]
+    fn a_frame_is_tested_by_the_cell_it_is_drawn_in() {
+        for dir in 0..4 {
+            let e = entity(&format!("itemframe 10 64 10 dir={dir} id=1"));
+            let (b, v) = (e.base().shape, view_box(&e));
+            assert!(v.min_x <= b.min_x && v.min_y <= b.min_y && v.min_z <= b.min_z && v.max_x >= b.max_x && v.max_y >= b.max_y && v.max_z >= b.max_z, "dir {dir}");
+            let (cx, cz) = ((b.min_x + b.max_x) / 2.0, (b.min_z + b.max_z) / 2.0);
+            // dir 0 and 2 face along z (the box is wide in x), dir 1 and 3 along x
+            if dir % 2 == 0 {
+                assert!(v.min_x <= cx - 0.375 && v.max_x >= cx + 0.375 && v.max_z - v.min_z < 0.5, "dir {dir}: {v:?}");
+            } else {
+                assert!(v.min_z <= cz - 0.375 && v.max_z >= cz + 0.375 && v.max_x - v.min_x < 0.5, "dir {dir}: {v:?}");
+            }
+            assert!(v.min_y <= b.min_y - 0.05 && v.max_y >= b.max_y + 0.05, "dir {dir}");
+        }
+        // a painting and a mob keep their own box
+        for line in ["painting 4 64 4 dir=2 motive=Kebab", "pig 0 64 0"] {
+            let e = entity(line);
+            assert_eq!(view_box(&e), e.base().shape, "{line}");
+        }
+    }
+
+    /// ITEM-FRAME-CULL: a camera turning past a wall of frames: a frame is never dropped while its box is in view, and is kept longer
+    /// (while its boards still show) at the screen edge; and the frames on the far side of the edge are not drawn at all.
+    #[test]
+    fn a_frame_at_the_screen_edge_is_drawn_while_its_boards_show() {
+        let fr = frustum();
+        let is_loaded = |_: i32, _: i32| true;
+        let shape_of = |_: u64| None;
+        // the wall block (10, 64, 10) with the frame in front of it on the camera's side (dir 2 faces -z)
+        let e = entity("itemframe 10 64 10 dir=2 id=1");
+        let (own, v) = (e.base().shape, view_box(&e));
+        let (mut by_box_only, mut by_view_box, mut never) = (0, 0, 0);
+        // the camera slides along x past the frame, looking down -z (the frame is 10 ahead of it in z at best)
+        let mut cx = -20.0f64;
+        while cx < 40.0 {
+            let cam = (cx, 64.0, 20.0);
+            let cull = Culler { cam, frustum: &fr, factor: 1.0, remote: false, own_id: None, loaded: &is_loaded, shape_of: &shape_of };
+            let in_box = fr.is_visible(cam, [own.min_x, own.min_y, own.min_z], [own.max_x, own.max_y, own.max_z]);
+            let in_cell = fr.is_visible(cam, [v.min_x, v.min_y, v.min_z], [v.max_x, v.max_y, v.max_z]);
+            let drawn = cull.is_drawn(&e);
+            assert_eq!(drawn, in_cell, "cam x {cx}");
+            // never dropped while its collision box shows
+            assert!(!in_box || drawn, "cam x {cx}");
+            by_box_only += (in_box && !drawn) as i32;
+            by_view_box += (drawn && !in_box) as i32;
+            never += (!drawn && !in_box) as i32;
+            cx += 0.002;
+        }
+        assert_eq!(by_box_only, 0);
+        assert!(by_view_box > 0, "the boards outside the collision box keep the frame drawn at the edge");
+        assert!(never > 0);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Dynamic lights of the native terrain (GFXFIX-3, **not vanilla**; `docs/research/LOWEND_GFXFIX_SPEC.md`). The client hands over up to [`MAX_LIGHTS`] point
 //! lights (a world position and a level in the lightmap's 0..15 units) per frame; the terrain vertex shader raises a vertex's block light to
-//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the vertex's section. No remeshing: the sections' vertices
-//! and the meshes are untouched.
+//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the fragment's section. No remeshing: the sections' vertices
+//! and the meshes are untouched. ILLUM-EDGES: the level is worked out **per pixel** in the fragment shader (the vertex shader hands over the camera-relative
+//! position and the section's mask word); per vertex, the nonlinear level (the cone's soft edge, the max with the vertices' own light) was interpolated over the
+//! two triangles of a face and its edges looked triangular in motion.
 //!
 //! - The uniform block of every pass holds the lights camera-relative (`pack`) and their count; a count of 0 leaves the shader's output as it was.
 //! - A per-table-slot mask word (`terrain.wgsl` binding 7, one bit per light) says which lights touch the section in that slot ([`DynLights::touched_sections`]
@@ -128,7 +130,8 @@ impl DynLights {
         out
     }
 
-    /// The sections (chunk coordinates) whose box the sphere of light `i` touches, at most 27.
+    /// The sections (chunk coordinates) light `i` can light: the sections its glow sphere (radius = level) touches and, for a cone, those the cone meets
+    /// ([`cone_meets_box`], a sphere round the section against the cone). A point light touches at most 27; a cone far fewer than its reach sphere's.
     pub fn touched_sections(&self, i: usize) -> Vec<(i32, i32, i32)> {
         let l = &self.lights[i];
         let r = f64::from(l.radius());
@@ -140,7 +143,7 @@ impl DynLights {
         for x in x0..=x1 {
             for y in y0..=y1 {
                 for z in z0..=z1 {
-                    if sphere_touches_box(l.pos, r, [x * 16, y * 16, z * 16]) {
+                    if light_touches_box(l, [x * 16, y * 16, z * 16]) {
                         out.push((x, y, z));
                     }
                 }
@@ -149,13 +152,13 @@ impl DynLights {
         out
     }
 
-    /// The mask word of the section with chunk coordinates `key`: bit `i` when the sphere of light `i` touches its box (brute force; the renderer
+    /// The mask word of the section with chunk coordinates `key`: bit `i` when light `i` can light it (brute force; the renderer
     /// builds the words from [`DynLights::touched_sections`] instead).
     pub fn section_mask(&self, key: (i32, i32, i32)) -> u32 {
         let origin = [key.0.wrapping_mul(16), key.1.wrapping_mul(16), key.2.wrapping_mul(16)];
         let mut m = 0;
         for (i, l) in self.lights.iter().enumerate() {
-            if sphere_touches_box(l.pos, f64::from(l.radius()), origin) {
+            if light_touches_box(l, origin) {
                 m |= 1 << i;
             }
         }
@@ -182,8 +185,34 @@ pub fn sphere_touches_box(c: [f64; 3], r: f64, origin: [i32; 3]) -> bool {
     d2 < r * r
 }
 
+/// Whether light `l` can light anything in the 16-block box at `origin`: its glow sphere (radius = level) touches it, or its cone meets it.
+pub fn light_touches_box(l: &DynLight, origin: [i32; 3]) -> bool {
+    sphere_touches_box(l.pos, f64::from(l.level), origin) || l.cone.is_some_and(|c| cone_meets_box(l.pos, c, origin))
+}
+
+/// Whether the cone (apex `apex`, the axis and reach of `c`, lit up to [`COS_OUTER`] off the axis) may light the box at `origin`. Conservative: it tests the
+/// sphere round the box (radius 8 * sqrt 3) against the cone: the sphere's centre is within the reach plus the radius, and the angle of the centre off the
+/// axis is within the cone's half angle plus the angle the sphere covers as seen from the apex (or the apex is inside the sphere).
+pub fn cone_meets_box(apex: [f64; 3], c: Cone, origin: [i32; 3]) -> bool {
+    const RADIUS: f64 = 13.856_406_460_551_018; // 8 * sqrt(3)
+    let centre = [f64::from(origin[0]) + 8.0, f64::from(origin[1]) + 8.0, f64::from(origin[2]) + 8.0];
+    let v = [centre[0] - apex[0], centre[1] - apex[1], centre[2] - apex[2]];
+    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if d <= RADIUS {
+        return true;
+    }
+    if d - RADIUS >= f64::from(c.reach) {
+        return false;
+    }
+    let cos = ((v[0] * f64::from(c.dir[0]) + v[1] * f64::from(c.dir[1]) + v[2] * f64::from(c.dir[2])) / d).clamp(-1.0, 1.0);
+    let half = f64::from(COS_OUTER).acos();
+    let covered = (RADIUS / d).asin();
+    cos.acos() < half + covered
+}
+
 /// The shader's dynamic level at a camera-relative point for the lights in `packed` that the `mask` has: `max over i of (level_i - distance_i)`, clamped at 0
-/// (the vertex shader multiplies it by 16 and raises the block light to it). The distance is euclidean, with no occlusion.
+/// (the fragment shader multiplies it by 16 and raises the block light to it). The distance is euclidean, with no occlusion. (At exactly the light's own place
+/// the shader's cone test, which avoids a division there, gives the glow where this has the cone's peak: one point.)
 pub fn shader_level(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], mask: u32) -> f32 {
     shader_level_cones(rel, packed, &[[0f32; 4]; MAX_LIGHTS], mask)
 }
@@ -314,7 +343,53 @@ mod tests {
         }
         brute.sort_unstable();
         assert_eq!(walked, brute);
-        assert!(walked.len() > 27);
+        // (a cone meets fewer sections than its reach sphere does: this one points along +z and covers 32 degrees)
+        let sphere = sections_of_sphere(c.lights()[0].pos, 28.0);
+        assert!(walked.len() < sphere, "{} cone sections against {sphere} in the reach sphere", walked.len());
+    }
+
+    /// How many sections the sphere of radius `r` about `c` touches.
+    fn sections_of_sphere(c: [f64; 3], r: f64) -> usize {
+        let mut n = 0;
+        for x in -12..=12 {
+            for y in -6..=12 {
+                for z in -12..=12 {
+                    n += usize::from(sphere_touches_box(c, r, [x * 16, y * 16, z * 16]));
+                }
+            }
+        }
+        n
+    }
+
+    /// A cone's section mask holds every place the shader lights (the cone's own level above 0), and far fewer sections than the sphere of its reach.
+    #[test]
+    fn a_cones_mask_holds_every_section_it_lights() {
+        let dirs = [[0.0f32, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.6, 0.3, -0.74], [-0.5, 0.7, 0.5]];
+        for dir in dirs {
+            for (x, y, z) in [(8.0, 70.0, 8.0), (-3.7, 12.2, 40.1), (15.99, 64.0, 0.01)] {
+                let l = DynLights::new(&[cone_light(x, y, z, 6.0, dir, 28.0)]);
+                let (packed, cones) = (l.pack((0.0, 0.0, 0.0)), l.pack_cones());
+                let mut lit_sections = std::collections::HashSet::new();
+                let mut n = 0;
+                for ix in -30..=30 {
+                    for iy in -30..=30 {
+                        for iz in -30..=30 {
+                            let p = [x + f64::from(ix) * 1.0 + 0.37, y + f64::from(iy) * 1.0 + 0.11, z + f64::from(iz) * 1.0 + 0.53];
+                            let rel = [p[0] as f32, p[1] as f32, p[2] as f32];
+                            if shader_level_cones(rel, &packed, &cones, 1) > 0.0 {
+                                n += 1;
+                                let key = ((p[0].floor() as i32) >> 4, (p[1].floor() as i32) >> 4, (p[2].floor() as i32) >> 4);
+                                assert_eq!(l.section_mask(key) & 1, 1, "a lit point {p:?} in section {key:?} is outside the mask (cone {dir:?} at {x} {y} {z})");
+                                lit_sections.insert(key);
+                            }
+                        }
+                    }
+                }
+                assert!(n > 1000, "the sampling lights something");
+                let sphere_sections = sections_of_sphere([x, y, z], 28.0);
+                assert!(l.touched_sections(0).len() < sphere_sections, "{} against {sphere_sections}", l.touched_sections(0).len());
+            }
+        }
     }
 
     #[test]
