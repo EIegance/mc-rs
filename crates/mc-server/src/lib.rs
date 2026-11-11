@@ -381,6 +381,10 @@ pub struct Net {
     ping_update_time: i32,
     /// Keep the bytes of packets up to this length in the log.
     pub keep_bytes_up_to: usize,
+    /// The buffer a packet is encoded into (kept between sends: one allocation per packet before).
+    pub(crate) send_scratch: Vec<u8>,
+    /// A direct-mapped guess of the index in `players` of a network id (see [`Net::player_index_of`]).
+    pub(crate) player_slot: Vec<(i32, u32)>,
     /// Real sockets: packets go to each player's outbox and are not logged.
     pub net_mode: bool,
     /// Tests that compare no entity packets: any fixed identity hash will do for an entity's attributes.
@@ -618,6 +622,8 @@ impl Net {
             allow_flight: false,
             ping_update_time: 0,
             keep_bytes_up_to: 300,
+            send_scratch: Vec::new(),
+            player_slot: vec![(0, 0); 256],
             net_mode: false,
             eager_flush: None,
             arbitrary_attr_hashes: false,
@@ -837,16 +843,46 @@ impl Net {
     /// `ServerPlayNetworkHandler.sendPacket`: encode and log (the stream a client would read).
     pub fn send(&mut self, player: usize, tick: i32, packet: &dyn Packet) {
         let tick = self.log_tick.unwrap_or(tick);
-        let mut o = Out::new();
+        let mut o = Out { buf: std::mem::take(&mut self.send_scratch) };
+        o.buf.clear();
         packet.write(&mut o).expect("a server packet encodes");
+        let hash = if self.net_mode { 0 } else { fnv(&o.buf) };
+        self.send_encoded(player, tick, packet.id(), &o.buf, hash);
+        self.recycle_scratch(o.buf);
+    }
+
+    /// Keeps the encode buffer for the next packet (one a chunk burst grew large is let go).
+    pub(crate) fn recycle_scratch(&mut self, buf: Vec<u8>) {
+        if buf.capacity() <= 1 << 20 {
+            self.send_scratch = buf;
+        }
+    }
+
+    /// [`Net::send`] of a packet that is already encoded: `bytes` is its body (after the id byte), `hash` is `fnv(bytes)` (read in log
+    /// mode only). The tracker encodes a packet once for all its viewers.
+    pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
+        let tick = self.log_tick.unwrap_or(tick);
         let p = &mut self.players[player];
         if self.net_mode {
-            p.outbox.push(packet.id());
-            p.outbox.extend_from_slice(&o.buf);
+            p.outbox.push(id);
+            p.outbox.extend_from_slice(bytes);
             return;
         }
-        let keep = o.buf.len() <= self.keep_bytes_up_to;
-        p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+        let keep = bytes.len() <= self.keep_bytes_up_to;
+        p.sent.push(Sent { tick, id, len: bytes.len(), hash, bytes: keep.then(|| bytes.to_vec()) });
+    }
+
+    /// The index in `players` of the player with network id `nid`: a guess kept per id is checked against the list (so a login, a leave or any
+    /// reorder only costs the scan it was before), else the first match of a scan.
+    pub(crate) fn player_index_of(&mut self, nid: i32) -> Option<usize> {
+        let slot = (nid as u32 & 255) as usize;
+        let (guess_nid, guess) = self.player_slot[slot];
+        if guess_nid == nid && self.players.get(guess as usize).is_some_and(|q| q.network_id == nid) {
+            return Some(guess as usize);
+        }
+        let i = self.players.iter().position(|q| q.network_id == nid)?;
+        self.player_slot[slot] = (nid, i as u32);
+        Some(i)
     }
 
     /// What the packets sent so far to player `idx` are doing on the wire when the tick is not over: they go to the transport now (see

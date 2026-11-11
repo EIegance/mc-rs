@@ -702,22 +702,32 @@ impl Net {
         self.send_to_viewers(t.players.key_list(), packet);
     }
 
+    /// The packet to each of the viewers `players` (network ids), encoded once.
     fn send_to_viewers(&mut self, players: Vec<i32>, packet: &dyn Packet) {
+        if players.is_empty() {
+            return;
+        }
         let tick = self.ticks;
+        let mut o = mc_net::Out { buf: std::mem::take(&mut self.send_scratch) };
+        o.buf.clear();
+        packet.write(&mut o).expect("a server packet encodes");
+        let id = packet.id();
+        let hash = if self.net_mode { 0 } else { crate::fnv(&o.buf) };
         for p in players {
             // (a viewer that left is still in the set until its body is removed: the packet goes to its closed handler, which
             // still logs it - the departed connection's list)
-            if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
-                self.send(idx, tick, packet);
+            if let Some(idx) = self.player_index_of(p) {
+                self.send_encoded(idx, tick, id, &o.buf, hash);
             } else {
-                self.send_departed(p, tick, packet);
+                self.send_departed(p, tick, id, &o.buf, hash);
             }
         }
+        self.recycle_scratch(o.buf);
     }
 
     /// A packet to the handler of a player that left (it is still a viewer of the trackers it was in until its body is swept): logged
     /// in the departed connection's list as the original's closed handler does.
-    fn send_departed(&mut self, nid: i32, tick: i32, packet: &dyn Packet) {
+    fn send_departed(&mut self, nid: i32, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         let tick = self.log_tick.unwrap_or(tick);
         let net_mode = self.net_mode;
         let keep_up_to = self.keep_bytes_up_to;
@@ -725,10 +735,8 @@ impl Net {
         if net_mode {
             return;
         }
-        let mut o = mc_net::Out::new();
-        packet.write(&mut o).expect("a server packet encodes");
-        let keep = o.buf.len() <= keep_up_to;
-        p.sent.push(crate::Sent { tick, id: packet.id(), len: o.buf.len(), hash: crate::fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+        let keep = bytes.len() <= keep_up_to;
+        p.sent.push(crate::Sent { tick, id, len: bytes.len(), hash, bytes: keep.then(|| bytes.to_vec()) });
     }
 
     /// `ServerWorldEventListener.playSound`: `PlayerManager.sendPacket(x, y, z, range, ...)` to every player within the
@@ -856,7 +864,7 @@ impl Net {
         self.tracker_send_t(t, packet);
         if is_player {
             let tick = self.ticks;
-            if let Some(idx) = self.players.iter().position(|q| q.network_id == nid) {
+            if let Some(idx) = self.player_index_of(nid) {
                 self.send(idx, tick, packet);
             }
         }
@@ -1388,14 +1396,11 @@ impl Net {
         }
         // (a viewer that left - a dead player's body still in the world and moving, found by the PT1 soak - has a closed handler: the
         // original's `updatePlayer` on it changes nothing anybody sees)
-        if !self.players.iter().any(|p| p.network_id == player) {
-            return;
-        }
+        let Some(pidx) = self.player_index_of(player) else { return };
         let (range, lx, lz, eid) = {
             let t = self.tracked_mut(nid);
             (t.range, t.last_x, t.last_z, t.eid)
         };
-        let pidx = self.player_by_network_id(player);
         // SPECTATOR (extension `spectator-mode`): a spectator is never sent to a player who is not one (no spawn packet, no movement, no
         // name tag); a viewer who was told about it before it switched is made to forget it
         if self.spectator_mode && Self::hidden_from(world, eid, self.players[pidx].eid) {
