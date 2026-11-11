@@ -399,6 +399,8 @@ fn main() {
             line.clear();
         }
     });
+    // SAVE-AUDIT 1: Ctrl+C / SIGTERM / console close stop the server like `stop` (everything is saved first)
+    mc_server::shutdown_signal::install();
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
     // `lastWarnTime`: "Can't keep up!" at most once in 15 s, as `MinecraftServer.run` (user 2026-11-08: it spammed the console)
@@ -409,6 +411,10 @@ fn main() {
         let work_started = Instant::now();
         // `MinecraftServer.run`: whatever the tick loop throws is caught here (a panic: a feature that is not ported)
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if mc_server::shutdown_signal::requested() && !host.server.net().stop_requested {
+                eprintln!("Stop signal received: saving and stopping");
+                host.server.net().stop_requested = true;
+            }
             while let Ok(cmd) = rx.try_recv() {
                 if !cmd.is_empty() {
                     // (queued: it runs at the end of the next tick's worlds, as `DedicatedServer.queueCommand` does)
@@ -461,11 +467,13 @@ fn main() {
                 if closed.is_err() {
                     eprintln!("(the players could not be told that the server closed)");
                 }
+                mc_server::shutdown_signal::mark_done();
                 return;
             }
             Ok(false) => {}
             Err(payload) => {
                 host.crash(payload);
+                mc_server::shutdown_signal::mark_done();
                 std::process::exit(1);
             }
         }

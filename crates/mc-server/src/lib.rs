@@ -14,6 +14,7 @@ pub mod deferred;
 pub mod dimension;
 pub mod handler;
 pub mod host;
+pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
 pub mod tracker;
