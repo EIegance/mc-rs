@@ -361,3 +361,45 @@ fn the_budget_caps_what_a_tick_sends_and_the_brake_stops_it() {
     }
     assert_eq!(s.server.net().lod_stats().unwrap().nodes_read, reads, "braked: no new read");
 }
+
+fn queued(s: &mut Stage) -> usize {
+    let idx = s.idx;
+    s.server.net().players[idx].lod.queued_len()
+}
+
+#[test]
+fn a_flood_of_wants_in_one_tick_is_cut_and_asking_again_is_cheap_and_bounded() {
+    let tmp = Temp::new("flood");
+    save_world(&tmp.0, 4);
+    let mut s = stage(&tmp.0, 12, true);
+    hello(&mut s, 12);
+    // let what the Hello started settle: nothing is wanted yet
+    assert_eq!(queued(&mut s), 0);
+    // 40 messages of one new node each in the same tick: only the first MAX_WANTS_PER_TICK count
+    for i in 0..40 {
+        say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, 1000 + i, 0), 0)] });
+    }
+    assert_eq!(queued(&mut s), crate::lod_service::MAX_WANTS_PER_TICK as usize);
+    // the next tick has its own allowance
+    s.server.tick();
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, 5000, 0), 0)] });
+    assert!(queued(&mut s) >= 1);
+    // one message that lists one node 1024 times: one entry (the older one answers it), and the scan of the list is bounded
+    let before = queued(&mut s);
+    s.server.tick();
+    let dup = vec![((0, 7000, 7000), 0); lc::MAX_NODES];
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: dup });
+    assert!(queued(&mut s) <= before + 1, "{} -> {}", before, queued(&mut s));
+}
+
+#[test]
+fn a_node_at_i32_min_is_not_queued() {
+    let tmp = Temp::new("min");
+    save_world(&tmp.0, 4);
+    let mut s = stage(&tmp.0, 12, true);
+    hello(&mut s, 12);
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, i32::MIN, 0), 0), ((0, 0, i32::MIN), 0), ((0, 1 << 20, 0), 0), ((0, -(1 << 20), 0), 0)] });
+    assert_eq!(queued(&mut s), 0, "outside the section key's range");
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, (1 << 20) - 1, -((1 << 20) - 1)), 0)] });
+    assert_eq!(queued(&mut s), 1, "the last node inside is");
+}
