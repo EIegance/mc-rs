@@ -8,7 +8,7 @@ use mc_net::packets::CustomPayload;
 use mc_net::prec_channel as ch;
 
 /// What a player's link keeps for the channel.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct PrecLink {
     /// The client listed `MCRS|Prec` in a `REGISTER`.
     pub registered: bool,
