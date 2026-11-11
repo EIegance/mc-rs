@@ -4987,6 +4987,7 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(key) = event.physical_key else { return };
                 let code = keys::lwjgl_code(key);
                 let Some(ctx) = self.ctx.as_mut() else { return };
+                let was_down = ctx.keys_down.contains(&code);
                 if event.state == ElementState::Pressed {
                     ctx.keys_down.insert(code);
                     // Keyboard.enableRepeatEvents(true) in text screens: repeats go to screens only
@@ -4997,6 +4998,10 @@ impl ApplicationHandler for App {
                     }
                 } else {
                     ctx.keys_down.remove(&code);
+                }
+                // (VOICE: push-to-talk follows the key at once, not at the next frame; an edge only)
+                if was_down != (event.state == ElementState::Pressed) {
+                    voice::key_event(ctx, self.stack.is_empty());
                 }
             }
             WindowEvent::RedrawRequested => self.frame(event_loop),

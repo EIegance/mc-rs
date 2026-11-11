@@ -69,6 +69,12 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// The keys alone (from the window's key event, `voice::key_event`): the game thread sets them at the moment of the key, the engine reads them each pass.
+    pub fn set_keys(&self, key_down: bool, whisper_down: bool) {
+        self.key_down.store(key_down, Ordering::Relaxed);
+        self.whisper_down.store(whisper_down, Ordering::Relaxed);
+    }
+
     pub fn set(&self, s: Settings, key_down: bool, whisper_down: bool, out_gain: f32) {
         *self.settings.lock().unwrap() = s;
         self.key_down.store(key_down, Ordering::Relaxed);

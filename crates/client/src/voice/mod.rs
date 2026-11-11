@@ -240,6 +240,16 @@ pub fn head_icon(name: &str) -> Option<HeadIcon> {
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
 /// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
 pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
+    // (the keys come from `key_event` at the moment of the key; the rest of this (settings, roster, places, the server's state) follows the game at
+    // `SYNC_EVERY` of real time, not once per frame: 800 times a second was 800 clones and locks. A change of `no_screen` is not waited for.)
+    thread_local! {
+        static LAST_SYNC: std::cell::Cell<Option<(std::time::Instant, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    let now = std::time::Instant::now();
+    if !sync_due(LAST_SYNC.get().map(|(t, ns)| (now.saturating_duration_since(t), ns)), no_screen) {
+        return;
+    }
+    LAST_SYNC.set(Some((now, no_screen)));
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         // the mic test never survives a restart: a microphone must not open by itself
@@ -281,14 +291,7 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
         return;
     }
     // (push-to-talk in the world needs no screen open, so typing a V into the chat does not talk; the mic test's screen is open on purpose)
-    let held = |index: usize| {
-        let code = ctx.options.keys[index].code;
-        code != NO_KEY && ctx.keys_down.contains(&code)
-    };
-    let usable = no_screen || s.mic_test;
-    let whisper_down = held(WHISPER_KEY_INDEX) && usable;
-    // (the whisper key opens the microphone as push-to-talk does; with both held the whisper wins)
-    let key_down = (held(KEY_INDEX) || whisper_down) && usable;
+    let (key_down, whisper_down) = ptt_state(ctx, no_screen || s.mic_test);
     if host.is_none() {
         let mixer = crate::sound::with(|e| e.voice_mixer()).flatten();
         *host = Some(engine::Engine::start(s.clone(), mixer));
@@ -302,6 +305,40 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
             e.shared.set_prefs(generation, players::current_table());
         }
     }
+}
+
+/// How often the settings, roster and places are handed to the engine (the real time between two syncs; the key edges do not wait for it).
+const SYNC_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether `frame` does its sync now: the last one (the time since it and its `no_screen`) is older than [`SYNC_EVERY`], or there was none, or
+/// `no_screen` changed (a screen opening closes the push-to-talk gate at once).
+fn sync_due(last: Option<(std::time::Duration, bool)>, no_screen: bool) -> bool {
+    last.is_none_or(|(age, ns)| age >= SYNC_EVERY || ns != no_screen)
+}
+
+/// The push-to-talk key and the whisper key as the engine takes them: `(key_down, whisper_down)`. `usable`: no screen is open (typing a V into
+/// the chat does not talk) or the mic test is on. The whisper key opens the microphone as push-to-talk does; with both held the whisper wins.
+fn ptt_state(ctx: &Ctx, usable: bool) -> (bool, bool) {
+    ptt_from(|index| {
+        let code = ctx.options.keys[index].code;
+        code != NO_KEY && ctx.keys_down.contains(&code)
+    }, usable)
+}
+
+fn ptt_from(held: impl Fn(usize) -> bool, usable: bool) -> (bool, bool) {
+    let whisper_down = held(WHISPER_KEY_INDEX) && usable;
+    ((held(KEY_INDEX) || whisper_down) && usable, whisper_down)
+}
+
+/// From the window's key event, at the moment of the key (not at the next frame, which at 15-30 fps is up to 66 ms later and clips the first
+/// syllable): hands the engine the push-to-talk and whisper state. `no_screen`: no screen is open. Nothing without a running engine (the
+/// frame starts it, and sets the state then).
+pub fn key_event(ctx: &Ctx, no_screen: bool) {
+    let host = engine::HOST.lock().unwrap();
+    let Some(e) = host.as_ref() else { return };
+    let usable = no_screen || Settings::current().mic_test;
+    let (key_down, whisper_down) = ptt_state(ctx, usable);
+    e.shared.set_keys(key_down, whisper_down);
 }
 
 /// The speaking indicator of the HUD (`voice_hud`), replacing V2's text lines: a microphone at the bottom left (grey while the gate is closed, green while
@@ -393,6 +430,31 @@ mod tests {
 
     fn words<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn the_sync_follows_real_time_not_frames() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert!(sync_due(None, true));
+        // 800 fps: frames 1 ms apart do no sync
+        assert!(!sync_due(Some((ms(1), true)), true));
+        assert!(!sync_due(Some((ms(49), true)), true));
+        // 15 fps: every frame does
+        assert!(sync_due(Some((ms(66), true)), true));
+        assert!(sync_due(Some((ms(50), true)), true));
+        // a screen opening or closing is not waited for
+        assert!(sync_due(Some((ms(1), true)), false));
+    }
+
+    #[test]
+    fn push_to_talk_and_whisper_open_the_gate_only_without_a_screen() {
+        let held = |down: &'static [usize]| move |i: usize| down.contains(&i);
+        assert_eq!(ptt_from(held(&[KEY_INDEX]), true), (true, false));
+        assert_eq!(ptt_from(held(&[KEY_INDEX]), false), (false, false));
+        assert_eq!(ptt_from(held(&[WHISPER_KEY_INDEX]), true), (true, true));
+        assert_eq!(ptt_from(held(&[KEY_INDEX, WHISPER_KEY_INDEX]), true), (true, true));
+        assert_eq!(ptt_from(held(&[]), true), (false, false));
     }
 
     #[test]
