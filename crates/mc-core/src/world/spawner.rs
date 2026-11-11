@@ -213,7 +213,7 @@ impl World {
         }
         self.spawn_chunks.clear();
         // (the literal 8 of `NaturalSpawner.tick`: the ticking radius 7 plus the edge ring; see `World::simulation_distance`)
-        let r = self.simulation_distance + 1;
+        let r = (self.simulation_distance + 1).min(self.held_view.unwrap_or(i32::MAX));
         let centres: Vec<(i32, i32)> = self.players.iter().map(|&(px, _, pz)| (floor_d(px / 16.0), floor_d(pz / 16.0))).collect();
         let (identity_override, identities) = (&self.spawn_identity_override, &mut self.spawn_identities);
         super::tick::fill_spawn_set(

@@ -596,6 +596,7 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
+        server.limit_ticking_to_view();
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
