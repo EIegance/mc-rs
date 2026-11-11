@@ -29,6 +29,14 @@ impl std::fmt::Display for VkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             VkError::Load(e) => write!(f, "cannot load the Vulkan loader: {e}"),
+            VkError::Vk(what, vk::Result::ERROR_DEVICE_LOST) => write!(
+                f,
+                "{what} failed: the graphics device was lost (a driver reset or crash, a GPU timeout, or the GPU was removed: ERROR_DEVICE_LOST)"
+            ),
+            VkError::Vk(what, vk::Result::ERROR_SURFACE_LOST_KHR) => write!(f, "{what} failed: the window surface was lost and could not be made again"),
+            VkError::Vk(what, vk::Result::TIMEOUT) if what.starts_with("vkWaitForFences") => {
+                write!(f, "{what}: the GPU did not finish its work in {} seconds (a hang)", crate::frame::FENCE_TIMEOUT_NS / 1_000_000_000)
+            }
             VkError::Vk(what, r) => write!(f, "{what} failed: {r}"),
             VkError::NoDevice => write!(f, "no Vulkan device with a graphics queue"),
             VkError::BadDeviceIndex { requested, count } => {
@@ -43,6 +51,24 @@ impl std::fmt::Display for VkError {
     }
 }
 
+impl VkError {
+    /// The GPU or its driver went away (`VK_ERROR_DEVICE_LOST`): nothing of this device can be used again; drawing is over.
+    pub fn is_device_lost(&self) -> bool {
+        matches!(self, VkError::Vk(_, vk::Result::ERROR_DEVICE_LOST))
+    }
+
+    /// The window surface was lost (`VK_ERROR_SURFACE_LOST_KHR`): the renderer makes it and the swapchain again by itself, so this only
+    /// reaches the caller when that failed too.
+    pub fn is_surface_lost(&self) -> bool {
+        matches!(self, VkError::Vk(_, vk::Result::ERROR_SURFACE_LOST_KHR))
+    }
+
+    /// The device cannot go on drawing: it was lost, or a wait for the GPU timed out (a hang). The caller saves what it can and leaves.
+    pub fn is_fatal_for_device(&self) -> bool {
+        self.is_device_lost() || matches!(self, VkError::Vk(what, vk::Result::TIMEOUT) if what.starts_with("vkWaitForFences"))
+    }
+}
+
 impl std::error::Error for VkError {}
 
 /// `vk_try!(call, "vkName")?` style helper: maps a `VkResult` to `VkError::Vk`.
@@ -53,5 +79,24 @@ pub(crate) trait VkCtx<T> {
 impl<T> VkCtx<T> for Result<T, vk::Result> {
     fn ctx(self, what: &'static str) -> Result<T, VkError> {
         self.map_err(|e| VkError::Vk(what, e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_lost_and_surface_lost_are_told_apart_and_say_so() {
+        let lost = VkError::Vk("vkQueueSubmit", vk::Result::ERROR_DEVICE_LOST);
+        assert!(lost.is_device_lost() && lost.is_fatal_for_device() && !lost.is_surface_lost());
+        assert!(lost.to_string().contains("graphics device was lost"));
+        let surf = VkError::Vk("vkQueuePresentKHR", vk::Result::ERROR_SURFACE_LOST_KHR);
+        assert!(surf.is_surface_lost() && !surf.is_device_lost() && !surf.is_fatal_for_device());
+        let hang = VkError::Vk("vkWaitForFences", vk::Result::TIMEOUT);
+        assert!(hang.is_fatal_for_device() && !hang.is_device_lost());
+        assert!(hang.to_string().contains("hang"));
+        assert!(!VkError::Vk("vkAcquireNextImageKHR", vk::Result::TIMEOUT).is_fatal_for_device());
+        assert!(!VkError::NoDevice.is_fatal_for_device());
     }
 }

@@ -246,6 +246,14 @@ impl Inner {
         }
     }
 
+    /// A frame was skipped and all `serial` frames begun are complete: everything retired so far is due (the next frame's begin would
+    /// have collected it).
+    fn idle_collect(&mut self, serial: u64, frames_in_flight: usize) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.collect(serial + frames_in_flight as u64, frames_in_flight);
+        }
+    }
+
     fn begin_frame(&mut self, ctx: FrameCtx) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.collect(ctx.serial, ctx.frames_in_flight);
@@ -884,12 +892,19 @@ impl Emu {
         let Some(pipe) = self.pipe() else { return };
         self.push_or_run(move |i| {
             let Some(r) = i.renderer.upgrade() else { return };
-            let begun = r.lock().unwrap_or_else(|e| e.into_inner()).begin_frame_detached();
+            let (begun, idle) = {
+                let mut r = r.lock().unwrap_or_else(|e| e.into_inner());
+                let begun = r.begin_frame_detached();
+                (begun, r.take_idle_release())
+            };
             match begun {
                 Ok((drawn, ctx)) => {
                     pipe.skipped.store(!drawn, std::sync::atomic::Ordering::Relaxed);
                     if let Some(ctx) = ctx {
                         i.begin_frame(ctx);
+                    }
+                    if let Some((serial, f)) = idle {
+                        i.idle_collect(serial, f);
                     }
                 }
                 Err(e) => pipe.fail(e),
@@ -1184,6 +1199,10 @@ impl FrameClient for Emu {
     fn end_frame(&self) {
         // (threaded: the worker has run the whole frame before the renderer submits it)
         self.lock().end_frame();
+    }
+
+    fn idle(&self, serial: u64, frames_in_flight: usize) {
+        self.lock().idle_collect(serial, frames_in_flight);
     }
 
     fn shutdown(&self) {

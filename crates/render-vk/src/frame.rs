@@ -31,6 +31,57 @@ pub const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 pub const OFFSCREEN_FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 /// How long `begin_frame` waits for a swapchain image before the frame is skipped.
 const ACQUIRE_TIMEOUT_NS: u64 = 500_000_000;
+/// How long a wait for a frame's fence may take: a frame that has not finished by then is a GPU hang (the driver's own reset
+/// normally gives `ERROR_DEVICE_LOST` after 2 s), reported as an error instead of freezing the client.
+pub(crate) const FENCE_TIMEOUT_NS: u64 = 10_000_000_000;
+/// How long a skipped frame waits for the other slots' fences while it frees what is retired (a busy GPU gives up the attempt).
+const IDLE_WAIT_NS: u64 = 200_000_000;
+/// A lost window surface is made again at most this often, and given up on after [`SURFACE_GIVE_UP`] (a display that is switched off or
+/// a remote session that is away comes back by itself; a destroyed window does not).
+const SURFACE_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+const SURFACE_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The window system handles the surface is made from, kept to make it again after `ERROR_SURFACE_LOST_KHR`.
+#[derive(Clone, Copy)]
+struct WindowHandles(RawDisplayHandle, RawWindowHandle);
+
+// SAFETY: the handles are plain ids / pointers of a window that outlives the renderer; they are only passed to `vkCreateSurfaceKHR`.
+unsafe impl Send for WindowHandles {}
+unsafe impl Sync for WindowHandles {}
+
+/// When a lost surface is made again and when that is given up (pure: the renderer asks it with the time).
+#[derive(Default, Debug)]
+struct SurfaceLoss {
+    since: Option<std::time::Instant>,
+    last_try: Option<std::time::Instant>,
+}
+
+impl SurfaceLoss {
+    fn lose(&mut self, now: std::time::Instant) {
+        self.since.get_or_insert(now);
+        self.last_try = None;
+    }
+
+    fn lost(&self) -> bool {
+        self.since.is_some()
+    }
+
+    fn due(&self, now: std::time::Instant) -> bool {
+        self.last_try.is_none_or(|t| now.saturating_duration_since(t) >= SURFACE_RETRY)
+    }
+
+    fn tried(&mut self, now: std::time::Instant) {
+        self.last_try = Some(now);
+    }
+
+    fn recovered(&mut self) {
+        *self = SurfaceLoss::default();
+    }
+
+    fn gave_up(&self, now: std::time::Instant) -> bool {
+        self.since.is_some_and(|t| now.saturating_duration_since(t) >= SURFACE_GIVE_UP)
+    }
+}
 
 /// The clear colour, shared between the GL stub (`glClearColor`) and the renderer. Lock-free: the stub is called from the game thread
 /// only, but the type must be `Sync`.
@@ -88,6 +139,9 @@ pub trait WorldPass: Send + Sync {
     fn record_draws(&self, cmd: vk::CommandBuffer, target: &PassTarget);
     /// The frame was submitted (and presented).
     fn end_frame(&self);
+    /// A frame was skipped (minimised window, no image) and every submitted frame is complete (`submitted` of them): the pass frees what
+    /// it holds back for the frames in flight, as there is no next frame that would.
+    fn idle(&self, _submitted: u64) {}
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +181,8 @@ pub trait FrameClient: Send + Sync {
     fn begin_frame(&self, ctx: &FrameCtx);
     /// The frame ends: the client must have ended its rendering scope when this returns.
     fn end_frame(&self);
+    /// A frame was skipped and every frame begun so far (`serial` of them) is complete: free what is retired for the frames in flight.
+    fn idle(&self, _serial: u64, _frames_in_flight: usize) {}
     /// The renderer is being destroyed (the device is idle): release every Vulkan object and the device reference.
     fn shutdown(&self);
 }
@@ -219,6 +275,15 @@ pub struct Renderer {
     world_pass: Option<Arc<dyn WorldPass>>,
     /// Clears to this colour whatever the GL stub's `glClearColor` says (`MC_VK_CLEAR`: tests that tell the drawn pixels from the clear).
     clear_override: Option<[f32; 4]>,
+    /// The window handles (windowed): the surface is made again from them.
+    handles: Option<WindowHandles>,
+    surface_loss: SurfaceLoss,
+    /// The device was lost (or a fence wait timed out): nothing is submitted any more, every `begin_frame` says so.
+    lost: bool,
+    /// `(serial, frames in flight)` of a skipped frame's idle release the detached caller must hand to the client ([`Renderer::take_idle_release`]).
+    idle_pending: Option<(u64, usize)>,
+    /// `MC_VK_FAKE_SURFACE_LOST=N`: the present of frame N reports a lost surface (a test of the recovery on a real window).
+    fake_surface_lost_at: Option<u64>,
 }
 
 impl Renderer {
@@ -248,6 +313,7 @@ impl Renderer {
         };
         // (on an error from here `Renderer::drop` destroys the surface and what exists)
         let mut me = Renderer::empty(device, Some(surface_fn), surface, size, options);
+        me.handles = Some(WindowHandles(display, window));
         me.init(options)?;
         Ok(me)
     }
@@ -297,6 +363,11 @@ impl Renderer {
             serial: 0,
             world_pass: None,
             clear_override: None,
+            handles: None,
+            surface_loss: SurfaceLoss::default(),
+            lost: false,
+            idle_pending: None,
+            fake_surface_lost_at: std::env::var("MC_VK_FAKE_SURFACE_LOST").ok().and_then(|v| v.parse().ok()),
         }
     }
 
@@ -346,6 +417,8 @@ impl Renderer {
             slot.acquire = unsafe { d.raw().create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.ctx("vkCreateSemaphore")?;
         }
         self.readback_fence = unsafe { d.raw().create_fence(&vk::FenceCreateInfo::default(), None) }.ctx("vkCreateFence")?;
+        // (from here what the passes retire waits for the frames in flight instead of the device)
+        d.grave_start(n);
         if options.gpu_timer && d.timestamp_valid_bits() > 0 {
             self.query_pool = unsafe {
                 d.raw().create_query_pool(
@@ -509,9 +582,10 @@ impl Renderer {
                 for v in sc.views.drain(..) {
                     d.raw().destroy_image_view(v, None);
                 }
-                for s in sc.finished.drain(..) {
-                    d.raw().destroy_semaphore(s, None);
-                }
+            }
+            // (the presentation engine's wait on a present semaphore is not covered by a wait for the device: they go a few frames later)
+            for s in sc.finished.drain(..) {
+                d.retire(move |dev| unsafe { dev.raw().destroy_semaphore(s, None) });
             }
             sc.images.clear();
         }
@@ -528,7 +602,8 @@ impl Renderer {
         let extent = present::choose_extent(caps.current_extent, caps.min_image_extent, caps.max_image_extent, self.window_size);
         // the acquire semaphores are replaced: one may be signalled by an acquire whose frame was dropped
         for slot in &mut self.slots {
-            unsafe { d.raw().destroy_semaphore(slot.acquire, None) };
+            let old = slot.acquire;
+            d.retire(move |dev| unsafe { dev.raw().destroy_semaphore(old, None) });
             slot.acquire = unsafe { d.raw().create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.ctx("vkCreateSemaphore")?;
         }
         if extent.width == 0 || extent.height == 0 {
@@ -643,10 +718,143 @@ impl Renderer {
         if self.state != State::Idle {
             return Ok((true, None));
         }
+        if self.lost {
+            return Err(VkError::Vk("the graphics device was lost earlier", vk::Result::ERROR_DEVICE_LOST));
+        }
+        self.begin_frame_inner(tell).map_err(|e| self.note_error(e))
+    }
+
+    /// Remembers an error that ends the device's life: no call reaches the driver again (a lost device may hang or crash in it).
+    fn note_error(&mut self, e: VkError) -> VkError {
+        if e.is_fatal_for_device() && !self.lost {
+            self.lost = true;
+            eprintln!("[render-vk] {e}: drawing stops");
+        }
+        e
+    }
+
+    /// Whether the device was lost (or hung): the caller saves what it can and leaves.
+    pub fn device_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Acts as if a call had returned `ERROR_DEVICE_LOST` (tests of the lost-device path, which no test machine can provoke for real).
+    #[doc(hidden)]
+    pub fn simulate_device_lost(&mut self) {
+        self.note_error(VkError::Vk("simulated", vk::Result::ERROR_DEVICE_LOST));
+    }
+
+    /// A skipped frame: nothing was submitted, so nothing else would free what the passes hold back for the frames in flight (a
+    /// minimised window with a world that goes on changing would grow it without end). Every slot's fence is waited for, then everything
+    /// retired so far is due.
+    pub fn release_idle(&mut self, tell: bool) {
+        if self.lost {
+            return;
+        }
+        let d = self.device.clone();
+        for s in &self.slots {
+            if unsafe { d.raw().wait_for_fences(&[s.fence], true, IDLE_WAIT_NS) }.is_err() {
+                return;
+            }
+        }
+        d.all_frames_done();
+        if let Some(p) = &self.world_pass {
+            p.idle(self.stats.frames);
+        }
+        if self.client.is_some() {
+            let (serial, f) = (self.serial, self.slots.len());
+            if tell {
+                if let Some(c) = self.client.clone() {
+                    c.idle(serial, f);
+                }
+            } else {
+                self.idle_pending = Some((serial, f));
+            }
+        }
+    }
+
+    /// The `(serial, frames in flight)` of the idle release of the last skipped frame begun detached ([`Renderer::begin_frame_detached`]):
+    /// the caller hands it to the client it holds locked.
+    pub fn take_idle_release(&mut self) -> Option<(u64, usize)> {
+        self.idle_pending.take()
+    }
+
+    fn skip_frame(&mut self, tell: bool) -> Result<(bool, Option<FrameCtx>), VkError> {
+        self.stats.skipped += 1;
+        self.release_idle(tell);
+        Ok((false, None))
+    }
+
+    /// The surface is gone (`ERROR_SURFACE_LOST_KHR`): the swapchain and the surface are destroyed; the next frames make the surface again
+    /// ([`Renderer::recreate_surface`]) and skip until it is there.
+    fn drop_surface(&mut self) {
+        let d = self.device.clone();
+        // SAFETY: the device is alive; the call only waits
+        unsafe {
+            let _ = d.raw().device_wait_idle();
+        }
+        self.destroy_swapchain_images();
+        if let (Some(sc), Some(sc_fn)) = (self.swapchain.take(), d.swapchain()) {
+            unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
+        }
+        if let Some(f) = &self.surface_fn {
+            // SAFETY: nothing uses the surface any more (the swapchain on it is gone, the device is idle)
+            unsafe { f.destroy_surface(self.surface, None) };
+        }
+        self.surface = vk::SurfaceKHR::null();
+        self.dirty = true;
+        self.surface_loss.lose(std::time::Instant::now());
+        eprintln!("[render-vk] the window surface was lost: making it and the swapchain again");
+    }
+
+    /// Makes the window surface again after a loss. `Ok(true)`: there is a surface; `Ok(false)`: not yet (retried later); `Err`: given up.
+    fn recreate_surface(&mut self) -> Result<bool, VkError> {
+        if self.surface != vk::SurfaceKHR::null() {
+            return Ok(true);
+        }
+        let now = std::time::Instant::now();
+        if self.surface_loss.gave_up(now) {
+            return Err(VkError::Vk("vkCreateSurfaceKHR", vk::Result::ERROR_SURFACE_LOST_KHR));
+        }
+        if !self.surface_loss.due(now) {
+            return Ok(false);
+        }
+        self.surface_loss.tried(now);
+        let (Some(h), Some(surface_fn)) = (self.handles, self.surface_fn.clone()) else { return Ok(false) };
+        let d = self.device.clone();
+        let inst = d.instance();
+        // SAFETY: the handles are those the first surface was made from; the window outlives the renderer
+        let Ok(surface) = (unsafe { ash_window::create_surface(inst.entry(), inst.raw(), h.0, h.1, None) }) else { return Ok(false) };
+        // SAFETY: the surface was just made on this instance
+        let present = unsafe { surface_fn.get_physical_device_surface_support(inst.physical_device(), d.family(), surface) }.unwrap_or(false);
+        if !present {
+            unsafe { surface_fn.destroy_surface(surface, None) };
+            return Ok(false);
+        }
+        self.surface = surface;
+        self.surface_loss.recovered();
+        self.dirty = true;
+        eprintln!("[render-vk] the window surface is back");
+        Ok(true)
+    }
+
+    /// `rebuild`, with a lost surface turned into the state "no surface" (`Ok(false)`: skip the frame).
+    fn rebuild_or_lose_surface(&mut self) -> Result<bool, VkError> {
+        match self.rebuild() {
+            Ok(()) => Ok(true),
+            Err(e) if e.is_surface_lost() => {
+                self.drop_surface();
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn begin_frame_inner(&mut self, tell: bool) -> Result<(bool, Option<FrameCtx>), VkError> {
         let d = self.device.clone();
         let slot = self.cur;
         let t_fence = std::time::Instant::now();
-        unsafe { d.raw().wait_for_fences(&[self.slots[slot].fence], true, u64::MAX) }.ctx("vkWaitForFences")?;
+        unsafe { d.raw().wait_for_fences(&[self.slots[slot].fence], true, FENCE_TIMEOUT_NS) }.ctx("vkWaitForFences")?;
         crate::frame_times::add(crate::frame_times::Kind::Fence, t_fence);
         self.collect_timestamps(slot)?;
         if let Some(p) = &self.world_pass {
@@ -657,15 +865,18 @@ impl Renderer {
                 self.rebuild()?;
             }
             self.state = State::Acquired { image: 0, waited: true };
+            d.frame_begun();
             return Ok((true, self.client_begin(0, tell)?));
         }
         for attempt in 0..2 {
-            if self.dirty || self.swapchain.is_none() {
-                self.rebuild()?;
+            if self.surface == vk::SurfaceKHR::null() && !self.recreate_surface()? {
+                return self.skip_frame(tell);
+            }
+            if (self.dirty || self.swapchain.is_none()) && !self.rebuild_or_lose_surface()? {
+                return self.skip_frame(tell);
             }
             let Some(sc) = self.swapchain.as_ref() else {
-                self.stats.skipped += 1;
-                return Ok((false, None));
+                return self.skip_frame(tell);
             };
             let Some(sc_fn) = d.swapchain() else { return Err(VkError::Missing("the swapchain extension")) };
             let t_acquire = std::time::Instant::now();
@@ -678,18 +889,21 @@ impl Renderer {
                         self.dirty = true;
                     }
                     self.state = State::Acquired { image: image as usize, waited: false };
+                    d.frame_begun();
                     return Ok((true, self.client_begin(image as usize, tell)?));
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => self.dirty = true,
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                    self.drop_surface();
+                    return self.skip_frame(tell);
+                }
                 Err(vk::Result::TIMEOUT | vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                    self.stats.skipped += 1;
-                    return Ok((false, None));
+                    return self.skip_frame(tell);
                 }
                 Err(e) => return Err(VkError::Vk("vkAcquireNextImageKHR", e)),
             }
         }
-        self.stats.skipped += 1;
-        Ok((false, None))
+        self.skip_frame(tell)
     }
 
     /// Whether a frame is in progress (`begin_frame` gave one and `end_frame` has not ended it).
@@ -708,6 +922,15 @@ impl Renderer {
     }
 
     fn end_frame_with(&mut self, tell: bool) -> Result<(), VkError> {
+        if self.lost {
+            // (nothing is submitted to a lost device; the frame just ends)
+            self.state = State::Idle;
+            return Ok(());
+        }
+        self.end_frame_inner(tell).map_err(|e| self.note_error(e))
+    }
+
+    fn end_frame_inner(&mut self, tell: bool) -> Result<(), VkError> {
         let State::Acquired { image, .. } = self.state else { return Ok(()) };
         let t_submit = std::time::Instant::now();
         if let Some(client) = self.client.clone() {
@@ -741,11 +964,21 @@ impl Renderer {
         let swapchains = [sc.handle];
         let indices = [image as u32];
         let info = vk::PresentInfoKHR::default().wait_semaphores(&waits).swapchains(&swapchains).image_indices(&indices);
-        match unsafe { sc_fn.queue_present(d.queue(), &info) } {
+        let mut result = unsafe { sc_fn.queue_present(d.queue(), &info) };
+        if self.fake_surface_lost_at == Some(self.stats.frames) {
+            self.fake_surface_lost_at = None;
+            result = Err(vk::Result::ERROR_SURFACE_LOST_KHR);
+        }
+        match result {
             Ok(false) => Ok(()),
             // suboptimal or out of date: made again before the next frame
             Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.dirty = true;
+                Ok(())
+            }
+            // the surface is made again by the next frames; this one's picture is lost
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                self.drop_surface();
                 Ok(())
             }
             Err(e) => Err(VkError::Vk("vkQueuePresentKHR", e)),
@@ -971,7 +1204,7 @@ impl Renderer {
                 self.state = State::Acquired { image, waited: true };
             }
             if readback {
-                raw.wait_for_fences(&[fence], true, u64::MAX).ctx("vkWaitForFences")?;
+                raw.wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS).ctx("vkWaitForFences")?;
             }
         }
         if timestamps {
@@ -1187,7 +1420,7 @@ impl Renderer {
                 self.state = State::Acquired { image, waited: true };
             }
             if readback {
-                raw.wait_for_fences(&[fence], true, u64::MAX).ctx("vkWaitForFences")?;
+                raw.wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS).ctx("vkWaitForFences")?;
             }
         }
         if timestamps {
@@ -1282,6 +1515,8 @@ impl Drop for Renderer {
         if let Some(client) = self.client.take() {
             client.shutdown();
         }
+        d.drain_retired();
+        d.grave_start(0);
         self.destroy_readback();
         unsafe {
             if self.readback_fence != vk::Fence::null() {
@@ -1292,6 +1527,7 @@ impl Drop for Renderer {
             }
         }
         self.destroy_swapchain_images();
+        d.drain_retired();
         if let (Some(sc), Some(sc_fn)) = (self.swapchain.take(), d.swapchain()) {
             unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
         }
@@ -1318,6 +1554,26 @@ impl Drop for Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_surface_is_retried_every_quarter_second_and_given_up_after_thirty() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut l = SurfaceLoss::default();
+        assert!(!l.lost());
+        l.lose(t0);
+        assert!(l.lost() && l.due(t0), "the first try is at once");
+        l.tried(t0);
+        assert!(!l.due(t0 + Duration::from_millis(100)));
+        assert!(l.due(t0 + SURFACE_RETRY));
+        assert!(!l.gave_up(t0 + Duration::from_secs(29)));
+        assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
+        // a second loss before the surface came back keeps the first time: the give-up clock does not restart
+        l.lose(t0 + Duration::from_secs(20));
+        assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
+        l.recovered();
+        assert!(!l.lost() && !l.gave_up(t0 + Duration::from_secs(3600)));
+    }
 
     #[test]
     fn the_clear_color_round_trips_exactly() {

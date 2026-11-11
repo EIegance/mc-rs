@@ -23,7 +23,7 @@ use gpu_allocator::MemoryLocation;
 pub use data::{Batch, Fog, FogMode, FrameState, Instance, Run, Shape, TextureSlot, View};
 use tex::{make_sampler, HostBuffer, SampledImage};
 
-use crate::device::Device;
+use crate::device::{Device, Graveyard};
 use crate::error::{VkCtx, VkError};
 
 fn words(bytes: &[u8]) -> Vec<u32> {
@@ -81,6 +81,8 @@ pub struct ParticlePass {
     uniform: HostBuffer,
     frames: Vec<FrameRes>,
     textures: [Option<TexEntry>; TextureSlot::COUNT],
+    /// Textures replaced while frames that may sample them are in flight (see [`ParticlePass::retire_entry`]).
+    grave: Graveyard<TexEntry>,
     scratch: Vec<u8>,
 }
 
@@ -105,6 +107,7 @@ impl ParticlePass {
             uniform: HostBuffer::new(device, UNIFORM_STRIDE * frames as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "particle uniforms")?,
             frames: (0..frames).map(|_| FrameRes { instances: None, capacity: 0 }).collect(),
             textures: Default::default(),
+            grave: Graveyard::default(),
             scratch: Vec::new(),
         };
         // (on an error from here `Drop` destroys what exists)
@@ -213,14 +216,33 @@ impl ParticlePass {
         Ok(p)
     }
 
-    /// Waits for the device when `slot` holds a texture that is about to be replaced (the frames in flight may sample it).
-    fn wait_if_held(&self, slot: TextureSlot) {
-        if self.textures[slot.index()].is_some() {
+    /// A texture that is replaced: the frames in flight (the one being recorded too) may sample it, so with a frame loop on the device it
+    /// waits in the graveyard until they are done (a wait for the device does not cover the command buffer being recorded); without one
+    /// the device is waited for and the texture freed at once.
+    fn retire_entry(&mut self, old: TexEntry) {
+        if self.device.driven() {
+            let dev = self.device.clone();
+            self.grave.push(&dev, old);
+        } else {
             // SAFETY: the device is alive; the call only waits
             unsafe {
                 let _ = self.device.raw().device_wait_idle();
             }
+            self.free_entry(old);
         }
+    }
+
+    /// Frees the replaced textures no frame in flight can sample any more.
+    fn sweep_grave(&mut self) {
+        let dev = self.device.clone();
+        for e in self.grave.take_done(&dev) {
+            self.free_entry(e);
+        }
+    }
+
+    /// Replaced textures still waiting for their frames (tests).
+    pub fn retired_textures(&self) -> usize {
+        self.grave.len()
     }
 
     fn free_entry(&self, entry: TexEntry) {
@@ -250,11 +272,11 @@ impl ParticlePass {
     /// Uploads `rgba` as the texture of `slot` (the pass owns it). A texture the slot held is freed; when the slot had one the device is
     /// waited for first (a frame in flight may still sample it: the replacement happens on a resource reload, not every frame).
     pub fn upload_texture(&mut self, slot: TextureSlot, width: u32, height: u32, rgba: &[u8], linear: bool) -> Result<(), VkError> {
-        self.wait_if_held(slot);
+        self.sweep_grave();
         let image = SampledImage::from_rgba(&self.device, width, height, rgba, linear)?;
         let set = self.write_texture_set(image.view(), image.sampler)?;
         if let Some(old) = self.textures[slot.index()].replace(TexEntry { set, owned: Some(image), own_sampler: vk::Sampler::null() }) {
-            self.free_entry(old);
+            self.retire_entry(old);
         }
         Ok(())
     }
@@ -262,7 +284,7 @@ impl ParticlePass {
     /// Uses an image of the caller's as the texture of `slot` (the emulator's atlas, for instance): `view` must be a 2D RGBA view in
     /// `SHADER_READ_ONLY_OPTIMAL` whenever a frame that draws `slot` runs, and outlive those frames.
     pub fn set_external_texture(&mut self, slot: TextureSlot, view: vk::ImageView, linear: bool) -> Result<(), VkError> {
-        self.wait_if_held(slot);
+        self.sweep_grave();
         let sampler = make_sampler(&self.device, linear)?;
         let set = match self.write_texture_set(view, sampler) {
             Ok(s) => s,
@@ -272,7 +294,7 @@ impl ParticlePass {
             }
         };
         if let Some(old) = self.textures[slot.index()].replace(TexEntry { set, owned: None, own_sampler: sampler }) {
-            self.free_entry(old);
+            self.retire_entry(old);
         }
         Ok(())
     }
@@ -301,6 +323,7 @@ impl ParticlePass {
         batch: &Batch,
     ) -> Result<RecordStats, VkError> {
         assert!(slot < self.frames.len(), "frame slot {slot} of {}", self.frames.len());
+        self.sweep_grave();
         let mut stats = RecordStats::default();
         if batch.is_empty() {
             return Ok(stats);
@@ -365,6 +388,9 @@ impl Drop for ParticlePass {
             if let Some(e) = self.textures[slot].take() {
                 self.free_entry(e);
             }
+        }
+        for e in self.grave.take_all() {
+            self.free_entry(e);
         }
         self.frames.clear();
         unsafe {
