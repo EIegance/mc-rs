@@ -842,7 +842,11 @@ impl Remote {
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
         mc_core::bp_ext::set_process_flags(self.backports);
-        mc_core::bp_ext::blocks::set_keep_on_load(!self.backports.is_empty());
+        // (only ever raised here: the integrated server in this process sets it from ALL its backports, and this client only hears the announced subset, so
+        // a server with only server-side backports must not make the loader erase a stonecutter placed this session)
+        if !self.backports.is_empty() {
+            mc_core::bp_ext::blocks::set_keep_on_load(true);
+        }
         mc_core::bp_ext::render::set(self.backports);
     }
 
