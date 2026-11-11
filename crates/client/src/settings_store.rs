@@ -73,11 +73,16 @@ pub struct Store {
     edited: HashSet<String>,
     /// The modification time of the file as this store read or wrote it last.
     stamp: Option<SystemTime>,
+    /// The keys changed here and not written yet (LIVE-APPLY: a save over a file that changed on disk writes these over the disk's words).
+    unsaved: HashSet<String>,
+    /// The keys a save took over from a file that changed on disk meanwhile: the next [`Store::reload_if_changed`] reports them (the typed
+    /// views follow them), as it would have had the file been re-read before the save.
+    carried: Vec<String>,
 }
 
 impl Store {
     pub fn new(file: HashMap<String, String>, path: Option<PathBuf>) -> Store {
-        Store { file, path, dirty: false, edited: HashSet::new(), stamp: None }
+        Store { file, path, dirty: false, edited: HashSet::new(), stamp: None, unsaved: HashSet::new(), carried: Vec::new() }
     }
 
     /// The `key=value` map (lower-case keys, the words of the file).
@@ -103,11 +108,15 @@ impl Store {
     pub fn set(&mut self, key: &str, value: Option<&str>) -> bool {
         let key = key.trim().to_ascii_lowercase();
         let first = self.edited.insert(key.clone());
+        let key_copy = key.clone();
         let changed = match value {
             Some(v) => self.file.insert(key, v.to_string()).as_deref() != Some(v),
             None => self.file.remove(&key).is_some(),
         };
         self.dirty |= changed;
+        if changed {
+            self.unsaved.insert(key_copy);
+        }
         changed || first
     }
 
@@ -149,10 +158,37 @@ impl Store {
         if !self.dirty {
             return Ok(false);
         }
+        // (a file that changed on disk since this store read or wrote it, a launcher edit while an edit here was unsaved: the other keys keep
+        // the disk's words, only the keys changed here are written over them)
+        if modified(&path) != self.stamp {
+            self.merge_disk(&path);
+        }
         write_atomic(&path, &self.text())?;
         self.stamp = modified(&path);
         self.dirty = false;
+        self.unsaved.clear();
         Ok(true)
+    }
+
+    /// Takes the words of the file on disk for every key not changed here since the last save (see [`Store::save`]); those keys are reported by the
+    /// next [`Store::reload_if_changed`]. A file that is not format 2 or does not read changes nothing.
+    fn merge_disk(&mut self, path: &Path) {
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        if !is_format2(&text) {
+            return;
+        }
+        let mut new = parse_file(&text, &mut Vec::new());
+        let mut taken: Vec<String> = self.file.keys().chain(new.keys()).filter(|k| !self.unsaved.contains(*k) && self.file.get(*k) != new.get(*k)).cloned().collect::<HashSet<_>>().into_iter().collect();
+        taken.sort();
+        for k in &self.unsaved {
+            match self.file.get(k) {
+                Some(v) => new.insert(k.clone(), v.clone()),
+                None => new.remove(k),
+            };
+        }
+        self.edited.extend(taken.iter().cloned());
+        self.carried.extend(taken);
+        self.file = new;
     }
 
     /// Takes the file over when its modification time is not the one this store wrote or read (a launcher edit during play). Returns the keys whose
@@ -161,7 +197,7 @@ impl Store {
         let Some(path) = self.path.clone() else { return Vec::new() };
         let stamp = modified(&path);
         if stamp == self.stamp || self.dirty {
-            return Vec::new();
+            return std::mem::take(&mut self.carried);
         }
         self.stamp = stamp;
         let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
@@ -170,7 +206,9 @@ impl Store {
         }
         let new = parse_file(&text, &mut Vec::new());
         let mut changed: Vec<String> = self.file.keys().chain(new.keys()).filter(|k| self.file.get(*k) != new.get(*k)).cloned().collect::<HashSet<_>>().into_iter().collect();
+        changed.extend(std::mem::take(&mut self.carried));
         changed.sort();
+        changed.dedup();
         self.edited.extend(changed.iter().cloned());
         self.file = new;
         changed

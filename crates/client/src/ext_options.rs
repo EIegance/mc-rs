@@ -920,13 +920,13 @@ pub fn edit(key: &str, value: &str) {
 }
 
 /// The file changed on disk (`settings_store::poll`): `changed` are the keys that differ. Each extension key takes the file's word, or its default
-/// when the file no longer lists it, as an edit does.
+/// (of the renderer that runs) when the file no longer lists it, as an edit does.
 pub fn reapply(changed: &[String]) {
     let store = crate::settings_store::with(|s| s.clone());
     let (old, new) = with_state(|s| {
         let old = s.cur;
         for k in changed.iter().filter(|k| KEYS.contains(&k.as_str())) {
-            let word = store.get(k).map(str::to_string).or_else(|| mc_settings::setting(k).and_then(|d| d.default_value(false, cfg!(feature = "perf-layer"))).map(str::to_string));
+            let word = store.get(k).map(str::to_string).or_else(|| mc_settings::setting(k).and_then(|d| d.default_value(crate::gfx_options::vulkan_running(), cfg!(feature = "perf-layer"))).map(str::to_string));
             if let Some(w) = word {
                 s.cur.set(k, &w);
             }
