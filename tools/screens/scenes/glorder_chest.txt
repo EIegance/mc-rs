@@ -1,0 +1,20 @@
+# GLORDER: chip particles of a chest being mined (`mine` = ParticleManager.handleBlockMining, the north faces of the chests at (8,4,8) and (9,4,8), the top of the first):
+# vanilla draws the particles after the block entities (GameRenderer.renderWorld: renderEntities holds the tile entity loop), so they show in front of the models
+world=chestgrid
+seed=1
+x=9.0
+y=5.4
+z=5.5
+yaw=0
+pitch=25
+time=6000
+weather=clear
+wait=100
+p1=mine 8 4 8 2
+p2=mine 8 4 8 2
+p3=mine 8 4 8 2
+p4=mine 9 4 8 2
+p5=mine 9 4 8 2
+p6=mine 9 4 8 2
+p7=mine 8 4 8 1
+p8=mine 9 4 8 2
