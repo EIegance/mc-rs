@@ -1086,9 +1086,10 @@ pub struct BoatEntity {
     pub bp_old_status: crate::bp_ext::boats::Status,
     pub bp_water_level: f64,
     pub bp_land_friction: f32,
-    /// Server: ticks left of the driver's last `MCRS|Vehicle` move (the client drives the boat meanwhile) and the moves accepted this tick.
+    /// Server: ticks left of the driver's last `MCRS|Vehicle` move (the client drives the boat meanwhile) and the moves the driver may still send
+    /// (a token bucket: `boats::MOVE_REFILL` a tick up to `boats::MOVE_CREDIT_CAP`, one per move).
     pub bp_drive: i32,
-    pub bp_moves: u8,
+    pub bp_credit: u8,
     /// Client: the local player drives this boat; its keys (sideways, forward) as the input fields give them; the yaw the last tick turned it by
     /// (what the driver's view follows).
     pub bp_local: bool,
@@ -1136,7 +1137,7 @@ impl BoatEntity {
             bp_water_level: 0.0,
             bp_land_friction: 0.0,
             bp_drive: 0,
-            bp_moves: 0,
+            bp_credit: crate::bp_ext::boats::MOVE_CREDIT_CAP,
             bp_local: false,
             bp_modern: false,
             bp_keys: (0.0, 0.0),

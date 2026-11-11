@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub mod audio;
+mod arrival_hold;
 mod hand;
 mod light_overlay;
 mod f3_modern;

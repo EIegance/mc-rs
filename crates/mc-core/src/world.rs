@@ -167,6 +167,9 @@ impl LightType {
 /// Vanilla's chunk radius around a player that gets random ticks (`World.purgeTickingChunks`: `int var5 = 7`; the mob spawner's
 /// `NaturalSpawner.tick` uses one more, `var9 = 8`). The default of [`World::simulation_distance`].
 pub const VANILLA_SIMULATION_DISTANCE: i32 = 7;
+/// Band-row relights a client keeps to light again after the server's light snapshot (DESYNC-3), and how long they stay in it (6 seconds).
+const BAND_EDITS_KEPT: usize = 64;
+const BAND_EDITS_TICKS: i64 = 120;
 /// The extension setting's accepted values (a bigger one generates chunks far outside the view distance).
 pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<i32> = 1..=15;
 /// The block-light limit of the extension `monster-spawn-max-light` (the block light only, not the sky's): vanilla's check compares the
@@ -756,6 +759,9 @@ pub struct World {
     /// The band sections (cx, cz, signed sy) whose light changed since the server last took them, in the order they were first marked.
     band_light_dirty: Vec<(i32, i32, i32)>,
     band_light_seen: std::collections::HashSet<(i32, i32, i32)>,
+    /// A client of a world with bands (DESYNC-3): the band-edge rows its own light engine relit lately, `(x, y, z, world time)`, the last 64. The server's
+    /// `BandLight` snapshot is older than a block the client placed after it was made; [`World::relight_recent_band_edits`] lights those again.
+    band_edits: Vec<(i32, i32, i32, i64)>,
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
     /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
     pub modern_trapdoors: bool,
@@ -1222,6 +1228,7 @@ impl World {
             band_light_track: false,
             band_light_dirty: Vec::new(),
             band_light_seen: Default::default(),
+            band_edits: Vec::new(),
             modern_trapdoors: false,
             enderman_griefing: true,
             snow_golem_damage: 0,
@@ -2895,6 +2902,17 @@ impl World {
         }
     }
 
+    /// DESYNC-3 (a client of a world with bands): the server's `BandLight` just replaced the light of some sections, a snapshot from before the client's
+    /// own latest block changes (a torch placed one round trip ago). The rows relit in the last [`BAND_EDITS_TICKS`] ticks are relit again, so the new
+    /// torch's light does not go out for a round trip.
+    pub fn relight_recent_band_edits(&mut self) {
+        let now = self.time;
+        let again: Vec<(i32, i32, i32)> = self.band_edits.iter().filter(|e| now.wrapping_sub(e.3) <= BAND_EDITS_TICKS).map(|e| (e.0, e.1, e.2)).collect();
+        for (x, y, z) in again {
+            self.band_relight_cell(x, y, z);
+        }
+    }
+
     /// `checkLight(x, y, z)`.
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
         // (the extension `server-relight`: its engine covers the world's real rows, bands included, see `light_engine.rs`)
@@ -2904,6 +2922,12 @@ impl World {
         // a world with bands (WG-D4): a row of a band, and a core row whose light can reach across a band edge, are relit by the band engine
         // (vanilla's rules over the whole height, see `band_light.rs`); the rest of the core band by vanilla's code
         if !(band_light::EDGE_REACH..256 - band_light::EDGE_REACH).contains(&y) {
+            if self.is_multiplayer {
+                if self.band_edits.len() >= BAND_EDITS_KEPT {
+                    self.band_edits.remove(0);
+                }
+                self.band_edits.push((x, y, z, self.time));
+            }
             self.band_relight_cell(x, y, z);
             return;
         }

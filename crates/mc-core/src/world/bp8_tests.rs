@@ -306,3 +306,52 @@ fn a_modern_boat_splashes_where_a_1_6_4_boat_does_and_is_otherwise_silent() {
     tick(&mut w, id, 60);
     assert!(w.heard.iter().all(|e| !matches!(e, EntityEvent::Sound { .. })), "1.6.4 plays nothing while a boat is sailed: {:?}", w.heard);
 }
+
+/// DESYNC-1: a client that hitched runs its ticks in one burst (5 to 10 `MCRS|Vehicle` moves reach the server in one tick). None may be dropped:
+/// the old cap of three left the server's boat 0.8 behind, so the next move was "too far" and every one after it, for good.
+#[test]
+fn a_burst_of_driver_moves_in_one_tick_keeps_the_boats_together() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    let pid = drive(&mut w, p, b, 0.0, 0.0);
+    let m = |x: f64| DriveMove { x, y: 63.6, z: 8.5, yaw: 0.0, velocity: (0.4, 0.0, 0.0), on_ground: false };
+    let mut x = 8.5;
+    for _ in 0..3 {
+        // six moves at top speed in one tick, then a normal one a tick for a while
+        for _ in 0..6 {
+            x += 0.4;
+            assert!(w.boat_accept_drive(pid, m(x)), "a lag burst is taken at x {x}");
+        }
+        tick(&mut w, b, 1);
+        for _ in 0..4 {
+            x += 0.4;
+            assert!(w.boat_accept_drive(pid, m(x)));
+            tick(&mut w, b, 1);
+        }
+    }
+    assert!((boat(&w, b).base.x - x).abs() < 0.1, "server {} client {x}", boat(&w, b).base.x);
+}
+
+/// DESYNC-1: a move that is refused (here more than the bucket) leaves the server's boat where it is, and `boat_drive_state` is what the server
+/// tells the driver; a player who drives nothing has none.
+#[test]
+fn a_refused_move_names_the_servers_boat() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    let pid = drive(&mut w, p, b, 0.0, 0.0);
+    let m = |x: f64| DriveMove { x, y: 63.6, z: 8.5, yaw: 5.0, velocity: (0.4, 0.0, 0.0), on_ground: false };
+    assert!(w.boat_accept_drive(pid, m(8.9)));
+    assert!(!w.boat_accept_drive(pid, m(40.0)));
+    let (id, s) = w.boat_drive_state(pid).expect("the boat it drives");
+    assert_eq!(id, boat(&w, b).base.network_id);
+    assert!((s.x - 8.9).abs() < 1e-9 && s.yaw == 5.0 && s.velocity.0 == 0.4);
+    // a flood past the bucket is refused too, and the bucket refills with the ticks
+    let mut taken = 0;
+    for i in 0..40 {
+        taken += w.boat_accept_drive(pid, m(8.9 + 0.001 * i as f64)) as u32;
+    }
+    assert!(taken <= crate::bp_ext::boats::MOVE_CREDIT_CAP as u32, "{taken}");
+    tick(&mut w, b, 1);
+    assert!(w.boat_accept_drive(pid, m(9.0)));
+    assert!(w.boat_drive_state(b).is_none(), "the boat itself drives nothing");
+}
