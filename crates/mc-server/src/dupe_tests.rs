@@ -314,13 +314,23 @@ fn horse_site() -> (Server, usize, u64) {
         w.horse_set_slot(horse, 1, Some(ItemStack::new(IRON_HORSE_ARMOR, 1, 0)));
         n.open_horse_menu(w, idx, horse);
     });
+    let probe = |server: &mut Server| {
+        server.with_net(|_n, w| match w.entity_map.get(&horse) {
+            Some(Entity::PathMob(m)) => format!("health {} y {} removed {} persistent {} can_despawn {}", m.living.health, m.base.y, m.base.removed, m.living.persistent, m.living.can_despawn),
+            Some(_) => "another entity".to_string(),
+            None => "absent".to_string(),
+        })
+    };
+    let before = probe(&mut server);
     server.tick();
-    assert!(server.net().players[idx].open_id > 0, "the horse menu is open");
+    let after = probe(&mut server);
+    eprintln!("horse before the tick: {before}; after: {after}");
+    assert!(server.net().players[idx].open_id > 0, "the horse menu is open ({before}; {after})");
     let state = server.with_net(|_n, w| match w.entity_map.get(&horse) {
         Some(Entity::PathMob(m)) => Some((m.living.health, m.base.removed, m.living.horse.as_ref().map(|h| h.inventory.len()))),
         _ => None,
     });
-    assert!(matches!(state, Some((h, false, Some(_))) if h > 0.0), "the horse lives: {state:?}");
+    assert!(matches!(state, Some((h, false, Some(_))) if h > 0.0), "the horse lives: {state:?} ({before}; {after})");
     (server, idx, horse)
 }
 
