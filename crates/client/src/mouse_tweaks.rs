@@ -672,12 +672,8 @@ mod tests {
         let mut b = with_kind(MenuKind::Brewing(0, 0, 0));
         put(&mut b, 3, stack(1, 5));
         put(&mut b, 4, stack(1, 5));
-        let before = totals(&b);
         let plan = plan_pull(&b, 3);
-        if let Some(p) = &plan {
-            let w = apply(&b, p);
-            assert_eq!(totals(&w), before);
-        }
+        assert!(plan.is_none(), "a refused place gives no clicks");
     }
 
     #[test]

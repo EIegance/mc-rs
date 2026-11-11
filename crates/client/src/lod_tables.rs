@@ -198,6 +198,39 @@ fn average(argb: &[u32]) -> (u32, bool) {
     ((r / n) as u32 | ((g / n) as u32) << 8 | ((b / n) as u32) << 16 | ((alpha / argb.len() as u64) as u32) << 24, holes)
 }
 
+/// LK-2: the animation of the animated tiles of a set of tables. It is made from, and advanced on, ONE atlas (the one the tables were built from, kept
+/// here): the game swaps its own atlas on a resource reload while the new tables are still being built, and an animator advanced on another atlas
+/// indexes sprites that are not there (out of range, or a sprite without an animation).
+pub struct TableAnim {
+    atlas: std::sync::Arc<Atlas>,
+    animator: crate::atlas::AtlasAnimator,
+    tiles: Vec<(u32, usize)>,
+    edge: usize,
+}
+
+impl TableAnim {
+    /// `None` when the tables have no animated tile.
+    pub fn new(atlas: std::sync::Arc<Atlas>, tables: &LodTables) -> Option<TableAnim> {
+        if tables.animated.is_empty() {
+            return None;
+        }
+        let animator = crate::atlas::AtlasAnimator::new(&atlas);
+        Some(TableAnim { atlas, animator, tiles: tables.animated.clone(), edge: tables.tile_edge as usize })
+    }
+
+    /// One tick: the layers whose sprite shows another frame now, with the new mip chain of each.
+    pub fn advance(&mut self) -> Vec<(u32, Vec<Vec<u8>>)> {
+        let mut out = Vec::new();
+        for (si, frame) in self.animator.advance(&self.atlas) {
+            let Some(f) = self.atlas.sprites.get(si).and_then(|s| s.frames.get(frame)) else { continue };
+            for &(layer, _) in self.tiles.iter().filter(|(_, s)| *s == si) {
+                out.push((layer, mip_chain(f, self.edge)));
+            }
+        }
+        out
+    }
+}
+
 /// The tables for an atlas and the colour maps. The most tiles are `render_vk::lod::MAX_TILES`; more sprites than that fall back to tile 0.
 pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
     let mut faces = vec![0u32; 65536 * 6];
@@ -453,6 +486,37 @@ mod tests {
         let s = t.faces[(1 << 4) * 6 + 1] as usize & 0xFFFF;
         assert_eq!(t.tiles[s][3] & FLAG_ANIMATED, 0);
         assert_eq!(t.tile_edge, 16);
+    }
+
+    #[test]
+    fn the_animation_stays_on_the_atlas_its_tables_were_built_from() {
+        let anim = |name: &str, x: i32| {
+            let mut w = Sprite::test_sprite(name, x, 0, 16);
+            w.frames = vec![vec![argb(178, 0, 0, 255); 256], vec![argb(178, 0, 0, 200); 256]];
+            w.anim = Some(crate::atlas::SpriteAnim { index: vec![0, 1], time: vec![-1, -1], default_time: 1, explicit: false });
+            w
+        };
+        let a = std::sync::Arc::new(Atlas::test_atlas(
+            80,
+            16,
+            vec![anim("water_still", 0), anim("water_flow", 16), Sprite::test_sprite("stone", 32, 0, 16), Sprite::test_sprite("missingno", 48, 0, 16)],
+        ));
+        let tables = build(&a, &colors(), 4096);
+        let mut an = TableAnim::new(a.clone(), &tables).expect("water is animated");
+        // the game's own atlas becomes a smaller one with no animation (a texture pack reload) while the tables of the first are still the pass's:
+        // the animation goes on without a panic and keeps naming the layers of the first tables
+        let _b = std::sync::Arc::new(Atlas::test_atlas(16, 16, vec![Sprite::test_sprite("missingno", 0, 0, 16)]));
+        let mut layers = Vec::new();
+        for _ in 0..4 {
+            layers.extend(an.advance().into_iter().map(|(l, chain)| {
+                assert!(!chain.is_empty());
+                l
+            }));
+        }
+        assert!(!layers.is_empty(), "the frames changed");
+        assert!(layers.iter().all(|l| tables.animated.iter().any(|(t, _)| t == l)));
+        // tables without an animated tile have no animator
+        assert!(TableAnim::new(a, &LodTables::default()).is_none());
     }
 
     #[test]
