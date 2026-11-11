@@ -74,6 +74,14 @@ impl Config {
     }
 }
 
+/// The registry keys of the extension: no typed view, the store holds their words (like the sorting keys).
+pub const KEYS: [&str; 4] = ["mouse_tweaks", "mt_collect", "mt_shift_drag", "mt_wheel"];
+
+/// `(key, word)` of every key as the settings screens show it: the store's word, else the default.
+pub fn words() -> Vec<(String, String)> {
+    KEYS.iter().map(|&k| (k.to_string(), word(k))).collect()
+}
+
 fn word(key: &str) -> String {
     let row = mc_settings::setting(key).expect("a registry row");
     let w = crate::settings_store::with(|s| s.effective(key, &|name| std::env::var(name).ok()));

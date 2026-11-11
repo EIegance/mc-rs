@@ -973,16 +973,16 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Inventory Sorting"),
     // MOUSETWEAKS (docs/extensions/mousetweaks/PLAN.md): client only, no server row (every gesture is a few ordinary window clicks); all act on gestures vanilla ignores
     tog("mouse_tweaks", InventorySorting, "Mouse Tweaks", "on", Live)
-        .hint("Mouse gestures in inventories that vanilla ignores: drag to collect, Shift-drag to move, the wheel to move one item; off is vanilla's.")
+        .hint("Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_collect", InventorySorting, "Drag to Collect", "on", Live)
-        .hint("Pick a stack up and drag over stacks of the same kind: each that fits is added to the one in your hand.")
+        .hint("Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_shift_drag", InventorySorting, "Shift-Drag to Move", "on", Live)
         .hint("Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too.")
         .at(U::Interface, "Mouse Tweaks"),
-    choice("mt_wheel", InventorySorting, "Wheel Moves Items", MT_WHEELS, "down", Live)
-        .hint("With an empty hand, the wheel over a stack moves one item out to the other part of the window, the other way brings one in.")
+    choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
+        .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
         .hint("Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla.")
