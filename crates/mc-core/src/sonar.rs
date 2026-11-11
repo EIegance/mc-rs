@@ -219,7 +219,7 @@ pub fn can_scan(world: &World, cx: i32, cz: i32) -> bool {
 /// Each (x, z) of the column is walked upwards with a sliding window of three cells, so a solid cell (most of them) costs one block read.
 pub fn scan_column(world: &mut World, cx: i32, cz: i32, center: (i32, i32, i32), radius: i32, out: &mut Vec<SonarCell>) {
     let (sx, sy, sz) = center;
-    let (min_y, max_y) = (world.bounds.min_y, world.bounds.max_y);
+    let (min_y, max_y) = (world.bounds().min_y, world.bounds().max_y);
     for lz in 0..16 {
         for lx in 0..16 {
             let (x, z) = (cx * 16 + lx, cz * 16 + lz);
@@ -233,7 +233,7 @@ pub fn scan_column(world: &mut World, cx: i32, cz: i32, center: (i32, i32, i32),
                 continue;
             }
             // the sliding window: below / feet / head
-            let mut below = if lo - 1 >= min_y { world.get_block(x, lo - 1, z) } else { 7 };
+            let mut below = if lo > min_y { world.get_block(x, lo - 1, z) } else { 7 };
             let mut feet = world.get_block(x, lo, z);
             for y in lo..=hi {
                 let head = if y + 1 < max_y { world.get_block(x, y + 1, z) } else { 0 };

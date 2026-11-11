@@ -499,7 +499,7 @@ impl World {
     }
 
     /// `BlockEntity.markDirty` (the world's part): `updateNeighborComparators` with the block there.
-    pub(super) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
+    pub(crate) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         if id > 0 && block::by_id(id).is_some() {
             self.update_neighbor_comparators(x, y, z, id);

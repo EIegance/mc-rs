@@ -261,7 +261,7 @@ impl World {
     }
 
     /// `dropItems(world, x, y, z, getBlockMetadata(x, y, z), 0)` then `removeBlock(x, y, z)` (flags 3).
-    pub(super) fn break_block(&mut self, x: i32, y: i32, z: i32) {
+    pub(crate) fn break_block(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
         self.drop_items(x, y, z, id, meta);
