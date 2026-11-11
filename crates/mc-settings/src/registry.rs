@@ -513,7 +513,7 @@ pub static SETTINGS: &[Setting] = &[
     Setting::new("gpu_bench_screen", Vulkan, "Graphics Card Test...", Control::Editor("gpu_bench"), Fixed(""), Live)
         .absent()
         .vk()
-        .hint("Shows what the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew, Copy Report copies the numbers.")
+        .hint("What the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
     // ---- Performance > Vulkan Optimisations (the same picture, faster) ----
     tog("gpu_culling", PerfCulling, "GPU Culling", "on", Live)

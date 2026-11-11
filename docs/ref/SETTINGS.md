@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 302 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 303 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -24,6 +24,7 @@ Every key of the settings registry: 302 rows on 9 pages, in registry order, one 
 | `anisotropic` | Anisotropic Filter | `off` | `off` / `2` / `4` / `8` / `16` | `MC_GFX_ANISOTROPIC` | Live | Low cost | Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps. |
 | `antialiasing` | Anti-Aliasing | `off` | `off` / `fxaa` / `smaa` / `msaa2` / `msaa4` / `msaa8` | `MC_GFX_ANTIALIASING` | Live | Medium cost | Smooths the 3D world's jagged edges, not the menus: FXAA and SMAA filter, MSAA draws more samples; TAAU replaces it. |
 | `biome_blend` | Biome Blend | `1` | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` | `MC_GFX_BIOME_BLEND` | Live | Low cost | The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none. |
+| `gpu_bench_screen` | Graphics Card Test... | absent | opens the `gpu_bench` editor | - | Live | No cost | What the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew. |
 | **Lighting** | | | | | | | |
 | `dynamic_lights` | Dynamic Lights | `off` | `off` / `fast` / `fancy` | `MC_GFX_DYNAMIC_LIGHTS` | Live | Low cost | Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second. |
 | `dynamic_lights_strength` | Dyn. Light Strength | `50` | 0..100% step 5 | `MC_GFX_DYNAMIC_LIGHTS_STRENGTH` | Live | No cost | How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength. |

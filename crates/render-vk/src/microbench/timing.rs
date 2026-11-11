@@ -99,7 +99,7 @@ pub struct Outcome {
 /// missing. An error ends the list and the rest are missing.
 pub fn run_list(tests: &[&'static str], elapsed: &mut dyn FnMut() -> Duration, cap: Duration, measure: &mut dyn FnMut(&'static str) -> Result<Option<f32>, String>) -> Outcome {
     let mut out = Outcome::default();
-    for (i, id) in tests.iter().enumerate() {
+    for (i, &id) in tests.iter().enumerate() {
         if out.failed.is_some() || elapsed() >= cap {
             out.missing.extend(&tests[i..]);
             break;
