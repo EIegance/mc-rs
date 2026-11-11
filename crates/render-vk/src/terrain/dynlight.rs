@@ -344,8 +344,21 @@ mod tests {
         brute.sort_unstable();
         assert_eq!(walked, brute);
         // (a cone meets fewer sections than its reach sphere does: this one points along +z and covers 32 degrees)
-        let sphere = brute.iter().filter(|k| sphere_touches_box(c.lights()[0].pos, 28.0, [k.0 * 16, k.1 * 16, k.2 * 16])).count();
+        let sphere = sections_of_sphere(c.lights()[0].pos, 28.0);
         assert!(walked.len() < sphere, "{} cone sections against {sphere} in the reach sphere", walked.len());
+    }
+
+    /// How many sections the sphere of radius `r` about `c` touches.
+    fn sections_of_sphere(c: [f64; 3], r: f64) -> usize {
+        let mut n = 0;
+        for x in -12..=12 {
+            for y in -6..=12 {
+                for z in -12..=12 {
+                    n += usize::from(sphere_touches_box(c, r, [x * 16, y * 16, z * 16]));
+                }
+            }
+        }
+        n
     }
 
     /// A cone's section mask holds every place the shader lights (the cone's own level above 0), and far fewer sections than the sphere of its reach.
@@ -373,8 +386,7 @@ mod tests {
                     }
                 }
                 assert!(n > 1000, "the sampling lights something");
-                let sphere = DynLight { cone: None, level: 28.0, ..l.lights()[0] };
-                let sphere_sections = DynLights::new(&[sphere]).touched_sections(0).len();
+                let sphere_sections = sections_of_sphere([x, y, z], 28.0);
                 assert!(l.touched_sections(0).len() < sphere_sections, "{} against {sphere_sections}", l.touched_sections(0).len());
             }
         }
