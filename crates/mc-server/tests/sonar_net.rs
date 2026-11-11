@@ -113,7 +113,7 @@ fn a_ping_is_scanned_over_ticks_and_sent_in_order_to_the_near_player() {
     let Some(Msg::End { id: end_id, bins, skipped }) = end else { panic!("End last: {msgs:?}") };
     assert_eq!(end_id, id);
     assert!(usize::from(skipped) <= columns() && skipped > 0, "most of the 240 columns are not loaded: they are skipped, not generated");
-    assert!(ticks >= (columns() + 7) / 8 - 1, "the job takes about columns / budget ticks, took {ticks}");
+    assert!(ticks >= columns().div_ceil(8) - 1, "the job takes about columns / budget ticks, took {ticks}");
     // Blobs, then Pockets, between
     let kinds: Vec<u8> = msgs
         .iter()
