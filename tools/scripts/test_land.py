@@ -370,6 +370,20 @@ class LandTests(Repo):
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
 
+    def test_archive_pending_runs_after_the_merge_and_a_failure_does_not_fail_the_land(self):
+        self.branch("worktree-agent-ap", {"a.txt": "a\n"})
+        seen = []
+        line, rc = self.land("worktree-agent-ap", "--no-push", hooks={**self.hooks, "archive-pending": lambda c: seen.append(list(c.merged))})
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(seen, [["worktree-agent-ap"]])
+        # the real step: an exception inside archive_pending is swallowed (housekeeping), the land goes on
+        self.branch("worktree-agent-ap2", {"b.txt": "b\n"})
+        with mock.patch.object(land.archive_pending, "run", side_effect=OSError("boom")):
+            hooks = {k: v for k, v in self.hooks.items() if k != "archive-pending"}
+            line, rc = self.land("worktree-agent-ap2", "--no-push", "--allow-ahead", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+
+
 
 class OverlayTests(Repo):
     """Golden overlays are promoted in the merge step (PC) and by the promote-vm step (VMs, faked here)."""

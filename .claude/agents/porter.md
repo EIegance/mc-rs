@@ -35,7 +35,7 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - NEVER run mutation tests on the PC, not even an ad-hoc scratch script that sed-patches and reruns a test: only
   `remote.py mutate ... --vm oracle` (Oracle is the only VM). `mutate.py` refuses to run on Windows.
 - HEAVY JOBS RUN ON THE ORACLE VM (the `remote.py` default; AWS was shut down 2026-10-28), not the user's PC (user, 2026-10-15): captures `python -I tools/scripts/remote.py capture
-  <suite...> --vm oracle -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test -- --profile
+  <suite...> --vm oracle -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --summary -- --profile
   release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm oracle`. Local:
   editing, `cargo check`, one clippy at the end, GPU screenshot tests (`screens.py`). Never start CPU load generators locally.
 - big edits: write a Python edit script with the Write tool and run it (heredocs with backslashes or quotes break).
@@ -65,7 +65,9 @@ the coordinator merges. In the main checkout: do not commit.
   only that entry's lines.
 - Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a
   golden.
-- While iterating run only your test (`-k`); the regression run once, at the end.
+- While iterating run only your test (`-k`); the regression run once, at the end. Pass `--summary` to `remote.py test` / `clippy` /
+  `attach`: the full log goes to `U:/mcwt/reports/<job>.log`, only failures and result lines are printed; never `cat` a log, `grep -n
+  "FAILED\|panicked\|error\["` it and read a range.
 - Run every long job (`preland.py`, a test run, a capture, a bench) with `run_in_background: true` and WAIT for its
   completion notification: never end your turn while a job runs and never send an interim message (every stop wakes the
   coordinator, which re-reads its whole context; a foreground Bash call is capped at 10 min and the job outlives it).
@@ -93,7 +95,9 @@ Write it to a NEW file `docs/decisions/pending/<your-branch-slug>.md` (heading `
 alternatives, evidence; <= 40 lines). Never edit docs/DECISIONS.md: the coordinator files and numbers it, which
 avoids a merge conflict per slice. Rows for docs/NOT_PORTED.md: list them in the report.
 
-## Report back (<= 250 words, this shape)
+## Report back (<= 250 words in a FILE, this shape)
+Write the report to `U:/mcwt/reports/agent-<your id>.md`; your FINAL MESSAGE is <= 50 words: `<branch> <sha> / PRELAND OK <hash> /
+result: identical|left N / decisions: <file> / report: <path>`. The coordinator opens the file only when the result is not identical.
 - **Branch / commits**: names and hashes.
 - **Result**: one line per item: fixed / vanilla (with the oracle that proves it) / not reproduced / left.
 - **Evidence**: the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`), the `PRELAND OK ...`

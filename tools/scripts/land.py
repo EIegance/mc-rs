@@ -40,6 +40,9 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    resolved: take ours, np_triage.py --write-not-ported, add, commit the merge
   2a regen-np      after all merges (also with no BRANCH): np_triage.py --write-not-ported; a change is committed as
                    "docs: regenerate NOT_PORTED" (so np_triage --check in verify passes); not for a docs-only set
+  2a' archive-pending  after the merges: pending decision files (docs/decisions/pending) whose last commit is older than 7 days
+                   and <= 8 KB are appended to docs/decisions/archive/YYYY-MM.md and `git rm`'d (archive_pending.py; commit
+                   "docs: archive old pending decisions"); never fails the land. The decision text is NOT copied to DECISIONS.md
   2b promote-vm    the same on each VM (remote.py promote_overlays: ~/mcwt/s-<worktree>/oracle/golden-overlay ->
                    ~/mc-rs/oracle/golden), for the merged worktrees and for every agent branch already merged into main
                    (also with no BRANCH); a VM that cannot be reached, or a snapshot a job still runs in, is only
@@ -91,6 +94,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archive_pending  # noqa: E402
 import golden_paths  # noqa: E402
 import preland  # noqa: E402
 import remote  # noqa: E402
@@ -301,6 +305,17 @@ def rename_pending(c, branch):
         slugs.append(target.stem)
     if slugs:
         c.git("commit", "-m", f"docs: rename pending decision {', '.join(slugs)}\n\n{TRAILER}", check="merge")
+
+
+def step_archive_pending(c):
+    """Moves pending decision files older than 7 days (<= 8 KB) into docs/decisions/archive/YYYY-MM.md (archive_pending.py) and
+    commits "docs: archive old pending decisions". A failure here never fails the land (housekeeping only)."""
+    try:
+        n = archive_pending.run(c.root, say=c.say)
+        if n and c.git("diff", "--cached", "--quiet")[0] != 0:
+            c.git("commit", "-m", f"docs: archive old pending decisions ({n})\n\n{TRAILER}")
+    except Exception as e:  # noqa: BLE001
+        c.say(f"[land] archive-pending skipped: {type(e).__name__}: {e}")
 
 
 def conflict_is_generated(files):
@@ -1096,6 +1111,8 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
             c.verify_note = "docs only, no check"
         else:
             c.hooks.get("regen-np-commit", step_regen_np)(c)
+        if c.merged:
+            c.hooks.get("archive-pending", step_archive_pending)(c)
         for name, fn, on in STEPS:
             if on(c):
                 c.say(f"==== {name}")
