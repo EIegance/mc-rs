@@ -195,7 +195,7 @@ impl Core {
             }
             eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed): stored in {}", compressed.len(), side.display());
         }
-        let Some(r) = self.regions.get_mut(&key) else { return None };
+        let r = self.regions.get_mut(&key)?;
         if oversize {
             r.write_oversize_stub(cx & 31, cz & 31).expect("the region file takes the stub");
         } else {
@@ -204,7 +204,7 @@ impl Core {
                 let _ = std::fs::remove_file(self.side_path(cx, cz));
             }
         }
-        let Some(r) = self.regions.get_mut(&key) else { return None };
+        let r = self.regions.get_mut(&key)?;
         let new = r.location(cx & 31, cz & 31).unwrap_or(0);
         *self.epochs.entry(key).or_insert(0) += 1;
         Some(((old >> 8, old & 0xFF), (new >> 8, new & 0xFF)))
