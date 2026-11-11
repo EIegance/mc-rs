@@ -440,7 +440,7 @@ fn a_boat_with_water_above_it_is_under_water() {
 #[test]
 fn a_boat_dropped_onto_the_water_is_set_on_the_surface() {
     let (mut w, _p) = lake(modern());
-    let id = boat_at(&mut w, 8.5, 70.0, 8.5);
+    let id = boat_at(&mut w, 8.5, 66.0, 8.5);
     let mut deepest = f64::MAX;
     for _ in 0..80 {
         tick(&mut w, id, 1);

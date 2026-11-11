@@ -37,6 +37,8 @@ pub const BUOYANCY: f64 = 0.04 / 0.65;
 /// The buoyancy factor of a boat under the surface (in the units of the surface's `f`): the vertical speed settles at
 /// `(1.3 * BUOYANCY - 0.04) * 0.75 / 0.25`, about 0.12 blocks a tick up, so a boat 3 blocks under is at the surface in about 30 ticks.
 pub const RISE: f64 = 1.3;
+/// A boat coming down onto the water at less than this speed (blocks a tick, about a 3 block fall) is set on the surface; a harder fall plunges and splashes.
+pub const SNAP_MAX_FALL: f64 = 0.5;
 /// How deep the bottom of the hull rests under the surface: 1.6.4's boat (five buoyancy slices) floats with the bottom of its box at the surface
 /// (measured over 100 ticks in still water: 0.003 under it), so the hull stands out of the water; a little under it keeps the balance off the
 /// edge of "in water". Modern's own balance is 0.65 of the height under (0.39 for this 0.6 hull), which sat the hull 0.36 lower than the 1.6.4

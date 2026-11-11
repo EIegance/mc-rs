@@ -96,8 +96,9 @@ impl World {
     pub(super) fn boat_modern_physics(&mut self, b: &mut BoatEntity, input: Option<Input>) -> (Vec<crate::entity::HazardOp>, bool) {
         b.bp_old_status = b.bp_status;
         b.bp_status = self.boat_modern_status(b);
-        if b.bp_old_status == Status::InAir && b.bp_status == Status::InWater {
-            // `floatBoat`: a boat that comes down onto the water is set on its surface at once, not left to plunge and bob (it keeps no fall speed)
+        if b.bp_old_status == Status::InAir && b.bp_status == Status::InWater && b.base.velocity_y > -boats::SNAP_MAX_FALL {
+            // `floatBoat`: a boat that comes down onto the water is set on its surface at once, not left to plunge and bob (it keeps no fall speed);
+            // one that falls hard (3 blocks or more) still plunges in and splashes like 1.6.4's
             let dy = b.bp_water_level - boats::REST_DEPTH - b.base.shape.min_y;
             let (x, y, z) = (b.base.x, b.base.y, b.base.z);
             b.base.set_position(x, y + dy, z);
