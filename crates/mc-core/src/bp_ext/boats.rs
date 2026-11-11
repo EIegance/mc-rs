@@ -125,7 +125,7 @@ pub fn control(delta_rotation: &mut f32, i: Input) -> (f32, f32) {
 /// `water_level` is the surface the boat floats on, `bottom` the bottom of its box, `height` its height, `land_friction` what it rests on;
 /// `player` is true when a player rides it (the land friction is then halved again, modern's `landFriction /= 2`).
 pub fn float(status: Status, water_level: f64, bottom: f64, height: f64, vy: f64, land_friction: f32, player: bool) -> (f32, f64) {
-    let mut e = -GRAVITY;
+    let e = -GRAVITY;
     let mut f = 0.0;
     let mut inv;
     match status {
