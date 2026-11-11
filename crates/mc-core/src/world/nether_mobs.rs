@@ -93,7 +93,7 @@ impl World {
                 }
                 if b.fire_activation > 1 {
                     let var9 = crate::math_helper::sqrt_f(distance) * 0.5f32;
-                    self.entity_notify(EntityEvent::WorldEvent { event: 1009, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
+                    self.entity_notify(EntityEvent::WorldEvent { event: 1009, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0, except: None });
                     let gx = l.random.next_gaussian() * var9 as f64;
                     let gz = l.random.next_gaussian() * var9 as f64;
                     let mut f = self.new_fireball_by_mob(true, e, l.pitch, var3 + gx, var5, var7 + gz);
@@ -226,11 +226,11 @@ impl World {
             e.yaw = yaw;
             if self.mob_can_see(e, l, t) {
                 if g.charge_ticks == 10 {
-                    self.entity_notify(EntityEvent::WorldEvent { event: 1007, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
+                    self.entity_notify(EntityEvent::WorldEvent { event: 1007, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0, except: None });
                 }
                 g.charge_ticks += 1;
                 if g.charge_ticks == 20 {
-                    self.entity_notify(EntityEvent::WorldEvent { event: 1008, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
+                    self.entity_notify(EntityEvent::WorldEvent { event: 1008, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0, except: None });
                     let mut f = self.new_fireball_by_mob(false, e, l.pitch, var11, var13, var15);
                     f.explosion_power = g.fireball_strength;
                     // (`getLookVector(1.0F)`: a vector from the pool)
