@@ -176,11 +176,11 @@ fn mt_check() -> bool {
 fn hash_colors(c: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ c.len() as u64;
-    let mut words = c.chunks_exact(8);
-    for w in &mut words {
-        h = (h.rotate_left(5) ^ u64::from_le_bytes(w.try_into().expect("8 bytes"))).wrapping_mul(K);
+    let (words, rest) = c.as_chunks::<8>();
+    for w in words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(*w)).wrapping_mul(K);
     }
-    for &b in words.remainder() {
+    for &b in rest {
         h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
     }
     h

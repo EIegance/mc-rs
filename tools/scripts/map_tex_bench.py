@@ -42,7 +42,7 @@ def setup_steps():
     k = 0
     for y in FRAME_Y:
         for x in WALL_X:
-            s.append("say:/summon item_frame {TileX:%d,TileY:%d,TileZ:9,Direction:2b,ItemRotation:0b,Item:{id:358s,Damage:%ds,Count:1b}}" % (x, y, k))
+            s.append("say:/summon item_frame %d %d 9 {TileX:%d,TileY:%d,TileZ:9,Direction:2b,Item:{id:358s,Damage:%ds}}" % (x, y, x, y, k))
             k += 1
     s += ["wait:200", "quit"]
     return "|".join(s)
