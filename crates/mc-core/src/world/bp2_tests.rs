@@ -135,7 +135,7 @@ fn the_boxes_and_the_signal_of_a_floor_button_follow_its_side() {
     w.backports = Backports::none();
     assert_eq!(w.block_signal(77, 14, 65, 12, 0, true), 15);
     assert_eq!(w.block_signal(77, 14, 65, 12, 1, true), 0);
-    assert_eq!(w.ray_extra_bounds(77, 12, 64, 12).expect("a button's box"), [0.3125, 0.0, 0.375, 0.6875, 0.125, 0.625]);
+    assert_eq!(w.ray_extra_bounds(77, 12, 64, 12).expect("a button's box (pressed)"), [0.3125, 0.0, 0.375, 0.6875, 0.0625, 0.625]);
 }
 
 #[test]
