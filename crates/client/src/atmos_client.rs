@@ -517,6 +517,8 @@ pub struct AtmosClient {
     last_dim: i32,
     env: Env,
     dust_published: bool,
+    /// The last line the client log got about running / not running (each state once).
+    logged: Option<bool>,
     /// The fog the profiles around the camera ask for (nothing reads it before ATM-3).
     pub fog_params: Option<FogParams>,
 }
@@ -536,6 +538,7 @@ impl Default for AtmosClient {
             last_dim: 0,
             env: Env::default(),
             dust_published: false,
+            logged: None,
             fog_params: None,
         }
     }
@@ -593,6 +596,8 @@ impl AtmosClient {
                 eprintln!("[client] atmosphere: {p}");
             }
         }
+        eprintln!("[client] atmosphere: running, {} of {} profile(s) have a biome in this world", set.profiles.iter().filter(|p| !p.biome_ids.is_empty()).count(), set.profiles.len());
+        self.logged = Some(true);
         self.sim.clear();
         self.started = false;
         self.resolved_bands = mc_core::client_bands::generation();
@@ -604,6 +609,10 @@ impl AtmosClient {
     /// One client tick (20 Hz), after the vanilla particles'. Off (the default) it is one comparison and returns.
     pub fn tick(&mut self, opts: AtmosOptions, native: bool, input: &TickInput) {
         let quality = if opts.on { quality_for(opts.particles, &device_type(), native) } else { Quality::Off };
+        if opts.on && quality == Quality::Off && self.logged != Some(false) && self::loaded().is_some() {
+            self.logged = Some(false);
+            eprintln!("[client] atmosphere: not drawn ({})", if native { "atmos_particles is off, or auto on a device without a GPU class" } else { "it needs the Vulkan renderer's native particle pass" });
+        }
         let loaded = if quality == Quality::Off { None } else { loaded() };
         self.tick_with(quality, loaded, input);
     }
