@@ -15,7 +15,7 @@ use crate::screen::{Action, MessageScreen};
 use crate::{worlds, App, Ctx};
 use mc_core::level::LevelData;
 use mc_server::host::HostConfig;
-use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe};
+use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe, StopWait};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use winit::event_loop::ActiveEventLoop;
@@ -35,19 +35,24 @@ pub struct Integrated {
 
 impl Integrated {
     /// `Minecraft.setWorld(null)`'s `server.stop()` (`running = false`), after the connection ended: the server thread saves the players
-    /// and the worlds in `shutdown()`; this waits for it.
-    fn stop(mut self) {
+    /// and the worlds in `shutdown()`; this waits for it, for at most the stop limit ([`mc_server::crash_watch::stop_limit`], the watchdog's
+    /// own, plus a grace). `Err(reason)`: the thread did not end (a tick that never ends, a save that never ends); it is left running, and
+    /// nothing may open the world again in this process.
+    fn stop(mut self) -> Result<(), String> {
         // (a connection that never got into the game says goodbye as it is dropped)
         drop(self.remote.take());
         crate::exit_save::clear();
         self.pipe.close_client();
         self.pipe.request_stop();
-        if let Some(h) = self.handle.take() {
-            match h.join() {
-                Ok(()) => eprintln!("[client] the integrated server stopped"),
-                Err(e) => eprintln!("[client] the integrated server ended with an error: {e}"),
-            }
+        let Some(h) = self.handle.take() else { return Ok(()) };
+        eprintln!("[client] saving the world and stopping the integrated server");
+        let limit = mc_server::crash_watch::stop_limit() + std::time::Duration::from_secs(15);
+        match h.wait_stopped(limit, || {}) {
+            StopWait::Stopped(Ok(())) => eprintln!("[client] the integrated server stopped"),
+            StopWait::Stopped(Err(e)) => eprintln!("[client] the integrated server ended with an error: {e}"),
+            StopWait::Hung(why) => return Err(why),
         }
+        Ok(())
     }
 
     /// `LocalConnection.setPaused` (the game loop sets it when `Minecraft.paused` changes; a plain store every frame is the same).
@@ -66,6 +71,11 @@ impl Integrated {
     pub fn is_published(&self) -> bool {
         self.pipe.is_published()
     }
+}
+
+/// The crash text when Save and Quit (or leaving, or closing the window) could not stop the server thread.
+pub(crate) fn hung_stop_message(why: &str) -> String {
+    format!("Save and Quit could not finish: {why}. The game ends now; the world keeps its last save (see crash-reports for the server's state).")
 }
 
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
@@ -374,11 +384,16 @@ impl App {
     /// has to be gone first.
     pub(crate) fn stop_integrated(&mut self) {
         if let Some(i) = self.integrated.take() {
-            i.stop();
+            let stopped = i.stop();
             // (a world that did not start leaves the statistics of its record too)
             if let Some(c) = self.ctx.as_ref() {
                 c.stats.borrow_mut().store.leave();
                 crate::inv_sort::store::set_scope(None);
+            }
+            // THREADS-AUDIT 1: a server thread that cannot end (the watchdog's hang report is written) is not waited for for ever; the
+            // program ends as a crash of the server thread (what is already on disk stays; saving from here would race the hung thread)
+            if let Err(why) = stopped {
+                self.game_crashed(&hung_stop_message(&why));
             }
         }
     }
@@ -613,5 +628,14 @@ mod server_rules_tests {
             assert_eq!(d.get(key).as_deref(), Some(default), "{key}");
             assert_eq!(row.apply, mc_settings::Apply::NextWorld, "{key}");
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    #[test]
+    fn the_hung_stop_message_says_what_happened() {
+        let m = super::hung_stop_message("the server thread did not end within 135 s of the stop");
+        assert!(m.contains("Save and Quit could not finish") && m.contains("135 s") && m.contains("last save"), "{m}");
     }
 }

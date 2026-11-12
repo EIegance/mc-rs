@@ -295,9 +295,14 @@ pub fn hang_message(stalled: u64) -> String {
 
 /// The hang report `crash-DATE-server-hang.txt` in `dir` (its path).
 pub fn write_hang_report(dir: &Path, stalled: u64) -> std::io::Result<PathBuf> {
+    write_hang_report_with(dir, hang_message(stalled))
+}
+
+/// [`write_hang_report`] with the message of the caller (the stopping server says it never finished saving).
+pub fn write_hang_report_with(dir: &Path, message: String) -> std::io::Result<PathBuf> {
     let secs = now_secs();
     let record = crate::crash::PanicRecord {
-        message: hang_message(stalled),
+        message,
         location: "(the server thread never ended its tick: no panic; the stacks of the threads follow when the program can read them)".into(),
         backtrace: STACKS.get().map(|f| std::panic::catch_unwind(f).unwrap_or_default()).unwrap_or_default(),
     };
@@ -308,28 +313,64 @@ pub fn write_hang_report(dir: &Path, stalled: u64) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Starts the watchdog thread: once the beat is `limit` old (and the server is neither stopping nor finished) it writes the hang report to
-/// `dir`, calls `on_hang(message)` once, and stops. `finished` says the server's thread has ended.
-pub fn spawn_watchdog(dir: PathBuf, limit: Duration, finished: impl Fn() -> bool + Send + 'static, stopping: impl Fn() -> bool + Send + 'static, on_hang: impl FnOnce(String) + Send + 'static) {
+/// How long a server that was asked to stop may take to end its thread (the shutdown save of a big world) before the watchdog calls it hung
+/// (`MC_STOP_SECONDS` changes it). The client's wait for the thread ends with it.
+pub const STOP_LIMIT_SECS: u64 = 120;
+
+/// The stop limit in use: `MC_STOP_SECONDS` (at least 1), else [`STOP_LIMIT_SECS`].
+pub fn stop_limit() -> Duration {
+    Duration::from_secs(std::env::var("MC_STOP_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).filter(|&s| s > 0).unwrap_or(STOP_LIMIT_SECS))
+}
+
+/// The age the watchdog judges and the limit it compares with, in ms: the beat's age with the run `limit`, or, once the server was asked to
+/// stop (`stop_since`, the clock reading when the watchdog first saw it), the time since the later of the two with `stop_limit` (the shutdown
+/// does not beat; THREADS-AUDIT 1: a muted watchdog left Save and Quit waiting for a hung server for ever).
+fn judge(now: u64, last: u64, stop_since: Option<u64>, limit_ms: u64, stop_limit_ms: u64) -> (u64, u64) {
+    match stop_since {
+        Some(since) => (now.saturating_sub(last.max(since)), stop_limit_ms),
+        None => (now.saturating_sub(last), limit_ms),
+    }
+}
+
+/// Starts the watchdog thread: once the beat is `limit` old (or, after a stop was requested, `stop_limit` has passed without the thread
+/// ending) it writes the hang report to `dir`, calls `on_hang(message)` once, and stops. `finished` says the server's thread has ended.
+pub fn spawn_watchdog(
+    dir: PathBuf,
+    limit: Duration,
+    stop_limit: Duration,
+    finished: impl Fn() -> bool + Send + 'static,
+    stopping: impl Fn() -> bool + Send + 'static,
+    on_hang: impl FnOnce(String) + Send + 'static,
+) {
     let _ = std::thread::Builder::new().name("Server watchdog".into()).spawn(move || {
         let limit_ms = limit.as_millis() as u64;
+        let stop_limit_ms = stop_limit.as_millis() as u64;
         let mut on_hang = Some(on_hang);
+        let mut stop_since: Option<u64> = None;
         loop {
             std::thread::sleep(Duration::from_millis(500));
             if finished() {
                 return;
             }
             let last = BEAT.load(Ordering::Relaxed);
-            if last == 0 || stopping() {
+            let is_stopping = stopping();
+            if is_stopping && stop_since.is_none() {
+                stop_since = Some(clock_ms());
+            }
+            if last == 0 && !is_stopping {
                 continue;
             }
-            let age = clock_ms().saturating_sub(last);
-            if age < limit_ms {
+            let (age, lim) = judge(clock_ms(), last, stop_since, limit_ms, stop_limit_ms);
+            if age < lim {
                 continue;
             }
-            let message = hang_message(age / 1000);
+            let message = if is_stopping {
+                format!("the server did not finish saving and stopping within {} s; it was last in {}", age / 1000, mc_core::hang_note::get().0.name())
+            } else {
+                hang_message(age / 1000)
+            };
             eprintln!("Encountered an unexpected exception: {message}");
-            match write_hang_report(&dir, age / 1000) {
+            match write_hang_report_with(&dir, message.clone()) {
                 Ok(p) => eprintln!("This crash report has been saved to: {}", p.display()),
                 Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
             }
@@ -407,12 +448,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stopping_server_is_judged_by_the_stop_limit_from_the_stop() {
+        // running: the beat's age, the run limit
+        assert_eq!(judge(100_000, 90_000, None, 60_000, 120_000), (10_000, 60_000));
+        // stopping: the beat before the stop does not count, the time since the stop does, with the stop limit
+        assert_eq!(judge(100_000, 10_000, Some(95_000), 60_000, 120_000), (5_000, 120_000));
+        assert_eq!(judge(100_000, 99_000, Some(95_000), 60_000, 120_000), (1_000, 120_000));
+    }
+
+    #[test]
+    fn the_watchdog_fires_for_a_server_that_never_ends_its_stop() {
+        let tmp = scratch();
+        let fired = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let f = fired.clone();
+        beat();
+        // (stopping from the start; the run limit is long, the stop limit short)
+        spawn_watchdog(tmp.path().to_path_buf(), Duration::from_secs(600), Duration::from_millis(1200), || false, || true, move |m| f.lock().unwrap().push(m));
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(250));
+            if !fired.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        let got = fired.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        assert!(got[0].contains("did not finish saving"), "{got:?}");
+    }
+
+    #[test]
     fn the_watchdog_fires_once_when_the_beat_stops_and_not_before() {
         let tmp = scratch();
         let fired = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
         let f = fired.clone();
         beat();
-        spawn_watchdog(tmp.path().to_path_buf(), Duration::from_millis(1200), || false, || false, move |m| f.lock().unwrap().push(m));
+        spawn_watchdog(tmp.path().to_path_buf(), Duration::from_millis(1200), Duration::from_secs(60), || false, || false, move |m| f.lock().unwrap().push(m));
         // beating keeps it quiet
         for _ in 0..8 {
             std::thread::sleep(Duration::from_millis(250));
