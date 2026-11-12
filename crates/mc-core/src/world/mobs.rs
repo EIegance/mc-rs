@@ -1041,6 +1041,12 @@ impl World {
                 }
             }
             e.removed = true;
+            if !mob_xp && self.log_changes && !self.is_multiplayer {
+                // a server's player: `PlayerEntity.remove()` closes the menus (their drops draw from the player's Random) BEFORE the puffs'
+                // draws: the server does that in between (`player_finish_removal`)
+                self.pending_player_puffs = Some((e.id, (e.x, e.y, e.z), e.width, e.height));
+                return;
+            }
             // the 20 `explode` puffs of the body going (a client shows them: the sandbox's own world, a server's client)
             let puffs = super::client_ticks::death_puffs((e.x, e.y, e.z), e.width, e.height, &l.random);
             if self.log_client_particles || self.is_multiplayer {

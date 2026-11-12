@@ -777,6 +777,8 @@ pub struct World {
     pub enderman_griefing: bool,
     /// The extension `announce-sleep`: the `announceSleep` rule exists and the chat lines are sent ([`World::set_announce_sleep`]). Off is vanilla.
     pub announce_sleep: bool,
+    /// A server player's body went this tick: its entity id, place and size, for the puffs [`World::player_finish_removal`] draws.
+    pub pending_player_puffs: Option<(u64, (f64, f64, f64), f32, f32)>,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
     /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
     pub snow_golem_damage: i32,
@@ -1243,6 +1245,7 @@ impl World {
             craft_shift_grid: false,
             enderman_griefing: true,
             announce_sleep: false,
+            pending_player_puffs: None,
             snow_golem_damage: 0,
             bedrock_tnt: None,
             bedrock_blast_next: false,

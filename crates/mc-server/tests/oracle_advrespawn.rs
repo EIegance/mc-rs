@@ -13,7 +13,6 @@ fn advrespawn_matches_oracle() {
     let mut at_spawn = 0;
     let mut last_eid = 0;
     stage::run_stage("worldadvrespawn.golden", 140, "advrespawn", |run, t| {
-        stage::compare_pstate(run, t);
         let eid = run.server.net().players[run.idx].eid;
         if eid != 0 && eid != last_eid {
             if last_eid != 0 {

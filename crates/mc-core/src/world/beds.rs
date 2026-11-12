@@ -243,6 +243,20 @@ impl World {
         }
     }
 
+    /// The rest of `LivingEntity.tickPostDeath` for a server's player, after `PlayerEntity.remove()` closed its menus: the 20 `explode` puffs
+    /// (drawn from the player's Random, kept for the client-side particle log as for any body going).
+    pub fn player_finish_removal(&mut self, p: &mut PlayerEntity) {
+        if let Some((id, pos, w, h)) = self.pending_player_puffs {
+            if id == p.base.id {
+                self.pending_player_puffs = None;
+                let puffs = super::client_ticks::death_puffs(pos, w, h, &p.living.random);
+                if self.log_client_particles || self.is_multiplayer {
+                    self.client_particles.extend(puffs);
+                }
+            }
+        }
+    }
+
     /// The extension `announce-sleep` (not in 1.6.4): the `announceSleep` rule (default on) exists and a sleeper is announced in chat. Off, the
     /// rule is neither listed nor found (`/gamerule` has vanilla's nine) and nothing extra is sent.
     pub fn set_announce_sleep(&mut self, on: bool) {

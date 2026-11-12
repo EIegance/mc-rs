@@ -16,7 +16,9 @@ jars (golden on the Oracle VM) and a differential test; vanilla quirks were kept
   (`oracle_advrespawn`, `worldadvrespawn`, suite property `gamemode=2`).
 - 4: `ping` restarts at 0 on a respawn (`respawn_ping.rs`; the ping is wall time, so no golden).
 - 5: a dead player's menus close at death tick 20 (the body's removal), the window stays `menu`, so the client's close packet closes the
-  chest again (viewer count -1, the vanilla lid glitch) (`oracle_deadmenu`, `worlddeadmenu`).
+  chest again (viewer count -1, the vanilla lid glitch) (`oracle_deadmenu`, `worlddeadmenu`). The close runs in `server_tick_player` the
+  tick the body is flagged removed, and the 20 `explode` puffs (their Random draws) of that tick follow it (`World::player_finish_removal`):
+  vanilla's `remove()` closes the menus first, and the drops' draws showed the order (the item velocities were 224 draws off).
 - 6: a kick (`disconnect`) wakes a sleeper before the 255 (`ServerPlayerEntity.onDisconnect`) (`oracle_kicksleep`, `worldkicksleep`).
 - 11: `announceSleep` is the extension `announce-sleep` (registry row `announce_sleep`, World > Rules, default on, single-player switch
   `.integrated("announce-sleep")`, `server.properties` `announce-sleep`, never written to a file that lacks it). Core default is off: the rule is

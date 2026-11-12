@@ -105,6 +105,7 @@ impl Net {
         let eid = self.players[idx].eid;
         // PlayerEntity.tick up to the movement; an end portal block touched in it makes the player change dimension (in the middle of
         // `Entity.move`), and the rest of the tick runs in the End
+        let was_removed = matches!(&world.entity_map[&eid], Entity::Player(p) if p.base.removed);
         let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
         let hit = world.end_portal_hit;
         // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
@@ -141,6 +142,13 @@ impl Net {
             self.close_menu(world, idx);
         }
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
+        // `LivingEntity.tickPostDeath` -> `remove()` -> `PlayerEntity.remove()` (death tick 20): the menus close now - the cursor stack and the
+        // crafting grid fall as items, an open chest's viewer count goes down - and the open window stays the player's `menu` (the client's
+        // close packet closes it again; so do the respawn and the quit)
+        if !was_removed && matches!(&world.entity_map[&eid], Entity::Player(p) if p.base.removed) {
+            self.player_removed_menus(world, idx);
+            with_player(world, eid, |w, p| w.player_finish_removal(p));
+        }
         assert!(!world.portal_change_pending, "a player changing dimension outside the server's tick is not ported");
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
