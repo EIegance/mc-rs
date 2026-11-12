@@ -536,7 +536,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", SOLID_SPLITS, "off", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
-        .hint("Solid quads skip the alpha test for early depth rejection (off by default: slower on the measured discrete card; auto = on for integrated cards); the picture is the same.")
+        .hint("Solid quads skip the alpha test for early depth rejection; auto turns it on for integrated cards. Same picture.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()
