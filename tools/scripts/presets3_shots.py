@@ -66,7 +66,7 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
     shot = Path(a.out) / f"{name}.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     (game / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.render_distance}\nclient_relight=off\nterrain_path=native\n", encoding="utf-8")
-    (game / "options.txt").write_text("viewDistance:0\nfov:0.0\nparticles:0\n", encoding="utf-8")
+    (game / "options.txt").write_text("viewDistance:0\nfov:0.0\nparticles:0\nrenderClouds:false\ngamma:1.0\n", encoding="utf-8")
     spec = root / "spec.txt"
     spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\nwarm={a.warm}\nspin=0\nfly=0\ntail=120\nmode=bench\n", encoding="utf-8")
     server_cmd = [str(Path(a.bin) / "mc_serve.exe"), "--world", str(world), "--files", str(files), "--port", str(port), "--host", "127.0.0.1", "--op", "Shot", "--jar", str(jar)]
