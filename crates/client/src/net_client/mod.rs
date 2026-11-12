@@ -2507,6 +2507,7 @@ mod tests {
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
+            villagers: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,

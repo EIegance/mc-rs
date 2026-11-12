@@ -1,0 +1,110 @@
+# Guard ranks and patrol groups - design options (VOX alpha 2, 2026-11-11)
+
+Input: PLAN.md 1.8 (guards), villager-design-answers.md rounds 5, 10, 14. User (round 14): "I love the idea of ranks, maybe guards
+could even be set into patrol groups that go together with a few ranks. This deserves some thought."
+
+## 0. Constraints carried over
+- Kills are a real NEED (morale), so guards must reach monsters: patrol beyond the light at night, not too far (ring radius..radius+24).
+- Outside access needs almost no setup: any walkable route from the post to beyond the village (door, gate, gap) counts.
+- Smith levels set the gear tier; supply is spent at dawn. Master needs 1 guard per 12 villagers with average morale >= 30.
+- Encourage MORE guards. Guard deaths on patrol: half mourning (-15 % for 3 days).
+- Cheap on the server (PLAN 3: no per-tick scans; dawn work in the sliced dawn job).
+- Minecraft-like: 1.14 pillager patrols already do "a captain with a banner + 2-4 followers walking to the captain's target". We copy
+  that shape: one leader paths, the others follow.
+
+## 1. Two separate axes (all designs except C)
+- **Level (1-5, existing):** how well the VILLAGE supports the guard (needs). Sets base health 20..40, trades, Master requirement.
+- **Rank (new):** what the GUARD has done (deeds). Small personal bonuses, leadership, a visible badge. A Recruit in a Master village
+  is tough but plain; a Centurion in a poor village is a famous veteran in leather.
+
+## 2. Rank ladder (classical, to match Consul / King)
+| rank | display | merit | other condition | slots | badge (helmet plume / tunic band) |
+|---|---|---|---|---|---|
+| 1 | Recruit (Tiro) | 0 | - | any | none |
+| 2 | Legionary | 10 | 3 nights patrolled | any | grey band |
+| 3 | Decanus | 30 | morale >= 50 at the promotion dawn | 1 per 4 guards | red plume |
+| 4 | Optio | 60 | morale >= 60 | 1 per 8 guards | red plume + white band |
+| 5 | Centurion | 100 | morale >= 70, village has >= 8 guards | 1 per village | transverse crest (Roman centurion) |
+
+- **Merit:** +1 per hostile kill (+2 witch / spider jockey), +1 per night patrolled and returned alive, +1 to every group member
+  within 16 blocks when the group kills (shared credit). Merit counts x (1 - mourning) like level progress.
+- **Promotion:** in the dawn job, highest merit first, when a slot is free. Slots scale with the guard count: more guards = more
+  officers (the "encourage more guards" lever).
+- **Demotion:** 3 dawns in a row with morale < 30 -> -1 rank (mirrors level decay; never below Recruit). Slot loss (guards died)
+  does not demote; the officer stays until the next free-slot check.
+- **Death:** the rank is lost with the guard. A dead officer: group morale -10, the half mourning as today.
+
+## 3. What ranks give (kept small so levels and smiths stay the main power)
+- **Stats:** +2 max health and +0.5 melee damage per rank above Recruit (Centurion +8 HP, +2 dmg).
+- **Gear priority:** dawn upgrades spend the village supply highest rank first (today's order is unspecified).
+- **Badge:** one rank byte in the existing VOX metadata; the client draws a plume/crest cuboid on the guard head (and over the helmet)
+  plus a tunic band. Cheap: two extra model boxes, tinted.
+- **Leadership (group within 12 blocks of its leader):** Decanus: shared morale; Optio: + the group may go 8 blocks wider;
+  Centurion: + regeneration I pulse (5 s) every 30 s on followers below 50 % health, ring +16 wider. Leaders never retreat first.
+
+## 4. Designs
+
+### A. Veterans only (ranks, solo patrol)
+Ranks, merit, badges and stats as above; patrol stays PLAN 1.8 (each guard alone). No groups, no new UI beyond a rank column.
+- Cost: S. Server cost: zero extra (a byte per guard). Fun: low-medium; guards still scatter and die alone in the dark.
+
+### B. Contubernium: automatic patrol groups around ranked leaders (RECOMMENDED)
+Ranks as above, plus groups formed by the Consul at dusk (13000), with Ledger overrides for Kings.
+- **Forming:** guards with morale >= 30 sorted by rank, then merit. Each Decanus+ leads one group; Recruits and Legionaries fill the
+  groups round-robin. Max size: Decanus 4, Optio 6, Centurion 8 (leader included). Without officers: pairs led by the higher-merit
+  guard; a lone leftover joins the smallest group. Morale < 30: garrison at the post (as today).
+- **Sectors:** the patrol ring is split into 4 sectors (8 when radius >= 48). Groups take free sectors, largest group first, and the
+  leader picks its hunting spot inside its sector (same rule: block light < 8, path <= 48, 64 for Optio+). Sectors rotate each night.
+- **Movement (copy of the 1.14 pillager patrol):** only the leader pathfinds to the spot. Followers hold a slot (behind-left,
+  behind-right, behind, 2.5 blocks, rotated by the leader yaw) and repath only when > 3 blocks from it, every 20 ticks staggered, with
+  a short path (<= 16). More than 24 blocks away: path to the leader.
+- **Combat:** the leader scans for hostiles every 20 ticks (16 / 24 blocks) and hands targets out, nearest unassigned member first.
+  Members fight on a 12-block leash around the leader, then fall back into their slot.
+- **Retreat:** a member below 40 % health walks home alone; the group goes home when the leader drops below 40 % or half the group
+  has retreated; everyone at dawn. Leader death: the next rank takes over for the night.
+- **Outside access:** the group needs the village exit (PLAN 1.3); the leader's path finds the gate/gap, followers follow it. No exit:
+  the group garrisons, the role need is unmet (unchanged rule, no extra setup).
+- **Coverage:** covered sectors / all sectors each night. Rewards: safety +5 at full coverage (on top of PLAN 1.6), and the inner band
+  (radius..radius+16) of a covered sector refuses 50 % of hostile spawn attempts (a per-chunk flag set at dusk, one lookup per
+  attempt). More guards -> more groups -> more sectors -> fewer monsters at the walls. This is the "wider ring, fewer spawns" lever.
+- **Ledger (Guards tab):** list (rank, merit, morale, group, level, gear). Kings can: move a guard to another group, pin a group to a
+  sector, mark a guard as garrison, rename groups ("I Century"). Default: fully automatic, so it works with zero setup.
+- Cost: M (server L-ish: group goal + slot follow + sector picker + Ledger tab). Fun: high; readable at a glance (plumes in front).
+
+### C. Legion: player-commanded groups and routes, rank = level
+Ranks REPLACE guard levels (the guard's level is its rank; needs only gate promotion). Groups are set by hand at the Ledger or a
+guard post (posts within 8 blocks form one group). Routes: a craftable patrol standard block (waypoints, up to 8 per route); a group
+walks its route then hunts at the end. Formations selectable (column, line, wedge).
+- Cost: L+ (new block, route editor, formation code, rework of levels). Server: per-waypoint paths. Fun: high for builders, but needs
+  setup (against round 10) and duplicates the levels system.
+
+## 5. Recommendation
+**B**, built in two slices: B1 = ranks + merit + badge + stats + gear priority (A, ships alone); B2 = groups, sectors, coverage,
+Ledger tab. Take from C later only the patrol standard as an OPTIONAL route (a group whose sector holds a standard walks to it first).
+
+## 6. Performance budget (B)
+- Per tick: one group costs about one guard plus cheap slot checks; 1 target scan per group per 20 ticks (saves N-1 scans);
+  1 leader path per 400 ticks; follower paths <= 16 nodes, only off-slot. Target: a 4-guard group <= 2 solo guards' tick cost.
+- Dusk: group forming and sector flags O(guards + ring chunks), once. Dawn: merit/promotion O(guards) inside the sliced dawn job.
+- Spawn suppression: one chunk-flag lookup per hostile spawn attempt near villages (cleared at dawn).
+- Data: rank u8, merit u16, group u8 in `Vox` NBT; `Group { id, name, leader, sector_pin, garrison }` ~48 B in mcrs_villages.dat
+  (versioned). Network: the rank byte in VOX metadata; groups only in the Ledger message.
+- Bench (PLAN 3): 3 villages x 12 guards, night window within +5 % tick instructions vs solo patrol.
+
+## 7. Questions for the user (questionnaire; recommendation first)
+1. Design? **B automatic groups + Ledger overrides** / A ranks only, solo patrol / C player-commanded groups, routes, rank = level.
+2. Rank names? **Recruit, Legionary, Decanus, Optio, Centurion** / all Latin (Tiro, Miles, Decanus, Optio, Centurio) / your four
+   (Recruit, Legionary, Optio, Centurion).
+3. How are ranks earned? **Merit (kills + nights patrolled, shared group credit) + officer slots per guard count** / kills only /
+   merit without slots (any number of Centurions).
+4. Can ranks be lost? **Yes, 3 dawns of low morale = -1 rank (like levels)** / never, only by death / reset when the whole group dies.
+5. What do ranks give? **Small stats + gear priority + badge + leader aura** / badge + gear priority only (cosmetic) / bigger stats
+   (+4 HP and +1 dmg per rank).
+6. Group sizes? **Decanus 4, Optio 6, Centurion 8** / fixed groups of 3 / one group for all guards.
+7. Who forms groups? **The Consul automatically at dusk, Kings can override at the Ledger** / guards of the same guard post (placed
+   together) form a group / only players, at the Ledger.
+8. Where do groups go? **Automatic ring sectors (Kings can pin one)** / player-placed patrol standards (waypoint block) / anywhere in
+   the ring, no sectors.
+9. Coverage reward? **Safety +5 and half the hostile spawns in the inner band of covered sectors** / safety only / none (kills are
+   reward enough).
+10. Badge look? **Helmet plume/crest + tunic band by rank** / a small banner on the back of officers / rank in the name tag only.

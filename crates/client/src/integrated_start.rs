@@ -74,6 +74,7 @@ impl Integrated {
 /// below or above 10) sets the view distance (3..=15); `MC_SIMULATION_DISTANCE` (the launcher's "Simulation distance"; D1, an
 /// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more). Both are options of the
 /// Extensions screens too (`ext_options`: the variable, else the game's file, else vanilla's number), read here when a world is opened.
+#[allow(clippy::too_many_arguments)]
 fn host_config(
     ctx: &Ctx,
     dir: PathBuf,
@@ -82,6 +83,7 @@ fn host_config(
     enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
+    villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
     // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
@@ -114,6 +116,7 @@ fn host_config(
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,
+        villagers,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
         worldgen_bounds: None,
         content_packs: ext.content_packs,
@@ -240,6 +243,28 @@ impl App {
         } else {
             None
         };
+        // the extension `villager-overhaul` (VOX): `<game dir>/villagers.properties`, as for mob-difficulty; the part switches are the options'
+        let villagers = if crate::ext_options::current().villager_overhaul {
+            match mc_server::vox_config_file::load_or_create(&ctx.game_dir.join(mc_server::vox_config_file::FILE_NAME)) {
+                Ok(loaded) => {
+                    for n in &loaded.notes {
+                        eprintln!("[client] {n}");
+                    }
+                    let o = crate::ext_options::current();
+                    let mut config = loaded.config;
+                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards };
+                    Some(std::sync::Arc::new(config))
+                }
+                Err(errs) => {
+                    let lines: Vec<&str> = errs.iter().map(String::as_str).collect();
+                    let screen = MessageScreen::new(&ctx.lang.translate("selectWorld.title"), &lines);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let owner = ctx.local.name.clone();
         let save_dir = dir.clone();
         {
@@ -251,7 +276,7 @@ impl App {
             st.increment(mc_core::stats::GAMES_STARTED, 1);
         }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
-        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock), &owner);
+        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock, villagers), &owner);
         // (the extension `chunk-send-rate`: the integrated server's `Net` is set while the world opens)
         let setting = crate::ext_options::current().chunk_send_rate as i32;
         let raw_chunks = crate::ext_options::current().local_chunks_raw;

@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 80] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -82,6 +82,11 @@ pub const KEYS: [&str; 75] = [
     "enchanting_hints",
     "mob_difficulty",
     "breakable_bedrock",
+    "villager_overhaul",
+    "vox_levels",
+    "vox_economy",
+    "vox_happiness",
+    "vox_guards",
     "fix_traveller_position",
     "spectator_mode",
     "modern_commands",
@@ -229,6 +234,14 @@ pub struct ExtOptions {
     /// The single-player server lets a lot of TNT break bedrock (`breakable-bedrock`, BEDROCK-TNT; default on). Its parameters are
     /// `<game dir>/bedrock-tnt.properties`.
     pub breakable_bedrock: bool,
+    /// The single-player server runs the Balanced Villager Overhaul (`villager-overhaul`, VOX; default on). Its parameters are
+    /// `<game dir>/villagers.properties`.
+    pub villager_overhaul: bool,
+    /// The parts under it (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default on).
+    pub vox_levels: bool,
+    pub vox_economy: bool,
+    pub vox_happiness: bool,
+    pub vox_guards: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -353,6 +366,11 @@ impl Default for ExtOptions {
             modern_trapdoors: true,
             mob_difficulty: false,
             breakable_bedrock: true,
+            villager_overhaul: true,
+            vox_levels: true,
+            vox_economy: true,
+            vox_happiness: true,
+            vox_guards: true,
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
@@ -452,6 +470,11 @@ impl ExtOptions {
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
             "breakable_bedrock" => on_off(self.breakable_bedrock),
+            "villager_overhaul" => on_off(self.villager_overhaul),
+            "vox_levels" => on_off(self.vox_levels),
+            "vox_economy" => on_off(self.vox_economy),
+            "vox_happiness" => on_off(self.vox_happiness),
+            "vox_guards" => on_off(self.vox_guards),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
@@ -545,6 +568,11 @@ impl ExtOptions {
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "breakable_bedrock" => parse_bool(value).map(|v| self.breakable_bedrock = v).is_some(),
+            "villager_overhaul" => parse_bool(value).map(|v| self.villager_overhaul = v).is_some(),
+            "vox_levels" => parse_bool(value).map(|v| self.vox_levels = v).is_some(),
+            "vox_economy" => parse_bool(value).map(|v| self.vox_economy = v).is_some(),
+            "vox_happiness" => parse_bool(value).map(|v| self.vox_happiness = v).is_some(),
+            "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
@@ -1080,6 +1108,11 @@ mod tests {
             modern_trapdoors: false,
             mob_difficulty: true,
             breakable_bedrock: false,
+            villager_overhaul: false,
+            vox_levels: false,
+            vox_economy: false,
+            vox_happiness: false,
+            vox_guards: false,
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
@@ -1439,6 +1472,12 @@ taau_sharpness=30");
             want.server_relight = d.server_relight;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
+            // (nor do the VOX switches: the file above does not list them, the game default is on)
+            want.villager_overhaul = true;
+            want.vox_levels = true;
+            want.vox_economy = true;
+            want.vox_happiness = true;
+            want.vox_guards = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
             want.far_chunks = true;
             want
