@@ -831,6 +831,10 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(land.merged_agent_snaps(["worktree-agent-afd6f8f6c50e1567e"]), ["s-agent-afd6f8f6c50e1567e"])
         self.assertEqual(land.merged_agent_snaps([]), [])
 
+    def test_main_exports_land_heavy_class(self):
+        import inspect
+        self.assertIn('os.environ["MCR_HEAVY_CLASS"] = "0"', inspect.getsource(land.main))  # remote.job_env forwards it to the VM job
+
     def test_slugify(self):
         self.assertEqual(land.slugify("## D-pending: Fix The Moo, Cow & Co!"), "fix-the-moo-cow-co")
         self.assertEqual(land.slugify("# Perf  NV-day (round 2)"), "perf-nv-day-round-2")
