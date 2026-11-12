@@ -174,7 +174,7 @@ pub fn happiness(cfg: &VoxConfig, h: &HappyIn) -> i32 {
 
 /// The price multiplier of happiness (plan 1.6): +10 % at 0, -20 % at 100.
 pub fn price_happy(cfg: &VoxConfig, h: i32) -> f64 {
-    cfg.happy_price_base + cfg.happy_price_slope * h as f64 / 100.0
+    cfg.happy_price_base - cfg.happy_price_slope * h as f64 / 100.0
 }
 
 /// The food points of an item (plan 1.12); 0 for anything a villager does not eat.

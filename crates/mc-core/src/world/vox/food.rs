@@ -229,7 +229,7 @@ impl World {
         if inventory_points(cfg, &v.inventory) < need {
             return;
         }
-        let my_uuid = e.uuid;
+        let my_uuid = e.id;
         let my_bed = v.bed;
         let mut partner = None;
         for id in self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0) {
@@ -298,11 +298,11 @@ impl World {
     }
 
     /// Whether another villager (not the one with `me`) holds a claim on a bed or a job block.
-    pub(in crate::world) fn vox_claimed_by_other(&self, job: bool, pos: [i32; 3], me: (i64, i64)) -> bool {
+    pub(in crate::world) fn vox_claimed_by_other(&self, job: bool, pos: [i32; 3], me: u64) -> bool {
         let ids = self.vox_villagers_near(pos[0] as f64, pos[1] as f64, pos[2] as f64, 64.0, 24.0);
         for id in ids {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
-            if m.base.uuid == me {
+            if id == me {
                 continue;
             }
             if let Some(v) = m.vil.vox.as_deref() {

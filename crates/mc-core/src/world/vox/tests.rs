@@ -55,8 +55,8 @@ fn hut(w: &mut World, ox: i32, oz: i32, wd: i32, dp: i32, door: bool) {
         }
     }
     if door {
-        put(w, ox - 1, 61, oz + 1, 0, 0);
-        put(w, ox - 1, 62, oz + 1, 0, 0);
+        put(w, ox - 1, 61, oz + 1, 64, 0);
+        put(w, ox - 1, 62, oz + 1, 64, 8);
     }
 }
 
@@ -126,10 +126,13 @@ fn the_poi_index_lists_beds_and_workstations_and_follows_changes() {
     put(&mut w, 5, 61, 5, 206, 0);
     let near = w.vox_poi_near(0, 61, 0, 20, 8, |_| true);
     assert_eq!(near.iter().map(|p| p.id).collect::<Vec<_>>(), vec![26, 206]);
-    // a block change after the list exists goes through the hook
-    w.set_block_with_metadata(6, 61, 6, 216, 0, 3);
+    // a block change after the list exists goes through the hook (`set_block` calls it for every write; the block table of this branch lacks the bell,
+    // so the test writes the cell and calls the hook itself)
+    put(&mut w, 6, 61, 6, 216, 0);
+    w.vox_poi_hook(6, 61, 6);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), Some([6, 61, 6]));
-    w.set_block_with_metadata(6, 61, 6, 0, 0, 3);
+    put(&mut w, 6, 61, 6, 0, 0);
+    w.vox_poi_hook(6, 61, 6);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), None);
 }
 
@@ -157,19 +160,22 @@ fn run(w: &mut World, from: i64, ticks: i64) {
 }
 
 #[test]
-fn a_villager_claims_a_bed_and_a_composter_and_becomes_a_farmer_by_walking_there() {
+fn a_villager_claims_a_bed_and_a_workstation_and_becomes_its_profession_by_walking_there() {
+    // (the stonecutter, the mason's workstation, is a registered block: the path finder reads every block it meets, and this branch's block table
+    // still lacks the other workstations)
     let mut w = flat();
     vox(&mut w);
     put(&mut w, 8, 61, 8, 26, 8);
-    put(&mut w, 12, 61, 6, 206, 0);
-    put(&mut w, 15, 61, 8, 216, 0);
+    put(&mut w, 12, 61, 6, 200, 0);
     let id = spawn_villager(&mut w, 5.5, 5.5);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.vil.profession = 3;
+    }
     run(&mut w, 3000, 700);
     let v = vox_of(&w, id);
     assert_eq!(v.bed, Some([8, 61, 8]));
-    assert_eq!(v.bell, Some([15, 61, 8]));
     assert_eq!(v.job, Some([12, 61, 6]));
-    assert_eq!(v.prof, Prof::Farmer, "{v:?}");
+    assert_eq!(v.prof, Prof::Mason, "{v:?}");
     // the goal is in the villager's list (and only because the extension is on)
     let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
     assert!(m.goals.goals.iter().any(|(_, g)| matches!(g, crate::entity::Goal::VoxSchedule { .. })));
@@ -177,23 +183,29 @@ fn a_villager_claims_a_bed_and_a_composter_and_becomes_a_farmer_by_walking_there
 }
 
 #[test]
-fn a_smith_family_villager_does_not_take_a_composter_and_a_free_one_does() {
+fn the_family_limit_and_the_free_villager() {
+    let old = VoxVillager::fresh(0);
+    assert!(old.allows(Prof::Farmer) && old.allows(Prof::Fisherman) && !old.allows(Prof::Armorer) && !old.allows(Prof::Librarian));
+    assert!(old.allows(Prof::Consul), "any unemployed villager may claim the Ledger");
+    let free = VoxVillager::fresh(-1);
+    assert!(free.allows(Prof::Armorer) && free.allows(Prof::Librarian));
+    // in the world: a farmer-family villager does not take a mason's stonecutter, a free one does
     let mut w = flat();
     vox(&mut w);
-    put(&mut w, 12, 61, 6, 206, 0);
+    put(&mut w, 12, 61, 6, 200, 0);
     let a = spawn_villager(&mut w, 5.5, 5.5);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&a) {
-        m.vil.profession = 3;
+        m.vil.profession = 0;
     }
     run(&mut w, 3000, 250);
     assert_eq!(vox_of(&w, a).job, None);
     let mut w = flat();
     vox(&mut w);
-    put(&mut w, 12, 61, 6, 206, 0);
+    put(&mut w, 12, 61, 6, 200, 0);
     let b = spawn_villager(&mut w, 5.5, 5.5);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&b) {
         m.vil.vox = Some(Arc::new(VoxVillager::fresh(-1)));
-        m.vil.profession = 3;
+        m.vil.profession = 0;
     }
     run(&mut w, 3000, 250);
     assert_eq!(vox_of(&w, b).job, Some([12, 61, 6]));
@@ -252,28 +264,59 @@ fn a_villager_loaded_after_dawn_is_not_judged_that_day() {
     assert!(v.report.is_empty());
 }
 
+fn ctx_of(w: &World, id: u64, v: VoxVillager) -> AnimalCtx {
+    let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
+    let mut vil = m.vil.clone();
+    vil.vox = Some(Arc::new(v));
+    AnimalCtx { kind: MobKind::Villager, age: 0, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil, witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
+}
+
 #[test]
 fn the_evening_meal_eats_the_ration_and_the_bell_chest_feeds_the_hungry() {
     let mut w = flat();
     vox(&mut w);
-    put(&mut w, 15, 61, 8, 216, 0);
     put(&mut w, 16, 61, 9, 54, 0);
     let id = spawn_villager(&mut w, 14.5, 8.5);
-    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
-        m.vil.vox = Some(Arc::new(VoxVillager::fresh(0)));
-    }
+    let cfg = VoxConfig::default();
+    let base = match &w.entity_map[&id] {
+        Entity::PathMob(m) => m.base.clone(),
+        _ => panic!(),
+    };
     if let Some(crate::block_entity::BlockEntity::Chest(c)) = w.get_block_entity(16, 61, 9) {
         c.inventory[0] = Some(ItemStack::new(297, 4, 0));
     }
-    run(&mut w, 11000, 400);
-    let v = vox_of(&w, id);
-    assert!(v.flags & flag::ATE != 0, "{v:?}");
-    // the bread came out of the chest
+    // a villager with a loaf in its pocket eats it (ration 4)
+    let mut v = VoxVillager::fresh(0);
+    v.inventory = vec![ItemStack::new(297, 1, 0)];
+    let mut ax = ctx_of(&w, id, v);
+    w.vox_meal(&cfg, &base, &mut ax, (15, 61, 8), 0);
+    let r = ax.vil.vox.as_ref().unwrap();
+    assert!(r.flags & flag::ATE != 0 && r.inventory.is_empty(), "{r:?}");
+    // a hungry one with nothing eats from the chest near the bell
+    let mut ax = ctx_of(&w, id, VoxVillager::fresh(0));
+    w.vox_meal(&cfg, &base, &mut ax, (15, 61, 8), 0);
+    assert!(ax.vil.vox.as_ref().unwrap().flags & flag::ATE != 0);
     if let Some(crate::block_entity::BlockEntity::Chest(c)) = w.get_block_entity(16, 61, 9) {
         assert_eq!(c.inventory[0].as_ref().map(|s| s.size), Some(3));
     } else {
         panic!("a chest");
     }
+    // a farmer with plenty stocks the chest and keeps its ration, the breeding spare and a margin
+    let mut f = VoxVillager::fresh(0);
+    f.prof = Prof::Farmer;
+    f.inventory = vec![ItemStack::new(297, 20, 0)];
+    let mut ax = ctx_of(&w, id, f);
+    w.vox_deposit(&cfg, &mut ax, (15, 61, 8));
+    let left = food::inventory_points(&cfg, &ax.vil.vox.as_ref().unwrap().inventory);
+    let keep = cfg.needs_food_adult + cfg.breed_spare_points + cfg.breed_cost;
+    assert!(left <= keep + 3 && left >= keep, "{left}");
+    // an empty pocket and no chest leave the Food flag off
+    let mut w2 = flat();
+    vox(&mut w2);
+    let id2 = spawn_villager(&mut w2, 14.5, 8.5);
+    let mut ax = ctx_of(&w2, id2, VoxVillager::fresh(0));
+    w2.vox_meal(&cfg, &base, &mut ax, (15, 61, 8), 0);
+    assert!(ax.vil.vox.as_ref().unwrap().flags & flag::ATE == 0);
 }
 
 #[test]

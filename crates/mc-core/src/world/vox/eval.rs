@@ -53,7 +53,7 @@ impl World {
     fn vox_claim_pass(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, ax: &mut AnimalCtx) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
         let (ex, ey, ez) = Self::vox_cell_of(e);
-        let me = e.uuid;
+        let me = e.id;
         let now = self.time;
         v.bell = self.vox_nearest_bell(ex, ey, ez, 48).or(v.bell.filter(|b| self.vox_block(b[0], b[1], b[2]) < 0));
         // the bed
@@ -76,7 +76,7 @@ impl World {
         ax.vil.vox = Some(Arc::new(v));
     }
 
-    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: (i64, i64), now: i64) {
+    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64) {
         let (ex, ey, ez) = at;
         if matches!(v.prof, Prof::Nitwit | Prof::Guard) {
             return;
@@ -144,7 +144,7 @@ impl World {
             return;
         }
         let (ex, ey, ez) = Self::vox_cell_of(e);
-        let me = e.uuid;
+        let me = e.id;
         let vidx = self.vox_village_at(ex, ey, ez);
         let (vill_center, vill_radius, happiness, mourning, guards_ok) = match vidx.and_then(|i| self.vox.as_ref().map(|w| &w.villages[i])) {
             Some(r) => (r.center, r.radius.max(16), r.happiness, rules::mourning_factor(cfg, r, self.time), r.adults == 0 || r.guards * 12 >= r.adults),
@@ -183,7 +183,7 @@ impl World {
         let near_beds = self
             .vox_villagers_near(ex as f64, ey as f64, ez as f64, cfg.needs_social_beds_radius as f64, 16.0)
             .into_iter()
-            .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.base.uuid != me && m.vil.vox.as_ref().is_some_and(|o| o.bed.is_some())))
+            .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if *id != me && m.vil.vox.as_ref().is_some_and(|o| o.bed.is_some())))
             .count() as i32;
         let social_ok = flags & flag::MET != 0 && near_beds >= cfg.needs_social_beds;
         rep(&mut report, &mut met, Need::Social, social_ok, if flags & flag::MET == 0 { hint::NOT_AT_BELL } else { hint::FEW_BEDS }, near_beds, cfg.needs_social_beds);
@@ -291,11 +291,11 @@ impl World {
     }
 
     /// Other villagers of the profession whose workstation is within the librarian's box (they share the shelves).
-    fn vox_claimants_near(&self, p: Prof, job: [i32; 3], me: (i64, i64)) -> i32 {
+    fn vox_claimants_near(&self, p: Prof, job: [i32; 3], me: u64) -> i32 {
         self.vox_villagers_near(job[0] as f64, job[1] as f64, job[2] as f64, 24.0, 8.0)
             .into_iter()
             .filter(|id| {
-                matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.base.uuid != me && m.vil.vox.as_ref().is_some_and(|o| {
+                matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if *id != me && m.vil.vox.as_ref().is_some_and(|o| {
                     o.prof == p && o.job.is_some_and(|j| (j[0] - job[0]).abs() <= 10 && (j[2] - job[2]).abs() <= 10 && (j[1] - job[1]).abs() <= 4)
                 }))
             })
@@ -303,7 +303,7 @@ impl World {
     }
 
     /// Moves a villager whose home is too small or bare into a free bed whose room is good (round 17).
-    fn vox_better_bed(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: (i64, i64)) {
+    fn vox_better_bed(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64) {
         let beds = self.vox_poi_near(at.0, at.1, at.2, cfg.beds_search_radius, 16, |id| id == 26);
         let mut tried = 0;
         for p in beds {
@@ -324,7 +324,7 @@ impl World {
     }
 
     /// Moves a villager whose work area is too small to a free workstation of its kind whose area is good.
-    fn vox_better_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, p: Prof, job: [i32; 3], at: (i32, i32, i32), me: (i64, i64)) {
+    fn vox_better_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, p: Prof, job: [i32; 3], at: (i32, i32, i32), me: u64) {
         let Some(ws) = p.workstation() else { return };
         let cands = self.vox_poi_near(at.0, at.1, at.2, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| id == ws);
         let mut tried = 0;
