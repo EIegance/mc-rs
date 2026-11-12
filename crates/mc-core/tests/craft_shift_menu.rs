@@ -192,3 +192,26 @@ fn in_the_player_menu_armour_keeps_priority_and_the_grid_and_armour_slots_stay_v
     assert!(menu.grid[0].is_none());
     assert_eq!(inv.items[9].as_ref().map(|s| s.size), Some(5));
 }
+
+/// The server's side: the menu works in the server's world, and the grid shift-click is answered only while that world has `craft_shift_grid`.
+fn shift_in_world(inv: &mut PlayerInventory, menu: &mut PlayerMenu, world: &mut mc_core::world::World, id: i32, button: i32) {
+    let mut m = Menu { inv, menu, creative: false, events: Vec::new(), world: Some(world) };
+    m.click(id, button, 1);
+}
+
+#[test]
+fn a_server_without_the_switch_ignores_the_grid_button_and_one_with_it_serves_it() {
+    // off (the world's default, vanilla): button 2 of a shift-click does nothing in 1.6.4
+    let mut world = mc_core::world::World::new(true);
+    assert!(!world.craft_shift_grid);
+    let (mut inv, mut menu) = table();
+    inv.items[9] = stack(STONE, 16);
+    shift_in_world(&mut inv, &mut menu, &mut world, 10, CRAFT_SHIFT_BUTTON);
+    assert!(menu.grid.iter().all(Option::is_none), "the grid stays empty");
+    assert_eq!(size_of(&inv.items[9]), 16, "the stack stays where it was");
+    // on: the grid takes it
+    world.craft_shift_grid = true;
+    shift_in_world(&mut inv, &mut menu, &mut world, 10, CRAFT_SHIFT_BUTTON);
+    assert_eq!(size_of(&menu.grid[0]), 16);
+    assert!(inv.items[9].is_none());
+}

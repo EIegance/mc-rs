@@ -491,7 +491,7 @@ impl GameOptions {
         for k in &self.keys {
             line(&format!("key_{}", k.name), k.code.to_string());
         }
-        if let Err(e) = std::fs::write(&self.file, cp1252_encode(&s)) {
+        if let Err(e) = mc_core::atomic_io::write_atomic(self.file.as_ref(), &cp1252_encode(&s)) {
             eprintln!("[client] Failed to save options: {e}");
         }
         // (VK-UI: the Rust graphics file when the in-game screens or the render distance slider changed it)

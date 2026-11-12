@@ -156,7 +156,7 @@ impl World {
         let pitch = 0.4f32 / (r.next_float() * 0.4f32 + 0.8f32);
         let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
         self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
-        self.entity_notify(EntityEvent::WorldEvent { event: 1002, x: p.base.x as i32, y: p.base.y as i32, z: p.base.z as i32, data: 0, except: None });
+        self.entity_notify(EntityEvent::WorldEvent { event: 1002, x: p.base.x as i32, y: self.path_trunc(p.base.y), z: p.base.z as i32, data: 0, except: None });
         if !p.abilities.creative_mode {
             let sel = p.selected_slot as usize;
             let st = p.inventory.items[sel].as_mut().expect("the held stack");

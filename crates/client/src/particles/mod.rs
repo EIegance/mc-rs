@@ -246,6 +246,13 @@ impl ParticleManager {
         }
     }
 
+    /// `ParticleManager.setWorld`: every layer is emptied (a new world starts without the old one's particles).
+    pub fn clear(&mut self) {
+        for l in self.layers.iter_mut() {
+            l.clear();
+        }
+    }
+
     /// A `world.playSound(x, y, z, name, volume, pitch, false)` of a display tick or the rain.
     pub(crate) fn hear(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32) {
         self.sounds.push(ClientSound { name, x, y, z, volume, pitch, far: false });

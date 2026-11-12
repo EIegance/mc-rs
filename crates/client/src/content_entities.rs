@@ -45,6 +45,10 @@ fn fnv(bytes: &[u8]) -> u64 {
     h
 }
 
+/// Tests that set the (process-wide) registry hold this for their whole run.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The registry from the packs of a world (in order: a later pack's variant of the same key wins). An empty list empties it.
 pub fn set_packs(packs: &[(String, mc_content::ContentPack)]) {
     let mut reg = Registry::default();
@@ -127,6 +131,7 @@ mod tests {
     /// The registry is process-wide: one test walks all of it.
     #[test]
     fn the_registry_follows_the_packs_and_a_mob_gets_the_variant() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_packs(&[]);
         assert!(lookup("deep:cave_zombie").is_none() && texture_key("deep:cave_zombie").is_none());
         set_packs(&[("deep.mcsp".to_string(), pack(1.5))]);
