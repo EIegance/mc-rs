@@ -17,3 +17,6 @@
   group of eight level-0 leaves clears meta bits 2..3. Fill applies only when the winner is leaves and not the water-keeps-surface case.
 - **Format:** `mc_lod::codec::FORMAT` 2 -> 3 (client cache and server store rebuild), `mc_update::COMPAT` 28 -> 29 (server sends sections to clients).
 - LOOK-PLAN's T2c (leaf average including holes) is dropped as LOOK-IMPL says: the holes are drawn, the colour is the leaves' own.
+- **Tuning (round 2):** layer scale K 0.1 and hole shade 0.6 (`tiles::LEAF_K` / `LEAF_DARK`, frame lanes `camf.w` / `cam.w`, env `MC_LOD_LEAF_K` / `MC_LOD_LEAF_DARK`).
+  K 1 closed the canopy (foliage std L/T 0.74 / 0.71); the shade brings dE from 7.8 / 8.9 to 6.5 / 6.3 (the real interior leaves are darker). The aggregate canopy sky
+  fraction cannot reach the truth by alpha: under 256 blocks it equals the truth per band, the 256-512 band is the truth hazed into the sky colour (LK-7).
