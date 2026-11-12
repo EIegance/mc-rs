@@ -70,8 +70,8 @@ pub fn keys() -> Vec<ExtKey> {
     add("Needs: work area (role)", "role.shepherd.colours-adv", int(0, 16), "3", &["Wool colours among them for the advanced tier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: work area (role)", "role.fletcher.chickens", int(0, 200), "4", &["Chickens a fletcher needs (basic).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: work area (role)", "role.fletcher.chickens-adv", int(0, 200), "8", &["Chickens for the advanced tier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
-    add("Needs: work area (role)", "role.librarian.shelves", int(0, 200), "10", &["Bookshelves a librarian needs (basic).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
-    add("Needs: work area (role)", "role.librarian.shelves-adv", int(0, 200), "20", &["Bookshelves for the advanced tier (and an enchanting table).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Needs: work area (role)", "role.librarian.shelves", int(0, 200), "6", &["Bookshelves a librarian needs (basic); shelves are shared out among the librarians around them.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Needs: work area (role)", "role.librarian.shelves-adv", int(0, 200), "15", &["Bookshelves per librarian for the advanced tier (and a chest in the small work area).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: work area (role)", "role.cartographer.frames", int(0, 64), "1", &["Item frames a cartographer needs (basic).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: work area (role)", "role.cartographer.frames-adv", int(0, 64), "4", &["Item frames holding maps for the advanced tier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: work area (role)", "role.cleric.wart-adv", int(0, 256), "4", &["Nether wart on soul sand for the advanced tier.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -131,8 +131,8 @@ pub fn keys() -> Vec<ExtKey> {
     add("Economy and prices", "price.level-factor-4", float(0.01, 100.0), "1.5", &["Price factor of Expert sell offers.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.level-factor-5", float(0.01, 100.0), "2.5", &["Price factor of Master sell offers.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Economy and prices", "price.block-threshold", int(9, 1000), "64", &["Emerald price above which emerald blocks are used.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
-    add("Librarian books", "books.price-base", int(0, 1000), "6", &["Emerald price of a book at level 0.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
-    add("Librarian books", "books.price-per-level", int(0, 1000), "8", &["Emerald price added per villager level.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Librarian books", "books.price-base", int(0, 1000), "120", &["Emerald price of a vanilla-maximum-level book (the top of the price ladder); a rare enchantment costs more.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Librarian books", "books.price-per-level", int(1, 100), "2", &["Each book level below the maximum divides the price by this (2: every level doubles the price, so two lower books never beat buying the higher one).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Librarian books", "books.rare-multiplier", int(1, 100), "2", &["Price factor of a rare enchantment.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Librarian books", "books.rare-from-level", int(1, 5), "4", &["Villager level from which rare enchantments are offered.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Librarian books", "books.stock-low", int(1, 64), "3", &["Stock of a book at levels 1 to 3.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);

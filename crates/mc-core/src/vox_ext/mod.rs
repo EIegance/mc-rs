@@ -2,7 +2,13 @@
 //! `docs/extensions/villagers/PLAN.md`. Pure data and rules here (the config, the types; the rules of WP-A follow); `world/vox/` applies them to
 //! a world. With the extension off `World.vox` is `None` and nothing in here is reached.
 
+pub mod books;
 pub mod config;
+pub mod happiness;
+pub mod levels;
+pub mod needs;
+pub mod prof;
+pub mod trades;
 pub mod types;
 
 pub use config::{VoxConfig, VoxParts};

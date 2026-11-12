@@ -547,6 +547,9 @@ pub struct VillagerState {
     pub golem_cooldown: i32,
     pub golem_attack_ticks: i32,
     pub golem_looking_ticks: i32,
+    /// Extension VOX (the villager overhaul): the villager's `Vox` state. `None` is a vanilla villager (also every villager while the
+    /// extension is off: `World.vox` is `None`).
+    pub vox: Option<Box<crate::vox_ext::VoxVillager>>,
 }
 
 impl Default for VillagerState {
@@ -570,6 +573,7 @@ impl Default for VillagerState {
             golem_cooldown: 0,
             golem_attack_ticks: 0,
             golem_looking_ticks: 0,
+            vox: None,
         }
     }
 }

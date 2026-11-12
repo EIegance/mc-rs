@@ -6,6 +6,7 @@ use crate::entity::{Entity, LivingBase};
 use crate::item::ItemStack;
 use crate::math_helper::sqrt_f;
 use crate::village::{offers_improve, TradeOffer, VillagerState};
+use crate::vox_ext::{happiness as vox_happiness, prof as vox_prof, trades as vox_trades, VoxVillager};
 use mc_jvm::JavaRandom;
 
 // item ids (256 + the Item constructor's number) and block ids used by the tables
@@ -163,6 +164,10 @@ fn add_sell(offers: &mut Vec<TradeOffer>, item: i32, random: &JavaRandom, chance
 impl World {
     /// `VillagerEntity.addTradeOffers(count)`.
     pub(super) fn villager_add_trade_offers(&mut self, l: &mut LivingBase, vil: &mut VillagerState, count: i32) {
+        // VOX: a villager with a `Vox` state trades its own offers (rolled by `vox_reroll_offers`), never the 1.6.4 tables
+        if self.vox_economy_on() && vil.vox.is_some() {
+            return;
+        }
         vil.trade_offer_size = match &vil.offers {
             Some(o) => sqrt_f(o.len() as f32) * 0.2f32,
             None => 0.0,
@@ -318,6 +323,11 @@ impl World {
     /// `VillagerEntity.getOffers(player)`: made on first use (`addTradeOffers(1)`).
     pub fn villager_get_offers(&mut self, vid: u64) -> Vec<TradeOffer> {
         let mut v = self.take_villager(vid);
+        if self.vox_economy_on() && v.vil.vox.is_some() {
+            let offers = self.vox_offers_for(vid, &mut v);
+            self.put_villager(vid, v);
+            return offers;
+        }
         if v.vil.offers.is_none() {
             self.villager_add_trade_offers(&mut v.living, &mut v.vil, 1);
         }
@@ -349,21 +359,30 @@ impl World {
             Some(Entity::Player(p)) => Some(p.name.clone()),
             _ => None,
         });
-        let offers = v.vil.offers.as_mut().expect("a trade needs offers");
-        offers[offer].uses += 1;
+        // VOX: the stock of its own offer counts, a smith's iron and diamonds join the village supply, the profession locks; trading never
+        // levels the villager up (levels come from needs), so the 1.6.4 level-up below is skipped
+        let vox_trade = self.vox_economy_on() && v.vil.vox.is_some();
+        if vox_trade {
+            self.vox_trade_bookkeeping(&mut v, offer, name.as_deref());
+        } else {
+            let offers = v.vil.offers.as_mut().expect("a trade needs offers");
+            offers[offer].uses += 1;
+        }
         v.mob.ambient_sound_delay = -v.living.ambient_interval;
         let volume = v.living.sound_volume;
         let pitch = Self::living_sound_pitch(&mut v.living);
         self.living_sound(&v.base, "mob.villager.yes", volume, pitch);
-        let offers = v.vil.offers.as_ref().expect("offers");
-        if offers[offer].matches_payment_items(offers.last().expect("an offer")) {
-            v.vil.level_up_countdown = 40;
-            v.vil.level_up = true;
-            v.vil.last_customer = name;
-        }
-        let primary = &offers[offer].primary;
-        if primary.id == EMERALD {
-            v.vil.riches += primary.size;
+        if !vox_trade {
+            let offers = v.vil.offers.as_ref().expect("offers");
+            if offers[offer].matches_payment_items(offers.last().expect("an offer")) {
+                v.vil.level_up_countdown = 40;
+                v.vil.level_up = true;
+                v.vil.last_customer = name;
+            }
+            let primary = &offers[offer].primary;
+            if primary.id == EMERALD {
+                v.vil.riches += primary.size;
+            }
         }
         self.put_villager(vid, v);
     }
@@ -378,5 +397,291 @@ impl World {
             self.living_sound(&v.base, if has_result { "mob.villager.yes" } else { "mob.villager.no" }, volume, pitch);
         }
         self.put_villager(vid, v);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// VOX (the villager overhaul, WP-A): the trade hooks. Every one starts with a check of `World.vox`: with the extension off (or the Economy part
+// off) nothing here runs and the 1.6.4 code above is what trades.
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+impl World {
+    /// Whether VOX trades: the extension is on and its Economy part is on.
+    pub(super) fn vox_economy_on(&self) -> bool {
+        self.vox.as_ref().is_some_and(|v| v.cfg.parts.economy)
+    }
+
+    /// The VOX record of the village the villager belongs to (`VillagerState.village`, an arena index).
+    ///
+    /// SEAM for WP-C: the record is found by `VoxVillage.id == arena index` until `villages.dat` carries a stable `VoxId`; WP-C replaces this
+    /// one lookup.
+    fn vox_village_record(&self, village: Option<usize>) -> Option<&crate::vox_ext::VoxVillage> {
+        let i = village?;
+        self.vox.as_ref()?.villages.iter().find(|r| r.id == i as i32)
+    }
+
+    /// The village happiness (50 for a village with no record yet) and the mourning production loss, for the stock of a re-roll.
+    fn vox_village_state(&self, village: Option<usize>) -> (i32, f64) {
+        let Some(vw) = self.vox.as_ref() else { return (50, 0.0) };
+        match self.vox_village_record(village) {
+            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time / 24000, &vw.cfg)),
+            None => (50, 0.0),
+        }
+    }
+
+    /// The price multiplier a player pays at the villager's village: size (the village's population) x happiness, clamped, and +50 % for a
+    /// stranger (a player who is neither a member nor a King of the village; a village without a Ledger, and a villager outside any village,
+    /// treat everyone as a stranger; round 12/14).
+    pub fn vox_player_mult(&self, village: Option<usize>, customer: Option<&str>) -> f64 {
+        let Some(vw) = self.vox.as_ref() else { return 1.0 };
+        let cfg = &vw.cfg;
+        let adults = village.and_then(|i| self.villages.arena.get(i)).map_or(0, |v| v.population_size);
+        let rec = self.vox_village_record(village);
+        let h = rec.map_or(50, |r| r.happiness);
+        let stranger = match (rec, customer) {
+            (Some(r), Some(n)) => r.ledger.is_none() || !r.members.iter().chain(r.kings.iter()).any(|m| m.eq_ignore_ascii_case(n)),
+            _ => true,
+        };
+        vox_trades::player_mult(vox_trades::price_mult(adults, h, cfg), stranger, cfg)
+    }
+
+    /// Re-rolls the offers of a VOX villager for the current cycle (`floor(world time / 24000 / economy.cycle-days)`), seeded by the world seed,
+    /// the villager's UUID and the cycle, with the stock set by the village's happiness and mourning. WP-C's dawn job calls this at the first
+    /// dawn of a new cycle and at a level change; `villager_get_offers` calls it for a villager that has none yet.
+    pub fn vox_reroll_offers(&self, vid: u64, uuid: (i64, i64), village: Option<usize>, state: &mut VoxVillager) {
+        let Some(vw) = self.vox.as_ref() else { return };
+        let (h, mourning) = self.vox_village_state(village);
+        let cycle = vox_trades::cycle_of(self.time / 24000, &vw.cfg);
+        let ctx = vox_trades::RollCtx {
+            world_seed: self.source.as_ref().map_or(0, |s| s.seed),
+            // (a villager without a UUID of its own, as in tests, rolls by its entity id)
+            uuid: if uuid == (0, 0) { (vid as i64, 0) } else { uuid },
+            cycle,
+            happiness: h,
+            mourning,
+            fishing: crate::bp_ext::fishing::enchants_active(),
+            cfg: &vw.cfg,
+        };
+        state.offers = vox_trades::roll(state.prof, state.level, &ctx);
+        state.cycle = cycle;
+    }
+
+    /// The offers a VOX villager shows: none without a trade profession (the needs panel only), else its stored offers at the customer's price.
+    fn vox_offers_for(&self, vid: u64, v: &mut crate::entity::PathMob) -> Vec<TradeOffer> {
+        let Some(vw) = self.vox.as_ref() else { return Vec::new() };
+        let customer = v.vil.customer.and_then(|c| match self.entity_map.get(&c) {
+            Some(Entity::Player(p)) => Some(p.name.clone()),
+            _ => None,
+        });
+        let village = v.vil.village;
+        let uuid = v.base.uuid;
+        let Some(state) = v.vil.vox.as_mut() else { return Vec::new() };
+        if !vox_prof::trades(state.prof) {
+            return Vec::new();
+        }
+        if state.offers.is_empty() {
+            self.vox_reroll_offers(vid, uuid, village, state);
+        }
+        let mm = self.vox_player_mult(village, customer.as_deref());
+        vox_trades::priced_offers(&state.offers, mm, &vw.cfg)
+    }
+
+    /// What a trade does to a VOX villager: the offer's stock is used, the profession locks (plan 1.1), and iron and diamonds a smith bought go
+    /// into the village supply.
+    fn vox_trade_bookkeeping(&mut self, v: &mut crate::entity::PathMob, offer: usize, customer: Option<&str>) {
+        let Some(vw) = self.vox.as_ref() else { return };
+        let cfg = vw.cfg.clone();
+        let village = v.vil.village;
+        let mm = self.vox_player_mult(village, customer);
+        let Some(state) = v.vil.vox.as_mut() else { return };
+        let Some(o) = state.offers.get(offer) else { return };
+        let (iron, diamonds) = vox_trades::supply_gain(state.prof, &vox_trades::priced_offer(o, mm, &cfg));
+        state.offers[offer].uses += 1;
+        state.locked = true;
+        if iron != 0 || diamonds != 0 {
+            let rec = village.and_then(|i| self.vox.as_mut().and_then(|w| w.villages.iter_mut().find(|r| r.id == i as i32)));
+            if let Some(r) = rec {
+                r.supply_iron += iron;
+                r.supply_diamond += diamonds;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod vox_tests {
+    use super::*;
+    use crate::vox_ext::{Prof, VoxConfig, VoxVillage, VoxWorld};
+    use std::sync::Arc;
+
+    const VID: u64 = 7300;
+    const PLAYER: u64 = 7301;
+
+    fn world(vox: bool) -> World {
+        let mut w = World::new(true);
+        w.empty_for_missing = true;
+        w.chunks.insert((0, 0), crate::chunk::Chunk::empty(0, 0));
+        if vox {
+            w.vox = Some(Box::new(VoxWorld::new(Arc::new(VoxConfig::default()))));
+        }
+        w
+    }
+
+    fn villager(w: &mut World, prof: Prof, level: i32) {
+        let mut m = w.new_villager(0, 1.5, 70.0, 1.5);
+        m.base.id = VID;
+        let mut s = VoxVillager::fresh(0);
+        s.prof = prof;
+        s.level = level;
+        m.vil.vox = Some(Box::new(s));
+        w.entity_map.insert(VID, Entity::PathMob(m));
+    }
+
+    fn state(w: &World) -> VoxVillager {
+        match &w.entity_map[&VID] {
+            Entity::PathMob(m) => (**m.vil.vox.as_ref().expect("a Vox state")).clone(),
+            _ => panic!("no villager"),
+        }
+    }
+
+    fn customer(w: &mut World, name: &str) {
+        let mut p = w.new_server_player(name, (0, 70, 0), 0, 0);
+        p.base.id = PLAYER;
+        w.entity_map.insert(PLAYER, Entity::Player(Box::new(p)));
+        w.villager_set_customer(VID, Some(PLAYER));
+    }
+
+    fn set_village(w: &mut World, vi: usize) {
+        match w.entity_map.get_mut(&VID) {
+            Some(Entity::PathMob(m)) => m.vil.village = Some(vi),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn with_the_extension_off_a_villager_trades_the_1_6_4_tables_whatever_it_carries() {
+        let mut w = world(false);
+        villager(&mut w, Prof::Farmer, 5);
+        let offers = w.villager_get_offers(VID);
+        assert!(!offers.is_empty());
+        match &w.entity_map[&VID] {
+            Entity::PathMob(m) => assert_eq!(m.vil.offers.as_ref().map(|o| o.len()), Some(offers.len()), "the vanilla offers were made"),
+            _ => unreachable!(),
+        }
+        assert!(state(&w).offers.is_empty(), "the Vox state is dormant");
+        w.villager_trade(VID, 0);
+        match &w.entity_map[&VID] {
+            Entity::PathMob(m) => assert_eq!(m.vil.offers.as_ref().expect("offers")[0].uses, 1),
+            _ => unreachable!(),
+        }
+        assert!(!state(&w).locked);
+    }
+
+    #[test]
+    fn an_unemployed_villager_has_nothing_to_sell() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Unemployed, 1);
+        assert!(w.villager_get_offers(VID).is_empty());
+        villager(&mut w, Prof::Nitwit, 1);
+        assert!(w.villager_get_offers(VID).is_empty());
+        match &w.entity_map[&VID] {
+            Entity::PathMob(m) => assert!(m.vil.offers.is_none(), "never the vanilla tables"),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_vox_villager_rolls_its_offers_once_and_the_stock_counts() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Farmer, 2);
+        let first = w.villager_get_offers(VID);
+        assert_eq!(first.len(), 4, "2 per unlocked level");
+        let again = w.villager_get_offers(VID);
+        let key = |o: &TradeOffer| (o.primary.id, o.primary.size, o.result.id, o.result.size, o.max_uses);
+        assert_eq!(first.iter().map(key).collect::<Vec<_>>(), again.iter().map(key).collect::<Vec<_>>(), "the same offers every time it is opened");
+        let max = first[0].max_uses;
+        for _ in 0..max {
+            w.villager_trade(VID, 0);
+        }
+        let s = state(&w);
+        assert_eq!(s.offers[0].uses, max);
+        assert!(s.locked, "the first trade locks the profession");
+        assert!(w.villager_get_offers(VID)[0].is_disabled(), "sold out");
+        match &w.entity_map[&VID] {
+            Entity::PathMob(m) => {
+                assert!(m.vil.offers.is_none() && !m.vil.level_up && m.vil.level_up_countdown == 0, "trading never levels a VOX villager up");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_stranger_pays_half_again_and_a_member_does_not() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Librarian, 1);
+        // a village of 20 adults at happiness 50 with a Ledger and one member
+        let vi = w.villages.new_village();
+        w.villages.arena[vi].population_size = 20;
+        let rec = VoxVillage { id: vi as i32, happiness: 50, ledger: Some(crate::chunk::BlockPos { x: 0, y: 64, z: 0 }), members: vec!["Alex".into()], ..Default::default() };
+        w.vox.as_mut().expect("vox").villages.push(rec);
+        set_village(&mut w, vi);
+        customer(&mut w, "Alex");
+        let member = w.vox_player_mult(Some(vi), Some("Alex"));
+        let stranger = w.vox_player_mult(Some(vi), Some("Steve"));
+        assert!((member - 1.14).abs() < 1e-9, "{member}");
+        assert!((stranger - 1.71).abs() < 1e-9, "{stranger}");
+        // a villager's bookshelf (9 E at the first level), when it was drawn, as the member and as the stranger
+        let shelf = |o: &TradeOffer| o.result.id == 47;
+        let m = w.villager_get_offers(VID);
+        if let Some(o) = m.iter().find(|o| shelf(o)) {
+            assert_eq!(o.primary.size, 10, "9 x 1.14 = 10.26");
+        }
+        customer(&mut w, "Steve");
+        let s = w.villager_get_offers(VID);
+        if let Some(o) = s.iter().find(|o| shelf(o)) {
+            assert_eq!(o.primary.size, 15, "9 x 1.71 = 15.39");
+        }
+        // no Ledger: everybody is a stranger, a village-less villager too
+        w.vox.as_mut().expect("vox").villages[0].ledger = None;
+        assert!((w.vox_player_mult(Some(vi), Some("Alex")) - 1.71).abs() < 1e-9);
+        assert!((w.vox_player_mult(None, Some("Alex")) - 1.5 * vox_trades::price_mult(0, 50, &VoxConfig::default())).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_smiths_iron_goes_to_the_village_supply() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Armorer, 2);
+        let vi = w.villages.new_village();
+        w.vox.as_mut().expect("vox").villages.push(VoxVillage { id: vi as i32, happiness: 50, ..Default::default() });
+        set_village(&mut w, vi);
+        // the L2 armorer buys iron: look for a villager (uuid) that drew that offer
+        let mut found = false;
+        for n in 0..40i64 {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&VID) {
+                m.base.uuid = (n + 1, 5);
+                m.vil.vox.as_mut().expect("vox").offers.clear();
+            }
+            let offers = w.villager_get_offers(VID);
+            if let Some(i) = offers.iter().position(|o| o.primary.id == 265 && o.result.id == 388) {
+                let paid = offers[i].primary.size;
+                w.villager_trade(VID, i);
+                assert_eq!(w.vox.as_ref().expect("vox").villages[0].supply_iron, paid);
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "an iron buy was drawn within 40 villagers");
+    }
+
+    #[test]
+    fn a_missing_village_record_never_crashes_a_trade() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Mason, 3);
+        // a village index with no arena entry and no record
+        set_village(&mut w, 9);
+        let offers = w.villager_get_offers(VID);
+        assert!(!offers.is_empty());
+        w.villager_trade(VID, 0);
+        assert_eq!(state(&w).offers[0].uses, 1);
     }
 }

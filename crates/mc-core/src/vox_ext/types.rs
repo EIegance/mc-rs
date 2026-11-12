@@ -290,6 +290,8 @@ pub struct Mourning {
     pub until: i64,
     pub uuid_most: i64,
     pub uuid_least: i64,
+    /// A guard killed on patrol: half the mourning (-15 % for 3 days, user round 14).
+    pub guard: bool,
 }
 
 /// One entry of `mcrs_villages.dat` (plan 2.2).
