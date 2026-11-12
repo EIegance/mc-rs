@@ -216,8 +216,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(render(EASEL).unwrap().sprite(2, 1), Some("planks_birch"));
-        assert_eq!(render(DISC_LATHE).unwrap().sprite(1, 0), Some("noteblock"));
+        // (the user's textures, VOX WP-B; with `bp_vox_blocks` off their names are aliases of birch planks and the note block: the manifest's fallbacks)
+        assert_eq!(render(EASEL).unwrap().sprite(2, 1), Some("vox_easel_side"));
+        assert_eq!(render(DISC_LATHE).unwrap().sprite(1, 0), Some("vox_lathe_top"));
         assert_eq!(render(DISC_LATHE).unwrap().sprite(2, 0), Some("jukebox_side"));
         assert!(render(234).is_none() && render(58).is_none() && render(231).is_none());
         assert!(table::by_id(EASEL).is_none(), "the generated table is the original's");

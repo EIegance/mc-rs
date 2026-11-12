@@ -379,7 +379,7 @@ Every key of the settings registry: 314 rows on 9 pages, in registry order, one 
 | `bp_wither_rose` | Wither Roses | `on` | on / off | - | Next world | - | Mobs killed by a wither leave a wither rose, which poisons with wither on touch. |
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
-| `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Butcher block, kiln, composter, grindstone, smithing table, fletching table, loom, cartography table, barrel, ledger and guard post: crafting, creative inventory and your own textures (also on the Easel and Disc Lathe). |
+| `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe. |
 
 ## Server
 
