@@ -204,7 +204,7 @@ fn the_family_limit_and_the_free_villager() {
     put(&mut w, 12, 61, 6, 200, 0);
     let b = spawn_villager(&mut w, 5.5, 5.5);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&b) {
-        m.vil.vox = Some(Arc::new(VoxVillager::fresh(-1)));
+        m.vil.vox = Some(share(VoxVillager::fresh(-1)));
         m.vil.profession = 0;
     }
     run(&mut w, 3000, 250);
@@ -234,7 +234,7 @@ fn the_dawn_evaluation_reports_the_needs_clears_the_flags_and_counts_a_slept_nig
         let mut v = VoxVillager::fresh(0);
         v.bed = Some([1, 61, 1]);
         v.flags = flag::SLEPT | flag::ATE;
-        m.vil.vox = Some(Arc::new(v));
+        m.vil.vox = Some(share(v));
     }
     // dawn of day 1
     run(&mut w, 24000 + 40, 160);
@@ -267,7 +267,7 @@ fn a_villager_loaded_after_dawn_is_not_judged_that_day() {
 fn ctx_of(w: &World, id: u64, v: VoxVillager) -> AnimalCtx {
     let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
     let mut vil = m.vil.clone();
-    vil.vox = Some(Arc::new(v));
+    vil.vox = Some(share(v));
     AnimalCtx { kind: MobKind::Villager, age: 0, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil, witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
 }
 
@@ -340,7 +340,7 @@ fn a_zombie_villager_keeps_the_record_and_a_cured_one_gets_it_back_a_level_lower
     rec.level = 4;
     let (nid, uuid) = match w.entity_map.get_mut(&id) {
         Some(Entity::PathMob(m)) => {
-            m.vil.vox = Some(Arc::new(rec));
+            m.vil.vox = Some(share(rec));
             (m.base.network_id, m.base.uuid)
         }
         _ => panic!(),

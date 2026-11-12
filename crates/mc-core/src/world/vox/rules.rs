@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn mourning_entries_stack_to_the_cap_and_expire() {
         let c = cfg();
-        let m = |until| crate::vox_ext::types::Mourning { until, uuid_most: 0, uuid_least: 0 };
+        let m = |until| crate::vox_ext::types::Mourning { until, uuid_most: 0, uuid_least: 0, guard: false };
         let v = VoxVillage { mourning: vec![m(100), m(100), m(100), m(5)], ..Default::default() };
         assert!((mourning_factor(&c, &v, 50) - 0.6).abs() < 1e-9);
         assert!((mourning_factor(&c, &v, 200)).abs() < 1e-9);

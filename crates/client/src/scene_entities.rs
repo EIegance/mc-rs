@@ -598,7 +598,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                     v.prof = Prof::from_id(prof).unwrap_or(Prof::Unemployed);
                     v.level = i32::from(level.max(1));
                     v.flags = if sleeping { flag::SLEEPING_NOW } else { 0 } | if angry { flag::ANGRY_NOW } else { 0 };
-                    m.vil.vox = Some(std::sync::Arc::new(v));
+                    m.vil.vox = Some(mc_core::world::vox::share(v));
                 }
             }
             MobKind::IronGolem => {

@@ -243,7 +243,7 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
             vv.prof = prof;
             vv.level = level;
             vv.need_bits = 0b1;
-            v.vil.vox = Some(Arc::new(vv));
+            v.vil.vox = Some(mc_core::world::vox::share(vv));
             w.add_entity_id(Entity::PathMob(v)).expect("the villager is added")
         };
         (make(Prof::Librarian, 2, 1.0), make(Prof::Consul, 1, -1.0))

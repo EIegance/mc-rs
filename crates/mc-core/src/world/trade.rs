@@ -533,7 +533,7 @@ mod vox_tests {
         let mut s = VoxVillager::fresh(0);
         s.prof = prof;
         s.level = level;
-        m.vil.vox = Some(Arc::new(s));
+        m.vil.vox = Some(crate::world::vox::share(s));
         w.entity_map.insert(VID, Entity::PathMob(m));
     }
 
