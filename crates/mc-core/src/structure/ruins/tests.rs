@@ -149,6 +149,7 @@ fn a_deep_world_materialises_the_ruins_chest_with_loot_and_stores_its_section() 
     cfg.deep.ruins = true;
     let mut world = World::new(true);
     world.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+    world.enable_deep_generation();
     world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, false, Arc::new(cfg))));
     world.seed_unpinned(seed);
     for dx in -1..=1 {
