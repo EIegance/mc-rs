@@ -8,3 +8,5 @@
 - Flight recorder: packet 248 and Voice-screen keys are left out.
 - Teleport to a Deep place without its sections arms the arrival hold (not only the first position packet).
 - Not done: fsync only at the end of an autosave batch (needs a batch API; each write_atomic still syncs); dropping boat moves older than a refusal (no sequence number in `MCRS|Vehicle`; the boats work reworks it).
+- Spawner set at a small view: radius `view + 1` (vanilla's inner `view` plus the edge ring, as the coordinator's review asked); a spawn pack that starts in the last inner chunk may walk into the edge ring and generate it, as in vanilla. The held-view test allows the ring and checks one past it. Ticking stays inside `view`.
+- Hopper bowl hint shortened to one sentence (limit 125 chars).

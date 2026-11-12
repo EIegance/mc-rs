@@ -95,7 +95,8 @@ fn the_squares_stay_inside_the_held_view() {
         let (tick_r, spawn_r) = (view.min(7), (view + 1).min(8));
         assert_eq!(ticking(&w), square(0, 0, tick_r), "view {view}: random ticks");
         assert_eq!(spawn_chunks(&w), ((2 * spawn_r + 1) * (2 * spawn_r + 1)) as usize, "view {view}: spawner chunks");
-        for (cx, cz) in [(view + 1, 0), (0, -view - 1), (view + 1, view + 1)] {
+        // (the edge ring, view + 1, is where a spawn pack that starts in the last inner chunk may walk into, as in vanilla; nothing is made past it)
+        for (cx, cz) in [(view + 2, 0), (0, -view - 2), (view + 2, view + 2)] {
             assert!(!w.has_chunk(cx, cz), "view {view}: chunk {cx},{cz} past the held area was generated");
         }
     }
