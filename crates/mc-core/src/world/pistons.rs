@@ -196,7 +196,9 @@ impl World {
         let id = self.get_block(x, y, z);
         let m = self.get_block_metadata(x, y, z);
         let f = m & 7;
-        if f == 7 {
+        // (`f != 7`: the sentinel of the original; a direction past the six - 6 as well, from `/setblock piston 14` or an edited chunk - would index
+        // the facing tables out of range, an ArrayIndexOutOfBounds of vanilla that ends the tick: such a piston does nothing)
+        if f >= 6 {
             return;
         }
         let should = self.piston_should_extend(x, y, z, f);
@@ -214,6 +216,10 @@ impl World {
     /// `PistonBaseBlock.doEvent(world, x, y, z, type, data)`: type 0 extends (pushing), 1 retracts (a sticky
     /// piston pulls the block two away). Returns whether the event is sent on to clients.
     fn piston_do_event(&mut self, id: i32, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
+        // (a block event of a piston with a direction past the six, queued before the guard of `piston_check_extended` or by a stale event)
+        if !(0..6).contains(&data) {
+            return false;
+        }
         // (a client does not ask whether the piston should: it was told it did)
         if !self.is_multiplayer {
             let should = self.piston_should_extend(x, y, z, data);

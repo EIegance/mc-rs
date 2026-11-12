@@ -3608,7 +3608,9 @@ impl World {
                 Goal::HorseBond { .. } => self.horse_bond_tick(e, l),
                 Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
                     let t = target.expect("active with a target");
-                    let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that was never in the world");
+                    // (a target of the world the mob was just carried out of through a portal: that tick shoots at nothing, the copy of the mob
+                    // that stays has no target)
+                    let Some((tx, ty, tz, eye, min_y, _)) = self.target_body(t) else { continue };
                     let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
                     let d = dx * dx + dy * dy + dz * dz;
                     let sees = self.mob_can_see_cached(e, l, t);
