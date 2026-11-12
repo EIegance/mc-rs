@@ -784,6 +784,8 @@ pub struct World {
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
     pub do_mob_spawning: bool,
+    /// `ServerWorld.savingDisabled` (`save-off`): `ServerChunkCache.tick` unloads nothing while it is set (the server copies its flag in before each tick).
+    pub saving_disabled: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
@@ -1246,6 +1248,7 @@ impl World {
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,
+            saving_disabled: false,
             mob_griefing: true,
             explosion_charged_skull: false,
             explosion_drop_all_next: false,

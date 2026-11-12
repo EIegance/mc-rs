@@ -729,7 +729,7 @@ impl Host {
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
-        self.save_worlds(true);
+        self.save_worlds(true, true);
     }
 
     /// WG-UPG, `/worldgen upgrade confirm`: everything is saved and written out, the world folder is backed up and upgraded to the deep &
@@ -752,7 +752,7 @@ impl Host {
     /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
     /// writes them and the region files while the server goes on ticking (every NBT is built on the tick thread, now).
     pub fn autosave(&mut self) {
-        self.save_worlds(false);
+        self.save_worlds(false, false);
     }
 
     /// `ChunkIo.waitUntilFinished` for the three dimensions: everything queued is in the region files (before a world's folder is deleted).
@@ -762,9 +762,14 @@ impl Host {
         self.server.with_end(|w| w.wait_chunk_io());
     }
 
-    fn save_worlds(&mut self, wait: bool) {
+    fn save_worlds(&mut self, wait: bool, force: bool) {
         // (`deleteWorldAndStop` set `stopping`: `saveWorlds` does nothing from then on)
         if self.server.net().delete_world_requested {
+            return;
+        }
+        // (`ServerWorld.save`: `if (chunkSource.shouldSave())`, i.e. not under `save-off`; `save-all` lifts the flag around its own save, `force`)
+        if !force && self.server.net().saving_disabled {
+            self.server.save_players();
             return;
         }
         // (a dedicated server's `/defaultgamemode` changed the level's data; an integrated server's did not)
@@ -795,7 +800,8 @@ impl Host {
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
     pub fn shutdown(&mut self) {
-        self.save(false);
+        // (`saveWorlds` -> `ServerWorld.save` does nothing while `save-off` is in force: only the players are written)
+        self.save_worlds(true, false);
         // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age; a newer owner's lock is left as it is)
         if mc_core::session_lock::check_token(&self.dir, self.session_token).is_ok() {
             mc_core::worldgen_upgrade::release_session_lock(&self.dir);
@@ -1330,6 +1336,23 @@ mod tests {
             LevelLoad::Loaded { data, .. } => assert_eq!(data.game_type, 2),
             _ => panic!("level.dat does not load"),
         }
+    }
+
+    #[test]
+    fn stop_under_save_off_writes_no_world_but_save_all_does() {
+        let tmp = Temp::new("stopoff");
+        let mut host = open(&tmp.0);
+        host.server.net().saving_disabled = true;
+        for _ in 0..3 {
+            host.tick(|_| {});
+        }
+        host.server.net().save_requested = true;
+        host.tick(|_| {});
+        assert_eq!(saved_time(&tmp.0), 4, "save-all saves although saving is off");
+        host.tick(|_| {});
+        host.server.net().stop_requested = true;
+        assert!(host.tick(|_| {}));
+        assert_eq!(saved_time(&tmp.0), 4, "a stop under save-off leaves the world files as they are");
     }
 
     #[test]
