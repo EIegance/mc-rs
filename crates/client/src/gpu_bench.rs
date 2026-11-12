@@ -274,8 +274,7 @@ pub fn picks() -> Vec<Pick> {
 }
 
 /// The word a consumer uses for `key`: the file's word, or, when that is `auto`, what the graphics card test picked (OpenGL, or before any bench: the
-/// rule's OpenGL word). A key with no rule keeps `auto`. (The consumers call it from MB-3 on; the tests call it now.)
-#[allow(dead_code)]
+/// rule's OpenGL word). A key with no rule keeps `auto`. (Consumer so far: `vk_solid_split`.)
 pub fn word(key: &str, file_word: &str) -> String {
     if file_word != "auto" {
         return file_word.to_string();

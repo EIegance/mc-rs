@@ -351,7 +351,7 @@ mod real {
     /// the game meshes every section again (`Game::reload_renderers`) to have all of them in the form the option names.
     static SOLID_SPLIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    /// The device is an integrated GPU (`MC_VK_IGPU=0|1` overrides it, for stand-in measurements on a discrete card): `vk_solid_split=auto` and the sampled
+    /// The device is an integrated GPU (`MC_VK_IGPU=0|1` overrides it, for stand-in measurements on a discrete card): the sampled
     /// per-pass GPU timestamps follow it (IGPU-VULKAN-AUDIT I-1, I-3).
     static INTEGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -360,9 +360,9 @@ mod real {
         INTEGRATED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// `vk_solid_split` as the device resolves it (`auto` = on for integrated GPUs).
+    /// `vk_solid_split` as the game resolves it: an explicit `on` / `off` wins, `auto` is the graphics card test's pick (the tier rule in `gpu_tiers.rs`).
     fn solid_split_on(o: crate::gfx_options::SolidSplit) -> bool {
-        o.resolve(integrated_gpu())
+        o.resolve(crate::gpu_bench::word("vk_solid_split", "auto") == "on")
     }
 
     /// How often `vk_solid_split` changed since the start.
