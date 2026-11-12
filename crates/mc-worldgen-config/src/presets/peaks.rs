@@ -14,7 +14,7 @@ use super::kit::{biome, blend, deco, height_mask, layer, pts, region_mask, rule,
 use crate::custom_trees::{BlockState, CustomTree, TreeBase};
 use crate::decoration::{DensityNoise, FeatureKind, TreeKind};
 use crate::formations::{Formation, FormationFilter, FormationKind, FormationMaterial};
-use crate::layers::{CurveSource, LayerBlend, LayerKind, LayerMask, NoiseShape, TerrainLayer};
+use crate::layers::{CurveSource, LayerBlend, LayerKind, NoiseShape, TerrainLayer};
 use crate::regions::{RegionAllow, RegionDef, RegionInterior, RingBand, RiverMode, Wobble};
 use crate::shaping::{NoiseTerm, RuleNoise, SurfaceRule, Terraces};
 use crate::surface2::{Strata, StrataBand};
@@ -60,7 +60,7 @@ fn dome(crest: f32) -> TerrainLayer {
 fn troughs(depth: f32, scale: f32, rim: f32) -> TerrainLayer {
     let d = -depth;
     let curve = [(-1.0, 0.0), (-0.34, 0.0), (-0.2, 0.55 * d), (-0.09, d), (0.09, d), (0.2, 0.55 * d), (0.34, 0.0), (1.0, 0.0)];
-    let mut l = layer(LayerKind::Curve { input: CurveSource::Noise { scale, octaves: 2, warp: 0.32 * scale }, points: pts(&curve), smooth: true }, "Glacial troughs");
+    let mut l = layer(LayerKind::Curve { input: CurveSource::Noise { scale, octaves: 2, warp: (0.3 * scale).min(120.0) }, points: pts(&curve), smooth: true }, "Glacial troughs");
     l.salt = Some(82);
     l.masks = vec![region_mask("radial", 0.0, rim, 0.22)];
     l
@@ -136,15 +136,16 @@ fn boulders(name: &str, block: i32, spacing: u32, chance: f32, biome: i32) -> Fo
 /// The meadow belt at the foot of a massif: flat benches, flowers, lone big oaks, spruce clumps, lakes.
 #[allow(clippy::too_many_arguments)]
 fn meadow(g: &mut GenConfig, id: i32, name: &str, title: &str, temperature: f32, grass: u32, foliage: u32, crest: f32, trough_scale: f32, k: f32) {
+    let sea = g.terrain.sea_level as f32;
     let mut b = biome(id, name, title, BiomeKind::StoneBeach, temperature, 0.7, 2, 3, grass, foliage);
     b.base_height = Some(0.18);
     b.height_variation = Some(0.06);
     blend(&mut b, 48);
     let mut knolls = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 90.0, octaves: 2, amplitude: 5.0 * k.min(1.4), warp: 20.0 }, "Knolls");
     knolls.salt = Some(83);
-    // benches only where the ground is gentle: steps on a steep slope look cut, on a gentle one like moraines
+    // benches only on the low, gentle ground of the belt: steps on a steep slope look cut, on gentle ground like moraines
     let mut benches = layer(LayerKind::Terraces(Terraces { step: 5.0, smoothness: 0.55 }), "Benches");
-    benches.masks = vec![LayerMask::Slope { min: 0.0, max: 0.32, fade: 0.12 }];
+    benches.masks = vec![height_mask(0.0, sea + 0.16 * crest, 0.08 * crest)];
     b.layers = vec![dome(crest), troughs(0.12 * crest, trough_scale, 0.9), knolls, benches];
     let mut rock = SurfaceRule::new(1, 1);
     rock.min_slope = Some(1.3);
@@ -276,7 +277,7 @@ pub fn add_stony(g: &mut GenConfig, ids: &mut Ids, tall: bool, not_within: u32) 
     p.height_variation = Some(0.1);
     blend(&mut p, 64);
     let mut steps = layer(LayerKind::Terraces(Terraces { step: 8.0, smoothness: 0.4 }), "Rock steps");
-    steps.masks = vec![LayerMask::Slope { min: 0.28, max: 1.1, fade: 0.14 }, height_mask(sea + 0.3 * m.crest, 10_000.0, 0.15 * m.crest)];
+    steps.masks = vec![height_mask(sea + 0.3 * m.crest, sea + 0.8 * m.crest, 0.15 * m.crest)];
     p.layers = vec![
         dome(m.crest),
         crags(if tall { 220.0 } else { 170.0 }, 0.5 * m.crest, if tall { 60.0 } else { 44.0 }, sea + 0.28 * m.crest, 0.2 * m.crest, 87),

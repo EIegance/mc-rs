@@ -121,8 +121,8 @@ const PLACE_ROWS: [(&str, &str, i64); 29] = [
     ("jagged-peaks-tall+region", "jagged-peaks-tall", 0),
     ("stony-peaks+region", "stony-peaks", 0),
     ("stony-peaks-tall+region", "stony-peaks-tall", 0),
-    ("peaks-and-valleys+region", "peaks-and-valleys", 0),
-    ("peaks-and-valleys-tall+region", "peaks-and-valleys-tall", 0),
+    ("peaks-and-valleys+stony", "peaks-and-valleys", 0),
+    ("peaks-and-valleys-tall+stony", "peaks-and-valleys-tall", 0),
     ("new-lands+sandstone_canyons", "new-lands", 101),
     ("new-lands+atoll", "new-lands", 101),
     ("new-lands+highland_lochs", "new-lands", 101),
@@ -146,7 +146,13 @@ fn place_centre(row: &str, preset: &str, seed: i64, cfg: &mc_worldgen_config::Ge
         panic!("no cell of biome {id} for seed {seed} ({row})");
     }
     // a region row: the first definition's region nearest the origin (the Grand Range of the Wonders; a `+fjord` row: the fifth definition of Wonders+, the Fjordland)
-    let def = if row.ends_with("+fjord") { 4 } else { 0 };
+    let def = if row.ends_with("+fjord") {
+        4
+    } else if row.ends_with("+stony") {
+        1
+    } else {
+        0
+    };
     let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -8192.0, -8192.0, 16384.0);
     sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
 }
@@ -358,8 +364,8 @@ fn frozen_output_of_the_current_engine_is_unchanged() {
     assert!(
         missing.is_empty(),
         "no frozen hash for engine v{ENGINE_VERSION} for these (preset, seed) rows: a new engine version (or preset) is recorded with \
-         WORLDGEN_BLESS=1 (remote.py test --env WORLDGEN_BLESS=1 -k worldgen_frozen), or add these rows to worldgen_frozen.txt:\n{}",
-        missing.join("\n")
+         WORLDGEN_BLESS=1 (remote.py test --env WORLDGEN_BLESS=1 -k worldgen_frozen), or add these rows to worldgen_frozen.txt (three per line here):\n{}",
+        missing.chunks(3).map(|c| c.join(" | ")).collect::<Vec<_>>().join("\n")
     );
 }
 

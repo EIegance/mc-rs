@@ -784,8 +784,8 @@ mod tests {
             assert_eq!(apply_cave_preset(&d, p.id, false).is_some(), !p.deep_only, "{}", p.id);
             assert!(apply_cave_preset(&dd, p.id, true).is_some(), "{}", p.id);
         }
-        assert_eq!(presets_for(false).count(), 11);
-        assert_eq!(presets_for(true).count(), 14);
+        assert_eq!(presets_for(false).count(), 15);
+        assert_eq!(presets_for(true).count(), 18);
         assert!(apply_cave_preset(&d, "nope", false).is_none());
     }
 
