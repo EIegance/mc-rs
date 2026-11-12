@@ -145,7 +145,8 @@ pub fn by_id(id: i32) -> Option<&'static BlockProps> {
     if !in_range(id) {
         return None;
     }
-    BLOCKS.iter().find(|b| b.id == id)
+    // (the VOX workstations 206.. are in their own table, `super::vox_blocks`)
+    BLOCKS.iter().find(|b| b.id == id).or_else(|| super::vox_blocks::by_id(id))
 }
 
 /// `Block.OPACITIES[id]` and `Block.LIGHT[id]` of a backport block (0 for any other id).
@@ -174,7 +175,7 @@ pub fn item_props(id: i32) -> Option<&'static ItemProps> {
     if !in_range(id) {
         return None;
     }
-    ITEMS.iter().find(|i| i.id == id)
+    ITEMS.iter().find(|i| i.id == id).or_else(|| super::vox_blocks::item_props(id))
 }
 
 /// Whether `id` is a block the backports add (its item can be placed).
@@ -337,12 +338,12 @@ fn matches(p: &Pattern, g: &Grid) -> bool {
 
 /// [`craft_among`] over [`RECIPES`].
 pub fn craft(b: Backports, g: &Grid) -> Option<ItemStack> {
-    craft_among(&RECIPES, b, g)
+    craft_among(&RECIPES, b, g).or_else(|| craft_among(&super::vox_blocks::RECIPES, b, g))
 }
 
 /// Whether a switch gives a crafting recipe for the block item `id`.
 pub fn crafts(b: Backports, id: i32) -> bool {
-    RECIPES.iter().any(|r| r.result.0 == id && b.is(r.feature))
+    RECIPES.iter().chain(super::vox_blocks::RECIPES.iter()).any(|r| r.result.0 == id && b.is(r.feature))
 }
 
 /// A furnace recipe of a backport.
@@ -458,7 +459,8 @@ mod tests {
         assert!(ITEMS.iter().all(|i| by_id(i.id).is_some()), "an item without a block");
         // the vanilla table is untouched: a reserved id is unknown to it
         assert!(crate::block_table::BLOCKS.iter().all(|b| !in_range(b.id)));
-        assert!(by_id(200).is_some() && by_id(206).is_none() && by_id(151).is_none() && by_id(-1).is_none());
+        // (206.. are the VOX workstations, in their own table; 213 (the lectern) has no block)
+        assert!(by_id(200).is_some() && by_id(206).is_some() && by_id(213).is_none() && by_id(151).is_none() && by_id(-1).is_none());
     }
 
     #[test]

@@ -1,0 +1,225 @@
+//! The VOX workstation blocks on a world (VOX WP-B): placement (the front towards the player, the barrel's opening), the barrel as a container (the block
+//! entity, the menu, the open bit and its sounds, the contents scattering on removal), the drops and the tool speeds. With `bp_vox_blocks` off the recipes and the
+//! creative entries are gone but a placed block keeps working.
+
+use super::mining::BlockUse;
+use super::*;
+use crate::block_entity::BlockEntity;
+use crate::bp_ext::vox_blocks::{self as vox, barrel_meta};
+use crate::chunk::Chunk;
+use crate::entity::PlayerEntity;
+use crate::item::ItemStack;
+use mc_backports::{Backports, Feature};
+
+fn on() -> Backports {
+    Backports::none().with(Feature::VoxBlocks, true)
+}
+
+/// A stone plateau (y 0..=63) over 3 x 3 chunks with the backports `b` and a survival player standing at (8.5, 64, 8.5).
+fn plateau(b: Backports) -> (World, PlayerEntity) {
+    let mut w = World::new(true);
+    let mut blocks = vec![0u8; 16 * 16 * 256];
+    for bx in 0..16 {
+        for bz in 0..16 {
+            for y in 0..64 {
+                blocks[bx << 11 | bz << 7 | y] = 1;
+            }
+        }
+    }
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+        }
+    }
+    w.backports = b;
+    w.difficulty = 2;
+    w.spawn_point = (8, 63, 8);
+    let mut p = w.new_server_player("t", (8, 64, 8), 0, 0);
+    World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, 0.0, 0.0);
+    p.base.on_ground = true;
+    p.spawn_protection_ticks = 0;
+    (w, p)
+}
+
+fn place(w: &mut World, p: &mut PlayerEntity, id: i32, yaw: f32, pitch: f32) -> (i32, i32) {
+    World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, yaw, pitch);
+    w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+    let mut stack = ItemStack::new(id, 2, 0);
+    assert!(w.block_item_use_on(p, &mut stack, 12, 63, 12, 1, 0.5, 0.5, 0.5), "block {id} yaw {yaw}");
+    assert_eq!(stack.size, 1);
+    (w.get_block(12, 64, 12), w.get_block_metadata(12, 64, 12))
+}
+
+#[test]
+fn a_block_with_a_front_faces_the_player_and_the_others_have_no_metadata() {
+    let (mut w, mut p) = plateau(on());
+    // (the stonecutter's rule: the metadata is the way the front looks, the player's look turned round: yaw 0 looks south, so the front looks north)
+    let want = |yaw| crate::bp_ext::stonecutter::facing_for_yaw(yaw);
+    for id in [vox::BUTCHER_BLOCK, vox::GRINDSTONE, vox::SMITHING_TABLE, vox::FLETCHING_TABLE, vox::LOOM, vox::CARTOGRAPHY_TABLE, vox::LEDGER] {
+        for yaw in [0.0, 90.0, 180.0, 270.0] {
+            assert_eq!(place(&mut w, &mut p, id, yaw, 0.0), (id, want(yaw)), "block {id} yaw {yaw}");
+        }
+    }
+    for id in [vox::COMPOSTER, vox::KILN, vox::GUARD_POST] {
+        assert_eq!(place(&mut w, &mut p, id, 90.0, 0.0), (id, 0), "block {id} keeps no facing");
+    }
+    // the world stamp learns every block placed (bit n = id 200 + n)
+    for key in ["butcher_block", "grindstone", "smithing_table", "fletching_table", "loom", "cartography_table", "ledger", "composter", "kiln", "guard_post"] {
+        assert!(crate::bp_ext::blocks::stamp_keys(w.bp_blocks_used).contains(&key), "{key}");
+    }
+}
+
+#[test]
+fn a_barrel_opens_towards_the_player_up_and_down_included_and_is_a_container() {
+    let (mut w, mut p) = plateau(on());
+    // a barrel is placed like a dispenser: its opening faces the player (the piston numbering: 2 north, 3 south, 4 west, 5 east, 0 down, 1 up)
+    let mut seen = std::collections::BTreeSet::new();
+    for yaw in [0.0, 90.0, 180.0, 270.0] {
+        let (id, meta) = place(&mut w, &mut p, vox::BARREL, yaw, 0.0);
+        assert_eq!(id, vox::BARREL);
+        assert!(!vox::barrel_open(meta) && (2..=5).contains(&vox::barrel_facing(meta)), "yaw {yaw} gives {meta}");
+        seen.insert(meta);
+        assert!(matches!(w.get_block_entity(12, 64, 12), Some(BlockEntity::Chest(c)) if c.inventory.len() == 27), "a chest's block entity of 27 slots");
+    }
+    assert_eq!(seen.len(), 4, "four horizontal facings");
+    // placed by a player standing right over the cell (the piston rule: within two blocks sideways, more than two above it) it faces up; below it, down
+    for (py, want) in [(67.0, 1), (60.0, 0)] {
+        World::set_position_and_angles(&mut p.base, &mut p.living, 12.5, py, 12.5, 0.0, 0.0);
+        w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+        let mut stack = ItemStack::new(vox::BARREL, 1, 0);
+        assert!(w.block_item_use_on(&mut p, &mut stack, 12, 63, 12, 1, 0.5, 0.5, 0.5), "from y {py}");
+        assert_eq!(vox::barrel_facing(w.get_block_metadata(12, 64, 12)), want, "from y {py}");
+    }
+}
+
+#[test]
+fn right_clicking_a_barrel_opens_one_block_of_27_slots_under_any_block() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    // a solid block right above does not stop it (a chest would be refused)
+    w.set_block_with_metadata(12, 65, 12, 1, 0, 3);
+    match w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)) {
+        BlockUse::OpenChest(inv) => assert_eq!((inv.parts.clone(), inv.name, inv.size), (vec![(12, 64, 12)], "container.barrel", 27)),
+        other => panic!("{other:?}"),
+    }
+    // two barrels side by side stay two (no double barrel)
+    w.set_block_with_metadata(13, 64, 12, vox::BARREL, 0, 3);
+    match w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)) {
+        BlockUse::OpenChest(inv) => assert_eq!(inv.parts, vec![(12, 64, 12)]),
+        other => panic!("{other:?}"),
+    }
+    // a placed barrel works with the switch off
+    w.backports = Backports::none();
+    assert!(matches!(w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)), BlockUse::OpenChest(_)));
+}
+
+fn sounds(w: &mut World) -> Vec<&'static str> {
+    std::mem::take(&mut w.heard)
+        .into_iter()
+        .filter_map(|e| match e {
+            EntityEvent::Sound { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_barrel_is_open_while_a_menu_is_open_and_plays_the_users_sounds() {
+    let (mut w, mut p) = plateau(on());
+    w.log_sounds = true;
+    place(&mut w, &mut p, vox::BARREL, 180.0, 0.0);
+    let closed = w.get_block_metadata(12, 64, 12);
+    sounds(&mut w);
+    let parts = [(12, 64, 12)];
+    // the first viewer opens it: the bit, the sound
+    w.chest_viewer(&parts, true);
+    assert_eq!(w.get_block_metadata(12, 64, 12), closed | 8);
+    assert_eq!(sounds(&mut w), ["bp.barrel.open"]);
+    // a second viewer changes nothing; the first leaving keeps it open
+    w.chest_viewer(&parts, true);
+    assert_eq!(sounds(&mut w), Vec::<&str>::new());
+    w.chest_viewer(&parts, false);
+    assert_eq!(w.get_block_metadata(12, 64, 12), closed | 8, "one viewer is left");
+    assert_eq!(sounds(&mut w), Vec::<&str>::new());
+    // the last one leaving closes it
+    w.chest_viewer(&parts, false);
+    assert_eq!(w.get_block_metadata(12, 64, 12), closed);
+    assert_eq!(sounds(&mut w), ["bp.barrel.close"]);
+    // facing is kept through opening and closing
+    assert_eq!(vox::barrel_facing(w.get_block_metadata(12, 64, 12)), vox::barrel_facing(closed));
+    // without the switch the chest's own sounds play
+    w.backports = Backports::none();
+    w.chest_viewer(&parts, true);
+    w.chest_viewer(&parts, false);
+    assert_eq!(sounds(&mut w), ["random.chestopen", "random.chestclosed"]);
+}
+
+#[test]
+fn a_barrel_nobody_closed_is_counted_again_and_closes() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    w.chest_viewer(&[(12, 64, 12)], true);
+    assert!(vox::barrel_open(w.get_block_metadata(12, 64, 12)));
+    // no player has the menu open (he left without closing it): the recount, every 200 ticks (offset by the position), finds nobody
+    for _ in 0..400 {
+        w.chest_tick(12, 64, 12);
+    }
+    assert!(!vox::barrel_open(w.get_block_metadata(12, 64, 12)), "closed again");
+    assert!(matches!(w.get_block_entity(12, 64, 12), Some(BlockEntity::Chest(c)) if c.viewers == 0));
+}
+
+#[test]
+fn breaking_a_barrel_scatters_its_contents_and_drops_the_barrel() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    if let Some(BlockEntity::Chest(c)) = w.get_block_entity(12, 64, 12) {
+        c.inventory[0] = Some(ItemStack::new(264, 3, 0));
+        c.inventory[26] = Some(ItemStack::new(1, 10, 0));
+    }
+    w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+    let kinds: Vec<(i32, i32)> = w.dropped_items.iter().map(|d| (d.3.id, d.3.size)).collect();
+    assert_eq!(kinds.iter().filter(|k| k.0 == 264).map(|k| k.1).sum::<i32>(), 3, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| k.0 == 1).map(|k| k.1).sum::<i32>(), 10);
+    assert!(w.get_block_entity(12, 64, 12).is_none(), "the block entity went with the block");
+}
+
+#[test]
+fn a_barrel_with_no_block_entity_yet_gets_one_and_an_air_cell_does_not_panic() {
+    let (mut w, _) = plateau(on());
+    // a barrel set into the world by a chunk load or a command: the entity is made when it is first asked for
+    w.set_block_with_metadata(5, 64, 5, vox::BARREL, 3, 3);
+    assert!(w.has_block_entity_at(5, 64, 5) || w.get_block_entity(5, 64, 5).is_some());
+    // the chest tick of a cell that is not a barrel any more
+    w.set_block_with_metadata(5, 64, 5, 0, 0, 3);
+    w.chest_tick(5, 64, 5);
+}
+
+#[test]
+fn the_blocks_drop_themselves_by_the_tools_their_rules_name() {
+    let (w, _) = plateau(on());
+    // by hand a wooden workstation drops itself; the grindstone and the kiln need a pickaxe (stone and iron)
+    for id in [vox::COMPOSTER, vox::BUTCHER_BLOCK, vox::CARTOGRAPHY_TABLE, vox::FLETCHING_TABLE, vox::LOOM, vox::SMITHING_TABLE, vox::GUARD_POST, vox::LEDGER] {
+        assert!(World::player_can_mine_with(None, id), "block {id} by hand");
+    }
+    for id in [vox::GRINDSTONE, vox::KILN] {
+        assert!(!World::player_can_mine_with(None, id), "block {id} needs a tool");
+        assert!(World::player_can_mine_with(Some(&ItemStack::new(257, 1, 0)), id), "an iron pickaxe harvests {id}");
+    }
+    // an axe digs the wooden ones (and CUSTOM-ART's easel and lathe) at its tier speed, the world's table agreeing
+    for id in [vox::BARREL, vox::BUTCHER_BLOCK, vox::LOOM, crate::custom_art::EASEL, crate::custom_art::DISC_LATHE] {
+        assert_eq!(w.tool_for(271, id).0, 2.0, "a wooden axe on {id}");
+        assert_eq!(w.tool_for(279, id).0, 8.0, "a diamond axe on {id}");
+        assert_eq!(w.tool_for(257, id).0, 1.0, "a pickaxe is no faster than a hand on {id}");
+    }
+    assert!(w.tool_for(257, vox::GRINDSTONE).0 > 1.0 && w.tool_for(257, vox::KILN).0 > 1.0);
+}
+
+#[test]
+fn a_barrel_metadata_round_trips_through_the_helpers() {
+    for facing in 0..6 {
+        for open in [false, true] {
+            let m = barrel_meta(facing, open);
+            assert_eq!((vox::barrel_facing(m), vox::barrel_open(m)), (facing, open));
+        }
+    }
+}

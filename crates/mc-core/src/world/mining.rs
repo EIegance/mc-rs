@@ -841,6 +841,13 @@ impl World {
                     None => BlockUse::Used,
                 };
             }
+            if b.class == "BarrelBlock" {
+                // the VOX barrel: it opens like a chest, one block of 27 slots, under any block (a placed one works whatever the switch says)
+                return match self.barrel_menu_inventory(x, y, z) {
+                    Some(inv) => BlockUse::OpenChest(inv),
+                    None => BlockUse::Used,
+                };
+            }
             if b.class == "BeaconBlock" {
                 // BeaconBlock.use: true; the menu opens if there is a block entity
                 return match self.get_block_entity(x, y, z) {
@@ -1483,6 +1490,16 @@ impl World {
             // the horizontal direction its front looks at (0 south, 1 west, 2 north, 3 east, the yaw quarters' order): the way the player looks, turned round
             200 => {
                 self.set_block_metadata(x, y, z, crate::bp_ext::stonecutter::facing_for_yaw(yaw), 2);
+            }
+            // the VOX blocks with a front (butcher block, grindstone, ...) face the player like the stonecutter; the barrel's opening faces the player like a dispenser's
+            // front (the piston's numbering, up and down included)
+            id if crate::bp_ext::vox_blocks::has_front(id) => {
+                self.set_block_metadata(x, y, z, crate::bp_ext::vox_blocks::facing_for_yaw(yaw), 2);
+            }
+            crate::bp_ext::vox_blocks::BARREL => {
+                let f = Self::piston_facing_for_placement(p, x, y, z);
+                self.set_block_metadata(x, y, z, f, 2);
+                self.name_placed_container(x, y, z, stack);
             }
             // CUSTOM-ART's Easel and Disc Lathe: they face the player, like the stonecutter
             crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => {

@@ -1310,6 +1310,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_stonecutter", NewBlocks, "Stonecutter", "A stonecutter block cuts stone blocks into stairs, slabs and walls with one click.")
         .integrated("bp-stonecutter")
         .at(U::Backports, "New Blocks"),
+    bp("bp_vox_blocks", NewBlocks, "Villager Workstations", "Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe.")
+        .integrated("bp-vox-blocks")
+        .at(U::Backports, "New Blocks"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
         .vk()

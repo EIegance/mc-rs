@@ -85,6 +85,7 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod vox_barrel;
 mod bp_dust;
 mod bp_observer;
 mod jukebox_auto;
@@ -3447,7 +3448,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 200 || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || mc_worldgen_config::PLACEABLE_BACKPORT_IDS.contains(&id), "can_place_id {id}");
         }
     }
 
@@ -3582,3 +3583,6 @@ mod bp13_modern_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;
+#[cfg(test)]
+#[path = "world/vox_blocks_tests.rs"]
+mod vox_blocks_tests;

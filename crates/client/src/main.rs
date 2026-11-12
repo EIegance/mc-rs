@@ -171,6 +171,7 @@ mod options;
 mod orbit_cam;
 mod backport;
 mod backport_blocks;
+mod vox_blocks;
 mod beam_tint;
 mod custom_art_blocks;
 mod modern_f3;
