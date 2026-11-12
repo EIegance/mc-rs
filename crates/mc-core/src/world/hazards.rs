@@ -211,6 +211,7 @@ impl World {
     /// `LivingEntity.baseTick` (suffocation, drowning, the timers), each damage through `player_take_damage`.
     pub(super) fn player_base_tick(&mut self, p: &mut PlayerEntity) {
         let p_invulnerable = p.abilities.invulnerable;
+        let p_flying = p.abilities.flying;
         {
             let (e, l) = (&mut p.base, &mut p.living);
             l.last_attack_animation_progress = l.attack_animation_progress;
@@ -241,7 +242,10 @@ impl World {
                     self.client_particles.push(cp);
                 }
             }
+            // (PlayerEntity.hasLiquidCollision: a flying player is not pushed by the flow)
+            let before = std::mem::replace(&mut self.liquid_push_off, p_flying);
             self.living_check_water_pub(e, l);
+            self.liquid_push_off = before;
         }
         if self.is_multiplayer {
             // (`Entity.baseTick`: a client's timer is 0, `isOnFire()` reads the synced flag 0 there)
@@ -420,7 +424,7 @@ impl World {
     /// or the distance grown.
     pub fn player_check_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
         if !p.living.in_water {
-            self.living_check_water_pub(&mut p.base, &mut p.living);
+            self.player_check_water(p);
         }
         if on_ground && p.base.fall_distance > 0.0 {
             let (x, y, z, id) = self.block_under_feet_at(&p.base);

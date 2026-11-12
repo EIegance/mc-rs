@@ -331,6 +331,14 @@ impl World {
         self.living_check_water(e, l);
     }
 
+    /// [`World::living_check_water_pub`] for a player of this world: `PlayerEntity.hasLiquidCollision()` is `!abilities.flying`, so the
+    /// flow of the water does not push a flying player.
+    pub(super) fn player_check_water(&mut self, p: &mut crate::entity::PlayerEntity) {
+        let before = std::mem::replace(&mut self.liquid_push_off, p.abilities.flying);
+        self.living_check_water(&mut p.base, &mut p.living);
+        self.liquid_push_off = before;
+    }
+
     fn living_check_water(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let sends_sounds = l.sends_sounds;
         self.check_water_collisions(e, &mut l.in_water, &l.random, sends_sounds);

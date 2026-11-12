@@ -646,6 +646,8 @@ pub struct World {
     /// The client-side effects of the server's own tick (an arrow's trail: `world.spawnParticle` is a no-op on a server): kept in
     /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
     pub log_client_particles: bool,
+    /// `entity.hasLiquidCollision()` is false for the player whose water check is running (`PlayerEntity`: flying): `applyLiquidDrag` does not push it.
+    pub(crate) liquid_push_off: bool,
     pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
     /// A client's `World.playerEntities` positions (the own player and the others it was told about), set before
     /// [`World::client_tick_block_entities`]: what `getNearestPlayer` looks at for a spawner's `isNearPlayer`.
@@ -1188,6 +1190,7 @@ impl World {
             log_changes: false,
             log_sounds: false,
             log_client_particles: false,
+            liquid_push_off: false,
             client_particles: Vec::new(),
             client_players: Vec::new(),
             heard: Vec::new(),
