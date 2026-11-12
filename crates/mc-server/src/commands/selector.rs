@@ -303,9 +303,10 @@ impl Net {
             if min_r > 0 || max_r > 0 {
                 let (bx, by, bz) = self.player_block_pos(world, i);
                 // Vec3i.squaredDistanceTo: float math
-                let dx = (pos.0 - bx) as f32;
-                let dy = (pos.1 - by) as f32;
-                let dz = (pos.2 - bz) as f32;
+                // (int subtraction: it wraps)
+                let dx = pos.0.wrapping_sub(bx) as f32;
+                let dy = pos.1.wrapping_sub(by) as f32;
+                let dz = pos.2.wrapping_sub(bz) as f32;
                 let d = dx * dx + dy * dy + dz * dz;
                 if (min_r > 0 && d < r2_min as f32) || (max_r > 0 && d > r2_max as f32) {
                     continue;

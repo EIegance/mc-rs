@@ -542,7 +542,7 @@ impl Net {
     // ---- kick and bans
 
     pub(super) fn cmd_kick(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {
-        if !args.is_empty() && args[0].chars().count() > 1 {
+        if !args.is_empty() && args[0].encode_utf16().count() > 1 {
             let Some(idx) = self.find_player(&args[0]) else { return Err(CmdErr::no_player()) };
             let mut reason = "Kicked by an operator.".to_string();
             let mut given = false;
@@ -593,7 +593,7 @@ impl Net {
     }
 
     pub(super) fn cmd_ban_ip(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {
-        if !args.is_empty() && args[0].chars().count() > 1 {
+        if !args.is_empty() && args[0].encode_utf16().count() > 1 {
             let reason = if args.len() >= 2 { Some(self.parse_text(world, src, args, 1, false)?) } else { None };
             if is_ip(&args[0]) {
                 self.ban_ip(world, src, &args[0], reason)?;
@@ -648,7 +648,7 @@ impl Net {
     }
 
     pub(super) fn cmd_pardon_ip(&mut self, src: &Source, args: &[String]) -> R<()> {
-        if args.len() == 1 && args[0].chars().count() > 1 {
+        if args.len() == 1 && args[0].encode_utf16().count() > 1 {
             if is_ip(&args[0]) {
                 self.ip_bans.unban(&args[0]);
                 self.save_ban_list(true);

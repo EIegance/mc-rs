@@ -58,9 +58,83 @@ pub fn split_space_all(s: &str) -> Vec<String> {
     s.split(' ').map(|x| x.to_string()).collect()
 }
 
-/// `Integer.parseInt(s)` (decimal, an optional sign; the Unicode digits Java also takes are not).
+/// The code points (all in the BMP: `Integer.parseInt` reads `char`s) that start a run of ten decimal digits (Unicode category Nd, Java 8's Unicode 6.2).
+const DIGIT_ZEROS: [u32; 35] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0,
+    0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xAA50, 0xABF0, 0xFF10,
+];
+
+/// `Character.digit(c, 10)`: the value of a decimal digit of any script, else None.
+fn char_digit(c: char) -> Option<u32> {
+    let u = c as u32;
+    DIGIT_ZEROS.iter().find(|&&z| (z..z + 10).contains(&u)).map(|&z| u - z)
+}
+
+/// `Integer.parseInt(s)`: an optional sign, then decimal digits of any script (`Character.digit`); no whitespace, at least one digit.
 pub fn parse_int(s: &str) -> Option<i32> {
-    s.parse::<i32>().ok()
+    let (negative, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: i64 = 0;
+    for c in digits.chars() {
+        value = value * 10 + char_digit(c)? as i64;
+        if value > 1 << 31 {
+            return None;
+        }
+    }
+    i32::try_from(if negative { -value } else { value }).ok()
+}
+
+/// A hex floating-point literal as `Double.parseDouble` takes it (`[+-]?0[xX](hex+.?|hex*.hex+)[pP][+-]?digits`; the suffix is cut by the caller): the
+/// value, correctly rounded wherever the result is a normal number.
+fn parse_hex_double(body: &str) -> Option<f64> {
+    let (negative, rest) = match body.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, body.strip_prefix('+').unwrap_or(body)),
+    };
+    let rest = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X"))?;
+    let (mantissa, exponent) = rest.split_once(['p', 'P'])?;
+    let (exp_negative, exp_digits) = match exponent.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, exponent.strip_prefix('+').unwrap_or(exponent)),
+    };
+    if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (int_part.is_empty() && frac_part.is_empty()) || !int_part.bytes().chain(frac_part.bytes()).all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let exp_value = exp_digits.bytes().fold(0i64, |a, b| (a * 10 + (b - b'0') as i64).min(1 << 20));
+    let mut bin_exp = if exp_negative { -exp_value } else { exp_value } - 4 * frac_part.len() as i64;
+    // up to 15 significant hex digits in `m`; the rest only count in the exponent and the sticky low bit
+    let mut m: u64 = 0;
+    let mut sticky = false;
+    for b in int_part.bytes().chain(frac_part.bytes()) {
+        let d = (b as char).to_digit(16).expect("a hex digit") as u64;
+        if m < 1 << 56 {
+            m = m << 4 | d;
+        } else {
+            sticky |= d != 0;
+            bin_exp += 4;
+        }
+    }
+    let mut v = if sticky { (m | 1) as f64 } else { m as f64 };
+    while bin_exp > 0 && v.is_finite() {
+        let step = bin_exp.min(1000);
+        v *= 2f64.powi(step as i32);
+        bin_exp -= step;
+    }
+    while bin_exp < 0 && v != 0.0 {
+        let step = (-bin_exp).min(1000);
+        v *= 2f64.powi(-(step as i32));
+        bin_exp += step;
+    }
+    Some(if negative { -v } else { v })
 }
 
 /// `Double.parseDouble(s)` as `AbstractCommand.parseDouble` uses it: the value when it parses and is finite. Java trims
@@ -74,6 +148,10 @@ pub fn parse_double(s: &str) -> Option<f64> {
         Some('f' | 'F' | 'd' | 'D') if t.len() > 1 => &t[..t.len() - 1],
         _ => t,
     };
+    // (a hex floating-point literal: `0x1p8`, `0x1.8p1`)
+    if body.contains(['x', 'X']) {
+        return parse_hex_double(body).filter(|v| v.is_finite());
+    }
     // (Rust accepts `inf`, `nan` and `infinity` in any case; none of them is finite)
     let ok = body.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'));
     if !ok {
