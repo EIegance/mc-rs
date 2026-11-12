@@ -78,7 +78,15 @@ rock, like vanilla dungeons; the deep caves and caverns cross them often enough 
 ## Screenshots
 
 `U:/mcwt/reports/structures1/` (made by `tools/scripts/ruins_shots.py` with the cross-built client, seed 20261112):
-SHOTS_PLACEHOLDER
+* `courtyard.png` - the sunken courtyard at (472, 344), in a swamp: mossy and cracked walls, crumbled tops, vines, the four pillars.
+* `pillar_ring.png` - the fallen pillar ring at (56, 152), in a hill valley: mossy pillars, the fallen one on the ground.
+* `well.png` - the overgrown well at (312, -216), at a taiga edge: mossy rim, vines, half the slab roof left.
+* `watchtower.png` - the collapsed watchtower at (56, -456), in a forest by a lake (partly behind a tree).
+* The deep ruins have no picture yet: a bench-pinned client (`MC_BENCH_SPEC`) keeps the server-side player at the surface spawn, so
+  the Deep under the pinned camera never loads (`miners_camp.png` and the other three show the surface). Their placement, chest loot
+  and spawner are covered by `deep_ruins_are_a_pure_function_of_seed_and_chunk_and_off_is_the_old_band` and
+  `a_deep_world_materialises_the_ruins_chest_with_loot_and_stores_its_section`; to see one in the game: `/tp @s 8 -113 -120` in the
+  screenshots' world (seed 20261112, Deep & Tall, the miner's camp).
 
 ## Open
 
