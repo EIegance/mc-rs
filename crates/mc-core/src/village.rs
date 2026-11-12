@@ -547,6 +547,9 @@ pub struct VillagerState {
     pub golem_cooldown: i32,
     pub golem_attack_ticks: i32,
     pub golem_looking_ticks: i32,
+    /// VOX (the Balanced Villager Overhaul): the villager's overhaul state (profession, level, needs, offers); `None` with the extension off, and the
+    /// vanilla fields above stay what they were. Read by the network side (metadata index 17, the trading screen's Offers and Needs).
+    pub vox: Option<Box<crate::vox_ext::VoxVillager>>,
 }
 
 impl Default for VillagerState {
@@ -570,6 +573,7 @@ impl Default for VillagerState {
             golem_cooldown: 0,
             golem_attack_ticks: 0,
             golem_looking_ticks: 0,
+            vox: None,
         }
     }
 }

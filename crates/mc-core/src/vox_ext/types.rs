@@ -209,6 +209,9 @@ pub mod flag {
     pub const WORKED: i32 = 2;
     pub const MET: i32 = 4;
     pub const ATE: i32 = 8;
+    /// Runtime bits for the clients (metadata index 17): the villager is asleep in its bed now, and is angry (a bad day, a player within 16 blocks).
+    pub const SLEEPING_NOW: i32 = 16;
+    pub const ANGRY_NOW: i32 = 32;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.
@@ -313,6 +316,8 @@ pub struct VoxVillage {
     pub members: Vec<String>,
     /// The Ledger block of the village, when it has a valid one; without it everyone is a stranger.
     pub ledger: Option<BlockPos>,
+    /// Only Kings add members (a stranger's join is refused); a King sets it at the Ledger. Default off: anyone joins (user round 14).
+    pub invite_only: bool,
 }
 
 /// The id of a kingdom in `mcrs_villages.dat`.

@@ -754,6 +754,92 @@ impl Menu<'_> {
         }
     }
 
+    /// VOX (`MCRS|Vox` Pick, the 1.14 click-to-fill, `MerchantMenu.tryMoveItems`): selects offer `index`, puts what is in the payment slots back into the
+    /// inventory, then moves the payments of the offer from the inventory into the payment slots (as much as the offer asks, at most a stack each).
+    /// Does nothing for an index the offer list does not have. Returns whether the payments were found in full.
+    pub fn trade_fill(&mut self, index: usize) -> bool {
+        let (primary, secondary) = match &self.menu.kind {
+            MenuKind::Trade(ctx) => match ctx.offers.get(index) {
+                Some(o) => (o.primary.copy(), o.secondary.as_ref().map(ItemStack::copy)),
+                None => return false,
+            },
+            _ => return false,
+        };
+        let start = self.menu.main_start();
+        // 1. the payment slots back into the inventory (merging into stacks first, then the empty slots)
+        for slot in 0..2 {
+            let Some(mut stack) = self.raw(slot).take() else { continue };
+            for pass in 0..2 {
+                for i in start..start + 36 {
+                    if stack.size <= 0 {
+                        break;
+                    }
+                    let target = self.raw(i);
+                    if pass == 0 {
+                        if let Some(t) = target {
+                            if Self::same_payment(t, &stack) {
+                                let room = (t.max_size() - t.size).max(0).min(stack.size);
+                                t.size += room;
+                                stack.size -= room;
+                            }
+                        }
+                    } else if target.is_none() {
+                        *target = Some(stack.copy());
+                        stack.size = 0;
+                    }
+                }
+            }
+            if stack.size > 0 {
+                // no room anywhere: it stays where it was (the offer then cannot be filled)
+                *self.raw(slot) = Some(stack);
+            }
+        }
+        if let MenuKind::Trade(ctx) = &mut self.menu.kind {
+            ctx.offer_index = index as i32;
+        }
+        // 2. the payments out of the inventory
+        let mut found = true;
+        for (slot, want) in [(0usize, Some(primary)), (1, secondary)] {
+            let Some(want) = want else { continue };
+            if self.raw(slot).is_some() {
+                found = false;
+                continue;
+            }
+            let mut need = want.size.min(want.max_size());
+            let mut put: Option<ItemStack> = None;
+            for i in start..start + 36 {
+                if need <= 0 {
+                    break;
+                }
+                if let Some(t) = self.raw(i) {
+                    if Self::same_payment(t, &want) {
+                        let take = t.size.min(need);
+                        let mut moved = t.copy();
+                        moved.size = take;
+                        match put.as_mut() {
+                            Some(p) => p.size += take,
+                            None => put = Some(moved),
+                        }
+                        t.size -= take;
+                        need -= take;
+                        if t.size <= 0 {
+                            *self.raw(i) = None;
+                        }
+                    }
+                }
+            }
+            found &= need <= 0;
+            *self.raw(slot) = put;
+        }
+        self.trade_update_offer();
+        found
+    }
+
+    /// The same item for a payment: the id, the damage of an item that has none to wear, and the tag.
+    fn same_payment(a: &ItemStack, b: &ItemStack) -> bool {
+        a.id == b.id && (a.metadata == b.metadata || crate::item::by_id(a.id).is_some_and(|p| p.max_damage > 0)) && a.nbt.is_none() == b.nbt.is_none()
+    }
+
     /// `TradeResultSlot.onItemRemoved`: the trade, if the payments still fit the offer in use.
     fn trade_result_removed(&mut self, item_id: i32) {
         // checkAchievements: item.onResult (the crafted statistic only)
