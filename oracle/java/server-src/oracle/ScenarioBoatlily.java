@@ -4,12 +4,13 @@ package oracle;
  * Variant "boatlily" (parity read audit, suspect 1): do boats collide with lily pads? {@code LilyPadBlock.addCollisions} skips a
  * {@code BoatEntity} mover (the boat breaks the pad itself in {@code BoatEntity.tick}). Three still-water channels (3 wide, 1 deep,
  * stone rims and an end wall, x px+1..px+8, rows cz-1..cz+1 for cz = pz-2, pz+3, pz+8) hold one empty boat each, put at tick 5 at
- * px+2.0 and given a velocity along +x; lily pads lie on the water in the boats' way ({@link #pads}). The blocks of the box and
+ * px+2.0 and given a velocity along +x at 6; lily pads lie on the water in the boats' way ({@link #pads}). The blocks of the box and
  * every entity's state are compared every tick ({@link EdgeBase}). Variants: boatlily2 (other speeds and pad positions),
  * boatlily3 (a boat the player rides and drives forward into two pads).
  */
 class ScenarioBoatlily extends EdgeBase {
     static final int[] LANE_Z = {-2, 3, 8};
+    final int[] ids = new int[3];
 
     /** Speed along +x per lane. */
     double[] speeds() {
@@ -55,8 +56,13 @@ class ScenarioBoatlily extends EdgeBase {
                 net.minecraft.entity.vehicle.BoatEntity b = new net.minecraft.entity.vehicle.BoatEntity(c.world, bx, by, bz);
                 c.world.addEntity(b);
                 c.lines.add("eboat i:" + c.i + " d:" + hex(bx) + " d:" + hex(by) + " d:" + hex(bz));
-                velocity(c, b.networkId, v[k], 0.0, 0.0);
+                ids[k] = b.networkId;
             }
+        }
+        // (the stage driver replays `cartvel` before `eboat` of the same tick: the velocity comes one tick later)
+        if (i == 6) {
+            double[] v = speeds();
+            for (int k = 0; k < LANE_Z.length; k++) velocity(c, ids[k], v[k], 0.0, 0.0);
         }
         runSched(c);
     }
