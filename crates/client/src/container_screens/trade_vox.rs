@@ -478,7 +478,8 @@ mod tests {
         assert_eq!(tab_at(10, 20), None);
         assert_eq!(tab_at(120, 5), None);
         assert_eq!(row_at(LIST_X + 3, LIST_Y + 1, 0, 3), Some(0));
-        assert_eq!(row_at(LIST_X + 3, LIST_Y + 2 * ROW_H, 0, 3), None, "only 3 offers");
+        assert_eq!(row_at(LIST_X + 3, LIST_Y + 2 * ROW_H, 0, 3), Some(2));
+        assert_eq!(row_at(LIST_X + 3, LIST_Y + 3 * ROW_H, 0, 3), None, "only 3 offers");
         assert_eq!(row_at(LIST_X + 3, LIST_Y + 2 * ROW_H, 4, 12), Some(6));
         assert_eq!(row_at(LIST_X - 1, LIST_Y + 1, 0, 3), None);
         assert_eq!(row_at(LIST_X + ROW_W, LIST_Y + 1, 0, 3), None);
