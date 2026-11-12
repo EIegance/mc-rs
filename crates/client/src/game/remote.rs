@@ -1610,7 +1610,7 @@ impl Game {
             r.inter.update_slot(&mut r.net, selected);
         }
         // (ORBIT-CAM, not vanilla: no attacking, mining or using while the orbit view is on)
-        let orbit = self.orbit.is_some();
+        let orbit = self.input_blocked();
         let holding = playing && !orbit && ctx.mouse_down && !self.is_dead();
         // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
         if !holding {

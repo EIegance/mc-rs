@@ -322,6 +322,7 @@ impl GameOptions {
                 k(crate::voice::SCREEN_KEY_NAME, crate::voice::NO_KEY),
                 k(crate::inv_sort::KEY_NAME, crate::inv_sort::DEFAULT_KEY),
                 k(crate::inv_sort::DEPOSIT_KEY_NAME, crate::inv_sort::DEPOSIT_DEFAULT_KEY),
+                k(crate::ragdoll::KEY_NAME, crate::ragdoll::NO_KEY),
             ],
             difficulty: 2,
             last_server: String::new(),

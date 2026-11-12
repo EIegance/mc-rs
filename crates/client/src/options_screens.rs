@@ -332,6 +332,9 @@ fn listed_keys(total: usize, vanilla_menus: bool, on: ExtKeys) -> Vec<usize> {
                 true
             } else if i == crate::orbit_cam::KEY_INDEX {
                 on.orbit
+            } else if i == crate::ragdoll::KEY_INDEX {
+                // (the ragdoll key, RAGDOLL: no setting turns it off, so it is always listed outside the parity menus)
+                true
             } else if (crate::voice::KEY_INDEX..=crate::voice::SCREEN_KEY_INDEX).contains(&i) {
                 on.voice
             } else {
@@ -349,11 +352,12 @@ mod controls_rows_tests {
 
     #[test]
     fn a_key_of_an_extension_that_is_off_is_not_listed() {
-        let total = crate::inv_sort::DEPOSIT_KEY_INDEX + 1;
-        // everything off: vanilla's fourteen and the light overlay key (it turns the overlay on, so it is always of use)
+        let total = crate::ragdoll::KEY_INDEX + 1;
+        // everything off: vanilla's fourteen, the light overlay key (it turns the overlay on, so it is always of use) and the ragdoll key
         let rows = listed_keys(total, false, OFF);
-        assert_eq!(rows.len(), 15);
+        assert_eq!(rows.len(), 16);
         assert_eq!(rows[14], crate::light_overlay::KEY_INDEX);
+        assert_eq!(rows[15], crate::ragdoll::KEY_INDEX);
         // each extension brings back its own keys
         assert!(listed_keys(total, false, ExtKeys { zoom: true, ..OFF }).contains(&crate::zoom::KEY_INDEX));
         assert!(listed_keys(total, false, ExtKeys { orbit: true, ..OFF }).contains(&crate::orbit_cam::KEY_INDEX));
@@ -410,6 +414,7 @@ impl ControlsScreen {
     /// The label of key `i`: its name translated ("Zoom" and "Light Overlay" for the Rust client's own keys, which no language file knows).
     fn label(ctx: &Ctx, i: usize) -> String {
         match ctx.options.keys[i].name {
+            crate::ragdoll::KEY_NAME => "Ragdoll".to_string(),
             "key.zoom" => "Zoom".to_string(),
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
@@ -513,7 +518,8 @@ impl Screen for ControlsScreen {
     fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
         if self.selected >= 0 {
             // (Escape takes the binding off a voice key that has no default; on any other key it binds Escape, as in vanilla)
-            let unbind = key == crate::keys::ESCAPE && crate::voice::unbindable(ctx.options.keys[self.selected as usize].name);
+            let name = ctx.options.keys[self.selected as usize].name;
+            let unbind = key == crate::keys::ESCAPE && (crate::voice::unbindable(name) || crate::ragdoll::unbindable(name));
             self.bind(ctx, if unbind { crate::voice::NO_KEY } else { key });
             Action::None
         } else if key == crate::keys::ESCAPE {
