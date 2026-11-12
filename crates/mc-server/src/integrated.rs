@@ -206,6 +206,22 @@ impl MemoryPipe {
         self.0.stop.load(Ordering::SeqCst)
     }
 
+    /// SAVE-AUDIT 2: the client is about to exit abnormally (a Vulkan error, a panic): as `Minecraft.setWorld(null)` does, the server is
+    /// asked to stop (it saves the players and the worlds in `shutdown()`), and this waits for its thread, at most `timeout`, so that the
+    /// exit can never hang. True when the server thread has ended (saved), false at the timeout.
+    pub fn stop_and_wait(&self, timeout: std::time::Duration) -> bool {
+        self.close_client();
+        self.request_stop();
+        let end = std::time::Instant::now() + timeout;
+        while !self.is_finished() {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+
     /// Client: `LocalConnection.stop()` of its end (`setWorld(null)`): the server no longer treats the game as paused.
     pub fn close_client(&self) {
         self.0.client_gone.store(true, Ordering::SeqCst);
@@ -601,6 +617,7 @@ impl HostConfig {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
@@ -1201,6 +1218,7 @@ mod tests {
                 mob_caps: mc_core::world::MobCaps::VANILLA,
                 server_relight: false,
                 modern_trapdoors: false,
+                craft_shift_grid: true,
                 backports: mc_backports::Backports::none(),
                 enderman_griefing: true,
                 snow_golem_damage: 0,
@@ -1949,6 +1967,27 @@ mod tests {
         let mut rl = RunLoop::new(0);
         assert_eq!(rl.pass(1000, &mut s), 1, "one tick per pass, no catch-up");
     }
+    #[test]
+    fn stop_and_wait_saves_the_running_world_and_never_hangs() {
+        // SAVE-AUDIT 2: the exit path of a client that dies (Vulkan error, panic)
+        let tmp = Temp::new("stopwait");
+        let handle = IntegratedServer::spawn(config(&tmp.0));
+        let pipe = handle.pipe.clone();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !pipe.is_ready() && !pipe.is_finished() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(pipe.is_ready(), "the world opened: {:?}", pipe.error());
+        assert!(pipe.stop_and_wait(std::time::Duration::from_secs(60)), "the server saved and ended");
+        assert!(tmp.0.join("world").join("level.dat").exists(), "`shutdown()` wrote the level");
+        assert!(handle.join().is_ok());
+        // a second call on an ended server returns at once; a pipe whose server never ends gives up at the timeout
+        assert!(pipe.stop_and_wait(std::time::Duration::from_millis(10)));
+        let t = std::time::Instant::now();
+        assert!(!MemoryPipe::new().stop_and_wait(std::time::Duration::from_millis(80)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     #[test]
     fn a_world_that_does_not_open_ends_the_thread_with_the_message() {
         let tmp = Temp::new("bad");

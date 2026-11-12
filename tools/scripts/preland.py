@@ -280,11 +280,21 @@ def reads_goldens(crate, root):
     return any("golden" in f.read_text(encoding="utf-8", errors="replace") for f in Path(root, "crates", crate).rglob("*.rs"))
 
 
-def test_jobs(p, root):
+def one_pass_vms():
+    """True when every `--vm auto` candidate holds the full golden set (remote.GOLDENS_VMS): a job that reads no golden file has
+    no VM of its own to go to, so splitting the plan only queues for the heavy slot once more (compute-efficiency.md F4)."""
+    import remote
+    return all(v in remote.GOLDENS_VMS for v in remote.AUTO_VMS)
+
+
+def test_jobs(p, root, one_pass=None):
     """The test jobs of a plan: [(needs_goldens, crates)]. The whole workspace is one job that needs the goldens (crates None);
-    otherwise the crates that read goldens and the rest (which the VM choice may send to the other VM)."""
+    otherwise ONE job with every crate while all the auto VMs hold the goldens (one slot pass per preland), else the crates that
+    read goldens and the rest (which the VM choice may send to the VM without them). `one_pass` forces either (tests)."""
     if p["test_crates"] is None:
         return [(True, None)]
+    if one_pass_vms() if one_pass is None else one_pass:
+        return [(True, list(p["test_crates"]))] if p["test_crates"] else []
     gold = [c for c in p["test_crates"] if reads_goldens(c, root)]
     plain = [c for c in p["test_crates"] if c not in gold]
     return ([(True, gold)] if gold else []) + ([(False, plain)] if plain else [])

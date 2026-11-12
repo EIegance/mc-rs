@@ -69,3 +69,13 @@ fn the_property_is_read_only_when_present_and_never_written() {
     assert_eq!(read(b"simulation-distance=4\n").0, Some(4));
     assert_eq!(read(b"simulation-distance=many\n").0, Some(7), "a bad number is 7 (vanilla)");
 }
+
+/// The host limits the ticking and the spawner of every dimension to the chunks the players hold (the view distance), so a small view
+/// distance does not generate chunks that no holder keeps. The squares themselves: `mc-core/tests/simulation_distance.rs`.
+#[test]
+fn the_host_limits_all_dimensions_to_the_view_distance() {
+    let tmp = Temp::new("view");
+    let mut host = Host::open(config(&tmp.0, 7), |_, _| {}).expect("the world opens");
+    let held = (host.server.world.held_view, host.server.with_nether(|w| w.held_view), host.server.with_end(|w| w.held_view));
+    assert_eq!(held, (Some(4), Some(4), Some(4)));
+}

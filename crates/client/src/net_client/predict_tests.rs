@@ -333,3 +333,53 @@ fn a_blow_wears_the_tool_and_a_sprint_ends_on_a_cart() {
     e.predict_attack(&mut w, &mut b, 7);
     assert_eq!(held(&b), Some((267, 1, 0)));
 }
+
+/// DESYNC-6: with `bp_cart_stacking` a minecart in hand is used up by a click on a cart that sits on a rail (the server puts a new cart on it);
+/// with the switch off, off the rail or in creative nothing is spent.
+#[test]
+fn a_minecart_in_hand_is_used_up_on_a_cart_on_a_rail_with_the_switch_on() {
+    use mc_backports::{Backports, Feature};
+    let mut w = world();
+    let mut e = table();
+    assert!(e.add_object(5, 10, AT, 0, 0, (0, 0, 0), 0));
+    let mut b = body(&mut w, false);
+    put(&mut b, 328, 3, 0);
+    // switch off: a rideable cart is entered, the item stays
+    assert!(e.predict_interact(&mut w, &mut b, 5));
+    assert_eq!(held(&b), Some((328, 3, 0)));
+    w.backports = Backports::none().with(Feature::CartStacking, true);
+    // on, but no rail under the cart
+    assert!(e.predict_interact(&mut w, &mut b, 5));
+    assert_eq!(held(&b), Some((328, 3, 0)));
+    w.set_block_with_metadata(8, 4, 8, 66, 0, 0);
+    assert!(e.predict_interact(&mut w, &mut b, 5));
+    assert_eq!(held(&b), Some((328, 2, 0)));
+    // creative keeps the stack
+    let mut c = body(&mut w, true);
+    put(&mut c, 328, 3, 0);
+    assert!(e.predict_interact(&mut w, &mut c, 5));
+    assert_eq!(held(&c), Some((328, 3, 0)));
+}
+
+/// DESYNC-6: with `bp_leads` a lead in hand is tied to a boat (one used up), the holder's click unties it.
+#[test]
+fn a_lead_is_used_up_on_a_boat_with_the_switch_on_and_the_holders_click_unties_it() {
+    use mc_backports::{Backports, Feature};
+    let mut w = world();
+    let mut e = table();
+    assert!(e.add_object(3, 1, AT, 0, 0, (0, 0, 0), 0));
+    let mut b = body(&mut w, false);
+    put(&mut b, LEAD, 2, 0);
+    assert!(e.predict_interact(&mut w, &mut b, 3));
+    assert_eq!(held(&b), Some((LEAD, 2, 0)), "off: 1.6.4's boat has no lead");
+    w.backports = Backports::none().with(Feature::Leads, true);
+    assert!(e.predict_interact(&mut w, &mut b, 3));
+    assert_eq!(held(&b), Some((LEAD, 1, 0)));
+    let Some(Entity::Boat(bt)) = e.map.get(&3).map(|r| &r.entity) else { panic!("a boat") };
+    assert!(bt.leashed && bt.leash_holder_nid == 1);
+    // the holder's click unties it, no lead comes back here (the server gives the drop)
+    assert!(e.predict_interact(&mut w, &mut b, 3));
+    assert_eq!(held(&b), Some((LEAD, 1, 0)));
+    let Some(Entity::Boat(bt)) = e.map.get(&3).map(|r| &r.entity) else { panic!("a boat") };
+    assert!(!bt.leashed);
+}

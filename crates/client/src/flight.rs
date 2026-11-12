@@ -299,6 +299,24 @@ pub enum Stage {
     RtAcquire,
     RtSubmit,
     RtPresent,
+    /// CLIENT-PLAN-2 P-0: the render thread's busy time split by what the game thread was drawing (`render_vk::emu::rt_stats`; they add up to `rt_busy`
+    /// less the waits for the emulator's lock): entities (with shadows and name tags), block entities, terrain, particles, GUI (with text and the HUD), sky,
+    /// the renderer's frame begin / end commands (`rt_fence` ... `rt_present` are inside it), everything else; `rt_idle` is the time it was not running a
+    /// block (waiting for the game thread, spinning, parked). Counts: queue entries run, rendering-scope breaks, uploads staged (KiB), draw commands recorded
+    /// (immediate draws, entity batches, terrain). All are of the frames taken in this frame, like the other `rt_*`.
+    RtEnt,
+    RtBe,
+    RtTerrain,
+    RtPart,
+    RtGui,
+    RtSky,
+    RtFrame,
+    RtOther,
+    RtIdle,
+    RtCalls,
+    RtBreaks,
+    RtUploadsKb,
+    RtVkCmds,
     /// The GPU time of the frames that finished (timestamp queries).
     Gpu,
     /// GP-0: the GPU time of those frames by pass (`render_vk::emu::gpass`; a pair of timestamps round each native pass, no extra flush): the real
@@ -318,6 +336,11 @@ pub enum Stage {
     /// E2: the pose pass (compute, part matrices of the entity records), at the start of the frame.
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     GPose,
+    /// CLIENT-PLAN-3 P-1: the gate's per-frame scans of the held and settling sections (`release_held` span), the integrate step's two scans of
+    /// every section (`integ_scan`), and the render thread's time writing section uploads into the staging buffer (`rt_stage_us`).
+    ReleaseHeld,
+    IntegScan,
+    RtStaging,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,
     /// The number of client ticks run in the frame.
@@ -329,7 +352,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "release_held", "integ_scan", "rt_stage_us", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -358,6 +381,8 @@ pub fn stage_of(name: &str) -> Option<Stage> {
         "particles" => Stage::Particles,
         "gui" => Stage::Gui,
         "swap" => Stage::Swap,
+        "release_held" => Stage::ReleaseHeld,
+        "integ_scan" => Stage::IntegScan,
         _ => return None,
     })
 }
@@ -647,10 +672,32 @@ pub fn packet_dumped(dir: char, id: u8, size: usize, dump: Option<String>) {
     packet_text(dir, id, size, dump.map_or_else(|| String::from("(not decoded)"), |d| humanize(&d)));
 }
 
+/// What a packet's line may say: the `MCRS|Voice` messages (id 250) carry group passwords and the session key of the voice link, so only their size is
+/// kept (a flight recorder file is what players attach to a bug report). Chat is left out where it is sent.
+pub(crate) fn redact_packet(id: u8, text: String) -> String {
+    if id == 250 && text.contains(mc_voice::control::CHANNEL) {
+        return String::from("(MCRS|Voice payload left out)");
+    }
+    // 248: a frame of the voice fallback (the audio and the speaker's session): size only
+    if id == 248 {
+        return String::from("(voice frame left out)");
+    }
+    text
+}
+
+/// The recorder's line of a key press: the keys typed into the Voice screen (a group's name and password) are not kept, only that a key was pressed.
+pub(crate) fn key_line(code: i32, screen: &str) -> String {
+    if screen == "VoiceScreen" {
+        return String::from("key (left out) screen=VoiceScreen");
+    }
+    format!("key {code} screen={screen}")
+}
+
 fn packet_text(dir: char, id: u8, size: usize, text: String) {
     if !enabled() {
         return;
     }
+    let text = redact_packet(id, text);
     with(|f| {
         let (s, ms, t) = f.next();
         f.packets.push(s, ms, t, format_args!("{dir} id={id} size={size} {text}"));
@@ -938,7 +985,8 @@ fn quantile(sorted: &[u32], q: f64) -> u32 {
 /// The "frame stages" section: per column the average, median, p99 and max over the kept frames, the frames with client ticks against
 /// those without, where the waits are, and the last frames in full.
 fn write_stages(out: &mut String, recs: &[FrameRec]) {
-    let _ = writeln!(out, "\n== frame stages (PERF-FLIGHT-1104; microseconds, wall-clock; emu_syncs and n_ticks are counts) ==");
+    let _ = writeln!(out, "\n== frame stages (PERF-FLIGHT-1104; microseconds, wall-clock; emu_syncs, rt_calls, rt_breaks, rt_uploads_kb (KiB), rt_vkcmds and n_ticks are counts) ==");
+    let _ = writeln!(out, "render thread by subsystem (P-0): rt_ent rt_be rt_terrain rt_part rt_gui rt_sky rt_frame (fence / acquire / submit / present inside) rt_other = rt_busy; rt_idle = not running a block; rt_breaks = rendering-scope breaks");
     if recs.is_empty() {
         let _ = writeln!(out, "(no frames)");
         return;
@@ -1246,8 +1294,35 @@ pub fn start_watchdog(game_dir: PathBuf, crash: fn(&Path, String)) {
 mod tests {
     use super::*;
 
+    /// Voice audit 2026-11-11 (3): a `MCRS|Voice` packet's dump (the Hello's key, a group's password) never reaches the recorder's lines, in either direction.
+    #[test]
+    fn voice_packets_are_logged_without_their_payload() {
+        use mc_net::packets::CustomPayload;
+        use mc_net::{JString, Packet};
+        let key = [0xABu8; 32];
+        let mut data = vec![0u8; 8];
+        data.extend_from_slice(&key);
+        data.extend_from_slice(b"hunter2");
+        let p = CustomPayload { channel: JString::from("MCRS|Voice"), size: data.len() as i32, data: Some(data) };
+        let line = redact_packet(p.id(), humanize(&p.dump()));
+        assert_eq!(line, "(MCRS|Voice payload left out)");
+        // another channel keeps its dump, and so does every other packet
+        let other = CustomPayload { channel: JString::from("MCRS|Ext"), size: 1, data: Some(vec![2]) };
+        let kept = redact_packet(other.id(), humanize(&other.dump()));
+        assert!(kept.contains("MCRS|Ext"), "{kept}");
+        assert_eq!(redact_packet(3, "MCRS|Voice".to_string()), "MCRS|Voice");
+    }
+
     /// The recorder is one global: the tests that start it run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn voice_frames_and_the_voice_screens_keys_are_not_recorded() {
+        assert_eq!(redact_packet(248, "VoiceFrame { pcm: [1, 2] }".into()), "(voice frame left out)");
+        assert_eq!(redact_packet(3, "chat".into()), "chat");
+        assert_eq!(key_line(30, "VoiceScreen"), "key (left out) screen=VoiceScreen");
+        assert_eq!(key_line(30, "game"), "key 30 screen=game");
+    }
 
     #[test]
     fn a_ring_keeps_the_newest_lines_in_order() {
@@ -1303,8 +1378,19 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::Gpu as usize], "gpu");
         assert_eq!(STAGE_NAMES[Stage::GTerrain as usize], "g_terrain");
         assert_eq!(STAGE_NAMES[Stage::GPart as usize], "g_part");
+        // (P-0: the render thread's subsystem columns, named after `render_vk::emu::rt_stats::NAMES` in the order of its tags after `other`)
+        for (stage, name) in [(Stage::RtEnt, "rt_ent"), (Stage::RtBe, "rt_be"), (Stage::RtTerrain, "rt_terrain"), (Stage::RtPart, "rt_part"), (Stage::RtGui, "rt_gui"), (Stage::RtSky, "rt_sky"), (Stage::RtFrame, "rt_frame"), (Stage::RtOther, "rt_other"), (Stage::RtIdle, "rt_idle"), (Stage::RtCalls, "rt_calls"), (Stage::RtBreaks, "rt_breaks"), (Stage::RtUploadsKb, "rt_uploads_kb"), (Stage::RtVkCmds, "rt_vkcmds")] {
+            assert_eq!(STAGE_NAMES[stage as usize], name);
+        }
+        assert_eq!(STAGE_NAMES[Stage::RtPresent as usize + 1], "rt_ent");
+        assert_eq!(STAGE_NAMES[Stage::RtVkCmds as usize + 1], "gpu");
         assert_eq!(stage_of("terrain"), Some(Stage::Terrain));
         assert_eq!(stage_of("mesh_upload"), None);
+        // (P-1)
+        assert_eq!(stage_of("release_held"), Some(Stage::ReleaseHeld));
+        assert_eq!(stage_of("integ_scan"), Some(Stage::IntegScan));
+        assert_eq!(STAGE_NAMES[Stage::RtStaging as usize], "rt_stage_us");
+        assert_eq!(STAGE_NAMES[Stage::GPose as usize + 1], "release_held");
         assert_eq!(lap_stage("l_blockent"), Some(Stage::WBlockEnt));
         assert_eq!(lap_stage("l_terrain"), None);
         assert_eq!(STAGE_NAMES[Stage::WHand as usize], "w_hand");

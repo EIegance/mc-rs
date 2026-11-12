@@ -250,3 +250,14 @@ same order (BE creation order = draw order of block entities).
 - D2 POOL-YIELD: **yes, if P-1 measures the stalls**.
 - D4 FILL-SMOOTH: **offer "Smooth", default Balanced**; the user picks after the P-1 numbers.
 - D3, D5: not asked; recommendations stand (D3 with the cap, D5 wait for P-1).
+
+## Results of the first slice (agent cp3, 2026-11-11; full tables `U:/mcwt/reports/agent-cp3.md`)
+
+P-1 ran on the PC (RTX 4060 Ti, fresh seed, flight 300 ticks at 1.5 b/tick, RD 12-32, also pinned to 4 logical CPUs and against a dedicated server).
+- **Landed:** NOTIFY-DEDUP (collect_dirty + remesh 40-62 ms -> 20-32 ms a window, worst frame 1.3-1.7 -> 0.1 ms; 90 % of the light notices were repeats) and
+  INTEG-SCAN (integ_scan 715-746 ms -> 106-127 ms a window, worst frame 2.1-2.4 -> 0.7 ms). Switch `MC_CP3_OFF=notify,integ` (diagnostic, no setting).
+- **Dropped on the numbers:** SNAP-REV (copied KB -0.5 / -4 %: a column's revision moves with every light or neighbour write), ARENA-PRESIZE (copies -90 %, but
+  +44-69 % arena memory against the D3 cap of +15 %, and the transfer block is 2-4 us of GPU a frame either way). STAGE-DIRECT is not worth building here
+  (`rt_stage_us` <= 0.1 s per 15 s window, max 0.4 ms a frame).
+- **Next by measured share:** POOL-YIELD (the pinned runs' frames over 14 ms have 1-2 ms of CPU: the main thread is not scheduled), then HELD-INDEX
+  (`release_held` 0.61-0.67 s per window, 5 % of the main thread's CPU, now the largest streaming span).
