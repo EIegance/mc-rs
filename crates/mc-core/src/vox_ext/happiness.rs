@@ -204,7 +204,7 @@ mod tests {
         for i in 0..3 {
             assert!(add_mourning(&mut l2, 0, (i, i), true, &c));
         }
-        assert!((mourning_factor(&l2, 1*D, &c) - 0.45).abs() < 1e-9);
+        assert!((mourning_factor(&l2, D, &c) - 0.45).abs() < 1e-9);
     }
 
     #[test]
