@@ -31,7 +31,6 @@ fn shaft() -> World {
 
 fn body(w: &mut World, flying: bool) -> PlayerEntity {
     let mut p = w.new_server_player("t", (8, 64, 8), 0, 0);
-    p.base.eye_height = 1.62;
     p.base.set_position(8.5, 64.0, 8.5);
     p.spawn_protection_ticks = 0;
     p.abilities.flying = flying;
