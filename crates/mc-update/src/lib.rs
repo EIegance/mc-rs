@@ -32,8 +32,8 @@ pub mod sysutil;
 
 /// The compatibility number of this build. **Bump it when a client must update to play on a server of this build** (a new block, a new or
 /// changed packet, a changed world format): a server announces its own number and a client whose number is lower is offered the update.
-/// A client with a higher number than the server's is no longer let in as a matter of course: it is kicked "Outdated server" (integration review 2026-11-11), so a server
-/// is updated before its clients. `tools/scripts/update_sign.py` reads this line to stamp the bundles.
+/// Joining is never refused over a different compat (user 2026-11-11): an older client simply lacks the new features, a newer one connects
+/// normally; the number only drives the update offer. `tools/scripts/update_sign.py` reads this line to stamp the bundles.
 pub const COMPAT: u32 = 28;
 
 /// The most bytes of a bundle a server serves and a client takes.

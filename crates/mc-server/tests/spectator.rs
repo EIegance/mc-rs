@@ -88,6 +88,17 @@ fn send(server: &mut Server, idx: usize, bytes: Vec<u8>) {
     server.tick();
 }
 
+/// A `REGISTER` of the player listing `channels`.
+fn register(server: &mut Server, idx: usize, channels: &[&str]) {
+    let data = mc_net::ench_channel::register_list(channels);
+    let p = CustomPayload { channel: mc_net::JString::from("REGISTER"), size: data.len() as i32, data: Some(data) };
+    let mut o = mc_net::Out::new();
+    p.write(&mut o).unwrap();
+    let mut bytes = vec![250u8];
+    bytes.extend_from_slice(&o.buf);
+    send(server, idx, bytes);
+}
+
 fn with_body<R>(server: &mut Server, idx: usize, f: impl FnOnce(&mut PlayerEntity) -> R) -> R {
     let eid = server.net().players[idx].eid;
     match server.world.entity_map.get_mut(&eid) {
@@ -280,8 +291,16 @@ fn the_tab_list_is_told_who_the_spectators_are() {
     }
     let (mut server, alice, bob) = stage(true);
     assert!(lists(&mut server, bob).is_empty(), "nothing is sent while nobody is a spectator");
+    // (alice does not list the channel: she is never sent it, bob does and is)
+    set_mode(&mut server, alice, SPECTATOR);
+    assert!(lists(&mut server, bob).is_empty(), "bob has not listed the channel");
+    assert!(lists(&mut server, alice).is_empty(), "nor has alice");
+    register(&mut server, bob, &[mc_net::spec_channel::CHANNEL]);
+    assert_eq!(lists(&mut server, bob).last(), Some(&vec!["alice".to_string()]), "the REGISTER is answered with the list");
+    set_mode(&mut server, alice, 0);
     set_mode(&mut server, alice, SPECTATOR);
     assert_eq!(lists(&mut server, bob).last(), Some(&vec!["alice".to_string()]));
+    assert!(lists(&mut server, alice).is_empty(), "alice still gets nothing");
     set_mode(&mut server, alice, 0);
     assert_eq!(lists(&mut server, bob).last(), Some(&Vec::<String>::new()));
     // a spectator who leaves the game is no longer one

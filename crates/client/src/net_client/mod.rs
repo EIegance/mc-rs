@@ -830,6 +830,11 @@ impl Remote {
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
+            // (the extension channels the server sends only to a client that listed them: the spectator list, the dust crosses, the bobber's hook and bite)
+            channels.push(mc_net::spec_channel::CHANNEL);
+            channels.push(mc_net::dust_channel::CHANNEL);
+            channels.push(mc_net::hook_channel::CHANNEL);
+            channels.push(mc_net::hook_channel::BITE_CHANNEL);
             // (CMD-SUGGEST: with Command Suggestions off at login no structured answer is asked for or sent)
             if crate::ext_options::command_suggestions() {
                 channels.push(mc_net::suggest_channel::CHANNEL);
