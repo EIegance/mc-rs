@@ -289,6 +289,10 @@ impl World {
                 v.offers.clear();
                 v.cycle = c;
                 v.flags &= !flag::WORKED;
+                // WP-A's roll call: new offers for the cycle, seeded by world seed, UUID and cycle; stock by happiness and mourning
+                if crate::vox_ext::prof::trades(v.prof) {
+                    self.vox_reroll_offers(me, e.uuid, ax.vil.village, &mut v);
+                }
             }
         }
         // moving house (round 17)
