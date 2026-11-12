@@ -585,6 +585,8 @@ impl Ctx {
                     let t = Texture::upload(&img);
                     t.bind();
                     self.textures.insert(path.to_string(), t);
+                    // (stamped now, so a texture bound once and never again is still evicted by the idle rule)
+                    self.textures.mark_used(path, std::time::Instant::now());
                 }
                 None => {
                     if !self.textures.contains_key("ca:placeholder") {
@@ -610,6 +612,7 @@ impl Ctx {
             };
             t.bind();
             self.textures.insert(path.to_string(), t);
+            self.textures.mark_used(path, std::time::Instant::now());
             return;
         }
         let tex = match self.res.get_with_meta(path).and_then(|(b, m)| Image::decode_png(&b).map(|i| (i, m))) {

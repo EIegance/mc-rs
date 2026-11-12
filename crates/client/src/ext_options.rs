@@ -194,7 +194,7 @@ pub struct ExtOptions {
     /// Mesh Inline Cap (`mesh_inline_cap`, not vanilla, default on): when the mesh workers lag, the frame thread meshes at most about 2 ms of the
     /// waiting sections itself per frame, nearest first; the rest waits for the workers. The same meshes, only the frame they appear in moves. Live.
     pub mesh_inline_cap: bool,
-    /// Chunk Apply Cap (`chunk_apply_cap`, not vanilla, default on): at most a few dozen received chunks go into the world per frame (on top of the
+    /// Chunk Apply Cap (`chunk_apply_cap`, not vanilla, default on): a limited number of received chunks go into the world per frame (the budget grows with a slow frame, on top of the
     /// time budget), so a teleport's burst is spread over frames instead of one long one. The same chunks in the same order. Live.
     pub chunk_apply_cap: bool,
     /// HUD Cache (C10, `hud_cache`, not vanilla, default on): the hotbar, crosshair, status bars, items and experience bar are recorded as the

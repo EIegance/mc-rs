@@ -458,6 +458,7 @@ fn forget_local_world_flags() {
 pub(crate) fn forget_earlier_connection() {
     mc_core::client_bands::clear();
     crate::content_entities::set_packs(&[]);
+    crate::atmos_client::set_packs(&[]);
 }
 
 impl Remote {
@@ -770,7 +771,10 @@ impl Remote {
         if self.phase != Phase::Play {
             return;
         }
-        self.voice_late_register(crate::voice::Settings::current().enabled);
+        // (the settings are looked up only until the channel is listed: this runs every frame)
+        if !self.voice_registered {
+            self.voice_late_register(crate::voice::Settings::current().enabled);
+        }
         let (control, tcp) = crate::voice::net::take_outgoing();
         if control.is_empty() && tcp.is_empty() {
             return;

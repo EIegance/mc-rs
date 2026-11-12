@@ -115,8 +115,6 @@ mod tests {
         rgb
     }
 
-    /// DEEP-FOG-EDGE: no step anywhere on the way down (1 block of depth is 1/32 of the term), the clamp vanilla has below the line is kept,
-    /// and a near distance under 100 blocks is never lengthened.
     #[test]
     fn the_hole_view_needs_a_deep_world_and_the_deep_view_option() {
         // (the option row is live: off draws the dark floor, on the void; a world without rows below 0 never has the view)
@@ -125,6 +123,8 @@ mod tests {
         assert!(!hole_view(0, true) && !hole_view(0, false));
     }
 
+    /// DEEP-FOG-EDGE: no step anywhere on the way down (1 block of depth is 1/32 of the term), the clamp vanilla has below the line is kept,
+    /// and a near distance under 100 blocks is never lengthened.
     #[test]
     fn the_void_clamp_eases_in_over_a_few_blocks_without_a_step() {
         let normal = 192.0f32;

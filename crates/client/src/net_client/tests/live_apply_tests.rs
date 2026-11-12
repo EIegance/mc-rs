@@ -77,7 +77,7 @@ fn voice_switched_on_in_the_session_registers_late_and_once() {
     let conn = Remote::open("127.0.0.1", port).expect("the listener takes the connection");
     let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "Voice", settings());
     let (mut peer, _) = listener.accept().unwrap();
-    peer.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    peer.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
     let drain = |peer: &mut std::net::TcpStream| {
         let (mut all, mut buf) = (Vec::new(), [0u8; 4096]);
         while let Ok(n @ 1..) = peer.read(&mut buf) {

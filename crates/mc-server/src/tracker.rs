@@ -1779,6 +1779,9 @@ impl Net {
 
     /// The entry of `nid` out of its slot (the slot stays, empty, so the table's structure and order do not change); see
     /// [`Net::put_tracked`].
+    ///
+    /// While `tracker_tick` runs, `entity_map.entities[nid]` is `None`: `tracked_mut(nid)` and any `.get(&nid).and_then(as_ref)` find nothing (or panic) for
+    /// the entity being ticked. Code reached from the tick (the `MCRS|Prec` noting is the first) gets what it needs from the taken entry as a parameter.
     fn take_tracked(&mut self, nid: i32) -> Tracked {
         self.entity_map.entities.get_mut(&nid).and_then(|s| s.take()).expect("a tracked entity")
     }

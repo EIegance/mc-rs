@@ -60,10 +60,20 @@ impl World {
 
     /// [`World::floor_mount_ok`] for putting a new lever or button there: the top of a post only with `bp_post_mounts`.
     pub(crate) fn floor_mount_place_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
-        let post = self.backports.is(Feature::PostMounts) && !self.has_solid_top(x, y - 1, z) && is_post(self.get_block(x, y - 1, z));
-        // (a lever or button on a post makes the world remember that: [`World::bp_mounts_used`])
-        self.bp_mounts_used |= post;
-        post || self.has_solid_top(x, y - 1, z)
+        self.on_post(x, y, z) || self.has_solid_top(x, y - 1, z)
+    }
+
+    /// With `bp_post_mounts`: the block below (x, y, z) is the top of a post (and not a solid top). A query: it changes nothing.
+    fn on_post(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.backports.is(Feature::PostMounts) && !self.has_solid_top(x, y - 1, z) && is_post(self.get_block(x, y - 1, z))
+    }
+
+    /// A lever or button was really put at (x, y, z): on the top of a post it makes the world remember that ([`World::bp_mounts_used`], kept in the
+    /// stamp), so the mount keeps standing with the switch off. Not in the can-place query (a hover or a refused placement must not set it).
+    pub(crate) fn note_post_mount(&mut self, x: i32, y: i32, z: i32) {
+        if self.on_post(x, y, z) {
+            self.bp_mounts_used = true;
+        }
     }
 
     /// `bp_cart_stacking`: a player holding a minecart item who right-clicks a minecart standing on a rail puts a new cart on that rail instead of

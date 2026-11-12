@@ -1217,6 +1217,7 @@ impl World {
                     f = 0;
                 }
                 if dir == 1 && self.floor_mount_place_ok(x, y, z) {
+                    self.note_post_mount(x, y, z);
                     f = 5;
                 }
                 if dir == 2 && self.is_solid_block(x, y, z + 1) {

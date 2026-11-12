@@ -218,8 +218,9 @@ impl Entities {
             Entity::Boat(b) => {
                 if w.backports.is(mc_backports::Feature::Leads) {
                     let own_nid = own.unwrap_or(-1);
-                    let (leashed, mine) = (b.leashed, b.leash_holder_nid == own_nid);
-                    let attach = !leashed && h.id() == Some(LEAD);
+                    // (no own id yet: nothing is predicted, the server answers)
+                    let (leashed, mine) = (b.leashed, own.is_some() && b.leash_holder_nid == own_nid);
+                    let attach = own.is_some() && !leashed && h.id() == Some(LEAD);
                     if attach || (leashed && mine) {
                         if let Some(Entity::Boat(b)) = self.map.get_mut(&id).map(|r| &mut r.entity) {
                             if attach {

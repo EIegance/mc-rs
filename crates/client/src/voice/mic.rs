@@ -171,8 +171,16 @@ impl MicInput {
                     stream.play().map_err(|e| e.to_string())?;
                     Ok((rate, name, ring, stream))
                 };
+                // (a panic inside the driver's setup must not leave the flag set for good: the guard clears it on the way out)
+                struct BusyGuard;
+                impl Drop for BusyGuard {
+                    fn drop(&mut self) {
+                        OPENER_BUSY.store(false, Ordering::SeqCst);
+                    }
+                }
+                let guard = BusyGuard;
                 let done = setup();
-                OPENER_BUSY.store(false, Ordering::SeqCst);
+                drop(guard);
                 match done {
                     Ok((rate, name, ring, stream)) => {
                         let _ = tx.send(Ok((rate, name, ring)));

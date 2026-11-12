@@ -315,7 +315,8 @@ pub fn write_hang_report_with(dir: &Path, message: String) -> std::io::Result<Pa
 
 /// How long a server that was asked to stop may take to end its thread (the shutdown save of a big world) before the watchdog calls it hung
 /// (`MC_STOP_SECONDS` changes it). The client's wait for the thread ends with it.
-pub const STOP_LIMIT_SECS: u64 = 120;
+/// Ten minutes: the shutdown save does not beat, and a slow disk with a big world is slow, not hung (integration review 2026-11-11).
+pub const STOP_LIMIT_SECS: u64 = 600;
 
 /// The stop limit in use: `MC_STOP_SECONDS` (at least 1), else [`STOP_LIMIT_SECS`].
 pub fn stop_limit() -> Duration {

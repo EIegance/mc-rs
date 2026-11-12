@@ -8,7 +8,7 @@
 #   sha1      sha1 of the source file (lower-case hex), or - until `backport_assets.py --pin` fills it in; a mismatch is refused
 #   fallback  what the game uses when the file is absent: tint:<colour>:<vanilla sprite>, sprite:<vanilla sprite>, sound:<1.6.4 key>, none
 #   setting   the registry key (crates/mc-settings) that needs the file
-# The files are Mojang's: they are fetched by the tool into vendor-private/ (never committed) and only personal packages ship them.
+# The files are Mojang's (the `user` rows excepted: those are the user's own): they are fetched or copied by the tool into vendor-private/ (never committed) and only personal packages ship them.
 # stained glass and panes (BP-11): the user's own textures (vendor-private/textures/Stained Glass/), 16 colours (light grey is `silver`, the user's `light_gray`); the `_opaque` and tinted glass files are not used
 textures/blocks/bp_glass_white.png	user	user	Stained Glass/white_stained_glass.png	-	tint:white:glass	bp_stained_glass
 textures/blocks/bp_glass_orange.png	user	user	Stained Glass/orange_stained_glass.png	-	tint:orange:glass	bp_stained_glass

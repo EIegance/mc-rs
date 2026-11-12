@@ -75,6 +75,12 @@ fn input<'a>(w: &'a World, light: &'a dyn Fn(i32, i32, i32) -> i32) -> TickInput
     TickInput { world: w, cam: [8.5, 70.5, 8.5], light, entity_id: 7 }
 }
 
+/// The tests that tick read the process-wide band generation (`client_bands::generation`): a parallel test that sets or clears the bands would make
+/// a tick rebuild the set and clear the simulation.
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // ------------------------------------------------------------------------------------------------------------------- options
 
 #[test]
@@ -241,6 +247,7 @@ fn a_strip_that_does_not_fit_is_left_out_with_a_problem_line() {
 
 #[test]
 fn a_pack_in_the_cameras_biome_spawns_and_draws_alpha_before_additive() {
+    let _g = lock();
     let loaded = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     let w = world(2);
     let mut at = AtmosClient::default();
@@ -272,6 +279,7 @@ fn a_pack_in_the_cameras_biome_spawns_and_draws_alpha_before_additive() {
 
 #[test]
 fn nothing_spawns_outside_the_profiles_biome_and_nothing_runs_when_off() {
+    let _g = lock();
     let loaded = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     let plains = world(1);
     let mut at = AtmosClient::default();
@@ -296,6 +304,7 @@ fn nothing_spawns_outside_the_profiles_biome_and_nothing_runs_when_off() {
 
 #[test]
 fn a_rebuilt_set_clears_the_simulation_and_the_quality_caps_it() {
+    let _g = lock();
     let w = world(2);
     let mut at = AtmosClient::default();
     let first = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
@@ -309,7 +318,6 @@ fn a_rebuilt_set_clears_the_simulation_and_the_quality_caps_it() {
     at.tick_with(Quality::High, Some(second.clone()), &input(&w, &lit));
     assert!(at.sim.particles.iter().all(|p| p.age <= 1), "only what the first tick after the rebuild spawned");
     // the band list changing (a `MCRS|Biomes` message) rebuilds the set as well
-    let _g = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..30 {
         at.tick_with(Quality::High, Some(second.clone()), &input(&w, &lit));
     }
@@ -327,6 +335,7 @@ fn a_rebuilt_set_clears_the_simulation_and_the_quality_caps_it() {
 
 #[test]
 fn a_teleport_snaps_the_blend_and_drops_the_particles() {
+    let _g = lock();
     let loaded = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     let w = world(2);
     let mut at = AtmosClient::default();
@@ -378,6 +387,7 @@ fn only_the_replacing_profiles_biomes_replace_the_dust() {
 /// particle manager's own Math.random stream (the atmosphere keeps its own `SplitMix64` and its own `AtmosSim`; nothing is shared).
 #[test]
 fn the_atmosphere_leaves_the_vanilla_particles_and_their_random_streams_alone() {
+    let _g = lock();
     let loaded = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     let run = |with_atmosphere: bool| {
         let mut w = world(2);
