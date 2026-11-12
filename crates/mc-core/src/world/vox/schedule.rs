@@ -4,6 +4,7 @@
 
 use super::rules::{self, Activity};
 use super::*;
+use crate::chunk::BlockPos;
 use crate::entity::Goal;
 use crate::math_helper::floor_d;
 use crate::vox_ext::types::flag;

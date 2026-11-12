@@ -258,11 +258,9 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn a_pass_with_vox_off_is_a_no_op() {
-        let mut w = crate::world::World::new(1);
+        let mut w = crate::world::World::new(true);
         assert!(w.vox.is_none());
         w.vox_tick();
         assert!(w.vox_villages_nbt().is_none());
