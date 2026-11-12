@@ -163,6 +163,10 @@ impl World {
                     self.detector_update_output_state(x, y, z, m);
                 }
             }
+            // AprilFoolsChestBlock.tick (the locked chest, id 95): World.removeBlock
+            95 => {
+                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+            }
             // no tick of their own (Block.tick): pumpkin, jack o'lantern, cake, carpet
             86 | 91 | 92 | 171 => {}
             // TripwireBlock.tick / AbstractPressurePlateBlock.tick / ButtonBlock.tick: the same `tick` as the scheduled one (these

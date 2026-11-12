@@ -24,6 +24,8 @@ pub struct SharedStatics {
     shuffle_random: JavaRandom,
     live_seed: Option<i64>,
     scoreboard: crate::scoreboard::Scoreboard,
+    /// `LeavesBlock.decayRegion`'s centre cell: the one static array of the one `Block.LEAVES`, whatever world ticks.
+    decay_center: i32,
 }
 
 impl World {
@@ -50,6 +52,7 @@ impl World {
             shuffle_random: self.shuffle_random.clone(),
             live_seed: self.live_seed,
             scoreboard: self.scoreboard.clone(),
+            decay_center: self.decay_center,
         }
     }
 
@@ -69,6 +72,7 @@ impl World {
         self.shuffle_random = s.shuffle_random;
         self.live_seed = s.live_seed;
         self.scoreboard = s.scoreboard;
+        self.decay_center = s.decay_center;
     }
 
     /// `dimension.getMinSpawnY()`: 50 in the End, else 4 in a superflat world (the level data is shared) and 64.

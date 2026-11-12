@@ -1136,7 +1136,7 @@ impl World {
     }
 
     /// `FallingBlockEntity.tick` after its `move`: the drag, the first tick's `removeBlock`, the landing.
-    fn falling_tick_after_move(&mut self, f: &mut FallingBlockEntity) {
+    pub(super) fn falling_tick_after_move(&mut self, f: &mut FallingBlockEntity) {
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;
@@ -1157,25 +1157,34 @@ impl World {
             // (a piston's moving block under it: the block neither lands nor drops, the entity keeps falling on)
             if self.get_block(x, y, z) != 36 {
                 f.base.removed = true;
-                assert!(f.block == 12 || f.block == 13 || f.block == 122 || f.block == 145, "falling block {} landing not ported", f.block);
+                // (vanilla's `Block.BY_ID[block]` is null or out of range for a TileID that is no block: a NullPointerException /
+                // ArrayIndexOutOfBoundsException that crashes the server. Here the entity just goes.)
+                if !(1..4096).contains(&f.block) || block::by_id(f.block).is_none() {
+                    return;
+                }
                 if !f.broke_anvil
                     && self.falling_can_place(f.block, x, y, z)
                     && !self.falling_can_fall_through(x, y - 1, z)
                     && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)
                 {
-                    // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound; no block entity data
+                    // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound
                     if f.block == 145 {
                         self.do_event(None, 1022, x, y, z, 0);
                     }
+                    // `nbt != null && BY_ID[block] instanceof BlockEntityProvider`: TileEntityData merged over the block entity's own tag
+                    if let Some(data) = f.nbt.as_ref().filter(|_| block::has_block_entity(f.block)) {
+                        self.falling_merge_block_entity(x, y, z, data);
+                    }
                 } else if f.dropping && !f.broke_anvil {
-                    // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0, an anvil its wear
-                    let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+                    // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0)
+                    let damage = super::drops::drop_item_metadata(f.block, f.metadata);
                     self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
                 }
             }
         } else if f.falling_ticks > 100 && !(self.bounds.min_y + 1..=self.bounds.max_y).contains(&y) || f.falling_ticks > 600 {
-            if f.dropping {
-                let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+            // (a TileID that is no block: vanilla's `Block.BY_ID[block]` fails here too; nothing drops)
+            if f.dropping && (1..4096).contains(&f.block) && block::by_id(f.block).is_some() {
+                let damage = super::drops::drop_item_metadata(f.block, f.metadata);
                 self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
             }
             f.base.removed = true;
@@ -1198,17 +1207,37 @@ impl World {
         self.add_entity_id(Entity::Item(e))
     }
 
-    /// `World.canPlace(block, x, y, z, true, 1, null, null)` for sand and gravel (collision checks skipped): the
-    /// position holds nothing, a liquid, fire or a replaceable block, and `canBePlaced` (air or replaceable).
+    /// `World.canPlace(block, x, y, z, true, 1, null, null)` (collision checks skipped): the position holds nothing, a liquid, fire or a
+    /// replaceable block, and the block's own `canBePlaced(world, x, y, z, 1)` (torches, cactus, rails ... need their support).
     fn falling_can_place(&mut self, block: i32, x: i32, y: i32, z: i32) -> bool {
         let old = self.get_block(x, y, z);
-        let replaceable = |id: i32| block::by_id(id).expect("registered").material.props().replaceable;
-        let empty = old == 0 || [8, 9, 10, 11, 51].contains(&old) || replaceable(old);
+        let old_props = if old == 0 { None } else { block::by_id(old) };
+        let empty = old_props.is_none_or(|p| [8, 9, 10, 11, 51].contains(&old) || p.material.props().replaceable);
         // an anvil settles over a block of material DECORATION (torches, ..) too
-        if block == 145 && !empty && block::by_id(old).expect("registered").material == Material::Decoration {
+        if block == 145 && !empty && old_props.is_some_and(|p| p.material == Material::Decoration) {
             return true;
         }
-        block > 0 && empty && (old == 0 || replaceable(old))
+        block > 0 && empty && self.can_be_placed(block, x, y, z, 1)
+    }
+
+    /// `FallingBlockEntity.tick`'s landing, `nbt != null` part: the placed block's block entity writes its tag, every `TileEntityData` entry but
+    /// x, y, z is put over it, and the block entity reads the result back (`readNbt`, `markDirty`). The port rebuilds the block entity from the
+    /// merged tag (a fresh one: nothing but the saved fields to lose) and keeps the old one when the tag does not read.
+    fn falling_merge_block_entity(&mut self, x: i32, y: i32, z: i32, data: &crate::nbt::NbtCompound) {
+        let Some(be) = self.get_block_entity(x, y, z) else { return };
+        let mut tag = be.write_nbt(x, y, z);
+        for (name, value) in data.iter() {
+            // (`id` is no part of `readNbt`: the tag keeps the block entity's own)
+            if !matches!(name.to_string().as_str(), "x" | "y" | "z" | "id") {
+                tag.put(name.clone(), value.clone());
+            }
+        }
+        if let Some((new_be, ..)) = crate::chunk::block_entity_from_nbt(&tag) {
+            if std::mem::discriminant(&new_be) == std::mem::discriminant(&*be) {
+                *be = new_be;
+            }
+        }
+        self.block_entity_mark_dirty(x, y, z);
     }
 
     /// `Entity.move(dx, dy, dz)` (no sneaking: not a player): clipped against the collision boxes along y, x, z;
