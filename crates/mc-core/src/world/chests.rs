@@ -17,7 +17,8 @@ pub struct ChestInventory {
 }
 
 fn is_chest(id: i32) -> bool {
-    id == 54 || id == 146
+    // (the VOX barrel is a chest's block entity under another block: `vox_barrel`)
+    id == 54 || id == 146 || id == crate::bp_ext::vox_blocks::BARREL
 }
 
 impl World {
@@ -154,6 +155,11 @@ impl World {
 
     /// `ChestBlockEntity.tick()`.
     pub(super) fn chest_tick(&mut self, x: i32, y: i32, z: i32) {
+        if self.get_block(x, y, z) == crate::bp_ext::vox_blocks::BARREL {
+            // the VOX barrel: no lid, no neighbours to join
+            self.barrel_tick(x, y, z);
+            return;
+        }
         self.chest_update_shape(x, y, z);
         let multiplayer = self.is_multiplayer;
         let Some(c) = self.chest_entity(x, y, z) else { return };
@@ -256,6 +262,9 @@ impl World {
             self.add_block_event(x, y, z, id, 1, v);
             self.update_neighbors(x, y, z, id);
             self.update_neighbors(x, y - 1, z, id);
+            if id == crate::bp_ext::vox_blocks::BARREL {
+                self.barrel_viewed(x, y, z, v);
+            }
         }
     }
 

@@ -378,8 +378,8 @@ impl BlockEntity {
             52 => Some(BlockEntity::MobSpawner(MobSpawner::default())),
             23 => Some(BlockEntity::Dispenser(DispenserBlockEntity::default())),
             61 | 62 => Some(BlockEntity::Furnace(FurnaceBlockEntity::default())),
-            // a trapped chest holds a plain chest entity
-            146 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
+            // a trapped chest holds a plain chest entity, and so does the VOX barrel (207)
+            146 | 207 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
             158 => Some(BlockEntity::Dropper(DispenserBlockEntity::default())),
             63 | 68 => Some(BlockEntity::Sign { lines: std::array::from_fn(|_| JString::new()), editable: true, player: None }),
             25 => Some(BlockEntity::Note { note: 0, powered: false }),

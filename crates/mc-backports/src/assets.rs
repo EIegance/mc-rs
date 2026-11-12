@@ -255,9 +255,10 @@ mod tests {
                 Source::Jar => assert!(e.path.starts_with("assets/minecraft/"), "{}", e.path),
                 Source::Index => assert!(e.path.starts_with("minecraft/sounds/") && e.dest.starts_with("sound/"), "{}", e.path),
                 Source::Bedrock => assert!(e.path.starts_with("resource_pack/") && e.version.starts_with('v'), "{}", e.path),
-                Source::User => assert!(e.version == "user" && e.path.ends_with(".png") && e.sha1.is_none(), "{}", e.path),
+                Source::User => assert!(e.version == "user" && (e.path.ends_with(".png") || e.path.ends_with(".ogg")) && e.sha1.is_none(), "{}", e.path),
             }
-            assert!(e.dest.starts_with("sound/") == (e.source == Source::Index));
+            // (a sound is an `index` file, or one of the user's own: the barrel's chest sounds)
+            assert!(e.dest.starts_with("sound/") == (e.source == Source::Index || (e.source == Source::User && e.path.ends_with(".ogg"))));
             // the committed manifest is pinned: a file that comes out different is refused
             // (the user's own files are not pinned: they edit them)
             assert!(e.sha1.is_some() != (e.source == Source::User), "{} is not pinned (python -I tools/scripts/backport_assets.py --pin)", e.dest);

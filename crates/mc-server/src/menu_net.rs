@@ -1277,7 +1277,7 @@ impl Net {
             // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
             Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
-                matches!(world.get_block(x, y, z), 54 | 146) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+                matches!(world.get_block(x, y, z), 54 | 146 | 207) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }),
             _ => true,
         }

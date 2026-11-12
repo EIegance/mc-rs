@@ -101,6 +101,67 @@ class Manifest(unittest.TestCase):
             ba.parse_manifest(tsv(good[:6]))
 
 
+SIG = bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10])
+
+
+def make_png(width, height, pixel, ctype=6):
+    """An 8 bit PNG whose pixel (x, y) is pixel(x, y) (a tuple of the colour type's channels), filter 0."""
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+    return SIG + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, ctype, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+class FaceMaps(unittest.TestCase):
+    """VOX WP-B: `x.tl.png` is one 16x16 face of the user's 32x32 face map `x.png`."""
+
+    def test_a_face_is_cut_from_the_map_and_a_missing_face_is_refused(self):
+        import struct
+        import zlib
+        # the top-left face is red, top-right green, bottom-left blue, bottom-right white
+        colours = {(0, 0): (255, 0, 0, 255), (1, 0): (0, 255, 0, 255), (0, 1): (0, 0, 255, 255), (1, 1): (255, 255, 255, 255)}
+        big = make_png(32, 32, lambda x, y: colours[(x // 16, y // 16)])
+        for q, want in (("tl", (255, 0, 0, 255)), ("tr", (0, 255, 0, 255)), ("bl", (0, 0, 255, 255)), ("br", (255, 255, 255, 255))):
+            png = ba.png_quarter(big, q)
+            self.assertEqual(struct.unpack(">II", png[16:24]), (16, 16))
+            idat = png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8]
+            raw = zlib.decompress(idat)
+            self.assertEqual(len(raw), 16 * (1 + 16 * 4))
+            self.assertEqual(tuple(raw[1:5]), want, q)
+            self.assertEqual(tuple(raw[-4:]), want, q)
+        # a palette-less RGB map and a 32x16 map (the composter has two faces)
+        rgb = make_png(32, 16, lambda x, y: (x, y, 7), ctype=2)
+        self.assertEqual(struct.unpack(">II", ba.png_quarter(rgb, "tr")[16:24]), (16, 16))
+        with self.assertRaises(ValueError):
+            ba.png_quarter(rgb, "bl")
+        with self.assertRaises(ValueError):
+            ba.png_quarter(b"nope", "tl")
+
+    def test_a_face_row_is_cut_while_copying_and_the_whole_file_row_still_works(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            (tmp / "textures" / "butcher").mkdir(parents=True)
+            (tmp / "textures" / "butcher" / "block.png").write_bytes(make_png(32, 32, lambda x, y: (x, y, 0, 255)))
+            rows = [("textures/blocks/vox_top.png", "user", "user", "butcher/block.tl.png", "-", "sprite:planks_oak", "bp_vox_blocks"),
+                    ("textures/blocks/vox_side.png", "user", "user", "butcher/block.br.png", "-", "sprite:planks_oak", "bp_vox_blocks")]
+            man = tmp / "assets.tsv"
+            man.write_text(tsv(*rows), encoding="utf-8")
+            entries = ba.load_manifest(man)
+            s = FakeSources(tmp, {}, {})
+            s.user_dir = tmp / "textures"
+            self.assertTrue(all(s.have(e) for e in entries))
+            copied, _, problems, _ = ba.extract(entries, s, tmp / "out")
+            self.assertEqual((len(copied), problems), (2, []))
+            self.assertNotEqual((tmp / "out" / rows[0][0]).read_bytes(), (tmp / "out" / rows[1][0]).read_bytes())
+            copied, there, _, _ = ba.extract(entries, s, tmp / "out")
+            self.assertEqual((len(copied), len(there)), (0, 2), "a cut face is current while the map is unchanged")
+            s.close()
+
+
 class UserTextures(unittest.TestCase):
     """`user` rows: the user's own files from vendor-private/textures/, copied unpinned and re-copied when they change."""
 

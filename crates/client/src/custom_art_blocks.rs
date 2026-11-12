@@ -14,20 +14,20 @@ use std::sync::{Mutex, OnceLock};
 
 const WHITE: [i32; 2] = [0xffffffu32 as i32, 0x0u32 as i32];
 
-/// The Easel's row: the planks' row (a full cube) with birch on every side, whatever the facing (metadata 0..=3).
+/// The Easel's row: the planks' row (a full cube) with the user's easel faces (`vox_easel_*`: the sides, the top, the bottom; with `bp_vox_blocks` off or the file
+/// missing they are birch planks, the manifest's fallback), whatever the facing (metadata 0..=3).
 fn easel_row() -> (i32, BlockRender) {
     let base = table::by_id(5).expect("the planks' row");
-    let faces = base.sprites[2];
-    (EASEL, BlockRender { render_type: base.render_type, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites: [faces; 16] })
+    let (side, top, bottom) = (crate::backport_blocks::sprite_index("vox_easel_side"), crate::backport_blocks::sprite_index("vox_easel_top"), crate::backport_blocks::sprite_index("vox_easel_bottom"));
+    (EASEL, BlockRender { render_type: base.render_type, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites: [[bottom, top, side, side, side, side]; 16] })
 }
 
-/// The Disc Lathe's row: the jukebox's sides and bottom with a note block's face on top.
+/// The Disc Lathe's row: the jukebox's sides and bottom with the user's lathe top (`vox_lathe_top`; a note block's face as the fallback).
 fn writer_row() -> (i32, BlockRender) {
     let base = table::by_id(84).expect("the jukebox's row");
-    let note = table::by_id(25).expect("the note block's row");
     let mut sprites = base.sprites;
     for faces in sprites.iter_mut() {
-        faces[1] = note.sprites[0][0];
+        faces[1] = crate::backport_blocks::sprite_index("vox_lathe_top");
     }
     (DISC_LATHE, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
 }
@@ -87,8 +87,8 @@ macro_rules! flat_item {
     };
 }
 
-static EASEL_GUI: ItemGui = block_item!(EASEL, "planks_birch", "tile.ca.easel.name");
-static LATHE_GUI: ItemGui = block_item!(DISC_LATHE, "jukebox_top", "tile.ca.discLathe.name");
+static EASEL_GUI: ItemGui = block_item!(EASEL, "vox_easel_top", "tile.ca.easel.name");
+static LATHE_GUI: ItemGui = block_item!(DISC_LATHE, "vox_lathe_top", "tile.ca.discLathe.name");
 static PAINTING_GUI: ItemGui = flat_item!(CUSTOM_PAINTING, "painting", 0xb0d8ffu32, 15, 64, "item.ca.customPainting.name");
 static BLANK_GUI: ItemGui = flat_item!(BLANK_DISC, "record_13", 0x606060u32, 15, 64, "item.ca.blankDisc.name");
 
@@ -131,8 +131,8 @@ static EASEL_BLOCK_GUI: BlockGui = BlockGui {
     render_type: 0,
     color: 0xffffffu32 as i32,
     bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-    sprites_meta: [Some("planks_birch"); 6],
-    sprites: [Some("planks_birch"); 6],
+    sprites_meta: [Some("vox_easel_bottom"), Some("vox_easel_top"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side")],
+    sprites: [Some("vox_easel_bottom"), Some("vox_easel_top"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side")],
 };
 static LATHE_BLOCK_GUI: BlockGui = BlockGui {
     id: DISC_LATHE,
@@ -140,8 +140,8 @@ static LATHE_BLOCK_GUI: BlockGui = BlockGui {
     render_type: 0,
     color: 0xffffffu32 as i32,
     bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-    sprites_meta: [Some("jukebox_side"), Some("noteblock"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side")],
-    sprites: [Some("jukebox_side"), Some("noteblock"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side")],
+    sprites_meta: [Some("jukebox_side"), Some("vox_lathe_top"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side")],
+    sprites: [Some("jukebox_side"), Some("vox_lathe_top"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side"), Some("jukebox_side")],
 };
 
 /// The item entry of an art id (always: an item in an inventory outlives its switch).

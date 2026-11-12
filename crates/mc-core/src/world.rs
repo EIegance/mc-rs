@@ -85,6 +85,7 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod vox_barrel;
 mod bp_dust;
 mod bp_observer;
 mod jukebox_auto;
@@ -3545,3 +3546,6 @@ mod bp13_modern_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;
+#[cfg(test)]
+#[path = "world/vox_blocks_tests.rs"]
+mod vox_blocks_tests;

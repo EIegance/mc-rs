@@ -16,6 +16,9 @@ use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
 use mc_jvm::JavaRandom;
 
+// VOX WP-B: the beds and workstations a village gets under the Balanced Villager Overhaul (nothing while it is off)
+mod kit;
+
 const COBBLESTONE: i32 = 4;
 const PLANKS: i32 = 5;
 const LOG: i32 = 17;
@@ -846,6 +849,8 @@ impl VillagePiece {
                     Kind::LampPost => self.lamp_post(world, clip),
                     _ => unreachable!(),
                 }
+                // (VOX: after the vanilla drawing; no vanilla Random draw; only while the overhaul is on)
+                self.vox_kit(world, clip);
                 true
             }
         }
