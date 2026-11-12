@@ -773,6 +773,12 @@ mod tests {
                     v.push((8 + c * 18, 142));
                 }
             }
+            // (VOX: the 1.14 style trading screen's layout is its own module's)
+            Kind::TradeVox => {
+                for i in 0..3 + 36 {
+                    v.push(super::trade_vox::slot_pos(i));
+                }
+            }
             Kind::Chest { rows } => {
                 let off = (rows as i32 - 4) * 18;
                 for r in 0..rows as i32 {

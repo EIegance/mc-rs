@@ -245,11 +245,6 @@ pub fn hint_text(row: &ch::NeedRow) -> String {
     }
 }
 
-/// The profession's name for a profession id (a title without the level for the ones that have none).
-pub fn prof_name(id: u8) -> &'static str {
-    Prof::from_id(id).map_or("Villager", Prof::name)
-}
-
 /// "Journeyman Librarian".
 pub fn title(prof: u8, level: u8) -> String {
     Prof::from_id(prof).map_or_else(|| "Villager".to_string(), |p| mc_core::vox_ext::view::title(p, i32::from(level)))

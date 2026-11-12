@@ -9,6 +9,7 @@ use crate::player::SharedPlayer;
 use crate::vox_ui::{self, NeedsInfo, Trader};
 use crate::Ctx;
 use mc_core::item::ItemStack;
+use mc_core::vox_ext::types::LEVEL_NAMES;
 use render_gl::gl;
 
 pub const WIDTH: i32 = 276;
@@ -73,7 +74,7 @@ pub fn tab_at(px: i32, py: i32) -> Option<Tab> {
 /// The offer row under a point (relative to the panel), for the first shown row `start` and `n` offers.
 pub fn row_at(px: i32, py: i32, start: usize, n: usize) -> Option<usize> {
     let (dx, dy) = (px - LIST_X, py - LIST_Y);
-    if dx < 0 || dx >= ROW_W || dy < 0 {
+    if !(0..ROW_W).contains(&dx) || dy < 0 {
         return None;
     }
     let row = (dy / ROW_H) as usize;
@@ -108,7 +109,7 @@ pub fn start_from_mouse(py: i32, n: usize) -> usize {
 
 /// Whether a point (relative to the panel) is on the scrollbar's track.
 pub fn on_track(px: i32, py: i32) -> bool {
-    px >= BAR_X && px < BAR_X + BAR_W && py >= LIST_Y && py < LIST_Y + BAR_H
+    (BAR_X..BAR_X + BAR_W).contains(&px) && (LIST_Y..LIST_Y + BAR_H).contains(&py)
 }
 
 /// The panel with its bevel, in vanilla's colours.
@@ -391,7 +392,10 @@ fn hovered_row_stack<'a>(st: &ContainerState, trader: &'a Trader, s: &State, mou
     let i = row_at(px, py, s.start, trader.offers.len())?;
     let o = &trader.offers[i];
     let rx = px - LIST_X - 2;
-    let stock = vec![format!("\u{a7}7Stock {}/{}", o.stock_left(), o.max)];
+    let mut stock = vec![format!("\u{a7}7Stock {}/{}", o.stock_left(), o.max)];
+    if let Some(name) = o.tier.checked_sub(1).and_then(|t| LEVEL_NAMES.get(usize::from(t))) {
+        stock.push(format!("\u{a7}7{name} offer"));
+    }
     if (0..16).contains(&rx) {
         Some((&o.a, stock))
     } else if (20..36).contains(&rx) && o.b.is_some() {
