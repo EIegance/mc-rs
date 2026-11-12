@@ -120,7 +120,7 @@ pub fn decode_apply(data: &[u8]) -> Result<Apply, SortError> {
     }
     let (slots, rest) = rest.split_at(n);
     let (before, rest) = rest.split_at(8);
-    let entries = rest.chunks_exact(2).map(|c| Entry { src: c[0], count: c[1] }).collect();
+    let entries = rest.as_chunks::<2>().0.iter().map(|c| Entry { src: c[0], count: c[1] }).collect();
     Ok(Apply { txn: u16::from_be_bytes([*t0, *t1]), window: *window as i8, slots: slots.to_vec(), before: u64::from_be_bytes(before.try_into().unwrap()), entries })
 }
 

@@ -1362,7 +1362,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     tog("sort-assist", Server, "Sort Assist", "true", Restart)
         .dedicated()
-        .hint("Rust clients with Inventory Sorting sort a chest or inventory in one step; vanilla clients and the clicks they send are untouched.")
+        .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; vanilla clients are not affected.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
