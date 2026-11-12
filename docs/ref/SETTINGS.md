@@ -156,7 +156,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | **Vulkan Optimisations** | | | | | | | |
 | `vk_gpu_translucent` | GPU Translucent | `on` | on / off | `MC_GFX_VK_GPU_TRANSLUCENT` | Live | Saves time | The water, ice and glass pass is made by the compute shader too, in the same near-to-far order. |
 | `vk_opaque_front_to_back` | Near-to-Far Terrain | `on` | on / off | `MC_GFX_VK_OPAQUE_FRONT_TO_BACK` | Live | Saves time | The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same. |
-| `vk_solid_split` | Early-Z Terrain | `off` | on / off | `MC_GFX_VK_SOLID_SPLIT` | Live | Saves time | Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same. |
+| `vk_solid_split` | Early-Z Terrain | `off` | `auto` / `on` / `off` | `MC_GFX_VK_SOLID_SPLIT` | Live | Saves time | Solid quads skip the alpha test for early depth rejection (off by default: slower on the measured discrete card; auto = on for integrated cards); the picture is the same. |
 | `vk_vertex_palette` | Compact Vertices | `on` | on / off | `MC_GFX_VK_VERTEX_PALETTE` | Live | Saves time | Terrain vertices take 16 bytes on the graphics card instead of 28; changing it builds the sections again. |
 | `entity_indirect` | Indirect Entities | `on` | on / off | `MC_GFX_ENTITY_INDIRECT` | Live | Saves time | A batch of mobs, items and item frames is one indirect draw instead of one per mesh. |
 | `emu_thread` | Emulator Thread | `on` | on / off | `MC_GFX_EMU_THREAD` | Live | Saves time | The GL emulator's work runs on a worker thread while the main thread goes on to the next frame. |

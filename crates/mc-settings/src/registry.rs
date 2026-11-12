@@ -533,10 +533,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
         .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
-    choice("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", SOLID_SPLITS, "auto", Live)
+    choice("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", SOLID_SPLITS, "off", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
-        .hint("Solid quads skip the alpha test for early depth rejection, on by default for integrated cards; the picture is the same.")
+        .hint("Solid quads skip the alpha test for early depth rejection (off by default: slower on the measured discrete card; auto = on for integrated cards); the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()

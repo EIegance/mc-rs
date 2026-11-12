@@ -978,8 +978,9 @@ pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
 /// `vk_solid_split` (SOD-10, IGPU-1): the opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
 /// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate). On an NVIDIA card the second pass costs more than early-Z saves
-/// (`docs/decisions/pending/sod10-solid-split.md`), but the discard shader loses early-Z on AMD integrated GPUs, so the default is `auto`:
-/// on for integrated GPUs, off otherwise (`docs/extensions/perf/IGPU-VULKAN-AUDIT.md` I-1).
+/// (`docs/decisions/pending/sod10-solid-split.md`), but the discard shader loses early-Z on AMD integrated GPUs, so `auto` (on for
+/// integrated GPUs) exists, but the default is `off` until it is measured on an iGPU:
+/// (`docs/extensions/perf/IGPU-VULKAN-AUDIT.md` I-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SolidSplit {
     Auto,
@@ -1006,7 +1007,8 @@ impl SolidSplit {
     }
 }
 
-pub const VK_SOLID_SPLIT_DEFAULT: SolidSplit = SolidSplit::Auto;
+/// Off: measured slower with it on on the RTX 4060 Ti (IGPU-1 re-measure, 2026-11-11: +5..14 % frame GPU ms at 1080p and 4K); the iGPU gain that `auto` is for is unmeasured.
+pub const VK_SOLID_SPLIT_DEFAULT: SolidSplit = SolidSplit::Off;
 
 /// `vk_solid_split` from the file / environment value (`auto`, `on` / `off` and their spellings): a bad value warns and keeps the default.
 fn resolve_solid_split(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> SolidSplit {
@@ -1017,7 +1019,7 @@ fn resolve_solid_split(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
             Some(true) => SolidSplit::On,
             Some(false) => SolidSplit::Off,
             None => {
-                warnings.push(format!("vk_solid_split '{v}' is not auto, on or off, using auto"));
+                warnings.push(format!("vk_solid_split '{v}' is not auto, on or off, using the default"));
                 VK_SOLID_SPLIT_DEFAULT
             }
         },
@@ -2408,7 +2410,7 @@ lazy_animation=on", &none).lazy_animation);
 
     #[test]
     fn vk_solid_split_takes_its_default_the_file_and_the_environment() {
-        assert_eq!(GfxOptions::default().vk_solid_split, SolidSplit::Auto);
+        assert_eq!(GfxOptions::default().vk_solid_split, SolidSplit::Off);
         let (o, w) = options("vk_solid_split=off", &[]);
         assert_eq!((o.vk_solid_split, w.len()), (SolidSplit::Off, 0));
         assert_eq!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split, SolidSplit::On);
@@ -2417,7 +2419,7 @@ lazy_animation=on", &none).lazy_animation);
         assert_eq!((o.vk_solid_split, w.len()), (VK_SOLID_SPLIT_DEFAULT, 1));
         let e = entries(&GfxOptions { vk_solid_split: SolidSplit::Off, ..GfxOptions::default() });
         assert!(e.contains(&("vk_solid_split".to_string(), "off".to_string())));
-        let e = entries(&GfxOptions::default());
+        let e = entries(&GfxOptions { vk_solid_split: SolidSplit::Auto, ..GfxOptions::default() });
         assert!(e.contains(&("vk_solid_split".to_string(), "auto".to_string())));
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
