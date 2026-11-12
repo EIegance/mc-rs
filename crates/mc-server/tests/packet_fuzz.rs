@@ -742,7 +742,7 @@ impl Run {
                 let pid = if self.rng.gen_bool(0.8) { me.nid } else { target };
                 self.send(idx, "7 use entity", &PlayerInteractEntity { playerId: pid, targetId: target, action });
             }
-            10 | 11 | 12 | 13 => {
+            10..=13 => {
                 let r = &mut self.rng;
                 let (x, y, z) = (fpick(r, me.x), fpick(r, me.y), fpick(r, me.z));
                 let (min_y, yaw, pitch) = (if r.gen_bool(0.7) { y - 1.62 } else { fpick(r, me.y) }, fpick32(r, 0.0), fpick32(r, 0.0));
