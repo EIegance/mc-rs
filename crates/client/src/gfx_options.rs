@@ -1150,11 +1150,12 @@ pub fn graph_audit_due(mode: ChunkAudit, frame: u64) -> bool {
 }
 
 /// CLIENT-PLAN-3 AUDIT-SAMPLE (user decision D1): the frames between two graph audits in Light, 16 (it was 3; `MC_AUDIT_SAMPLE=off` brings 3 back).
-/// The render thread's judge of the listed ids samples the same way (`render_vk::terrain::audit::SAMPLE_PERIOD`).
+/// The render thread's judge of the listed ids samples the same way (`render_vk::terrain::audit::SAMPLE_PERIOD`, 16 too; the client builds without
+/// the Vulkan crate, so the number is spelled here).
 pub fn graph_audit_period() -> u64 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var("MC_AUDIT_SAMPLE").map_or(true, |v| !matches!(v.trim(), "off" | "0"))) {
-        render_vk::terrain::audit::SAMPLE_PERIOD
+        16
     } else {
         3
     }
