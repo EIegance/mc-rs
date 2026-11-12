@@ -57,6 +57,8 @@ pub static PAGES: &[Page] = &[
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
+    // (VOX: the Villager Overhaul's switches; the game lists them under Gameplay > Villagers, `UiPage::Gameplay`)
+    page(Villagers, "Villagers", None, "Villagers..."),
     // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
     page(MobRules, "Mobs", None, "Mobs..."),
     page(MobCaps, "Mob Caps", Some(MobRules), "Mob Caps..."),
@@ -1011,6 +1013,31 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")
         .at(U::Gameplay, "Mobs"),
+    // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
+    tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
+        .integrated("villager-overhaul")
+        .hint("Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_levels", Villagers, "Needs & Levels", "on", NextWorld)
+        .integrated("vox-levels")
+        .needs("villager_overhaul")
+        .hint("Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_economy", Villagers, "Village Economy", "on", NextWorld)
+        .integrated("vox-economy")
+        .needs("villager_overhaul")
+        .hint("Offers re-roll every two days with a stock; village size and happiness change the prices.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_happiness", Villagers, "Village Happiness", "on", NextWorld)
+        .integrated("vox-happiness")
+        .needs("villager_overhaul")
+        .hint("Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_guards", Villagers, "Guards", "on", NextWorld)
+        .integrated("vox-guards")
+        .needs("villager_overhaul")
+        .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
+        .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")

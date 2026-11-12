@@ -780,6 +780,8 @@ pub struct World {
     pub explosion_drop_all_next: bool,
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): the bedrock damage runtime. `None` (the default) is vanilla.
     pub bedrock_tnt: Option<Box<crate::bedrock_ext::BedrockTnt>>,
+    /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul's runtime. `None` (the default) is vanilla.
+    pub vox: Option<Box<crate::vox_ext::VoxWorld>>,
     /// BEDROCK-TNT: set by primed TNT and a TNT minecart just before they explode (only while `bedrock_tnt` is on); the next
     /// [`World::explode_full`] takes it and counts the blast.
     pub bedrock_blast_next: bool,
@@ -1226,6 +1228,7 @@ impl World {
             enderman_griefing: true,
             snow_golem_damage: 0,
             bedrock_tnt: None,
+            vox: None,
             bedrock_blast_next: false,
             relight_ext: Default::default(),
             spawn_monsters: false,

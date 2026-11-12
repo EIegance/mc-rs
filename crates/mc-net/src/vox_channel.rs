@@ -1,0 +1,634 @@
+//! `MCRS|Vox`: the plugin channel (packet 250, extension, not a vanilla one) of the Balanced Villager Overhaul (`docs/extensions/villagers/PLAN.md`
+//! 2.3). Same convention as `MCRS|Ench`: a Rust client lists it in its `REGISTER` message; the server (with `villager-overhaul` on) answers with
+//! `Hello`; vanilla clients never register and never see a byte.
+//!
+//! Every message is `[VERSION][kind][body]`. A slot is `[i16 id]` (-1: empty) and, for a stack, `[i8 count][i16 damage][i16 nbt len]` (-1: no tag)
+//! and the tag's bytes (the vanilla slot's gzip NBT).
+//!
+//! | dir | kind | body |
+//! |---|---|---|
+//! | S2C | 0 Hello | `[u8 parts bits]` (bit 0 levels, 1 economy, 2 happiness, 3 guards) |
+//! | S2C | 1 Offers | `[window i8][entity i32][prof u8][level u8][count u8]{slot A, slot B, slot R, uses i16, max i16, tier u8}` |
+//! | S2C | 2 Needs | `[entity i32][prog f32][days_next u8][bad u8][n u8]{need u8, state u8, hint u8, have i16, want i16}[H u8][size_pct i16][happy_pct i16][mourn_pct u8][mourn_days u8][days_to_reroll u8][supply iron i16, diamond i16]` |
+//! | C2S | 3 Pick | `[window i8][offer u8]` (click-to-fill: the server moves the payment from the inventory into slots 0 and 1) |
+//! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
+//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: leave); the server checks the permission |
+//!
+//! A `str` is `[u16 len][UTF-8]`.
+
+/// The channel's name (at most 20 characters, the limit of packet 250's channel string).
+pub const CHANNEL: &str = "MCRS|Vox";
+/// The channel a client uses to announce the channels it listens on.
+pub const REGISTER: &str = "REGISTER";
+/// The payload format.
+pub const VERSION: u8 = 1;
+/// A payload over this is refused before it is looked at.
+pub const MAX_PAYLOAD: usize = 16 * 1024;
+/// The most offers and the most needs rows a message carries.
+pub const MAX_OFFERS: usize = 64;
+pub const MAX_NEEDS: usize = 16;
+/// The longest slot tag a message carries.
+pub const MAX_TAG: usize = 4096;
+
+pub const KIND_HELLO: u8 = 0;
+pub const KIND_OFFERS: u8 = 1;
+pub const KIND_NEEDS: u8 = 2;
+pub const KIND_PICK: u8 = 3;
+pub const KIND_VILLAGE_INFO: u8 = 4;
+pub const KIND_VILLAGE_EDIT: u8 = 5;
+
+/// The operations of a VillageEdit.
+pub const EDIT_RENAME: u8 = 0;
+pub const EDIT_ADD_KING: u8 = 1;
+pub const EDIT_REMOVE_KING: u8 = 2;
+pub const EDIT_ADD_MEMBER: u8 = 3;
+pub const EDIT_REMOVE_MEMBER: u8 = 4;
+pub const EDIT_JOIN: u8 = 5;
+pub const EDIT_SET_KINGDOM: u8 = 6;
+/// `VillageInfo.role`.
+pub const ROLE_STRANGER: u8 = 0;
+pub const ROLE_MEMBER: u8 = 1;
+pub const ROLE_KING: u8 = 2;
+/// The longest village, kingdom and player name (bytes) and the most Kings, members and villager rows a message carries.
+pub const MAX_NAME: usize = 64;
+pub const MAX_KINGS: usize = 32;
+pub const MAX_MEMBERS: usize = 64;
+pub const MAX_VILLAGERS: usize = 128;
+
+/// Hint codes of a Needs row (the client keeps the English text, vanilla-style wording). 0 means no hint; WP-A and WP-C add codes at the end.
+pub mod hint {
+    pub const NONE: u8 = 0;
+    pub const NO_BED: u8 = 1;
+    pub const HOME_TOO_SMALL: u8 = 2;
+    pub const NOT_IN_ROOM: u8 = 3;
+    pub const NOT_ENOUGH_DECOR: u8 = 4;
+    pub const NO_FOOD: u8 = 5;
+    pub const NOT_AT_BELL: u8 = 6;
+    pub const FEW_BEDS: u8 = 7;
+    pub const NO_WAY_OUT: u8 = 8;
+    pub const NO_WORKSTATION: u8 = 9;
+    pub const WORK_AREA_TOO_SMALL: u8 = 10;
+    pub const COULD_NOT_REACH_WORKSTATION: u8 = 11;
+    pub const GUARD_MORALE_LOW: u8 = 12;
+    pub const LEVEL_WARNING: u8 = 13;
+}
+
+/// The `REGISTER` message that announces this channel alone.
+pub fn register_payload() -> Vec<u8> {
+    CHANNEL.as_bytes().to_vec()
+}
+
+/// Whether a `REGISTER` message lists this channel.
+pub fn registers(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// An item stack on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct WireSlot {
+    /// The item id; -1 is an empty slot.
+    pub id: i16,
+    pub count: i8,
+    pub damage: i16,
+    /// The tag's bytes (gzip NBT as in a vanilla slot), if any.
+    pub tag: Option<Vec<u8>>,
+}
+
+impl WireSlot {
+    pub fn empty() -> Self {
+        WireSlot { id: -1, count: 0, damage: 0, tag: None }
+    }
+
+    pub fn new(id: i16, count: i8, damage: i16) -> Self {
+        WireSlot { id, count, damage, tag: None }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id < 0
+    }
+}
+
+/// One offer of an Offers message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferRow {
+    pub a: WireSlot,
+    /// The second payment slot; an empty slot when the offer has one payment.
+    pub b: WireSlot,
+    pub r: WireSlot,
+    pub uses: i16,
+    pub max: i16,
+    pub tier: u8,
+}
+
+/// One row of the needs panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeedRow {
+    pub need: u8,
+    /// 0 met, 1 unmet, 2 not applicable, 3 warning (`mc_core::vox_ext::NeedState`).
+    pub state: u8,
+    pub hint: u8,
+    pub have: i16,
+    pub want: i16,
+}
+
+/// One villager of the Consul UI's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VillagerRow {
+    pub entity: i32,
+    pub prof: u8,
+    pub level: u8,
+    pub days_next: u8,
+    pub bad_days: u8,
+    /// Bit n: need n (`mc_core::vox_ext::Need`) is met.
+    pub need_bits: u16,
+}
+
+/// A decoded message.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    Hello { parts: u8 },
+    Offers { window: i8, entity: i32, prof: u8, level: u8, offers: Vec<OfferRow> },
+    Needs {
+        entity: i32,
+        progress: f32,
+        days_next: u8,
+        bad_days: u8,
+        needs: Vec<NeedRow>,
+        happiness: u8,
+        size_pct: i16,
+        happy_pct: i16,
+        mourn_pct: u8,
+        mourn_days: u8,
+        days_to_reroll: u8,
+        supply_iron: i16,
+        supply_diamond: i16,
+    },
+    Pick { window: i8, offer: u8 },
+    VillageInfo {
+        village: i32,
+        /// [`ROLE_STRANGER`], [`ROLE_MEMBER`] or [`ROLE_KING`] (only Kings edit).
+        role: u8,
+        name: String,
+        /// The kingdom's name; empty without one.
+        kingdom: String,
+        kings: Vec<String>,
+        members: Vec<String>,
+        ledger: Option<[i32; 3]>,
+        happiness: u8,
+        population: i16,
+        size_pct: i16,
+        mourn_pct: u8,
+        mourn_days: u8,
+        /// The guards' average morale, -1 without guards.
+        guard_morale: i8,
+        villagers: Vec<VillagerRow>,
+    },
+    VillageEdit { village: i32, op: u8, text: String },
+}
+
+/// Why a payload was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoxError {
+    TooBig,
+    /// An unknown VERSION (the receiver behaves as if the extension were off).
+    Version(u8),
+    /// The payload ends early, or has bytes left over.
+    Length,
+    Kind(u8),
+    /// A count above the limits.
+    Count,
+    /// A text too long, or not UTF-8.
+    Text,
+}
+
+fn put_slot(out: &mut Vec<u8>, s: &WireSlot) -> Result<(), VoxError> {
+    out.extend_from_slice(&s.id.to_be_bytes());
+    if s.id < 0 {
+        return Ok(());
+    }
+    out.push(s.count as u8);
+    out.extend_from_slice(&s.damage.to_be_bytes());
+    match &s.tag {
+        None => out.extend_from_slice(&(-1i16).to_be_bytes()),
+        Some(t) => {
+            if t.len() > MAX_TAG {
+                return Err(VoxError::TooBig);
+            }
+            out.extend_from_slice(&(t.len() as i16).to_be_bytes());
+            out.extend_from_slice(t);
+        }
+    }
+    Ok(())
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) -> Result<(), VoxError> {
+    if s.len() > MAX_NAME {
+        return Err(VoxError::Text);
+    }
+    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+/// The bytes of a message (`[VERSION][kind][body]`).
+pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
+    let mut out = vec![VERSION];
+    match m {
+        Message::Hello { parts } => {
+            out.push(KIND_HELLO);
+            out.push(*parts);
+        }
+        Message::Offers { window, entity, prof, level, offers } => {
+            if offers.len() > MAX_OFFERS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_OFFERS);
+            out.push(*window as u8);
+            out.extend_from_slice(&entity.to_be_bytes());
+            out.push(*prof);
+            out.push(*level);
+            out.push(offers.len() as u8);
+            for o in offers {
+                put_slot(&mut out, &o.a)?;
+                put_slot(&mut out, &o.b)?;
+                put_slot(&mut out, &o.r)?;
+                out.extend_from_slice(&o.uses.to_be_bytes());
+                out.extend_from_slice(&o.max.to_be_bytes());
+                out.push(o.tier);
+            }
+        }
+        Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond } => {
+            if needs.len() > MAX_NEEDS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_NEEDS);
+            out.extend_from_slice(&entity.to_be_bytes());
+            out.extend_from_slice(&progress.to_be_bytes());
+            out.push(*days_next);
+            out.push(*bad_days);
+            out.push(needs.len() as u8);
+            for n in needs {
+                out.extend_from_slice(&[n.need, n.state, n.hint]);
+                out.extend_from_slice(&n.have.to_be_bytes());
+                out.extend_from_slice(&n.want.to_be_bytes());
+            }
+            out.push(*happiness);
+            out.extend_from_slice(&size_pct.to_be_bytes());
+            out.extend_from_slice(&happy_pct.to_be_bytes());
+            out.extend_from_slice(&[*mourn_pct, *mourn_days, *days_to_reroll]);
+            out.extend_from_slice(&supply_iron.to_be_bytes());
+            out.extend_from_slice(&supply_diamond.to_be_bytes());
+        }
+        Message::Pick { window, offer } => {
+            out.push(KIND_PICK);
+            out.push(*window as u8);
+            out.push(*offer);
+        }
+        Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
+            if kings.len() > MAX_KINGS || members.len() > MAX_MEMBERS || villagers.len() > MAX_VILLAGERS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_VILLAGE_INFO);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(*role);
+            put_str(&mut out, name)?;
+            put_str(&mut out, kingdom)?;
+            out.push(kings.len() as u8);
+            for g in kings {
+                put_str(&mut out, g)?;
+            }
+            out.push(members.len() as u8);
+            for g in members {
+                put_str(&mut out, g)?;
+            }
+            match ledger {
+                None => out.push(0),
+                Some(p) => {
+                    out.push(1);
+                    for c in p {
+                        out.extend_from_slice(&c.to_be_bytes());
+                    }
+                }
+            }
+            out.push(*happiness);
+            out.extend_from_slice(&population.to_be_bytes());
+            out.extend_from_slice(&size_pct.to_be_bytes());
+            out.extend_from_slice(&[*mourn_pct, *mourn_days, *guard_morale as u8]);
+            out.push(villagers.len() as u8);
+            for v in villagers {
+                out.extend_from_slice(&v.entity.to_be_bytes());
+                out.extend_from_slice(&[v.prof, v.level, v.days_next, v.bad_days]);
+                out.extend_from_slice(&v.need_bits.to_be_bytes());
+            }
+        }
+        Message::VillageEdit { village, op, text } => {
+            out.push(KIND_VILLAGE_EDIT);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(*op);
+            put_str(&mut out, text)?;
+        }
+    }
+    if out.len() > MAX_PAYLOAD {
+        return Err(VoxError::TooBig);
+    }
+    Ok(out)
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], VoxError> {
+        let end = self.at.checked_add(n).filter(|e| *e <= self.data.len()).ok_or(VoxError::Length)?;
+        let s = &self.data[self.at..end];
+        self.at = end;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> Result<u8, VoxError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn i16(&mut self) -> Result<i16, VoxError> {
+        let b = self.take(2)?;
+        Ok(i16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn i32(&mut self) -> Result<i32, VoxError> {
+        let b = self.take(4)?;
+        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn f32(&mut self) -> Result<f32, VoxError> {
+        let b = self.take(4)?;
+        Ok(f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn string(&mut self) -> Result<String, VoxError> {
+        let len = u16::from_be_bytes([self.u8()?, self.u8()?]) as usize;
+        if len > MAX_NAME {
+            return Err(VoxError::Text);
+        }
+        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| VoxError::Text)
+    }
+
+    fn slot(&mut self) -> Result<WireSlot, VoxError> {
+        let id = self.i16()?;
+        if id < 0 {
+            return Ok(WireSlot::empty());
+        }
+        let count = self.u8()? as i8;
+        let damage = self.i16()?;
+        let len = self.i16()?;
+        let tag = if len < 0 {
+            None
+        } else if len as usize > MAX_TAG {
+            return Err(VoxError::TooBig);
+        } else {
+            Some(self.take(len as usize)?.to_vec())
+        };
+        Ok(WireSlot { id, count, damage, tag })
+    }
+}
+
+/// Decodes a payload. The whole payload must be used.
+pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
+    if data.len() > MAX_PAYLOAD {
+        return Err(VoxError::TooBig);
+    }
+    let mut r = Reader { data, at: 0 };
+    let version = r.u8()?;
+    if version != VERSION {
+        return Err(VoxError::Version(version));
+    }
+    let kind = r.u8()?;
+    let m = match kind {
+        KIND_HELLO => Message::Hello { parts: r.u8()? },
+        KIND_OFFERS => {
+            let window = r.u8()? as i8;
+            let entity = r.i32()?;
+            let prof = r.u8()?;
+            let level = r.u8()?;
+            let n = r.u8()? as usize;
+            if n > MAX_OFFERS {
+                return Err(VoxError::Count);
+            }
+            let mut offers = Vec::with_capacity(n);
+            for _ in 0..n {
+                let a = r.slot()?;
+                let b = r.slot()?;
+                let res = r.slot()?;
+                let uses = r.i16()?;
+                let max = r.i16()?;
+                let tier = r.u8()?;
+                offers.push(OfferRow { a, b, r: res, uses, max, tier });
+            }
+            Message::Offers { window, entity, prof, level, offers }
+        }
+        KIND_NEEDS => {
+            let entity = r.i32()?;
+            let progress = r.f32()?;
+            let days_next = r.u8()?;
+            let bad_days = r.u8()?;
+            let n = r.u8()? as usize;
+            if n > MAX_NEEDS {
+                return Err(VoxError::Count);
+            }
+            let mut needs = Vec::with_capacity(n);
+            for _ in 0..n {
+                let need = r.u8()?;
+                let state = r.u8()?;
+                let hint = r.u8()?;
+                let have = r.i16()?;
+                let want = r.i16()?;
+                needs.push(NeedRow { need, state, hint, have, want });
+            }
+            let happiness = r.u8()?;
+            let size_pct = r.i16()?;
+            let happy_pct = r.i16()?;
+            let mourn_pct = r.u8()?;
+            let mourn_days = r.u8()?;
+            let days_to_reroll = r.u8()?;
+            let supply_iron = r.i16()?;
+            let supply_diamond = r.i16()?;
+            Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond }
+        }
+        KIND_PICK => Message::Pick { window: r.u8()? as i8, offer: r.u8()? },
+        KIND_VILLAGE_INFO => {
+            let village = r.i32()?;
+            let role = r.u8()?;
+            let name = r.string()?;
+            let kingdom = r.string()?;
+            let n = r.u8()? as usize;
+            if n > MAX_KINGS {
+                return Err(VoxError::Count);
+            }
+            let mut kings = Vec::with_capacity(n);
+            for _ in 0..n {
+                kings.push(r.string()?);
+            }
+            let n = r.u8()? as usize;
+            if n > MAX_MEMBERS {
+                return Err(VoxError::Count);
+            }
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push(r.string()?);
+            }
+            let ledger = if r.u8()? != 0 { Some([r.i32()?, r.i32()?, r.i32()?]) } else { None };
+            let happiness = r.u8()?;
+            let population = r.i16()?;
+            let size_pct = r.i16()?;
+            let mourn_pct = r.u8()?;
+            let mourn_days = r.u8()?;
+            let guard_morale = r.u8()? as i8;
+            let m = r.u8()? as usize;
+            if m > MAX_VILLAGERS {
+                return Err(VoxError::Count);
+            }
+            let mut villagers = Vec::with_capacity(m);
+            for _ in 0..m {
+                let entity = r.i32()?;
+                let (prof, level, days_next, bad_days) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+                let need_bits = u16::from_be_bytes([r.u8()?, r.u8()?]);
+                villagers.push(VillagerRow { entity, prof, level, days_next, bad_days, need_bits });
+            }
+            Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
+        }
+        KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
+        k => return Err(VoxError::Kind(k)),
+    };
+    if r.at != data.len() {
+        return Err(VoxError::Length);
+    }
+    Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples() -> Vec<Message> {
+        let book = WireSlot { id: 403, count: 1, damage: 0, tag: Some(vec![1, 2, 3, 4, 5]) };
+        vec![
+            Message::Hello { parts: 0b1111 },
+            Message::Offers {
+                window: 7,
+                entity: 123_456,
+                prof: 5,
+                level: 3,
+                offers: vec![
+                    OfferRow { a: WireSlot::new(388, 34, 0), b: book.clone(), r: WireSlot::new(1, 1, 0), uses: 1, max: 3, tier: 2 },
+                    OfferRow { a: WireSlot::new(296, 20, 0), b: WireSlot::empty(), r: book, uses: 0, max: 16, tier: 0 },
+                ],
+            },
+            Message::Offers { window: -1, entity: -5, prof: 0, level: 1, offers: vec![] },
+            Message::Needs {
+                entity: -2,
+                progress: 1.5,
+                days_next: 2,
+                bad_days: 1,
+                needs: vec![
+                    NeedRow { need: 0, state: 0, hint: hint::NONE, have: 0, want: 0 },
+                    NeedRow { need: 1, state: 1, hint: hint::HOME_TOO_SMALL, have: 9, want: 12 },
+                    NeedRow { need: 6, state: 3, hint: hint::LEVEL_WARNING, have: -1, want: 2 },
+                ],
+                happiness: 64,
+                size_pct: 20,
+                happy_pct: -5,
+                mourn_pct: 30,
+                mourn_days: 5,
+                days_to_reroll: 1,
+                supply_iron: 24,
+                supply_diamond: 3,
+            },
+            Message::Pick { window: 3, offer: 12 },
+            Message::VillageInfo {
+                village: 4,
+                role: ROLE_KING,
+                name: "Oakvale".to_string(),
+                kingdom: "Westmark".to_string(),
+                kings: vec!["Steve".to_string()],
+                members: vec!["Alex".to_string(), "Sam".to_string()],
+                ledger: Some([-120, 64, 33]),
+                happiness: 72,
+                population: 23,
+                size_pct: 26,
+                mourn_pct: 30,
+                mourn_days: 4,
+                guard_morale: -1,
+                villagers: vec![
+                    VillagerRow { entity: 9, prof: 5, level: 3, days_next: 2, bad_days: 0, need_bits: 0b0011_1111 },
+                    VillagerRow { entity: -3, prof: 17, level: 1, days_next: 0, bad_days: 2, need_bits: 0 },
+                ],
+            },
+            Message::VillageInfo {
+                village: 0,
+                role: ROLE_STRANGER,
+                name: String::new(),
+                kingdom: String::new(),
+                kings: vec![],
+                members: vec![],
+                ledger: None,
+                happiness: 0,
+                population: 0,
+                size_pct: 0,
+                mourn_pct: 0,
+                mourn_days: 0,
+                guard_morale: 55,
+                villagers: vec![],
+            },
+            Message::VillageEdit { village: 4, op: EDIT_RENAME, text: "New Oakvale".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_ADD_MEMBER, text: "Steve".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_JOIN, text: String::new() },
+            Message::VillageEdit { village: 4, op: EDIT_SET_KINGDOM, text: "Westmark".to_string() },
+        ]
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        for m in samples() {
+            let bytes = encode(&m).unwrap();
+            assert_eq!(bytes[0], VERSION);
+            assert_eq!(decode(&bytes).unwrap(), m, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_bad_payload_is_refused_not_misread() {
+        let ok = encode(&samples()[1]).unwrap();
+        assert_eq!(decode(&[]), Err(VoxError::Length));
+        assert_eq!(decode(&[9, KIND_HELLO, 1]), Err(VoxError::Version(9)));
+        assert_eq!(decode(&[VERSION, 77]), Err(VoxError::Kind(77)));
+        assert_eq!(decode(&[VERSION, KIND_HELLO]), Err(VoxError::Length));
+        assert_eq!(decode(&[VERSION, KIND_HELLO, 1, 0]), Err(VoxError::Length), "leftover bytes");
+        for cut in 2..ok.len() {
+            assert!(decode(&ok[..cut]).is_err(), "cut at {cut}");
+        }
+        assert_eq!(decode(&vec![0u8; MAX_PAYLOAD + 1]), Err(VoxError::TooBig));
+        // a count above the limit
+        let mut many = vec![VERSION, KIND_OFFERS, 0, 0, 0, 0, 0, 5, 1, (MAX_OFFERS + 1) as u8];
+        many.extend(vec![0xFFu8; 64]);
+        assert_eq!(decode(&many), Err(VoxError::Count));
+    }
+
+    #[test]
+    fn village_texts_are_limited_and_must_be_utf8() {
+        let long = Message::VillageEdit { village: 1, op: EDIT_RENAME, text: "x".repeat(MAX_NAME + 1) };
+        assert_eq!(encode(&long), Err(VoxError::Text));
+        let mut bad = vec![VERSION, KIND_VILLAGE_EDIT, 0, 0, 0, 1, EDIT_RENAME, 0, 2, 0xFF, 0xFE];
+        assert_eq!(decode(&bad), Err(VoxError::Text));
+        bad[8] = 200;
+        assert_eq!(decode(&bad), Err(VoxError::Text), "a length above the limit");
+    }
+
+    #[test]
+    fn the_register_message_names_the_channel() {
+        assert!(CHANNEL.len() <= 20);
+        assert!(registers(&register_payload()));
+        assert!(registers(b"MCRS|Ench\0MCRS|Vox"));
+        assert!(!registers(b"MCRS|Ench"));
+    }
+}

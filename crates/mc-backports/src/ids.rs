@@ -19,6 +19,27 @@ pub const OBSERVER: u16 = 203;
 pub const WITHER_ROSE: u16 = 204;
 pub const INVERTED_DAYLIGHT_DETECTOR: u16 = 205;
 
+/// VOX (`docs/extensions/villagers/PLAN.md` 2.4, the Balanced Villager Overhaul): the workstation and village blocks 206-218. Ids only for now; the
+/// rows of [`BLOCKS`], the shapes and the recipes come with WP-B.
+pub const COMPOSTER: u16 = 206;
+pub const BARREL: u16 = 207;
+/// The armorer's workstation (plan 7; replaces the blast furnace): a cauldron model with lava, light 13.
+pub const KILN: u16 = 208;
+/// The butcher's workstation (plan 7; replaces the smoker): no player function.
+pub const BUTCHER_BLOCK: u16 = 209;
+pub const CARTOGRAPHY_TABLE: u16 = 210;
+pub const FLETCHING_TABLE: u16 = 211;
+pub const LOOM: u16 = 212;
+// 213 is unused (the lectern of plan 2.4 was dropped by plan 7: the librarian uses the enchanting table)
+pub const GRINDSTONE: u16 = 214;
+pub const SMITHING_TABLE: u16 = 215;
+pub const BELL: u16 = 216;
+pub const GUARD_POST: u16 = 217;
+/// The Ledger (plan section 6.1; the town hall): the Consul's workstation and where players join a village; player-built, never generated.
+pub const LEDGER: u16 = 218;
+/// The VOX block ids, in id order.
+pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=LEDGER;
+
 /// Enchantments: 1.7's own ids for Luck of the Sea and Lure.
 pub const ENCHANT_LUCK_OF_THE_SEA: u8 = 61;
 pub const ENCHANT_LURE: u8 = 62;

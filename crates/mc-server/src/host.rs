@@ -83,6 +83,9 @@ pub struct HostConfig {
     pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The extension `breakable-bedrock` (BEDROCK-TNT): the parameters of the bedrock damage, or None (off, the default: vanilla, bedrock is immune).
     pub breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
+    /// The extension `villager-overhaul` (VOX): the parameters of the Balanced Villager Overhaul (with its part switches), or None (off: vanilla villagers).
+    /// The default of every test config is None; the settings of a real server and of single player say Some by default (the master default is on).
+    pub villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
     /// The extension `worldgen` (WG-A4): `None` (off, the default) is vanilla, nothing read, nothing written. `Some(preset id)`: a world with a
     /// `worldgen/` folder generates with its active config (and stamps its chunks); a NEW world gets the folder with this preset as
     /// version 0. A world that exists without the folder is left alone (vanilla, nothing written). Superflat worlds never get one.
@@ -630,6 +633,7 @@ impl Host {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
+        server.set_villager_overhaul(cfg.villagers.clone());
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -1154,6 +1158,7 @@ mod tests {
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
+            villagers: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,
