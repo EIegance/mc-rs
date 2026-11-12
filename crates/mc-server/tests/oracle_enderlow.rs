@@ -100,11 +100,13 @@ fn enderman_in_front_of_a_low_tunnel_matches_oracle() {
         }
     }
     // the trace, every 20 ticks
+    let mut report = String::new();
     for s in trace.iter().filter(|s| s.0 % 20 == 0) {
-        eprintln!(
-            "t{:4} enderman ({:7.2}, {:5.2}, {:7.2}) yaw {:7.1} angry {} target {} | player ({:6.2}, {:6.2}) | dist {:5.1}",
+        report.push_str(&format!(
+            "t{:4} enderman ({:7.2}, {:5.2}, {:7.2}) yaw {:7.1} angry {} target {} | player ({:6.2}, {:6.2}) | dist {:5.1}
+",
             s.0, s.1, s.2, s.3, s.4, s.5 as u8, s.6 as u8, s.7, s.8, ((s.1 - s.7).powi(2) + (s.3 - s.8).powi(2)).sqrt()
-        );
+        ));
     }
     // a summary per phase
     for (name, lo, hi) in [("stare 8..30", 8, 30), ("stuck outside 30..300", 30, 300), ("player deeper 300..450", 300, 450), ("player far 450..600", 450, 600), ("player back 600..800", 600, 800)] {
@@ -126,10 +128,14 @@ fn enderman_in_front_of_a_low_tunnel_matches_oracle() {
         let bearing = ((last.7 - last.1).atan2(last.8 - last.3) * -180.0 / std::f64::consts::PI) as f32;
         let off = ((last.4 - bearing + 540.0) % 360.0) - 180.0;
         let (minx, maxx) = ph.iter().fold((f64::MAX, f64::MIN), |a, s| (a.0.min(s.1), a.1.max(s.1)));
-        eprintln!(
-            "phase {name}: walked {walked:.1} blocks in {moved_ticks} ticks, {jumps} teleports, x range {minx:.1}..{maxx:.1}, ends at ({:.1}, {:.1}) = {:.1} from the tunnel mouth (x {mouth_x}), {:.1} from the player, yaw {:.0} (bearing to the player {bearing:.0}, off by {off:.0}), angry {} target {}",
+        report.push_str(&format!(
+            "phase {name}: walked {walked:.1} blocks in {moved_ticks} ticks, {jumps} teleports, x range {minx:.1}..{maxx:.1}, ends at ({:.1}, {:.1}) = {:.1} from the tunnel mouth (x {mouth_x}), {:.1} from the player, yaw {:.0} (bearing to the player {bearing:.0}, off by {off:.0}), angry {} target {}
+",
             last.1, last.3, mouth_x - last.1, ((last.1 - last.7).powi(2) + (last.3 - last.8).powi(2)).sqrt(), last.4, last.5 as u8, last.6 as u8
-        );
+        ));
     }
+    eprintln!("{report}");
+    // (a run on a machine whose log keeps only failures: ENDERLOW_DUMP=1 makes the test fail with the report as its message)
+    assert!(std::env::var("ENDERLOW_DUMP").is_err(), "{report}");
     assert!(trace.iter().any(|s| s.6), "the stare gave the enderman a target");
 }
