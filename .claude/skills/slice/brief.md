@@ -1,8 +1,8 @@
 # Porter brief template - PARITY fixes only (docs/ref/PARITY.md); features use feature-brief.md
 
-First read `.claude/agents/porter.md` and follow it: it is your role definition.
+[Only when not started as the `porter` agent type: read `.claude/agents/porter.md` and follow it.]
 [worktree only] You work in a fresh git worktree: first `python -I tools/scripts/worktree.py link`, then
-`git merge --ff-only main`; never edit files under `U:\Minecraft Rewrite\` itself; commit in your worktree.
+`git reset --hard origin/main` [then `git merge <branch>` when the brief names an unlanded base]; never edit files under `U:\Minecraft Rewrite\` itself; commit in your worktree.
 
 # Slice D<n>: <title>
 
@@ -34,8 +34,8 @@ These are defaults, not limits. Pick the setup the scenario needs: natural terra
 - **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
 ## Where to run
-Heavy jobs (captures, testpar, mutation runs) run on the AWS VM via `tools/scripts/remote.py ...` (default `--vm aws`; mutation runs `--vm oracle`); the PC is
-for editing, `cargo check`, one final clippy and GPU screenshot tests (`screens.py`). No load generators on the PC.
+Heavy jobs (captures, tests, mutation runs) run on a VM through `tools/scripts/remote.py ...` with `--vm auto` (never name a VM; only
+mutation runs use `--vm oracle`); never cargo or load generators on the PC. The PC is for editing and GPU screenshot tests (`screens.py`).
 
 ## Files you own
 <list>; do not touch docs/ (the decision entry goes to docs/decisions/pending/<slug>.md, see porter.md).
@@ -43,8 +43,8 @@ for editing, `cargo check`, one final clippy and GPU screenshot tests (`screens.
 Scope: <"stay within the brief" | "extend freely">.
 
 ## Done (all required; a report missing one is sent back)
-1. The test command and its pass line (`identical` / `N passed, 0 failed`), on the AWS VM for heavy runs.
-2. `python -I tools/scripts/remote.py clippy --vm aws` prints `CLIPPY OK` (both passes, the whole workspace; never `remote.py verify` from a worktree).
+1. The test command (`remote.py test --summary ...`) and its pass line (`identical` / `N passed, 0 failed`).
+2. `python -I tools/scripts/preland.py --vm auto` ends with `PRELAND OK ...` (it contains clippy; never `remote.py verify` from a worktree).
 3. One conventional commit in the worktree.
 4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
