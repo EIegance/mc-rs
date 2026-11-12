@@ -24,7 +24,11 @@ VIEWS = {
     "off": (15.0, 5.7, 14.0, 0, 12, False),
     # from above: the kiln's lava and the barrels' openings
     "kiln": (16.5, 7.4, 17.0, 0, 52, True),
+    # the six facings of the barrel (world `voxbarrels`): the top and the north faces towards the viewer
+    "barrels": (13.0, 7.2, 15.5, 0, 38, True),
+    "barrels_below": (13.0, 3.9, 15.5, 0, -25, True),
 }
+WORLD_OF = {"barrels": "voxbarrels", "barrels_below": "voxbarrels"}
 
 
 def main():
@@ -43,7 +47,7 @@ def main():
         if game.exists():
             shutil.rmtree(game)
         (game / "saves").mkdir(parents=True)
-        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "voxblocks", str(game / "saves" / "scene")], check=True)
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), WORLD_OF.get(view, "voxblocks"), str(game / "saves" / "scene")], check=True)
         (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 3) for cz in range(0, 2)), encoding="utf-8")
         opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "1",
                 "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",

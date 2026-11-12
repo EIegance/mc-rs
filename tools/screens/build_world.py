@@ -1867,6 +1867,20 @@ def world_voxblocks():
 WORLDS["voxblocks"] = (world_voxblocks, (16, 4, 4))
 
 
+def world_voxbarrels():
+    """The six facings of the VOX barrel (metadata 0..5: down, up, north, south, west, east) in a row along x at z 20 (x 8, 10 .. 18), closed, on a stone
+    floor in front of a white wool backdrop (`vox_block_shots.py` view `barrels`)."""
+    w = World()
+    w.fill(4, 3, 14, 40, 3, 26, 1)
+    w.fill(6, 4, 26, 38, 8, 26, 35, 0)
+    for k in range(6):
+        w.set(8 + 2 * k, 4, 20, 207, k)
+    return w
+
+
+WORLDS["voxbarrels"] = (world_voxbarrels, (16, 4, 4))
+
+
 def world_ctmedge():
     """CTM-EDGE (2026-11-06, `tools/scripts/ctm_edge_shots.py`): rows of 4 joined stained glass blocks on a dark spruce floor: white (x 10..13, z 10),
     light blue (x 10..13, z 13) and a 4 x 2 wall of white glass (x 10..13, y 4..5, z 16)."""
