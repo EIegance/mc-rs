@@ -196,7 +196,7 @@ pub struct DedicatedSettings {
     /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Lathe blocks (recipes, creative entries). Default TRUE (the
     /// registry's); read (and never written back) only when the file has it.
     pub ca_enabled: bool,
-    /// The extension `sonar` (SPAWN-SONAR; not a vanilla property): the craftable Sonar block (recipe, creative entry, the ping). Default TRUE (the registry's); read
+    /// The extension `sonar-block` (SPAWN-SONAR; not a vanilla property): the craftable Sonar block (recipe, creative entry, the ping). Default TRUE (the registry's); read
     /// (and never written back) only when the file has it.
     pub sonar: bool,
     /// The extensions `ca-uploads` (everyone / ops / nobody), `ca-quota-mb` (8..=1024) and `ca-rate-kbps` (64..=4096) (CUSTOM-ART A2; not vanilla properties):
@@ -408,7 +408,7 @@ impl DedicatedSettings {
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
-        let sonar = if p.contains("sonar") { p.get_bool("sonar", true) } else { true };
+        let sonar = if p.contains("sonar-block") { p.get_bool("sonar-block", true) } else { true };
         let art = art_config(p);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
@@ -863,9 +863,9 @@ ca-trash-days=9999
     #[test]
     fn sonar_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
         let (s, file) = read_text(b"");
-        assert!(s.sonar && !file.contains("sonar"), "{file}");
-        assert!(!read_text(b"sonar=false\n").0.sonar);
-        assert!(read_text(b"sonar=true\n").0.sonar);
+        assert!(s.sonar && !file.contains("sonar-block"), "{file}");
+        assert!(!read_text(b"sonar-block=false\n").0.sonar);
+        assert!(read_text(b"sonar-block=true\n").0.sonar);
     }
 
     #[test]

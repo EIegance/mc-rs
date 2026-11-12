@@ -88,7 +88,7 @@ pub const KEYS: [&str; 76] = [
     "world_gen",
     "content_packs",
     "ca_enabled",
-    "sonar",
+    "sonar_block",
     "snow_golem_damage",
     "enderman_griefing",
     "monster_spawn_max_light",
@@ -239,7 +239,7 @@ pub struct ExtOptions {
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
-    /// SPAWN-SONAR (`sonar`; default on): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
+    /// SPAWN-SONAR (`sonar_block`; default on): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
     pub sonar: bool,
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
     /// registry's default, 0 is vanilla). Applies to the next world.
@@ -459,7 +459,7 @@ impl ExtOptions {
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
-            "sonar" => on_off(self.sonar),
+            "sonar_block" => on_off(self.sonar),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
             "enderman_griefing" => on_off(self.enderman_griefing),
             "monster_spawn_max_light" => self.monster_spawn_max_light.to_string(),
@@ -553,7 +553,7 @@ impl ExtOptions {
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
-            "sonar" => parse_bool(value).map(|v| self.sonar = v).is_some(),
+            "sonar_block" => parse_bool(value).map(|v| self.sonar = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
             "enderman_griefing" => parse_bool(value).map(|v| self.enderman_griefing = v).is_some(),
             "monster_spawn_max_light" => parse_number(value, MONSTER_SPAWN_LIGHT_RANGE).map(|v| self.monster_spawn_max_light = v).is_some(),

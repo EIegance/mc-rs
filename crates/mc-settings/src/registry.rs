@@ -1065,9 +1065,9 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
-    tog("sonar", WorldRules, "Sonar Block", "on", NextWorld)
-        .integrated("sonar")
-        .hint("Adds the craftable Sonar block: fed redstone dust it shows the dark spawnable cave pockets round it through the ground (Overworld and the Deep). Off hides the recipe; placed ones go inert.")
+    tog("sonar_block", WorldRules, "Sonar Block", "on", NextWorld)
+        .integrated("sonar-block")
+        .hint("Adds the craftable Sonar block that shows dark spawnable cave pockets through the ground; off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
         .integrated("snow-golem-damage")

@@ -237,7 +237,7 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
         return crate::backport_blocks::item_gui(id, meta);
     }
     // (CUSTOM-ART: the Easel, the Disc Lathe and the three art items)
-    if mc_core::custom_art::is_reserved(id) {
+    if mc_core::custom_art::is_reserved(id) || mc_core::sonar::is_block(id) {
         return crate::custom_art_blocks::item_gui(id);
     }
     if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(Feature::Sponge) {
@@ -260,7 +260,7 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::block_gui(id, meta);
     }
-    if mc_core::custom_art::is_reserved(id) {
+    if mc_core::custom_art::is_reserved(id) || mc_core::sonar::is_block(id) {
         return crate::custom_art_blocks::block_gui(id);
     }
     (id == 19 && meta & 1 == 1 && wet_sprite_in_atlas() && mc_core::bp_ext::render::is(Feature::Sponge)).then_some(&WET_SPONGE_BLOCK_GUI)
