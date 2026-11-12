@@ -3,7 +3,7 @@ tools/screens/build_world.py and renders it with `mc-client --scene --screenshot
 
     python -I tools/scripts/vox_block_shots.py OUTDIR --exe path/to/mc-client.exe [--renderer vulkan|gl]
 
-One PNG per view: OUTDIR/<view>_<renderer>.png (left, right: the row of blocks in two halves, with `bp_vox_blocks` on; off: the left half with the switch
+One PNG per view: OUTDIR/<view>_<renderer>.png (left, right: the row of blocks in two halves, kiln: the kiln and the barrels from above, with `bp_vox_blocks` on; off: the left half with the switch
 off, the vanilla look). The files come from vendor-private/backports/ (run `backport_assets.py` first)."""
 import argparse
 import os
@@ -22,6 +22,8 @@ VIEWS = {
     "left": (15.0, 5.7, 14.0, 0, 12, True),
     "right": (31.0, 5.7, 14.0, 0, 12, True),
     "off": (15.0, 5.7, 14.0, 0, 12, False),
+    # from above: the kiln's lava and the barrels' openings
+    "kiln": (16.5, 7.4, 17.0, 0, 52, True),
 }
 
 
