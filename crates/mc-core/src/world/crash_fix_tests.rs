@@ -28,6 +28,7 @@ fn plateau() -> (World, PlayerEntity) {
     p.base.on_ground = true;
     let id = w.add_player_entity(Entity::Player(Box::new(p.clone())));
     p.base.id = id;
+    w.player_ids.push(id);
     (w, p)
 }
 
