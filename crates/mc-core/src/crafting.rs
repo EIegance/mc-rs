@@ -142,6 +142,7 @@ const DYE: i32 = 351;
 const FILLED_MAP: i32 = 358;
 const EMPTY_MAP: i32 = 395;
 const FIREWORKS: i32 = 401;
+const CARROT_ON_A_STICK: i32 = 398;
 const FIREWORKS_CHARGE: i32 = 402;
 
 /// `DyeArmorRecipe.matches`: one leather armour piece and at least one dye, nothing else.
@@ -484,7 +485,17 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
         };
         if hit {
             let (id, count, meta) = r.result;
-            return Some(ItemStack::new(id, count, meta));
+            let mut out = ItemStack::new(id, count, meta);
+            // ShapedRecipe.getResult(inventory) of a recipe with `setCopyNbt()` (only the carrot on a stick, CraftingManager:112):
+            // the tag of the LAST grid stack that has one (slot order) goes onto the result
+            if id == CARROT_ON_A_STICK && matches!(r.kind, RecipeKind::Shaped { .. }) {
+                for i in 0..g.size() {
+                    if let Some(tag) = g.slot(i).and_then(|s| s.nbt.as_ref()) {
+                        out.nbt = Some(tag.clone());
+                    }
+                }
+            }
+            return Some(out);
         }
     }
     // the backports' recipes come after every vanilla one (`bp_dye_wool`): a world's own set, else (the client's menu has no world) the one its server announced

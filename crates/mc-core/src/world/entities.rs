@@ -348,7 +348,12 @@ impl World {
         if self.ghost_order.len() > GHOST_LIMIT {
             for _ in 0..GHOST_LIMIT / 4 {
                 if let Some(old) = self.ghost_order.pop_front() {
-                    self.ghosts.remove(&old);
+                    // (a villager that a player still trades with lives on in the open window: its object is kept)
+                    if matches!(self.ghosts.get(&old), Some(Entity::PathMob(v)) if v.vil.customer.is_some()) {
+                        self.ghost_order.push_back(old);
+                    } else {
+                        self.ghosts.remove(&old);
+                    }
                 }
             }
         }

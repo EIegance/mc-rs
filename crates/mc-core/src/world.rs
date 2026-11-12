@@ -3515,6 +3515,9 @@ mod bp_tests;
 #[path = "world/bp_baby_tests.rs"]
 mod bp_baby_tests;
 #[cfg(test)]
+#[path = "world/parity_gone_tests.rs"]
+mod parity_gone_tests;
+#[cfg(test)]
 #[path = "world/bp2_tests.rs"]
 mod bp2_tests;
 #[cfg(test)]

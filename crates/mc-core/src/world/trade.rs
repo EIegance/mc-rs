@@ -297,10 +297,13 @@ impl World {
     ///
     /// The `IMerchant` object lives on when the villager leaves the world (a menu that was open keeps working on it): the object
     /// that left is used then ([`World::entity_or_ghost`]).
-    fn take_villager(&self, vid: u64) -> crate::entity::PathMob {
+    ///
+    /// `None` when not even the object that left is kept (a ghost is only dropped for good when [`World::bury`] runs out of room, and
+    /// a villager with a customer is never dropped): the callers then do nothing, as the orphaned object's changes cannot be seen.
+    fn take_villager(&self, vid: u64) -> Option<crate::entity::PathMob> {
         match self.entity_or_ghost(vid) {
-            Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => v.clone(),
-            _ => panic!("a trader that left the world is not ported"),
+            Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => Some(v.clone()),
+            _ => None,
         }
     }
 
@@ -317,7 +320,7 @@ impl World {
 
     /// `VillagerEntity.getOffers(player)`: made on first use (`addTradeOffers(1)`).
     pub fn villager_get_offers(&mut self, vid: u64) -> Vec<TradeOffer> {
-        let mut v = self.take_villager(vid);
+        let mut v = self.take_villager(vid).expect("the villager of a trade that opens");
         if v.vil.offers.is_none() {
             self.villager_add_trade_offers(&mut v.living, &mut v.vil, 1);
         }
@@ -344,7 +347,7 @@ impl World {
     /// `VillagerEntity.trade(offer)`: the offer is used, the villager says yes, a trade of the last offer's kind levels it
     /// up soon, emeralds paid add to its riches.
     pub fn villager_trade(&mut self, vid: u64, offer: usize) {
-        let mut v = self.take_villager(vid);
+        let Some(mut v) = self.take_villager(vid) else { return };
         let name = v.vil.customer.and_then(|c| match self.entity_map.get(&c) {
             Some(Entity::Player(p)) => Some(p.name.clone()),
             _ => None,
@@ -370,7 +373,7 @@ impl World {
 
     /// `VillagerEntity.updateOffer(item)`: yes (a result) or no, when its sound delay allows.
     pub fn villager_update_offer(&mut self, vid: u64, has_result: bool) {
-        let mut v = self.take_villager(vid);
+        let Some(mut v) = self.take_villager(vid) else { return };
         if v.mob.ambient_sound_delay > -v.living.ambient_interval + 20 {
             v.mob.ambient_sound_delay = -v.living.ambient_interval;
             let volume = v.living.sound_volume;
