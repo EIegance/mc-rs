@@ -454,6 +454,21 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
+/// the sort is stable). The keys are made once per section into `keyed` (a buffer kept from call to call); the result is the order that
+/// `draws.sort_by(|a, b| dist(b).total_cmp(&dist(a)))` gives.
+fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionDraw)>, cam: (f64, f64, f64)) {
+    let dist = |o: (i32, i32, i32)| {
+        let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    keyed.clear();
+    keyed.extend(draws.iter().map(|d| (dist(d.origin), *d)));
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    draws.clear();
+    draws.extend(keyed.iter().map(|&(_, d)| d));
+}
+
 /// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
 /// (`bring_sprites_up_to_date`) goes over these instead of every slot of the window with a read each. Every slot with both is in `list`
 /// once (`member`) while `valid`: `refresh_slot` adds a slot that has them, the catch-up drops (lazily) the ones that lost either. `valid`
@@ -710,6 +725,8 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// The translucent pass' sort keys (`render_pass`): the squared distance of each section, made once per section instead of twice per comparison.
+    wsort_scratch: Vec<(f64, SectionDraw)>,
     /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
     #[cfg(test)]
     ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
@@ -822,6 +839,7 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_scratch: Vec::new(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -1826,11 +1844,16 @@ impl WorldRenderer {
         // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
         // the depth-only pass after it).
         if sorted {
-            let dist = |o: (i32, i32, i32)| {
-                let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-            };
-            crate::frame_log::span("t_wsort", || draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin))));
+            // (CLIENT-PERF-4: the depth-only twin of the colour pass is not sorted: a depth buffer takes the nearest fragment whatever the order, so
+            // its order does not matter, and the sinks draw that pass region by region anyway. The colour pass sorts on keys made once: the same
+            // comparison on the same values of the same stable sort, so the same order as `sort_by` with `dist` in the comparator.)
+            if !self.depth_only {
+                crate::frame_log::span("t_wsort", || {
+                    let mut keyed = std::mem::take(&mut self.wsort_scratch);
+                    sort_far_to_near(&mut draws, &mut keyed, cam);
+                    self.wsort_scratch = keyed;
+                });
+            }
         }
         let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
         let leave_out = glass && self.depth_only;
@@ -2661,6 +2684,38 @@ fn merge_sort_distances(v: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) 
 mod tests {
     use super::*;
 
+    /// CLIENT-PERF-4: the keyed sort of the translucent pass gives the order of `sort_by` with the distance in the comparator, ties included (stable).
+    #[test]
+    fn the_keyed_far_to_near_sort_is_the_comparator_sort() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % m
+        };
+        let mut keyed = Vec::new();
+        for n in [0usize, 1, 2, 7, 100, 1500] {
+            for case in 0..4 {
+                // (few distinct origins: many ties; the handle tells equal origins apart, so a wrong tie order shows)
+                let spread = if case == 0 { 3 } else { 40 };
+                let draws: Vec<SectionDraw> = (0..n)
+                    .map(|i| SectionDraw { handle: i as u32 + 1, origin: (next(spread) as i32 * 16 - 100, next(8) as i32 * 16, next(spread) as i32 * 16), lod: 0, ghost: next(2) == 0 })
+                    .collect();
+                let cam = (next(400) as f64 / 4.0 - 20.0, 70.5, next(400) as f64 / 4.0 - 20.0);
+                let dist = |o: (i32, i32, i32)| {
+                    let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                };
+                let mut want = draws.clone();
+                want.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+                let mut got = draws;
+                sort_far_to_near(&mut got, &mut keyed, cam);
+                assert_eq!(got, want, "n {n} case {case}");
+            }
+        }
+    }
+
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
     /// has the same shape without the cap: `2 N + 1` columns.
     #[test]
@@ -2751,6 +2806,7 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_scratch: Vec::new(),
             #[cfg(test)]
             ring_test: None,
             view: None,
