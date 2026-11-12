@@ -87,6 +87,7 @@ VMS = {
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
+    "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit, ~8 days)
 }
 DEFAULT_SLOTS, DEFAULT_JOBS = 2, 8  # heavy slots per VM and CARGO_BUILD_JOBS per slot when a VMS row has no "slots" / "jobs"
 # 2026-11-11 (docs/decisions/pending/compute-efficiency.md item 5): gcp 2 x 8 (16 vCPU, cpu pressure 76 %: a third slot adds nothing),
