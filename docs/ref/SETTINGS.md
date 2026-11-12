@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 308 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 311 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -43,6 +43,9 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `clouds_far_distance` | Far Cloud Dist. | `32` | 8..64 step 1 | `MC_GFX_CLOUDS_FAR_DISTANCE` | Live | Low cost | How many chunks away the far clouds end. |
 | `clouds_far_fade` | Far Cloud Fade | `70` | 0..100% step 5 | `MC_GFX_CLOUDS_FAR_FADE` | Live | No cost | Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge. |
 | `cloud_height` | Cloud Height | `128` | 128..512 step 8 | `MC_GFX_CLOUD_HEIGHT` | Live | No cost | The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world. |
+| **Atmosphere** | | | | | | | |
+| `biome_atmosphere` | Biome Atmosphere | `off` | on / off | `MC_GFX_BIOME_ATMOSPHERE` | Live | Low cost | A world's packs may bring drifting particles for their biomes, such as mist, spores or falling leaves; off draws none. |
+| `atmos_particles` | Atmosphere Particles | `auto` | `auto` / `off` / `low` / `medium` / `high` | `MC_GFX_ATMOS_PARTICLES` | Live | Medium cost | The most atmosphere particles alive at once; Auto picks by your graphics card. |
 | **Distant Terrain** | | | | | | | |
 | `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
@@ -221,6 +224,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks. |
 | `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
 | `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
 | **Voice Chat** | | | | | | | |
