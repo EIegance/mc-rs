@@ -97,7 +97,13 @@ What the pictures showed and what changed because of them: the first try flatten
 web: decision 3), the atoll's rim was under the sea (now 2-4 blocks over it), the `--survey` biome cell lies up to ~100 blocks off the
 Studio map's edge of the biome (decision 7).
 
-Still to iterate (the next round, with the Studio's `MC_STUDIO_SET` edits on a built preset, no rebuild needed): the atoll's rim is a wide
-dune field rather than a thin reef ring (narrow the interior curve); the lochs are ponds rather than lochs (deepen the basins, 170 -> 260
-scale); the canyon plateau's bands show only on the gorge walls (raise the band start or expose faces with steeper scarps); the cathedral halls
-read as wide chambers in the cut rather than slots (a higher threshold, 0.85, and a smaller x/z scale).
+Second pass (same day, after the coordinator's look): the atoll's ring is now a thin reef rim 15-50 blocks in from the cell edge with
+islets only in the lagoon (`pass2/atoll.png`); the lochs' basins are 260-scale and up to 28 deep (`pass2/lochs.png`); the canyon bands
+start 20 below the sea and every face steeper than 0.5 is bare sandstone, scarps 14 high (`pass2/canyons.png`); the cathedral halls are
+thinner (x/z scale 26, threshold 0.86, gain 6) and read as tall slots in the game (`pass2/caves/cathedral-a.png`). Inside views of all four
+cave worlds: `pass2/caves/<preset>-a|b.png` (night vision, seed 7 near the origin). Contact sheet of the pass: `contact2.png` + `contact2.txt`.
+
+Open after the second pass: in-game pictures *inside* the tall massifs stay washed out (the snowfield band's pale sky colour 0xC8D8F0,
+inherited from the Grand Range's alpine_snowfield, plus the vanilla fog: everything beyond ~60 blocks fades into the sky); the massifs
+are best judged in the Studio's 3D view and the aerial pictures. The tall massif at radial 0.35 is already above y 330 (crest 290 + crags),
+and a few water pockets appear high in the tall peaks (`pass2/jagged-tall-approach.png`): to check (springs / lakes at height?).
