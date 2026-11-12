@@ -243,10 +243,12 @@ mod tests {
         for i in 0..MAX_REMOTE_SKINS - 1 {
             r.insert(&format!("P{i}"), sheet(2)).unwrap();
         }
-        assert_eq!(r.insert("Late", sheet(3)), None, "the cap is reached");
+        // (the cap is reached: the skin used least recently, Alex's, makes room for the new one)
+        assert!(r.insert("Late", sheet(3)).is_some());
+        assert_eq!(r.take_evicted(), vec![a]);
         let keys = r.clear();
         assert_eq!(keys.len(), MAX_REMOTE_SKINS);
-        assert!(keys.contains(&a));
+        assert!(!keys.contains(&a));
         assert_eq!((r.key("Alex"), r.image(a).is_none()), (None, true), "another server's Alex has no skin of the old one");
         assert!(r.insert("Late", sheet(3)).is_some(), "a new server's players are accepted again");
         // (the same name gets the same key again: nothing more is leaked)

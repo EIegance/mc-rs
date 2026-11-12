@@ -594,14 +594,15 @@ mod tests {
         assert_eq!((o.keys[SCREEN_KEY_INDEX].name, o.keys[SCREEN_KEY_INDEX].code), (SCREEN_KEY_NAME, NO_KEY));
         assert_eq!((WHISPER_KEY_INDEX, SCREEN_KEY_INDEX), (KEY_INDEX + 1, KEY_INDEX + 2));
         assert_eq!(crate::inv_sort::KEY_INDEX, SCREEN_KEY_INDEX + 1);
-        // every default that is bound is unique (the two unbound keys share the code 0, which is no key)
+        // every default that is bound is unique (the unbound keys share the code 0, which is no key)
         let bound: Vec<(&str, i32)> = o.keys.iter().filter(|k| k.code != NO_KEY).map(|k| (k.name, k.code)).collect();
         for (i, a) in bound.iter().enumerate() {
             for b in &bound[i + 1..] {
                 assert_ne!(a.1, b.1, "{} and {} are both key {}", a.0, b.0, a.1);
             }
         }
-        assert_eq!(bound.len(), o.keys.len() - 2);
+        // (three keys are unbound by default: the whisper key, the voice screen key and the ragdoll key)
+        assert_eq!(bound.len(), o.keys.len() - 3);
         assert!(unbindable(WHISPER_KEY_NAME) && unbindable(SCREEN_KEY_NAME) && !unbindable(KEY_NAME) && !unbindable("key.jump"));
         assert_eq!(key_text(NO_KEY, "null".into()), "None");
         assert_eq!(key_text(47, "V".into()), "V");
