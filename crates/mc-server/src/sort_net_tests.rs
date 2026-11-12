@@ -232,7 +232,9 @@ fn an_apply_sorts_an_open_ender_chest_and_the_player_part_together() {
     let (px, py, pz) = with_player(&mut s, idx, |p| (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
     let pos = (px + 2, py, pz);
     let t = s.net().ticks + 1;
-    s.world_edit_at(t, |w| w.set_block_with_metadata(pos.0, pos.1, pos.2, 130, 2, 3));
+    s.world_edit_at(t, |w| {
+        w.set_block_with_metadata(pos.0, pos.1, pos.2, 130, 2, 3);
+    });
     s.tick();
     s.with_net(|net, w| net.open_ender_chest(w, idx, pos));
     s.tick();
