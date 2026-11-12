@@ -517,6 +517,9 @@ impl std::fmt::Debug for BlockBounds {
     }
 }
 
+/// A server player's body that went this tick: its entity id, place and size ([`World::player_finish_removal`]).
+pub type PendingPuffs = (u64, (f64, f64, f64), f32, f32);
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -778,7 +781,7 @@ pub struct World {
     /// The extension `announce-sleep`: the `announceSleep` rule exists and the chat lines are sent ([`World::set_announce_sleep`]). Off is vanilla.
     pub announce_sleep: bool,
     /// A server player's body went this tick: its entity id, place and size, for the puffs [`World::player_finish_removal`] draws.
-    pub pending_player_puffs: Option<(u64, (f64, f64, f64), f32, f32)>,
+    pub pending_player_puffs: Option<PendingPuffs>,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
     /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
     pub snow_golem_damage: i32,
