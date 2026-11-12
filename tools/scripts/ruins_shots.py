@@ -58,12 +58,28 @@ def make_world(a, world):
     print("world made:", world, flush=True)
 
 
+def patch_level_spawn(level_dat, x, y, z):
+    """`SpawnX` / `SpawnY` / `SpawnZ` of a gzipped level.dat (int tags) set to x, y, z (as tools/scripts/screens.py does)."""
+    import gzip
+    raw = bytearray(gzip.decompress(Path(level_dat).read_bytes()))
+    for name, v in (("SpawnX", x), ("SpawnY", y), ("SpawnZ", z)):
+        key = b"\x03\x00\x06" + name.encode()
+        at = raw.find(key)
+        if at < 0:
+            raise SystemExit(f"{level_dat}: no {name} tag")
+        raw[at + len(key):at + len(key) + 4] = int(v).to_bytes(4, "big", signed=True)
+    Path(level_dat).write_bytes(gzip.compress(bytes(raw)))
+
+
 def run_one(a, world, name, x, y, z, yaw, pitch):
     game = Path(a.work) / f"game-{name}"
     if game.exists():
         shutil.rmtree(game)
     pb.write_options(game, {"viewDistance": "0", "gamma": "1.0"})
     shutil.copytree(world, game / "saves" / "ruins")
+    # the world spawn moves to the site: the server makes the spawn area there before the player stands (a fresh chunk ring 256 blocks
+    # from the spawn would not be generated in time) and a deep site has its columns before the band loads under the pinned player
+    patch_level_spawn(game / "saves" / "ruins" / "level.dat", int(x), 64, int(z))
     (game / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.render_distance}\nclient_relight=off\nterrain_path=native\n", encoding="utf-8")
     spec = game / "spec.txt"
     spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\nwarm={a.warm}\nspin=0\nfly=0\ntail=80\nmode=bench\n")
