@@ -154,10 +154,6 @@ mod tests {
         VoxConfig::default()
     }
 
-    fn m(until: i64, guard: bool) -> Mourning {
-        Mourning { until, uuid_most: until, uuid_least: 0, guard }
-    }
-
     #[test]
     fn effects_follow_the_appendix_tables() {
         let c = cfg();
