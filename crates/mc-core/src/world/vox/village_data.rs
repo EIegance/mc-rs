@@ -12,7 +12,7 @@ use std::sync::Arc;
 impl World {
     /// The VOX record of the village at a point: the nearest vanilla village within 32 blocks, matched to a stored centre within radius + 16 (else a new
     /// record). None when there is no village or VOX is off.
-    pub(super) fn vox_village_at(&mut self, x: i32, y: i32, z: i32) -> Option<usize> {
+    pub(in crate::world) fn vox_village_at(&mut self, x: i32, y: i32, z: i32) -> Option<usize> {
         self.vox.as_ref()?;
         let a = self.villages.nearest_village(x, y, z, 32)?;
         let (c, r) = (self.villages.arena[a].center, self.villages.arena[a].radius);
@@ -34,7 +34,7 @@ impl World {
     }
 
     /// A Consul finalized its job at a Ledger: the village records it (plan section 6).
-    pub(super) fn vox_set_ledger(&mut self, at: (i32, i32, i32), pos: BlockPos) {
+    pub(in crate::world) fn vox_set_ledger(&mut self, at: (i32, i32, i32), pos: BlockPos) {
         if let Some(i) = self.vox_village_at(at.0, at.1, at.2) {
             if let Some(v) = self.vox.as_mut() {
                 v.villages[i].ledger = Some(pos);
@@ -43,7 +43,7 @@ impl World {
     }
 
     /// The per-tick VOX work of the world: the time-jump watch, and every 100 ticks the village pass.
-    pub(super) fn vox_tick(&mut self) {
+    pub(in crate::world) fn vox_tick(&mut self) {
         let dt = self.day_time;
         let now = self.time;
         let Some(vox) = self.vox.as_mut() else { return };
@@ -184,7 +184,7 @@ impl World {
     }
 
     /// A villager died (the hook of `villager_die_hook`): its `Vox` waits for the zombie villager that may replace it, and the village mourns it (plan 1.11).
-    pub(super) fn vox_villager_died(&mut self, e: &EntityBase, l: &LivingBase) {
+    pub(in crate::world) fn vox_villager_died(&mut self, e: &EntityBase, l: &LivingBase) {
         let (cfg, snap) = match self.vox.as_mut() {
             Some(v) => (v.cfg.clone(), v.snap.remove(&e.network_id)),
             None => return,
@@ -205,7 +205,7 @@ impl World {
     }
 
     /// The zombie villager a killed villager became keeps its `Vox` (plan 1.12).
-    pub(super) fn vox_zombie_keeps(&mut self, z: &mut PathMob, victim: &EntityBase) {
+    pub(in crate::world) fn vox_zombie_keeps(&mut self, z: &mut PathMob, victim: &EntityBase) {
         let Some(vox) = self.vox.as_mut() else { return };
         let Some((nid, arc)) = vox.dead.take() else { return };
         if nid != victim.network_id {
@@ -217,7 +217,7 @@ impl World {
     }
 
     /// A cured zombie villager gets its record back a level lower (minimum 1), re-rolls its offers next cycle, and its mourning entry is removed.
-    pub(super) fn vox_zombie_cured(&mut self, z: &PathMob, v: &mut PathMob) {
+    pub(in crate::world) fn vox_zombie_cured(&mut self, z: &PathMob, v: &mut PathMob) {
         let Some(vox) = self.vox.as_mut() else { return };
         let Some(arc) = z.vil.vox.clone() else { return };
         let mut rec = (*arc).clone();

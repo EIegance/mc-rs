@@ -17,7 +17,7 @@ fn rep(report: &mut Vec<NeedReport>, met: &mut u32, need: Need, ok: bool, hint: 
 
 impl World {
     /// The VOX part of `villager_ai_tick`: the `Vox` of a villager seen for the first time (plan 1.13), the claims, the dawn evaluation.
-    pub(super) fn vox_villager_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
+    pub(in crate::world) fn vox_villager_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         if ax.vil.vox.is_none() {
             ax.vil.vox = Some(Arc::new(VoxVillager::fresh(ax.vil.profession)));
@@ -86,7 +86,7 @@ impl World {
             for p in w.vox_poi_near(ex, ey, ez, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| {
                 match only_id {
                     Some(o) => id as u16 == o,
-                    None => Prof::for_workstation(id as i32).is_some_and(|pr| pr != Prof::Guard && v.allows(pr)),
+                    None => Prof::for_workstation(id).is_some_and(|pr| pr != Prof::Guard && v.allows(pr)),
                 }
             }) {
                 let pos = [p.x, p.y, p.z];
@@ -103,7 +103,7 @@ impl World {
         match (v.prof, v.job) {
             (Prof::Unemployed, Some(j)) => {
                 let id = self.vox_block(j[0], j[1], j[2]);
-                let gone = id >= 0 && !Prof::for_workstation(id).is_some_and(|p| v.allows(p));
+                let gone = id >= 0 && !Prof::for_workstation(id as u16).is_some_and(|p| v.allows(p));
                 if gone || now - v.claim_time > cfg.jobs_release_seconds as i64 * 20 || self.vox_claimed_by_other(true, j, me) {
                     v.job = None;
                 }

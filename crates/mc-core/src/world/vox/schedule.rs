@@ -18,19 +18,19 @@ pub const PHASE_SLEEP: u8 = 4;
 /// Walking to a provisional job claim.
 pub const PHASE_CLAIM: u8 = 5;
 
-pub(super) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
+pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
     dx * dx + dy * dy + dz * dz
 }
 
 /// The state of a villager that VOX changes (a copy-on-write of the shared record).
-pub(super) fn vox_mut(ax: &mut AnimalCtx) -> &mut VoxVillager {
+pub(in crate::world) fn vox_mut(ax: &mut AnimalCtx) -> &mut VoxVillager {
     Arc::make_mut(ax.vil.vox.as_mut().expect("a VOX villager"))
 }
 
 impl World {
     /// Gives a villager the VOX goal when it lacks it (a villager made before the switch, or loaded from a save).
-    pub(super) fn vox_ensure_goal(&self, g: &mut crate::entity::GoalSelector) {
+    pub(in crate::world) fn vox_ensure_goal(&self, g: &mut crate::entity::GoalSelector) {
         if g.goals.iter().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
             return;
         }
@@ -84,7 +84,7 @@ impl World {
         p
     }
 
-    pub(super) fn vox_goal_can_start(&mut self, e: &EntityBase, goal: &mut Goal, ax: &AnimalCtx) -> bool {
+    pub(in crate::world) fn vox_goal_can_start(&mut self, e: &EntityBase, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         if self.vox.is_none() {
             return false;
         }
@@ -99,7 +99,7 @@ impl World {
         true
     }
 
-    pub(super) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
+    pub(in crate::world) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
         let Goal::VoxSchedule { phase, target, .. } = goal else { return false };
         if self.vox.is_none() {
             return false;
@@ -108,7 +108,7 @@ impl World {
         p == *phase && t == *target
     }
 
-    pub(super) fn vox_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation) {
+    pub(in crate::world) fn vox_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation) {
         if let Goal::VoxSchedule { phase, crop, .. } = goal {
             *phase = PHASE_NONE;
             *crop = None;
@@ -116,7 +116,7 @@ impl World {
         nav.path = None;
     }
 
-    pub(super) fn vox_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {
+    pub(in crate::world) fn vox_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
@@ -194,7 +194,7 @@ impl World {
     /// A provisional claim becomes the profession once the villager stands at the workstation (plan 1.1).
     fn vox_finalize_job(&mut self, ax: &mut AnimalCtx, job: (i32, i32, i32), day: i64) {
         let id = self.vox_block(job.0, job.1, job.2);
-        let Some(p) = (id >= 0).then(|| Prof::for_workstation(id)).flatten() else { return };
+        let Some(p) = (id >= 0).then(|| Prof::for_workstation(id as u16)).flatten() else { return };
         let ledger = (p == Prof::Consul).then_some(BlockPos { x: job.0, y: job.1, z: job.2 });
         let v = vox_mut(ax);
         if v.prof != Prof::Unemployed || v.job != Some([job.0, job.1, job.2]) {
@@ -271,12 +271,12 @@ impl World {
     }
 
     /// Villagers within a box (not the one that asks: it is out of the map while it ticks).
-    pub(super) fn vox_villagers_near(&self, x: f64, y: f64, z: f64, rh: f64, rv: f64) -> Vec<u64> {
+    pub(in crate::world) fn vox_villagers_near(&self, x: f64, y: f64, z: f64, rh: f64, rv: f64) -> Vec<u64> {
         let b = Aabb::new(x - rh, y - rv, z - rh, x + rh, y + rv, z + rh);
         self.entities_in_box_of_by(None, &b, section_class::MOB, |e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager))
     }
 
-    pub(super) fn vox_cell_of(e: &EntityBase) -> (i32, i32, i32) {
+    pub(in crate::world) fn vox_cell_of(e: &EntityBase) -> (i32, i32, i32) {
         (floor_d(e.x), floor_d(e.y), floor_d(e.z))
     }
 }

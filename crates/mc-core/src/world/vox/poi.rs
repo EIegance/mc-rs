@@ -13,7 +13,7 @@ pub fn is_poi_id(id: i32) -> bool {
 impl World {
     /// The block-change hook: `(x, y, z)` now holds a new block. A chunk without a list is not touched (its list is built from the blocks later).
     #[inline]
-    pub(super) fn vox_poi_hook(&mut self, x: i32, y: i32, z: i32) {
+    pub(in crate::world) fn vox_poi_hook(&mut self, x: i32, y: i32, z: i32) {
         if self.vox.is_none() {
             return;
         }
@@ -39,7 +39,7 @@ impl World {
     }
 
     /// A chunk left the world: its list goes.
-    pub(super) fn vox_poi_forget_chunk(&mut self, cx: i32, cz: i32) {
+    pub(in crate::world) fn vox_poi_forget_chunk(&mut self, cx: i32, cz: i32) {
         if let Some(v) = self.vox.as_mut() {
             v.poi.chunks.remove(&(cx, cz));
         }
@@ -69,7 +69,7 @@ impl World {
 
     /// Every POI within `r` blocks horizontally of `(x, z)` and `dy` vertically of `y` that `keep` accepts, nearest first. Chunks that are not
     /// loaded are skipped.
-    pub(super) fn vox_poi_near(&mut self, x: i32, y: i32, z: i32, r: i32, dy: i32, keep: impl Fn(u16) -> bool) -> Vec<Poi> {
+    pub(in crate::world) fn vox_poi_near(&mut self, x: i32, y: i32, z: i32, r: i32, dy: i32, keep: impl Fn(u16) -> bool) -> Vec<Poi> {
         if self.vox.is_none() {
             return Vec::new();
         }
@@ -92,7 +92,7 @@ impl World {
     }
 
     /// The nearest bell within `r` of a point.
-    pub(super) fn vox_nearest_bell(&mut self, x: i32, y: i32, z: i32, r: i32) -> Option<[i32; 3]> {
+    pub(in crate::world) fn vox_nearest_bell(&mut self, x: i32, y: i32, z: i32, r: i32) -> Option<[i32; 3]> {
         self.vox_poi_near(x, y, z, r, 24, |id| id == ids::BELL).first().map(|p| [p.x, p.y, p.z])
     }
 }

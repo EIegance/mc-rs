@@ -130,7 +130,7 @@ pub struct RoleEval {
 
 impl World {
     /// The block id of a loaded cell, or -1.
-    pub(super) fn vox_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
+    pub(in crate::world) fn vox_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !(0..256).contains(&y) {
             return 0;
         }
@@ -141,7 +141,7 @@ impl World {
     }
 
     /// The flood of plan 1.3 from the head of a bed.
-    pub(super) fn vox_room(&mut self, cfg: &VoxConfig, bed: [i32; 3]) -> Room {
+    pub(in crate::world) fn vox_room(&mut self, cfg: &VoxConfig, bed: [i32; 3]) -> Room {
         let [bx, by, bz] = bed;
         let cap = cfg.needs_home_flood_cap.max(1) as usize;
         let mut seen: HashSet<(i32, i32)> = HashSet::new();
@@ -240,7 +240,7 @@ impl World {
 
     /// A breadth-first walk over standable cells from `start`, to see whether the (up to three) targets are in one walkable area of at least
     /// `min_cells`. `cap` cells end it (the answer is then "open"). Doors are passable, trapdoors and iron doors are not.
-    pub(super) fn vox_walk(&mut self, start: [i32; 3], targets: &[[i32; 3]], bounds: ((i32, i32, i32), i32), cap: usize) -> Walk {
+    pub(in crate::world) fn vox_walk(&mut self, start: [i32; 3], targets: &[[i32; 3]], bounds: ((i32, i32, i32), i32), cap: usize) -> Walk {
         let mut walk = Walk::default();
         let ((cx, cy, cz), r) = bounds;
         let mut seen: HashSet<(i32, i32, i32)> = HashSet::new();
@@ -287,7 +287,7 @@ impl World {
     }
 
     /// One pass over the work area of a workstation: the counts in the S box (11 x 5 x 11) and the L box (17 x 5 x 17).
-    pub(super) fn vox_tally(&mut self, cfg: &VoxConfig, job: [i32; 3]) -> Tally {
+    pub(in crate::world) fn vox_tally(&mut self, cfg: &VoxConfig, job: [i32; 3]) -> Tally {
         let mut t = Tally::default();
         let (rs, rl) = (cfg.role_small_radius, cfg.role_large_radius);
         for dy in -1..=3 {
@@ -346,7 +346,7 @@ impl World {
     }
 
     /// The adult animals within 16 blocks (plan 1.4) of a workstation.
-    pub(super) fn vox_animals(&self, cfg: &VoxConfig, job: [i32; 3]) -> Animals {
+    pub(in crate::world) fn vox_animals(&self, cfg: &VoxConfig, job: [i32; 3]) -> Animals {
         let (rh, rv) = (cfg.role_animal_radius as f64, cfg.role_animal_vertical as f64);
         let b = Aabb::new(job[0] as f64 - rh, job[1] as f64 - rv, job[2] as f64 - rh, job[0] as f64 + rh, job[1] as f64 + rv, job[2] as f64 + rh);
         let ids = self.entities_in_box_of_by(None, &b, section_class::MOB, |e| {
@@ -372,7 +372,7 @@ impl World {
     }
 
     /// The role requirements of a profession at its workstation (plan 1.4 and the balance review: librarian shelves per librarian).
-    pub(super) fn vox_role(&mut self, cfg: &VoxConfig, prof: Prof, job: [i32; 3], claimants: i32) -> RoleEval {
+    pub(in crate::world) fn vox_role(&mut self, cfg: &VoxConfig, prof: Prof, job: [i32; 3], claimants: i32) -> RoleEval {
         let mut r = RoleEval::default();
         let t = self.vox_tally(cfg, job);
         r.unknown = t.unknown;
@@ -426,7 +426,7 @@ impl World {
     }
 
     /// Whether a Ledger at `pos` stands in a qualifying room (plan section 6: >= 40 floor cells, a bell within 16 blocks).
-    pub(super) fn vox_ledger_valid(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> bool {
+    pub(in crate::world) fn vox_ledger_valid(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> bool {
         if self.vox_nearest_bell(pos[0], pos[1], pos[2], 16).is_none() {
             return false;
         }

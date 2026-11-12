@@ -134,7 +134,7 @@ impl World {
     }
 
     /// The evening meal (plan 1.3): the full ration from the own inventory, else from the food chest at the bell. Sets the Food flag.
-    pub(super) fn vox_meal(&mut self, cfg: &VoxConfig, _e: &EntityBase, ax: &mut AnimalCtx, bell: (i32, i32, i32), day: i64) {
+    pub(in crate::world) fn vox_meal(&mut self, cfg: &VoxConfig, _e: &EntityBase, ax: &mut AnimalCtx, bell: (i32, i32, i32), day: i64) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if v.flags & flag::ATE != 0 {
             return;
@@ -161,7 +161,7 @@ impl World {
     }
 
     /// The food roles stock the chest at the bell with what they have beyond their ration, the breeding spare and a margin (round 17).
-    pub(super) fn vox_deposit(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, bell: (i32, i32, i32)) {
+    pub(in crate::world) fn vox_deposit(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, bell: (i32, i32, i32)) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if !matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) {
             return;
@@ -193,7 +193,7 @@ impl World {
     }
 
     /// 1.14 sharing: a villager with plenty hands food to a neighbour who is short (plan 1.12).
-    pub(super) fn vox_share(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx) {
+    pub(in crate::world) fn vox_share(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if inventory_points(cfg, &v.inventory) < cfg.food_share_give {
             return;
@@ -220,7 +220,7 @@ impl World {
 
     /// 1.14 breeding (plan 1.12): two adults close together, each with the spare points above tonight's ration, and a bed nobody claims within reach:
     /// each pays `breed_cost` points and a baby appears.
-    pub(super) fn vox_try_breed(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, day: i64) {
+    pub(in crate::world) fn vox_try_breed(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, day: i64) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if ax.age != 0 || v.bred_day == day || matches!(v.prof, Prof::Guard) {
             return;
@@ -283,7 +283,7 @@ impl World {
     }
 
     /// A newborn villager (age -24000) carrying a `Vox` record.
-    pub(super) fn vox_spawn_baby(&mut self, x: f64, y: f64, z: f64, vox: VoxVillager) -> Option<u64> {
+    pub(in crate::world) fn vox_spawn_baby(&mut self, x: f64, y: f64, z: f64, vox: VoxVillager) -> Option<u64> {
         let mut child = self.new_villager(0, 0.0, 0.0, 0.0);
         Self::mob_initialize(&mut child);
         child.vil.profession = child.living.random.next_int_bounded(5);
@@ -298,7 +298,7 @@ impl World {
     }
 
     /// Whether another villager (not the one with `me`) holds a claim on a bed or a job block.
-    pub(super) fn vox_claimed_by_other(&self, job: bool, pos: [i32; 3], me: (i64, i64)) -> bool {
+    pub(in crate::world) fn vox_claimed_by_other(&self, job: bool, pos: [i32; 3], me: (i64, i64)) -> bool {
         let ids = self.vox_villagers_near(pos[0] as f64, pos[1] as f64, pos[2] as f64, 64.0, 24.0);
         for id in ids {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
