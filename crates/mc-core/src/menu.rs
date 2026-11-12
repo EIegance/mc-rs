@@ -754,6 +754,92 @@ impl Menu<'_> {
         }
     }
 
+    /// VOX (`MCRS|Vox` Pick, the 1.14 click-to-fill, `MerchantMenu.tryMoveItems`): selects offer `index`, puts what is in the payment slots back into the
+    /// inventory, then moves the payments of the offer from the inventory into the payment slots (as much as the offer asks, at most a stack each).
+    /// Does nothing for an index the offer list does not have. Returns whether the payments were found in full.
+    pub fn trade_fill(&mut self, index: usize) -> bool {
+        let (primary, secondary) = match &self.menu.kind {
+            MenuKind::Trade(ctx) => match ctx.offers.get(index) {
+                Some(o) => (o.primary.copy(), o.secondary.as_ref().map(ItemStack::copy)),
+                None => return false,
+            },
+            _ => return false,
+        };
+        let start = self.menu.main_start();
+        // 1. the payment slots back into the inventory (merging into stacks first, then the empty slots)
+        for slot in 0..2 {
+            let Some(mut stack) = self.raw(slot).take() else { continue };
+            for pass in 0..2 {
+                for i in start..start + 36 {
+                    if stack.size <= 0 {
+                        break;
+                    }
+                    let target = self.raw(i);
+                    if pass == 0 {
+                        if let Some(t) = target {
+                            if Self::same_payment(t, &stack) {
+                                let room = (t.max_size() - t.size).max(0).min(stack.size);
+                                t.size += room;
+                                stack.size -= room;
+                            }
+                        }
+                    } else if target.is_none() {
+                        *target = Some(stack.copy());
+                        stack.size = 0;
+                    }
+                }
+            }
+            if stack.size > 0 {
+                // no room anywhere: it stays where it was (the offer then cannot be filled)
+                *self.raw(slot) = Some(stack);
+            }
+        }
+        if let MenuKind::Trade(ctx) = &mut self.menu.kind {
+            ctx.offer_index = index as i32;
+        }
+        // 2. the payments out of the inventory
+        let mut found = true;
+        for (slot, want) in [(0usize, Some(primary)), (1, secondary)] {
+            let Some(want) = want else { continue };
+            if self.raw(slot).is_some() {
+                found = false;
+                continue;
+            }
+            let mut need = want.size.min(want.max_size());
+            let mut put: Option<ItemStack> = None;
+            for i in start..start + 36 {
+                if need <= 0 {
+                    break;
+                }
+                if let Some(t) = self.raw(i) {
+                    if Self::same_payment(t, &want) {
+                        let take = t.size.min(need);
+                        let mut moved = t.copy();
+                        moved.size = take;
+                        match put.as_mut() {
+                            Some(p) => p.size += take,
+                            None => put = Some(moved),
+                        }
+                        t.size -= take;
+                        need -= take;
+                        if t.size <= 0 {
+                            *self.raw(i) = None;
+                        }
+                    }
+                }
+            }
+            found &= need <= 0;
+            *self.raw(slot) = put;
+        }
+        self.trade_update_offer();
+        found
+    }
+
+    /// The same item for a payment: the id, the damage of an item that has none to wear, and the tag.
+    fn same_payment(a: &ItemStack, b: &ItemStack) -> bool {
+        a.id == b.id && (a.metadata == b.metadata || crate::item::by_id(a.id).is_some_and(|p| p.max_damage > 0)) && a.nbt.is_none() == b.nbt.is_none()
+    }
+
     /// `TradeResultSlot.onItemRemoved`: the trade, if the payments still fit the offer in use.
     fn trade_result_removed(&mut self, item_id: i32) {
         // checkAchievements: item.onResult (the crafted statistic only)
@@ -2006,5 +2092,70 @@ pub fn slot_of<'a>(inv: &'a PlayerInventory, menu: &'a PlayerMenu, slot: usize) 
         inv.items[slot - m - 27].as_ref()
     } else {
         menu.lapis.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod vox_trade_fill_tests {
+    use super::*;
+    use crate::village::TradeOffer;
+
+    fn run<R>(inv: &mut PlayerInventory, menu: &mut PlayerMenu, f: impl FnOnce(&mut Menu) -> R) -> R {
+        let mut m = Menu { inv, menu, creative: false, events: Vec::new(), world: None };
+        f(&mut m)
+    }
+
+    fn trader(offers: Vec<TradeOffer>) -> PlayerMenu {
+        PlayerMenu::new(MenuKind::Trade(TradeCtx { villager: 1, offers, offer_index: 0, current: None }))
+    }
+
+    fn emerald(n: i32) -> ItemStack {
+        ItemStack::new(388, n, 0)
+    }
+
+    /// The 1.14 click-to-fill: the payment comes out of the inventory (a stack of 5 emeralds and a stack of 2) into the payment slot, and the offer's result shows.
+    #[test]
+    fn the_payment_moves_from_the_inventory_into_the_slots() {
+        let mut inv = PlayerInventory::default();
+        inv.items[0] = Some(emerald(2));
+        inv.items[4] = Some(emerald(5));
+        inv.items[5] = Some(ItemStack::new(265, 3, 0));
+        let mut menu = trader(vec![TradeOffer::new(emerald(6), Some(ItemStack::new(265, 1, 0)), ItemStack::new(276, 1, 0))]);
+        let found = run(&mut inv, &mut menu, |m| m.trade_fill(0));
+        assert!(found);
+        assert_eq!(menu.grid[0].as_ref().map(|s| (s.id, s.size)), Some((388, 6)));
+        assert_eq!(menu.grid[1].as_ref().map(|s| (s.id, s.size)), Some((265, 1)));
+        assert_eq!(menu.grid[2].as_ref().map(|s| s.id), Some(276), "the result shows");
+        let left: i32 = inv.items.iter().flatten().filter(|s| s.id == 388).map(|s| s.size).sum();
+        assert_eq!(left, 1, "7 emeralds, 6 moved");
+        assert_eq!(inv.items[5].as_ref().map(|s| s.size), Some(2));
+    }
+
+    /// A second fill for another offer first puts the payments back; what the player lacks is moved as far as it goes (and the offer then has no result).
+    #[test]
+    fn a_new_fill_returns_the_old_payment_and_a_short_one_does_not_trade() {
+        let mut inv = PlayerInventory::default();
+        inv.items[0] = Some(emerald(4));
+        let mut menu = trader(vec![TradeOffer::new(emerald(2), None, ItemStack::new(297, 1, 0)), TradeOffer::new(emerald(9), None, ItemStack::new(276, 1, 0))]);
+        assert!(run(&mut inv, &mut menu, |m| m.trade_fill(0)));
+        assert_eq!(menu.grid[0].as_ref().map(|s| s.size), Some(2));
+        let found = run(&mut inv, &mut menu, |m| m.trade_fill(1));
+        assert!(!found, "only 4 of 9");
+        assert_eq!(menu.grid[0].as_ref().map(|s| s.size), Some(4));
+        assert!(menu.grid[2].is_none());
+        let total: i32 = inv.items.iter().flatten().map(|s| s.size).sum::<i32>() + menu.grid[0].as_ref().map_or(0, |s| s.size);
+        assert_eq!(total, 4, "nothing was lost or made");
+    }
+
+    /// An offer that does not exist, an empty inventory and a menu that is not a trader's change nothing and do not panic.
+    #[test]
+    fn nonsense_picks_are_harmless() {
+        let mut inv = PlayerInventory::default();
+        let mut menu = trader(vec![TradeOffer::new(emerald(1), None, ItemStack::new(1, 1, 0))]);
+        assert!(!run(&mut inv, &mut menu, |m| m.trade_fill(5)));
+        assert!(!run(&mut inv, &mut menu, |m| m.trade_fill(0)), "no emeralds at all");
+        assert!(menu.grid[0].is_none() && menu.grid[2].is_none());
+        let mut plain = PlayerMenu::new(MenuKind::Player);
+        assert!(!run(&mut inv, &mut plain, |m| m.trade_fill(0)));
     }
 }

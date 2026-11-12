@@ -536,6 +536,7 @@ impl Remote {
                 crate::custom_disc::new_connection();
                 crate::custom_painting::new_connection();
                 crate::my_art::new_connection();
+                crate::vox_ui::new_connection();
                 mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
             },
             art_remote: false,
@@ -693,6 +694,13 @@ impl Remote {
         Ok(None)
     }
 
+    /// `MCRS|Vox`: what the trading screen and the Ledger screen asked for goes out (nothing before the server's `Hello`: the screens ask only after it).
+    fn vox_pump(&mut self) {
+        for data in crate::vox_ui::take_outbox() {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::vox_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
     /// `MCRS|Art`: the wants and upload chunks that are due go out (nothing before the server's `Hello`).
     fn art_pump(&mut self) {
         // (CUSTOM-ART discs: the Disc Lathe's upload and write, the jukeboxes' Custom Discs; `crate::custom_disc`)
@@ -830,6 +838,8 @@ impl Remote {
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
+            // (VOX: a server with the overhaul off ignores it and sends no Hello)
+            channels.push(mc_net::vox_channel::CHANNEL);
             // (CMD-SUGGEST: with Command Suggestions off at login no structured answer is asked for or sent)
             if crate::ext_options::command_suggestions() {
                 channels.push(mc_net::suggest_channel::CHANNEL);
@@ -1056,6 +1066,7 @@ impl Remote {
         self.use_age = self.use_age.saturating_add(1);
         self.pace_answer();
         self.art_pump();
+        self.vox_pump();
         self.deep_view_pump();
         let mut budget = 4000;
         let mut apply_us = 0u64;
@@ -1777,6 +1788,12 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::art_channel::CHANNEL {
                     self.art_message(p.data.as_deref());
+                }
+                if p.channel.to_string() == mc_net::vox_channel::CHANNEL {
+                    // (VOX: the Hello, the trader's Offers and Needs, the Ledger's VillageInfo; a payload that does not decode is ignored)
+                    if let Some(d) = p.data.as_deref() {
+                        crate::vox_ui::on_message(d);
+                    }
                 }
                 if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
                     self.ext_message(p.data.as_deref(), world);

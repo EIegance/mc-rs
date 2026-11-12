@@ -269,6 +269,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
         "villager" => {
             put("age", age.to_string());
             put("profession", int(d, 16).unwrap_or(0).to_string());
+            // VOX: metadata index 17 (profession, level, sleeping, angry; `vox_ext::view::pack_meta`), only from a server with the overhaul on
+            if let Some(v) = int(d, mc_core::vox_ext::view::META_INDEX as i32) {
+                put("vox", v.to_string());
+            }
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
         // PlayerEntity: synced byte 16, bit 1 hides the cape (`hidesCape`)
@@ -1662,6 +1666,12 @@ impl Entities {
                 }
             }
             return;
+        }
+        // VOX: an angry villager (a bad day, a player near) shows angry particles above its head, now and then
+        if let Entity::PathMob(m) = &r.entity {
+            if m.kind == mc_core::entity::MobKind::Villager && m.base.ticks % 20 == 0 && m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::ANGRY_NOW != 0) {
+                particles.push(ClientParticle { name: "angryVillager".into(), pos: (m.base.x, m.base.y + 1.8, m.base.z), vel: (0.0, 0.0, 0.0) });
+            }
         }
         let mut sounds: Vec<mc_core::world::client_mobs::ClientSound> = Vec::new();
         let swinging = &mut r.swinging;

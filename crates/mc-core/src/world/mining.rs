@@ -643,6 +643,8 @@ pub enum BlockUse {
     OpenDiscLathe(i32, i32, i32),
     /// CUSTOM-ART: the Easel's use: true, the player opens the easel's menu (window type 13).
     OpenEasel(i32, i32, i32),
+    /// VOX: the Ledger's use (only with the overhaul on): the player is shown the village's Ledger UI (`MCRS|Vox` VillageInfo; a client without the channel sees nothing).
+    OpenLedger(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -720,6 +722,9 @@ impl World {
     /// pots, jukeboxes and dragon eggs (the cake and the pot read the `player`: see `block_use_needs_player`).
     pub fn block_use(&mut self, x: i32, y: i32, z: i32, nid: i32, yaw: f32, player: Option<&mut PlayerEntity>) -> BlockUse {
         let id = self.get_block(x, y, z);
+        if id == i32::from(mc_backports::ids::LEDGER) && self.vox.is_some() {
+            return BlockUse::OpenLedger(x, y, z);
+        }
         if id > 0 {
             let b = crate::block::by_id(id).expect("a registered block");
             match b.class {

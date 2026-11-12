@@ -733,6 +733,8 @@ impl Net {
                     self.open_anvil(world, idx, (ax, ay, az));
                 } else if let BlockUse::OpenStonecutter(sx, sy, sz) = used {
                     self.open_stonecutter(world, idx, (sx, sy, sz));
+                } else if let BlockUse::OpenLedger(lx, ly, lz) = used {
+                    self.vox_open_ledger_block(world, idx, (lx, ly, lz));
                 } else if let BlockUse::OpenEasel(ex, ey, ez) = used {
                     self.open_easel(world, idx, (ex, ey, ez));
                 } else if let BlockUse::OpenDiscLathe(lx, ly, lz) = used {

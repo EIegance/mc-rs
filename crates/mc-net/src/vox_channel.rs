@@ -11,8 +11,9 @@
 //! | S2C | 1 Offers | `[window i8][entity i32][prof u8][level u8][count u8]{slot A, slot B, slot R, uses i16, max i16, tier u8}` |
 //! | S2C | 2 Needs | `[entity i32][prog f32][days_next u8][bad u8][n u8]{need u8, state u8, hint u8, have i16, want i16}[H u8][size_pct i16][happy_pct i16][mourn_pct u8][mourn_days u8][days_to_reroll u8][supply iron i16, diamond i16]` |
 //! | C2S | 3 Pick | `[window i8][offer u8]` (click-to-fill: the server moves the payment from the inventory into slots 0 and 1) |
-//! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
-//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: leave); the server checks the permission |
+//! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[invite_only u8][H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
+//! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: create or leave), 7 invite-only on (text `1`) or off (`0`), 8 leave (the sender stops being a member); the server checks the permission, then answers with a fresh VillageInfo |
+//! | C2S | 6 Inspect | `[entity i32]`: the Ledger UI asks for the Needs of one villager of its list (the server answers with a Needs message) |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
 
@@ -36,6 +37,7 @@ pub const KIND_NEEDS: u8 = 2;
 pub const KIND_PICK: u8 = 3;
 pub const KIND_VILLAGE_INFO: u8 = 4;
 pub const KIND_VILLAGE_EDIT: u8 = 5;
+pub const KIND_INSPECT: u8 = 6;
 
 /// The operations of a VillageEdit.
 pub const EDIT_RENAME: u8 = 0;
@@ -45,6 +47,8 @@ pub const EDIT_ADD_MEMBER: u8 = 3;
 pub const EDIT_REMOVE_MEMBER: u8 = 4;
 pub const EDIT_JOIN: u8 = 5;
 pub const EDIT_SET_KINGDOM: u8 = 6;
+pub const EDIT_INVITE_ONLY: u8 = 7;
+pub const EDIT_LEAVE: u8 = 8;
 /// `VillageInfo.role`.
 pub const ROLE_STRANGER: u8 = 0;
 pub const ROLE_MEMBER: u8 = 1;
@@ -105,6 +109,40 @@ impl WireSlot {
 
     pub fn is_empty(&self) -> bool {
         self.id < 0
+    }
+}
+
+impl WireSlot {
+    /// The slot as the vanilla slot codec writes it (`[i16 id]`, `[i8 count][i16 damage][i16 nbt len][nbt]`): the layout is the same, so a stack the
+    /// game writes with `Out.item` converts without knowing the item.
+    pub fn from_vanilla(data: &[u8]) -> Option<WireSlot> {
+        let id = i16::from_be_bytes([*data.first()?, *data.get(1)?]);
+        if id < 0 {
+            return Some(WireSlot::empty());
+        }
+        let count = *data.get(2)? as i8;
+        let damage = i16::from_be_bytes([*data.get(3)?, *data.get(4)?]);
+        let len = i16::from_be_bytes([*data.get(5)?, *data.get(6)?]);
+        let tag = if len < 0 { None } else { Some(data.get(7..7 + len as usize)?.to_vec()) };
+        Some(WireSlot { id, count, damage, tag })
+    }
+
+    /// The bytes of a vanilla slot (see [`WireSlot::from_vanilla`]).
+    pub fn to_vanilla(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.id.to_be_bytes());
+        if self.id >= 0 {
+            out.push(self.count as u8);
+            out.extend_from_slice(&self.damage.to_be_bytes());
+            match &self.tag {
+                None => out.extend_from_slice(&(-1i16).to_be_bytes()),
+                Some(t) => {
+                    out.extend_from_slice(&(t.len() as i16).to_be_bytes());
+                    out.extend_from_slice(t);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -174,6 +212,8 @@ pub enum Message {
         kings: Vec<String>,
         members: Vec<String>,
         ledger: Option<[i32; 3]>,
+        /// Only Kings add members (a stranger's Join is refused).
+        invite_only: bool,
         happiness: u8,
         population: i16,
         size_pct: i16,
@@ -184,6 +224,7 @@ pub enum Message {
         villagers: Vec<VillagerRow>,
     },
     VillageEdit { village: i32, op: u8, text: String },
+    Inspect { entity: i32 },
 }
 
 /// Why a payload was refused.
@@ -284,7 +325,7 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(*window as u8);
             out.push(*offer);
         }
-        Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
+        Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
             if kings.len() > MAX_KINGS || members.len() > MAX_MEMBERS || villagers.len() > MAX_VILLAGERS {
                 return Err(VoxError::Count);
             }
@@ -310,6 +351,7 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
                     }
                 }
             }
+            out.push(u8::from(*invite_only));
             out.push(*happiness);
             out.extend_from_slice(&population.to_be_bytes());
             out.extend_from_slice(&size_pct.to_be_bytes());
@@ -320,6 +362,10 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
                 out.extend_from_slice(&[v.prof, v.level, v.days_next, v.bad_days]);
                 out.extend_from_slice(&v.need_bits.to_be_bytes());
             }
+        }
+        Message::Inspect { entity } => {
+            out.push(KIND_INSPECT);
+            out.extend_from_slice(&entity.to_be_bytes());
         }
         Message::VillageEdit { village, op, text } => {
             out.push(KIND_VILLAGE_EDIT);
@@ -478,6 +524,7 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
                 members.push(r.string()?);
             }
             let ledger = if r.u8()? != 0 { Some([r.i32()?, r.i32()?, r.i32()?]) } else { None };
+            let invite_only = r.u8()? != 0;
             let happiness = r.u8()?;
             let population = r.i16()?;
             let size_pct = r.i16()?;
@@ -495,8 +542,9 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
                 let need_bits = u16::from_be_bytes([r.u8()?, r.u8()?]);
                 villagers.push(VillagerRow { entity, prof, level, days_next, bad_days, need_bits });
             }
-            Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
+            Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
         }
+        KIND_INSPECT => Message::Inspect { entity: r.i32()? },
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
@@ -553,6 +601,7 @@ mod tests {
                 kings: vec!["Steve".to_string()],
                 members: vec!["Alex".to_string(), "Sam".to_string()],
                 ledger: Some([-120, 64, 33]),
+                invite_only: true,
                 happiness: 72,
                 population: 23,
                 size_pct: 26,
@@ -572,6 +621,7 @@ mod tests {
                 kings: vec![],
                 members: vec![],
                 ledger: None,
+                invite_only: false,
                 happiness: 0,
                 population: 0,
                 size_pct: 0,
@@ -584,6 +634,9 @@ mod tests {
             Message::VillageEdit { village: 4, op: EDIT_ADD_MEMBER, text: "Steve".to_string() },
             Message::VillageEdit { village: 4, op: EDIT_JOIN, text: String::new() },
             Message::VillageEdit { village: 4, op: EDIT_SET_KINGDOM, text: "Westmark".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_INVITE_ONLY, text: "1".to_string() },
+            Message::VillageEdit { village: 4, op: EDIT_LEAVE, text: String::new() },
+            Message::Inspect { entity: -77 },
         ]
     }
 
@@ -594,6 +647,19 @@ mod tests {
             assert_eq!(bytes[0], VERSION);
             assert_eq!(decode(&bytes).unwrap(), m, "{m:?}");
         }
+    }
+
+    #[test]
+    fn a_slot_converts_to_and_from_the_vanilla_layout() {
+        let book = WireSlot { id: 403, count: 1, damage: 0, tag: Some(vec![31, 139, 8, 0]) };
+        for s in [WireSlot::empty(), WireSlot::new(388, 24, 0), book] {
+            let bytes = s.to_vanilla();
+            assert_eq!(WireSlot::from_vanilla(&bytes), Some(s.clone()));
+            for cut in 0..bytes.len() {
+                assert!(WireSlot::from_vanilla(&bytes[..cut]).is_none() || cut == 2 && s.id < 0, "cut {cut}");
+            }
+        }
+        assert_eq!(WireSlot::new(1, 2, 3).to_vanilla(), vec![0, 1, 2, 0, 3, 0xFF, 0xFF]);
     }
 
     #[test]

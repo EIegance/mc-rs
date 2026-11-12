@@ -94,6 +94,8 @@ mod disc_texture;
 mod custom_painting;
 mod my_art;
 mod my_art_screen;
+mod vox_ledger_screen;
+mod vox_ui;
 mod creative;
 mod credits;
 mod death;
@@ -2191,6 +2193,11 @@ impl App {
         if my_art::take_open_request() && self.game.is_some() {
             self.set_grab(false);
             self.handle(Action::Open(Box::new(my_art_screen::MyArtScreen::new())), event_loop);
+        }
+        // VOX: a VillageInfo (the Ledger block, the Consul) opens the Ledger screen; an open one reads the refreshed data itself
+        if vox_ui::take_open_ledger() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxLedgerScreen") {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(vox_ledger_screen::VoxLedgerScreen::new())), event_loop);
         }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {

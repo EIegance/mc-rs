@@ -29,6 +29,7 @@ mod village_blocks;
 mod villagers;
 pub mod vox;
 mod trade;
+pub mod vox_view;
 mod tick;
 mod light_engine;
 mod relight_ext;
