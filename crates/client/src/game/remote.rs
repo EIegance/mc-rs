@@ -2005,6 +2005,13 @@ impl Game {
         r.net.entities.own_box = Some(b.base.shape);
         if tick_riding(r, w, b, keys, self.yaw, self.pitch) {
             self.pos = (b.base.x, b.base.y, b.base.z);
+            // (the rest of the player's tick is the vehicle's to move: what still counts is the item in use and the portal / nausea timer)
+            swap_inventory(&self.player, b);
+            self.walk.rider_tick(w, b);
+            if let Some((slot, _)) = r.use_state {
+                r.use_state = b.item_in_use.map(|_| (slot, b.item_use_timer));
+            }
+            swap_inventory(&self.player, b);
             return;
         }
         // (DESYNC-2) the world below y 0 / above 256 is not there yet: no gravity, no walking, no movement packet until it is

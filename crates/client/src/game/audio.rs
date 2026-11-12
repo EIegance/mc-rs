@@ -355,6 +355,36 @@ mod tests {
         (w, b, mc_core::world::WalkClient::default())
     }
 
+    /// PARITY-CLIENT 4: a rider still counts the item in use (the bites, the bow's pull) and the nausea / portal timer; the tick of a player
+    /// that rides is `rider_tick`, with the same bites as the walk tick.
+    #[test]
+    fn a_rider_counts_the_item_in_use_and_the_nausea_timer() {
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(322, 2, 0), 32);
+        let mut eats = Vec::new();
+        for tick in 0..40 {
+            walk.rider_tick(&mut w, &mut b);
+            for s in heard_names(&mut w) {
+                assert_eq!(s.0, "random.eat");
+                eats.push(tick);
+            }
+        }
+        assert_eq!(eats, vec![8, 12, 16, 20, 24, 28, 32, 36]);
+        assert_eq!(b.item_use_timer, 32 - 40);
+        // a bow: the timer runs
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(261, 1, 0), 72000);
+        for _ in 0..20 {
+            walk.rider_tick(&mut w, &mut b);
+        }
+        assert_eq!(b.item_use_timer, 72000 - 20);
+        // nausea of more than 60 ticks raises the overlay by 0.006666667 a tick, else it falls
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(261, 1, 0), 72000);
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(9, 200, 0));
+        for _ in 0..10 {
+            walk.rider_tick(&mut w, &mut b);
+        }
+        assert!(walk.portal_time > 0.06 && walk.portal_time < 0.07, "{}", walk.portal_time);
+    }
+
     #[test]
     fn an_item_in_use_bites_every_fourth_tick_from_25_and_never_finishes_on_the_client() {
         let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(322, 2, 0), 32);

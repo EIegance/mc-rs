@@ -217,12 +217,9 @@ impl World {
         }
     }
 
-    /// The first part of [`World::player_tick_player`]: `PlayerEntity.tick` up to and including the movement `LivingEntity.tick`
-    /// makes (`mobTick`'s travel). A player that touched an end portal block in it has `end_portal_hit` set: the server then
-    /// changes its dimension, and the rest of the tick ([`World::player_tick_rest`]) runs in the destination. Returns where the
-    /// player stood before the movement.
-    pub fn player_tick_first(&mut self, p: &mut PlayerEntity, input: Option<&super::WalkInput>) -> (f64, f64, f64) {
-        // PlayerEntity.tick: the item in use (the selected stack is still it: the slot and the item)
+    /// `PlayerEntity.tick`'s item in use (the selected stack is still it: the slot and the item): the bites of food and drink, the timer.
+    /// A rider runs it as well (the Rust client's riding tick does not run the rest of the player tick).
+    pub fn player_tick_item_use(&mut self, p: &mut PlayerEntity) {
         if let Some(slot) = p.item_in_use {
             let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
             if same {
@@ -239,6 +236,14 @@ impl World {
                 Self::player_clear_item_in_use(p);
             }
         }
+    }
+
+    /// The first part of [`World::player_tick_player`]: `PlayerEntity.tick` up to and including the movement `LivingEntity.tick`
+    /// makes (`mobTick`'s travel). A player that touched an end portal block in it has `end_portal_hit` set: the server then
+    /// changes its dimension, and the rest of the tick ([`World::player_tick_rest`]) runs in the destination. Returns where the
+    /// player stood before the movement.
+    pub fn player_tick_first(&mut self, p: &mut PlayerEntity, input: Option<&super::WalkInput>) -> (f64, f64, f64) {
+        self.player_tick_item_use(p);
         if p.xp_cooldown > 0 {
             p.xp_cooldown -= 1;
         }

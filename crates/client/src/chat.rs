@@ -728,10 +728,22 @@ impl Screen for ChatScreen {
     }
 }
 
+/// `Minecraft.tick`: the chat key and the command key open the chat only when `chatVisibility != 2` (Hidden).
+pub fn key_opens(chat_visibility: i32) -> bool {
+    chat_visibility != 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::font::split_text;
+
+    /// PARITY-CLIENT 8: with the chat Hidden, T and / open nothing.
+    #[test]
+    fn hidden_chat_is_not_opened_by_its_keys() {
+        assert!(key_opens(0) && key_opens(1));
+        assert!(!key_opens(2));
+    }
 
     fn w(c: char) -> i32 {
         if c == ' ' {

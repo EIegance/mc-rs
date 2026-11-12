@@ -603,6 +603,8 @@ pub struct Game {
     zoom: crate::zoom::ZoomState,
     /// EXT-ZOOM2: when `set_zoom` last ran (the glide's real-time step).
     zoom_clock: Option<std::time::Instant>,
+    /// F8, the cinematic camera (`GameRenderer`'s mouse smoothing).
+    smooth: crate::smooth_camera::SmoothCamera,
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
     /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
@@ -967,6 +969,7 @@ impl Game {
             sneaking: false,
             zoom: crate::zoom::ZoomState::default(),
             zoom_clock: None,
+            smooth: Default::default(),
             orbit: None,
             orbit_saved_perspective: 0,
             orbit_dimension: 0,
@@ -1196,11 +1199,32 @@ impl Game {
             o.mouse(mx * 0.15, -my * inv * 0.15, ctx.mouse_middle);
             return;
         }
-        third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
+        // F8 (`options.smoothCamera`): the motion waits for the tick's smoothing, the frame turns the camera (`smooth_look_frame`)
+        if ctx.options.smooth_camera {
+            self.smooth.add(mx, my);
+            return;
+        }
+        self.turn_camera(mx, my * inv);
+    }
+
+    /// `Entity.updateLocalPlayerCamera(dx, dy)` of the camera's player and of its body.
+    fn turn_camera(&mut self, mx: f32, my: f32) {
+        third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my);
         // (the same entity: the body's own fields, which the model of the third person views reads)
         if let Some(b) = self.body.as_mut() {
-            third_person::update_local_player_camera(&mut b.base.yaw, &mut b.living.pitch, &mut b.living.last_yaw, &mut b.living.last_pitch, mx, my * inv);
+            third_person::update_local_player_camera(&mut b.base.yaw, &mut b.living.pitch, &mut b.living.last_yaw, &mut b.living.last_pitch, mx, my);
         }
+    }
+
+    /// `GameRenderer.updateCameraAndRender` with the cinematic camera on: each frame the camera turns by the tick's smoothed motion times the
+    /// part of the tick since the last frame (also when the mouse did not move).
+    pub fn smooth_look_frame(&mut self, ctx: &Ctx, partial: f32) {
+        if !ctx.options.smooth_camera || self.orbit.is_some() {
+            return;
+        }
+        let (dx, dy) = self.smooth.frame(partial);
+        let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
+        self.turn_camera(dx, dy * inv);
     }
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
@@ -1357,6 +1381,11 @@ impl Game {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        // F8: the totals of the tick are smoothed (`GameRenderer.tick`)
+        if ctx.options.smooth_camera && !paused {
+            let f = ctx.options.sensitivity * 0.6 + 0.2;
+            self.smooth.tick(f * f * f * 8.0);
+        }
         self.tick_inner(ctx, playing, paused);
         // (SNDAUDIT: the `[snd]` lines of the sound engine are stamped with the ticks completed so far, as `SoundLog.java` stamps them)
         crate::sound::with(|e| e.trace_tick += 1);
