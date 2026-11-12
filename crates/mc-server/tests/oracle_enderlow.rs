@@ -11,10 +11,7 @@ use mc_core::entity::Entity;
 /// One row of the enderman trace: tick, x, y, z, yaw, angry, has a target, and the two distances to the player.
 type TraceRow = (i32, f64, f64, f64, f32, bool, bool, f64, f64);
 
-// (ignored until the golden is captured: `/capture worldenderlow`, then remove this line. The golden was never promoted into oracle/golden, so the test
-// cannot run on any VM; the coordinator captures it before the parity gate.)
 #[test]
-#[ignore = "needs oracle/golden/worldenderlow.golden: capture it with /capture worldenderlow, then drop this ignore"]
 fn enderman_in_front_of_a_low_tunnel_matches_oracle() {
     let mut run = start("worldenderlow.golden");
     run.server.world.spawn_animals = true;
