@@ -9,40 +9,23 @@
 #   fallback  what the game uses when the file is absent: tint:<colour>:<vanilla sprite>, sprite:<vanilla sprite>, sound:<1.6.4 key>, none
 #   setting   the registry key (crates/mc-settings) that needs the file
 # The files are Mojang's: they are fetched by the tool into vendor-private/ (never committed) and only personal packages ship them.
-# stained glass and panes (BP-11): the user's own textures (vendor-private/textures/Stained Glass/), 16 colours (light grey is `silver`, the user's `light_gray`);
-# `_opaque` is the Fast-graphics glass (drawn in the solid pass, like the opaque leaves)
+# stained glass and panes (BP-11): the user's own textures (vendor-private/textures/Stained Glass/), 16 colours (light grey is `silver`, the user's `light_gray`); the `_opaque` and tinted glass files are not used
 textures/blocks/bp_glass_white.png	user	user	Stained Glass/white_stained_glass.png	-	tint:white:glass	bp_stained_glass
-textures/blocks/bp_glass_white_opaque.png	user	user	Stained Glass/white_stained_glass_opaque.png	-	tint:white:glass	bp_stained_glass
 textures/blocks/bp_glass_orange.png	user	user	Stained Glass/orange_stained_glass.png	-	tint:orange:glass	bp_stained_glass
-textures/blocks/bp_glass_orange_opaque.png	user	user	Stained Glass/orange_stained_glass_opaque.png	-	tint:orange:glass	bp_stained_glass
 textures/blocks/bp_glass_magenta.png	user	user	Stained Glass/magenta_stained_glass.png	-	tint:magenta:glass	bp_stained_glass
-textures/blocks/bp_glass_magenta_opaque.png	user	user	Stained Glass/magenta_stained_glass_opaque.png	-	tint:magenta:glass	bp_stained_glass
 textures/blocks/bp_glass_light_blue.png	user	user	Stained Glass/light_blue_stained_glass.png	-	tint:light_blue:glass	bp_stained_glass
-textures/blocks/bp_glass_light_blue_opaque.png	user	user	Stained Glass/light_blue_stained_glass_opaque.png	-	tint:light_blue:glass	bp_stained_glass
 textures/blocks/bp_glass_yellow.png	user	user	Stained Glass/yellow_stained_glass.png	-	tint:yellow:glass	bp_stained_glass
-textures/blocks/bp_glass_yellow_opaque.png	user	user	Stained Glass/yellow_stained_glass_opaque.png	-	tint:yellow:glass	bp_stained_glass
 textures/blocks/bp_glass_lime.png	user	user	Stained Glass/lime_stained_glass.png	-	tint:lime:glass	bp_stained_glass
-textures/blocks/bp_glass_lime_opaque.png	user	user	Stained Glass/lime_stained_glass_opaque.png	-	tint:lime:glass	bp_stained_glass
 textures/blocks/bp_glass_pink.png	user	user	Stained Glass/pink_stained_glass.png	-	tint:pink:glass	bp_stained_glass
-textures/blocks/bp_glass_pink_opaque.png	user	user	Stained Glass/pink_stained_glass_opaque.png	-	tint:pink:glass	bp_stained_glass
 textures/blocks/bp_glass_gray.png	user	user	Stained Glass/gray_stained_glass.png	-	tint:gray:glass	bp_stained_glass
-textures/blocks/bp_glass_gray_opaque.png	user	user	Stained Glass/gray_stained_glass_opaque.png	-	tint:gray:glass	bp_stained_glass
 textures/blocks/bp_glass_silver.png	user	user	Stained Glass/light_gray_stained_glass.png	-	tint:silver:glass	bp_stained_glass
-textures/blocks/bp_glass_silver_opaque.png	user	user	Stained Glass/light_gray_stained_glass_opaque.png	-	tint:silver:glass	bp_stained_glass
 textures/blocks/bp_glass_cyan.png	user	user	Stained Glass/cyan_stained_glass.png	-	tint:cyan:glass	bp_stained_glass
-textures/blocks/bp_glass_cyan_opaque.png	user	user	Stained Glass/cyan_stained_glass_opaque.png	-	tint:cyan:glass	bp_stained_glass
 textures/blocks/bp_glass_purple.png	user	user	Stained Glass/purple_stained_glass.png	-	tint:purple:glass	bp_stained_glass
-textures/blocks/bp_glass_purple_opaque.png	user	user	Stained Glass/purple_stained_glass_opaque.png	-	tint:purple:glass	bp_stained_glass
 textures/blocks/bp_glass_blue.png	user	user	Stained Glass/blue_stained_glass.png	-	tint:blue:glass	bp_stained_glass
-textures/blocks/bp_glass_blue_opaque.png	user	user	Stained Glass/blue_stained_glass_opaque.png	-	tint:blue:glass	bp_stained_glass
 textures/blocks/bp_glass_brown.png	user	user	Stained Glass/brown_stained_glass.png	-	tint:brown:glass	bp_stained_glass
-textures/blocks/bp_glass_brown_opaque.png	user	user	Stained Glass/brown_stained_glass_opaque.png	-	tint:brown:glass	bp_stained_glass
 textures/blocks/bp_glass_green.png	user	user	Stained Glass/green_stained_glass.png	-	tint:green:glass	bp_stained_glass
-textures/blocks/bp_glass_green_opaque.png	user	user	Stained Glass/green_stained_glass_opaque.png	-	tint:green:glass	bp_stained_glass
 textures/blocks/bp_glass_red.png	user	user	Stained Glass/red_stained_glass.png	-	tint:red:glass	bp_stained_glass
-textures/blocks/bp_glass_red_opaque.png	user	user	Stained Glass/red_stained_glass_opaque.png	-	tint:red:glass	bp_stained_glass
 textures/blocks/bp_glass_black.png	user	user	Stained Glass/black_stained_glass.png	-	tint:black:glass	bp_stained_glass
-textures/blocks/bp_glass_black_opaque.png	user	user	Stained Glass/black_stained_glass_opaque.png	-	tint:black:glass	bp_stained_glass
 textures/blocks/bp_glass_pane_top_white.png	user	user	Stained Glass/white_stained_glass_pane_top.png	-	tint:white:glass_pane_top	bp_stained_glass
 textures/blocks/bp_glass_pane_top_orange.png	user	user	Stained Glass/orange_stained_glass_pane_top.png	-	tint:orange:glass_pane_top	bp_stained_glass
 textures/blocks/bp_glass_pane_top_magenta.png	user	user	Stained Glass/magenta_stained_glass_pane_top.png	-	tint:magenta:glass_pane_top	bp_stained_glass

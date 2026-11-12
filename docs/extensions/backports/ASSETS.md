@@ -27,9 +27,8 @@ python -I tools/scripts/backport_assets.py --find 1.21.7 witch   # look up a pat
   `tint:<colour>:<sprite>`, `sprite:<name>`, `sound:<1.6.4 key>` or `none`. A sha1 mismatch is refused and nothing is written.
 - `user` source (2026-11-11): the user's own textures, kept in `vendor-private/textures/` (never committed; a copy of `.gib/Textures/`: `sponge.png`,
   `wet_sponge.png`, `Stained Glass/<colour>_stained_glass{,_opaque,_pane_top}.png`). `version` is `user`, the sha1 stays `-` (the user edits them) and the tool
-  re-copies a file whose source changed. They replace the 1.12.2 glass, pane tops and wet sponge, and add the dry sponge (`bp_sponge.png`) and the 16 `_opaque`
-  glasses, which Fast graphics draw for stained glass in the solid pass (all 16 must be there; panes and Fancy graphics keep the translucent textures).
-  `tinted_glass*.png` has no block in the game yet and no row.
+  re-copies a file whose source changed. They replace the 1.12.2 glass, pane tops and wet sponge, and add the dry sponge (`bp_sponge.png`).
+  The `_opaque` glass files are not used (user 2026-11-11: not for Fast graphics, ignore them) and `tinted_glass*.png` has no block yet: neither has a row.
 - Versions used: 1.12.2 (glass and panes, wet sponge, inverted detector top: the art that matches 1.6.4), 1.13.2 (the observer, user 2026-10-29), 1.21.7 (wither rose, the
   stonecutter menu, all sounds), bedrock-samples `v1.26.60.5` (stonecutter blocks). No lead knot texture: the old knot stays (user answer 10).
 

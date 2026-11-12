@@ -275,7 +275,7 @@ mod tests {
         for k in ["bp_stained_glass", "bp_sponge", "bp_observer", "bp_inverted_detector", "bp_wither_rose", "bp_stonecutter", "bp_ender_chest_sound", "bp_witch_sounds", "bp_fishing", "bp_leads"] {
             assert!(keys.contains(k), "{k} has no asset rows");
         }
-        assert_eq!(entries_for("bp_stained_glass").count(), 48, "16 colours of glass, of pane tops and of the Fast-graphics opaque glass");
+        assert_eq!(entries_for("bp_stained_glass").count(), 32, "16 colours of glass and of pane tops");
         assert!(entries_for("bp_stained_glass").chain(entries_for("bp_sponge")).filter(|e| e.dest.ends_with(".png")).all(|e| e.source == Source::User), "the glass and the sponge are the user's own textures");
         assert_eq!(entries_for("bp_witch_sounds").count(), 11);
         assert_eq!(entries_for("bp_ender_chest_sound").count(), 2);

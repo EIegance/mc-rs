@@ -1223,12 +1223,6 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
-        // `bp_stained_glass` on Fast graphics: the opaque glass of the user's textures (the chunk compile has put the block in the solid pass)
-        if id == 201 && crate::backport::opaque_glass(self.fancy) {
-            if let Some(s) = self.atlas.try_sprite(crate::backport_blocks::glass_opaque_sprite(meta)) {
-                return s;
-            }
-        }
         // (SOD-23: the table entry's sprite is looked up once per atlas: `Atlas::table_sprite` gives what `sprite(name)` of `BlockRender::sprite` gives)
         match info(id) {
             Some(b) => self.atlas.table_sprite(b.sprite_index(face, meta)),
@@ -1252,10 +1246,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
-        if (id == 20 || (id == 201 && mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass) && !crate::backport::opaque_glass(self.fancy)))
-            && self.ctm >= crate::ctm::CtmLevel::Glass
-            && self.forced_sprite.is_none()
-        {
+        if (id == 20 || (id == 201 && mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass))) && self.ctm >= crate::ctm::CtmLevel::Glass && self.forced_sprite.is_none() {
             // EXT-CTM: the glass block's face with its border dropped where glass continues
             return self.ctm_glass_face(self.sprite(id, face, meta), id, x, y, z, face);
         }

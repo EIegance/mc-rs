@@ -82,7 +82,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(len({e.dest for e in entries}), len(entries))
         self.assertTrue(all(e.sha1 and len(e.sha1) == 40 for e in entries if e.source != "user"), "run backport_assets.py --pin")
         self.assertTrue(all(not e.sha1 and e.version == "user" for e in entries if e.source == "user"), "the user's own files are never pinned")
-        self.assertGreaterEqual(sum(e.source == "user" for e in entries), 50)
+        self.assertGreaterEqual(sum(e.source == "user" for e in entries), 34)
         self.assertTrue({"1.12.2", "1.21.7"} <= {e.version for e in entries})
         self.assertTrue(all(ba.safe_rel(e.dest) and ba.safe_rel(e.path) for e in entries))
 

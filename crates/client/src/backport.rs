@@ -87,7 +87,6 @@ pub const DRY_SPONGE_SPRITE: &str = "bp_sponge";
 static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 static WET_SPRITE_IN_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DRY_SPRITE_IN_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static OPAQUE_GLASS_IN_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Remembers the backports' folder ([`find_root`]) for the atlas, which is stitched when the game starts.
 pub fn set_root(root: Option<PathBuf>) {
@@ -104,7 +103,6 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
     let mut out = Vec::new();
     WET_SPRITE_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
     DRY_SPRITE_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
-    OPAQUE_GLASS_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
     let (b, root) = (current(), root());
     let Some(root) = root else { return out };
     if b.is(Feature::Sponge) {
@@ -118,14 +116,7 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
         }
     }
     out.extend(block_texture_sprites(b, &root));
-    // (Fast graphics draw stained glass opaque, but only when every colour's opaque file is there: one missing keeps the translucent glass)
-    OPAQUE_GLASS_IN_ATLAS.store(opaque_glass_complete(&out), std::sync::atomic::Ordering::Relaxed);
     out
-}
-
-/// Whether the stitched sprites hold the opaque glass of all 16 colours.
-fn opaque_glass_complete(sprites: &[(String, crate::atlas::LoadedSprite)]) -> bool {
-    (0..16).all(|m| sprites.iter().any(|(n, _)| n == crate::backport_blocks::glass_opaque_sprite(m)))
 }
 
 /// The switches whose blocks draw with textures of the manifest (`textures/blocks/bp_*.png`): each file is stitched into the atlas while its switch is on.
@@ -163,12 +154,6 @@ pub fn read(dest: &str) -> Option<Vec<u8>> {
 /// Whether the user's dry sponge sprite is in the atlas that was stitched last (`bp_sponge` on and the file there).
 pub fn dry_sprite_in_atlas() -> bool {
     DRY_SPRITE_IN_ATLAS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether Fast graphics (`fancy` false) draw stained glass opaque: the switch was on and all 16 `_opaque` files were stitched into the atlas that was
-/// stitched last. The chunk compile moves the glass block (201) to the solid pass and the renderer gives it the opaque sprite; panes stay as they are.
-pub fn opaque_glass(fancy: bool) -> bool {
-    !fancy && OPAQUE_GLASS_IN_ATLAS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the wet sponge's own sprite is in the atlas that was stitched last.
@@ -382,27 +367,6 @@ mod tests {
         // a file that is not a square image is left out
         std::fs::write(dir.path().join("textures/blocks/bp_daylight_detector_inverted_top.png"), b"not a png").unwrap();
         assert!(block_texture_sprites(on, dir.path()).is_empty());
-    }
-
-    #[test]
-    fn the_opaque_glass_of_fast_graphics_needs_the_switch_and_all_16_files_and_never_touches_fancy() {
-        let on = Backports::none().with(Feature::StainedGlass, true);
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("textures/blocks")).unwrap();
-        assert!(!opaque_glass_complete(&block_texture_sprites(on, dir.path())), "no files: the translucent glass stays");
-        for m in 0..15 {
-            let n = crate::backport_blocks::glass_opaque_sprite(m);
-            std::fs::write(dir.path().join(format!("textures/blocks/{n}.png")), png_bytes(16, 0xFF123456)).unwrap();
-        }
-        assert!(!opaque_glass_complete(&block_texture_sprites(on, dir.path())), "15 of 16 files are not enough");
-        let n = crate::backport_blocks::glass_opaque_sprite(15);
-        std::fs::write(dir.path().join(format!("textures/blocks/{n}.png")), png_bytes(16, 0xFF123456)).unwrap();
-        let s = block_texture_sprites(on, dir.path());
-        assert!(opaque_glass_complete(&s));
-        assert_eq!(s.len(), 16, "only the opaque files are there");
-        assert!(!opaque_glass_complete(&block_texture_sprites(Backports::none(), dir.path())), "the switch off stitches nothing");
-        // (the flag is set by `block_sprites` only; here it is false: Fancy and Fast both draw the translucent glass)
-        assert!(!opaque_glass(true) && !opaque_glass(false));
     }
 
     #[test]
