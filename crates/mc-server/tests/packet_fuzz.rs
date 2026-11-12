@@ -166,12 +166,16 @@ fn rand_nbt(rng: &mut StdRng, depth: u32) -> Nbt {
         4 => Nbt::Float(fpick32(rng, 0.0)),
         5 => Nbt::Double(fpick(rng, 0.0)),
         6 => Nbt::ByteArray((0..rng.gen_range(0..40)).map(|_| rng.gen()).collect()),
-        7 => Nbt::String(rand_string(rng, if rng.gen_bool(0.1) { 3000 } else { 40 })),
+        7 => {
+            let max = if rng.gen_bool(0.1) { 3000 } else { 40 };
+            Nbt::String(rand_string(rng, max))
+        }
         8 => Nbt::IntArray((0..rng.gen_range(0..40)).map(|_| ipick(rng, 0)).collect()),
         9 => {
             let mut l = NbtList::new();
             let kind = rng.gen_range(0..4);
-            for _ in 0..rng.gen_range(0..if rng.gen_bool(0.1) { 600 } else { 5 }) {
+            let count = if rng.gen_bool(0.1) { 600 } else { 5 };
+            for _ in 0..rng.gen_range(0..count) {
                 l.add(match kind {
                     0 => Nbt::Int(ipick(rng, 0)),
                     1 => Nbt::String(rand_string(rng, 30)),
