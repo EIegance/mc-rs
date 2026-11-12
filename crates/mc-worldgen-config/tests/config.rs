@@ -457,3 +457,11 @@ fn decimal_fields_print_whole_values_as_integers() {
     let paths: Vec<_> = validate(&g).into_iter().map(|i| i.path).collect();
     assert_eq!(paths, ["layers.biome_table[0][1]", "carvers.caves.rarity"]);
 }
+
+#[test]
+fn an_unknown_biome_id_has_the_plains_decorator_instead_of_a_panic() {
+    let g = GenConfig::default();
+    for id in [23, 255, -1] {
+        assert_eq!(g.decorator(id), g.decorator(1), "biome {id}");
+    }
+}

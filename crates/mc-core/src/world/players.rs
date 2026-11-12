@@ -591,7 +591,7 @@ impl World {
             p.starvation_timer += 1;
             if p.starvation_timer >= 80 {
                 // heal(1), addExhaustion(3)
-                p.living.set_health((p.living.health + 1.0f32).clamp(0.0, p.living.max_health));
+                p.living.set_health(crate::math_helper::clamp_f(p.living.health + 1.0f32, 0.0, p.living.max_health));
                 p.exhaustion = (p.exhaustion + 3.0f32).min(40.0f32);
                 p.starvation_timer = 0;
             }

@@ -91,3 +91,17 @@ fn an_unknown_biome_id_has_the_plains_creature_list() {
         assert_eq!(crate::populate::creature_entries(id), crate::populate::creature_entries(1), "biome {id}");
     }
 }
+
+#[test]
+fn healing_with_a_nan_max_health_does_not_panic_and_keeps_java_semantics() {
+    // `MathHelper.clamp(v, 0, NaN)` returns v (both comparisons are false); Rust's `f32::clamp` panics on a NaN bound
+    let w = World::new(true);
+    let mut l = crate::entity::LivingBase::new(10.0, 0.0, 0.01, 0.5, w.entity_randoms);
+    l.max_health = f32::NAN;
+    World::living_heal(&mut l, 1.0);
+    assert_eq!(l.health, 11.0);
+    // and with a finite maximum it still caps
+    l.max_health = 12.0;
+    World::living_heal(&mut l, 5.0);
+    assert_eq!(l.health, 12.0);
+}
