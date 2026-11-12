@@ -43,12 +43,13 @@ def survey(a, preset, seed):
     return out.stdout
 
 
-def properties(port, seed, preset, tall):
+def properties(port, seed, preset, tall, vd):
     return (
         "online-mode=false\nserver-ip=127.0.0.1\nserver-port={port}\nlevel-name=world\nlevel-seed={seed}\nlevel-type=DEFAULT\n"
         "generate-structures=true\ngamemode=1\nforce-gamemode=true\nspawn-monsters=false\nspawn-animals=false\nspawn-protection=0\nallow-flight=true\n"
-        "max-players=2\nenable-query=false\nenable-rcon=false\nview-distance=12\nworldgen=true\nworldgen-preset={preset}\nworldgen-height={height}\n"
-    ).format(port=port, seed=seed, preset=preset, height="tall" if tall else "vanilla")
+        "max-players=2\nenable-query=false\nenable-rcon=false\nview-distance={vd}\nextended-view-distance=true\nworldgen=true\n"
+        "worldgen-preset={preset}\nworldgen-height={height}\n"
+    ).format(port=port, seed=seed, preset=preset, height="tall" if tall else "vanilla", vd=vd)
 
 
 def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
@@ -59,8 +60,9 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
     for d in (world, files, game):
         d.mkdir(parents=True)
     port = free_port()
-    (files / "server.properties").write_text(properties(port, seed, preset, tall), encoding="utf-8")
-    jar = s.GAME / "client.jar"
+    (files / "server.properties").write_text(properties(port, seed, preset, tall, a.render_distance), encoding="utf-8")
+    # (a worktree has no vendor-private: the main checkout's jar)
+    jar = next(p for p in (s.GAME / "client.jar", Path("U:/Minecraft Rewrite/vendor-private/1.6.4/client.jar")) if p.is_file())
     shot = Path(a.out) / f"{name}.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     (game / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.render_distance}\nclient_relight=off\nterrain_path=native\n", encoding="utf-8")
@@ -70,7 +72,7 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
     server_cmd = [str(Path(a.bin) / "mc_serve.exe"), "--world", str(world), "--files", str(files), "--port", str(port), "--host", "127.0.0.1", "--op", "Shot", "--jar", str(jar)]
     client_cmd = [str(Path(a.bin) / "mc-client.exe"), "--jar", str(jar), "--gameDir", str(game), "--username", "Shot", "--connect", f"127.0.0.1:{port}",
                   "--graphics", str(game / "rust-graphics.txt"), "--no-tips", "--width", str(a.width), "--height", str(a.height)]
-    env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_SHOT_AGES=f"{SETTLE + a.warm + 40}:{shot}", MC_GFX_RENDERER="vulkan")
+    env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_SHOT_AGES=f"{SETTLE + a.warm + 40}:{shot}", MC_GFX_RENDERER="vulkan", MC_HIDE_GUI="1")
     slog, clog = Path(a.out) / f"{name}.server.log", Path(a.out) / f"{name}.client.log"
     server = client = None
     try:
@@ -89,6 +91,15 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
                 return False
             with open(clog, "w", encoding="utf-8") as cf:
                 client = bgproc.popen_background(client_cmd, cwd=game, env=env, stdout=cf, stderr=subprocess.STDOUT)
+                # once the player is in, the server puts them at the eye (the bench pins the client there too, so the two agree)
+                t1 = time.time()
+                while time.time() - t1 < a.timeout and client.poll() is None:
+                    if "logged in" in slog.read_text(encoding="utf-8", errors="replace"):
+                        time.sleep(2)
+                        server.stdin.write(f"tp Shot {x} {y} {z}\n".encode())
+                        server.stdin.flush()
+                        break
+                    time.sleep(1)
                 client.wait(timeout=a.timeout)
     except subprocess.TimeoutExpired:
         print(name, "client timed out", flush=True)

@@ -15,7 +15,7 @@ use crate::custom_trees::{BlockState, CustomTree, TreeBase};
 use crate::decoration::{DensityNoise, FeatureKind, TreeKind};
 use crate::formations::{Formation, FormationFilter, FormationKind, FormationMaterial};
 use crate::layers::{CurveSource, LayerBlend, LayerKind, NoiseShape, TerrainLayer};
-use crate::regions::{RegionAllow, RegionDef, RegionInterior, RingBand, RiverMode, Wobble};
+use crate::regions::{BiomeRivers, RegionAllow, RegionDef, RegionInterior, RingBand, RiverMode, Wobble};
 use crate::shaping::{NoiseTerm, RuleNoise, SurfaceRule, Terraces};
 use crate::surface2::{Strata, StrataBand};
 use crate::types::{BandRule, BiomeKind, Climate, GenConfig, SpawnEntry};
@@ -138,7 +138,7 @@ fn boulders(name: &str, block: i32, spacing: u32, chance: f32, biome: i32) -> Fo
 fn meadow(g: &mut GenConfig, id: i32, name: &str, title: &str, temperature: f32, grass: u32, foliage: u32, crest: f32, trough_scale: f32, k: f32) {
     let sea = g.terrain.sea_level as f32;
     let mut b = biome(id, name, title, BiomeKind::StoneBeach, temperature, 0.7, 2, 3, grass, foliage);
-    b.base_height = Some(0.18);
+    b.base_height = Some(0.24);
     b.height_variation = Some(0.06);
     blend(&mut b, 48);
     let mut knolls = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 90.0, octaves: 2, amplitude: 5.0 * k.min(1.4), warp: 20.0 }, "Knolls");
@@ -146,7 +146,7 @@ fn meadow(g: &mut GenConfig, id: i32, name: &str, title: &str, temperature: f32,
     // benches only on the low, gentle ground of the belt: steps on a steep slope look cut, on gentle ground like moraines
     let mut benches = layer(LayerKind::Terraces(Terraces { step: 5.0, smoothness: 0.55 }), "Benches");
     benches.masks = vec![height_mask(0.0, sea + 0.16 * crest, 0.08 * crest)];
-    b.layers = vec![dome(crest), troughs(0.12 * crest, trough_scale, 0.9), knolls, benches];
+    b.layers = vec![dome(crest), troughs(0.07 * crest, trough_scale, 0.8), knolls, benches];
     let mut rock = SurfaceRule::new(1, 1);
     rock.min_slope = Some(1.3);
     let mut scree = SurfaceRule::new(13, 13);
@@ -191,11 +191,16 @@ fn region(name: &str, rings: Vec<RingBand>, m: &Massif, spacing: u32, chance: f6
     r.wobble = Wobble { scale: 448.0, amount: 0.22 };
     r.edge = 128;
     r.allow = RegionAllow { land_fraction_min: 0.6, climate, not_within };
-    // the valleys: rivers run through every belt and the ground lowers gradually round them (a wide valley with banks, never a slot)
-    r.rivers = RiverMode::Valley;
-    r.river_width = Some(if m.crest > 200.0 { 300.0 } else { 220.0 });
-    r.river_depth = Some(6.0);
     r
+}
+
+/// The rivers of a massif: the vanilla river web is dense (a river every 100-200 blocks), and a valley round each would flatten the whole
+/// massif (seen in the Studio: the dome vanished under the valleys). So the peaks and the belt round them keep the rivers out (the glacial
+/// troughs are their valleys) and only the meadow belt has rivers, in wide gradual valleys that lead to the foot of the mountains.
+fn rivers(g: &mut GenConfig, peaks: i32, belt: i32, meadow: i32) {
+    g.layers.biome_rivers.push(BiomeRivers { biome: peaks, rivers: RiverMode::Avoid, width: None, depth: None });
+    g.layers.biome_rivers.push(BiomeRivers { biome: belt, rivers: RiverMode::Avoid, width: None, depth: None });
+    g.layers.biome_rivers.push(BiomeRivers { biome: meadow, rivers: RiverMode::Valley, width: Some(160.0), depth: Some(4.0) });
 }
 
 /// Jagged Peaks: the cold massif. Adds the region and its four biomes; returns `[peaks, slopes, meadow, snowfield]`.
@@ -259,6 +264,7 @@ pub fn add_jagged(g: &mut GenConfig, ids: &mut Ids, tall: bool, not_within: u32)
 
     let rings = vec![RingBand { biome: peaks, from: 0.0, to: 0.4 }, RingBand { biome: slopes, from: 0.4, to: 0.72 }, RingBand { biome: meadow_id, from: 0.72, to: 1.0 }];
     g.layers.regions.push(region("Jagged Peaks", rings, &m, 3072, 0.6, Climate::Any, not_within));
+    rivers(g, peaks, slopes, meadow_id);
     g.terrain.max_height = if tall { 512 } else { g.terrain.max_height.max(256) };
     [peaks, slopes, meadow_id, snow]
 }
@@ -355,6 +361,7 @@ pub fn add_stony(g: &mut GenConfig, ids: &mut Ids, tall: bool, not_within: u32) 
 
     let rings = vec![RingBand { biome: peaks, from: 0.0, to: 0.4 }, RingBand { biome: moor, from: 0.4, to: 0.72 }, RingBand { biome: meadow_id, from: 0.72, to: 1.0 }];
     g.layers.regions.push(region("Stony Peaks", rings, &m, 3072, 0.6, Climate::Temperate, not_within));
+    rivers(g, peaks, moor, meadow_id);
     g.terrain.max_height = if tall { 512 } else { g.terrain.max_height.max(256) };
     [peaks, moor, meadow_id, snow]
 }

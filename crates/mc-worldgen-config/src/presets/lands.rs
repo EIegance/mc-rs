@@ -81,11 +81,12 @@ fn atoll(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(-0.3);
     b.height_variation = Some(0.02);
     blend(&mut b, 40);
-    // the ring: a sand rim a few blocks over the sea 30 to 65 blocks in from the edge of the cell, the lagoon floor 7 below the sea inside
+    // the ring: a sand rim 2 to 4 blocks over the sea 25 to 65 blocks in from the edge of the cell (the cell's own ground is about 7 below the
+    // sea), the lagoon floor 6 to 7 below the sea inside
     let mut ring = layer(
         LayerKind::Curve {
             input: CurveSource::Interior { cap: 160.0 },
-            points: pts(&[(0.0, -9.0), (14.0, -5.0), (28.0, 0.5), (40.0, 2.5), (54.0, 2.0), (66.0, -0.5), (84.0, -5.0), (110.0, -7.5), (160.0, -8.0)]),
+            points: pts(&[(0.0, -5.0), (14.0, 0.0), (28.0, 7.0), (40.0, 10.0), (54.0, 9.0), (66.0, 4.0), (84.0, -2.0), (110.0, -6.0), (160.0, -7.0)]),
             smooth: true,
         },
         "Reef ring",

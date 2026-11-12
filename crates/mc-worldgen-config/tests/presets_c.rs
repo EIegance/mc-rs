@@ -55,8 +55,14 @@ fn the_massifs_are_ringed_regions_with_river_valleys_warped_crags_and_troughs() 
         let c = g(id);
         assert_eq!(c.layers.regions.len(), 1, "{id}");
         let r = &c.layers.regions[0];
-        assert_eq!((r.name.as_str(), r.rivers), (name, RiverMode::Valley));
-        assert!(r.river_width.unwrap() >= 200.0 && r.max_extent() * 2.0 <= r.spacing as f32, "{id}");
+        assert_eq!((r.name.as_str(), r.rivers), (name, RiverMode::Normal));
+        assert!(r.max_extent() * 2.0 <= r.spacing as f32, "{id}");
+        // the rivers: kept out of the peaks and the belt round them, valleys in the meadow belt
+        let mode = |b: i32| c.layers.biome_rivers.iter().find(|e| e.biome == b).map(|e| (e.rivers, e.width));
+        let RegionInterior::Rings { rings, .. } = &r.interior else { panic!("{id}: rings") };
+        assert_eq!(mode(rings[0].biome), Some((RiverMode::Avoid, None)), "{id}");
+        assert_eq!(mode(rings[1].biome), Some((RiverMode::Avoid, None)), "{id}");
+        assert_eq!(mode(rings[2].biome), Some((RiverMode::Valley, Some(160.0))), "{id}");
         let RegionInterior::Rings { rings, wobble } = &r.interior else { panic!("{id}: rings") };
         assert_eq!(rings.len(), 3);
         assert!(*wobble > 0.0 && rings[0].from == 0.0 && rings[2].to == 1.0);
