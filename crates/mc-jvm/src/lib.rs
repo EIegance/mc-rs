@@ -8,6 +8,7 @@
 //! - `StrictMath` = fdlibm: use [`strict_math`], never the platform libm.
 //! - `java.lang.Math.sin/cos/pow` and `%` NaN bits depend on the JVM's operating system: use [`java_math`] (D240).
 
+pub mod det_math;
 pub mod hash_map;
 pub mod io;
 pub mod java_math;
