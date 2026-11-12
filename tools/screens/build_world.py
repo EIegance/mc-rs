@@ -1837,6 +1837,11 @@ def world_bptex():
     for k in range(16):
         w.set(8 + k, 5, 20, 201, k)
         w.set(8 + k, 5, 22, 202, k)
+    # connected textures: walls of blue and lime glass blocks (x 36..39, 41..44) and of red and cyan panes (x 26..29, 31..34), 4 wide 3 high, at z 20
+    w.fill(36, 5, 20, 39, 7, 20, 201, 11)
+    w.fill(41, 5, 20, 44, 7, 20, 201, 5)
+    w.fill(26, 5, 20, 29, 7, 20, 202, 14)
+    w.fill(31, 5, 20, 34, 7, 20, 202, 9)
     w.set(14, 4, 17, 19, 0)
     w.set(16, 4, 17, 19, 1)
     w.set(18, 4, 17, 20)

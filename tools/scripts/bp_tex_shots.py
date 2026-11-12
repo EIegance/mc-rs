@@ -1,6 +1,6 @@
 """Looks at the user's own textures in the game (stained glass, panes, sponges) without an oracle capture: builds the synthetic world `bptex` of
 tools/screens/build_world.py and renders it with `mc-client --scene --screenshot` through bgproc (a background window), once with Fancy and once with Fast
-graphics (Fast draws the `_opaque` glass), and once with the switches off (the vanilla look).
+graphics, and once with the switches off (the vanilla look).
 
     python -I tools/scripts/bp_tex_shots.py OUTDIR --exe path/to/mc-client.exe [--renderer vulkan|gl]
 
@@ -26,6 +26,8 @@ VIEWS = {
     "sponge_on": (15.5, 5.6, 12.5, 0, 25, True, True),
     "sponge_off": (15.5, 5.6, 12.5, 0, 25, True, False),
     "panes_top": (15.5, 10.0, 15.5, 0, 52, True, True),
+    "ctm_on": (35.0, 6.4, 12.0, 0, 4, True, True),
+    "ctm_off": (35.0, 6.4, 12.0, 0, 4, True, True),
     "sponge_close": (16.5, 5.4, 14.0, 0, 20, True, True),
     "sponge_close_off": (16.5, 5.4, 14.0, 0, 20, True, False),
 }
@@ -59,6 +61,7 @@ def main():
         env = {**os.environ, "MC_NO_FOCUS": "1", "MC_GFX_RENDERER": a.renderer, "MC_SCENE_FBO": "1"}
         v = "on" if on else "off"
         env.update({"MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": v, "MC_OPT_BP_SPONGE": v})
+        env["MC_GFX_CONNECTED_TEXTURES"] = "off" if view == "ctm_off" else "on"
         cmd = [a.exe, "--jar", a.jar, "--gameDir", str(game), "--scene", str(scene), "--screenshot", str(png_out), "--width", "1280", "--height", "720"]
         r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         (out / f"{view}_{a.renderer}.log").write_text(r.stdout or "", encoding="utf-8")
