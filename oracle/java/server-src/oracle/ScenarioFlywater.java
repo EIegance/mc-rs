@@ -1,16 +1,15 @@
 package oracle;
 
-import net.minecraft.util.math.MathHelper;
-
 /**
  * Variant "flywater" (parity read audit, suspect 2): does flowing water push a flying player? {@code World.applyLiquidDrag} pushes
  * only {@code if (flow.length() > 0.0 && entity.hasLiquidCollision())}, and {@code PlayerEntity.hasLiquidCollision()} is
- * {@code !abilities.flying}. The player stands in the flowing end of a two-cell stone channel (floor from the stage) fed by a water
- * source beside it (the horizontal push is observable on the standing player). At 3
- * the player becomes creative, at 5 the flying flag arrives (PlayerAbilitiesPacket, as the client's double jump), at 25 the flag
- * is withdrawn (creative, not flying). The player's state (velocity included) is compared every tick (pstate).
+ * {@code !abilities.flying}. A one-cell stone shaft around the player (stone on the four sides up to py+3, a lid at py+4) is made at 3;
+ * at 4 the player becomes creative, at 6 the flying flag arrives (PlayerAbilitiesPacket, as the client's double jump); at 9 a water
+ * source is put at py+3 and falling water (metadata 8, next to solid sides: {@code LiquidBlock.getFlow} adds (0, -6, 0)) below it, in
+ * the player's cell too; at 30 the flag is withdrawn (creative, not flying). The blocks of the box and the player's state (velocity
+ * included) are compared every tick ({@link EdgeBase}, pstate).
  */
-final class ScenarioFlywater extends StageMode {
+final class ScenarioFlywater extends EdgeBase {
     void abilities(Ctx c, int flags) throws Exception {
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream out = new java.io.DataOutputStream(bo);
@@ -23,22 +22,31 @@ final class ScenarioFlywater extends StageMode {
     }
 
     void before(Ctx c) throws Exception {
-        standStill(c);
-        if (c.i == 2) {
-            px = MathHelper.floor(c.p.x);
-            py = MathHelper.floor(c.p.y);
-            pz = MathHelper.floor(c.p.z);
-            fill(c, px - 8, py, pz - 4, px + 8, py + 6, pz + 4, 0);
-            fill(c, px - 8, py - 1, pz - 4, px + 8, py - 1, pz + 4, 1);
-            // a two-cell stone channel along x: a water source at px-1 and flowing water level 1 in the player's cell (the player's head is
-            // out of the water), stone on all other sides: the flow's push is a horizontal vector
-            fill(c, px - 2, py, pz - 1, px + 1, py + 1, pz + 1, 1);
-            fill(c, px - 1, py, pz, px, py + 1, pz, 0);
-            put(c, px - 1, py, pz, 9, 0);
-            put(c, px, py, pz, 8, 1);
+        begin(c);
+        int i = c.i;
+        if (i == 2) stage(c);
+        if (i == 3) {
+            for (int x = px - 1; x <= px + 1; x++) {
+                for (int z = pz - 1; z <= pz + 1; z++) {
+                    for (int y = py; y <= py + 3; y++) {
+                        if (x != px || z != pz) cartPut(c, x, y, z, 1, 0, 3);
+                    }
+                    cartPut(c, x, py + 4, z, 1, 0, 3);
+                }
+            }
         }
-        if (c.i == 3) gameMode(c, 1);
-        if (c.i == 5) abilities(c, 1 | 2 | 4 | 8);
-        if (c.i == 25) abilities(c, 1 | 4 | 8);
+        if (i == 4) {
+            c.p.setGameMode(net.minecraft.world.WorldSettings.GameMode.byId(1));
+            c.lines.add("gamemode i:" + i + " i:1");
+        }
+        if (i == 6) abilities(c, 1 | 2 | 4 | 8);
+        if (i == 9) {
+            cartPut(c, px, py + 3, pz, 9, 0, 3);
+            cartPut(c, px, py + 2, pz, 8, 8, 3);
+            cartPut(c, px, py + 1, pz, 8, 8, 3);
+            cartPut(c, px, py, pz, 8, 8, 3);
+        }
+        if (i == 30) abilities(c, 1 | 4 | 8);
+        runSched(c);
     }
 }
