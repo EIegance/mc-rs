@@ -55,6 +55,8 @@ pub struct HostConfig {
     pub server_relight: bool,
     /// The extension `modern-trapdoors`: trapdoors place on floors and ceilings and need no support. Default false (vanilla); applied to the three dimensions.
     pub modern_trapdoors: bool,
+    /// The extension `craft-shift-into-grid`: the server serves the grid shift-click (button 2 of mode 1) and says so to its clients. Applied to the three dimensions.
+    pub craft_shift_grid: bool,
     /// The backports in force (`mc_backports`, BP-1; the registry's `bp_*` rows). None (the default here) is vanilla; applied to the three
     /// dimensions and announced to the clients (`MCRS|Ext` v2).
     pub backports: mc_backports::Backports,
@@ -244,6 +246,9 @@ pub struct Host {
     pub level: NewLevel,
     pub dir: PathBuf,
     pub files: PathBuf,
+    /// SAVE-AUDIT 3: the start time this host wrote into `session.lock` (`AlphaWorldStorage.startTime`): another start time in the file
+    /// means a newer process owns the world and this host stops saving.
+    pub session_token: i64,
 }
 
 impl Host {
@@ -596,12 +601,14 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
+        server.limit_ticking_to_view();
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
         server.set_loot(loot);
         server.set_server_relight(cfg.server_relight);
         server.set_modern_trapdoors(cfg.modern_trapdoors);
+        server.set_craft_shift_grid(cfg.craft_shift_grid);
         server.set_backports(cfg.backports);
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
@@ -653,12 +660,20 @@ impl Host {
         server.net().generator_key = level.generator_name.clone();
         setup(server.net(), &level);
         std::fs::create_dir_all(&dir).expect("the world directory");
-        // (WG-UPG: the world is open - the upgrade tools look at this file)
-        mc_core::worldgen_upgrade::touch_session_lock(&dir);
+        // (WG-UPG: the world is open - the upgrade tools look at this file) SAVE-AUDIT 3: `AlphaWorldStorage`'s start time: the newest process wins,
+        // the older one stops saving at its next save
+        let (found, session_token) = mc_core::session_lock::acquire(&dir);
+        if found == mc_core::session_lock::Found::InUse {
+            eprintln!(
+                "Warning: {} seems to be open in another program: from now on only this one saves it, the other one stops saving ({})",
+                dir.display(),
+                mc_core::session_lock::LOST_MESSAGE
+            );
+        }
         if !integrated || dat.is_none() && old.is_none() {
             write_world(&mut server, &dir, &level, true);
         }
-        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, dir, files: cfg.files })
+        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, dir, files: cfg.files, session_token })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -756,6 +771,11 @@ impl Host {
         if self.server.net().dedicated {
             self.level.game_type = self.server.net().default_game_mode;
         }
+        // (`ServerWorld.saveData`: `checkSessionLock()` first; `MinecraftServer.saveWorlds` logs the exception's message and saves nothing)
+        if let Err(message) = mc_core::session_lock::check_token(&self.dir, self.session_token) {
+            eprintln!("{message}");
+            return;
+        }
         write_world(&mut self.server, &self.dir, &self.level, wait);
         self.write_backport_stamp();
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
@@ -776,8 +796,10 @@ impl Host {
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
     pub fn shutdown(&mut self) {
         self.save(false);
-        // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age)
-        mc_core::worldgen_upgrade::release_session_lock(&self.dir);
+        // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age; a newer owner's lock is left as it is)
+        if mc_core::session_lock::check_token(&self.dir, self.session_token).is_ok() {
+            mc_core::worldgen_upgrade::release_session_lock(&self.dir);
+        }
     }
 
     /// `MinecraftServer.run`'s `catch (Throwable)` and `finally`: the crash report is written to `FILES/crash-reports/`, then
@@ -876,17 +898,18 @@ fn now_millis() -> i64 {
 /// becomes `level.dat`. (The original renames the old file away first, leaving a moment without a level.dat; here the old file is
 /// copied and the new one renamed over it: the folder ends up the same, and a crash never leaves it without a level.dat.)
 fn write_level_dat(dir: &std::path::Path, bytes: &[u8]) {
-    let (new, old, dat) = (dir.join("level.dat_new"), dir.join("level.dat_old"), dir.join("level.dat"));
-    if let Err(e) = std::fs::write(&new, bytes) {
+    // SAVE-AUDIT 5: both files are replaced atomically (temporary file, sync, rename): a full disk or a crash leaves the old `level.dat`
+    // and a whole `level.dat_old` (the copy used to be truncated in place)
+    let (old, dat) = (dir.join("level.dat_old"), dir.join("level.dat"));
+    if let Err(e) = mc_core::session_lock::guard_file(&dat) {
         eprintln!("Saving level.dat failed: {e}");
         return;
     }
-    if dat.exists() {
-        let _ = std::fs::copy(&dat, &old);
+    if let Ok(previous) = std::fs::read(&dat) {
+        let _ = mc_core::atomic_io::write_atomic(&old, &previous);
     }
-    if let Err(e) = std::fs::rename(&new, &dat) {
+    if let Err(e) = mc_core::atomic_io::write_atomic(&dat, bytes) {
         eprintln!("Saving level.dat failed: {e}");
-        let _ = std::fs::remove_file(&new);
     }
 }
 
@@ -907,8 +930,7 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let data = dir.join("data");
-    let tmp = data.join("villages.dat.tmp");
-    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("villages.dat")));
+    let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("villages.dat"), &gz));
     match result {
         Ok(()) => server.world.villages.dirty = false,
         Err(e) => eprintln!("Saving the villages failed: {e}"),
@@ -932,8 +954,7 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let data = dir.join("data");
-    let tmp = data.join("scoreboard.dat.tmp");
-    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("scoreboard.dat")));
+    let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("scoreboard.dat"), &gz));
     match result {
         Ok(()) => server.world.scoreboard.dirty = false,
         Err(e) => eprintln!("Saving the scoreboard failed: {e}"),
@@ -957,8 +978,8 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
             }
         };
         let gz = mc_core::compression::gzip_compress(&raw);
-        let tmp = data.join(format!("map_{id}.dat.tmp"));
-        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("map_{id}.dat"))));
+        // SAVE-AUDIT 5: temporary file, sync, rename (`mc_core::atomic_io`)
+        let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("map_{id}.dat")), &gz));
         match result {
             Ok(()) => server.world.maps.get_mut(&id).expect("the map").dirty = false,
             Err(e) => eprintln!("Saving map_{id} failed: {e}"),
@@ -989,8 +1010,8 @@ pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
         };
         let gz = mc_core::compression::gzip_compress(&raw);
         let data = dir.join("data");
-        let tmp = data.join(format!("{name}.dat.tmp"));
-        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("{name}.dat"))));
+        // SAVE-AUDIT 5: temporary file, sync, rename (`mc_core::atomic_io`)
+        let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("{name}.dat")), &gz));
         if let Err(e) = result {
             eprintln!("Saving {name}.dat failed: {e}");
         }
@@ -1141,6 +1162,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
@@ -1197,6 +1219,29 @@ mod tests {
         assert_eq!(host.server.net().default_game_mode, 1);
         assert!(host.server.with_nether(|w| w.storage.is_some()));
         assert!(host.server.with_end(|w| w.storage.is_some()));
+    }
+
+    #[test]
+    fn the_older_of_two_hosts_on_one_world_stops_saving() {
+        // SAVE-AUDIT 3 (vanilla `checkSessionLock`): the newest owner wins; the old one writes nothing, and does not release the new one's lock
+        let tmp = Temp::new("two-owners");
+        let dat = tmp.0.join("world").join("level.dat");
+        let mut first = open(&tmp.0);
+        let mut second = open(&tmp.0);
+        assert_ne!(first.session_token, second.session_token);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let before = std::fs::read(&dat).unwrap();
+        first.save(false);
+        assert_eq!(std::fs::read(&dat).unwrap(), before, "the old owner did not write level.dat");
+        first.shutdown();
+        assert!(
+            mc_core::worldgen_upgrade::world_in_use(&tmp.0.join("world"), std::time::SystemTime::now()).is_some(),
+            "the old owner's close left the new owner's lock alone"
+        );
+        second.save(false);
+        assert_ne!(std::fs::read(&dat).unwrap(), before, "the newest owner saves");
+        second.shutdown();
+        assert!(mc_core::worldgen_upgrade::world_in_use(&tmp.0.join("world"), std::time::SystemTime::now()).is_none(), "released at the clean close");
     }
 
     #[test]

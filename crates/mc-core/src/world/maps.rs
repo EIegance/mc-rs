@@ -2,7 +2,8 @@
 //! `FilledMapItem` (`getSavedMapData`, `update`, the inventory tick, `getUpdatePacket`), `SavedMapData` (the colours, the
 //! holders, the decorations, the update data of the map packet 131), bug-for-bug.
 //!
-//! Not ported (panics): a map over an unloaded chunk, maps in creative mode, a 128 x 128 map whose colours are not 16384.
+//! A map over an unloaded chunk loads or generates it like vanilla (a world without a chunk source skips it as an `EmptyChunk`).
+//! Not ported (panics): maps in creative mode, a 128 x 128 map whose colours are not 16384.
 //! The maps (and the id counter) are shared by the dimensions (`mapStorage`): `Net::swap_to` carries them to the world in the slot.
 
 use super::*;
@@ -318,7 +319,7 @@ impl World {
             c.put("map", crate::nbt::Nbt::Short(v));
             let result = crate::nbt::write_ref(&mc_jvm::JString::new(), &c)
                 .map_err(|e| format!("{e:?}"))
-                .and_then(|raw| file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(file, raw)).map_err(|e| e.to_string()));
+                .and_then(|raw| file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::atomic_io::write_atomic(file.as_ref(), &raw)).map_err(|e| e.to_string()));
             if let Err(e) = result {
                 eprintln!("Failed to save idcounts.dat: {e}");
             }
@@ -627,7 +628,14 @@ impl World {
                     let var23 = (var8 / var6 + var18 - var5 / 2) * var6;
                     let mut var24 = [0i32; 256];
                     let (cx, cz) = (var22 >> 4, var23 >> 4);
-                    assert!(self.is_chunk_loaded_at(cx, cz), "a map over an unloaded chunk is not ported");
+                    // `world.getChunk(x, z)` loads or generates the chunk (the server's `forceLoad`); a world without a chunk source
+                    // answers the `EmptyChunk` for a missing one, and the whole block of the pixel is skipped (`if (!chunk.isEmpty())`)
+                    if self.source.is_none() && !self.is_chunk_loaded_at(cx, cz) {
+                        continue;
+                    }
+                    if self.source.is_some() {
+                        self.chunk_at(cx, cz);
+                    }
                     let var26 = var22 & 15;
                     let var27 = var23 & 15;
                     let mut var28 = 0i32;
