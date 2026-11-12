@@ -218,13 +218,15 @@ fn a_surface_ruin_is_placed_decayed_and_its_chest_filled() {
     assert!(world.get_surface_height(x, z) > y - 1, "the pit floor lies under the surface height");
 }
 
-/// Where the ruins are for the screenshots' seed (STRUCTURES-1.md): printed with `--nocapture`, and at least one of each within 60 chunks.
+/// Where the ruins are for the screenshots' seed (STRUCTURES-1.md): printed with `--nocapture` (or, with `RUINS_SITES=1`, as the message of
+/// a panic at the end, so a captured run shows them too), and at least one of each within 60 chunks.
 #[test]
 fn the_doc_seed_has_every_ruin_near_the_origin() {
     let cfg = crate::gen_config::GenConfig::vanilla(WorldGeneratorType::Default);
     let mut src = ChunkSource::with_config(DOC_SEED, WorldGeneratorType::Default, true, Arc::new(cfg));
     let wr = JavaRandom::new(0);
     let mut ctx = StartContext { seed: DOC_SEED, biome_source: &mut src.generator.biome_source, world_random: &wr };
+    let mut report = String::new();
     for p in surface_set() {
         let mut found = Vec::new();
         for cx in -60..=60 {
@@ -235,7 +237,7 @@ fn the_doc_seed_has_every_ruin_near_the_origin() {
             }
         }
         found.sort_by_key(|(x, z)| x * x + z * z);
-        println!("[sites] {} at (x, z): {:?}", p.key, &found[..found.len().min(6)]);
+        report.push_str(&format!("[sites] {} at (x, z): {:?}\n", p.key, &found[..found.len().min(6)]));
         assert!(!found.is_empty(), "{}", p.key);
     }
     for p in deep_set() {
@@ -250,7 +252,9 @@ fn the_doc_seed_has_every_ruin_near_the_origin() {
             }
         }
         found.sort_by_key(|(x, _, z)| x * x + z * z);
-        println!("[sites] {} at (x, y, z): {:?}", p.key, &found[..found.len().min(6)]);
+        report.push_str(&format!("[sites] {} at (x, y, z): {:?}\n", p.key, &found[..found.len().min(6)]));
         assert!(!found.is_empty(), "{}", p.key);
     }
+    println!("{report}");
+    assert!(std::env::var_os("RUINS_SITES").is_none(), "the sites (RUINS_SITES is set):\n{report}");
 }
