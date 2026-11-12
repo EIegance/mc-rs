@@ -18,5 +18,6 @@ vignette=1
 text=/give Oracle sto
 suggest_start=13
 suggest_usage=<item> [amount] [data] [dataTag]
+suggest_marks=1,1
 suggest_items=stone,stone_axe,stone_brick_stairs,stone_hoe,stone_pickaxe,stone_shovel,stone_slab,stone_stairs,stone_sword
 chatlines=<Oracle> hi
