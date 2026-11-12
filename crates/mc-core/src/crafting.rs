@@ -489,6 +489,7 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
             // ShapedRecipe.getResult(inventory) of a recipe with `setCopyNbt()` (only the carrot on a stick, CraftingManager:112):
             // the tag of the LAST grid stack that has one (slot order) goes onto the result
             if id == CARROT_ON_A_STICK && matches!(r.kind, RecipeKind::Shaped { .. }) {
+                let g = Grid { width, height, items: &*items };
                 for i in 0..g.size() {
                     if let Some(tag) = g.slot(i).and_then(|s| s.nbt.as_ref()) {
                         out.nbt = Some(tag.clone());
