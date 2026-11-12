@@ -455,7 +455,8 @@ impl Net {
                 return Ok(());
             }
             if let Some(si) = sel_index {
-                let targets = self.select(world, src, &args[si]).unwrap_or_default();
+                // (`null` (`@f`) is a NullPointerException in the `for` loop)
+                let Some(targets) = self.select(world, src, &args[si])? else { return Err(CmdErr::throwable("NullPointerException")) };
                 let original = args[si].clone();
                 for t in targets {
                     // (the player's name: a player removed by an earlier run is not there any more)
@@ -661,7 +662,7 @@ impl Net {
 
     /// `parsePlayer(source, s)`: a selector that picks one player, else a name.
     pub(crate) fn parse_player(&mut self, world: &mut World, src: &Source, s: &str) -> R<usize> {
-        if let Some(v) = self.select(world, src, s) {
+        if let Some(v) = self.select(world, src, s)? {
             if v.len() == 1 {
                 return Ok(v[0]);
             }
@@ -679,7 +680,7 @@ impl Net {
             }
             let mut s = a.clone();
             if selectors {
-                match self.selection_as_text(world, src, &s) {
+                match self.selection_as_text(world, src, &s)? {
                     Some(t) => s = t,
                     None if selector::is_valid(&s) => return Err(CmdErr::no_player()),
                     None => {}

@@ -548,7 +548,9 @@ fn tab_completion_offers_the_names() {
     assert!(sugg("/give tester stonec").contains(&"stonecutter".to_string()));
     assert!(sugg("/effect tester sp").contains(&"speed".to_string()));
     assert!(sugg("/enchant tester sharp").contains(&"sharpness".to_string()));
-    assert!(sugg("/summon zomb").contains(&"zombie".to_string()));
+    assert!(sugg("/summon zomb").contains(&"Zombie".to_string()));
+    assert!(sugg("/summon pigz").contains(&"PigZombie".to_string()));
+    assert!(!sugg("/summon ").iter().any(|n| n.contains("piglin") || n.contains('_')), "only the 1.6.4 names are shown");
     assert!(sugg("/locate vill").contains(&"village".to_string()));
     assert!(sugg("/locate bio").contains(&"biome".to_string()));
     assert!(sugg("/locate biome des").contains(&"desert".to_string()));

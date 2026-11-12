@@ -2,7 +2,7 @@ package oracle;
 
 /**
  * Variant "tpextreme" (parity read of the commands, row 10): {@code /tp} to a y no range checks ({@code 1e300}, {@code -1e300}, {@code 1e10},
- * {@code -1e10}, a very small positive y) and to the +-3.0E7 corners, each followed by 30 ticks, then back to y 64. probe is an operator in
+ * {@code -1e10}, a very small positive y), each followed by 30 ticks, then back to y 64. probe is an operator in
  * creative mode. The server must neither crash nor kick: every packet and every state is compared with the port's.
  */
 final class ScenarioTpextreme extends CmdBase {
@@ -21,8 +21,6 @@ final class ScenarioTpextreme extends CmdBase {
         chat(c, 210, "/tp probe 0 2147483648 0");
         chat(c, 240, "/tp probe 0 -2147483649 0");
         chat(c, 270, "/tp probe 0 64 0");
-        chat(c, 290, "/tp probe 3.0E7 64 3.0E7");
-        chat(c, 320, "/tp probe -3.0E7 300 -3.0E7");
-        chat(c, 350, "/tp probe 0 64 0");
+        // (the +-3.0E7 corners are the port-only test cmd_extreme: their chunk population makes horses, whose attribute hashes a golden cannot hold)
     }
 }

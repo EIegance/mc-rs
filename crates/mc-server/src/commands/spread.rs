@@ -215,7 +215,7 @@ impl Net {
             let a = &args[k];
             k += 1;
             if selector::is_valid(a) {
-                match self.select(world, src, a) {
+                match self.select(world, src, a)? {
                     Some(v) if !v.is_empty() => players.extend(v),
                     _ => return Err(CmdErr::no_player()),
                 }
