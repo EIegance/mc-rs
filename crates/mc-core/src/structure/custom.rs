@@ -28,7 +28,7 @@ pub struct Tile {
     pub x: usize,
     pub y: usize,
     pub z: usize,
-    nbt: Vec<u8>,
+    pub nbt: Vec<u8>,
 }
 
 /// A schematic turned to one facing, in a form that is `Send + Sync`.
