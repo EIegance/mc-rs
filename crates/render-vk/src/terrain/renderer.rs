@@ -813,13 +813,15 @@ impl Terrain {
         let mut handles = std::mem::take(&mut g.id_scratch);
         handles.clear();
         // (the audit: the game lists an id only for a section it holds a mesh of, so a listed id that draws nothing is a lost section; Off: no audit work)
-        let audited = !params.depth_only && audit::mode() != audit::Mode::Off;
+        let mode = audit::mode();
+        let audited = !params.depth_only && mode != audit::Mode::Off;
+        let frame = g.submitted;
         let mut listed = 0u64;
         let mut faults: Vec<(u32, audit::Fault)> = Vec::new();
         handles.extend(ids.into_iter().map(|id| {
             let raw = (id & !GHOST) as usize;
             let h = g.ids.get(raw).map_or(0, |h| h[params.layer]);
-            if audited && raw != 0 {
+            if audited && raw != 0 && audit::sampled(mode, raw as u32, frame) {
                 listed += 1;
                 let key = (g.id_keys.len() > raw).then(|| g.id_keys[raw]);
                 if let Some(f) = audit::judge_handle(&g.book, key, h, params.layer) {

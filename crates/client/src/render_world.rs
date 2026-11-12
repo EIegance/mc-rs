@@ -1830,20 +1830,22 @@ impl WorldRenderer {
                 let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
             };
-            draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+            crate::frame_log::span("t_wsort", || draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin))));
         }
         let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
         let leave_out = glass && self.depth_only;
         if !leave_out {
-            self.sink.draw_pass(&PassDraw {
-                layer: pass,
-                depth_only: self.depth_only,
-                view: self.view.as_ref(),
-                cam,
-                atlas: self.atlas,
-                sections: &draws,
-                no_depth_write: glass && !self.depth_only,
-                sorted,
+            crate::frame_log::span("t_sink", || {
+                self.sink.draw_pass(&PassDraw {
+                    layer: pass,
+                    depth_only: self.depth_only,
+                    view: self.view.as_ref(),
+                    cam,
+                    atlas: self.atlas,
+                    sections: &draws,
+                    no_depth_write: glass && !self.depth_only,
+                    sorted,
+                })
             });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
@@ -2032,7 +2034,7 @@ impl WorldRenderer {
         good
     }
 
-    /// RENDER-AUDIT: every third frame (every frame under `chunk_audit=full`, none under `off`) with a walk that holds, up to two sections the walk left out
+    /// RENDER-AUDIT: every sixteenth frame under `chunk_audit=light` (AUDIT-SAMPLE; every frame under `full`, none under `off`) with a walk that holds, up to two sections the walk left out
     /// (visible by the game's flag, with a drawn list, among the nearest) are tried with random segments from the eye to points of them that the frame
     /// can see, against the quads the walk's data was made from (`section_graph::audit_section`). A segment that reaches one unblocked means the graph
     /// hides what the screen shows: the graph is left out for [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section,
@@ -2049,7 +2051,7 @@ impl WorldRenderer {
         let frames = self.walk.audit.frames;
         let mut rng = if self.walk.audit.rng == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.walk.audit.rng };
         // the candidates: the sections the walk left out, one of five of those among the nearest (rotating), two at most
-        let rotate = (frames / 3) as usize % 5;
+        let rotate = (frames / if mode == crate::gfx_options::ChunkAudit::Light { crate::gfx_options::graph_audit_period() } else { 3 }) as usize % 5;
         let mut picked: Vec<(usize, (i32, i32, i32))> = Vec::new();
         let mut ghosts = 0usize;
         for &s in self.sorted.iter().take(1500) {
