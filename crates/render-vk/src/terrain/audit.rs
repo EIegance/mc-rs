@@ -67,10 +67,26 @@ pub const SAMPLE_PERIOD: u64 = 16;
 
 /// Whether the listed id `id` is judged in a pass of the frame numbered `frame` in `mode`.
 pub fn sampled(mode: Mode, id: u32, frame: u64) -> bool {
-    match mode {
-        Mode::Off => false,
-        Mode::Light => !sampling() || (u64::from(id).wrapping_add(frame)).is_multiple_of(SAMPLE_PERIOD),
-        Mode::Full => true,
+    Sample::new(mode, frame).hits(id)
+}
+
+/// [`sampled`] for the ids of one pass: the mode and the switch are read once, an id costs an add and a mask.
+#[derive(Clone, Copy)]
+pub struct Sample {
+    all: bool,
+    none: bool,
+    phase: u64,
+}
+
+impl Sample {
+    pub fn new(mode: Mode, frame: u64) -> Sample {
+        Sample { all: mode == Mode::Full || (mode == Mode::Light && !sampling()), none: mode == Mode::Off, phase: frame }
+    }
+
+    #[inline]
+    pub fn hits(&self, id: u32) -> bool {
+        const _: () = assert!(SAMPLE_PERIOD.is_power_of_two());
+        !self.none && (self.all || (u64::from(id).wrapping_add(self.phase)) & (SAMPLE_PERIOD - 1) == 0)
     }
 }
 
