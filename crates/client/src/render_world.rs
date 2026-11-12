@@ -454,6 +454,15 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// The last colour pass' translucent sort: the list it sorted (`pre`), the camera, the order it made (`post`), and the sort keys' buffer.
+#[derive(Default)]
+struct WSortCache {
+    cam: (f64, f64, f64),
+    pre: Vec<SectionDraw>,
+    post: Vec<SectionDraw>,
+    keyed: Vec<(f64, SectionDraw)>,
+}
+
 /// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
 /// the sort is stable). The keys are made once per section into `keyed` (a buffer kept from call to call); the result is the order that
 /// `draws.sort_by(|a, b| dist(b).total_cmp(&dist(a)))` gives.
@@ -726,7 +735,7 @@ pub struct WorldRenderer {
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
     /// The translucent pass' sort keys (`render_pass`): the squared distance of each section, made once per section instead of twice per comparison.
-    wsort_scratch: Vec<(f64, SectionDraw)>,
+    wsort_cache: WSortCache,
     /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
     #[cfg(test)]
     ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
@@ -839,7 +848,7 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
-            wsort_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -1844,16 +1853,26 @@ impl WorldRenderer {
         // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
         // the depth-only pass after it).
         if sorted {
-            // (CLIENT-PERF-4: the depth-only twin of the colour pass is not sorted: a depth buffer takes the nearest fragment whatever the order, so
-            // its order does not matter, and the sinks draw that pass region by region anyway. The colour pass sorts on keys made once: the same
-            // comparison on the same values of the same stable sort, so the same order as `sort_by` with `dist` in the comparator.)
-            if !self.depth_only {
-                crate::frame_log::span("t_wsort", || {
-                    let mut keyed = std::mem::take(&mut self.wsort_scratch);
-                    sort_far_to_near(&mut draws, &mut keyed, cam);
-                    self.wsort_scratch = keyed;
-                });
-            }
+            // (CLIENT-PERF-4: the colour pass sorts on keys made once, the same order as `sort_by` with the distance in the comparator; its depth-only
+            // twin, which follows in the same frame with the same list and camera, takes the order the colour pass made instead of sorting again)
+            crate::frame_log::span("t_wsort", || {
+                let cache = &mut self.wsort_cache;
+                if self.depth_only && cache.cam == cam && cache.pre == draws {
+                    draws.clear();
+                    draws.extend_from_slice(&cache.post);
+                } else {
+                    if !self.depth_only {
+                        cache.cam = cam;
+                        cache.pre.clear();
+                        cache.pre.extend_from_slice(&draws);
+                    }
+                    sort_far_to_near(&mut draws, &mut cache.keyed, cam);
+                    if !self.depth_only {
+                        cache.post.clear();
+                        cache.post.extend_from_slice(&draws);
+                    }
+                }
+            });
         }
         let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
         let leave_out = glass && self.depth_only;
@@ -2806,7 +2825,7 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
-            wsort_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,
