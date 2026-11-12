@@ -36,7 +36,7 @@ mod golems;
 mod zombies;
 mod drops;
 mod entities;
-pub use entities::{section_class, EntityColumn, SectionEntry};
+pub use entities::{class_table, section_class, EntityColumn, SectionEntry, ENTITY_CLASS, SHAPE_CLASS};
 mod chunk_cache;
 mod band_load;
 mod band_biomes;
@@ -167,6 +167,9 @@ impl LightType {
 /// Vanilla's chunk radius around a player that gets random ticks (`World.purgeTickingChunks`: `int var5 = 7`; the mob spawner's
 /// `NaturalSpawner.tick` uses one more, `var9 = 8`). The default of [`World::simulation_distance`].
 pub const VANILLA_SIMULATION_DISTANCE: i32 = 7;
+/// Band-row relights a client keeps to light again after the server's light snapshot (DESYNC-3), and how long they stay in it (6 seconds).
+const BAND_EDITS_KEPT: usize = 64;
+const BAND_EDITS_TICKS: i64 = 120;
 /// The extension setting's accepted values (a bigger one generates chunks far outside the view distance).
 pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<i32> = 1..=15;
 /// The block-light limit of the extension `monster-spawn-max-light` (the block light only, not the sky's): vanilla's check compares the
@@ -716,6 +719,10 @@ pub struct World {
     /// the same square plus its edge ring). [`VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; the multiplayer client's own ticking set
     /// (`ClientWorld.tickChunks`) keeps 7.
     pub simulation_distance: i32,
+    /// The server's view distance, set by the host ([`World::held_view`]): the random ticks and the spawner never reach past the chunks a
+    /// player holds, so no unheld chunk is generated for them (such a chunk has no holder and never unloads). `None` (tests, the
+    /// oracle, the client's world) leaves the radii as they are.
+    pub held_view: Option<i32>,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): a hostile mob spawns only where the BLOCK light (torches,
     /// lava, glowstone; the sky excluded) is at most this, as well as under vanilla's rule, which keeps its two draws and compares the
     /// combined, sky-darkened brightness with `nextInt(8)`. So the sky at night (brightness 4 on the surface) no longer blocks the
@@ -756,9 +763,15 @@ pub struct World {
     /// The band sections (cx, cz, signed sy) whose light changed since the server last took them, in the order they were first marked.
     band_light_dirty: Vec<(i32, i32, i32)>,
     band_light_seen: std::collections::HashSet<(i32, i32, i32)>,
+    /// A client of a world with bands (DESYNC-3): the band-edge rows its own light engine relit lately, `(x, y, z, world time)`, the last 64. The server's
+    /// `BandLight` snapshot is older than a block the client placed after it was made; [`World::relight_recent_band_edits`] lights those again.
+    band_edits: Vec<(i32, i32, i32, i64)>,
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings (the top face gives a bottom-half
     /// trapdoor, the bottom face a top-half one, the hinge toward the player) and need no supporting block. False (the default) is vanilla.
     pub modern_trapdoors: bool,
+    /// The extension `craft-shift-into-grid` (server side): a window click in mode 1 with button 2 puts a stack into the crafting grid first
+    /// (`menu::CRAFT_SHIFT_BUTTON`). False (the default here) is vanilla: that button does nothing. A menu without a world (the client's) always allows it.
+    pub craft_shift_grid: bool,
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
@@ -1208,6 +1221,7 @@ impl World {
             horse_group: None,
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
+            held_view: None,
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
             variants: None,
@@ -1224,7 +1238,9 @@ impl World {
             band_light_track: false,
             band_light_dirty: Vec::new(),
             band_light_seen: Default::default(),
+            band_edits: Vec::new(),
             modern_trapdoors: false,
+            craft_shift_grid: false,
             enderman_griefing: true,
             snow_golem_damage: 0,
             bedrock_tnt: None,
@@ -2898,6 +2914,17 @@ impl World {
         }
     }
 
+    /// DESYNC-3 (a client of a world with bands): the server's `BandLight` just replaced the light of some sections, a snapshot from before the client's
+    /// own latest block changes (a torch placed one round trip ago). The rows relit in the last [`BAND_EDITS_TICKS`] ticks are relit again, so the new
+    /// torch's light does not go out for a round trip.
+    pub fn relight_recent_band_edits(&mut self) {
+        let now = self.time;
+        let again: Vec<(i32, i32, i32)> = self.band_edits.iter().filter(|e| now.wrapping_sub(e.3) <= BAND_EDITS_TICKS).map(|e| (e.0, e.1, e.2)).collect();
+        for (x, y, z) in again {
+            self.band_relight_cell(x, y, z);
+        }
+    }
+
     /// `checkLight(x, y, z)`.
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
         // (the extension `server-relight`: its engine covers the world's real rows, bands included, see `light_engine.rs`)
@@ -2907,6 +2934,12 @@ impl World {
         // a world with bands (WG-D4): a row of a band, and a core row whose light can reach across a band edge, are relit by the band engine
         // (vanilla's rules over the whole height, see `band_light.rs`); the rest of the core band by vanilla's code
         if !(band_light::EDGE_REACH..256 - band_light::EDGE_REACH).contains(&y) {
+            if self.is_multiplayer {
+                if self.band_edits.len() >= BAND_EDITS_KEPT {
+                    self.band_edits.remove(0);
+                }
+                self.band_edits.push((x, y, z, self.time));
+            }
             self.band_relight_cell(x, y, z);
             return;
         }
@@ -3515,6 +3548,10 @@ mod bp_dispenser_jukebox_tests;
 #[cfg(test)]
 #[path = "world/bp_jukebox_auto_tests.rs"]
 mod bp_jukebox_auto_tests;
+
+#[cfg(test)]
+#[path = "world/bp_hopper_bowl_tests.rs"]
+mod bp_hopper_bowl_tests;
 #[cfg(test)]
 #[path = "world/dispenser_bonemeal_tests.rs"]
 mod dispenser_bonemeal_tests;

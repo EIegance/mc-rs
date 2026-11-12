@@ -104,6 +104,8 @@ pub struct ColumnCache {
     /// Counters for the bench: columns copied, columns reused.
     pub copied: u64,
     pub reused: u64,
+    /// P-1: the figures of the frame in progress (columns copied, sections they held, columns reused); [`MeshAhead::take_snap_figures`].
+    frame: [u64; 3],
 }
 
 impl ColumnCache {
@@ -111,7 +113,7 @@ impl ColumnCache {
     const CAP: usize = 256;
 
     pub fn new() -> Self {
-        Self { cols: ChunkMap::default(), clock: 0, copied: 0, reused: 0 }
+        Self { cols: ChunkMap::default(), clock: 0, copied: 0, reused: 0, frame: [0; 3] }
     }
 
     /// The snapshot of the live column `c` at `pos`: the cached one or a new one.
@@ -120,6 +122,7 @@ impl ColumnCache {
         if let Some((a, used)) = self.cols.get_mut(&pos) {
             *used = self.clock;
             self.reused += 1;
+            self.frame[2] += 1;
             return a.clone();
         }
         self.copied += 1;
@@ -130,6 +133,8 @@ impl ColumnCache {
         }
         let b = c.bounds();
         let a = Arc::new(Snap(snapshot(c, b.min_section(), b.max_section() - 1)));
+        self.frame[0] += 1;
+        self.frame[1] += (b.min_section()..b.max_section()).filter(|s| c.section_at(s.wrapping_mul(16)).is_some()).count() as u64;
         self.cols.insert(pos, (a.clone(), self.clock));
         a
     }
@@ -472,6 +477,13 @@ impl MeshAhead {
                 self.forgotten += 1;
             }
         }
+    }
+
+    /// P-1: the column snapshots of the frame so far, then reset: (columns copied, kilobytes of their sections, columns reused). A section is ~10 KB
+    /// (blocks, data, both light arrays).
+    pub fn take_snap_figures(&mut self) -> (u64, u64, u64) {
+        let f = std::mem::take(&mut self.cache.frame);
+        (f[0], f[1] * 10, f[2])
     }
 
     /// How many jobs may be queued or running: four per worker, and, when the last frames picked more sections than that, one and a half times

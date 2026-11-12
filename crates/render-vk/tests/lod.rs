@@ -141,8 +141,33 @@ fn tables() -> Tables {
         faces[((WATER as usize) << 4) * 6 + face] = 2;
     }
     // tile 1: the checker, average purple; tile 2: green with the alpha of vanilla's water (0.70; LK-1: the pass blends with the texture's own alpha)
-    let tiles = vec![[0, 0, 0, 0], [0, 16, 0xFF80_0080, 0], [16, 16, 0xB200_C800, 0]];
-    Tables { faces, tiles, tints: vec![0xFF_FFFF; lod::TINT_ENTRIES] }
+    // (LK-2: [layer, edge, mean, flags]; the layers are the tiles' own indices, 16 texels a side)
+    let tiles = vec![[0, 0, 0, 0], [1, 16, 0xFF80_0080, 0], [2, 16, 0xB200_C800, 0]];
+    let (rgba, w, _) = atlas();
+    Tables { faces, tiles, tints: vec![0xFF_FFFF; lod::TINT_ENTRIES], images: vec![Vec::new(), chain(&rgba, w, 0), chain(&rgba, w, 16)], tile_edge: 16 }
+}
+
+/// The mip chain of the 16 x 16 tile at atlas column `x0` (a plain box filter; the tiles of this atlas have no holes).
+fn chain(rgba: &[u8], w: u32, x0: u32) -> Vec<Vec<u8>> {
+    let mut level: Vec<u8> = (0..16u32).flat_map(|y| (0..16u32).flat_map(move |x| (0..4).map(move |c| (y * w + x0 + x) as usize * 4 + c))).map(|i| rgba[i]).collect();
+    let mut chain = vec![level.clone()];
+    let mut e = 16usize;
+    while e > 1 {
+        let h = e / 2;
+        let mut next = vec![0u8; h * h * 4];
+        for y in 0..h {
+            for x in 0..h {
+                for c in 0..4 {
+                    let sum: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dy)| level[((2 * y + dy) * e + 2 * x + dx) * 4 + c] as u32).sum();
+                    next[(y * h + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        level = next;
+        chain.push(level.clone());
+        e = h;
+    }
+    chain
 }
 
 fn ground_section(key: SectionKey, top: usize, water_to: usize) -> Section {
@@ -176,6 +201,7 @@ fn params<'a>(cam: (f64, f64, f64), dir: [f32; 3], lm: &'a [u32; 256]) -> DrawPa
         fog: Fog { mode: FogMode::Linear, start: 800.0, end: 1000.0, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: false },
         lightmap: lm,
         max_distance: 2000.0,
+        mip_levels: 0,
     }
 }
 
@@ -834,6 +860,95 @@ fn terrain_drawn_before_the_pass_hides_the_sections_behind_it() {
     let (open, s_open) = r.render(SKY, &p).unwrap();
     assert!(open.rgba.chunks(4).any(|px| !is_sky([px[0], px[1], px[2], px[3]])));
     assert!(s_open[0].hiz_hidden < s_open[0].hiz_candidates || s_open[0].hiz_candidates == 0 || s_open[0].drawn > 0);
+    drop(r);
+    e.finish();
+}
+
+// ----- LK-2: the tile array, tiers A / B / C
+
+fn luma(c: [u8; 4]) -> f64 {
+    0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64
+}
+
+/// A solid-colour chain for tile layers (16 texels a side, all levels).
+fn solid_chain(rgba: [u8; 4]) -> Vec<Vec<u8>> {
+    (0..5).map(|l| (0..(16usize >> l).pow(2)).flat_map(|_| rgba).collect()).collect()
+}
+
+#[test]
+fn a_far_stone_field_is_not_flat_and_a_block_of_sixteen_pixels_is_point_sampled() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 8, 8);
+    upload(&r, &s);
+    // far: about one pixel a block (the camera 100 blocks off, looking down at the slab's middle): the tile's own noise, red and blue cells of the checker, not the
+    // flat purple mean
+    let p = params((16.0, 70.0, -60.0), [0.0, -62.0, 76.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("lk2_far.png", &f);
+    let mut lumas = Vec::new();
+    let (mut sr, mut sb) = (0.0, 0.0);
+    for y in H / 2 - 3..H / 2 + 3 {
+        for x in W / 2 - 3..W / 2 + 3 {
+            let c = px(&f, x, y);
+            assert!(!is_sky(c), "the slab's middle is in the picture");
+            lumas.push(luma(c));
+            sr += c[0] as f64;
+            sb += c[2] as f64;
+        }
+    }
+    let n = lumas.len() as f64;
+    let mean = lumas.iter().sum::<f64>() / n;
+    let std = (lumas.iter().map(|l| (l - mean) * (l - mean)).sum::<f64>() / n).sqrt();
+    assert!(std > 8.0, "the far ground is not flat: luminance std {std:.1}");
+    assert!(sr / n > 50.0 && sb / n > 50.0, "both colours of the tile are in the noise: r {:.0} b {:.0}", sr / n, sb / n);
+
+    // near: a block is 16 pixels (the camera 5.4 blocks up), a texel one pixel (rate 1): tier A, the level-0 texels point sampled, no blended pixel
+    let near = params((16.0, 13.36, 16.0), [0.0, -1.0, 0.001], &lm);
+    let (f, _) = r.render(SKY, &near).unwrap();
+    save("lk2_near.png", &f);
+    let (mut red, mut blue, mut other) = (0, 0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let c = px(&f, x, y);
+            if c[0] >= 250 && c[1] <= 5 && c[2] <= 5 {
+                red += 1;
+            } else if c[0] <= 5 && c[1] <= 5 && c[2] >= 250 {
+                blue += 1;
+            } else {
+                other += 1;
+            }
+        }
+    }
+    assert_eq!(other, 0, "every pixel is a texel of the tile (point sampled): {other} others of {} (red {red}, blue {blue})", W * H);
+    assert!(red > 4000 && blue > 4000, "red {red} blue {blue}");
+    drop(r);
+    e.finish();
+}
+
+#[test]
+fn an_animated_layer_changes_the_picture_after_set_tile_layer_and_a_bad_chain_is_ignored() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    upload(&r, &ground_section(SectionKey::new(0, 0, 0, 0, 0), 8, 8));
+    let near = params((16.0, 13.36, 16.0), [0.0, -1.0, 0.001], &lm);
+    let (before, _) = r.render(SKY, &near).unwrap();
+    let all = |f: &render_vk::Frame, c: [u8; 3]| (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| px(f, x, y)[..3].iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 2));
+    assert!(!all(&before, [0, 255, 0]));
+    // a chain of the wrong size and a layer past the table change nothing (and do not fail)
+    r.lod.set_tile_layer(1, vec![vec![1, 2, 3]]);
+    r.lod.set_tile_layer(900, solid_chain([0, 255, 0, 255]));
+    let (same, _) = r.render(SKY, &near).unwrap();
+    assert_eq!(before.rgba, same.rgba);
+    // the real chain: the whole picture is the new frame (applied in the next frame's prepare)
+    r.lod.set_tile_layer(1, solid_chain([0, 255, 0, 255]));
+    let (after, _) = r.render(SKY, &near).unwrap();
+    assert!(all(&after, [0, 255, 0]), "the layer shows its new frame");
+    // and it stays (the frame slot's staging is reused)
+    let (again, _) = r.render(SKY, &near).unwrap();
+    assert_eq!(after.rgba, again.rgba);
     drop(r);
     e.finish();
 }

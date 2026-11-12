@@ -71,6 +71,22 @@ impl Tag {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
+/// P-0: a function the renderer installs to hear of every change of the frame thread's tag (the render thread's per-subsystem time is
+/// attributed by a mark queued at each change, `render_vk::emu::rt_stats`). Not called for a worker of the entity pool (its tag is its own).
+static HOOK: std::sync::OnceLock<fn(Tag)> = std::sync::OnceLock::new();
+
+/// Installs the hook (once; the second call is ignored).
+pub fn set_hook(f: fn(Tag)) {
+    let _ = HOOK.set(f);
+}
+
+#[inline]
+fn notify(tag: Tag) {
+    if let Some(f) = HOOK.get() {
+        f(tag);
+    }
+}
+
 thread_local! {
     /// GP-3 C8: a worker thread of the entity pool has a tag of its own (the value, or [`NO_LOCAL`]): it records commands for the frame's
     /// thread, whose tag is the global one, and must not move that.
@@ -99,7 +115,13 @@ pub fn get() -> Tag {
 #[inline]
 pub fn set(tag: Tag) -> Tag {
     LOCAL.with(|l| match l.get() {
-        NO_LOCAL => Tag::from_u8(CURRENT.swap(tag as u8, Ordering::Relaxed)),
+        NO_LOCAL => {
+            let old = Tag::from_u8(CURRENT.swap(tag as u8, Ordering::Relaxed));
+            if old != tag {
+                notify(tag);
+            }
+            old
+        }
         old => {
             l.set(tag as u8);
             Tag::from_u8(old)
@@ -120,7 +142,11 @@ pub fn enter_span(name: &str) -> Tag {
 #[inline]
 pub fn restore(prev: Tag) {
     LOCAL.with(|l| match l.get() {
-        NO_LOCAL => CURRENT.store(prev as u8, Ordering::Relaxed),
+        NO_LOCAL => {
+            if CURRENT.swap(prev as u8, Ordering::Relaxed) != prev as u8 {
+                notify(prev);
+            }
+        }
         _ => l.set(prev as u8),
     });
 }

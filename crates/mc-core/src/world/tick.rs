@@ -276,7 +276,8 @@ impl World {
     fn tick_chunks(&mut self) {
         self.ticking_chunks.clear();
         // (the literal 7 of `purgeTickingChunks`; the extension `simulation-distance` replaces it, vanilla is 7)
-        let radius = self.simulation_distance;
+        // (a view distance below the radius: the ring past the held chunks is not ticked, as it would be generated for nothing)
+        let radius = self.simulation_distance.min(self.held_view.unwrap_or(i32::MAX));
         let centres: Vec<(i32, i32)> = self.players.iter().map(|&(px, _, pz)| ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32)).collect();
         let (identity_override, identities) = (&self.identity_override, &mut self.identities);
         fill_ticking_set(

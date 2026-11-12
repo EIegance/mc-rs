@@ -350,16 +350,25 @@ impl Occlusion {
     }
 
     /// The result of the frame that last used pass `index` of frame slot `slot`, if it has not been read: feeds the controller and the statistics.
-    fn harvest(&mut self, slot: usize, index: usize) {
+    fn harvest(&mut self, dev: &Device, slot: usize, index: usize) {
         let Some(p) = self.slots.get_mut(slot).and_then(|s| s.passes.get_mut(index)) else { return };
         if !std::mem::take(&mut p.pending) {
             return;
+        }
+        // (device writes are visible to the host only after an invalidate on non-coherent memory; without it the host read stale zeros
+        // for ever and Auto mode starved)
+        if let Some(b) = p.readback.as_ref() {
+            b.invalidate(dev);
         }
         let Some(m) = p.readback.as_mut().and_then(Buf::mapped) else { return };
         let word = |m: &[u8], i: usize| u32::from_le_bytes(m[i * 4..i * 4 + 4].try_into().unwrap_or_default());
         let (n_b, n_a, n_c) = (word(m, 5), word(m, 8), word(m, 9));
         let (qa, qb, qc) = (word(m, 10), word(m, 11), word(m, 12));
         m.fill(0);
+        // (flushed, so that on non-coherent memory the next frame's copy is not mistaken for a stale result)
+        if let Some(b) = p.readback.as_ref() {
+            b.flush(dev);
+        }
         if qa == 0 && qb == 0 {
             // (the frame did not get as far as the copy)
             return;
@@ -396,7 +405,7 @@ impl Occlusion {
         retest: bool,
         table_entries: usize,
     ) -> Result<(OccPass, Option<Buf>), VkError> {
-        self.harvest(slot, index);
+        self.harvest(dev, slot, index);
         let box_pipeline = self.box_pipeline(dev, target)?;
         let cap = list.len().max(1);
         // the flags: one word per table slot, all clear when the buffer is new

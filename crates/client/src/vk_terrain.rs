@@ -153,6 +153,7 @@ impl TerrainSink for VkTerrainSink {
         let (no_depth, sorted) = (pass.no_depth_write, pass.sorted);
         // LOD L3: the distant terrain is drawn in the colour passes (the opaque one after the real terrain, the water one before the real water)
         let lod = if pass.depth_only { None } else { crate::lod_draw::pass_hook(&self.terrain) };
+        let mip_levels = self.terrain.wanted_mip_levels();
         // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
         emu.in_stream_with(&self.handles, move |i, bytes| {
             // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
@@ -171,6 +172,7 @@ impl TerrainSink for VkTerrainSink {
                             fog: params.fog,
                             lightmap: &params.lightmap,
                             max_distance: *max_distance,
+                            mip_levels,
                         };
                         // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
                         nf.stamp(render_vk::emu::gpass::Pass::Lod, true);

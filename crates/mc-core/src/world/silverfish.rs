@@ -50,10 +50,8 @@ impl World {
             if let Some(Entity::PathMob(s)) = self.entity_map.get(&id) {
                 Self::mob_animate_spawn(&s.living);
             }
-        } else {
-            // (not added: the unadded mob still animates its spawn on its own Random)
-            panic!("a silverfish made in an unloaded chunk is not ported");
         }
+        // (`addEntity` answers false for a chunk that is not loaded: the unadded mob animates its spawn on its own Random and is gone)
     }
 
     /// `SilverfishEntity.takeDamage` before `super.takeDamage`: a blow from an entity or magic starts the call for help (20 ticks).
@@ -130,5 +128,18 @@ impl World {
         } else if m.walk_target.is_some() && path.is_none() {
             m.walk_target = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `addEntity` answers false for a chunk that is not loaded: a silverfish made there is dropped (it used to panic).
+    #[test]
+    fn a_silverfish_in_an_unloaded_chunk_is_dropped() {
+        let mut w = World::new(true);
+        w.infested_on_broken(1000, 64, 1000);
+        assert_eq!(w.entities().count(), 0);
     }
 }
