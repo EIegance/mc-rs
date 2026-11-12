@@ -262,7 +262,7 @@ mod tests {
         for name in ["MC_OPT_SKY", "MC_GFX_SKY", "MC_PERF_LAYER", "MC_BG_FPS", "MC_CTRL_SPRINT", "MC_LAZY_ANIMATION", "MC_OPT_SHARE_SKIN"] {
             assert!(v.iter().any(|n| n == name), "{name}");
         }
-        assert!(!v.iter().any(|n| n.contains("EXTENDED_VIEW")), "the dedicated server's keys are not the client's");
+        assert!(!v.iter().any(|n| n.contains("MAX_LOD_RENDER")), "the dedicated server's keys are not the client's");
         let mut sorted = v.clone();
         sorted.dedup();
         assert_eq!(sorted, v);
