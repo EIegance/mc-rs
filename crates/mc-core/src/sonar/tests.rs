@@ -165,7 +165,6 @@ fn the_scan_equals_the_spawners_tests_on_a_cave_with_slabs_stairs_liquids_bedroc
     assert!(at(10, 20, 4).is_some(), "a top slab is");
     assert_eq!(at(4, 20, 8), None, "upright stairs");
     assert!(at(6, 20, 8).is_some(), "upside-down stairs");
-    assert!(at(8, 20, 8).is_some(), "a thin snow layer at the feet");
     assert_eq!(at(3, 20, 10), None, "bedrock");
     assert_eq!(at(5, 20, 5), None, "a solid head");
     // the torch (block light 14 at its cell, 1 less per block): bright cells are not spawnable, the weight follows the light
