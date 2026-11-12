@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -117,6 +118,112 @@ class Runner(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(alive(child), f"grandchild {child} survived the timeout")
+
+
+class SlotQueue(unittest.TestCase):
+    """The ordered heavy-slot queue (compute-efficiency.md item 4): ticket order, classes, promotion, dead tickets."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        self.env = unittest.mock.patch.dict(os.environ, {"MCR_LOCK_DIR": str(self.dir), "MCR_HEAVY_SLOTS": "1"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        os.environ.pop("MCR_NO_HEAVY_LOCK", None)
+        self.addCleanup(setattr, testpar, "_SLOT", testpar._SLOT)
+        testpar._SLOT = None
+
+    def test_classes(self):
+        self.assertEqual(testpar.job_class(["x"], []), testpar.CLASS_K)
+        self.assertEqual(testpar.job_class(["x"], ["p"]), testpar.CLASS_K)
+        self.assertEqual(testpar.job_class([], ["p"]), testpar.CLASS_P)
+        self.assertEqual(testpar.job_class([], []), testpar.CLASS_ALL)
+        self.assertEqual(testpar.job_class(["x"], [], {"MCR_HEAVY_CLASS": "0"}), testpar.CLASS_LAND)
+        self.assertEqual(testpar.job_class(["x"], [], {"MCR_HEAVY_CLASS": "junk"}), testpar.CLASS_K)
+
+    def test_queue_order_class_then_age_and_promotion(self):
+        now = 1_000_000.0
+
+        def t(cls, age, pid):
+            return f"{cls}-{int((now - age) * 1000)}-{pid}"
+        order = testpar.queue_order([t(3, 100, 1), t(1, 10, 2), t(0, 5, 3), t(1, 50, 4), "stray", "a-b-c"], now)
+        self.assertEqual(order, [t(0, 5, 3), t(1, 50, 4), t(1, 10, 2), t(3, 100, 1)])  # class, then the oldest
+        # a workspace job that waited 41 min is class 1 and the oldest: ahead of the fresh -k job; never below class 0
+        self.assertEqual(testpar.queue_order([t(1, 10, 2), t(3, 2500, 1)], now), [t(3, 2500, 1), t(1, 10, 2)])
+        self.assertEqual(testpar.queue_order([t(0, 9000, 5), t(0, 10, 6)], now), [t(0, 9000, 5), t(0, 10, 6)])
+
+    def test_dead_and_stale_tickets_are_dropped(self):
+        q = self.dir / "q"
+        q.mkdir()
+        now = time.time()
+        live = f"1-{int(now * 1000)}-{os.getpid()}"
+        dead = f"1-{int(now * 1000)}-99999999"
+        stale = f"1-{int((now - testpar.TICKET_STALE_S - 10) * 1000)}-{os.getpid()}"
+        for n in (live, dead, stale, "notes.txt"):
+            (q / n).write_text("", encoding="utf-8")
+        got = testpar.live_tickets(q, now, alive=lambda pid: pid == os.getpid())
+        self.assertEqual(got, [live])
+        self.assertEqual(sorted(os.listdir(q)), sorted([live, "notes.txt"]))  # the dead and stale ones are deleted
+        self.assertEqual(testpar.live_tickets(self.dir / "nope", now), [])
+
+    def test_a_free_slot_is_taken_at_once_without_a_ticket(self):
+        testpar.heavy_slot(slots=1, poll=0.01)
+        self.assertIsNotNone(testpar._SLOT)
+        testpar._SLOT.close()
+        self.assertFalse((self.dir / "q").exists() and os.listdir(self.dir / "q"))
+
+    def test_a_freed_slot_goes_to_the_lowest_class_not_the_first_waiter(self):
+        import threading
+        free = threading.Event()
+        got = []
+
+        def fake_slots(d, n):
+            if not free.is_set():
+                return None
+            f = unittest.mock.Mock(slot_index=0)
+            got.append(threading.current_thread().name)
+            return f
+
+        def waiter(cls):
+            testpar.heavy_slot(slots=1, cls=cls, poll=0.01)
+
+        q = self.dir / "q"
+        with unittest.mock.patch.object(testpar, "_try_slots", fake_slots):
+            threads = []
+            for name, cls in (("workspace", 3), ("subset", 2), ("k", 1)):  # arrival order: the high class first
+                th = threading.Thread(target=waiter, args=(cls,), name=name, daemon=True)
+                threads.append(th)
+                th.start()
+                for _ in range(300):  # its ticket is there
+                    if q.exists() and len([n for n in os.listdir(q) if n.startswith(f"{cls}-")]) == 1:
+                        break
+                    time.sleep(0.01)
+                time.sleep(0.02)
+            free.set()
+            for th in threads:
+                th.join(10)
+                testpar._SLOT = None  # the fake lock is not held: the next waiter may take its turn
+        self.assertEqual(got, ["k", "subset", "workspace"])
+        self.assertEqual(os.listdir(q), [])  # every ticket is gone
+
+    def test_tickets_vanish_when_the_wait_ends(self):
+        holder = testpar._try_slots(self.dir, 1)  # the only slot is held
+        self.addCleanup(holder.close)
+        import threading
+        th = threading.Thread(target=testpar.heavy_slot, kwargs={"slots": 1, "cls": 2, "poll": 0.01}, daemon=True)
+        th.start()
+        q = self.dir / "q"
+        for _ in range(300):
+            if q.exists() and os.listdir(q):
+                break
+            time.sleep(0.01)
+        self.assertEqual(len(os.listdir(q)), 1)
+        holder.close()  # the slot frees: the waiter takes it and drops its ticket
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(os.listdir(q), [])
+        testpar._SLOT.close()
 
 
 if __name__ == "__main__":
