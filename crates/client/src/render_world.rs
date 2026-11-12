@@ -1395,8 +1395,18 @@ impl WorldRenderer {
         }
         // (CULL-FARM: a section remeshed with the same faces and the same opaque list answers `masks` as before: the verdicts that read it stand)
         let has_list = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
+        // (MEM-LEAK: a section that is gone keeps no version: the absent entry reads as 0, a number no list ever has, so a verdict that read it with
+        // another version still fails its check; a section that comes back gets a new epoch. Without this the map, and the worker's mirror of it,
+        // gained an entry for every section ever unloaded)
+        let present = self.sections.contains_key(&key);
         if had_list != has_list || old_masks.as_deref() != self.occ.get(&key).map(|b| &**b) {
-            self.sec_ver.insert(key, next_mask_epoch());
+            if present {
+                self.sec_ver.insert(key, next_mask_epoch());
+            } else {
+                self.sec_ver.remove(&key);
+            }
+            self.mirror_section(key);
+        } else if !present && self.sec_ver.remove(&key).is_some() {
             self.mirror_section(key);
         }
         // (the slot that holds this section now, if the window holds its column)
@@ -3293,6 +3303,27 @@ mod tests {
         let r = headless(0);
         assert!(!r.wants_view());
         assert!(r.preparer().is_none());
+    }
+
+    /// MEM-LEAK: a section that is unloaded leaves no version behind (the map used to gain an entry per section ever unloaded).
+    #[test]
+    fn an_unloaded_section_keeps_no_version() {
+        use crate::occlusion::Source;
+        let mut r = headless(0);
+        for i in 0..1000 {
+            // (a section with an opaque list, and one with only a translucent list: both had a version)
+            r.sections.insert((i, 1, 5), SectionHandle([if i % 2 == 0 { 3 } else { 0 }, 4]));
+            r.sec_ver.insert((i, 1, 5), next_mask_epoch());
+        }
+        assert_eq!(r.sec_ver.len(), 1000);
+        for i in 0..1000 {
+            r.replace((i, 1, 5), None);
+        }
+        assert!(r.sec_ver.is_empty(), "{} versions left", r.sec_ver.len());
+        assert_eq!(r.section_version((3, 1, 5)), Some(0), "the version of a section that is not there reads 0");
+        // a section that was never there costs nothing either
+        r.replace((77, 1, 5), None);
+        assert!(r.sec_ver.is_empty());
     }
 
     #[test]

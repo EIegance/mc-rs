@@ -56,6 +56,14 @@ fn fresh_job() -> u64 {
 }
 
 #[test]
+fn a_new_connection_changes_the_epoch_the_client_frees_textures_by() {
+    let _g = turn();
+    let before = epoch();
+    new_connection();
+    assert!(epoch() > before);
+}
+
+#[test]
 fn a_chosen_picture_is_rendered_uploaded_and_written() {
     let _g = turn();
     new_connection();

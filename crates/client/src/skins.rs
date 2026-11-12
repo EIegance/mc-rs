@@ -123,61 +123,89 @@ pub fn shared_sheet(png: &[u8]) -> Option<Vec<u8>> {
 
 /// The key of a remote player's skin texture.
 pub const REMOTE_PREFIX: &str = "remote/skin/";
-/// The skins of this many players are kept at most (a server could name many).
+/// The skins of this many players are kept at most (a server could name many); past that the one used least recently makes room.
 pub const MAX_REMOTE_SKINS: usize = 256;
 
+struct SkinEntry {
+    key: &'static str,
+    image: Image,
+    /// The tick of the last use (a store or a lookup for drawing), for the least-recently-used eviction.
+    used: std::cell::Cell<u64>,
+}
+
 /// The skins other players shared (`MCRS|Skin`), by player name, for the session. Each is a texture under the key
-/// `remote/skin/<name>`, a `&'static str` like the other skin keys: a key is made once per name (leaked, at most
-/// [`MAX_REMOTE_SKINS`] of them).
+/// `remote/skin/<name>`, a `&'static str` like the other skin keys: a key is made once per name (leaked; a name that comes back after
+/// its skin was evicted gets the same key again).
 #[derive(Default)]
 pub struct RemoteSkins {
-    by_name: HashMap<String, (&'static str, Image)>,
-    /// The key made for a name, kept for the whole run so that clearing the skins (a new server) leaks nothing more when a name comes again.
+    by_name: HashMap<String, SkinEntry>,
+    clock: std::cell::Cell<u64>,
+    /// The keys of skins dropped to make room: their textures are stale (see [`Self::take_evicted`]).
+    evicted: Vec<&'static str>,
     keys: HashMap<String, &'static str>,
 }
 
 impl RemoteSkins {
-    /// Keeps `rgba` (the 64x32 sheet) as `name`'s skin; the key whose texture is now stale (None: refused - wrong size, too many
-    /// players).
+    fn tick(&self) -> u64 {
+        let t = self.clock.get() + 1;
+        self.clock.set(t);
+        t
+    }
+
+    /// Keeps `rgba` (the 64x32 sheet) as `name`'s skin; the key whose texture is now stale (None: refused - wrong size or name). With
+    /// [`MAX_REMOTE_SKINS`] kept, the least recently used skin is dropped (its key is in [`Self::take_evicted`]).
     pub fn insert(&mut self, name: &str, rgba: Vec<u8>) -> Option<&'static str> {
         if rgba.len() != mc_net::skin_channel::SHEET_BYTES || !mc_net::skin_channel::valid_name(name) {
             return None;
         }
         let image = Image { width: 64, height: 32, rgba };
+        let now = self.tick();
         if let Some(entry) = self.by_name.get_mut(name) {
-            entry.1 = image;
-            return Some(entry.0);
+            entry.image = image;
+            entry.used.set(now);
+            return Some(entry.key);
         }
         if self.by_name.len() >= MAX_REMOTE_SKINS {
-            return None;
+            let oldest = self.by_name.iter().min_by_key(|(_, e)| e.used.get()).map(|(n, _)| n.clone());
+            if let Some(entry) = oldest.and_then(|n| self.by_name.remove(&n)) {
+                self.evicted.push(entry.key);
+            }
         }
-        let key: &'static str = match self.keys.get(name) {
-            Some(&key) => key,
+        let key = match self.keys.get(name) {
+            Some(k) => *k,
             None => {
-                let key: &'static str = Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str());
-                self.keys.insert(name.to_string(), key);
-                key
+                let k: &'static str = Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str());
+                self.keys.insert(name.to_string(), k);
+                k
             }
         };
-        self.by_name.insert(name.to_string(), (key, image));
+        self.by_name.insert(name.to_string(), SkinEntry { key, image, used: std::cell::Cell::new(now) });
         Some(key)
     }
 
     /// A new connection (or none): the skins of the old server's players are forgotten (names are not unique across servers, and the cap counts
     /// only the current server's players). Returns the texture keys that were made from them.
     pub fn clear(&mut self) -> Vec<&'static str> {
-        self.by_name.drain().map(|(_, (key, _))| key).collect()
+        self.evicted.clear();
+        self.by_name.drain().map(|(_, e)| e.key).collect()
     }
 
-    /// The texture key of `name`'s shared skin.
+    /// The keys of the skins dropped since the last call: the caller frees their textures.
+    pub fn take_evicted(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.evicted)
+    }
+
+    /// The texture key of `name`'s shared skin (counts as a use).
     pub fn key(&self, name: &str) -> Option<&'static str> {
-        self.by_name.get(name).map(|e| e.0)
+        let e = self.by_name.get(name)?;
+        e.used.set(self.tick());
+        Some(e.key)
     }
 
     /// The sheet behind a key.
     pub fn image(&self, key: &str) -> Option<&Image> {
         let name = key.strip_prefix(REMOTE_PREFIX)?;
-        self.by_name.get(name).map(|e| &e.1)
+        self.by_name.get(name).map(|e| &e.image)
     }
 }
 
@@ -243,16 +271,33 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_sheet_or_name_or_too_many_players_are_refused() {
+    fn a_bad_sheet_or_name_is_refused() {
         let mut r = RemoteSkins::default();
         assert_eq!(r.insert("Alex", vec![0; 10]), None);
         assert_eq!(r.insert("", sheet(1)), None);
         assert_eq!(r.insert("a\nb", sheet(1)), None);
+    }
+
+    #[test]
+    fn past_the_cap_the_least_recently_used_skin_makes_room() {
+        let mut r = RemoteSkins::default();
         for i in 0..MAX_REMOTE_SKINS {
             assert!(r.insert(&format!("p{i}"), sheet(1)).is_some());
         }
-        assert_eq!(r.insert("one_too_many", sheet(1)), None);
+        assert!(r.take_evicted().is_empty());
+        // p0 was drawn lately: p1 is the oldest now
+        assert!(r.key("p0").is_some());
+        let k = r.insert("newcomer", sheet(1)).expect("a new player is not refused");
+        assert_eq!(k, "remote/skin/newcomer");
+        assert_eq!(r.take_evicted(), vec!["remote/skin/p1"]);
+        assert!(r.key("p1").is_none() && r.key("p0").is_some());
         assert!(r.insert("p3", sheet(9)).is_some(), "a known player may still change its skin");
+        assert!(r.take_evicted().is_empty());
+        // an evicted name that comes back gets its key again (no second leak) and pushes the oldest one out
+        let again = r.insert("p1", sheet(2)).unwrap();
+        assert_eq!(again, "remote/skin/p1");
+        assert_eq!(r.take_evicted().len(), 1);
+        assert_eq!(r.by_name.len(), MAX_REMOTE_SKINS);
     }
 
     #[test]
