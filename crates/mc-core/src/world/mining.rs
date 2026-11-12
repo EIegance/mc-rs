@@ -2279,7 +2279,7 @@ impl World {
             if source.attacker_is_player() {
                 p.living.player_hit_timer = 100;
                 p.living.attacking_player = Some(a);
-            } else if source.attacker_living() && matches!(self.entity_or_ghost(a), Some(Entity::PathMob(wolf)) if wolf.kind == MobKind::Wolf && wolf.tame.tamed) {
+            } else if source.attacker_living() && matches!(self.entity_or_ghost(a), Some(Entity::PathMob(wolf)) if wolf.kind == crate::entity::MobKind::Wolf && wolf.tame.tamed) {
                 // `attacker instanceof WolfEntity && isTamed()`: playerHitTimer 100, attackingPlayer null
                 p.living.player_hit_timer = 100;
                 p.living.attacking_player = None;

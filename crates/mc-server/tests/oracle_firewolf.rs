@@ -3,6 +3,7 @@
 //! (`(5 + 1) / 2 = 3`). Three pulses; the packets of both connections and every entity's state match the original's.
 
 mod common;
+use common::*;
 use mc_core::entity::{Entity, MobKind};
 #[path = "common/d164.rs"]
 mod d164;
@@ -10,7 +11,7 @@ mod d164;
 #[test]
 fn firewolf_matches_oracle() {
     let mut lowest = f32::MAX;
-    let before = |run: &mut common::Run, t: i32| {
+    let before = |run: &mut Run, t: i32| {
         for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "dset" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
             if r.op == "dpin" {
@@ -21,7 +22,7 @@ fn firewolf_matches_oracle() {
             }
         }
     };
-    let after = |run: &mut common::Run, _t: i32| {
+    let after = |run: &mut Run, _t: i32| {
         for e in run.server.world.entity_map.values() {
             if let Entity::PathMob(m) = e {
                 if m.kind == MobKind::Wolf {
