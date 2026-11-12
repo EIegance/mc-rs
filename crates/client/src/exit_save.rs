@@ -43,6 +43,7 @@ pub fn save_open_world(timeout: Duration) -> bool {
 }
 
 /// `process::exit(code)` after [`save_open_world`].
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))] // (its callers are the Vulkan backend's)
 pub fn exit_saving(code: i32) -> ! {
     // (a panic in the save must not stop the exit)
     let _ = std::panic::catch_unwind(|| save_open_world(SAVE_WAIT));
