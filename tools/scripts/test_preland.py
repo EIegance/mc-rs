@@ -343,11 +343,25 @@ class RemoteSplit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             crate(td, "core", src="// oracle/golden\n")
             crate(td, "plain")
-            self.assertEqual(pl.test_jobs({"test_crates": ["core", "plain"]}, td), [(True, ["core"]), (False, ["plain"])])
-            self.assertEqual(pl.test_jobs({"test_crates": ["plain"]}, td), [(False, ["plain"])])
-            self.assertEqual(pl.test_jobs({"test_crates": ["core"]}, td), [(True, ["core"])])
-            self.assertEqual(pl.test_jobs({"test_crates": None}, td), [(True, None)])
-            self.assertEqual(pl.test_jobs({"test_crates": []}, td), [])
+            two = False  # a VM without the goldens exists: the golden crates and the rest are two jobs
+            self.assertEqual(pl.test_jobs({"test_crates": ["core", "plain"]}, td, two), [(True, ["core"]), (False, ["plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": ["plain"]}, td, two), [(False, ["plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": ["core"]}, td, two), [(True, ["core"])])
+            self.assertEqual(pl.test_jobs({"test_crates": None}, td, two), [(True, None)])
+            self.assertEqual(pl.test_jobs({"test_crates": []}, td, two), [])
+            # every auto VM holds the goldens (today): ONE job, one slot pass
+            self.assertEqual(pl.test_jobs({"test_crates": ["core", "plain"]}, td, True), [(True, ["core", "plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": ["plain"]}, td, True), [(True, ["plain"])])
+            self.assertEqual(pl.test_jobs({"test_crates": None}, td, True), [(True, None)])
+            self.assertEqual(pl.test_jobs({"test_crates": []}, td, True), [])
+
+    def test_one_job_follows_the_golden_vms(self):
+        import remote
+        with unittest.mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), unittest.mock.patch.object(remote, "GOLDENS_VMS", ("gcp", "oracle")):
+            self.assertTrue(pl.one_pass_vms())
+        with unittest.mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), unittest.mock.patch.object(remote, "GOLDENS_VMS", ("gcp",)):
+            self.assertFalse(pl.one_pass_vms())
+        self.assertTrue(pl.one_pass_vms())  # production lists: both VMs hold the goldens
 
     def test_test_args_take_the_job_crates(self):
         p = {"test_crates": ["core", "plain"]}

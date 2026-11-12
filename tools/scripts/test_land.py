@@ -795,7 +795,7 @@ class BranchDirsTests(Repo):
             self.branch("worktree-agent-abc", {"b.txt": "b\n"})
             line, rc = self.land("worktree-agent-abc", hooks=hooks)
             self.assertEqual(rc, 0, line)
-            self.assertEqual(seen, ["push", ("gcp", ["worktree-agent-abc"]), ("oracle", ["worktree-agent-abc"])])
+            self.assertEqual(seen, ["push"] + [(vm, ["worktree-agent-abc"]) for vm in remote.AUTO_VMS])
             seen.clear()
             line, rc = self.land("--no-push", hooks=hooks)
             self.assertEqual(seen, [])  # no push, nothing merged here: no VM work
@@ -830,6 +830,10 @@ class HelperTests(unittest.TestCase):
                                                   "worktree-agent-ab12"]), ["s-agent-ab12"])
         self.assertEqual(land.merged_agent_snaps(["worktree-agent-afd6f8f6c50e1567e"]), ["s-agent-afd6f8f6c50e1567e"])
         self.assertEqual(land.merged_agent_snaps([]), [])
+
+    def test_main_exports_land_heavy_class(self):
+        import inspect
+        self.assertIn('os.environ["MCR_HEAVY_CLASS"] = "0"', inspect.getsource(land.main))  # remote.job_env forwards it to the VM job
 
     def test_slugify(self):
         self.assertEqual(land.slugify("## D-pending: Fix The Moo, Cow & Co!"), "fix-the-moo-cow-co")
