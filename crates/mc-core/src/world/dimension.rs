@@ -118,8 +118,8 @@ impl World {
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());
-        // (the weather stays clear: vanilla makes the Nether at start-up, taking the overworld's rain at that moment)
-        w.init_weather_and_darkness();
+        // (vanilla makes the Nether at start-up: `World.initWeather` reads the overworld's data, which a `DerivedWorldData` shares)
+        w.init_weather_from(overworld);
         w
     }
 
@@ -154,8 +154,19 @@ impl World {
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());
-        w.init_weather_and_darkness();
+        w.init_weather_from(overworld);
         w
+    }
+
+    /// `World.initWeather` of a dimension made at start-up: its `DerivedWorldData` answers `isRaining()` / `isThundering()` with the
+    /// overworld's, so a server started while it rains has `rain = 1` (and `thunder = 1`) here for the whole run (`tickWeather` does
+    /// nothing without sky: the gradients never change). The data's own flags stay clear (nothing here reads them).
+    fn init_weather_from(&mut self, overworld: &World) {
+        self.weather.raining = overworld.weather.raining;
+        self.weather.thundering = overworld.weather.thundering;
+        self.init_weather_and_darkness();
+        self.weather.raining = false;
+        self.weather.thundering = false;
     }
 
     /// `World.addEntity(player)` for a player that arrives from another dimension (the same entity: its network id and

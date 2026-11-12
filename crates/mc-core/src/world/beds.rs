@@ -195,8 +195,8 @@ impl World {
             }
             meta = self.get_block_metadata(x, y, z);
         }
-        // `dimension.hasSpawnPoint() && getBiome(x, z) != HELL` (the overworld; its biomes are never Hell)
-        if self.dimension != 0 {
+        // `dimension.hasSpawnPoint() && getBiome(x, z) != HELL` (the overworld; a superflat one can have the biome Hell), at the head's cell
+        if self.dimension != 0 || self.get_biome(x, z).id == crate::biome_layer::biome::HELL {
             // the bed explodes: both halves removed (flags 3), the blast at the foot's centre (the head's neighbour on the
             // facing side, whether or not it is a bed): power 5, with fire
             self.set_block_with_metadata(x, y, z, 0, 0, 3);

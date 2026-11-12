@@ -148,6 +148,12 @@ pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::serv
     assert_eq!(world.random.internal_seed(), generated, "World.random after generation");
     world.random_tick_lcg = TICK_LCG;
     world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
+    // (a server started while it rains, `wboot i:raining ..`: WeatherBoot's level.dat - raining, rain time and thunder time 100000, no thunder)
+    if records.iter().any(|r| r.op == "wboot" && r.v(0).i() != 0) {
+        world.weather.raining = true;
+        world.weather.rain_time = 100000;
+        world.weather.thunder_time = 100000;
+    }
     world.init_weather_and_darkness();
     let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
     for _ in 0..warm {

@@ -8,7 +8,7 @@
 //! after the dragon, as `WorldChunk.getEntities` does, and the player's packets name them by the network ids that follow
 //! the dragon's own.
 //!
-//! Not ported (panics): the dragon hurting a mob (only players are), its target leaving the world.
+//! Not ported (panics): the dragon hurting a mob (only players are).
 #![allow(clippy::too_many_arguments)]
 
 use super::mobs::Attacker;
@@ -252,11 +252,9 @@ impl World {
     }
 
     /// The target player's `x`, `z` and `shape.minY`.
-    fn dragon_target_position(&self, id: u64) -> (f64, f64, f64) {
-        match self.entity_or_ghost(id) {
-            Some(e) => (e.base().x, e.base().z, e.base().shape.min_y),
-            None => panic!("an ender dragon whose target was never in the world"),
-        }
+    /// `None` when the object is gone from the bounded table of left-the-world objects (the caller then uses the last position it read).
+    fn dragon_target_position(&self, id: u64) -> Option<(f64, f64, f64)> {
+        self.entity_or_ghost(id).map(|e| (e.base().x, e.base().z, e.base().shape.min_y))
     }
 
     /// `EnderDragonEntity.mobTick()` (server side).
@@ -300,7 +298,12 @@ impl World {
         let dz = d.target_z - c.base.z;
         let dist2 = dx * dx + dy * dy + dz * dz;
         if let Some(t) = d.target {
-            let (tx, tz, tmin_y) = self.dragon_target_position(t);
+            let found = self.dragon_target_position(t);
+            if found.is_some() {
+                d.target_last = found;
+            }
+            // (an object that was never read and is gone keeps the previous target position: nothing else is known)
+            let (tx, tz, tmin_y) = d.target_last.unwrap_or((d.target_x, d.target_z, d.target_y));
             d.target_x = tx;
             d.target_z = tz;
             let (ddx, ddz) = (d.target_x - c.base.x, d.target_z - c.base.z);
@@ -708,5 +711,45 @@ pub fn part_height(w: &World, id: u64) -> Option<f32> {
     match w.entity_map.get(&did) {
         Some(Entity::PathMob(m)) => m.living.dragon.as_ref().map(|d| d.parts[k].height),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod target_gone_tests {
+    use super::*;
+    use crate::entity::MobKind;
+
+    fn world() -> World {
+        let mut w = World::new(false);
+        for cx in -4..=4 {
+            for cz in -4..=4 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        w
+    }
+
+    /// The dragon holds its target object (Java: a strong reference): when that object has left the world and is evicted from the bounded
+    /// table of such objects, the dragon goes on with the position it last read (it used to panic).
+    #[test]
+    fn a_target_evicted_from_the_ghost_table_keeps_the_last_position() {
+        let mut w = world();
+        let mut dragon = w.new_animal(MobKind::EnderDragon, 0.0, 70.0, 0.0);
+        let mut target = w.new_animal(MobKind::Zombie, 30.0, 64.0, 40.0);
+        target.base.set_position(30.0, 64.0, 40.0);
+        let tid = 1_000_000u64;
+        w.bury(tid, &Entity::PathMob(target.clone()));
+        dragon.living.dragon.as_mut().unwrap().target = Some(tid);
+        w.dragon_mob_tick(&mut dragon);
+        let d = dragon.living.dragon.as_ref().unwrap();
+        assert_eq!(d.target_last, Some((30.0, 40.0, target.base.shape.min_y)));
+        for i in 0..2100u64 {
+            w.bury(2_000_000 + i, &Entity::PathMob(target.clone()));
+        }
+        assert!(w.entity_or_ghost(tid).is_none(), "the ghost is evicted");
+        let last = dragon.living.dragon.as_ref().unwrap().target_last;
+        dragon.living.dragon.as_mut().unwrap().target = Some(tid);
+        w.dragon_mob_tick(&mut dragon);
+        assert_eq!(dragon.living.dragon.as_ref().unwrap().target_last, last);
     }
 }
