@@ -6,6 +6,8 @@
 mod common;
 mod stage;
 
+use common::Ticks;
+
 #[test]
 fn mapspawn_matches_oracle() {
     stage::run_stage("worldmapspawn.golden", 100, "mapspawn", |run, t| {
