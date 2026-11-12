@@ -61,10 +61,9 @@ impl VoxLedgerScreen {
         Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new() }
     }
 
-    fn field(ctx: &Ctx, x: i32, y: i32, w: i32, max: usize) -> TextField {
+    fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
         let mut f = TextField::new(x, y, w, 16);
         f.set_max_length(max);
-        let _ = ctx;
         f
     }
 
@@ -166,9 +165,9 @@ impl Screen for VoxLedgerScreen {
         self.base.buttons.push(Button::sized(DONE, cx - 100, height - 26, 200, 20, &ctx.lang.translate("gui.done")));
         // the overview: rename and kingdom
         let old = (self.rename.take(), self.kingdom.take(), self.player.take());
-        let mut rename = Self::field(ctx, cx - 110, 156, 150, 24);
-        let mut kingdom = Self::field(ctx, cx - 110, 196, 150, 24);
-        let mut player = Self::field(ctx, cx - 110, height - 56, 150, 16);
+        let mut rename = Self::field(cx - 110, 130, 150, 24);
+        let mut kingdom = Self::field(cx - 110, 164, 150, 24);
+        let mut player = Self::field(cx - 110, height - 56, 150, 16);
         for (f, o) in [(&mut rename, old.0), (&mut kingdom, old.1), (&mut player, old.2)] {
             if let Some(o) = o {
                 f.set_text(&ctx.font, &o.text());
@@ -177,17 +176,15 @@ impl Screen for VoxLedgerScreen {
         self.rename = Some(rename);
         self.kingdom = Some(kingdom);
         self.player = Some(player);
-        self.base.buttons.push(Button::sized(RENAME, cx + 44, 154, 66, 20, "Rename"));
-        self.base.buttons.push(Button::sized(SET_KINGDOM, cx + 44, 194, 66, 20, "Set"));
-        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, cx - 110, 218, 150, 20, "Leave kingdom"));
+        self.base.buttons.push(Button::sized(RENAME, cx + 44, 128, 66, 20, "Rename"));
+        self.base.buttons.push(Button::sized(SET_KINGDOM, cx + 44, 162, 66, 20, "Set"));
+        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, cx - 110, 186, 150, 20, "Leave kingdom"));
         // the people: add, remove, invite-only, join, leave
         let y = height - 80;
         self.base.buttons.push(Button::sized(ADD_KING, cx - 110, y - 22, 72, 18, "Add King"));
         self.base.buttons.push(Button::sized(ADD_MEMBER, cx - 36, y - 22, 72, 18, "Add member"));
         self.base.buttons.push(Button::sized(REMOVE, cx + 38, y - 22, 72, 18, "Remove"));
         self.base.buttons.push(Button::sized(INVITE_ONLY, cx + 44, height - 58, 66, 20, "Invite"));
-        self.base.buttons.push(Button::sized(JOIN, cx - 110, height - 80 + 20, 70, 0, ""));
-        self.base.buttons.retain(|b| b.id != JOIN);
         self.base.buttons.push(Button::sized(JOIN, cx - 110, 44, 105, 18, "Join village"));
         self.base.buttons.push(Button::sized(LEAVE, cx + 5, 44, 105, 18, "Leave village"));
         self.list = ListWidget::new(width, height, LIST_TOP + 20, height - 34 - 54, ROW_H);
@@ -243,10 +240,10 @@ impl Screen for VoxLedgerScreen {
         match self.tab {
             Tab::Overview => {
                 for (i, (text, colour)) in overview_lines(&v).iter().enumerate() {
-                    gui::draw_string(ctx, &cut(&ctx.font, text, width - 20), cx - 110, LIST_TOP + i as i32 * 12, *colour);
+                    gui::draw_string(ctx, &cut(&ctx.font, text, width - 20), cx - 110, LIST_TOP + i as i32 * 10, *colour);
                 }
-                gui::draw_string(ctx, "Village name", cx - 110, 146, 0xA0A0A0);
-                gui::draw_string(ctx, "Kingdom (a new name makes one)", cx - 110, 186, 0xA0A0A0);
+                gui::draw_string(ctx, "Village name", cx - 110, 119, 0xA0A0A0);
+                gui::draw_string(ctx, "Kingdom (a new name makes one)", cx - 110, 153, 0xA0A0A0);
                 for f in [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten() {
                     f.render(ctx);
                 }
@@ -293,10 +290,15 @@ impl Screen for VoxLedgerScreen {
             Tab::People => {
                 self.name_rows.clear();
                 let mut y = LIST_TOP + 22;
-                let mut section = |ctx: &mut Ctx, title: &str, names: &[String], king: bool, y: &mut i32, rows: &mut Vec<(Picked, i32)>, picked: &Option<Picked>| {
+                // (the names stop above the buttons)
+                let limit = height - 112;
+                let section = |ctx: &mut Ctx, title: &str, names: &[String], king: bool, y: &mut i32, rows: &mut Vec<(Picked, i32)>, picked: &Option<Picked>| {
                     gui::draw_string(ctx, title, cx - 110, *y, 0xA0A0A0);
                     *y += 11;
                     for n in names.iter().take(12) {
+                        if *y > limit {
+                            break;
+                        }
                         let p = if king { Picked::King(n.clone()) } else { Picked::Member(n.clone()) };
                         let on = picked.as_ref() == Some(&p);
                         if on {
@@ -330,8 +332,8 @@ impl Screen for VoxLedgerScreen {
         let Some(v) = self.village() else {
             return if ids.contains(&DONE) { Action::Close } else { Action::None };
         };
+        let text_of = |f: &Option<TextField>| f.as_ref().map(|f| f.text().trim().to_string()).unwrap_or_default();
         for id in ids {
-            let (text_of = |f: &Option<TextField>| f.as_ref().map(|f| f.text().trim().to_string()).unwrap_or_default());
             match id {
                 DONE => return Action::Close,
                 TAB_OVERVIEW => self.tab = Tab::Overview,
