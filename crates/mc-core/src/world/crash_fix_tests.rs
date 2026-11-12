@@ -93,6 +93,18 @@ fn an_unknown_biome_id_has_the_plains_creature_list() {
 }
 
 #[test]
+fn the_moon_size_of_a_negative_day_time_does_not_panic() {
+    let mut w = World::new(true);
+    for (t, size) in [(0, 1.0f32), (4 * 24000, 0.0), (9 * 24000, 0.75), (-24000, 0.75), (-3 * 24000, 0.25), (i64::MIN / 2, 1.0)] {
+        w.day_time = t;
+        let s = w.moon_size();
+        if t != i64::MIN / 2 {
+            assert_eq!(s, size, "day time {t}");
+        }
+    }
+}
+
+#[test]
 fn healing_with_a_nan_max_health_does_not_panic_and_keeps_java_semantics() {
     // `MathHelper.clamp(v, 0, NaN)` returns v (both comparisons are false); Rust's `f32::clamp` panics on a NaN bound
     let w = World::new(true);
