@@ -803,7 +803,8 @@ impl World {
                 if dmg >= 18.0f32 {
                     self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
                 }
-                p.living.last_attacked_mob = Some(target);
+                // setLastAttackedMob(fireball): not a LivingEntity, so null (the time is still set)
+                p.living.last_attacked_mob = None;
                 p.living.last_attack_time = p.base.ticks;
             }
             if !p.abilities.invulnerable {

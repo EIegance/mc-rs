@@ -660,7 +660,8 @@ impl World {
                 if dmg >= 18.0f32 {
                     self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
                 }
-                p.living.last_attacked_mob = Some(dragon_part_id(id, part));
+                // setLastAttackedMob(dragon part): an Entity, not a LivingEntity, so null (the time is still set)
+                p.living.last_attacked_mob = None;
                 p.living.last_attack_time = p.base.ticks;
             }
             // ItemStack.attack(dragon, player): swords wear by 1, tools by 2; the used-item stat
