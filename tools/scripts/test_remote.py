@@ -673,7 +673,7 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "oracle", "ibm"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "ibm"))
         self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "ibm"))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
