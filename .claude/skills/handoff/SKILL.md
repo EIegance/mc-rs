@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Close this coordinator session cleanly so a fresh one continues cheaply - land finished work, update the docs/PROGRESS.md index and docs/QUEUE.md, start a fresh session. Use at ~250k tokens of coordinator context with nothing running, before a PC restart, or when the user types /handoff.
+description: Close this coordinator session cleanly so a fresh one continues cheaply - land finished work, update the docs/PROGRESS.md index and docs/QUEUE.md, start a fresh session. Use only when the user asks (/handoff) or before a PC restart (docs/ref/WORKFLOW.md).
 ---
 
 1. Wait until no agent and no background command is running (or ask agents to commit a WIP in their worktree).
