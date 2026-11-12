@@ -1030,6 +1030,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
         .at(U::Gameplay, "Statistics"),
+    tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
+        .integrated("entity-net-smooth")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks.")
+        .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
         .hint("Statistics count only in survival and hardcore; creative and adventure pause them.")

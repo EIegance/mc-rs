@@ -218,6 +218,10 @@ impl World {
             l.forward_speed = 0.0;
             l.rotation_speed = 0.0;
         }
+        // (`entity_net_smooth`: no velocity deeper into a block the box already overlaps)
+        if self.remote_net_smooth {
+            self.net_smooth_guard(e);
+        }
         // (`jumping` stays false: the jump block only resets the cooldown)
         l.jumping = false;
         l.jumping_cooldown = 0;

@@ -104,6 +104,8 @@ pub struct RemoteEntity {
     pub known: (i32, i32, i32),
     steps: i32,
     target: (f64, f64, f64, f32, f32),
+    /// 0.015625 after a teleport (the original puts the entity 1/64 higher then), else 0: what `MCRS|Prec` adds to the y of the position.
+    y_bias: f64,
     equipment: [Option<ItemStack>; 5],
     /// Not drawn until the data that decides what it is has arrived (a dropped item's stack).
     pub hidden: bool,
@@ -482,6 +484,8 @@ fn use_duration(id: i32) -> i32 {
 pub struct Entities {
     pub map: BTreeMap<i32, RemoteEntity>,
     scratch: World,
+    /// MOB-WALL-SNAP (`entity_net_smooth`): set by the connection at login from the setting; the bodies are not carried into blocks. False is vanilla.
+    pub smooth: bool,
     hover: mc_jvm::JavaRandom,
     /// The player's own entity id (it is not in the table).
     pub own_id: Option<i32>,
@@ -529,7 +533,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
+        Self { map: BTreeMap::new(), scratch: w, smooth: false, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
     }
 
     /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
@@ -741,6 +745,7 @@ impl Entities {
                 known,
                 steps: 0,
                 target,
+                y_bias: 0.0,
                 equipment: Default::default(),
                 hidden: false,
                 object_type,
@@ -1156,6 +1161,7 @@ impl Entities {
     pub fn moved(&mut self, world: &mut World, id: i32, d: (i8, i8, i8), angles: Option<(i8, i8)>) {
         let Some(r) = self.map.get_mut(&id) else { return };
         r.known = (r.known.0 + d.0 as i32, r.known.1 + d.1 as i32, r.known.2 + d.2 as i32);
+        r.y_bias = 0.0;
         let (x, y, z) = (r.known.0 as f64 / 32.0, r.known.1 as f64 / 32.0, r.known.2 as f64 / 32.0);
         let (yaw, pitch) = match angles {
             Some((yw, p)) => ((yw as i32 * 360) as f32 / 256.0f32, (p as i32 * 360) as f32 / 256.0f32),
@@ -1164,10 +1170,24 @@ impl Entities {
         lerp_position_and_angles(world, r, x, y, z, yaw, pitch);
     }
 
+    /// `MCRS|Prec` (`entity_net_smooth`): the exact position behind the position packet just handled. Only a body that is easing towards that packet
+    /// (`steps` left) takes it: its target becomes `(known + residual) / 32`.
+    pub fn precise(&mut self, id: i32, r: (i32, i32, i32)) {
+        let Some(e) = self.map.get_mut(&id) else { return };
+        if e.steps <= 0 || !matches!(e.entity, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_)) {
+            return;
+        }
+        let known = e.known;
+        e.target.0 = mc_net::prec_channel::apply(known.0, r.0);
+        e.target.1 = mc_net::prec_channel::apply(known.1, r.1) + e.y_bias;
+        e.target.2 = mc_net::prec_channel::apply(known.2, r.2);
+    }
+
     /// `handleEntityTeleport`.
     pub fn teleport(&mut self, world: &mut World, id: i32, pos: (i32, i32, i32), yaw: i8, pitch: i8) {
         let Some(r) = self.map.get_mut(&id) else { return };
         r.known = pos;
+        r.y_bias = 0.015625;
         lerp_position_and_angles(
             world,
             r,
@@ -1464,6 +1484,7 @@ impl Entities {
     /// `World.tickEntity` of one entity, then of its rider.
     fn tick_entity(&mut self, world: &mut World, id: i32, boxes: &[(u64, mc_core::entity::Aabb)], particles: &mut Vec<ClientParticle>) {
         let Some(mut r) = self.map.remove(&id) else { return };
+        world.remote_net_smooth = self.smooth;
         // World.tickEntity: the position and angles before the tick are what the renderers interpolate from
         // (an item is ticked before the network phase, in `tick_items`, which stored its own: this one would erase the tick's motion)
         if !matches!(r.entity, Entity::Item(_)) {
@@ -1697,7 +1718,7 @@ impl Entities {
                 use mc_core::world::client_mobs::{crystals_of, ClientLerp, ClientMobCtx, ClientRider};
                 let mut lerp = ClientLerp { steps: *steps, x: target.0, y: target.1, z: target.2, yaw: target.3, pitch: target.4 };
                 let dragon = m.kind == mc_core::entity::MobKind::EnderDragon;
-                let lerped = !dragon && World::client_lerp(&mut m.base, &mut m.living, &mut lerp);
+                let lerped = !dragon && world.client_lerp_smooth(&mut m.base, &mut m.living, &mut lerp);
                 let crystals = if dragon { crystals_of(self.map.values().map(|r| &r.entity)) } else { Vec::new() };
                 let (own_id, own_pos, map) = (self.own_id, self.own_pos, &self.map);
                 let lookup = |nid: i32| -> Option<(f64, f64, f64, f32)> {
@@ -1744,7 +1765,7 @@ impl Entities {
             if let Entity::Bat(b) = &mut *e {
                 use mc_core::world::client_mobs::ClientLerp;
                 let mut lerp = ClientLerp { steps: *steps, x: target.0, y: target.1, z: target.2, yaw: target.3, pitch: target.4 };
-                let lerped = World::client_lerp(&mut b.base, &mut b.living, &mut lerp);
+                let lerped = world.client_lerp_smooth(&mut b.base, &mut b.living, &mut lerp);
                 let out = world.client_bat_tick(b, lerped);
                 sounds.extend(out.sounds);
                 particles.extend(out.particles);
@@ -1754,10 +1775,16 @@ impl Entities {
             // the interpolation towards the last packet
             if !mob_ticked && *steps > 0 {
                 let n = *steps as f64;
+                let is_player = matches!(e, Entity::Player(_));
                 let b = e.base_mut();
                 let (nx, ny, nz) = (b.x + (target.0 - b.x) / n, b.y + (target.1 - b.y) / n, b.z + (target.2 - b.z) / n);
                 let yaw = b.yaw + wrap_degrees(target.3 - b.yaw) / *steps as f32;
-                b.set_position(nx, ny, nz);
+                // (`entity_net_smooth`: another player is held by the blocks too; the flag is the world's, off is `set_position`)
+                if is_player {
+                    world.smooth_place(b, nx, ny, nz, *steps == 1);
+                } else {
+                    b.set_position(nx, ny, nz);
+                }
                 b.yaw = yaw;
                 if let Some(l) = living_of(e) {
                     l.pitch += (target.4 - l.pitch) / *steps as f32;

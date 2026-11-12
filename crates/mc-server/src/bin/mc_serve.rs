@@ -245,6 +245,7 @@ fn main() {
         deep_rules: s.deep_rules,
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
+        entity_net_smooth: s.entity_net_smooth,
         fix_traveller_position: s.fix_traveller_position,
         spectator_mode: s.spectator_mode,
         modern_commands: s.modern_commands,
@@ -292,6 +293,7 @@ fn main() {
         net.lod_cache = s.lod_server_cache;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
+        net.entity_net_smooth = s.entity_net_smooth;
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.modern_commands = s.modern_commands;

@@ -44,6 +44,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         deep_rules: mc_core::world::DeepRules::OFF,
         announce_achievements: false,
         stats_survival_only: false,
+        entity_net_smooth: false,
         fix_traveller_position: false,
         spectator_mode: false,
         modern_commands: false,

@@ -1773,6 +1773,8 @@ impl Net {
                 }
             }
         }
+        // (`entity-net-smooth`: this tick's exact positions follow its position packets)
+        self.prec_flush();
     }
 
     /// The entry of `nid` out of its slot (the slot stays, empty, so the table's structure and order do not change); see
@@ -2025,6 +2027,11 @@ impl Net {
                     MovePacket::PosAngles(p) => self.tracker_send_t(&t, p),
                     MovePacket::Pos(p) => self.tracker_send_t(&t, p),
                     MovePacket::Angles(p) => self.tracker_send_t(&t, p),
+                }
+                // (`entity-net-smooth`: the exact position the packet rounded off, for the trackers that registered `MCRS|Prec`)
+                if self.entity_net_smooth && matches!(p, MovePacket::Teleport(_) | MovePacket::PosAngles(_) | MovePacket::Pos(_)) {
+                    let viewers = t.players.key_list();
+                    self.prec_note(&viewers, nid, (v.x, v.y, v.z), (nx, ny, nz));
                 }
             }
             self.send_data_and_attributes_t(world, &mut t, eid, nid, v.is_player, v.is_living);

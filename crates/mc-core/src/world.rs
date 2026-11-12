@@ -90,6 +90,7 @@ mod bp_observer;
 mod jukebox_auto;
 pub mod client_ticks;
 pub mod client_mobs;
+pub mod net_smooth;
 mod potions;
 mod brewing;
 mod mobs;
@@ -564,6 +565,8 @@ pub struct World {
     /// false when `isMultiplayer`) and no block changes. The sounds and particles go to [`World::remote_sounds`] /
     /// [`World::remote_particles`] (the caller plays them) instead of the server's events.
     pub remote_mob_move: bool,
+    /// MOB-WALL-SNAP (`entity_net_smooth`, a client's switch; false is vanilla): a remote body is not carried into blocks (see `net_smooth`).
+    pub remote_net_smooth: bool,
     pub remote_sounds: Vec<client_mobs::ClientSound>,
     pub remote_particles: Vec<client_ticks::ClientParticle>,
     /// A client's copy of a block event or a block entity tick runs: the blocks around are not told of the change (most of what they
@@ -1158,6 +1161,7 @@ impl World {
             sleep_checked: false,
             is_multiplayer: false,
             remote_mob_move: false,
+            remote_net_smooth: false,
             remote_sounds: Vec::new(),
             remote_particles: Vec::new(),
             quiet_neighbors: false,

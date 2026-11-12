@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 76] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -75,6 +75,7 @@ pub const KEYS: [&str; 75] = [
     "entity_parallel",
     "far_chunks",
     "announce_achievements",
+    "entity_net_smooth",
     "stats_survival_only",
     "enchanting_rework",
     "illumination_enchant",
@@ -209,6 +210,9 @@ pub struct ExtOptions {
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
+    /// Smooth Mob Movement (`entity-net-smooth`, MOB-WALL-SNAP; default on): exact positions of the mobs and players the server tracks (`MCRS|Prec`), the
+    /// interpolation and the physics of a remote body never carry it into a block. The single-player server has the same switch. Off is vanilla.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
     pub spectator_mode: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
@@ -345,6 +349,7 @@ impl Default for ExtOptions {
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
+            entity_net_smooth: true,
             fix_traveller_position: true,
             spectator_mode: true,
             modern_commands: true,
@@ -444,6 +449,7 @@ impl ExtOptions {
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
+            "entity_net_smooth" => on_off(self.entity_net_smooth),
             "fix_traveller_position" => on_off(self.fix_traveller_position),
             "spectator_mode" => on_off(self.spectator_mode),
             "modern_commands" => on_off(self.modern_commands),
@@ -537,6 +543,7 @@ impl ExtOptions {
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
+            "entity_net_smooth" => parse_bool(value).map(|v| self.entity_net_smooth = v).is_some(),
             "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
@@ -1072,6 +1079,7 @@ mod tests {
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,
@@ -1385,6 +1393,7 @@ taau_sharpness=30");
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
+            want.entity_net_smooth = true;
             want.fix_traveller_position = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;

@@ -875,6 +875,11 @@ impl Remote {
                 channels.push(mc_net::far_ring::CHANNEL);
                 self.far_registered = true;
             }
+            // (MOB-WALL-SNAP: with Smooth Mob Movement off at login no exact position is asked for or sent, and the bodies are the vanilla ones)
+            self.entities.smooth = crate::ext_options::current().entity_net_smooth;
+            if self.entities.smooth {
+                channels.push(mc_net::prec_channel::CHANNEL);
+            }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
@@ -1864,6 +1869,14 @@ impl Remote {
                         crate::voice::net::on_control(d, ip);
                     }
                 }
+                if p.channel.to_string() == mc_net::prec_channel::CHANNEL {
+                    // the exact positions behind this tick's position packets (MOB-WALL-SNAP; a message that does not decode is ignored)
+                    if let Some(es) = p.data.as_deref().and_then(mc_net::prec_channel::decode) {
+                        for e in es {
+                            self.entities.precise(e.id, e.r);
+                        }
+                    }
+                }
                 if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
                     // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored
                     if let Some(b) = p.data.as_deref().and_then(mc_net::chunk_pace::decode_batch) {
@@ -2165,6 +2178,7 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod prec_tests;
     mod join_reset_tests;
     mod live_apply_tests;
     mod proto2_tests;
@@ -2576,6 +2590,7 @@ mod tests {
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,

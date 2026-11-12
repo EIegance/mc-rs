@@ -18,6 +18,7 @@ pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
 pub mod tracker;
+pub mod prec_net;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
 use mc_core::world::{ServerHooks, World};
@@ -256,6 +257,8 @@ pub struct ServerPlayer {
     pub sugg_registered: bool,
     /// The gated extension channels (`chan_gate::CH_*`) the client listed in its `REGISTER`: a message on one of them goes only to a player that did.
     pub channels: u8,
+    /// `MCRS|Prec` (MOB-WALL-SNAP): the client registered the channel; the residuals of this tick (see `prec_net`).
+    pub prec: prec_net::PrecLink,
     pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
@@ -336,6 +339,7 @@ impl ServerPlayer {
             pace: Default::default(),
             sugg_registered: false,
             channels: 0,
+            prec: Default::default(),
             sugg_budget: (i32::MIN, 0),
             content: Default::default(),
             content_offer: None,
@@ -487,6 +491,9 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
     pub stats_survival_only: bool,
+    /// `entity-net-smooth` (MOB-WALL-SNAP, extension, default off here, on from the settings): a client that registered `MCRS|Prec` is sent the exact position
+    /// of each entity its tracker moves (`prec_net`). Off sends nothing.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
     /// `fix-traveller-position` (extension, default on in the servers, off in the core): a player who changed dimension is put at its
     /// placed position for its watchers at once (`tracker_sync_placed_player`); off is vanilla's misplaced spawn.
@@ -680,6 +687,7 @@ impl Net {
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,

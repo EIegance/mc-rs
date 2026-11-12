@@ -642,6 +642,7 @@ impl Net {
                         self.art_late_spawns(world, idx);
                     }
                     self.sugg_register(idx, p.data.as_deref());
+                    self.prec_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {

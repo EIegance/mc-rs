@@ -29,6 +29,7 @@ hud_cache=off
 entity_parallel=off
 far_chunks=off
 announce_achievements=off
+entity_net_smooth=off
 stats_survival_only=off
 enchanting_rework=on
 illumination_enchant=off
