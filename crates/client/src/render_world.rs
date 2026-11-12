@@ -79,6 +79,14 @@ pub struct CompiledChunk {
 /// The re-sorts handed to the translucent sort's worker in one frame at most (the nearest sections first; the others follow in the next frames).
 const SORT_JOBS_PER_FRAME: usize = 96;
 
+/// The re-sorts of one frame that lasted `dt_ms`: [`SORT_JOBS_PER_FRAME`] for a frame of 4 ms or less (250 fps and more), more in proportion for
+/// a slower one (up to 8x: 30 fps and below), so the backlog after a fast move drains as fast per second on a weak iGPU as on a fast PC (a fixed 96
+/// a frame was 2880 a second at 30 fps against 76800 at 800 fps). A NaN or negative `dt_ms` counts as a fast frame.
+fn sort_jobs_for(dt_ms: f64) -> usize {
+    let scale = if dt_ms.is_finite() { (dt_ms / 4.0).clamp(1.0, 8.0) } else { 1.0 };
+    (SORT_JOBS_PER_FRAME as f64 * scale) as usize
+}
+
 /// A section whose translucent layer is sorted (`WorldRenderer::tsort`).
 struct SortEntry {
     src: std::sync::Arc<crate::translucent_sort::SortSource>,
@@ -99,6 +107,8 @@ struct TranslucentSort {
     next_gen: u64,
     in_flight: usize,
     scratch: Vec<(f64, (i32, i32, i32))>,
+    /// When the last frame's sort ran (the frame length for [`sort_jobs_for`]).
+    last: Option<std::time::Instant>,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -1147,6 +1157,9 @@ impl WorldRenderer {
             self.tsort.worker = Some(crate::translucent_sort::Worker::new(self.sink.preparer()));
         }
         let eye = [cam.0, cam.1, cam.2];
+        let now = std::time::Instant::now();
+        let dt_ms = self.tsort.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+        let max_jobs = sort_jobs_for(dt_ms);
         while let Some(done) = self.tsort.worker.as_ref().and_then(|w| w.try_take()) {
             self.tsort.in_flight = self.tsort.in_flight.saturating_sub(1);
             let current = self.tsort.entries.get_mut(&done.key).filter(|e| e.gen == done.gen);
@@ -1186,9 +1199,9 @@ impl WorldRenderer {
                 want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
             }
         }
-        if want.len() > SORT_JOBS_PER_FRAME {
-            want.select_nth_unstable_by(SORT_JOBS_PER_FRAME, |a, b| a.0.total_cmp(&b.0));
-            want.truncate(SORT_JOBS_PER_FRAME);
+        if want.len() > max_jobs {
+            want.select_nth_unstable_by(max_jobs, |a, b| a.0.total_cmp(&b.0));
+            want.truncate(max_jobs);
         }
         crate::frame_log::count("#tsort_jobs", want.len() as u64);
         for &(_, key) in &want {
@@ -2668,6 +2681,18 @@ fn merge_sort_distances(v: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_jobs_per_frame_follow_the_frame_length() {
+        // a fast frame keeps the 96; a slow one gets more so the jobs per second hold up
+        assert_eq!(sort_jobs_for(1.25), SORT_JOBS_PER_FRAME);
+        assert_eq!(sort_jobs_for(0.0), SORT_JOBS_PER_FRAME);
+        assert_eq!(sort_jobs_for(f64::NAN), SORT_JOBS_PER_FRAME);
+        let per_s = |fps: f64| sort_jobs_for(1000.0 / fps) as f64 * fps;
+        assert!(per_s(60.0) > 96.0 * 60.0 * 2.0 && per_s(30.0) >= 8.0 * 96.0 * 30.0 - 1.0);
+        // a stall does not hand the worker an unbounded batch
+        assert_eq!(sort_jobs_for(5000.0), 8 * SORT_JOBS_PER_FRAME);
+    }
 
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
     /// has the same shape without the cap: `2 N + 1` columns.
