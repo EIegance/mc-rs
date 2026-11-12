@@ -36,6 +36,7 @@ mod profile;
 mod region_pick;
 mod schema;
 mod shell;
+mod survey;
 mod entities_ui;
 mod loot_ui;
 mod sculpt;
@@ -103,6 +104,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--regen-bench") {
         regen_bench::run_cli(&args);
+        return;
+    }
+    // (WG-PRESETS-C: where a preset's places are for a seed, headless; tools/scripts/presets3_shots.py)
+    if args.iter().any(|a| a == "--survey") {
+        survey::run_cli(&args);
         return;
     }
     let viewport = egui::ViewportBuilder::default()
