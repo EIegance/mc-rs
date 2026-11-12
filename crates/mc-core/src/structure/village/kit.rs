@@ -86,7 +86,8 @@ mod tests {
         if overhaul {
             world.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
         }
-        let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63 + 14, max_z: 8 + 12 };
+        // (a box of no height: the piece settles with its floor above the ground, where a flat test world leaves room below it)
+        let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63, max_z: 8 + 12 };
         let clip = StructureBox { min_x: -1000, min_y: 0, min_z: -1000, max_x: 1000, max_y: 255, max_z: 1000 };
         let mut piece = VillagePiece::new(kind, 0, false, b, facing);
         let random = JavaRandom::new(7);
@@ -205,7 +206,7 @@ mod tests {
             flat.world
         };
         halves.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
-        let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63 + 14, max_z: 8 + 12 };
+        let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63, max_z: 8 + 12 };
         let mut piece = VillagePiece::new(Kind::ButcherHouse, 0, false, b, 0);
         let random = JavaRandom::new(7);
         for (lo, hi) in [(-1000, 13), (14, 1000)] {
