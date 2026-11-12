@@ -23,7 +23,15 @@ final class ScenarioFallorder extends EdgeBase {
         if (i == 2) stage(c);
         if (i == 3) cartPut(c, px + 7, py, pz, 72, 0, 3);
         if (i == 5) cart(c, 3, px + 7.5, py + 5.0, pz + 0.5);
-        if (i == 58) stage(c);
+        if (i == 58) {
+            // the area of the second lane rebuilt after the blast (the stage's fill records replay at tick 2 only)
+            for (int x = px + 4; x <= px + 8; x++) {
+                for (int z = pz + 4; z <= pz + 9; z++) {
+                    cartPut(c, x, py - 1, z, 1, 0, 3);
+                    for (int y = py; y <= py + 6; y++) cartPut(c, x, y, z, 0, 0, 3);
+                }
+            }
+        }
         if (i == 59) cartPut(c, px + 6, py, pz + 7, 72, 0, 3);
         if (i == 62) {
             double x = px + 6.5, y = py + 5.0 + 0.3, z = pz + 7.5;

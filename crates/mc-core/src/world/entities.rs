@@ -1595,7 +1595,8 @@ impl World {
     }
 
     fn get_collisions_into_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb, out: &mut Vec<Aabb>) {
-        self.block_collisions_into(b, out);
+        // (`LilyPadBlock.addCollisions`: a boat mover is left out of the lily pad's box: `BoatEntity.tick` breaks the pad itself)
+        self.block_collisions_into(b, out, mover_kind == Some(2));
         // (a boat or minecart mover is not in the world yet when it is placed: `BoatItem.startUsing` tests the new boat's box
         // before adding it, and `BoatEntity.getCollisionAgainstShape` returns every entity's shape, so the entities count even
         // with no vehicle in the world)
@@ -1630,7 +1631,7 @@ impl World {
     fn block_collisions_list(&mut self, b: &Aabb) -> Vec<Aabb> {
         // (room for the usual few boxes: the list grew by doubling from nothing, every call)
         let mut out = Vec::with_capacity(8);
-        self.block_collisions_into(b, &mut out);
+        self.block_collisions_into(b, &mut out, false);
         out
     }
 
@@ -1655,7 +1656,7 @@ impl World {
     }
 
     /// [`World::block_collisions_list`] appending to `out`.
-    fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
+    fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>, boat_mover: bool) {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
@@ -1688,7 +1689,9 @@ impl World {
                         let mut yy = seg.start;
                         while let Some((y, id)) = self.next_block_in_column(x, z, yy, seg.end) {
                             yy = y + 1;
-                            if id == 85 || id == 113 {
+                            if id == 111 && boat_mover {
+                                // (LilyPadBlock.addCollisions: no box for a boat)
+                            } else if id == 85 || id == 113 {
                                 self.fence_collisions(id, x, y, z, b, out);
                             } else if block::is_stairs(id) {
                                 self.stairs_collisions(x, y, z, b, out);
