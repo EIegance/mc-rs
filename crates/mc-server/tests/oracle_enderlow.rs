@@ -33,7 +33,8 @@ fn enderman_in_front_of_a_low_tunnel_matches_oracle() {
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, 800);
     // the trace: (tick, x, y, z, yaw, angry, has target, player x, player z)
-    let mut trace: Vec<(i32, f64, f64, f64, f32, bool, bool, f64, f64)> = Vec::new();
+    type TraceRow = (i32, f64, f64, f64, f32, bool, bool, f64, f64);
+    let mut trace: Vec<TraceRow> = Vec::new();
     let mut mouth_x = f64::NAN;
     for k in 0..ticks {
         let t = k as i32 + 1;
