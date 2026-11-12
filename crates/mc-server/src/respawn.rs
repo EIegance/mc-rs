@@ -85,13 +85,16 @@ impl Net {
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)
         let spawn = world.spawn_point;
         let name = sp.name.clone();
-        let mut p = world.new_server_player(&name, spawn, self.spawn_protection, 0);
+        // (`world.getData().getDefaultGamemode() != ADVENTURE` decides the spawn fuzz: the level's mode, as at the login)
+        let mut p = world.new_server_player(&name, spawn, self.spawn_protection, self.default_game_mode);
         // (`lastActionTime` belongs to the entity: a new one has done nothing)
         sp.last_action_ms = 0;
         // copyFrom(player, false): keepInventory is off (the ender chest only); lastSentXp, lastHealth, lastHungerLevel
         // reset; the removed-entity list carries over (it is the connection's here)
         p.ender_items = ender_items;
         sp.last_sent_xp = -1;
+        // (a new `ServerPlayerEntity`: `ping` starts at 0 and climbs back with the next keep-alive answers)
+        sp.ping = 0;
         sp.last_health = -1.0;
         // (a new ServerPlayerEntity: completeHealth starts over)
         sp.complete_health = f32::from_bits(1);

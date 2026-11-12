@@ -1,4 +1,4 @@
-//! EXT-SLEEP (`announceSleep` gamerule, ours, default on): when a player gets into a bed, the chat of every player gets the sleeper's
+//! EXT-SLEEP (the extension `announce-sleep`: the `announceSleep` gamerule, ours, default on): when a player gets into a bed, the chat of every player gets the sleeper's
 //! name and the count of the overworld's players asleep, out of all of them; with the rule off a sleep sends nothing extra.
 
 use mc_core::biome_layer::WorldGeneratorType;
@@ -13,6 +13,8 @@ fn server() -> Server {
     let mut world = started.world;
     world.spawn_animals = false;
     world.do_mob_spawning = false;
+    // (the extension is off in the core: the servers switch it on from the setting)
+    world.set_announce_sleep(true);
     let mut server = Server::new(world, 3, 20, 16);
     server.net().arbitrary_attr_hashes = true;
     server.net().keep_bytes_up_to = 1 << 20;
@@ -105,4 +107,28 @@ fn with_the_gamerule_off_a_sleep_sends_nothing_extra() {
     let before = [chats(&mut server, alice).len(), chats(&mut server, bob).len()];
     sleep(&mut server, alice);
     assert_eq!([chats(&mut server, alice).len(), chats(&mut server, bob).len()], before);
+}
+
+#[test]
+fn with_the_extension_off_there_is_no_rule_and_no_line() {
+    let mut server = server();
+    server.set_announce_sleep(false);
+    let (listed, found) = server.with_net(|_, world| (world.game_rules.all(), world.game_rules.contains("announceSleep")));
+    assert!(!found && listed.iter().all(|k| k != "announceSleep"), "vanilla's rules only: {listed:?}");
+    assert_eq!(listed.len(), 9, "{listed:?}");
+    let alice = server.login("alice");
+    let bob = server.login("bob");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let before = [chats(&mut server, alice).len(), chats(&mut server, bob).len()];
+    sleep(&mut server, alice);
+    assert_eq!([chats(&mut server, alice).len(), chats(&mut server, bob).len()], before);
+}
+
+#[test]
+fn with_the_extension_on_the_rule_is_listed() {
+    let mut server = server();
+    let listed = server.with_net(|_, world| world.game_rules.all());
+    assert!(listed.iter().any(|k| k == "announceSleep"), "{listed:?}");
 }

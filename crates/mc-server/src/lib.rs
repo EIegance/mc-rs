@@ -1700,6 +1700,12 @@ impl Server {
         mc_core::bp_ext::blocks::set_keep_on_load(!b.is_empty());
     }
 
+    /// The extension `announce-sleep`: the `announceSleep` game rule exists (listed, read) and a player getting into a bed is announced in
+    /// chat ([`World::set_announce_sleep`]). Off is vanilla: no such rule.
+    pub fn set_announce_sleep(&mut self, on: bool) {
+        self.world.set_announce_sleep(on);
+    }
+
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.
     pub fn set_enderman_griefing(&mut self, on: bool) {
         self.world.enderman_griefing = on;

@@ -1041,6 +1041,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("fix-traveller-position")
         .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
         .at(U::World, "Rules"),
+    tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
+        .integrated("announce-sleep")
+        .hint("Adds the announceSleep game rule: chat tells who got into a bed and how many players are asleep; off is vanilla (no rule, no lines).")
+        .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")

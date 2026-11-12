@@ -19,7 +19,7 @@ impl Default for MainSlots {
 }
 
 impl std::ops::Deref for MainSlots {
-    type Target = [Option<ItemStack>; 36];
+    type Target = [Option<ItemStack>];
     fn deref(&self) -> &Self::Target {
         &self.slots
     }
@@ -37,6 +37,23 @@ impl std::ops::Index<usize> for MainSlots {
         self.slots.get(i).unwrap_or(&None)
     }
 }
+
+macro_rules! slot_ranges {
+    ($($r:ty),*) => {$(
+        impl std::ops::Index<$r> for MainSlots {
+            type Output = [Option<ItemStack>];
+            fn index(&self, r: $r) -> &[Option<ItemStack>] {
+                &self.slots[r]
+            }
+        }
+        impl std::ops::IndexMut<$r> for MainSlots {
+            fn index_mut(&mut self, r: $r) -> &mut [Option<ItemStack>] {
+                &mut self.slots[r]
+            }
+        }
+    )*};
+}
+slot_ranges!(std::ops::Range<usize>, std::ops::RangeTo<usize>, std::ops::RangeFrom<usize>, std::ops::RangeFull, std::ops::RangeInclusive<usize>, std::ops::RangeToInclusive<usize>);
 
 impl std::ops::IndexMut<usize> for MainSlots {
     fn index_mut(&mut self, i: usize) -> &mut Option<ItemStack> {

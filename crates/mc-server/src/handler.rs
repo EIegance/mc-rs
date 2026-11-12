@@ -432,6 +432,14 @@ impl Net {
             return;
         }
         let tick = self.ticks;
+        // `ServerPlayerEntity.onDisconnect`: a sleeper is woken (`wakeUp(true, false, false)`: the animation, the bed free, the
+        // teleport) before the 255 goes out. (A rider does not dismount here: `rider.startRiding(this)` of a rider is not ported.)
+        let eid = self.players[idx].eid;
+        if matches!(world.entity_map.get(&eid), Some(Entity::Player(p)) if p.living.sleeping) {
+            with_player(world, eid, |w, pl| w.player_wake_up(pl, true, false, false));
+            self.drain_entity_events(world);
+            self.players[idx].teleported = false;
+        }
         self.send(idx, tick, &mc_net::packets_gen::Disconnect { reason: mc_net::JString::from(reason) });
         // (the connection closes right after the 255: what the removal sends after it is dropped by a memory connection)
         let sent = self.players[idx].outbox.len();

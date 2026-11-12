@@ -775,6 +775,8 @@ pub struct World {
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
+    /// The extension `announce-sleep`: the `announceSleep` rule exists and the chat lines are sent ([`World::set_announce_sleep`]). Off is vanilla.
+    pub announce_sleep: bool,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
     /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
     pub snow_golem_damage: i32,
@@ -1240,6 +1242,7 @@ impl World {
             modern_trapdoors: false,
             craft_shift_grid: false,
             enderman_griefing: true,
+            announce_sleep: false,
             snow_golem_damage: 0,
             bedrock_tnt: None,
             bedrock_blast_next: false,
@@ -1262,7 +1265,12 @@ impl World {
             push_ctx: None,
             minecart_listed: false,
             mob_visibility: Default::default(),
-            game_rules: crate::game_rules::GameRules::new(),
+            game_rules: {
+                // (the rule belongs to the extension `announce-sleep`, off here: vanilla has no such rule)
+                let mut r = crate::game_rules::GameRules::new();
+                r.hide("announceSleep");
+                r
+            },
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
             scoreboard_packets: std::collections::VecDeque::new(),

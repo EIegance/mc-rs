@@ -856,7 +856,19 @@ impl Net {
     pub(crate) fn entity_event_impl(&mut self, world: &mut World, ev: EntityEvent) {
         match ev {
             EntityEvent::Added(eid) => self.on_entity_added(world, eid),
-            EntityEvent::Removed(eid) => self.on_entity_removed(world, eid),
+            EntityEvent::Removed(eid) => {
+                // A connected player whose body is flagged removed (`LivingEntity.tickPostDeath`, death tick 20: `remove()` ->
+                // `PlayerEntity.remove()`): its menus close now - the cursor stack and the crafting grid fall as items, an open chest's
+                // viewer count goes down - and the open window stays the player's `menu` (the client's close packet closes it again; the
+                // respawn or the quit too). (A player whose chunk unloaded is not flagged removed: nothing closes.)
+                if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
+                    if matches!(world.entity_map.get(&eid), Some(Entity::Player(p)) if p.base.removed) {
+                        self.player_removed_menus(world, idx);
+                        self.drain_entity_events(world);
+                    }
+                }
+                self.on_entity_removed(world, eid)
+            }
             EntityEvent::Status { entity, status } => {
                 // ServerWorld.doEntityEvent -> EntityMap.sendPacketToAll: the trackers, and a player itself
                 let pkt = mc_net::packets_gen::EntityEvent { id: entity, event: status };

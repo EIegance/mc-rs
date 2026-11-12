@@ -37,6 +37,7 @@ enchanting_hints=on
 mob_difficulty=on
 breakable_bedrock=off
 fix_traveller_position=off
+announce_sleep=off
 spectator_mode=off
 modern_commands=off
 world_gen=on
