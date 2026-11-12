@@ -1115,6 +1115,15 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
                 break;
             }
             r.tick();
+            // (a kicked player - spam, a long chat line - comes back, so the crowd stays at three)
+            let names: Vec<String> = r.host.server.net().players.iter().map(|p| p.name.clone()).collect();
+            for i in 0..3 {
+                let n = format!("p{i}");
+                if !names.contains(&n) {
+                    r.note(format!("{n} rejoins"));
+                    r.host.server.login(&n);
+                }
+            }
             // (a panic some code caught itself is a finding too)
             if take_panics_peek() {
                 break;
