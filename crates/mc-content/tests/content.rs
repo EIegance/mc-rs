@@ -209,6 +209,14 @@ fn unsafe_and_oversized_packs_are_refused() {
 }
 
 #[test]
+fn an_offer_with_an_empty_pack_is_refused_instead_of_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = ClientSession::new(dir.path().join("cache"));
+    let item = wire::OfferItem { sha: [7; 32], size: 0, name: "empty".into() };
+    assert!(client.on_offer(vec![item]).unwrap_err().contains("empty"));
+}
+
+#[test]
 fn a_two_pack_world_syncs_to_a_client_and_a_rejoin_downloads_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let w = dir.path().join("world");

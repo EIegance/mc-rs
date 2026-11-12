@@ -996,6 +996,56 @@ impl WorldLoot {
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
     }
+
+    /// The id of the pack table a nested `loot_table` entry `name` points at, the way the game looks it up (`LootRegistry::lookup`): the exact
+    /// pack id, a vanilla id a pack replaces, or a bare name that exactly one pack table has. A vanilla default table points at nothing.
+    fn resolve(&self, name: &str) -> Option<&str> {
+        if let Some((k, _)) = self.tables.get_key_value(name) {
+            return Some(k);
+        }
+        let full = full_id(name);
+        if vanilla_kind(&full).is_some() {
+            return self.replaces.get(&full).and_then(|id| self.tables.get_key_value(id)).map(|(k, _)| k.as_str());
+        }
+        if !name.contains(':') {
+            let suffix = format!(":{name}");
+            let mut found = self.tables.keys().filter(|k| k.ends_with(&suffix));
+            if let (Some(k), None) = (found.next(), found.next()) {
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// The tables that can reach themselves through nested `loot_table` entries (a table that points at itself, or a ring of tables). Rolling one
+    /// would nest until the depth limit at every roll of every pool, so they are never used.
+    pub fn cycle_members(&self) -> Vec<String> {
+        let edges: BTreeMap<&str, Vec<&str>> = self.tables.iter().map(|(id, t)| (id.as_str(), t.references().into_iter().filter_map(|n| self.resolve(n)).collect())).collect();
+        let mut out = Vec::new();
+        for start in edges.keys() {
+            let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            let mut stack: Vec<&str> = edges[start].clone();
+            while let Some(n) = stack.pop() {
+                if n == *start {
+                    out.push(start.to_string());
+                    break;
+                }
+                if seen.insert(n) {
+                    stack.extend(edges.get(n).into_iter().flatten().copied());
+                }
+            }
+        }
+        out
+    }
+
+    /// Drops the tables of a cycle (see `cycle_members`) with a named problem each; what pointed at them then points at a table that does not exist.
+    pub fn reject_cycles(&mut self) {
+        for id in self.cycle_members() {
+            self.tables.remove(&id);
+            self.replaces.retain(|_, t| *t != id);
+            self.problems.push(format!("loot {id}: it points at itself, directly or through other tables, so it is left out"));
+        }
+    }
 }
 
 /// The loot tables of a world's active packs in order.
@@ -1012,6 +1062,7 @@ pub fn from_content(c: &crate::world::WorldContent) -> WorldLoot {
             w.tables.insert(id, t);
         }
     }
+    w.reject_cycles();
     w
 }
 
@@ -1145,6 +1196,30 @@ mod tests {
         assert!(n(r#"{"state":"nothing"}"#).unwrap_err().contains("not known"));
         assert!(LootTable::parse(br#"{"pools":[{"stage":"later","entries":[]}]}"#).unwrap_err().contains("stage"));
         assert!(LootTable::parse(br#"{"pools":[{"conditions":[{"condition":"rare_drop","bound":0}],"entries":[]}]}"#).unwrap_err().contains("rare_drop"));
+    }
+
+    #[test]
+    fn a_cycle_between_tables_is_rejected_with_the_names() {
+        let t = |name: &str| LootTable::parse(format!(r#"{{"pools":[{{"rolls":1000,"entries":[{{"type":"loot_table","name":"{name}"}}]}}]}}"#).as_bytes()).unwrap();
+        let mut w = WorldLoot::default();
+        w.tables.insert("p:a".into(), t("p:b"));
+        w.tables.insert("p:b".into(), t("c")); // a bare name that exactly one table has
+        w.tables.insert("p:c".into(), t("p:a"));
+        w.tables.insert("p:me".into(), t("p:me"));
+        w.tables.insert("p:tail".into(), t("p:a")); // points into the ring but is not in it
+        w.tables.insert("p:fine".into(), LootTable::default());
+        w.tables.insert("p:chest".into(), t("chests/simple_dungeon"));
+        w.replaces.insert("minecraft:chests/simple_dungeon".into(), "p:me".into());
+        let mut members = w.cycle_members();
+        members.sort();
+        assert_eq!(members, ["p:a", "p:b", "p:c", "p:me"]);
+        w.reject_cycles();
+        assert_eq!(w.tables.keys().map(String::as_str).collect::<Vec<_>>(), ["p:chest", "p:fine", "p:tail"]);
+        assert!(w.replaces.is_empty());
+        for id in ["p:a", "p:b", "p:c", "p:me"] {
+            assert!(w.problems.iter().any(|p| p.contains(id) && p.contains("itself")), "{id}: {:?}", w.problems);
+        }
+        assert!(w.cycle_members().is_empty());
     }
 
     #[test]

@@ -354,10 +354,20 @@ impl PackPage {
     }
 }
 
+/// Every Studio action that writes into a world's content folder asks this first: a game or server that has the world open would later save its
+/// own stale `lock.json` over the change, and the pack's world gen would be taken over at its next start.
+pub fn ensure_closed(folder: &Path) -> Result<(), String> {
+    match mc_core::worldgen_upgrade::world_in_use(folder, std::time::SystemTime::now()) {
+        Some(why) => Err(format!("The world is open in a game or a server ({why}); close it first, then try again. Nothing was changed.")),
+        None => Ok(()),
+    }
+}
+
 /// Add a pack (bytes) to a CLOSED world and take over its world gen part: the pack goes into `content/packs/` (backup first, lock updated), and
 /// when the world has a `worldgen/` folder the pack's config becomes a new active version (the same store path as the server's, so chunks made
 /// later blend into the existing ones). The line for the status bar.
 pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String> {
+    ensure_closed(folder)?;
     let report = mc_content::world::add_pack(folder, bytes)?;
     let mut text = format!("{} {} ({}).", if report.replaced { "Updated" } else { "Added" }, report.name, report.summary.describe());
     let mut c = mc_content::world::open(folder)?.ok_or("the content folder vanished")?;
@@ -395,6 +405,22 @@ pub fn build_pack(page: &PackPage, cfg: &mc_worldgen_config::WorldgenConfig, pre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_world_is_not_touched_by_a_content_action() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("w");
+        std::fs::create_dir_all(&world).unwrap();
+        mc_core::worldgen_upgrade::touch_session_lock(&world);
+        let e = apply_pack_to_world(&world, b"not even a pack").unwrap_err();
+        assert!(e.contains("close it first"), "{e}");
+        assert!(ensure_closed(&world).is_err());
+        assert!(!world.join("content").exists(), "nothing was written");
+        // a world nobody has open passes (a lock an hour old is a leftover)
+        let quiet = tmp.path().join("q");
+        std::fs::create_dir_all(&quiet).unwrap();
+        assert!(ensure_closed(&quiet).is_ok());
+    }
 
     #[test]
     fn a_pack_applied_to_a_world_with_worldgen_takes_over_the_config_and_lists_in_the_rows() {
