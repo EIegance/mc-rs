@@ -1063,11 +1063,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("surface_ruins", WorldRules, "Surface Ruins", "on", NextWorld)
         .integrated("surface-ruins")
-        .hint("Rare small ruins in new chunks: a sunken courtyard, a collapsed watchtower, an overgrown well, a ring of pillars; off is vanilla.")
+        .hint("Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla.")
         .at(U::World, "World Generation"),
     tog("deep_ruins", WorldRules, "Deep Ruins", "on", NextWorld)
         .integrated("deep-ruins")
-        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a flooded shrine, a library; set when the world is made.")
+        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
         .at(U::World, "World Generation"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
