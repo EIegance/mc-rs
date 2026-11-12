@@ -11,5 +11,11 @@ Finding: not a bug in the port and not DMD. No code change; tests only (`mc-core
 - DMD: off = `dmd` None, no path of it runs. On: only a speed/damage modifier and the path range 16 + detection (never smaller); the stare
   target ignores detection; nothing drops the target. Tests run both.
 
-Open (user's call, would be a new setting, default off): an angry enderman that cannot path to its target (partial / no path) teleports
+Oracle trace (user's repro, 800 ticks, `ScenarioEnderlow` / `oracle_enderlow.rs`, original 1.6.4 jar vs port: every packet and every
+entity's position / velocity / yaw bit-identical, DMD off): the angry enderman walks to the tunnel mouth (stops 0.3 block short of the roof
+edge) and stands there facing the player; with the player > 16 away it teleports after ~30 ticks (`teleportTo(entity)`) ONTO THE TUNNEL
+ROOF, walks along the roof and stands right above the player with its yaw spinning (~80 deg/tick: `lookAt` a target at zero horizontal
+distance); with the player back near the mouth it walks along the roof again. That is the "strange" behaviour: vanilla, not a port bug.
+
+Open (user's call, would be a new setting; superseded by the planned AI / pathing refresh inside DMD): an angry enderman that cannot path to its target (partial / no path) teleports
 toward it within 16 blocks too (modern-like). Not done: vanilla is the reference.
