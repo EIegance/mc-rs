@@ -1851,6 +1851,22 @@ def world_bptex():
 WORLDS["bptex"] = (world_bptex, (16, 4, 4))
 
 
+def world_voxblocks():
+    """VOX WP-B (`tools/scripts/vox_block_shots.py`): the workstation blocks in a row along x at z 20 (every second cell from x 8), their fronts towards the
+    viewer in the north (metadata 2): composter, barrels (facing north closed, open, up, east), kiln, butcher block, cartography table, fletching table, loom,
+    grindstone, smithing table, guard post, ledger, and CUSTOM-ART's easel and disc lathe, on a stone floor in front of a white wool backdrop."""
+    w = World()
+    w.fill(4, 3, 14, 40, 3, 26, 1)
+    w.fill(6, 4, 26, 38, 8, 26, 35, 0)
+    row = [(206, 0), (207, 2), (207, 2 | 8), (207, 1), (207, 5), (208, 0), (209, 2), (210, 2), (211, 2), (212, 2), (214, 2), (215, 2), (217, 0), (218, 2), (232, 2), (233, 2)]
+    for k, (block, meta) in enumerate(row):
+        w.set(8 + 2 * k, 4, 20, block, meta)
+    return w
+
+
+WORLDS["voxblocks"] = (world_voxblocks, (16, 4, 4))
+
+
 def world_ctmedge():
     """CTM-EDGE (2026-11-06, `tools/scripts/ctm_edge_shots.py`): rows of 4 joined stained glass blocks on a dark spruce floor: white (x 10..13, z 10),
     light blue (x 10..13, z 13) and a 4 x 2 wall of white glass (x 10..13, y 4..5, z 16)."""

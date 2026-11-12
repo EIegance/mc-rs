@@ -14,7 +14,8 @@ use mc_backports::Backports;
 use mc_core::bp_ext::vox_blocks as vox;
 use std::sync::OnceLock;
 
-/// The index of the first VOX sprite in [`crate::backport_blocks::SPRITES`].
+/// The index of the first VOX sprite in [`crate::backport_blocks::SPRITES`] (a test pins it to the manifest).
+#[cfg(test)]
 pub const SPRITE_FIRST: usize = 43;
 
 /// One face's picture: a sprite of the user's textures or one of 1.6.4's.
@@ -306,7 +307,7 @@ mod tests {
                     f if f == front => "vox_butcher_front",
                     _ => "vox_butcher_side",
                 };
-                assert_eq!(r.sprite(face as i32, meta), Some(want), "meta {meta} face {face}");
+                assert_eq!(r.sprite(face, meta), Some(want), "meta {meta} face {face}");
             }
         }
         // a composter and a guard post have no front: every side alike
@@ -362,7 +363,6 @@ mod tests {
         creative_after(on, 1, &mut tab);
         assert_eq!(tab.len(), crate::item_gui_table::TABS[1].items.len() + 11);
         let first = tab.iter().position(|e| e.0 == vox::BUTCHER_BLOCK).unwrap();
-        assert_eq!(tab[first - 1].0, 200.min(tab[first - 1].0), "(the stonecutter is added by the stonecutter's own table)");
         for (n, id) in ORDER.iter().enumerate() {
             assert_eq!(tab[first + n], (*id, 0, None), "in order");
         }
@@ -375,6 +375,12 @@ mod tests {
         let mut search = crate::item_gui_table::SEARCH.to_vec();
         creative_after(on, 5, &mut search);
         assert!(search.contains(&(vox::LEDGER, 0, None)));
+        // through the backports' own list the row follows the stonecutter (which follows the furnace)
+        let mut full = crate::item_gui_table::TABS[1].items.to_vec();
+        crate::backport_blocks::creative_after(on, 1, &mut full);
+        let cutter = full.iter().position(|e| e.0 == 200).unwrap();
+        assert_eq!(full[cutter + 1], (vox::BUTCHER_BLOCK, 0, None));
+        assert_eq!(full[cutter + ORDER.len()], (vox::GUARD_POST, 0, None));
     }
 
     #[test]

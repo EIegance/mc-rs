@@ -484,7 +484,6 @@ const CREATIVE: [(i32, Entry, i32, i32); 10] = [
 
 /// The creative list of `tab` with the backport blocks whose switch is on, each after its vanilla sibling (appended when the sibling is not in the list).
 pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
-    crate::vox_blocks::creative_after(b, tab, list);
     for (t, after, id, n) in CREATIVE {
         if t != tab || !mc_core::bp_ext::blocks::in_creative(b, id) {
             continue;
@@ -494,6 +493,8 @@ pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
             list.insert(at + meta as usize, (id, meta, None));
         }
     }
+    // (the VOX workstations follow the stonecutter, which is in the list by now)
+    crate::vox_blocks::creative_after(b, tab, list);
 }
 
 #[cfg(test)]
