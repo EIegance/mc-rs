@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn hidden_layers_and_zero_strength_are_flagged() {
         let mut cfg = cfg_with_band();
-        let mut a = TerrainLayer::new(LayerKind::Noise { shape: mc_worldgen_config::NoiseShape::Plain, scale: 100.0, octaves: 2, amplitude: 10.0 });
+        let mut a = TerrainLayer::new(LayerKind::Noise { shape: mc_worldgen_config::NoiseShape::Plain, scale: 100.0, octaves: 2, amplitude: 10.0, warp: 0.0 });
         a.visible = false;
         cfg.gen.band_biomes[0].layers = vec![a.clone()];
         let found = detect(&cfg, &doc(&cfg));

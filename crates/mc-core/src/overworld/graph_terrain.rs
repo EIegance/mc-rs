@@ -163,7 +163,13 @@ impl TerrainGraph {
                 NodeKind::Constant => Op::Const(p("value")),
                 NodeKind::Noise => {
                     let term = n.opt("seed").map_or(1000 + id as i64, |s| s as i64);
-                    noises.push(Octaves::new(seed, salt(biome, term), p("scale") as f32, p("octaves") as i32));
+                    let o = Octaves::new(seed, salt(biome, term), p("scale") as f32, p("octaves") as i32);
+                    // WG-PRESETS-C: an optional domain warp (absent on every node made before it: the same noise as ever)
+                    let o = match n.opt("warp") {
+                        Some(w) if w > 0.0 => o.warped(seed, salt(biome, term), p("scale") as f32, w),
+                        _ => o,
+                    };
+                    noises.push(o);
                     Op::Noise(noises.len() - 1, p("shape") as u8, pf("amplitude"))
                 }
                 NodeKind::Cells => {

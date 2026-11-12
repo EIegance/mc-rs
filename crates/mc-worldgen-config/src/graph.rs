@@ -105,6 +105,10 @@ const fn pi(key: &'static str, label: &'static str, default: f64, lo: f64, hi: f
 const fn po(key: &'static str, label: &'static str, default: f64, lo: f64, hi: f64, tip: &'static str) -> ParamSpec {
     ParamSpec { key, label, tip, default, lo, hi, choices: &[], optional: true, int: true }
 }
+/// An optional number parameter (absent = the node does without it).
+const fn pof(key: &'static str, label: &'static str, default: f64, lo: f64, hi: f64, tip: &'static str) -> ParamSpec {
+    ParamSpec { key, label, tip, default, lo, hi, choices: &[], optional: true, int: false }
+}
 const fn pc(key: &'static str, label: &'static str, default: f64, choices: &'static [&'static str], tip: &'static str) -> ParamSpec {
     ParamSpec { key, label, tip, default, lo: 0.0, hi: (choices.len() - 1) as f64, choices, optional: false, int: true }
 }
@@ -279,6 +283,7 @@ impl NodeKind {
                     pi("octaves", "Octaves", 3.0, 1.0, 6.0, "Layers of noise."),
                     pn("amplitude", "Amplitude", 1.0, -512.0, 512.0, "Multiplies the noise (blocks when it feeds the height)."),
                     po("seed", "Seed variant", 0.0, 0.0, 1_000_000.0, "Two noises with the same variant are the same noise. Absent = a variant of its own."),
+                    pof("warp", "Warp (blocks)", 0.0, 0.0, 128.0, "Domain warp: the sampling position is pushed around by up to this many blocks, so ridges bend and valleys meander. Absent = none."),
                 ],
                 curve: false,
             };

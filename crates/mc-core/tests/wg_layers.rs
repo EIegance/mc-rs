@@ -231,7 +231,7 @@ fn a_converted_graph_generates_the_same_chunks() {
 }
 
 fn noise(shape: NoiseShape, scale: f32, octaves: i32, amplitude: f32) -> TerrainLayer {
-    TerrainLayer::new(LayerKind::Noise { shape, scale, octaves, amplitude })
+    TerrainLayer::new(LayerKind::Noise { shape, scale, octaves, amplitude, warp: 0.0 })
 }
 
 /// A stack of its own: masks, blends, a modifier, a legacy-free mix.
@@ -294,6 +294,38 @@ fn a_mask_window_is_the_same_whichever_chunk_makes_it() {
         }
     }
     assert!(varied, "the stack is flat");
+}
+
+/// WG-PRESETS-C: a noise layer's domain warp. Warp 0 is the node the layer always compiled to (no parameter, the same chunks); a warp changes
+/// the chunks, is deterministic in any chunk order, and the warped columns agree between two windows (a pure function of the position).
+#[test]
+fn a_warped_noise_is_a_different_pure_noise_and_warp_zero_is_the_old_node() {
+    use mc_worldgen_config::compile_terrain;
+    let plain = noise(NoiseShape::Ridged, 160.0, 4, 50.0).with_salt(21);
+    let mut warped = plain.clone();
+    warped.kind = LayerKind::Noise { shape: NoiseShape::Ridged, scale: 160.0, octaves: 4, amplitude: 50.0, warp: 40.0 };
+    let (gp, gw) = (compile_terrain(std::slice::from_ref(&plain)).unwrap().graph, compile_terrain(std::slice::from_ref(&warped)).unwrap().graph);
+    let node = |g: &Graph| g.nodes.iter().find(|n| n.kind == mc_worldgen_config::NodeKind::Noise).unwrap().clone();
+    assert!(node(&gp).opt("warp").is_none(), "warp 0 adds no parameter");
+    assert_eq!(node(&gw).opt("warp"), Some(40.0));
+    assert_ne!(gp.semantic_key(), gw.semantic_key());
+    // the chunks
+    let at = area(5);
+    let mut b = biome();
+    b.layers = vec![plain];
+    let before = blocks(&checked(config(Some(b.clone()))), at, 5, false);
+    b.layers = vec![warped];
+    let cfg = checked(config(Some(b)));
+    let (fwd, rev) = (blocks(&cfg, at, 5, false), blocks(&cfg, at, 5, true));
+    assert!(fwd == rev, "chunk order changed the warped terrain");
+    assert!(fwd != before, "the warp changed nothing");
+    let preview = |x0: f64, z0: f64| mc_core::overworld::terrain_graph_preview(&cfg, SEED, ID, None, x0, z0, 8, 8, 16.0).expect("the stack compiles");
+    let (a, c) = (preview(0.0, 0.0), preview(64.0, 32.0));
+    for j in 2..8 {
+        for i in 4..8 {
+            assert_eq!(a[j * 8 + i], c[(j - 2) * 8 + (i - 4)], "column ({i},{j}) of the first window");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

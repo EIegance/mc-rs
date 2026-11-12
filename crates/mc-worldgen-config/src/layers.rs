@@ -121,8 +121,13 @@ impl NoiseShape {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CurveSource {
-    /// A noise (-1..1): input -> blocks.
-    Noise { scale: f32, octaves: i32 },
+    /// A noise (-1..1): input -> blocks. `warp` (WG-PRESETS-C, blocks, 0 = none): a domain warp of the noise as on a noise layer.
+    Noise {
+        scale: f32,
+        octaves: i32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        warp: f32,
+    },
     /// The height itself: the **height warp** (input y -> how many blocks the world is shifted up there before the terrain is shaped). Not a
     /// value layer: no blend, masks or strength.
     Y,
@@ -182,8 +187,17 @@ impl LayerMask {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LayerKind {
-    /// Fractal noise over the ground plane times the amplitude (blocks): plain keeps the sign, ridged and billow are 0..1.
-    Noise { shape: NoiseShape, scale: f32, octaves: i32, amplitude: f32 },
+    /// Fractal noise over the ground plane times the amplitude (blocks): plain keeps the sign, ridged and billow are 0..1. `warp` (WG-PRESETS-C,
+    /// blocks, 0 = none) is a domain warp: the sampling position is pushed around by two noises of the same scale, so ridges bend and valleys
+    /// meander instead of lying in the even lanes of plain fractal noise. Absent from the file and the hash at 0.
+    Noise {
+        shape: NoiseShape,
+        scale: f32,
+        octaves: i32,
+        amplitude: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        warp: f32,
+    },
     /// A curve through the points (input -> blocks); `y` input = the height warp.
     Curve {
         input: CurveSource,
@@ -485,14 +499,23 @@ fn value_node(
     warp: &mut Option<(Vec<CurvePoint>, bool)>,
 ) -> Option<u16> {
     Some(match kind {
-        LayerKind::Noise { shape, scale, octaves, amplitude } => cx.add(
-            NodeKind::Noise,
-            &[("shape", shape.index()), ("scale", *scale as f64), ("octaves", *octaves as f64), ("amplitude", *amplitude as f64), ("seed", salt(0))],
-            &[],
-        ),
+        LayerKind::Noise { shape, scale, octaves, amplitude, warp } => {
+            let mut p = vec![("shape", shape.index()), ("scale", *scale as f64), ("octaves", *octaves as f64), ("amplitude", *amplitude as f64), ("seed", salt(0))];
+            // (the warp parameter only exists on the node when it is set: an unwarped layer compiles to the node it always did)
+            if *warp > 0.0 {
+                p.push(("warp", *warp as f64));
+            }
+            cx.add(NodeKind::Noise, &p, &[])
+        }
         LayerKind::Curve { input, points, smooth } => {
             let src = match input {
-                CurveSource::Noise { scale, octaves } => cx.add(NodeKind::Noise, &[("shape", 0.0), ("scale", *scale as f64), ("octaves", *octaves as f64), ("amplitude", 1.0), ("seed", salt(0))], &[]),
+                CurveSource::Noise { scale, octaves, warp } => {
+                    let mut p = vec![("shape", 0.0), ("scale", *scale as f64), ("octaves", *octaves as f64), ("amplitude", 1.0), ("seed", salt(0))];
+                    if *warp > 0.0 {
+                        p.push(("warp", *warp as f64));
+                    }
+                    cx.add(NodeKind::Noise, &p, &[])
+                }
                 CurveSource::Interior { cap } => cx.add(NodeKind::InteriorDistance, &[("cap", *cap as f64)], &[]),
                 CurveSource::HeightSoFar => acc.unwrap_or_else(|| cx.constant(0.0)),
                 CurveSource::Y => unreachable!("the height warp is handled before"),
@@ -864,16 +887,18 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
         }
         let k = format!("{p}.kind");
         match &l.kind {
-            LayerKind::Noise { scale, octaves, amplitude, .. } => {
+            LayerKind::Noise { scale, octaves, amplitude, warp, .. } => {
                 range(&mut out, format!("{k}.scale"), "scale", *scale as f64, 16.0, 4096.0);
                 int_range(&mut out, format!("{k}.octaves"), "octaves", *octaves, 1, 6);
                 range(&mut out, format!("{k}.amplitude"), "amplitude", *amplitude as f64, -512.0, 512.0);
+                range(&mut out, format!("{k}.warp"), "warp", *warp as f64, 0.0, 128.0);
             }
             LayerKind::Curve { input, points, .. } => {
                 match input {
-                    CurveSource::Noise { scale, octaves } => {
+                    CurveSource::Noise { scale, octaves, warp } => {
                         range(&mut out, format!("{k}.input.scale"), "scale", *scale as f64, 16.0, 4096.0);
                         int_range(&mut out, format!("{k}.input.octaves"), "octaves", *octaves, 1, 6);
+                        range(&mut out, format!("{k}.input.warp"), "warp", *warp as f64, 0.0, 128.0);
                     }
                     CurveSource::Interior { cap } => range(&mut out, format!("{k}.input.cap"), "cap", *cap as f64, 4.0, MAX_INTERIOR as f64),
                     CurveSource::Y => {
@@ -956,7 +981,7 @@ pub fn problems(layers: &[TerrainLayer], sea_level: i32, max_height: i32) -> Vec
 // converters: terrain
 
 fn noise_kind(term: &NoiseTerm, shape: NoiseShape) -> LayerKind {
-    LayerKind::Noise { shape, scale: term.scale, octaves: term.octaves, amplitude: term.amplitude }
+    LayerKind::Noise { shape, scale: term.scale, octaves: term.octaves, amplitude: term.amplitude, warp: 0.0 }
 }
 
 /// The stack that shapes the ground exactly as the classic `shaping` terms do, in the order `Shaping::apply_terms` runs them (interior rise,
@@ -988,7 +1013,7 @@ pub fn layers_from_shaping(sh: &BiomeShaping) -> Vec<TerrainLayer> {
     if let Some(hc) = &sh.height_curve {
         match hc.input {
             CurveInput::Noise => v.push(
-                TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: hc.scale, octaves: hc.octaves }, points: hc.points.clone(), smooth: hc.smooth })
+                TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: hc.scale, octaves: hc.octaves, warp: 0.0 }, points: hc.points.clone(), smooth: hc.smooth })
                     .named("Noise curve")
                     .with_salt(SEED_CURVE as u32),
             ),
@@ -1076,12 +1101,17 @@ fn parse_term(g: &Graph, id: u16) -> Option<TerrainLayer> {
                 2 => NoiseShape::Billow,
                 _ => NoiseShape::Plain,
             };
-            Some(TerrainLayer::new(LayerKind::Noise { shape, scale: n.param("scale") as f32, octaves: n.param("octaves") as i32, amplitude: n.param("amplitude") as f32 }).with_salt(node_salt(n)))
+            let warp = n.opt("warp").filter(|w| *w > 0.0).unwrap_or(0.0) as f32;
+            Some(TerrainLayer::new(LayerKind::Noise { shape, scale: n.param("scale") as f32, octaves: n.param("octaves") as i32, amplitude: n.param("amplitude") as f32, warp }).with_salt(node_salt(n)))
         }
         NodeKind::Curve => {
             let src = plain_noise(g, *n.inputs.get("in")?)?;
             Some(
-                TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: src.param("scale") as f32, octaves: src.param("octaves") as i32 }, points: n.curve.clone(), smooth: n.param("smooth") == 1.0 })
+                TerrainLayer::new(LayerKind::Curve {
+                    input: CurveSource::Noise { scale: src.param("scale") as f32, octaves: src.param("octaves") as i32, warp: src.opt("warp").filter(|w| *w > 0.0).unwrap_or(0.0) as f32 },
+                    points: n.curve.clone(),
+                    smooth: n.param("smooth") == 1.0,
+                })
                     .with_salt(node_salt(src)),
             )
         }
@@ -1603,14 +1633,14 @@ mod tests {
         assert_eq!(back, l);
         assert!(serde_json::from_str::<TerrainLayer>(r#"{"kind":{"type":"peak","y":150},"bogus":1}"#).is_err());
         assert!(serde_json::from_str::<TerrainLayer>(r#"{"kind":{"type":"peak","y":150,"bogus":1}}"#).is_err());
-        let m = TerrainLayer { masks: vec![LayerMask::Height { min: 70.0, max: 120.0, fade: 8.0 }], blend: LayerBlend::Max, ..TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 128.0, octaves: 3, amplitude: 20.0 }) };
+        let m = TerrainLayer { masks: vec![LayerMask::Height { min: 70.0, max: 120.0, fade: 8.0 }], blend: LayerBlend::Max, ..TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 128.0, octaves: 3, amplitude: 20.0, warp: 0.0 }) };
         let back: TerrainLayer = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
     }
 
     #[test]
     fn masks_blends_and_hidden_layers_compile() {
-        let noise = |amp: f32| TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 3, amplitude: amp });
+        let noise = |amp: f32| TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 3, amplitude: amp, warp: 0.0 });
         let plain = vec![noise(20.0).with_salt(7)];
         let mut hidden = vec![noise(5.0).with_salt(9), noise(20.0).with_salt(7)];
         hidden[0].visible = false;
@@ -1645,9 +1675,9 @@ mod tests {
 
     #[test]
     fn the_validator_names_the_layer_and_refuses_clashes_and_reserved_parts() {
-        let noise = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 3, amplitude: 20.0 });
+        let noise = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 3, amplitude: 20.0, warp: 0.0 });
         let mut bad = noise.clone();
-        bad.kind = LayerKind::Noise { shape: NoiseShape::Plain, scale: 5.0, octaves: 9, amplitude: 20.0 };
+        bad.kind = LayerKind::Noise { shape: NoiseShape::Plain, scale: 5.0, octaves: 9, amplitude: 20.0, warp: 0.0 };
         let p = problems(&[noise.clone(), bad], 63, 256);
         assert!(p.iter().any(|(path, _)| path == "layers[1].kind.scale") && p.iter().any(|(path, _)| path == "layers[1].kind.octaves"), "{p:?}");
         // two peaks, two terraces, two warps
@@ -1684,7 +1714,7 @@ mod tests {
         assert_eq!(compile_terrain(&lone).unwrap().graph, g);
         assert_eq!(problems(&lone, 63, 256), vec![]);
         // with a layer above, the graph's nodes keep their ids and the stack validates
-        let stack = vec![legacy_layer(&g), TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 90.0, octaves: 2, amplitude: 6.0 })];
+        let stack = vec![legacy_layer(&g), TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 90.0, octaves: 2, amplitude: 6.0, warp: 0.0 })];
         let c = compile_terrain(&stack).unwrap();
         for n in g.nodes.iter().filter(|n| !n.kind.is_output()) {
             assert!(c.graph.node(n.id).is_some_and(|m| m == n), "node {} moved", n.id);
