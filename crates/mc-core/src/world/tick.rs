@@ -248,6 +248,9 @@ impl World {
         // ServerWorld.tick: the chunk map (block changes go out to the players)
         self.with_hooks(|h, w| h.chunk_map_tick(w));
         self.villages_tick();
+        if self.vox.is_some() {
+            self.vox_tick();
+        }
         self.village_siege_tick();
         self.portal_forcer_tick();
         self.do_block_events();

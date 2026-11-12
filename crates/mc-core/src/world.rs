@@ -27,6 +27,7 @@ mod block_use;
 mod item_use;
 mod village_blocks;
 mod villagers;
+pub mod vox;
 mod trade;
 mod tick;
 mod light_engine;

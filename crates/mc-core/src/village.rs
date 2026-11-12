@@ -547,9 +547,9 @@ pub struct VillagerState {
     pub golem_cooldown: i32,
     pub golem_attack_ticks: i32,
     pub golem_looking_ticks: i32,
-    /// Extension VOX (the villager overhaul): the villager's `Vox` state. `None` is a vanilla villager (also every villager while the
-    /// extension is off: `World.vox` is `None`).
-    pub vox: Option<Box<crate::vox_ext::VoxVillager>>,
+    /// VOX (the villager overhaul): the `Vox` compound; `None` is a villager VOX has not seen (or a golem). Shared (`Arc`) because the AI context
+    /// copies the state every tick; a change clones it (`Arc::make_mut`).
+    pub vox: Option<std::sync::Arc<crate::vox_ext::VoxVillager>>,
 }
 
 impl Default for VillagerState {

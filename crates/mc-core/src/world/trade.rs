@@ -475,7 +475,7 @@ impl World {
         });
         let village = v.vil.village;
         let uuid = v.base.uuid;
-        let Some(state) = v.vil.vox.as_mut() else { return Vec::new() };
+        let Some(state) = v.vil.vox.as_mut().map(std::sync::Arc::make_mut) else { return Vec::new() };
         if !vox_prof::trades(state.prof) {
             return Vec::new();
         }
@@ -493,7 +493,7 @@ impl World {
         let cfg = vw.cfg.clone();
         let village = v.vil.village;
         let mm = self.vox_player_mult(village, customer);
-        let Some(state) = v.vil.vox.as_mut() else { return };
+        let Some(state) = v.vil.vox.as_mut().map(std::sync::Arc::make_mut) else { return };
         let Some(o) = state.offers.get(offer) else { return };
         let (iron, diamonds) = vox_trades::supply_gain(state.prof, &vox_trades::priced_offer(o, mm, &cfg));
         state.offers[offer].uses += 1;
@@ -533,7 +533,7 @@ mod vox_tests {
         let mut s = VoxVillager::fresh(0);
         s.prof = prof;
         s.level = level;
-        m.vil.vox = Some(Box::new(s));
+        m.vil.vox = Some(Arc::new(s));
         w.entity_map.insert(VID, Entity::PathMob(m));
     }
 
@@ -659,7 +659,7 @@ mod vox_tests {
         for n in 0..40i64 {
             if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&VID) {
                 m.base.uuid = (n + 1, 5);
-                m.vil.vox.as_mut().expect("vox").offers.clear();
+                Arc::make_mut(m.vil.vox.as_mut().expect("vox")).offers.clear();
             }
             let offers = w.villager_get_offers(VID);
             if let Some(i) = offers.iter().position(|o| o.primary.id == 265 && o.result.id == 388) {
