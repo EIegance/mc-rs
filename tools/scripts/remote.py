@@ -107,7 +107,7 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp", "oracle")  # the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
+AUTO_VMS = ("gcp", "oracle", "ibm")  # ibm (IBM VPC) since 2026-11-12; the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
