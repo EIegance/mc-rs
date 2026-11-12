@@ -72,7 +72,7 @@ fn a_player_digs_leaves_faster_with_a_hoe_and_the_hoe_wears() {
     let mut speeds = Vec::new();
     for w in [&mut on, &mut off] {
         let mut p = w.new_server_player("digger", (0, 64, 0), 0, 2);
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         p.inventory.items[sel] = Some(ItemStack::new(292, 1, 0));
         p.base.on_ground = true;
         speeds.push(w.player_mining_speed_of(&p, 18));
@@ -188,7 +188,7 @@ fn stonecutter_and_observer_mine_like_stone_with_a_pickaxe() {
         let mut w = world(Backports::all());
         let mut p = w.new_server_player("miner", (0, 64, 0), 0, 2);
         p.base.on_ground = true;
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         assert_eq!(crate::block::by_id(block).unwrap().mining_time, hardness);
         for (pick, tier) in tiers {
             p.inventory.items[sel] = Some(ItemStack::new(pick, 1, 0));
@@ -237,7 +237,7 @@ fn a_bed_digs_at_the_axe_speed_with_the_switch_and_by_hand_without() {
         let mut w = world(if on { Backports::all() } else { Backports::none() });
         let mut p = w.new_server_player("digger", (0, 64, 0), 0, 2);
         p.base.on_ground = true;
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         p.inventory.items[sel] = held.map(|id| ItemStack::new(id, 1, 0));
         let speed = w.player_mining_speed_of(&p, 26);
         assert_eq!(speed, tier / hardness / 30.0f32, "on {on} held {held:?}");

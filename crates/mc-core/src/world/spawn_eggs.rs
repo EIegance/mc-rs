@@ -49,7 +49,7 @@ impl World {
     /// `SpawnEggItem.startUsing` through `ServerPlayerInteractionManager.useItem`: the block (or water) looked at within 5
     /// blocks; on water the mob appears at that block's corner. True when the stack changed (the caller sends the menu).
     pub fn player_use_spawn_egg(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held spawn egg");
         let old_size = stack.size;
         if let Some(h) = self.player_use_target(p, true).filter(|h| self.can_modify(h.x, h.z)) {

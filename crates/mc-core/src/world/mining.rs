@@ -14,11 +14,11 @@ fn props(id: i32) -> &'static crate::block::BlockProps {
 /// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
 /// The held stack (`PlayerEntity.getDisplayItemInHand` on the server).
 fn held_stack(p: &PlayerEntity) -> Option<&crate::item::ItemStack> {
-    p.inventory.items[p.selected_slot as usize].as_ref()
+    p.inventory.items[p.held_idx()].as_ref()
 }
 
 fn held_id(p: &PlayerEntity) -> Option<i32> {
-    p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)
+    p.inventory.items[p.held_idx()].as_ref().map(|s| s.id)
 }
 
 impl World {
@@ -77,7 +77,7 @@ impl World {
         }
         // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency (32) adds level * level + 1 to
         // a speed above 1 (`!canMineBlock && !(speed > 1)` can not hold inside that test: always the plain addition)
-        let held = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref());
+        let held = p.inventory.items.get(p.held_idx()).and_then(|s| s.as_ref());
         let mut speed = held.map_or(1.0f32, |h| self.tool_for(h.id, b.id).0);
         if speed > 1.0f32 {
             let eff = super::monsters::ench_level(held, 32);
@@ -137,7 +137,7 @@ impl World {
             if props(id).material.props().can_be_broken_in_adventure_mode {
                 return true;
             }
-            if let Some(h) = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref()) {
+            if let Some(h) = p.inventory.items.get(p.held_idx()).and_then(|s| s.as_ref()) {
                 let (speed, harvest) = self.tool_for(h.id, id);
                 if harvest || speed > 1.0f32 {
                     return true;
@@ -150,7 +150,7 @@ impl World {
     /// `Item.mineBlock(stack, world, block, x, y, z, player)` for the held stack (tools: 1 damage unless the block breaks
     /// at once, swords 2, shears 1 on their blocks); true when the item counts as used. Returns (used, broken).
     pub fn held_item_mine_block(&mut self, p: &mut PlayerEntity, block: i32) -> (bool, bool) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) else { return (false, false) };
         let hardness = crate::block::by_id(block).map_or(0.0, |b| b.mining_time);
         let (used, damage) = match id {
@@ -181,7 +181,7 @@ impl World {
         let bow_gone = broken && st.size == 0 && st.id == 261;
         p.inventory.items[sel] = Some(st);
         if bow_gone {
-            let held = p.selected_slot as usize;
+            let held = p.held_idx();
             p.inventory.items[held] = None;
         }
         broken
@@ -272,7 +272,7 @@ impl World {
 
     /// `SwordItem.startUsing`: `setItemInUse(stack, 72000)`. The caller sends nothing (the use duration is positive).
     pub fn player_start_sword(&mut self, p: &mut PlayerEntity) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if p.item_in_use != Some(sel) {
             p.item_in_use = Some(sel);
             p.item_use_timer = 72000;
@@ -283,7 +283,7 @@ impl World {
     /// `ArmorItem.startUsing`: the held armour goes into the empty armour slot of its kind (the stack is consumed).
     /// True if it did (the slot was empty).
     pub fn player_equip_armor(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(st) = p.inventory.items[sel].as_ref() else { return false };
         let Some((slot, _)) = armor_item(st.id) else { return false };
         let idx = 3 - slot;
@@ -355,7 +355,7 @@ impl World {
             // `TntBlock.use` with flint and steel in hand: `ignite` does nothing on a client (`!isMultiplayer`), but the block goes (`removeBlock`) and the
             // stack wears by 1 (`takeDamageAndBreak`; a break is the local player's `random.break`)
             "TntBlock" => {
-                let sel = p.selected_slot as usize;
+                let sel = p.held_idx();
                 if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 259) {
                     self.set_block_with_metadata(x, y, z, 0, 0, 3);
                     let mut stack = p.inventory.items[sel].take().expect("the flint and steel");
@@ -1950,7 +1950,7 @@ impl World {
     /// leaves the slot, otherwise `split`), and the stack is dropped as `dropItem(stack, false)`. An empty hand drops
     /// nothing.
     pub fn player_drop_selected_item(&mut self, p: &mut PlayerEntity, whole: bool) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let amount = if whole { p.inventory.items[sel].as_ref().map_or(1, |s| s.size) } else { 1 };
         let Some(s) = p.inventory.items[sel].as_mut() else { return };
         let stack = if s.size <= amount {
@@ -2488,7 +2488,7 @@ impl World {
     /// `ItemStack.startUsing` -> `FoodItem.startUsing`: a player that can eat (`canEat`: not full or always edible,
     /// not invulnerable) starts using the stack for 32 ticks. True if it did.
     pub fn player_start_eating(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) else { return false };
         let Some((_, _, _, _, always)) = food(id) else { return false };
         if (always || p.food_level < 20) && !p.abilities.invulnerable {
@@ -2507,7 +2507,7 @@ impl World {
     /// `SwordItem.startUsing` / `MilkBucketItem.startUsing`: `setItemInUse(stack, duration)` with no animation (the use
     /// action is BLOCK or DRINK; only EAT sends one, `ServerPlayerEntity.setItemInUse`). The stack stays where it is.
     pub fn player_start_using(p: &mut PlayerEntity, duration: i32) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if p.item_in_use != Some(sel) {
             p.item_in_use = Some(sel);
             p.item_use_timer = duration;

@@ -100,7 +100,7 @@ impl World {
         a.map(|mut a| {
             if a.player {
                 if let Some(Entity::Player(sp)) = self.entity_or_ghost(a.id) {
-                    a.looting = super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21);
+                    a.looting = super::monsters::ench_level(sp.inventory.items[sp.held_idx()].as_ref(), 21);
                 }
             }
             a

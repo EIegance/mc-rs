@@ -3253,7 +3253,10 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "lewton",
  "mc-content",
+ "mc-net",
+ "mc-server",
  "mc-settings",
  "mc-update",
  "png",

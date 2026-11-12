@@ -283,7 +283,7 @@ impl World {
             384 => ThrownKind::XpBottle,
             _ => unreachable!("not a throwable"),
         };
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if !creative {
             let st = p.inventory.items[sel].as_mut().expect("the held stack");
             st.size -= 1;
@@ -336,7 +336,7 @@ impl World {
         let result;
         // (the thrower is a Java reference: a player in the other dimension, or one that left, is still the object `getThrower()` returns)
         let attacker = thrower.map(|tid| match self.entity_or_ghost(tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.held_idx()].as_ref(), 21) },
             Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             // a thrower that died keeps its last position
@@ -986,7 +986,7 @@ impl World {
             return Attacker { id: a.base.id, x: a.base.x, y: a.base.y, z: a.base.z, player: false, living: false, looting: 0 };
         };
         match self.entity_map.get(&sid) {
-            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.held_idx()].as_ref(), 21) },
             Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             // (NP3, D: an arrow's shooter is a player, a skeleton or nobody: bats, withers and the rest do not shoot arrows)
             Some(_) => panic!("an arrow whose shooter is neither a player nor a mob is not ported"),
@@ -1239,7 +1239,7 @@ impl World {
     /// `BowItem.startUsing`: `setItemInUse(stack, 72000)` for a creative player or one that carries an arrow. True if the
     /// player is using an item afterwards (`hasItemInUse`).
     pub fn player_start_bow(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if (p.abilities.creative_mode || p.inventory.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))) && p.item_in_use != Some(sel) {
             p.item_in_use = Some(sel);
             p.item_use_timer = 72000;

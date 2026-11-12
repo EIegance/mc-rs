@@ -51,7 +51,7 @@ impl World {
     /// `FlowerPotBlock.use`: an empty pot takes the plant in hand (one of the stack, unless creative); false when the
     /// hand is empty, the pot is filled or the item is no plant.
     pub(super) fn flower_pot_use(&mut self, x: i32, y: i32, z: i32, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(held) = p.inventory.items[sel].as_ref() else { return false };
         if self.get_block_metadata(x, y, z) != 0 {
             return false;

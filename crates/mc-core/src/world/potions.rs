@@ -44,7 +44,7 @@ impl World {
     /// `Item.random`, to everyone), the `PotionEntity` is added. True when the stack changed (always: the creative case
     /// panics); the caller sends the menu again.
     pub fn player_throw_potion(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let creative = p.abilities.creative_mode;
         let st = p.inventory.items[sel].as_mut().expect("the held potion");
         let meta = st.metadata;
@@ -135,7 +135,7 @@ impl World {
         // (the thrower is a Java reference: one that left the world - a witch killed while its potion flew, a player who quit - is
         // still the object `getThrower()` returns, with its last position)
         let attacker = thrower.map(|tid| match self.entity_or_ghost(tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.held_idx()].as_ref(), 21) },
             Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             _ => match self.removed_positions.get(&tid) {

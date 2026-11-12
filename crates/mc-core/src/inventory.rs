@@ -3,10 +3,56 @@
 
 use crate::item::ItemStack;
 
+/// The 36 main slots. An index of 36 or more reads an empty slot and writes a scratch one that is empty again at the next
+/// write: `PlayerInventory.getSelectedItem` is null for a `selectedSlot` outside the hotbar (a hand-edited player file),
+/// where a plain array index would panic.
+#[derive(Clone, Debug)]
+pub struct MainSlots {
+    slots: [Option<ItemStack>; 36],
+    scratch: Option<ItemStack>,
+}
+
+impl Default for MainSlots {
+    fn default() -> Self {
+        Self { slots: std::array::from_fn(|_| None), scratch: None }
+    }
+}
+
+impl std::ops::Deref for MainSlots {
+    type Target = [Option<ItemStack>; 36];
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+
+impl std::ops::DerefMut for MainSlots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.slots
+    }
+}
+
+impl std::ops::Index<usize> for MainSlots {
+    type Output = Option<ItemStack>;
+    fn index(&self, i: usize) -> &Option<ItemStack> {
+        self.slots.get(i).unwrap_or(&None)
+    }
+}
+
+impl std::ops::IndexMut<usize> for MainSlots {
+    fn index_mut(&mut self, i: usize) -> &mut Option<ItemStack> {
+        if i < 36 {
+            &mut self.slots[i]
+        } else {
+            self.scratch = None;
+            &mut self.scratch
+        }
+    }
+}
+
 /// `PlayerInventory`.
 #[derive(Clone, Debug)]
 pub struct PlayerInventory {
-    pub items: [Option<ItemStack>; 36],
+    pub items: MainSlots,
     pub armor: [Option<ItemStack>; 4],
     /// `ItemStack.popAnimationTime` of each main slot (client animation; kept for the stacks' state).
     pub pop: [i32; 36],
@@ -16,7 +62,7 @@ pub struct PlayerInventory {
 
 impl Default for PlayerInventory {
     fn default() -> Self {
-        Self { items: std::array::from_fn(|_| None), armor: std::array::from_fn(|_| None), pop: [0; 36], cursor: None }
+        Self { items: MainSlots::default(), armor: std::array::from_fn(|_| None), pop: [0; 36], cursor: None }
     }
 }
 

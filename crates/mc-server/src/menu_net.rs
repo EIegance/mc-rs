@@ -1053,7 +1053,7 @@ impl Net {
         let author = mc_net::JString::from(self.players[idx].name.as_str());
         let eid = self.players[idx].eid;
         with_player(world, eid, |_w, p| {
-            let sel = p.selected_slot as usize;
+            let sel = p.held_idx();
             // (an empty hand: NullPointerException)
             let Some(held) = p.inventory.items[sel].as_mut() else { return };
             if sign {

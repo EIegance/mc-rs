@@ -301,7 +301,7 @@ impl Net {
         let creative = self.is_creative(world, idx);
         if creative {
             let held = match &world.entity_map[&eid] {
-                Entity::Player(p) => p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id),
+                Entity::Player(p) => p.inventory.items[p.held_idx()].as_ref().map(|s| s.id),
                 _ => unreachable!(),
             };
             if matches!(held, Some(267 | 268 | 272 | 276 | 283)) {
@@ -324,7 +324,7 @@ impl Net {
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
         // used-item stat), an emptied stack leaves the hand
         let (can, used, broken, held_id) = with_player(world, eid, |w, p| {
-            let held = p.inventory.items[p.selected_slot as usize].clone();
+            let held = p.inventory.items[p.held_idx()].clone();
             let can = World::player_can_mine_with(held.as_ref(), id);
             let (used, broken) = if held.is_some() { w.held_item_mine_block(p, id) } else { (false, false) };
             (can, used, broken, held.map(|h| h.id))
@@ -342,7 +342,7 @@ impl Net {
                 }
             }
             with_player(world, eid, |_w, p| {
-                let sel = p.selected_slot as usize;
+                let sel = p.held_idx();
                 if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
                     p.inventory.items[sel] = None;
                 }
@@ -555,9 +555,9 @@ impl Net {
         let (mut x, mut y, mut z, face) = (pk.x, pk.y, pk.z, pk.face);
         let (sel, held_id, held_meta, yaw, sneaking) = match &world.entity_map[&eid] {
             Entity::Player(p) => (
-                p.selected_slot as usize,
-                p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id),
-                p.inventory.items[p.selected_slot as usize].as_ref().map_or(0, |s| s.metadata),
+                p.held_idx(),
+                p.inventory.items[p.held_idx()].as_ref().map(|s| s.id),
+                p.inventory.items[p.held_idx()].as_ref().map_or(0, |s| s.metadata),
                 p.base.yaw,
                 p.base.sneaking,
             ),

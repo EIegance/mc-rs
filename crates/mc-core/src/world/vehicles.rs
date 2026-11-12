@@ -1331,7 +1331,7 @@ impl World {
             }
             2 => {
                 // FurnaceMinecartEntity.interact: coal (charcoal too) in hand is burnt, 3600 ticks each
-                let sel = p.selected_slot as usize;
+                let sel = p.held_idx();
                 let coal = p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 263);
                 let Some(Entity::Minecart(m)) = self.entity_map.get_mut(&cart) else { return false };
                 if coal {

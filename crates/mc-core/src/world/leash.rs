@@ -120,7 +120,7 @@ impl World {
     /// player's stack its size back.)
     pub(super) fn mob_interact_leash(&mut self, p: &mut PlayerEntity, target: u64) -> bool {
         let creative = p.abilities.creative_mode;
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let (leashed, holder, kind) = match self.entity_map.get(&target) {
             Some(Entity::PathMob(m)) => (m.living.leashed, m.living.leash_holder, Some(m.kind)),
             Some(Entity::Bat(b)) => (b.living.leashed, b.living.leash_holder, None),
@@ -260,7 +260,7 @@ impl World {
     /// within 7 blocks are tied to this knot; if none was, the knot is removed (and in creative the mobs on it are freed at
     /// once, dropping nothing; otherwise they notice in their next tick). True.
     pub(super) fn knot_interact(&mut self, p: &PlayerEntity, knot: u64) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let (kx, ky, kz) = match self.entity_map.get(&knot) {
             Some(Entity::Hanging(h)) => (h.base.x, h.base.y, h.base.z),
             _ => unreachable!("a knot"),
@@ -545,7 +545,7 @@ impl World {
         let Some(Entity::Boat(b)) = self.entity_map.get(&boat) else { return false };
         let (leashed, holder) = (b.leashed, b.leash_holder);
         let creative = p.abilities.creative_mode;
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let held = p.inventory.items[sel].as_ref().map(|s| (s.id, s.size));
         if leashed && holder == Some(p.base.id) {
             self.with_boat(boat, |w, b| {

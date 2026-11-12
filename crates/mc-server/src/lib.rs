@@ -1876,8 +1876,10 @@ impl Server {
             }
             net.log_tick = Some(tick);
             // PlayerManager.onLogin: the world of the dimension the player file says (the Nether, when it exists)
+            // `MinecraftServer.getWorld`: -1 is the Nether, 1 the End, every other id (a hand-edited file) the overworld; the
+            // player keeps its odd id until a respawn (`base.dimension` is only read when a portal moves it)
             let dim = p.base.dimension;
-            if dim != 0 {
+            if (dim == -1 || dim == 1) && net.has_dimension(world, dim) {
                 net.enter_dim(world, dim);
             }
             let idx = net.on_login(world, p, riding, tick);

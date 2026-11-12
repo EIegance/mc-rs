@@ -2625,10 +2625,16 @@ impl PlayerEntity {
         }
     }
 
+    /// The index the selected item is read at: `PlayerInventory.getSelectedItem` is null unless `0 <= selectedSlot < 9`
+    /// (a saved player file can say anything), and an index of 36 or more reads an empty slot (`MainSlots`).
+    pub fn held_idx(&self) -> usize {
+        if (0..9).contains(&self.selected_slot) { self.selected_slot as usize } else { usize::MAX }
+    }
+
     /// `PlayerEntity.getEquipment(slot)`: 0 the selected hotbar item, 1-4 the armour.
     pub fn equipment(&self, slot: usize) -> Option<&crate::item::ItemStack> {
         if slot == 0 {
-            self.inventory.items.get(self.selected_slot as usize).and_then(|s| s.as_ref())
+            self.inventory.items.get(self.held_idx()).and_then(|s| s.as_ref())
         } else {
             self.inventory.armor[slot - 1].as_ref()
         }

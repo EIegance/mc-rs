@@ -391,7 +391,7 @@ impl World {
     }
 
     fn use_empty_map(&mut self, p: &mut PlayerEntity, server: bool) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let n = self.saved_data_count_map();
         let filled = ItemStack::new(FILLED_MAP, 1, n);
         let mut d = MapData::new();
