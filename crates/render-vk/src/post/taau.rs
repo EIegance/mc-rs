@@ -473,11 +473,8 @@ impl Taau {
             Some((f, p)) if f == color_format => p,
             _ => {
                 if let Some((_, old)) = self.sharpen_pipeline.take() {
-                    // (a colour format change waits for the device elsewhere: the frames that used it are done)
-                    unsafe {
-                        let _ = self.device.raw().device_wait_idle();
-                        self.device.raw().destroy_pipeline(old, None);
-                    }
+                    // (the command buffer being recorded may use it already: it goes when the frames in flight are done, not at once)
+                    self.device.retire(move |d| unsafe { d.raw().destroy_pipeline(old, None) });
                 }
                 let p = self.make_pipeline(self.sharpen_shader, self.sharpen_layout, color_format, true)?;
                 self.sharpen_pipeline = Some((color_format, p));

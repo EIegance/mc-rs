@@ -367,6 +367,8 @@ pub fn apply_band_light(world: &mut World, p: &mc_net::proto2::BandLight) -> Res
     if done.is_empty() {
         return Ok(ChunkEvent::Ignored);
     }
+    // (DESYNC-3: the snapshot is as old as the server's tick: the light of the client's own latest changes in the bands is made again)
+    world.relight_recent_band_edits();
     Ok(ChunkEvent::Bands(p.chunk_x, p.chunk_z, band_mask(done)))
 }
 
@@ -572,6 +574,45 @@ mod tests {
         assert_eq!(w.get_light(LightType::Sky, 8, 305, 8), 15);
         assert!(set_band_block(&mut w, 8, 305, 8, 1, 0));
         assert_eq!(w.get_light(LightType::Sky, 8, 306, 8), 15, "above the block");
+    }
+
+    /// DESYNC-3: a torch the client placed in the Deep keeps its light when the server's `BandLight` snapshot (made before the torch was there, so with
+    /// no light in it) arrives a round trip later.
+    #[test]
+    fn a_band_light_snapshot_does_not_put_out_a_torch_placed_after_it_was_made() {
+        use mc_core::world::LightType;
+        let mut w = World::new(true);
+        w.is_multiplayer = true;
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        {
+            let c = w.chunk_mut(0, 0).unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in -64..-32 {
+                        let cave = (4..12).contains(&x) && (4..12).contains(&z) && (-48..-40).contains(&y);
+                        if !cave {
+                            c.set_block(x, y, z, 1, 0, true);
+                        }
+                    }
+                }
+            }
+            c.populate_height_map(true);
+            c.ext.as_mut().unwrap().meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
+        }
+        // the server's snapshot of section -3 (y -48..-33): dark, as it was before the torch
+        let dark = {
+            let mut s = w.chunk(0, 0).unwrap().ext.as_ref().unwrap().section(-3).expect("section -3").clone();
+            s.block_light.iter_mut().for_each(|b| *b = 0);
+            s
+        };
+        let snapshot = mc_net::proto2::BandLight::build(0, 0, &[(-3, &dark)], w.has_sky_light);
+        assert!(set_band_block(&mut w, 8, -45, 8, 50, 5));
+        assert_eq!(w.get_light(LightType::Block, 9, -45, 8), 13);
+        apply_band_light(&mut w, &snapshot).expect("applied");
+        assert_eq!(w.get_light(LightType::Block, 8, -45, 8), 14, "the torch's own cell");
+        assert_eq!(w.get_light(LightType::Block, 9, -45, 8), 13, "and the air round it");
+        assert_eq!(w.get_light(LightType::Block, 11, -45, 8), 11);
     }
 
     #[test]

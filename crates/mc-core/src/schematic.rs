@@ -281,7 +281,7 @@ impl Schematic {
     /// Capture the box `min ..= max` of a world (the chunks are loaded as needed): blocks, metadata and the block entities.
     pub fn capture(world: &mut crate::world::World, min: (i32, i32, i32), max: (i32, i32, i32)) -> Result<Schematic, String> {
         let (x0, x1) = (min.0.min(max.0), min.0.max(max.0));
-        let (y0, y1) = (min.1.min(max.1).max(0), min.1.max(max.1).min(255));
+        let (y0, y1) = (min.1.min(max.1).max(world.min_y()), min.1.max(max.1).min(world.max_y() - 1));
         let (z0, z1) = (min.2.min(max.2), min.2.max(max.2));
         let (w, h, l) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize, (z1 - z0 + 1) as usize);
         if y1 < y0 {
@@ -709,5 +709,35 @@ mod tests {
                 assert_eq!(rotate_meta(id, meta, 2), rotate_meta(id, rotate_meta(id, meta, 1), 1));
             }
         }
+    }
+
+    /// DEEP-AUDIT-2: the capture takes the world's own rows (below 0 and above 255 in a tall world); a vanilla world still cuts at 0..255.
+    #[test]
+    fn capture_takes_the_worlds_own_rows() {
+        let mut w = crate::world::World::new(false);
+        w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+        w.insert_chunk(crate::chunk::Chunk::empty(0, 0));
+        w.set_block_with_metadata(1, -40, 1, 1, 0, 2);
+        w.set_block_with_metadata(1, 300, 1, 4, 0, 2);
+        w.set_block_with_metadata(0, -1, 0, 3, 0, 2);
+        w.set_block_with_metadata(0, 0, 0, 2, 0, 2);
+        // a box entirely in the Deep
+        let s = Schematic::capture(&mut w, (0, -45, 0), (2, -35, 2)).unwrap();
+        assert_eq!((s.width, s.height, s.length), (3, 11, 3));
+        assert_eq!(s.get(1, 5, 1).0, 1);
+        // a box across 0 keeps both sides
+        let s = Schematic::capture(&mut w, (0, -2, 0), (0, 1, 0)).unwrap();
+        assert_eq!(s.height, 4);
+        assert_eq!((s.get(0, 1, 0).0, s.get(0, 2, 0).0), (3, 2));
+        // a box in the high band, and one cut at the world's top and bottom
+        let s = Schematic::capture(&mut w, (0, 296, 0), (2, 305, 2)).unwrap();
+        assert_eq!(s.get(1, 4, 1).0, 4);
+        let s = Schematic::capture(&mut w, (0, -200, 0), (0, 600, 0)).unwrap();
+        assert_eq!(s.height, 640);
+        // a vanilla world: 0..255 as before
+        let mut v = crate::world::World::new(false);
+        v.insert_chunk(crate::chunk::Chunk::empty(0, 0));
+        assert_eq!(Schematic::capture(&mut v, (0, -10, 0), (0, 400, 0)).unwrap().height, 256);
+        assert!(Schematic::capture(&mut v, (0, -10, 0), (0, -5, 0)).is_err());
     }
 }

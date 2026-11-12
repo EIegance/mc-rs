@@ -334,8 +334,13 @@ impl WorldTargets {
     /// Makes the target pairs `size` big (after the device is idle, when they existed) and points the descriptor sets at their colour images.
     /// `need_post`: the slots also get the intermediate image of a post-process pass (once made, it stays until the next resize).
     /// `need_depth`: the depth images are also sampled (TAAU).
+    /// Whether the targets are made for `size` and carry what is asked for (`resize` then does nothing).
+    fn is_current(&self, size: (u32, u32), need_post: bool, need_depth: bool) -> bool {
+        self.size == size && (self.has_post || !need_post) && (self.depth_sampled || !need_depth)
+    }
+
     fn resize(&mut self, size: (u32, u32), need_post: bool, need_depth: bool) -> Result<(), VkError> {
-        if self.size == size && (self.has_post || !need_post) && (self.depth_sampled || !need_depth) {
+        if self.is_current(size, need_post, need_depth) {
             return Ok(());
         }
         let d = self.device.raw().clone();
@@ -526,6 +531,7 @@ impl Inner {
             return;
         }
         let ctx = frame.ctx;
+        let used_before = frame.world_used;
         frame.end_rendering(&device);
         if swap {
             let size = world_extent((ctx.extent.width, ctx.extent.height), percent);
@@ -540,6 +546,10 @@ impl Inner {
                 }
             }
             let Some(t) = world.as_mut() else { return };
+            if used_before && !t.is_current(size, post && percent < 100, temporal) {
+                // (a second scope in a frame whose command buffer already uses the images: the targets are made again by the next frame's)
+                return;
+            }
             let before = t.size;
             if let Err(e) = t.resize(size, post && percent < 100, temporal) {
                 t.size = (0, 0);
@@ -562,7 +572,7 @@ impl Inner {
                 vk::ImageAspectFlags::COLOR,
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+                (vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS, vk::AccessFlags::empty()),
                 (vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::COLOR_ATTACHMENT_READ),
             );
             let fragment_tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
@@ -571,7 +581,7 @@ impl Inner {
                 vk::ImageAspectFlags::DEPTH,
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
-                (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
+                (vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS, vk::AccessFlags::empty()),
                 (fragment_tests, vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE),
             );
             // SAFETY: `ctx.cmd` is recording outside a rendering scope; the images are the slot's own
@@ -579,6 +589,7 @@ impl Inner {
                 device.raw().cmd_pipeline_barrier(ctx.cmd, cs, cd, vk::DependencyFlags::empty(), &[], &[], &[c]);
                 device.raw().cmd_pipeline_barrier(ctx.cmd, ds, dd, vk::DependencyFlags::empty(), &[], &[], &[dp]);
             }
+            frame.world_used = true;
             frame.world = Some(WorldScope { saved: ctx, percent, post: if post || temporal { aa } else { AaMode::Off } });
             frame.ctx.extent = vk::Extent2D { width: size.0, height: size.1 };
             frame.ctx.color_view = slot.color.view;
@@ -589,6 +600,10 @@ impl Inner {
         if samples > 0 {
             let extent = frame.ctx.extent;
             if msaa.as_ref().is_none_or(|m| m.extent != extent || m.samples != samples || m.format != ctx.color_format) {
+                if used_before && msaa.is_some() {
+                    // (as above: not while this frame's command buffer may use the old targets)
+                    return;
+                }
                 *msaa = None;
                 match MsaaTargets::new(&device, extent, samples, ctx.color_format) {
                     Ok(m) => {
@@ -622,6 +637,7 @@ impl Inner {
                     device.raw().cmd_pipeline_barrier(ctx.cmd, cs, cd, vk::DependencyFlags::empty(), &[], &[], &[c]);
                     device.raw().cmd_pipeline_barrier(ctx.cmd, ds, dd, vk::DependencyFlags::empty(), &[], &[], &[dp]);
                 }
+                frame.world_used = true;
                 frame.msaa = Some(MsaaScope { samples: m.samples, color_view: m.color.view, depth_view: m.depth.view, started: false });
             }
         }

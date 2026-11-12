@@ -63,3 +63,99 @@ fn worlds_given_one_handle_read_each_others_leftovers() {
     build(&mut c);
     assert_ne!(shape(&mut c, 85, 6, 200, 5), [0.0, 0.0, 0.375, 0.625, 1.0, 0.625]);
 }
+
+// ---- INTEG-SCAN (CLIENT-PLAN-3): the table pass equals the one-by-one scans
+
+/// Blocks the scans care about (fences, slabs, stairs, chests, furnaces, ...) and some they do not, with air most of the time.
+fn scatter(w: &mut World, ox: i32, oy: i32, oz: i32, seed: u64) {
+    const POOL: [i32; 22] = [0, 0, 0, 0, 0, 1, 3, 85, 113, 44, 126, 67, 53, 108, 109, 134, 54, 61, 130, 52, 116, 145];
+    let mut s = seed;
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let pick = (s >> 33) as usize % (POOL.len() * 6);
+                if pick < POOL.len() {
+                    w.set_block_with_metadata(ox + x, oy + y, oz + z, POOL[pick], (s >> 20) as i32 & 15, 3);
+                }
+            }
+        }
+    }
+}
+
+fn bounds_of(w: &World) -> Vec<(i32, [f64; 6])> {
+    (0..4096).filter_map(|id| w.block_bounds.get(&id).map(|b| (id, b))).collect()
+}
+
+fn entity_keys(w: &World, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
+    let c = w.chunk(cx, cz).expect("chunk");
+    let mut v = Vec::new();
+    for y in 0..256 {
+        for z in 0..16 {
+            for x in 0..16 {
+                if c.block_entities.get(&mc_core::chunk::BlockPos { x, y, z }).is_some() {
+                    v.push((x, y, z));
+                }
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn the_class_table_is_what_the_registry_says_for_every_id() {
+    let t = mc_core::world::class_table();
+    for id in 0..4096i32 {
+        let be = id != 0 && mc_core::block::by_id(id).is_some_and(|b| b.has_block_entity);
+        let shape = matches!(id, 85 | 113 | 44 | 126) || mc_core::block::is_stairs(id);
+        assert_eq!(t[id as usize] & mc_core::world::ENTITY_CLASS != 0, be, "block entity class of {id}");
+        assert_eq!(t[id as usize] & mc_core::world::SHAPE_CLASS != 0, shape && id != 0, "shape class of {id}");
+    }
+}
+
+#[test]
+fn the_table_pass_leaves_the_same_shapes_and_block_entities_as_the_cell_scan() {
+    for seed in [1u64, 7, 99] {
+        let mut a = server::start_with(42, WorldGeneratorType::Default, true).world;
+        let mut b = server::start_with(42, WorldGeneratorType::Default, true).world;
+        for sy in [64, 192] {
+            scatter(&mut a, 0, sy, 0, seed + sy as u64);
+            scatter(&mut b, 0, sy, 0, seed + sy as u64);
+        }
+        for sy in [64, 192, 208, 0] {
+            a.render_section_bounds(0, sy, 0);
+            b.render_section_bounds_fast(0, sy, 0);
+            assert_eq!(bounds_of(&a), bounds_of(&b), "shapes after section {sy} (seed {seed})");
+        }
+        // block entities: some stored before (a chest that exists is left alone), the rest made
+        let _ = a.get_block_entity(1, 64, 1);
+        let _ = b.get_block_entity(1, 64, 1);
+        for sy in [64, 192, 208] {
+            for y in sy..sy + 16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let id = a.get_block(x, y, z);
+                        if id != 0 && mc_core::block::by_id(id).is_some_and(|p| p.has_block_entity) {
+                            let _ = a.get_block_entity(x, y, z);
+                        }
+                    }
+                }
+            }
+            b.touch_section_block_entities(0, sy, 0);
+        }
+        let (ka, kb) = (entity_keys(&a, 0, 0), entity_keys(&b, 0, 0));
+        assert!(!ka.is_empty(), "the scatter holds block entities");
+        assert_eq!(ka, kb, "block entities (seed {seed})");
+    }
+}
+
+#[test]
+fn a_section_with_no_blocks_does_nothing_and_does_not_panic() {
+    let mut w = server::start_with(42, WorldGeneratorType::Default, true).world;
+    // (a section above the terrain: no shape, no block entity)
+    w.render_section_bounds_fast(0, 240, 0);
+    w.touch_section_block_entities(0, 240, 0);
+    let before = bounds_of(&w);
+    w.render_section_bounds_fast(0, 224, 0);
+    assert_eq!(before, bounds_of(&w));
+}

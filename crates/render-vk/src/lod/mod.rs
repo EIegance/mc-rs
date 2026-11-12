@@ -4,8 +4,8 @@
 //! the quad stream is read from directly (one instance per quad, six vertices each), sub-allocated like the terrain's (`terrain::alloc`) with the
 //! frees held back until the frames in flight are done. Each pass (`record`, once for the opaque layer, once for the water) culls the resident
 //! sections against the frustum and the range on the CPU, sorts them (front to back for the opaque layer, back to front for the water) and draws
-//! one instanced draw per section. The fragment shader samples the game's atlas through three small tables ([`Tables`]: per (state, face) the
-//! tile and the tint kind, per tile its place in the atlas and its average colour, per (biome, kind) the colour) and discards fragments over
+//! one instanced draw per section. The fragment shader samples the block textures (LK-2: one 2D array image, a layer and a mip chain per tile, [`tiles`]) through three small tables ([`Tables`]: per (state, face) the
+//! tile and the tint kind, per tile its layer and its mean colour, per (biome, kind) the colour) and discards fragments over
 //! columns the exact renderer draws (the cover mask, one bit per chunk column in a window of [`MASK_EDGE`] x [`MASK_EDGE`] chunks).
 //!
 //! **L4 (GPU-driven, `cull.rs` / `gpu.rs` / `shaders/lod_cull.wgsl`):** on a device with `drawIndirectCount` the selection runs on the GPU. A section is a
@@ -30,6 +30,7 @@
 pub mod cull;
 pub mod gpu;
 pub mod replay;
+pub mod tiles;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,12 +67,14 @@ pub const MAX_TILES: usize = 4096;
 /// (biome, kind) entries of the tint table.
 pub const TINT_ENTRIES: usize = 256 * 8;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 7 + 1024 + MASK_WORDS * 4;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 8 + 1024 + MASK_WORDS * 4;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9472;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Frame slots the uniform buffer serves (two layers each).
 const SLOTS: usize = 4;
+/// Bytes of the staging buffer of the animated layers' rewrites, one per frame slot (a layer's chain is 1.4 KB at 16 texels, 22 KB at 64).
+const LAYER_STAGE_BYTES: u64 = 2 << 20;
 /// Frees are held back this many frames.
 const FRAMES_IN_FLIGHT: u64 = 4;
 /// The frame slots the per-frame buffers rotate through.
@@ -82,10 +85,14 @@ const FRAME_SLOTS: usize = gpu::SLOTS;
 pub struct Tables {
     /// Per `state * 6 + face` (vanilla's face order): tile index | tint kind << 16. Tile 0 draws the average colour 0 (nothing).
     pub faces: Vec<u32>,
-    /// Per tile: x | y << 16 (atlas texels), edge in texels (0: only the average), average colour (RGBA8), flags (bit 0: cut-out).
+    /// Per tile: the layer of the tile array, the sprite's edge in texels (0: only the mean), mean colour (RGBA8), flags (bit 0: cut-out, bit 1: animated).
     pub tiles: Vec<[u32; 4]>,
     /// Per `biome * 8 + kind`: 0x00RRGGBB.
     pub tints: Vec<u32>,
+    /// LK-2: per tile (= layer) its mip chain, finest level first, RGBA8 (`tile_edge >> level` squared texels); empty: no image (the shader draws the mean).
+    pub images: Vec<Vec<Vec<u8>>>,
+    /// The edge of every layer (a power of two).
+    pub tile_edge: u32,
 }
 
 /// One pass' state.
@@ -102,6 +109,8 @@ pub struct DrawParams<'a> {
     pub lightmap: &'a [u32; 256],
     /// Sections whose nearest point is farther than this (blocks) are not drawn.
     pub max_distance: f64,
+    /// The terrain's mip levels (`mipmap_levels`, 0 = vanilla's point sampling): with some, the real chunks are filtered, so the distant terrain always is (LK-2).
+    pub mip_levels: u32,
 }
 
 /// What one [`LodRenderer::record`] did.
@@ -187,7 +196,12 @@ struct Inner {
     tiles: HostBuffer,
     tints: HostBuffer,
     tables_ready: bool,
-    atlas_generation: u64,
+    /// LK-2: the block textures and what they are sampled with (made by `set_tables`; None until then), the staging of the animated layers' rewrites per frame
+    /// slot, and the rewrites waiting for the next `prepare`.
+    tile_array: Option<tiles::TileArray>,
+    samplers: [vk::Sampler; 2],
+    layer_stage: Vec<HostBuffer>,
+    pending_layers: Vec<(u32, Vec<Vec<u8>>)>,
     layers: [Layer; 2],
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
@@ -309,6 +323,11 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the look lane (LK-2): x the terrain's mip levels, y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
+    let k = look_knobs();
+    for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
     for px in p.lightmap.iter() {
         b.extend_from_slice(&px.to_le_bytes());
     }
@@ -317,6 +336,15 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
+fn look_knobs() -> [f32; 3] {
+    static K: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let get = |n: &str, d: f32| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS)]
+    })
 }
 
 /// Sets the bit of chunk (cx, cz) in a mask whose window starts at `window`; chunks outside the window are ignored.
@@ -379,7 +407,10 @@ impl LodRenderer {
             tiles: HostBuffer::new(device, (MAX_TILES * 16) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tile table")?,
             tints: HostBuffer::new(device, (TINT_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint table")?,
             tables_ready: false,
-            atlas_generation: 0,
+            tile_array: None,
+            samplers: [vk::Sampler::null(); 2],
+            layer_stage: Vec::new(),
+            pending_layers: Vec::new(),
             layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
             mask: new_mask(),
@@ -418,7 +449,15 @@ impl LodRenderer {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replaces the lookup tables (a new atlas, a resource reload). Sections stay resident.
+    /// LK-2: an animated tile shows another frame: its whole mip chain (finest level first, as `Tables::images` has it) is copied into the tile array by the next
+    /// [`LodRenderer::prepare`]. The last chain given for a layer before that wins.
+    pub fn set_tile_layer(&self, layer: u32, chain: Vec<Vec<u8>>) {
+        let mut g = self.lock();
+        g.pending_layers.retain(|(l, _)| *l != layer);
+        g.pending_layers.push((layer, chain));
+    }
+
+    /// Replaces the lookup tables and the tile array (a new atlas, a resource reload). Sections stay resident.
     pub fn set_tables(&self, t: &Tables) -> Result<(), VkError> {
         self.lock().set_tables(t)
     }
@@ -615,9 +654,13 @@ impl Inner {
             storage(1),
             storage(2),
             storage(3),
+            // (the tile array, LK-2; its view is a 2D array)
             vk::DescriptorSetLayoutBinding::default().binding(4).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             // (the section table, read by the vertex shader of the indirect path)
             vk::DescriptorSetLayoutBinding::default().binding(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::VERTEX),
+            // (the samplers: 6 nearest, 7 trilinear + anisotropy)
+            vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default().binding(7).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -627,6 +670,7 @@ impl Inner {
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(1),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(4),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(2),
         ];
         self.pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes), None) }.ctx("vkCreateDescriptorPool")?;
         self.set = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }.ctx("vkAllocateDescriptorSets")?[0];
@@ -640,7 +684,13 @@ impl Inner {
             None => self.tints.buffer,
         };
         let ts = [vk::DescriptorBufferInfo::default().buffer(table_buffer).offset(0).range(if self.gpu.is_some() { (MAX_SECTIONS * cull::ENTRY_BYTES) as u64 } else { (TINT_ENTRIES * 4) as u64 })];
+        let (point, tri) = tiles::make_samplers(&self.device)?;
+        self.samplers = [point, tri];
+        let sp = [vk::DescriptorImageInfo::default().sampler(point)];
+        let st = [vk::DescriptorImageInfo::default().sampler(tri)];
         let writes = [
+            vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(6).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sp),
+            vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(7).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&st),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&ub),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(1).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&fb),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&fc),
@@ -655,7 +705,23 @@ impl Inner {
         let mut faces: Vec<u8> = t.faces.iter().take(FACE_ENTRIES).flat_map(|w| w.to_le_bytes()).collect();
         faces.resize(FACE_ENTRIES * 4, 0);
         self.faces.write(0, &faces)?;
-        let mut tiles: Vec<u8> = t.tiles.iter().take(MAX_TILES).flat_map(|v| v.iter().flat_map(|w| w.to_le_bytes())).collect();
+        // LK-2: the tile array first (a layer is a tile; tiles past the device's layer limit draw their mean colour: edge 0)
+        let max_layers = self.device.instance().caps().limits.max_image_array_layers.max(1);
+        let layers = (t.tiles.len().min(MAX_TILES) as u32).clamp(1, max_layers);
+        self.set_tile_images(t, layers)?;
+        let mut tiles: Vec<u8> = t
+            .tiles
+            .iter()
+            .take(MAX_TILES)
+            .enumerate()
+            .flat_map(|(i, v)| {
+                let mut v = *v;
+                if i as u32 >= layers || t.images.get(i).is_none_or(|c| c.is_empty()) {
+                    v[1] = 0;
+                }
+                v.into_iter().flat_map(|w| w.to_le_bytes())
+            })
+            .collect();
         tiles.resize(MAX_TILES * 16, 0);
         self.tiles.write(0, &tiles)?;
         let mut tints: Vec<u8> = t.tints.iter().take(TINT_ENTRIES).flat_map(|w| w.to_le_bytes()).collect();
@@ -663,6 +729,52 @@ impl Inner {
         self.tints.write(0, &tints)?;
         self.tables_ready = true;
         Ok(())
+    }
+
+    /// Makes the tile array of the tables (the device is idle first: a frame in flight may sample the old one) and points the descriptor at it.
+    fn set_tile_images(&mut self, t: &Tables, layers: u32) -> Result<(), VkError> {
+        unsafe {
+            let _ = self.device.raw().device_wait_idle();
+        }
+        self.pending_layers.clear();
+        self.tile_array = None;
+        let array = tiles::TileArray::new(&self.device, t.tile_edge, layers, &t.images)?;
+        let image = [vk::DescriptorImageInfo::default().image_view(array.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let write = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(4).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image);
+        unsafe { self.device.raw().update_descriptor_sets(&[write], &[]) };
+        self.tile_array = Some(array);
+        if self.layer_stage.is_empty() {
+            for _ in 0..FRAME_SLOTS {
+                self.layer_stage.push(HostBuffer::new(&self.device, LAYER_STAGE_BYTES, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod tile layer staging")?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the rewrites of animated layers that wait (`set_tile_layer`) into the frame's upload command buffer (outside a rendering scope).
+    fn apply_pending_layers(&mut self, cmd: vk::CommandBuffer, slot: usize) {
+        if self.pending_layers.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_layers);
+        let (Some(array), Some(stage)) = (self.tile_array.as_ref(), self.layer_stage.get_mut(slot % FRAME_SLOTS)) else { return };
+        let per = tiles::chain_bytes(array.edge);
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut copies = Vec::new();
+        for (layer, chain) in pending {
+            let sizes_fit = chain.len() == array.levels as usize && chain.iter().enumerate().all(|(l, c)| c.len() == ((array.edge >> l).max(1) as usize).pow(2) * 4);
+            if layer >= array.layers || !sizes_fit || (bytes.len() + per) as u64 > stage.size {
+                continue;
+            }
+            copies.push((layer, bytes.len() as u64));
+            for c in &chain {
+                bytes.extend_from_slice(c);
+            }
+        }
+        if copies.is_empty() || stage.write(0, &bytes).is_err() {
+            return;
+        }
+        array.record_layers(cmd, stage.buffer, &copies);
     }
 
     /// Marks a table slot changed (the next [`Inner::prepare`] copies it to the GPU).
@@ -856,23 +968,6 @@ impl Inner {
         Ok(p)
     }
 
-    fn bind_atlas(&mut self, view: vk::ImageView, generation: u64) {
-        if self.atlas_generation == generation {
-            return;
-        }
-        let d = self.device.raw();
-        if self.atlas_generation != 0 {
-            // (a frame in flight may sample the old image: the atlas is replaced on a resource reload, not every frame)
-            unsafe {
-                let _ = d.device_wait_idle();
-            }
-        }
-        let image = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let write = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(4).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image);
-        unsafe { d.update_descriptor_sets(&[write], &[]) };
-        self.atlas_generation = generation;
-    }
-
     /// Frees the ranges whose frames are done.
     fn release(&mut self, serial: u64) {
         // (monotonic: a deferred free's tag never falls)
@@ -938,6 +1033,7 @@ impl Inner {
     }
 
     fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
+        self.apply_pending_layers(cmd, slot);
         if !self.gpu_active() {
             return Ok(());
         }
@@ -1015,11 +1111,11 @@ impl Inner {
     ) -> Result<LodStats, VkError> {
         self.release(serial);
         let mut stats = self.stats();
-        let Some((view, generation)) = atlas else { return Ok(stats) };
-        if !self.tables_ready || self.sections.is_empty() {
+        // (LK-2: the block textures are the tile array, not the game's atlas: `atlas` is no longer read)
+        let _ = atlas;
+        if !self.tables_ready || self.tile_array.is_none() || self.sections.is_empty() {
             return Ok(stats);
         }
-        self.bind_atlas(view, generation);
         let layer = p.layer.min(1);
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
@@ -1194,6 +1290,11 @@ impl Drop for Inner {
                 d.destroy_descriptor_set_layout(self.set_layout, None);
             }
             d.destroy_shader_module(self.shader, None);
+            for s in self.samplers {
+                if s != vk::Sampler::null() {
+                    d.destroy_sampler(s, None);
+                }
+            }
         }
         if let Some(g) = self.gpu.as_mut() {
             g.destroy();
@@ -1226,10 +1327,11 @@ mod tests {
             fog: Fog { mode: crate::terrain::pass::FogMode::Linear, start: 1.0, end: 2.0, density: 0.0, color: [0.1, 0.2, 0.3], radial: true },
             lightmap: &lm,
             max_distance: 100.0,
+            mip_levels: 0,
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9456);
+        assert_eq!(UNIFORM_SIZE, 9472);
         // the cull block (LOD-G1: the occlusion fields follow the arena segments)
         assert_eq!(cull::CULL_UNIFORM_BYTES, 560);
         assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default() }.to_bytes().len(), 560);
