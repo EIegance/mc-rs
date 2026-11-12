@@ -1043,7 +1043,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
         .integrated("announce-sleep")
-        .hint("Adds the announceSleep game rule: chat tells who got into a bed and how many players are asleep; off is vanilla (no rule, no lines).")
+        .hint("Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla.")
         .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
         .integrated("spectator-mode")
