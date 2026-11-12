@@ -32,7 +32,7 @@ biome (headless); the Studio's rarity simulator shows the same. Pictures: `U:/mc
 |---|---|---|---|
 | `jagged-peaks` (+ `-tall`) | Jagged Peaks | a rare cold massif: Jagged Peaks core, Snowy Slopes belt with spruce groves, Alpine Meadow rim; Jagged Snowfield band above the snow line | region, about one per 15-20 km^2 of land, any climate; `--survey jagged-peaks <seed>` |
 | `stony-peaks` (+ `-tall`) | Stony Peaks | a rare temperate massif: bare banded rock summits, rock steps, Highland Moor with shrubs and boulders, Highland Meadow with lakes; a snow dusting on the tall one's top | region, temperate land; `--survey stony-peaks <seed>` |
-| `peaks-and-valleys` (+ `-tall`) | Peaks and Valleys | both massifs (512 blocks apart) and the three New Lands | as above |
+| `peaks-and-valleys` (+ `-tall`) | Peaks+Valleys | both massifs (512 blocks apart) and the three New Lands | as above |
 | `new-lands` | New Lands | Sandstone Canyons, Atoll, Highland Lochs | rare variants: 1 in 4 desert cells, 1 in 7 ocean cells (an island in the open sea), 1 in 5 taiga / extreme hills cells |
 | `winding-caverns` | Winding Caverns | spaghetti tunnels joining small rooms; plain stone (simple) | everywhere underground, y 8-72; vanilla caves a little rarer |
 | `cheese-hollows` | Cheese Hollows | big chambers with pillars y 14-58, noodle passages between them, gravel on some floors (simple) | everywhere underground |

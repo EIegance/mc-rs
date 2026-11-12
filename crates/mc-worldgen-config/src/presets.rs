@@ -145,12 +145,12 @@ pub const PRESETS: [PresetInfo; 34] = [
     },
     PresetInfo {
         id: "peaks-and-valleys",
-        title: "Peaks and Valleys",
+        title: "Peaks+Valleys",
         description: "Both massifs (Jagged Peaks and Stony Peaks) and the three New Lands in one world.",
     },
     PresetInfo {
         id: "peaks-and-valleys-tall",
-        title: "Peaks and Valleys (tall)",
+        title: "Peaks+Valleys (tall)",
         description: "Peaks and Valleys at full scale: 470-block jagged peaks and 430-block stony peaks. Needs a tall world.",
     },
     PresetInfo {
