@@ -382,3 +382,47 @@ fn a_dead_villager_with_a_village_opens_mourning_that_slows_nothing_else() {
     w.vox_villager_died(&base, &living);
     assert!(w.vox.as_ref().unwrap().villages.is_empty());
 }
+
+#[test]
+fn a_guards_gear_follows_the_smiths_and_the_barracks_and_its_health_its_level() {
+    let mut w = flat();
+    vox(&mut w);
+    w.vox.as_mut().unwrap().villages.push(VoxVillage { smith_armour: 4, smith_weapon: 3, ..Default::default() });
+    let id = spawn_villager(&mut w, 5.5, 5.5);
+    let mut living = match &w.entity_map[&id] {
+        Entity::PathMob(m) => m.living.clone(),
+        _ => panic!(),
+    };
+    let cfg = VoxConfig::default();
+    let mut v = VoxVillager::fresh(-1);
+    v.prof = Prof::Guard;
+    v.level = 3;
+    v.guard = Some(guards::new_guard(&cfg));
+    // no barracks: leather and wood whatever the smiths forge
+    assert_eq!(w.vox_guard_stats(&cfg, &mut living, &v, Some(0), false), (0, 0));
+    assert_eq!(living.equipment[0].as_ref().map(|s| s.id), Some(268));
+    assert_eq!(living.equipment[4].as_ref().map(|s| s.id), Some(298));
+    assert_eq!(living.max_health as i32, 28);
+    assert_eq!(living.drop_chances, [0.0; 5]);
+    // with a barracks: iron armour (L4 armorer), iron sword (L3 weaponsmith)
+    assert_eq!(w.vox_guard_stats(&cfg, &mut living, &v, Some(0), true), (2, 2));
+    assert_eq!(living.equipment[0].as_ref().map(|s| s.id), Some(267));
+    assert_eq!(living.equipment[4].as_ref().map(|s| s.id), Some(306));
+    assert_eq!(living.equipment[1].as_ref().map(|s| s.id), Some(309));
+    assert!(living.attack_damage.unwrap() >= 3.0 + 2.0 + 2.0);
+    // the barracks: four beds within ten blocks of the post
+    for i in 0..4 {
+        put(&mut w, 8 + i * 2, 61, 8, 26, 8);
+    }
+    assert!(w.vox_barracks([10, 61, 10]));
+    assert!(!w.vox_barracks([-30, 61, -30]));
+}
+
+#[test]
+fn a_guard_kill_is_counted_for_its_next_tick() {
+    let mut w = flat();
+    vox(&mut w);
+    w.vox_guard_kill(7);
+    w.vox_guard_kill(7);
+    assert_eq!(w.vox.as_ref().unwrap().kills.get(&7), Some(&2));
+}

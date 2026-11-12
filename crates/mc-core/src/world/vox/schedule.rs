@@ -18,6 +18,8 @@ pub const PHASE_MEAL: u8 = 3;
 pub const PHASE_SLEEP: u8 = 4;
 /// Walking to a provisional job claim.
 pub const PHASE_CLAIM: u8 = 5;
+/// A guard's night patrol.
+pub const PHASE_PATROL: u8 = 6;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -46,7 +48,7 @@ impl World {
         let Some(vox) = self.vox.as_ref() else { return none };
         let cfg = vox.cfg.clone();
         let Some(v) = ax.vil.vox.as_deref() else { return none };
-        if ax.vil.customer.is_some() || ax.age < 0 || v.prof == Prof::Guard {
+        if ax.vil.customer.is_some() || ax.age < 0 {
             return none;
         }
         let tod = (self.day_time % 24000) as i32;
@@ -58,6 +60,16 @@ impl World {
             (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
         };
         let _ = e;
+        if v.prof == Prof::Guard {
+            // by day at the post; at night a guard with morale and a way out patrols the ring (plan 1.8)
+            let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
+            let out = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
+            let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
+            if let (true, Some(c)) = (tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
+                return (PHASE_PATROL, c);
+            }
+            return v.job.map_or(none, |j| (PHASE_WORK, pos(j)));
+        }
         match rules::activity(&cfg, tod) {
             Activity::Wander => none,
             Activity::Sleep => v.bed.map_or(none, |b| (PHASE_SLEEP, pos(b))),
@@ -93,7 +105,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = if p == PHASE_GATHER || p == PHASE_MEAL { t } else { self.vox_approach(t) };
+        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL) { t } else { self.vox_approach(t) };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -122,6 +134,10 @@ impl World {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
         let (tx, ty, tz) = *target;
+        if *phase == PHASE_PATROL {
+            self.vox_patrol_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+            return;
+        }
         let reach = match *phase {
             PHASE_SLEEP => 3.0,
             PHASE_WORK => 4.0,
@@ -197,11 +213,15 @@ impl World {
         let id = self.vox_block(job.0, job.1, job.2);
         let Some(p) = (id >= 0).then(|| Prof::for_workstation(id as u16)).flatten() else { return };
         let ledger = (p == Prof::Consul).then_some(BlockPos { x: job.0, y: job.1, z: job.2 });
+        let cfg = self.vox.as_ref().map(|w| w.cfg.clone());
         let v = vox_mut(ax);
         if v.prof != Prof::Unemployed || v.job != Some([job.0, job.1, job.2]) {
             return;
         }
         v.prof = p;
+        if p == Prof::Guard && v.guard.is_none() {
+            v.guard = cfg.map(|c| super::guards::new_guard(&c));
+        }
         v.cycle = -1;
         let _ = day;
         if let Some(pos) = ledger {

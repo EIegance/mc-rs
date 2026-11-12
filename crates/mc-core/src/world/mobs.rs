@@ -746,6 +746,9 @@ impl World {
             if !a.player && a.living {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
+                if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
+                    self.vox_guard_kill(a.id);
+                }
             }
         }
         l.dead = true;
@@ -3421,6 +3424,7 @@ impl World {
         if ax.kind == MobKind::Villager && self.vox.is_some() {
             // VOX: the schedule goal joins the villager's goals
             self.vox_ensure_goal(g);
+            self.vox_ensure_guard(g, ts, ax);
         }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by

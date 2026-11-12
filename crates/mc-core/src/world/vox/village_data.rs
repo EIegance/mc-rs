@@ -79,6 +79,7 @@ impl World {
             bits: u32,
             bell: bool,
             nid: i32,
+            morale: i32,
         }
         let mut rows = Vec::new();
         for e in self.entity_map.values() {
@@ -93,6 +94,7 @@ impl World {
                             bits: v.need_bits as u32,
                             bell: v.bell.is_some(),
                             nid: m.base.network_id,
+                            morale: v.guard.as_ref().map_or(0, |g| g.morale),
                         });
                     }
                 }
@@ -108,6 +110,9 @@ impl World {
             families: i32,
             bell: bool,
             nitwits: i32,
+            armour: i32,
+            weapon: i32,
+            morale_sum: i32,
         }
         let mut accs: Vec<(usize, Acc)> = Vec::new();
         for r in &rows {
@@ -125,8 +130,18 @@ impl World {
             }
             a.adults += 1;
             a.bell |= r.bell;
+            if r.prof == Prof::Armorer {
+                a.armour = a.armour.max(r.level);
+            }
+            if r.prof == Prof::Weaponsmith {
+                a.weapon = a.weapon.max(r.level);
+            }
             match r.prof {
-                Prof::Guard => a.guards += 1,
+                Prof::Guard => {
+                    a.guards += 1;
+                    a.morale_sum += r.morale;
+                }
+
                 Prof::Nitwit => a.nitwits += 1,
                 _ => {
                     let mask = rules::required_mask((r.level + 1).min(5));
@@ -155,7 +170,7 @@ impl World {
                 needs_ratio: if a.ratio_n > 0 { a.ratio_sum / a.ratio_n as f64 } else { 0.5 },
                 adults: a.adults,
                 guards: a.guards,
-                guard_morale_avg: 50,
+                guard_morale_avg: if a.guards > 0 { a.morale_sum / a.guards } else { 50 },
                 golems,
                 mourning_entries: open,
                 attacks,
@@ -169,6 +184,9 @@ impl World {
             rec.happiness = rules::happiness(&cfg, &h);
             rec.adults = a.adults;
             rec.guards = a.guards;
+            rec.smith_armour = a.armour;
+            rec.smith_weapon = a.weapon;
+            rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };
             rec.last_day = day;
             if rec.mourning.len() > 8 {
                 let drop = rec.mourning.len() - 8;

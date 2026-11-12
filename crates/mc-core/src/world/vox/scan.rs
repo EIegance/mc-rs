@@ -74,6 +74,8 @@ pub struct Walk {
     pub cells: usize,
     pub capped: bool,
     pub unknown: bool,
+    /// The farthest horizontal distance from the centre the walk reached (the guards' way out).
+    pub far: i32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -249,6 +251,7 @@ impl World {
         queue.push_back((start[0], start[1], start[2]));
         let near = |c: (i32, i32, i32), t: &[i32; 3]| (c.0 - t[0]).abs() <= 1 && (c.2 - t[2]).abs() <= 1 && (c.1 - t[1]).abs() <= 2;
         while let Some(c) = queue.pop_front() {
+            walk.far = walk.far.max((c.0 - cx).abs().max((c.2 - cz).abs()));
             for (i, t) in targets.iter().enumerate().take(3) {
                 if near(c, t) {
                     walk.reached[i] = true;

@@ -22,6 +22,14 @@ impl World {
         if ax.vil.vox.is_none() {
             ax.vil.vox = Some(Arc::new(VoxVillager::fresh(ax.vil.profession)));
         }
+        if ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Guard) {
+            if let Some(n) = self.vox.as_mut().and_then(|w| w.kills.remove(&e.id)) {
+                let v = vox_mut(ax);
+                if let Some(g) = v.guard.as_mut() {
+                    g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                }
+            }
+        }
         let time = self.time;
         if ax.age >= 0 && (time + e.id as i64) % cfg.jobs_claim_interval.max(1) as i64 == 0 {
             self.vox_claim_pass(&cfg, e, ax);
@@ -63,7 +71,7 @@ impl World {
                 v.bed = None;
             }
         }
-        if v.bed.is_none() && v.prof != Prof::Guard {
+        if v.bed.is_none() {
             for p in self.vox_poi_near(ex, ey, ez, cfg.beds_search_radius, 16, |id| id == 26).into_iter().take(16) {
                 let b = [p.x, p.y, p.z];
                 if !self.vox_claimed_by_other(false, b, me) && self.vox_block(p.x, p.y + 1, p.z) == 0 {
@@ -78,7 +86,7 @@ impl World {
 
     fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64) {
         let (ex, ey, ez) = at;
-        if matches!(v.prof, Prof::Nitwit | Prof::Guard) {
+        if v.prof == Prof::Nitwit {
             return;
         }
         let search = |w: &mut World, v: &VoxVillager, only: Option<Prof>| -> Option<[i32; 3]> {
@@ -86,7 +94,7 @@ impl World {
             for p in w.vox_poi_near(ex, ey, ez, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| {
                 match only_id {
                     Some(o) => id == o,
-                    None => Prof::for_workstation(id).is_some_and(|pr| pr != Prof::Guard && v.allows(pr)),
+                    None => Prof::for_workstation(id).is_some_and(|pr| (pr != Prof::Guard || cfg.parts.guards) && v.allows(pr)),
                 }
             }) {
                 let pos = [p.x, p.y, p.z];
@@ -212,6 +220,19 @@ impl World {
                     rep(&mut report, &mut met, Need::RoleBasic, false, hint::NO_WORKSTATION, 0, 0);
                     rep(&mut report, &mut met, Need::RoleAdvanced, false, hint::NO_WORKSTATION, 0, 0);
                 }
+                (Prof::Guard, Some(j)) => {
+                    role_pos = Some((Prof::Guard, j));
+                    let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
+                    let walk = self.vox_walk(j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072);
+                    let exit = walk.unknown || walk.capped || walk.far > vill_radius + 2;
+                    let chest = self.vox_tally(cfg, j).s.chest >= 1;
+                    let worked = v.flags & flag::WORKED != 0;
+                    rep(&mut report, &mut met, Need::GuardMorale, morale >= cfg.role_guard_morale, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale);
+                    rep(&mut report, &mut met, Need::GuardOutside, exit, hint::NO_WAY_OUT, 0, 0);
+                    let basic = morale >= cfg.role_guard_morale && exit;
+                    rep(&mut report, &mut met, Need::RoleBasic, basic && worked, if basic { hint::COULD_NOT_REACH_WORKSTATION } else { hint::GUARD_MORALE_LOW }, morale, cfg.role_guard_morale);
+                    rep(&mut report, &mut met, Need::RoleAdvanced, basic && morale >= cfg.role_guard_morale_adv && chest, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale_adv);
+                }
                 (p, Some(j)) => {
                     role_pos = Some((p, j));
                     let claimants = if p == Prof::Librarian { 1 + self.vox_claimants_near(p, j, me) } else { 1 };
@@ -281,6 +302,21 @@ impl World {
                     self.vox_better_job(cfg, &mut v, p, j, (ex, ey, ez), me);
                 }
                 self.vox_pen_tick(cfg, l, p, j, &report);
+            }
+        }
+        // guards (WP-C2): morale falls at each dawn unless the night was slept through or nothing spawns; stats and gear follow level and village
+        if v.prof == Prof::Guard {
+            let free = skipped || self.difficulty == 0;
+            let mut g = v.guard.clone().unwrap_or_else(|| super::guards::new_guard(cfg));
+            g.morale = super::guards::dawn_morale(cfg, g.morale, free);
+            v.guard = Some(g);
+            let barracks = v.job.is_some_and(|j| self.vox_barracks(j));
+            let (at, wt) = self.vox_guard_stats(cfg, l, &v, vidx, barracks);
+            if let Some(g) = v.guard.as_mut() {
+                (g.armour_tier, g.weapon_tier) = (at, wt);
+            }
+            if v.flags_prev & flag::ATE != 0 || flags & flag::ATE != 0 {
+                l.health = l.max_health;
             }
         }
         v.need_bits = met as i32;

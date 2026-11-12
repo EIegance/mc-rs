@@ -9,6 +9,7 @@
 
 pub mod eval;
 pub mod food;
+pub mod guards;
 pub mod nbt;
 pub mod poi;
 pub mod rules;

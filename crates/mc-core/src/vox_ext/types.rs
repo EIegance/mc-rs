@@ -354,6 +354,11 @@ pub struct VoxVillage {
     /// Adult villagers and guards counted at the last dawn (runtime; the Master level reads the guard ratio).
     pub adults: i32,
     pub guards: i32,
+    /// The best armorer and weaponsmith level of the village at the last dawn (runtime; the guards' gear tier).
+    pub smith_armour: i32,
+    pub smith_weapon: i32,
+    /// The mean guard morale at the last dawn (runtime).
+    pub guard_morale: i32,
 }
 
 /// The id of a kingdom in `mcrs_villages.dat`.

@@ -43,6 +43,8 @@ pub struct VoxWorld {
     /// The next village-level pass (world time), and the day of the last daily pass.
     pub next_pass: i64,
     pub last_pass_day: i64,
+    /// Monsters killed by a mob since its last tick (by entity id): a guard's morale reads and clears its entry.
+    pub kills: std::collections::HashMap<u64, i32>,
     /// The chest found near a bell (by bell position): (day looked, chest).
     pub chests: std::collections::HashMap<[i32; 3], (i64, Option<[i32; 3]>)>,
 }
@@ -60,6 +62,7 @@ impl VoxWorld {
             skipped_night_day: -1,
             next_pass: 0,
             last_pass_day: -1,
+            kills: Default::default(),
             chests: Default::default(),
         }
     }
