@@ -531,7 +531,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), SPRITES.len());
         for e in mc_backports::assets::entries_for("bp_stained_glass") {
-            assert_eq!(e.version, "1.12.2");
+            assert_eq!((e.source, e.version.as_str()), (mc_backports::assets::Source::User, "user"), "the user's own textures");
             assert!(SPRITES.iter().any(|s| e.dest == format!("textures/blocks/{s}.png")), "{}", e.dest);
         }
         // the fallback names a sprite of the vanilla atlas
