@@ -392,12 +392,14 @@ impl World {
         if boxes.is_empty() && !self.is_full_cube(bx, by, bz) {
             return false;
         }
-        let west = !self.is_full_cube(bx - 1, by, bz);
-        let east = !self.is_full_cube(bx + 1, by, bz);
+        // `bp_hopper_bowl`: an item inside a hopper's bowl is held by its rim; the only way out is up (`bowl_confines`)
+        let held = self.bowl_confines(bx, by, bz, fx, fz);
+        let west = !held && !self.is_full_cube(bx - 1, by, bz);
+        let east = !held && !self.is_full_cube(bx + 1, by, bz);
         let _down = !self.is_full_cube(bx, by - 1, bz);
         let up = !self.is_full_cube(bx, by + 1, bz);
-        let north = !self.is_full_cube(bx, by, bz - 1);
-        let south = !self.is_full_cube(bx, by, bz + 1);
+        let north = !held && !self.is_full_cube(bx, by, bz - 1);
+        let south = !held && !self.is_full_cube(bx, by, bz + 1);
         let mut side = 3;
         let mut best = 9999.0;
         if west && fx < best {
@@ -437,10 +439,26 @@ impl World {
         if id == 0 || block::by_id(id).is_none() {
             return false;
         }
+        // `bp_hopper_bowl` (modern 1.13 shapes): a hopper is a bowl, not a full cube (1.6.4's `addCollisions` leaves its bounds at a full cube)
+        if id == 154 && self.hopper_bowl_on() {
+            return false;
+        }
         match self.collision_shape(id, x, y, z) {
             Some(b) => ((b.max_x - b.min_x) + (b.max_y - b.min_y) + (b.max_z - b.min_z)) / 3.0 >= 1.0,
             None => false,
         }
+    }
+
+    /// Whether `bp_hopper_bowl` is on for this (server) world.
+    pub(super) fn hopper_bowl_on(&self) -> bool {
+        !self.is_multiplayer && self.backports.is(mc_backports::Feature::HopperBowl)
+    }
+
+    /// `bp_hopper_bowl`: the point (`fx`, `fz` its fractions in the cell) lies over the cavity of the hopper at the cell (inside the 1/8 rim walls), so
+    /// `push_away_from` may not shove it out through a side: a drop at a mob's feet is half a box into the bowl's floor and would be sent through the
+    /// rim and the chamber's wall; it goes up (and is taken by the hopper) instead.
+    fn bowl_confines(&mut self, x: i32, y: i32, z: i32, fx: f64, fz: f64) -> bool {
+        self.hopper_bowl_on() && (0.125..=0.875).contains(&fx) && (0.125..=0.875).contains(&fz) && self.get_block(x, y, z) == 154
     }
 
     /// `ItemEntity.mergeWithNearbyItems`: `mergeWith` each item entity in the box grown by 0.5 sideways (itself

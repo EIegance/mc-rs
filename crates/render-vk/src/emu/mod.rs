@@ -39,6 +39,7 @@ pub mod pipeline;
 pub mod profile;
 pub mod rec;
 pub mod ring;
+pub mod rt_stats;
 pub mod sky;
 pub mod state;
 pub mod taau;
@@ -193,6 +194,8 @@ pub struct Inner {
     pub taau_in: Option<taau::TaauFrame>,
     /// The mover rectangles of the current TAAU frame (`Emu::taau_dynamic`); taken by its `world_end`.
     pub taau_rects: Vec<crate::post::taau::Mover>,
+    /// P-0: the render thread's clock per subsystem (`rt_stats`).
+    pub rt: rt_stats::WorkerClock,
 }
 
 impl Inner {
@@ -225,6 +228,7 @@ impl Inner {
             taau: None,
             taau_in: None,
             taau_rects: Vec::new(),
+            rt: rt_stats::WorkerClock::default(),
         }
     }
 
@@ -243,6 +247,14 @@ impl Inner {
                 ring_bytes: g.slots.iter().map(|s| s.vertex.total_bytes() + s.uniform.total_bytes() + s.staging.total_bytes()).sum(),
             },
             None => Counts::default(),
+        }
+    }
+
+    /// A frame was skipped and all `serial` frames begun are complete: everything retired so far is due (the next frame's begin would
+    /// have collected it).
+    fn idle_collect(&mut self, serial: u64, frames_in_flight: usize) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.collect(serial + frames_in_flight as u64, frames_in_flight);
         }
     }
 
@@ -493,6 +505,25 @@ static ACTIVE: Mutex<Option<Arc<Emu>>> = Mutex::new(None);
 /// Remembers `emu` as the process' emulator (`register`).
 pub(crate) fn set_active(emu: Arc<Emu>) {
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu);
+    // (P-0: every change of the game thread's tag to another subsystem queues a mark for the render thread's clock while the recorder is on)
+    #[cfg(feature = "gl-stub")]
+    render_gl::emu_tag::set_hook(on_tag);
+}
+
+/// The hook of `render_gl::emu_tag` (P-0): a change of the game thread's tag.
+#[cfg(feature = "gl-stub")]
+fn on_tag(tag: render_gl::emu_tag::Tag) {
+    if !rt_stats::enabled() {
+        return;
+    }
+    let Some(now) = rt_stats::RtTag::of_profile_tag(tag as usize) else { return };
+    if !rt_stats::want_mark(now) {
+        return;
+    }
+    let emu = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(emu) = emu {
+        emu.rt_mark(now);
+    }
 }
 
 /// The emulator `register` made (None before it, or after the process dropped it): what the native entity path draws through.
@@ -881,18 +912,29 @@ impl Emu {
     /// render thread.
     pub fn queue_begin_frame(&self) {
         let Some(pipe) = self.pipe() else { return };
+        rt_stats::reset_posted(rt_stats::RtTag::Other);
         self.push_or_run(move |i| {
+            // (P-0: the renderer's own commands are the `frame` share of the render thread's time; the game's tags take over after them)
+            i.rt.mark(rt_stats::RtTag::Frame);
             let Some(r) = i.renderer.upgrade() else { return };
-            let begun = r.lock().unwrap_or_else(|e| e.into_inner()).begin_frame_detached();
+            let (begun, idle) = {
+                let mut r = r.lock().unwrap_or_else(|e| e.into_inner());
+                let begun = r.begin_frame_detached();
+                (begun, r.take_idle_release())
+            };
             match begun {
                 Ok((drawn, ctx)) => {
                     pipe.skipped.store(!drawn, std::sync::atomic::Ordering::Relaxed);
                     if let Some(ctx) = ctx {
                         i.begin_frame(ctx);
                     }
+                    if let Some((serial, f)) = idle {
+                        i.idle_collect(serial, f);
+                    }
                 }
                 Err(e) => pipe.fail(e),
             }
+            i.rt.mark(rt_stats::RtTag::Other);
         });
     }
 
@@ -905,7 +947,9 @@ impl Emu {
         use std::sync::atomic::Ordering;
         let n = pipe.ends_queued.fetch_add(1, Ordering::Relaxed) + 1;
         let p = Arc::clone(&pipe);
+        rt_stats::reset_posted(rt_stats::RtTag::Other);
         self.push_or_run(move |i| {
+            i.rt.mark(rt_stats::RtTag::Frame);
             if let Some(r) = i.renderer.upgrade() {
                 let mut r = r.lock().unwrap_or_else(|e| e.into_inner());
                 // (as `Renderer::end_frame`: the client's frame ends only when a frame is in progress)
@@ -916,6 +960,7 @@ impl Emu {
                     }
                 }
             }
+            i.rt.mark(rt_stats::RtTag::Other);
             p.ends_done.store(n, Ordering::Release);
         });
         t.flush();
@@ -1151,6 +1196,20 @@ impl Emu {
         }
     }
 
+    /// P-0: queues the mark that tells the render thread's clock the game thread draws `tag` from here on (`rt_stats`). Nothing is queued when the
+    /// accounting is off, the emulator is not threaded, this is not the queue's thread, or a stream is being captured (a replayed stream must be the
+    /// stream that was recorded).
+    pub fn rt_mark(&self, tag: rt_stats::RtTag) {
+        if !rt_stats::enabled() {
+            return;
+        }
+        let Some(t) = self.thread().filter(|t| t.is_owner() && !t.capturing()) else { return };
+        // (the calls a dry run or the model walk still holds were made before the tag changed)
+        self.dry_flush();
+        t.push(move |i: &mut Inner| i.rt.mark(tag));
+        rt_stats::reset_posted(tag);
+    }
+
     /// `glGetFloatv(GL_PROJECTION_MATRIX)` and `glGetFloatv(GL_MODELVIEW_MATRIX)` kept on the emulator's side ([`Inner::camera`]) for the
     /// native passes queued after it, instead of two sync points (EMU-RT2): the values are the reads' (the matrices are `f32`, which the reads
     /// give back exactly).
@@ -1183,6 +1242,10 @@ impl FrameClient for Emu {
     fn end_frame(&self) {
         // (threaded: the worker has run the whole frame before the renderer submits it)
         self.lock().end_frame();
+    }
+
+    fn idle(&self, serial: u64, frames_in_flight: usize) {
+        self.lock().idle_collect(serial, frames_in_flight);
     }
 
     fn shutdown(&self) {

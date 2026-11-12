@@ -514,6 +514,20 @@ impl SandboxPlayer {
         mc_core::menu::slot_of(&self.inv, &o.menu, slot).cloned()
     }
 
+    /// DESYNC-7: the server's chosen cut of the open stonecutter (window data 0, `-1` none), sent when it refused or dropped the client's own choice.
+    pub fn net_cutter_choice(&mut self, window: i32, value: i32) {
+        let (creative, xp) = (self.creative, self.xp_level);
+        let Some(open) = self.open.as_mut().filter(|o| o.network_id == window && matches!(o.menu.kind, MenuKind::Stonecutter(..))) else { return };
+        if value < 0 {
+            open.menu.cutter.selected = -1;
+            open.menu.grid[1] = None;
+        } else {
+            let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
+            m.button_click(value, xp);
+        }
+        open.dirty = true;
+    }
+
     /// `menu.onButtonClick(player, id)` of the open enchanting table (the screen's `clickMenuButton`).
     pub fn click_open_menu_button(&mut self, id: i32) {
         let creative = self.creative;
@@ -826,6 +840,29 @@ mod tests {
         assert_eq!(p.open_slot(0).map(|s| s.size), Some(3));
         assert_eq!(p.open_slot(1).map(|s| (s.id, s.size)), Some((44, 2)));
         assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
+    /// DESYNC-7: the server answers a dropped choice with its own (menu data 0): the client's lit button and result follow it, `-1` is none.
+    #[test]
+    fn the_servers_chosen_cut_replaces_the_clients_own() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        let mut o = OpenContainer::new(MenuKind::Stonecutter(0, 0, 0), "Stonecutter");
+        o.network_id = 3;
+        o.menu.grid[0] = Some(ItemStack::new(1, 4, 0));
+        p.open = Some(o);
+        p.click_open_menu_button(0);
+        assert_eq!(p.open.as_ref().unwrap().menu.cutter.selected, 0);
+        // another window's data and a stray index change nothing
+        p.net_cutter_choice(9, -1);
+        p.net_cutter_choice(3, 99);
+        assert_eq!(p.open.as_ref().unwrap().menu.cutter.selected, 0);
+        p.net_cutter_choice(3, -1);
+        assert_eq!(p.open.as_ref().unwrap().menu.cutter.selected, -1);
+        assert!(p.open_slot(1).is_none(), "no cut chosen, no result");
+        p.net_cutter_choice(3, 0);
+        assert_eq!(p.open_slot(1).map(|s| (s.id, s.size)), Some((44, 2)));
     }
 
     /// `bp_stonecutter`: a shift-click on a cuttable stack of the player's inventory moves it into the input slot on the client too (prediction), from the

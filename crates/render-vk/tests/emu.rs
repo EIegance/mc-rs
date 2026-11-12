@@ -2406,3 +2406,55 @@ fn the_uploads_of_a_frame_share_one_barrier_pair_and_overlapping_writes_keep_the
     assert_eq!(barriers(&rig), 2 + 2 + 2, "one batch, one scope-breaking upload");
     rig.finish();
 }
+
+#[test]
+fn a_queued_upload_does_not_outlive_a_texture_deleted_or_respecified_in_the_same_frame() {
+    // (IGPU-5: the frame's uploads are recorded at its end; the texture they were queued for may be gone by then)
+    let Some(rig) = Rig::new(16, 8) else { return };
+    let e = &rig.emu;
+    unsafe { e.PixelStorei(gl::UNPACK_ALIGNMENT, 1) };
+    let kept = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let respec = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let gone = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    let sub = |name: u32, px: [u8; 4]| unsafe {
+        e.BindTexture(gl::TEXTURE_2D, name);
+        e.TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, px.as_ptr() as *const _);
+    };
+    // three queued writes (none of the textures was sampled yet in this frame) ...
+    sub(kept, GREEN);
+    sub(respec, RED);
+    sub(gone, RED);
+    // ... one texture is re-specified (a new image of another size: its own data), another deleted, in the same frame
+    unsafe {
+        e.BindTexture(gl::TEXTURE_2D, respec);
+        e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, 2, 1, 0, gl::RGBA, gl::UNSIGNED_BYTE, [0u8, 0, 255, 255, 0, 0, 255, 255].as_ptr() as *const _);
+        e.DeleteTextures(1, &gone);
+        e.Enable(gl::TEXTURE_2D);
+    }
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, kept) };
+    textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, respec) };
+    textured_quad(e, 8.0, 0.0, 16.0, 8.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 4, 4, GREEN);
+    expect_px(&p, 12, 4, BLUE);
+    // the frame ends with the queue free of the dead images' copies
+    rig.end();
+    // the next frames go on (the dead images are destroyed once the frames that may use them are done)
+    for _ in 0..4 {
+        rig.begin();
+        setup_2d_no_clear(&rig);
+        unsafe {
+            e.Enable(gl::TEXTURE_2D);
+            e.BindTexture(gl::TEXTURE_2D, respec);
+        }
+        rig.color([1.0, 1.0, 1.0, 1.0]);
+        textured_quad(e, 0.0, 0.0, 16.0, 8.0, 0.0);
+        expect_px(&rig.read(), 8, 4, BLUE);
+        rig.end();
+    }
+    rig.finish();
+}

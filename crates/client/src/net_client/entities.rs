@@ -1188,6 +1188,24 @@ impl Entities {
         }
     }
 
+    /// `MCRS|Vehicle` from the server: it refused a move of the boat the local player drives and says where its boat is. The client takes it at
+    /// any distance (the position packets are ignored within `CLIENT_KEEPS`), so the two boats are one again. False when it is not that boat.
+    pub fn vehicle_correction(&mut self, m: &mc_net::vehicle_channel::VehicleMove) -> bool {
+        let Some(RemoteEntity { entity: Entity::Boat(b), .. }) = self.map.get_mut(&m.id) else { return false };
+        if !(b.bp_local && b.bp_modern) || !(m.x.is_finite() && m.y.is_finite() && m.z.is_finite() && m.yaw.is_finite()) {
+            return false;
+        }
+        b.base.set_position(m.x, m.y, m.z);
+        b.last_x = m.x;
+        b.last_y = m.y;
+        b.last_z = m.z;
+        b.base.yaw = m.yaw;
+        (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = m.velocity;
+        b.base.on_ground = m.flags & mc_net::vehicle_channel::FLAG_ON_GROUND != 0;
+        b.lerp_steps = 0;
+        true
+    }
+
     /// `handleEntityVelocity`.
     pub fn velocity(&mut self, id: i32, v: (i32, i32, i32)) {
         if let Some(r) = self.map.get_mut(&id) {

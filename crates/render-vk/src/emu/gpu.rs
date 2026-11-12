@@ -53,6 +53,15 @@ pub struct SlotRings {
     pub pose: Ring,
 }
 
+/// Sets one descriptor pool of the emulator holds.
+const POOL_SETS: u32 = 512;
+
+/// The pool to allocate a set from: the newest with room (`live[i] < cap`) that is not in `skip`. Sets freed in older pools are used
+/// again, so texture changes (a map texture evicted, a skin, a resource reload) do not make a pool per `cap` of them for ever.
+fn pick_pool(live: &[u32], cap: u32, skip: &[usize]) -> Option<usize> {
+    (0..live.len()).rev().find(|i| live[*i] < cap && !skip.contains(i))
+}
+
 /// Something retired while frames that may still use it are in flight.
 pub enum Dead {
     Target(Target),
@@ -80,6 +89,8 @@ pub struct Gpu {
     pub pipelines: PipelineCache,
     samplers: FxMap<SamplerKey, vk::Sampler>,
     pools: Vec<vk::DescriptorPool>,
+    /// Sets live in each of `pools` (a freed set's slot is used again: see `pick_pool`).
+    pool_live: Vec<u32>,
     /// The pool each descriptor set came from (a set is freed against its own pool).
     set_pool: HashMap<u64, usize>,
     pub textures: FxMap<u32, Texture>,
@@ -202,6 +213,7 @@ impl Gpu {
             pipelines: PipelineCache::default(),
             samplers: FxMap::default(),
             pools: Vec::new(),
+            pool_live: Vec::new(),
             set_pool: HashMap::new(),
             textures: FxMap::default(),
             white: Texture::new(),
@@ -554,15 +566,18 @@ impl Gpu {
     fn alloc_set(&mut self, layout: vk::DescriptorSetLayout) -> Result<vk::DescriptorSet, VkError> {
         use ash::vk::Handle;
         let layouts = [layout];
-        for attempt in 0..2 {
-            if let Some(pool) = self.pools.last() {
-                let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(*pool).set_layouts(&layouts);
+        // (a pool that ran out of one descriptor type before its set count is skipped for this allocation)
+        let mut full: Vec<usize> = Vec::new();
+        for _ in 0..2 {
+            while let Some(p) = pick_pool(&self.pool_live, POOL_SETS, &full) {
+                let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pools[p]).set_layouts(&layouts);
                 match unsafe { self.device.raw().allocate_descriptor_sets(&info) } {
                     Ok(v) => {
-                        self.set_pool.insert(v[0].as_raw(), self.pools.len() - 1);
+                        self.set_pool.insert(v[0].as_raw(), p);
+                        self.pool_live[p] += 1;
                         return Ok(v[0]);
                     }
-                    Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) if attempt == 0 => {}
+                    Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) => full.push(p),
                     Err(e) => return Err(VkError::Vk("vkAllocateDescriptorSets", e)),
                 }
             }
@@ -576,13 +591,14 @@ impl Gpu {
                 self.device.raw().create_descriptor_pool(
                     &vk::DescriptorPoolCreateInfo::default()
                         .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
-                        .max_sets(512)
+                        .max_sets(POOL_SETS)
                         .pool_sizes(&sizes),
                     None,
                 )
             }
             .ctx("vkCreateDescriptorPool")?;
             self.pools.push(pool);
+            self.pool_live.push(0);
         }
         Err(VkError::Alloc("no descriptor set could be allocated".into()))
     }
@@ -708,6 +724,9 @@ impl Gpu {
         let mut by_pool: HashMap<usize, Vec<vk::DescriptorSet>> = HashMap::new();
         for s in sets {
             if let Some(p) = self.set_pool.remove(&s.as_raw()) {
+                if let Some(n) = self.pool_live.get_mut(p) {
+                    *n = n.saturating_sub(1);
+                }
                 by_pool.entry(p).or_default().push(*s);
             }
         }
@@ -777,6 +796,22 @@ impl Gpu {
         self.ubo_sets.clear();
         self.inst_sets.clear();
         self.set_pool.clear();
+        self.pool_live.clear();
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::pick_pool;
+
+    #[test]
+    fn a_pool_with_freed_slots_is_used_again_before_a_new_one_is_made() {
+        assert_eq!(pick_pool(&[], 4, &[]), None);
+        assert_eq!(pick_pool(&[4, 4], 4, &[]), None, "all full: the caller makes a pool");
+        assert_eq!(pick_pool(&[4, 2], 4, &[]), Some(1));
+        assert_eq!(pick_pool(&[1, 4], 4, &[]), Some(0), "an older pool whose sets were freed");
+        assert_eq!(pick_pool(&[1, 2], 4, &[1]), Some(0), "a pool that ran out of a descriptor type is skipped");
+        assert_eq!(pick_pool(&[1, 2], 4, &[0, 1]), None);
     }
 }
 
