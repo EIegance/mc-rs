@@ -177,9 +177,9 @@ fn pick_names(all: Vec<String>, typed: &str) -> Vec<String> {
     let mut first = Vec::new();
     let mut second = Vec::new();
     for c in all {
-        if c.starts_with(&t) {
+        if c.to_ascii_lowercase().starts_with(&t) {
             first.push(format!("{prefix}{c}"));
-        } else if !t.is_empty() && c.contains(&format!("_{t}")) {
+        } else if !t.is_empty() && c.to_ascii_lowercase().contains(&format!("_{t}")) {
             second.push(format!("{prefix}{c}"));
         }
     }
@@ -438,7 +438,7 @@ impl Net {
         match set {
             // (the names work with the extension only: the vanilla commands take numbers)
             Set::Item if modern => mk(Kind::Name, pick_names(names::item_names(), typed)),
-            Set::Entity if modern => mk(Kind::Name, pick_names(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.0.to_string()).collect(), typed)),
+            Set::Entity if modern => mk(Kind::Name, pick_names(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.to_string()).collect(), typed)),
             Set::Effect if modern => mk(Kind::Name, pick_names(names::effect_names(), typed)),
             Set::EffectOrClear => {
                 let mut v = if modern { names::effect_names() } else { Vec::new() };

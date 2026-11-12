@@ -275,12 +275,12 @@ fn art_mine_is_every_players_own_while_the_rest_of_art_stays_for_operators() {
     assert_eq!(as_player(&mut host, conn, "art mine carol"), 0, "only the bare form is open to everybody");
     // the console says it has no art of its own
     assert!(console(&mut host, "art mine")[0].contains("art list <player>"));
-    // with Custom Art off it says so
+    // with Custom Art off the command does not exist
     let off = Temp::new("mine_off");
     let mut host = open(&off.0, false);
     let idx = host.server.login("carol");
     let conn = host.server.net().players[idx].conn;
-    assert_eq!(as_player(&mut host, conn, "art mine"), 1);
+    assert_eq!(as_player(&mut host, conn, "art mine"), 0);
 }
 
 #[test]

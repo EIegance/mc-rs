@@ -207,7 +207,7 @@ fn summon_makes_a_mob_by_name_where_told_with_tags() {
     let (mut s, _) = stage(true);
     let (x, y, z) = spawn(&s);
     let out = joined(&mut s, &format!("summon minecraft:Zombie {x} {y} {z} {{CustomName:\"Big Bob\",Health:5,CanPickUpLoot:1b}}"));
-    assert!(out.contains("Summoned zombie"), "{out}");
+    assert!(out.contains("Summoned Zombie"), "{out}");
     let zombie = s.world.entity_map.values().find_map(|e| match e {
         Entity::PathMob(m) if m.kind == MobKind::Zombie => Some(m.clone()),
         _ => None,
@@ -218,11 +218,11 @@ fn summon_makes_a_mob_by_name_where_told_with_tags() {
     assert!(zombie.living.pickup_loot);
     assert!((zombie.base.x - (x as f64 + 0.5)).abs() < 1e-6, "an integer coordinate is the middle of its block, as in /tp");
     // without tags a mob is initialized (a skeleton gets its bow)
-    assert!(joined(&mut s, &format!("summon skeleton {x} {y} {z}")).contains("Summoned skeleton"));
+    assert!(joined(&mut s, &format!("summon skeleton {x} {y} {z}")).contains("Summoned Skeleton"));
     assert_eq!(count_kind(&s, MobKind::Skeleton), 1);
     // relative coordinates are the sender's (the console stands at the origin)
     let out = joined(&mut s, "summon pig ~ ~ ~");
-    assert!(out.contains("Summoned pig") || out.contains("not loaded"), "{out}");
+    assert!(out.contains("Summoned Pig") || out.contains("not loaded"), "{out}");
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn summon_other_entities_and_every_listed_name_works() {
     let (mut s, _) = stage(true);
     let (x, y, z) = spawn(&s);
     let out = joined(&mut s, &format!("summon item {x} {y} {z} {{Item:{{id:\"diamond\",Count:3}}}}"));
-    assert!(out.contains("Summoned item"), "{out}");
+    assert!(out.contains("Summoned Item"), "{out}");
     let item = s.world.entity_map.values().find_map(|e| match e {
         Entity::Item(i) if i.stack.id == 264 => Some(i.stack.clone()),
         _ => None,
@@ -255,9 +255,9 @@ fn summon_other_entities_and_every_listed_name_works() {
     let st = item.expect("the diamonds");
     assert_eq!((st.id, st.size), (264, 3));
     let out = joined(&mut s, &format!("summon tnt {x} {y} {z} {{Fuse:100}}"));
-    assert!(out.contains("Summoned tnt"), "{out}");
+    assert!(out.contains("Summoned PrimedTnt"), "{out}");
     assert!(s.world.entity_map.values().any(|e| matches!(e, Entity::PrimedTnt(t) if t.fuse == 100)));
-    for (name, _) in mc_core::world::summon::ENTITY_NAMES {
+    for name in mc_core::world::summon::ENTITY_NAMES.iter().copied().chain(mc_core::world::summon::ENTITY_ALIASES.iter().map(|a| a.0)) {
         // (the dragon and the wither are bosses: they are made, and tick below with the rest)
         let out = joined(&mut s, &format!("summon {name} {x} {y} {z}"));
         assert!(out.contains("Summoned"), "{name}: {out}");
