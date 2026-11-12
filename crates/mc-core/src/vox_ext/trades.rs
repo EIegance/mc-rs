@@ -436,7 +436,7 @@ fn mix(z: u64) -> u64 {
 
 /// The seed of a villager's re-roll: `hash(world seed, villager UUID, cycle)`, so a reload rolls the same offers.
 pub fn roll_seed(world_seed: i64, uuid: (i64, i64), cycle: i32) -> i64 {
-    mix(mix(mix(mix(world_seed as u64 ^ 0x564F_58) ^ uuid.0 as u64) ^ uuid.1 as u64) ^ cycle as u32 as u64) as i64
+    mix(mix(mix(mix(world_seed as u64 ^ 0x0056_4F58) ^ uuid.0 as u64) ^ uuid.1 as u64) ^ cycle as u32 as u64) as i64
 }
 
 fn default_stock(e: &Entry, tier: i32, cfg: &VoxConfig) -> i32 {
