@@ -207,6 +207,8 @@ fn a_surface_ruin_is_placed_decayed_and_its_chest_filled() {
     }
     assert!(plain > 100 && mossy > 10 && cracked > 5, "plain {plain} mossy {mossy} cracked {cracked}");
     assert!(vines > 0, "some vines grew");
+    // (a vanilla dungeon may have its chests in the box too: the courtyard's is in the 13 x 13 around the chunk centre, near the surface)
+    chests.retain(|&(x, y, z)| (34..47).contains(&x) && (34..47).contains(&z) && y > 50);
     assert_eq!(chests.len(), 1, "{chests:?}");
     let (x, y, z) = chests[0];
     match world.get_block_entity(x, y, z) {
