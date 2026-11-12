@@ -249,6 +249,24 @@ mod tests {
     }
 
     #[test]
+    fn leaving_the_world_ends_the_session_and_releases_the_engine() {
+        let _g = serial();
+        reset();
+        on_control(&hello().encode(), "10.0.0.5".parse().unwrap());
+        let s = crate::voice::Settings::from_words(&|_| None);
+        assert!(s.enabled && !s.mic_test);
+        assert!(crate::voice::engine_wanted(&s, has_session()), "a session wants the engine and the microphone");
+        // (every exit path of the client calls this: disconnect, kick, Save and Quit)
+        crate::voice::end_session();
+        assert!(!has_session());
+        assert!(!crate::voice::engine_wanted(&s, has_session()), "the title screen keeps no microphone open");
+        assert!(crate::voice::engine::HOST.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        // (the Voice screen's mic test is the player's own request and stays)
+        let test = crate::voice::Settings { mic_test: true, ..s };
+        assert!(crate::voice::engine_wanted(&test, false));
+    }
+
+    #[test]
     fn the_server_tells_who_has_voice_and_a_player_without_an_entry_is_off() {
         let _g = serial();
         reset();

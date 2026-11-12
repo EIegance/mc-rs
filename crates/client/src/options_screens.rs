@@ -309,6 +309,65 @@ mod video_tests {
     }
 }
 
+/// Which of the Rust client's own key rows are listed (the switches of their extensions).
+#[derive(Clone, Copy)]
+struct ExtKeys {
+    zoom: bool,
+    orbit: bool,
+    voice: bool,
+    sort: bool,
+}
+
+/// The indexes of `options.keys` the Controls screen lists (see `ControlsScreen::rows`), in order.
+fn listed_keys(total: usize, vanilla_menus: bool, on: ExtKeys) -> Vec<usize> {
+    (0..total)
+        .filter(|&i| {
+            if i < 14 {
+                true
+            } else if vanilla_menus {
+                false
+            } else if i == crate::zoom::KEY_INDEX {
+                on.zoom
+            } else if i == crate::light_overlay::KEY_INDEX {
+                true
+            } else if i == crate::orbit_cam::KEY_INDEX {
+                on.orbit
+            } else if (crate::voice::KEY_INDEX..=crate::voice::SCREEN_KEY_INDEX).contains(&i) {
+                on.voice
+            } else {
+                on.sort
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod controls_rows_tests {
+    use super::*;
+
+    const OFF: ExtKeys = ExtKeys { zoom: false, orbit: false, voice: false, sort: false };
+
+    #[test]
+    fn a_key_of_an_extension_that_is_off_is_not_listed() {
+        let total = crate::inv_sort::DEPOSIT_KEY_INDEX + 1;
+        // everything off: vanilla's fourteen and the light overlay key (it turns the overlay on, so it is always of use)
+        let rows = listed_keys(total, false, OFF);
+        assert_eq!(rows.len(), 15);
+        assert_eq!(rows[14], crate::light_overlay::KEY_INDEX);
+        // each extension brings back its own keys
+        assert!(listed_keys(total, false, ExtKeys { zoom: true, ..OFF }).contains(&crate::zoom::KEY_INDEX));
+        assert!(listed_keys(total, false, ExtKeys { orbit: true, ..OFF }).contains(&crate::orbit_cam::KEY_INDEX));
+        let voice = listed_keys(total, false, ExtKeys { voice: true, ..OFF });
+        assert!([crate::voice::KEY_INDEX, crate::voice::WHISPER_KEY_INDEX, crate::voice::SCREEN_KEY_INDEX].iter().all(|k| voice.contains(k)));
+        let sort = listed_keys(total, false, ExtKeys { sort: true, ..OFF });
+        assert!(sort.contains(&crate::inv_sort::KEY_INDEX) && sort.contains(&crate::inv_sort::DEPOSIT_KEY_INDEX));
+        // all on: every key
+        assert_eq!(listed_keys(total, false, ExtKeys { zoom: true, orbit: true, voice: true, sort: true }), (0..total).collect::<Vec<_>>());
+        // the parity mode lists vanilla's fourteen whatever is on
+        assert_eq!(listed_keys(total, true, ExtKeys { zoom: true, orbit: true, voice: true, sort: true }), (0..14).collect::<Vec<_>>());
+    }
+}
+
 pub struct ControlsScreen {
     base: Base,
     title: String,
@@ -320,28 +379,32 @@ impl ControlsScreen {
         Self { base: Base::default(), title: "Controls".into(), selected: -1 }
     }
 
-    /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth, the light overlay key the sixteenth).
-    /// The orbit camera key is the seventeenth (ORBIT-CAM). The sort key (the eighteenth, EXT-SORT-3) and the deposit key (the nineteenth, EXT-SORT-9) are listed only while Inventory Sorting is on: with it off the screen is the seventeen rows.
-    fn rows(ctx: &Ctx) -> usize {
-        if crate::options::vanilla_menus() {
-            ctx.options.keys.len().min(14)
-        } else if crate::inv_sort::enabled() {
-            ctx.options.keys.len()
-        } else {
-            ctx.options.keys.len().min(crate::inv_sort::KEY_INDEX)
-        }
+    /// The key bindings listed, as indexes into `options.keys`: vanilla's fourteen, then (not in the parity mode, `options::vanilla_menus`) the Rust client's own
+    /// keys, each only while the extension it belongs to is on: zoom (`zoom_key`), the light overlay (always: the key turns the overlay on), the orbit camera
+    /// (`orbit_cam`), the three voice keys (`voice_enabled`), the sort and deposit keys (`inv_sort`). A hidden key keeps its binding in the options file.
+    fn rows(ctx: &Ctx) -> Vec<usize> {
+        listed_keys(
+            ctx.options.keys.len(),
+            crate::options::vanilla_menus(),
+            ExtKeys {
+                zoom: crate::gfx_options::zoom_key(),
+                orbit: crate::orbit_cam::params().enabled,
+                voice: crate::voice::Settings::current().enabled,
+                sort: crate::inv_sort::enabled(),
+            },
+        )
     }
 
-    /// The rows' vertical pitch: vanilla's 24, or 21 with the seventeenth key on (nine rows of two from `height / 6 - 12` would put Done past 240 px).
+    /// The rows' vertical pitch: vanilla's 24, or 21 with more than sixteen rows (nine rows of two from `height / 6 - 12` would put Done past 240 px).
     fn pitch(ctx: &Ctx) -> i32 {
-        if Self::rows(ctx) > 16 { 21 } else { 24 }
+        if Self::rows(ctx).len() > 16 { 21 } else { 24 }
     }
 
     /// The rows' vertical pitch: vanilla's 24 (kept for all keys). The top of the rows is vanilla's `height / 6`; with the zoom and light overlay
     /// keys (sixteen rows, eight of two) that puts Done at 252 px, past a 240 px screen (GUI scale 2 at 854x480), so those rows start 12 px
     /// higher (Options' `height / 6 - 12`): Done ends at 240. Vanilla's own fourteen keys keep vanilla's top.
     fn top(ctx: &Ctx, height: i32) -> i32 {
-        if Self::rows(ctx) > 14 { height / 6 - 12 } else { height / 6 }
+        if Self::rows(ctx).len() > 14 { height / 6 - 12 } else { height / 6 }
     }
 
     /// The label of key `i`: its name translated ("Zoom" and "Light Overlay" for the Rust client's own keys, which no language file knows).
@@ -364,11 +427,24 @@ impl ControlsScreen {
         crate::voice::key_text(code, GameOptions::key_name(code, &ctx.lang))
     }
 
+    /// The message of every key button (a button's id is its key's index, its place in `buttons` is its row).
+    fn refresh(&mut self, ctx: &Ctx) {
+        for b in self.base.buttons.iter_mut().filter(|b| b.id != 200) {
+            b.message = Self::bound_name(ctx, b.id as usize);
+        }
+    }
+
+    fn button_of(&mut self, key: usize) -> Option<&mut Button> {
+        self.base.buttons.iter_mut().find(|b| b.id == key as i32)
+    }
+
     fn bind(&mut self, ctx: &mut Ctx, code: i32) {
         let i = self.selected as usize;
         ctx.options.keys[i].code = code;
         ctx.options.save();
-        self.base.buttons[i].message = Self::bound_name(ctx, i);
+        if let Some(b) = self.button_of(i) {
+            b.message = Self::bound_name(ctx, i);
+        }
         self.selected = -1;
     }
 }
@@ -378,13 +454,14 @@ impl Screen for ControlsScreen {
         self.base.set_size(width, height);
         let x = width / 2 - 155;
         let top = Self::top(ctx, height);
-        for i in 0..Self::rows(ctx) {
-            let n = i as i32;
+        let rows = Self::rows(ctx);
+        for (row, &i) in rows.iter().enumerate() {
+            let n = row as i32;
             let name = Self::bound_name(ctx, i);
-            self.base.buttons.push(Button::sized(n, x + n % 2 * 160, top + Self::pitch(ctx) * (n >> 1), 70, 20, &name));
+            self.base.buttons.push(Button::sized(i as i32, x + n % 2 * 160, top + Self::pitch(ctx) * (n >> 1), 70, 20, &name));
         }
         // (the rows of the keys, two a row: Done is the row after the last one, 168 with vanilla's fourteen)
-        let done = top + Self::pitch(ctx) * ((Self::rows(ctx) as i32 + 1) / 2);
+        let done = top + Self::pitch(ctx) * ((rows.len() as i32 + 1) / 2);
         self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
         self.title = ctx.lang.translate("controls.title");
     }
@@ -393,19 +470,22 @@ impl Screen for ControlsScreen {
         render_background(ctx, self.base.width, self.base.height);
         gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
         let x = self.base.width / 2 - 155;
-        let n = Self::rows(ctx);
-        for i in 0..n {
+        let rows = Self::rows(ctx);
+        for (row, &i) in rows.iter().enumerate() {
             let code = ctx.options.keys[i].code;
-            // (a key with no binding, code 0, clashes with nothing)
-            let clash = code != crate::voice::NO_KEY && (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
-            self.base.buttons[i].message = if self.selected == i as i32 {
+            // (a key with no binding, code 0, clashes with nothing; a key of an extension that is off is not listed and clashes with nothing)
+            let clash = code != crate::voice::NO_KEY && rows.iter().any(|&j| j != i && ctx.options.keys[j].code == code);
+            let message = if self.selected == i as i32 {
                 "\u{a7}f> \u{a7}e??? \u{a7}f<".into()
             } else if clash {
                 format!("\u{a7}c{}", Self::bound_name(ctx, i))
             } else {
                 Self::bound_name(ctx, i)
             };
-            let k = i as i32;
+            if let Some(b) = self.button_of(i) {
+                b.message = message;
+            }
+            let k = row as i32;
             let label = Self::label(ctx, i);
             gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, Self::top(ctx, self.base.height) + Self::pitch(ctx) * (k >> 1) + 7, -1);
         }
@@ -418,14 +498,14 @@ impl Screen for ControlsScreen {
             return Action::None;
         }
         for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
-            for i in 0..Self::rows(ctx) {
-                self.base.buttons[i].message = Self::bound_name(ctx, i);
-            }
+            self.refresh(ctx);
             if id == 200 {
                 return Action::Back;
             }
             self.selected = id;
-            self.base.buttons[id as usize].message = format!("> {} <", Self::bound_name(ctx, id as usize));
+            if let Some(b) = self.button_of(id as usize) {
+                b.message = format!("> {} <", Self::bound_name(ctx, id as usize));
+            }
         }
         Action::None
     }

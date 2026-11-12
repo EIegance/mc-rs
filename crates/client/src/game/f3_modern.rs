@@ -75,6 +75,8 @@ impl Game {
         v.push(String::new());
         let (vendor, renderer, version) = crate::debug_info::gpu();
         v.extend(m::display_lines(ctx.display_width, ctx.display_height, &vendor, &renderer, &version));
+        // the graphics card test's class (GPU-MICROBENCH), where a Vulkan start measured or loaded one
+        v.extend(crate::gpu_bench::f3_line());
         // the targeted block or fluid
         if let Some(h) = self.target {
             let lx = h.x & 15;

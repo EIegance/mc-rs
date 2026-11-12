@@ -725,20 +725,21 @@ fn an_item_and_an_orb_in_deep_rows_the_client_has_not_been_sent_stay_where_the_s
             let server_y = |g: &Game, id: u64| g.server.host.server.world.entity_map.get(&id).map(|e| e.base().y);
             let (sy_item, sy_orb) = (server_y(&g, item).expect("the item is in the server's world"), server_y(&g, orb).expect("the orb is in the server's world"));
             assert!(sy_item > f64::from(DEEP_FLOOR), "the server's item rests on the floor: {sy_item}");
+            // (the client's copies of THESE two, by the server's network ids: a surface item of the generated world, a drop of a decaying leaf, is
+            // another entity and is where it falls)
+            let nid = |g: &Game, id: u64| g.server.host.server.world.entity_map.get(&id).map(|e| e.base().network_id).expect("the entity is in the server's world");
             let mut seen = (false, false);
-            for r in g.remote.entities.map.values() {
+            if let Some(r) = g.remote.entities.map.get(&nid(&g, item)) {
+                seen.0 = true;
                 let y = r.entity.base().y;
-                match &r.entity {
-                    mc_core::entity::Entity::Item(_) => {
-                        seen.0 = true;
-                        assert!((y - sy_item).abs() < 0.4, "the client's item is at {y}, the server's at {sy_item}");
-                    }
-                    mc_core::entity::Entity::XpOrb(_) => {
-                        seen.1 = true;
-                        assert!((y - sy_orb).abs() < 0.4, "the client's orb is at {y}, the server's at {sy_orb}");
-                    }
-                    _ => {}
-                }
+                assert!(matches!(r.entity, mc_core::entity::Entity::Item(_)));
+                assert!((y - sy_item).abs() < 0.4, "the client's item is at {y}, the server's at {sy_item}");
+            }
+            if let Some(r) = g.remote.entities.map.get(&nid(&g, orb)) {
+                seen.1 = true;
+                let y = r.entity.base().y;
+                assert!(matches!(r.entity, mc_core::entity::Entity::XpOrb(_)));
+                assert!((y - sy_orb).abs() < 0.4, "the client's orb is at {y}, the server's at {sy_orb}");
             }
             assert_eq!(seen, (true, true), "the client knows both");
             g.finish();

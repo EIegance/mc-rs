@@ -14,6 +14,7 @@ pub mod deferred;
 pub mod dimension;
 pub mod handler;
 pub mod host;
+pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
 pub mod tracker;
@@ -494,6 +495,8 @@ pub struct Net {
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
     pub modern_trapdoors: bool,
+    /// `craft-shift-into-grid` is on: a client that registers `MCRS|Ext` is told the grid shift-click is served (`ext_net`).
+    pub craft_shift_grid: bool,
     /// The backports in force ([`Server::set_backports`]): a client that registers `MCRS|Ext` is told the ones it predicts (`ext_net`).
     pub backports: mc_backports::Backports,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
@@ -674,6 +677,7 @@ impl Net {
             spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
+            craft_shift_grid: false,
             backports: mc_backports::Backports::none(),
             dmd_config: None,
             dmd_file: None,
@@ -1127,11 +1131,11 @@ impl Net {
             // (a name with a path separator would write outside `players/`; logins refuse them, a memory connection's name is the user's own)
             return;
         }
-        let tmp = dir.join(format!("{name}.dat.tmp"));
         let dat = dir.join(format!("{name}.dat"));
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::remove_file(&dat);
-            let _ = std::fs::rename(&tmp, &dat);
+        // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
+        // or a crash in between lost the player's inventory); a failure is reported, the old file stays
+        if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
+            eprintln!("Failed to save player data for {name}: {e}");
         }
     }
 
@@ -1678,6 +1682,16 @@ impl Server {
         self.net().modern_trapdoors = on;
     }
 
+    /// The extension `craft-shift-into-grid`: sets [`World::craft_shift_grid`] on the overworld, the Nether and the End, and whether clients are told.
+    /// False is vanilla (the button of the grid shift-click does nothing).
+    pub fn set_craft_shift_grid(&mut self, on: bool) {
+        self.world.craft_shift_grid = on;
+        for o in self.net().others.iter_mut() {
+            o.world.craft_shift_grid = on;
+        }
+        self.net().craft_shift_grid = on;
+    }
+
     /// The backports (BP-1): sets [`World::backports`] on the overworld, the Nether and the End, the process-wide mushroom subtype switch, and what
     /// the clients are told. None is vanilla.
     pub fn set_backports(&mut self, b: mc_backports::Backports) {
@@ -1734,6 +1748,17 @@ impl Server {
             o.world.simulation_distance = n;
         }
         n
+    }
+
+    /// Limits the random ticks and the spawner of every dimension to the chunks the players hold (the view distance): vanilla's radii 7
+    /// and 8 reach past a small view distance, where `getChunkAt` would generate chunks no holder keeps (they never unload). With a view
+    /// of 8 or more, the usual case, nothing changes. Call after the dimensions exist.
+    pub fn limit_ticking_to_view(&mut self) {
+        let view = self.net().chunk_map.view_distance;
+        self.world.held_view = Some(view);
+        for o in self.net().others.iter_mut() {
+            o.world.held_view = Some(view);
+        }
     }
 
     /// Makes the Nether (`new ServerWorld(.., -1)`): its chunk source from the world seed, and the Randoms vanilla leaves
@@ -1841,7 +1866,15 @@ impl Server {
                                 riding = Some(c.clone());
                             }
                         }
-                        Err(e) => eprintln!("Failed to load player data for {name}: {e:?}"),
+                        Err(e) => {
+                            eprintln!("Failed to load player data for {name}: {e:?}");
+                            // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
+                            let bad = dir.join(format!("{name}.dat.corrupt"));
+                            match std::fs::write(&bad, &bytes) {
+                                Ok(()) => eprintln!("(the unreadable file is kept as {})", bad.display()),
+                                Err(e2) => eprintln!("(the unreadable file could not be kept: {e2})"),
+                            }
+                        }
                     }
                 }
             }

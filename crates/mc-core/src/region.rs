@@ -194,6 +194,9 @@ impl SectorFlags {
     }
 }
 
+/// The compression byte of an oversize chunk's stub (the modern game's "external chunk" flag, `0x80 | 2`).
+pub const OVERSIZE_STUB: u8 = 0x82;
+
 /// Compressed chunk bytes as found in the file, decompressed on [`ChunkStream::read_all`].
 #[derive(Clone, Debug)]
 pub struct ChunkStream {
@@ -369,13 +372,36 @@ impl<F: RandomAccess> RegionFile<F> {
     /// `writeChunkData(x, z, data, size)` with `size = data.len()`. IOExceptions are swallowed (the rest of the
     /// method, including the save time, is skipped); runtime exceptions are returned.
     pub fn write_chunk(&mut self, x: i32, z: i32, data: &[u8]) -> Result<(), RegionError> {
-        match self.write_chunk_body(x, z, data) {
+        match self.write_chunk_body(x, z, data, 2) {
             Err(Fail::Runtime(e)) => Err(e),
             Err(Fail::Io) | Ok(()) => Ok(()),
         }
     }
 
-    fn write_chunk_body(&mut self, x: i32, z: i32, data: &[u8]) -> Result<(), Fail> {
+    /// SAVE-AUDIT 4 (our own format, not vanilla's): a chunk that compresses to 256 sectors or more does not fit the sector count's byte;
+    /// vanilla silently keeps the old copy. The region file then holds a one-sector stub whose compression byte is [`OVERSIZE_STUB`]
+    /// (`chunk_stream` reads it as absent, as the older builds do) and the chunk's zlib bytes are in a side file the caller writes.
+    pub fn write_oversize_stub(&mut self, x: i32, z: i32) -> Result<(), RegionError> {
+        match self.write_chunk_body(x, z, &[], OVERSIZE_STUB) {
+            Err(Fail::Runtime(e)) => Err(e),
+            Err(Fail::Io) | Ok(()) => Ok(()),
+        }
+    }
+
+    /// Whether the slot holds the [`OVERSIZE_STUB`] of [`RegionFile::write_oversize_stub`].
+    pub fn is_oversize_stub(&mut self, x: i32, z: i32) -> bool {
+        let Some(info) = self.location(x, z).filter(|&i| i != 0) else { return false };
+        let sector = info >> 8;
+        if sector.wrapping_add(info & 0xFF) > self.flags.size() {
+            return false;
+        }
+        if self.file.seek(sector.wrapping_mul(4096) as i64).is_err() {
+            return false;
+        }
+        matches!((self.file.read_int(), self.file.read_byte()), (Ok(1), Ok(b)) if b as u8 == OVERSIZE_STUB)
+    }
+
+    fn write_chunk_body(&mut self, x: i32, z: i32, data: &[u8], version: u8) -> Result<(), Fail> {
         let size = data.len() as i32;
         let slot = Self::slot(x, z)?;
         let info = self.locations[slot];
@@ -386,7 +412,7 @@ impl<F: RandomAccess> RegionFile<F> {
             return Ok(());
         }
         if sector != 0 && old_count == needed {
-            self.write_data(sector, data)?;
+            self.write_data(sector, data, version)?;
         } else {
             for k in 0..old_count {
                 self.flags.set(sector + k, true)?;
@@ -418,7 +444,7 @@ impl<F: RandomAccess> RegionFile<F> {
                 for k in 0..needed {
                     self.flags.set(sector + k, false)?;
                 }
-                self.write_data(sector, data)?;
+                self.write_data(sector, data, version)?;
             } else {
                 let len = self.file.length();
                 self.file.seek(len as i64)?;
@@ -427,7 +453,7 @@ impl<F: RandomAccess> RegionFile<F> {
                     self.file.write(&[0u8; 4096])?;
                     self.flags.0.push(false);
                 }
-                self.write_data(sector, data)?;
+                self.write_data(sector, data, version)?;
                 self.write_location(slot, sector << 8 | needed)?;
             }
         }
@@ -438,10 +464,10 @@ impl<F: RandomAccess> RegionFile<F> {
         Ok(())
     }
 
-    fn write_data(&mut self, sector: i32, data: &[u8]) -> Result<(), IoError> {
+    fn write_data(&mut self, sector: i32, data: &[u8], version: u8) -> Result<(), IoError> {
         self.file.seek(sector.wrapping_mul(4096) as i64)?;
         self.file.write_int(data.len() as i32 + 1)?;
-        self.file.write(&[2])?;
+        self.file.write(&[version])?;
         self.file.write(data)
     }
 

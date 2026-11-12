@@ -256,6 +256,10 @@ impl Net {
         let Some(idx) = self.players.iter().position(|p| p.conn == conn) else { return };
         // (a player who changed dimension in its tick is in another world: sampled next tick)
         if !self.in_world(world, idx) {
+            // (its old place is of the old dimension: no frame is routed from it until the next sample)
+            if let Some(v) = self.voice.as_mut() {
+                v.places.remove(&conn);
+            }
             return;
         }
         let dim = self.players[idx].dim;
@@ -483,6 +487,10 @@ mod tests {
         n.players[0].dim = -1;
         n.voice_sample(&mut w, 1);
         assert!(n.voice.as_ref().unwrap().places.is_empty());
+        // a place sampled in the old dimension is dropped, not kept for the tick (voice audit 2026-11-11, 9)
+        n.voice.as_mut().unwrap().places.insert(1, Sample { dim: 0, pos: [0.0; 3], alive: true });
+        n.voice_sample(&mut w, 1);
+        assert!(n.voice.as_ref().unwrap().places.is_empty(), "no stale routing after a dimension change");
     }
 
     // ---- V4: the voice states of the players and the groups ----

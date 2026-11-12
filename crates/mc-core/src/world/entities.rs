@@ -7,6 +7,8 @@
 //! the oracle removes every generated entity before ticking), and blocks that react to entities in a way that can
 //! change the world (pressure plates, tripwire, wooden buttons, detector rails, portals).
 
+use crate::block_entity::BlockEntity;
+use crate::chunk::BlockPos;
 use crate::entity::PlayerEntity;
 use super::*;
 use crate::entity::{Aabb, Entity, EntityBase, FallingBlockEntity, ItemEntity};
@@ -2070,6 +2072,94 @@ impl World {
         }
     }
 
+    /// INTEG-SCAN: [`World::render_section_bounds`] without the 4096 `get_block` calls. One pass over the section's raw arrays with a static class table
+    /// finds the cells of the three shape classes (fence, slab, stairs; ids 85 / 113 / 44 / 126 and the stairs) and the same `update_shape_at` /
+    /// `stair_parts` calls then run on them, in the same (y, z, x) order (the raw index `y << 8 | z << 4 | x` ascending IS that order). The calls
+    /// change only `block_bounds`, never a block, so the cells found first are the cells the one-by-one scan would have found. A section the fast
+    /// path does not cover (no chunk, bands, malformed arrays) takes the old scan.
+    pub fn render_section_bounds_fast(&mut self, ox: i32, oy: i32, oz: i32) {
+        let Some(cells) = self.section_cells(ox, oy, oz, SHAPE_CLASS) else { return self.render_section_bounds(ox, oy, oz) };
+        for i in cells {
+            let (x, y, z) = (ox + (i & 15) as i32, oy + (i >> 8) as i32, oz + (i >> 4 & 15) as i32);
+            let id = self.get_block(x, y, z);
+            if id <= 0 {
+                continue;
+            }
+            match id {
+                85 | 113 | 44 | 126 => self.update_shape_at(id, x, y, z),
+                _ if block::is_stairs(id) => {
+                    let (_, inner, step) = self.stair_parts(x, y, z);
+                    let s = step.unwrap_or(inner);
+                    self.block_bounds.insert(id, s.map(|v| v as f64));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// INTEG-SCAN: `RenderChunk.compile`'s `world.getBlockEntity(x, y, z)` for every block of the section that has a block entity (y, z, x order),
+    /// found by the class table. A block entity that is stored already and is not a moving block is not asked for (`getBlockEntity` finds it and
+    /// changes nothing, but its `get_mut` of the chunk bumps `Chunk::rev`, which makes the client's mesh-ahead compare whole columns again); a missing
+    /// one is made and a piston one goes through the old call (a removed moving block leaves the map there).
+    pub fn touch_section_block_entities(&mut self, ox: i32, oy: i32, oz: i32) {
+        let Some(cells) = self.section_cells(ox, oy, oz, ENTITY_CLASS) else {
+            for y in oy..oy + 16 {
+                for z in oz..oz + 16 {
+                    for x in ox..ox + 16 {
+                        let id = self.get_block(x, y, z);
+                        if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+                            let _ = self.get_block_entity(x, y, z);
+                        }
+                    }
+                }
+            }
+            return;
+        };
+        for i in cells {
+            let (x, y, z) = (ox + (i & 15) as i32, oy + (i >> 8) as i32, oz + (i >> 4 & 15) as i32);
+            let key = BlockPos { x: x & 15, y, z: z & 15 };
+            let stored = self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| c.block_entities.get(&key).is_some_and(|be| !matches!(be, BlockEntity::Piston(_))));
+            if !stored {
+                let _ = self.get_block_entity(x, y, z);
+            }
+        }
+    }
+
+    /// The raw indices (`y << 8 | z << 4 | x`, ascending) of the cells of the section at block origin `(ox, oy, oz)` whose block is in one of the
+    /// classes of `mask` (see [`class_table`]); None when the one-by-one scan must be used (the chunk or its band is not there, the section is
+    /// outside the core band or the world's bounds, an array has an unexpected length: the reads then do what they always did).
+    fn section_cells(&self, ox: i32, oy: i32, oz: i32, mask: u8) -> Option<Vec<u16>> {
+        if !(0..256).contains(&oy) || !in_world(ox, oz) || !self.bounds.contains_y(oy) || !self.bounds.contains_y(oy + 15) {
+            return None;
+        }
+        let chunk = self.chunks.get(&(ox >> 4, oz >> 4))?;
+        let Some(section) = chunk.sections[(oy >> 4) as usize].as_ref() else { return Some(Vec::new()) };
+        if section.blocks.len() != 4096 || section.add.as_ref().is_some_and(|a| a.len() != 2048) {
+            return None;
+        }
+        let table = class_table();
+        let mut out = Vec::new();
+        match &section.add {
+            None => {
+                for (i, &b) in section.blocks.iter().enumerate() {
+                    if table[b as usize] & mask != 0 {
+                        out.push(i as u16);
+                    }
+                }
+            }
+            Some(add) => {
+                for (i, &b) in section.blocks.iter().enumerate() {
+                    let n = add[i >> 1];
+                    let hi = (if i & 1 == 0 { n & 15 } else { n >> 4 & 15 }) as usize;
+                    if table[hi << 8 | b as usize] & mask != 0 {
+                        out.push(i as u16);
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// `PaneBlock.addCollisions` (iron bars, glass panes): up to two bars along x and two along z, thin (0.4375 ..
     /// 0.5625), full height, extended towards connected sides; each added if it meets the box.
     fn pane_collisions(&mut self, id: i32, x: i32, y: i32, z: i32, b: &Aabb, out: &mut Vec<Aabb>) {
@@ -2439,3 +2529,24 @@ mod add_log_tests {
 #[cfg(test)]
 #[path = "perf6_collision_tests.rs"]
 mod perf6_collision_tests;
+
+/// INTEG-SCAN: the classes of [`class_table`]: bit 0 a block with a block entity, bit 1 a block `render_section_bounds` rebuilds the shared shape of.
+pub const ENTITY_CLASS: u8 = 1;
+pub const SHAPE_CLASS: u8 = 2;
+
+/// INTEG-SCAN: per block id (0..4096) the classes it is in, derived from the block registry once (a test checks it against `block::by_id` for every id).
+pub fn class_table() -> &'static [u8; 4096] {
+    static TABLE: std::sync::OnceLock<Box<[u8; 4096]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new([0u8; 4096]);
+        for id in 1..4096i32 {
+            if block::by_id(id).is_some_and(|b| b.has_block_entity) {
+                t[id as usize] |= ENTITY_CLASS;
+            }
+            if matches!(id, 85 | 113 | 44 | 126) || block::is_stairs(id) {
+                t[id as usize] |= SHAPE_CLASS;
+            }
+        }
+        t
+    })
+}

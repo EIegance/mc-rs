@@ -216,6 +216,9 @@ pub struct ChunkGrid<'a> {
     cz0: i32,
     width: i32,
     cells: Vec<Option<&'a Chunk>>,
+    /// The lowest and the highest (exclusive) row of the chunks found: the world's own range (0..256 in a vanilla-height world).
+    min_y: i32,
+    max_y: i32,
 }
 
 impl<'a> ChunkGrid<'a> {
@@ -225,12 +228,19 @@ impl<'a> ChunkGrid<'a> {
         let width = (x1 >> 4) - cx0 + 1;
         let depth = (z1 >> 4) - cz0 + 1;
         let mut cells = Vec::with_capacity((width * depth).max(0) as usize);
+        let (mut min_y, mut max_y) = (0, 256);
         for cz in cz0..cz0 + depth {
             for cx in cx0..cx0 + width {
-                cells.push(chunk(cx, cz));
+                let c = chunk(cx, cz);
+                if let Some(c) = c {
+                    let b = c.bounds();
+                    min_y = min_y.min(b.min_y);
+                    max_y = max_y.max(b.max_y);
+                }
+                cells.push(c);
             }
         }
-        Self { cx0, cz0, width, cells }
+        Self { cx0, cz0, width, cells, min_y, max_y }
     }
 
     fn chunk(&self, x: i32, z: i32) -> Option<&'a Chunk> {
@@ -247,7 +257,8 @@ fn column(c: &Chunk, x: i32, z: i32, y0: i32, y1: i32, out: &mut Vec<(i32, i32)>
     out.clear();
     let (lx, lz) = (x & 15, z & 15);
     for y in y0..=y1 {
-        let cell = match &c.sections[(y >> 4) as usize] {
+        // (`section_at`: the deep and the high bands too; no section or an unparsed band is air)
+        let cell = match c.section_at(y) {
             Some(s) if s.blocks.len() == 4096 && s.data.len() == 2048 && s.add.as_ref().is_none_or(|a| a.len() == 2048) => {
                 let (id, meta) = (s.get_block(lx, y & 15, lz), s.get_metadata(lx, y & 15, lz));
                 // (an id vanilla 1.6.4 does not register is air to this: the world would panic reading it)
@@ -265,8 +276,9 @@ fn column(c: &Chunk, x: i32, z: i32, y0: i32, y1: i32, out: &mut Vec<(i32, i32)>
 pub fn scan(grid: &ChunkGrid, center: (i32, i32, i32), o: &OverlayOptions, darkness: i32, light: &dyn Fn(i32, i32, i32) -> (u8, u8)) -> Vec<Mark> {
     let r = o.radius as i32;
     // (the cell y is the feet; the block below and the head are read too)
-    let lo = (center.1 - VERTICAL).max(1);
-    let hi = (center.1 + VERTICAL).min(254);
+    // (the world's own rows: the block below and the head are read too, so one row in at each end)
+    let lo = (center.1 - VERTICAL).max(grid.min_y + 1);
+    let hi = (center.1 + VERTICAL).min(grid.max_y - 2);
     let mut marks: Vec<(i64, Mark)> = Vec::new();
     let mut col = Vec::with_capacity((hi - lo + 3).max(0) as usize);
     if lo > hi {
@@ -549,6 +561,39 @@ mod tests {
 
     fn at(m: &[Mark], x: i32, y: i32, z: i32) -> Option<Mark> {
         m.iter().copied().find(|m| (m.x, m.y, m.z) == (x, y, z))
+    }
+
+    /// A tall world's chunk (0, 0) with a stone floor 16 x 16 at row `floor`.
+    fn tall_floor(floor: i32) -> Chunk {
+        let mut c = Chunk::empty(0, 0);
+        c.adopt_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        for x in 0..16 {
+            for z in 0..16 {
+                assert!(c.set_block(x, floor, z, STONE, 0, true));
+            }
+        }
+        c
+    }
+
+    #[test]
+    fn the_deep_and_the_high_band_have_marks_too() {
+        let o = OverlayOptions { radius: 32, ..OverlayOptions::default() };
+        // (camera row, floor row): deep, below -16 (the old clamp gave nothing), across 0, the top rows, high band
+        for (cam, floor) in [(-40, -41), (-100, -101), (-5, -1), (0, -1), (-120, -128), (300, 299), (508, 507), (510, 509)] {
+            let c = tall_floor(floor);
+            let grid = ChunkGrid::new(-40, -40, 40, 40, &|cx, cz| (cx == 0 && cz == 0).then_some(&c));
+            let m = scan(&grid, (8, cam, 8), &o, 0, &|_, _, _| (0, 0));
+            assert_eq!(m.len(), 256, "camera {cam}, floor {floor}");
+            assert!(m.iter().all(|m| m.y == floor + 1), "camera {cam}, floor {floor}");
+        }
+    }
+
+    #[test]
+    fn a_floor_in_the_top_row_has_no_cell_above_it_to_mark() {
+        let o = OverlayOptions { radius: 32, ..OverlayOptions::default() };
+        let c = tall_floor(511);
+        let grid = ChunkGrid::new(-40, -40, 40, 40, &|cx, cz| (cx == 0 && cz == 0).then_some(&c));
+        assert!(scan(&grid, (8, 505, 8), &o, 0, &|_, _, _| (0, 0)).is_empty());
     }
 
     #[test]

@@ -114,6 +114,9 @@ pub struct DedicatedSettings {
     /// The extension `modern-trapdoors` (not a vanilla property): trapdoors place on floors and ceilings and need no supporting block.
     /// Default false (vanilla); read only when the file has the key, and never written back.
     pub modern_trapdoors: bool,
+    /// The extension `craft-shift-into-grid` (QoL, not a vanilla property): the server serves the grid shift-click (button 2 of a shift-click) and tells its clients.
+    /// Default on (as it always was); never added to the file. False is vanilla: that button does nothing.
+    pub craft_shift_grid: bool,
     /// The backports (`bp-master` and the `bp-*` keys; BP-1, extensions, all on unless a key says false). Never added to the file.
     pub backports: mc_backports::Backports,
     /// The extension `enderman-griefing` (not a vanilla property): whether endermen pick up and put down blocks (the `mobGriefing` rule stops it too).
@@ -337,7 +340,9 @@ impl DedicatedSettings {
             mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground, deep_cap, deep_monster, deep_creature, deep_ambient, deep_water }
         };
         let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
-        let modern_trapdoors = p.contains("modern-trapdoors") && p.get_bool("modern-trapdoors", false);
+        // (each key is read only when present: an absent key is on, as the registry's default says, and the file does not gain it)
+        let modern_trapdoors = if p.contains("modern-trapdoors") { p.get_bool("modern-trapdoors", true) } else { true };
+        let craft_shift_grid = if p.contains("craft-shift-into-grid") { p.get_bool("craft-shift-into-grid", true) } else { true };
         // (each key is read only when present: an absent key is on, and the file does not gain it)
         let backports = {
             let mut values = std::collections::HashMap::new();
@@ -448,6 +453,7 @@ impl DedicatedSettings {
             mob_caps,
             server_relight,
             modern_trapdoors,
+            craft_shift_grid,
             backports,
             enderman_griefing,
             snow_golem_damage,
@@ -556,9 +562,7 @@ impl DedicatedSettings {
         if self.worldgen {
             v.push(format!("worldgen=true: an extension: a new world gets its own world generation settings in its worldgen folder (preset {}); vanilla 1.6.4 has none of it", self.worldgen_preset));
         }
-        if self.modern_trapdoors {
-            v.push("modern-trapdoors=true: an extension: trapdoors place on floors and ceilings and need no supporting block (a vanilla 1.6.4 server drops one without support on the next neighbour update)".to_string());
-        }
+        // (no line for modern-trapdoors or craft-shift-into-grid: they are on by default, so a line would print at every start)
         if self.server_relight {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
         }
@@ -721,18 +725,32 @@ worldgen-preset=rare-diamonds
     }
 
     #[test]
-    fn modern_trapdoors_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+    fn modern_trapdoors_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        // (the registry's default is on, the game's and the Server Manager's too: the three agree)
         let read = |text: &[u8]| {
             let mut p = ServerProperties::from_text(text).unwrap();
             let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
-            (s.modern_trapdoors, s.notices().iter().any(|n| n.starts_with("modern-trapdoors=true")), p.store_text(0))
+            (s.modern_trapdoors, p.store_text(0))
         };
-        let (v, notice, file) = read(b"");
-        assert!(!v && !notice && !file.contains("modern-trapdoors"), "{file}");
-        for (text, want) in [(&b"modern-trapdoors=true\n"[..], true), (b"modern-trapdoors=false\n", false), (b"modern-trapdoors=maybe\n", false)] {
-            let (v, notice, _) = read(text);
-            assert_eq!((v, notice), (want, want), "{text:?}");
+        let (v, file) = read(b"");
+        assert!(v && !file.contains("modern-trapdoors"), "{file}");
+        for (text, want) in [(&b"modern-trapdoors=true\n"[..], true), (b"modern-trapdoors=false\n", false)] {
+            assert_eq!(read(text).0, want, "{text:?}");
         }
+        assert_eq!(mc_settings::setting("modern_trapdoors").unwrap().default_value(false, false), Some("on"));
+    }
+
+    #[test]
+    fn craft_shift_into_grid_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.craft_shift_grid, p.store_text(0))
+        };
+        let (v, file) = read(b"");
+        assert!(v && !file.contains("craft-shift-into-grid"), "{file}");
+        assert!(!read(b"craft-shift-into-grid=false\n").0);
+        assert!(read(b"craft-shift-into-grid=true\n").0);
     }
 
     #[test]

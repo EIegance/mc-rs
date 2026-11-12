@@ -396,7 +396,7 @@ impl World {
             // (`holder.world == this.world`)
             let hb = self.entity_map.get(&h).expect("the holder of a leash").base();
             let (hx, hy, hz, hmin) = (hb.x, hb.y, hb.z, hb.shape.min_y);
-            c.vil.home = (hx as i32, hy as i32, hz as i32);
+            c.vil.home = (hx as i32, self.path_trunc(hy), hz as i32);
             c.vil.home_radius = 5.0;
             let (dx, dy, dz) = ((c.base.x - hx) as f32, (c.base.y - hy) as f32, (c.base.z - hz) as f32);
             let d = sqrt_f(dx * dx + dy * dy + dz * dz);
