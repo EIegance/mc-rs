@@ -515,7 +515,7 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(206).is_none() && render(199).is_none());
+        assert!(render(213).is_none() && render(199).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
         assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);
@@ -610,7 +610,7 @@ mod tests {
     fn the_item_has_a_name_a_gui_entry_and_a_3d_block() {
         assert_eq!(item_gui(205, 0).map(|g| g.id), Some(205));
         assert_eq!(block_gui(205, 0).map(|g| g.sprites[1]), Some(Some("bp_daylight_detector_inverted_top")));
-        assert!(item_gui(151, 0).is_none() && block_gui(206, 0).is_none());
+        assert!(item_gui(151, 0).is_none() && block_gui(213, 0).is_none());
         let lang = crate::lang::Lang::load(b"");
         assert_eq!(lang.translate("tile.bp.invertedDaylightDetector.name"), "Inverted Daylight Sensor");
         // the pick gives the normal detector (modern: one block with a state)

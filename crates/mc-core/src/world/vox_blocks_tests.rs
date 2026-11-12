@@ -82,9 +82,14 @@ fn a_barrel_opens_towards_the_player_up_and_down_included_and_is_a_container() {
         assert!(matches!(w.get_block_entity(12, 64, 12), Some(BlockEntity::Chest(c)) if c.inventory.len() == 27), "a chest's block entity of 27 slots");
     }
     assert_eq!(seen.len(), 4, "four horizontal facings");
-    // looking straight down at it from above it faces up; from below, down
-    let (_, up) = place(&mut w, &mut p, vox::BARREL, 0.0, 90.0);
-    assert_eq!(vox::barrel_facing(up), 1);
+    // placed by a player standing right over the cell (the piston rule: within two blocks sideways, more than two above it) it faces up; below it, down
+    for (py, want) in [(67.0, 1), (60.0, 0)] {
+        World::set_position_and_angles(&mut p.base, &mut p.living, 12.5, py, 12.5, 0.0, 0.0);
+        w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+        let mut stack = ItemStack::new(vox::BARREL, 1, 0);
+        assert!(w.block_item_use_on(&mut p, &mut stack, 12, 63, 12, 1, 0.5, 0.5, 0.5), "from y {py}");
+        assert_eq!(vox::barrel_facing(w.get_block_metadata(12, 64, 12)), want, "from y {py}");
+    }
 }
 
 #[test]

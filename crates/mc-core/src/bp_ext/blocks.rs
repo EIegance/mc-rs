@@ -459,7 +459,8 @@ mod tests {
         assert!(ITEMS.iter().all(|i| by_id(i.id).is_some()), "an item without a block");
         // the vanilla table is untouched: a reserved id is unknown to it
         assert!(crate::block_table::BLOCKS.iter().all(|b| !in_range(b.id)));
-        assert!(by_id(200).is_some() && by_id(206).is_none() && by_id(151).is_none() && by_id(-1).is_none());
+        // (206.. are the VOX workstations, in their own table; 213 (the lectern) has no block)
+        assert!(by_id(200).is_some() && by_id(206).is_some() && by_id(213).is_none() && by_id(151).is_none() && by_id(-1).is_none());
     }
 
     #[test]
