@@ -81,9 +81,12 @@ pub fn find_root(jar: &Path, game_dir: &Path) -> Option<PathBuf> {
 
 /// The atlas name of the wet sponge's sprite (`textures/blocks/bp_sponge_wet.png` of the backports' folder).
 pub const WET_SPONGE_SPRITE: &str = "bp_sponge_wet";
+/// The atlas name of the dry sponge's sprite (`textures/blocks/bp_sponge.png`: the user's own sponge, drawn while `bp_sponge` is on).
+pub const DRY_SPONGE_SPRITE: &str = "bp_sponge";
 
 static ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 static WET_SPRITE_IN_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DRY_SPRITE_IN_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Remembers the backports' folder ([`find_root`]) for the atlas, which is stitched when the game starts.
 pub fn set_root(root: Option<PathBuf>) {
@@ -99,12 +102,17 @@ fn root() -> Option<PathBuf> {
 pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
     let mut out = Vec::new();
     WET_SPRITE_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
+    DRY_SPRITE_IN_ATLAS.store(false, std::sync::atomic::Ordering::Relaxed);
     let (b, root) = (current(), root());
     let Some(root) = root else { return out };
     if b.is(Feature::Sponge) {
         if let Some(l) = crate::atlas::load_sprite_file(&root.join("textures/blocks/bp_sponge_wet.png")) {
             out.push((WET_SPONGE_SPRITE.to_string(), l));
             WET_SPRITE_IN_ATLAS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(l) = crate::atlas::load_sprite_file(&root.join("textures/blocks/bp_sponge.png")) {
+            out.push((DRY_SPONGE_SPRITE.to_string(), l));
+            DRY_SPRITE_IN_ATLAS.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
     out.extend(block_texture_sprites(b, &root));
@@ -141,6 +149,11 @@ pub fn read(dest: &str) -> Option<Vec<u8>> {
         return None;
     }
     std::fs::read(root()?.join(dest)).ok()
+}
+
+/// Whether the user's dry sponge sprite is in the atlas that was stitched last (`bp_sponge` on and the file there).
+pub fn dry_sprite_in_atlas() -> bool {
+    DRY_SPRITE_IN_ATLAS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the wet sponge's own sprite is in the atlas that was stitched last.
@@ -255,7 +268,11 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
     None
 }
 
-/// The 3D block of the wet sponge item, when the backports' sprite is in the atlas.
+/// The dry sponge as a 3D item: the user's sprite on every side (used only while the atlas has it, see [`dry_sprite_in_atlas`]).
+pub static DRY_SPONGE_BLOCK_GUI: BlockGui =
+    BlockGui { id: 19, meta: 0, render_type: 0, color: 0xffffffu32 as i32, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some(DRY_SPONGE_SPRITE); 6], sprites: [Some(DRY_SPONGE_SPRITE); 6] };
+
+/// The 3D block of the sponge items, when the backports' sprites are in the atlas.
 pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if mc_core::bp_ext::blocks::in_range(id) {
         return crate::backport_blocks::block_gui(id, meta);
@@ -263,7 +280,14 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     if mc_core::custom_art::is_reserved(id) {
         return crate::custom_art_blocks::block_gui(id);
     }
-    (id == 19 && meta & 1 == 1 && wet_sprite_in_atlas() && mc_core::bp_ext::render::is(Feature::Sponge)).then_some(&WET_SPONGE_BLOCK_GUI)
+    if id != 19 || !mc_core::bp_ext::render::is(Feature::Sponge) {
+        return None;
+    }
+    if meta & 1 == 1 {
+        wet_sprite_in_atlas().then_some(&WET_SPONGE_BLOCK_GUI)
+    } else {
+        dry_sprite_in_atlas().then_some(&DRY_SPONGE_BLOCK_GUI)
+    }
 }
 
 /// The creative inventory's list for `tab` (`crate::item_gui_table::TABS`, the search tab's is `SEARCH`) with what the backports add: the wet sponge
@@ -343,6 +367,14 @@ mod tests {
         // a file that is not a square image is left out
         std::fs::write(dir.path().join("textures/blocks/bp_daylight_detector_inverted_top.png"), b"not a png").unwrap();
         assert!(block_texture_sprites(on, dir.path()).is_empty());
+    }
+
+    #[test]
+    fn the_sponge_gui_blocks_follow_the_atlas_flags() {
+        // without the switch (a test's default) neither sponge has a 3D block of its own
+        assert!(extra_block_gui(19, 0).is_none() && extra_block_gui(19, 1).is_none());
+        assert_eq!(DRY_SPONGE_BLOCK_GUI.sprites[0], Some(DRY_SPONGE_SPRITE));
+        assert_eq!((DRY_SPONGE_BLOCK_GUI.id, DRY_SPONGE_BLOCK_GUI.meta), (19, 0));
     }
 
     #[test]

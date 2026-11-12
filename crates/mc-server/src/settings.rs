@@ -176,6 +176,11 @@ pub struct DedicatedSettings {
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): a lot of TNT breaks bedrock, parameters in `bedrock-tnt.properties`
     /// next to `server.properties`. Default TRUE (the user's; the core keeps `World.bedrock_tnt = None`); read (and never written back) only when the file has it.
     pub breakable_bedrock: bool,
+    /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul, parameters in `villagers.properties` next to
+    /// `server.properties`. Default TRUE (the user's; the core keeps `World.vox = None`); read (and never written back) only when the file has it.
+    pub villager_overhaul: bool,
+    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default true, read only when the file has them).
+    pub vox_parts: mc_core::vox_ext::VoxParts,
     /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
     /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
     pub illumination_enchant: bool,
@@ -394,6 +399,14 @@ impl DedicatedSettings {
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
         let breakable_bedrock = if p.contains("breakable-bedrock") { p.get_bool("breakable-bedrock", true) } else { true };
+        let villager_overhaul = if p.contains("villager-overhaul") { p.get_bool("villager-overhaul", true) } else { true };
+        let mut vox_part = |key: &str| if p.contains(key) { p.get_bool(key, true) } else { true };
+        let vox_parts = mc_core::vox_ext::VoxParts {
+            levels: vox_part("vox-levels"),
+            economy: vox_part("vox-economy"),
+            happiness: vox_part("vox-happiness"),
+            guards: vox_part("vox-guards"),
+        };
         let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
@@ -464,6 +477,8 @@ impl DedicatedSettings {
             enchanting_rework,
             mob_difficulty,
             breakable_bedrock,
+            villager_overhaul,
+            vox_parts,
             illumination_enchant,
             worldgen,
             worldgen_preset,

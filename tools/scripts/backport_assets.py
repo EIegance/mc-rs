@@ -4,7 +4,8 @@ backport_assets.py - fetches the modern Mojang files the backports need (BP-0, d
 
 The committed manifest crates/mc-backports/assets.tsv lists every file: where it goes under vendor-private/backports/ (`dest`,
 already in 1.6.4's layout), where it comes from (`source`: `jar` = a path inside the client jar of a Mojang version, `index` = a
-sound object of that version's asset index, `bedrock` = a file of Mojang's bedrock-samples repository at a tag), the sha1 of the
+sound object of that version's asset index, `bedrock` = a file of Mojang's bedrock-samples repository at a tag, `user` = one of the user's own textures under
+vendor-private/textures/, never pinned and re-copied when the user's file changes), the sha1 of the
 source file (`-` until `--pin`), the vanilla fallback the game uses when the file is absent, and the setting that needs it.
 
 The tool downloads the version jars and asset indexes itself, from Mojang's own servers only (the piston-meta version manifest ->
@@ -43,7 +44,8 @@ OBJECTS_URL = "https://resources.download.minecraft.net/{hh}/{hash}"
 BEDROCK_RAW_URL = "https://raw.githubusercontent.com/Mojang/bedrock-samples/{tag}/{path}"
 # the only hosts the tool talks to (Mojang's official servers, and Mojang's own bedrock-samples repository on GitHub)
 ALLOWED_HOSTS = {"piston-meta.mojang.com", "piston-data.mojang.com", "launcher.mojang.com", "resources.download.minecraft.net", "raw.githubusercontent.com"}
-SOURCES = ("jar", "index", "bedrock")
+SOURCES = ("jar", "index", "bedrock", "user")
+USER_DIR = ROOT / "vendor-private" / "textures"
 MAX_FILE = 8 << 20
 EXTRACTED = "extracted.json"
 COLUMNS = ["dest", "source", "version", "path", "sha1", "fallback", "setting"]
@@ -125,7 +127,7 @@ def versions_of(entries):
     """The Mojang versions (jar and index sources) and bedrock tags the entries need, in manifest order."""
     out = []
     for e in entries:
-        key = ("bedrock-samples " if e.source == "bedrock" else "") + e.version
+        key = ("bedrock-samples " if e.source == "bedrock" else "") + (f"your textures in {USER_DIR.relative_to(ROOT).as_posix()}" if e.source == "user" else e.version)
         if key not in out:
             out.append(key)
     return out
@@ -168,8 +170,9 @@ class Sources:
     in `minecraft_dir` is used when its sha1 is right; otherwise the tool downloads it. A test replaces `jar_path`, `index_objects`,
     `object_bytes` and `bedrock_bytes`."""
 
-    def __init__(self, cache=CACHE_DIR, minecraft_dir=None, net=None, log=print):
+    def __init__(self, cache=CACHE_DIR, minecraft_dir=None, net=None, log=print, user_dir=None):
         self.cache = Path(cache)
+        self.user_dir = Path(user_dir or USER_DIR)
         self.mc = Path(minecraft_dir) if minecraft_dir else None
         self.net = net or Net(log)
         self.log = log
@@ -294,7 +297,18 @@ class Sources:
         write_atomic(cached, data)
         return data
 
+    def user_bytes(self, path):
+        f = self.user_dir / path
+        if not f.is_file():
+            raise ToolError(f"{f} is missing (your own texture; copy it into {self.user_dir})")
+        data = f.read_bytes()
+        if len(data) > MAX_FILE:
+            raise ToolError(f"{f} is {len(data)} bytes (limit {MAX_FILE})")
+        return data
+
     def fetch(self, e):
+        if e.source == "user":
+            return self.user_bytes(e.path)
         if e.source == "jar":
             return self.jar_entry(e.version, e.path)
         if e.source == "index":
@@ -303,6 +317,8 @@ class Sources:
 
     def have(self, e):
         """Whether the source of an entry is already on this PC (no network, no hashing): for --dry-run."""
+        if e.source == "user":
+            return (self.user_dir / e.path).is_file()
         if e.source == "bedrock":
             return (self.cache / "bedrock-samples" / e.version / e.path).is_file()
         jar = self.cache / e.version / f"{e.version}.jar"
@@ -345,10 +361,18 @@ def extract(entries, sources, out, log=print):
     copied, there, problems, hashes = [], [], [], {}
     for e in entries:
         f = out / e.dest
-        if f.is_file() and (not e.sha1 or sha1_file(f) == e.sha1):
+        if f.is_file() and e.source == "user" and not e.sha1:
+            # the user edits these: the copy is current only while it is the source file's bytes (a missing source keeps the old copy)
+            try:
+                if sha1_hex(sources.user_bytes(e.path)) != sha1_file(f):
+                    f = None
+            except ToolError:
+                pass
+        if f is not None and f.is_file() and (not e.sha1 or sha1_file(f) == e.sha1):
             there.append(e)
             hashes[e.dest] = sha1_file(f)
             continue
+        f = out / e.dest
         try:
             data = sources.fetch(e)
         except ToolError as err:
@@ -371,7 +395,7 @@ def pin_manifest(path, entries, hashes):
     changed = 0
     for e in entries:
         h = hashes.get(e.dest)
-        if e.sha1 or not h:
+        if e.sha1 or not h or e.source == "user":
             continue
         raw = lines[e.line - 1]
         eol = raw[len(raw.rstrip("\r\n")):]

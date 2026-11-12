@@ -122,3 +122,37 @@ fn the_written_file_has_a_comment_above_every_key_and_loads_as_the_defaults() {
     }
     assert!(text.contains("# ---- Table cost and lapis ----") && text.contains("# ---- Merge debt ----"));
 }
+/// VOX: the schema of `villagers.properties` (`mc_settings::ext_vox`) lists exactly the loader's keys with the loader's defaults, and the loader
+/// accepts a range's edges and refuses the values just outside them.
+#[test]
+fn the_villager_schema_is_the_villager_loaders() {
+    use mc_core::vox_ext::VoxConfig;
+    use mc_settings::ext_vox;
+    use mc_server::vox_config_file;
+    let schema = ext_vox::keys();
+    let entries = VoxConfig::default().entries();
+    let a: Vec<(&str, &str)> = schema.iter().map(|k| (k.key.as_str(), k.default.as_str())).collect();
+    let b: Vec<(&str, &str)> = entries.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(a, b);
+    let refused = |key: &str, value: &str| {
+        let mut t = vox_config_file::default_file_text();
+        t.push_str(&format!("{key}={value}\n"));
+        VoxConfig::parse(&t).is_err_and(|errs| errs.iter().any(|e| e.line > 0 && e.key == key))
+    };
+    for k in &schema {
+        let key = k.key.as_str();
+        match &k.kind {
+            ExtKind::Bool => assert!(!refused(key, "true") && !refused(key, "false") && refused(key, "maybe"), "{key}"),
+            ExtKind::Int { min, max } => {
+                assert!(!refused(key, &min.to_string()) && !refused(key, &max.to_string()), "{key}: the edges are accepted");
+                assert!(refused(key, &(min - 1).to_string()) && refused(key, &(max + 1).to_string()), "{key}: just outside is refused");
+            }
+            ExtKind::Float { min, max, .. } => {
+                assert!(!refused(key, &ext::num(*min)) && !refused(key, &ext::num(*max)), "{key}: the edges are accepted");
+                assert!(refused(key, &format!("{:?}", max + 0.001)) && refused(key, "x"), "{key}");
+            }
+            other => panic!("{key}: unexpected kind {other:?}"),
+        }
+    }
+    assert_eq!(VoxConfig::parse(&vox_config_file::default_file_text()).unwrap(), VoxConfig::default());
+}

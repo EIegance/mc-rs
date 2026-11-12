@@ -1217,6 +1217,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
+        // `bp_sponge`: the dry sponge (19:0) is the user's own texture when its file is in the atlas
+        if id == 19 && meta & 1 == 0 && crate::backport::dry_sprite_in_atlas() && mc_core::bp_ext::render::is(mc_backports::Feature::Sponge) {
+            if let Some(s) = self.atlas.try_sprite(crate::backport::DRY_SPONGE_SPRITE) {
+                return s;
+            }
+        }
         // (SOD-23: the table entry's sprite is looked up once per atlas: `Atlas::table_sprite` gives what `sprite(name)` of `BlockRender::sprite` gives)
         match info(id) {
             Some(b) => self.atlas.table_sprite(b.sprite_index(face, meta)),
