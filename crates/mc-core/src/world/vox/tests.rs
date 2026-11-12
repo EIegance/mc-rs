@@ -294,6 +294,24 @@ fn the_offer_cycle_follows_the_world_time_not_the_day_time_a_slept_night_moves()
 }
 
 #[test]
+fn a_saved_vox_state_is_not_loaded_with_the_master_switch_off() {
+    let mut w = flat();
+    vox(&mut w);
+    let id = spawn_villager(&mut w, 2.5, 2.5);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        let mut v = VoxVillager::fresh(0);
+        v.prof = Prof::Armorer;
+        m.vil.vox = Some(share(v));
+    }
+    let n = crate::entity_nbt::write_entity_for_chunk(&w, &w.entity_map[&id]).expect("saved");
+    let Some(Entity::PathMob(on)) = w.read_entity(&n) else { panic!("a villager") };
+    assert!(on.vil.vox.is_some(), "loaded with the switch on");
+    let mut off = flat();
+    let Some(Entity::PathMob(m)) = off.read_entity(&n) else { panic!("a villager") };
+    assert!(m.vil.vox.is_none(), "vanilla villager with the switch off: no VOX state, so no metadata 17, no guard look");
+}
+
+#[test]
 fn a_villager_loaded_after_dawn_is_not_judged_that_day() {
     let mut w = flat();
     vox(&mut w);
