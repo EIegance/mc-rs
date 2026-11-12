@@ -4806,7 +4806,7 @@ impl Game {
                 temperature: 0.8,
                 band: self.band_sky,
                 // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
-                deep_void: (self.bounds().min_y < 0 && crate::depth_fog::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
+                deep_void: crate::depth_fog::hole_view(self.bounds().min_y, crate::gfx_options::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
             },
             None => self.sky,
         };

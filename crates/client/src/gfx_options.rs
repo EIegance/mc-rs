@@ -443,6 +443,12 @@ pub fn parse_bool(v: &str) -> Option<bool> {
 /// The options of a file's `key=value` map with `env` (the `MC_GFX_<KEY>` variables) over it. Warnings (an unknown key, a bad value)
 /// are appended to `warnings`, one per cause.
 pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> GfxOptions {
+    resolve_for(file, env, warnings, None)
+}
+
+/// [`resolve`] with the renderer-dependent defaults (`rod_fix`, `lazy_animation`) taken from the renderer that `running` names instead of the
+/// file's `renderer` word (LIVE-APPLY: the Renderer row is a restart row, so an edit of it must not change these defaults in the running session).
+fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>, running: Option<&str>) -> GfxOptions {
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
@@ -478,7 +484,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     // (the default of `rod_fix` follows the renderer chosen above)
-    o.rod_fix = default_rod_fix(&o.renderer);
+    let defaults_for = running.unwrap_or(&o.renderer).to_string();
+    o.rod_fix = default_rod_fix(&defaults_for);
     if let Some(v) = value("rod_fix") {
         match parse_bool(&v) {
             Some(b) => o.rod_fix = b,
@@ -486,7 +493,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     // (SOD-8: the default follows the renderer too; `MC_LAZY_ANIMATION` wins over the file)
-    o.lazy_animation = resolve_lazy_animation(env, &value, &o.renderer, warnings);
+    o.lazy_animation = resolve_lazy_animation(env, &value, &defaults_for, warnings);
     if let Some(v) = value("client_relight") {
         match parse_bool(&v) {
             Some(b) => o.client_relight = b,
@@ -704,6 +711,17 @@ pub fn resolve_store(store: &crate::settings_store::Store, env: &dyn Fn(&str) ->
 fn effective(gl: bool) -> GfxOptions {
     let store = crate::settings_store::with(|s| s.clone());
     resolve_store(&store, &|name| std::env::var(name).ok(), gl)
+}
+
+/// [`effective`] for the running session (an edit, the file changed on disk): the renderer-dependent defaults follow the renderer that runs
+/// (the start-up one, or GL after the fall back), not the file's `renderer` word, which only a restart applies.
+fn effective_running() -> GfxOptions {
+    if FALLEN_BACK.load(Ordering::Relaxed) {
+        return effective(true);
+    }
+    let store = crate::settings_store::with(|s| s.clone());
+    let env = store.env(&|name| std::env::var(name).ok());
+    resolve_for(store.map(), &env, &mut Vec::new(), Some(&get().renderer))
 }
 
 /// The live values of the boolean keys take the options' (and the renderer that runs is told).
@@ -1790,7 +1808,7 @@ pub fn edit_many(edits: &[(&str, Option<&str>)]) {
 /// The options now are those of the store again (an edit, or the file changed on disk): the live values and the generations follow.
 fn refresh(g: &mut Global) {
     let was = g.current.lazy_animation;
-    let eff = effective(FALLEN_BACK.load(Ordering::Relaxed));
+    let eff = effective_running();
     apply_live(&eff);
     apply_section_graph(&eff);
     // (SOD-8: the lazy sprite uploads follow the option; the game reads the switch every frame)
@@ -2149,6 +2167,26 @@ particle_culling=off", &[]);
 lazy_animation=on", &none).lazy_animation);
         let (o, _) = options("renderer=vulkan", &[]);
         assert_eq!(o.lazy_animation, o.renderer == "vulkan" && crate::anim_lazy::DEFAULT_ON_VULKAN);
+    }
+
+    #[test]
+    fn the_renderer_row_does_not_move_the_renderer_dependent_defaults_in_the_running_session() {
+        let none = |_: &str| None;
+        let run = |file: &str, running: &str| {
+            let mut w = Vec::new();
+            resolve_for(&parse_file(file, &mut w), &none, &mut w, Some(running))
+        };
+        // a Vulkan session whose file now says gl keeps the Vulkan defaults, a GL session whose file says vulkan keeps the GL ones
+        let o = run("renderer=gl", "vulkan");
+        assert!(o.rod_fix && o.lazy_animation == crate::anim_lazy::DEFAULT_ON_VULKAN);
+        assert_eq!(o.renderer, "gl", "the file's word stays for the restart notice");
+        let o = run("renderer=vulkan", "gl");
+        assert!(!o.rod_fix && !o.lazy_animation);
+        // explicit keys still win
+        assert!(!run("renderer=vulkan\nrod_fix=off", "vulkan").rod_fix);
+        assert!(run("rod_fix=on", "gl").rod_fix);
+        // without a running renderer the file decides (start-up)
+        assert_eq!(resolve_for(&parse_file("renderer=gl", &mut Vec::new()), &none, &mut Vec::new(), None).rod_fix, default_rod_fix("gl"));
     }
 
     #[test]

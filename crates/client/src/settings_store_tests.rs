@@ -428,6 +428,32 @@ fn an_edit_that_is_not_written_yet_is_not_overwritten_by_the_re_read() {
 }
 
 #[test]
+fn a_save_keeps_a_launcher_edit_made_while_an_edit_was_unsaved() {
+    let d = Dir::new();
+    let path = d.write(FILE_NAME, &format!("{FORMAT_HEADER}\nsky=off\n"));
+    let (mut store, _) = open(&path, &[]);
+    // an unsaved edit here, then the launcher writes the file (a key here never touched, and one changed here too)
+    store.set("clouds", Some("off"));
+    store.set("sky", Some("on"));
+    std::fs::write(&path, format!("{FORMAT_HEADER}\nstars=off\nsky=off\nclouds=on\n")).unwrap();
+    touch_later(&path, 10);
+    assert!(store.reload_if_changed().is_empty(), "not re-read while the edit is unsaved");
+    assert!(store.save().unwrap());
+    let written = parse(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(written.get("stars").map(String::as_str), Some("off"), "the launcher's key survives the save");
+    assert_eq!(written.get("clouds").map(String::as_str), Some("off"), "the edit here wins on its key");
+    assert!(!written.contains_key("sky"), "sky=on is the default again: not listed");
+    assert_eq!(store.get("stars"), Some("off"));
+    // the typed views are told about the launcher's key once
+    assert_eq!(store.reload_if_changed(), ["stars"]);
+    assert!(store.reload_if_changed().is_empty());
+    // a save with no newer file changes nothing else
+    store.set("clouds", Some("on"));
+    assert!(store.save().unwrap());
+    assert_eq!(store.get("stars"), Some("off"));
+}
+
+#[test]
 fn a_re_read_of_a_file_that_is_not_format_2_changes_nothing() {
     let d = Dir::new();
     let path = d.write(FILE_NAME, &format!("{FORMAT_HEADER}\nsky=off\n"));
