@@ -134,6 +134,10 @@ fn apply_to(s: &mut Server, idx: usize, window: i8, txn: u16, target: &[Option<I
     ch::Apply { txn, window, before: assist::section_hash(&slots, &before), entries: assist::entries_for(&before, target).expect("a conserving target"), slots }
 }
 
+fn brief(v: &[Option<ItemStack>]) -> Vec<Option<(i32, i32)>> {
+    v.iter().map(|x| x.as_ref().map(|x| (x.id, x.size))).collect()
+}
+
 fn counts(v: &[Option<ItemStack>]) -> std::collections::BTreeMap<i32, i32> {
     let mut m = std::collections::BTreeMap::new();
     for s in v.iter().flatten() {
@@ -144,7 +148,7 @@ fn counts(v: &[Option<ItemStack>]) -> std::collections::BTreeMap<i32, i32> {
 
 /// The section's stacks sorted by item id and merged: what a real sort would aim at.
 fn sorted_target(before: &[Option<ItemStack>]) -> Vec<Option<ItemStack>> {
-    let mut merged: Vec<ItemStack> = mc_core::inv_sort::merged_multiset(before);
+    let mut merged: Vec<ItemStack> = mc_core::inv_sort::merged_multiset(&before.iter().flatten().cloned().collect::<Vec<_>>());
     merged.sort_by_key(|s| s.id);
     let mut t: Vec<Option<ItemStack>> = merged.into_iter().map(Some).collect();
     t.resize(before.len(), None);
@@ -163,10 +167,10 @@ fn a_rust_client_that_registers_is_sent_hello_once_and_a_vanilla_one_nothing() {
     fill_window0(&mut v, vidx);
     let target = sorted_target(&window0_stacks(&mut v, vidx));
     let a = apply_to(&mut v, vidx, 0, 1, &target);
-    let before = window0_stacks(&mut v, vidx);
+    let before = brief(&window0_stacks(&mut v, vidx));
     assert_eq!(apply(&mut v, vidx, &a), None);
     assert_eq!(replies(&mut v, vidx, 0), vec![]);
-    assert_eq!(window0_stacks(&mut v, vidx), before, "nothing was changed");
+    assert_eq!(brief(&window0_stacks(&mut v, vidx)), before, "nothing was changed");
 }
 
 #[test]
@@ -183,9 +187,9 @@ fn sort_assist_off_sends_nothing_and_changes_nothing() {
     fill_window0(&mut s, idx);
     let target = sorted_target(&window0_stacks(&mut s, idx));
     let a = apply_to(&mut s, idx, 0, 1, &target);
-    let before = window0_stacks(&mut s, idx);
+    let before = brief(&window0_stacks(&mut s, idx));
     assert_eq!(apply(&mut s, idx, &a), None);
-    assert_eq!(window0_stacks(&mut s, idx), before);
+    assert_eq!(brief(&window0_stacks(&mut s, idx)), before);
 }
 
 #[test]
@@ -305,7 +309,7 @@ fn every_refusal_changes_nothing() {
     e[i] = Entry { src: EMPTY, count: 0 };
     refuse(&mut s, ch::Apply { entries: e, txn: 12, ..good.clone() }, Reason::NotConserved, "a lost stack");
     // a short list of entries and a source that is empty
-    refuse(&mut s, ch::Apply { slots: slots[..3].to_vec(), entries: good.entries[..3].to_vec(), txn: 13, before: assist::section_hash(&slots[..3], &before[..3]) }, Reason::NotConserved, "a partial section that loses items");
+    refuse(&mut s, ch::Apply { window: 0, slots: slots[..3].to_vec(), entries: good.entries[..3].to_vec(), txn: 13, before: assist::section_hash(&slots[..3], &before[..3]) }, Reason::NotConserved, "a partial section that loses items");
     // the cursor holds a stack
     with_player(&mut s, idx, |p| p.inventory.cursor = stack(1, 1));
     refuse(&mut s, ch::Apply { txn: 14, ..good.clone() }, Reason::Unsynced, "the cursor");

@@ -190,14 +190,14 @@ mod tests {
         assert!(entries_for(&before, &[st(4, 10, 0), None]).is_none(), "dirt lost");
         assert!(entries_for(&before, &[st(4, 10, 0), st(3, 5, 1)]).is_none(), "another meta is another kind");
         let dup = [Entry { src: 0, count: 10 }, Entry { src: 0, count: 5 }];
-        assert_eq!(result_of(&before, &dup), Err(Reason::NotConserved), "a duplicated source");
+        assert_eq!(result_of(&before, &dup).err(), Some(Reason::NotConserved), "a duplicated source");
         let over = [Entry { src: 0, count: 65 }, Entry { src: 1, count: 5 }];
-        assert_eq!(result_of(&before, &over), Err(Reason::NotConserved), "over the stack size");
+        assert_eq!(result_of(&before, &over).err(), Some(Reason::NotConserved), "over the stack size");
         let zero = [Entry { src: 0, count: 0 }, Entry { src: 1, count: 5 }];
-        assert_eq!(result_of(&before, &zero), Err(Reason::NotConserved), "a zero count");
+        assert_eq!(result_of(&before, &zero).err(), Some(Reason::NotConserved), "a zero count");
         let from_empty = [Entry { src: 9, count: 1 }, Entry { src: 1, count: 5 }];
-        assert_eq!(result_of(&before, &from_empty), Err(Reason::NotConserved), "an unknown source");
-        assert_eq!(result_of(&before, &[Entry { src: 0, count: 10 }]), Err(Reason::NotConserved), "a short list");
+        assert_eq!(result_of(&before, &from_empty).err(), Some(Reason::NotConserved), "an unknown source");
+        assert_eq!(result_of(&before, &[Entry { src: 0, count: 10 }]).err(), Some(Reason::NotConserved), "a short list");
     }
 
     #[test]
