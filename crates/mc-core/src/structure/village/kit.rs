@@ -27,7 +27,7 @@ struct Plan {
 
 /// The smithy's workstation, a pick of the kiln, the grindstone and the smithing table by the piece's position (its own Random, not the world's).
 fn smithy_station(b: &PieceBase) -> i32 {
-    let seed = (b.bounds.min_x as i64).wrapping_mul(341_873_128_712) ^ (b.bounds.min_z as i64).wrapping_mul(132_897_987_541) ^ 0x564F_58;
+    let seed = (b.bounds.min_x as i64).wrapping_mul(341_873_128_712) ^ (b.bounds.min_z as i64).wrapping_mul(132_897_987_541) ^ 0x0056_4F58;
     let r = JavaRandom::new(seed);
     [vox::KILN, vox::GRINDSTONE, vox::SMITHING_TABLE][r.next_int_bounded(3) as usize]
 }

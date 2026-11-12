@@ -2,6 +2,7 @@
 //! entity, the menu, the open bit and its sounds, the contents scattering on removal), the drops and the tool speeds. With `bp_vox_blocks` off the recipes and the
 //! creative entries are gone but a placed block keeps working.
 
+use super::mining::BlockUse;
 use super::*;
 use crate::block_entity::BlockEntity;
 use crate::bp_ext::vox_blocks::{self as vox, barrel_meta};
@@ -190,7 +191,7 @@ fn a_barrel_with_no_block_entity_yet_gets_one_and_an_air_cell_does_not_panic() {
 
 #[test]
 fn the_blocks_drop_themselves_by_the_tools_their_rules_name() {
-    let (mut w, _) = plateau(on());
+    let (w, _) = plateau(on());
     // by hand a wooden workstation drops itself; the grindstone and the kiln need a pickaxe (stone and iron)
     for id in [vox::COMPOSTER, vox::BUTCHER_BLOCK, vox::CARTOGRAPHY_TABLE, vox::FLETCHING_TABLE, vox::LOOM, vox::SMITHING_TABLE, vox::GUARD_POST, vox::LEDGER] {
         assert!(World::player_can_mine_with(None, id), "block {id} by hand");
