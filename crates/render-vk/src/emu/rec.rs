@@ -74,6 +74,9 @@ pub struct FrameState {
     ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
     /// Render Scale (LOWEND-2): the world target is bound in place of the frame's (`ctx` is the target's; the frame's own is in here).
     pub world: Option<super::world_target::WorldScope>,
+    /// A world scope (render scale / anti-aliasing targets) was begun in this frame: a second one must not make its targets again (the
+    /// command buffer being recorded already uses the images and descriptor sets a wait for the device does not cover).
+    pub world_used: bool,
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -179,7 +182,7 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None }
+        FrameState { ctx, rendering: false, msaa: None, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None, world: None, world_used: false }
     }
 
     /// The sample count of the attachments a draw goes into now: the multisampled world's, else 1.
@@ -466,6 +469,7 @@ fn draw_inner_with(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, ta
         unsafe { raw.cmd_draw(cmd, n as u32, 1, first_vertex, 0) };
     }
     prof.draw(tag, n as u64);
+    super::rt_stats::vkcmd(1);
     Ok(())
 }
 
@@ -742,6 +746,7 @@ impl Inner {
         list.data = Vec::new();
         prof.totals_mut().mesh_uploads += 1;
         prof.totals_mut().uploaded_bytes += bytes as u64;
+        super::rt_stats::upload(bytes as u64);
         Ok(())
     }
 
@@ -759,6 +764,9 @@ impl Inner {
         let ext = frame.ctx.extent;
         let Some(r) = copy_region(rect, off, (ext.width as i32, ext.height as i32), (img.width as i32, img.height as i32)) else { return };
         let dev = Arc::clone(&gpu.device);
+        if frame.rendering {
+            super::rt_stats::scope_break();
+        }
         frame.end_rendering(&dev);
         prof.totals_mut().pass_breaks += 1;
         Gpu::record_copy_from_frame(&dev, frame.ctx.cmd, frame.ctx.color_image, ext.height as i32, img, r);
@@ -851,6 +859,10 @@ impl Inner {
                     let used = tex.last_used == frame.ctx.serial;
                     let Some(img) = tex.image.as_mut() else { return Ok(()) };
                     let cmd = if used {
+                        // (a break only when a scope was open: the frame's next draw begins another)
+                        if frame.rendering {
+                            super::rt_stats::scope_break();
+                        }
                         frame.end_rendering(&dev);
                         prof.totals_mut().pass_breaks += 1;
                         frame.ctx.cmd
@@ -860,6 +872,7 @@ impl Inner {
                     Gpu::record_copy(&dev, cmd, img, rect, sl.buffer, sl.offset);
                     prof.totals_mut().uploads += 1;
                     prof.totals_mut().uploaded_bytes += bytes as u64;
+                    super::rt_stats::upload(bytes as u64);
                     Ok(())
                 })();
                 if let Err(e) = r {
@@ -894,6 +907,7 @@ impl Inner {
                 Gpu::record_copy(&dev, frame.ctx.upload_cmd, img, (p.x, p.y, p.w, p.h), sl.buffer, sl.offset);
                 prof.totals_mut().uploads += 1;
                 prof.totals_mut().uploaded_bytes += p.rgba.len() as u64;
+                super::rt_stats::upload(p.rgba.len() as u64);
                 Ok(())
             })();
             if let Err(e) = r {
@@ -940,6 +954,9 @@ impl Inner {
             return;
         };
         let dev = Arc::clone(&gpu.device);
+        if frame.rendering {
+            super::rt_stats::scope_break();
+        }
         frame.end_rendering(&dev);
         let image = match renderer.lock() {
             Ok(mut r) => r.read_frame(),

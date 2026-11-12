@@ -40,6 +40,8 @@ impl RelayConfig {
 const MAX_FRAMES_PER_SECOND: u32 = 150;
 /// Frames waiting for the game thread to write them to the fallback connections.
 const MAX_TCP_QUEUE: usize = 4096;
+/// The frames of one connection that may wait in that queue (a speaker sends 50 a second): a client that floods packet 248 fills its own share only.
+const MAX_TCP_QUEUE_PER_CONN: usize = 256;
 
 #[derive(Default)]
 struct Counters {
@@ -213,7 +215,7 @@ impl VoiceHost {
     /// A `Mic` payload that arrived over the game connection (packet 248) from `conn`.
     pub fn tcp_frame(&self, conn: u32, body: Vec<u8>) {
         let mut q = self.shared.tcp_in.lock().unwrap();
-        if q.len() < MAX_TCP_QUEUE {
+        if q.len() < MAX_TCP_QUEUE && q.iter().filter(|(c, _)| *c == conn).count() < MAX_TCP_QUEUE_PER_CONN {
             q.push_back((conn, body));
         }
     }

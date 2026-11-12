@@ -352,7 +352,7 @@ pub const CRAFT_SHIFT_BUTTON: i32 = 2;
 static CRAFT_SHIFT_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the server this client plays on announced the grid shift-click (set by the client's `MCRS|Ext` handler, cleared when a
-/// connection starts). The server itself needs no such switch: it honours the button whenever a client sends it.
+/// connection starts). A server honours the button only while its `craft-shift-into-grid` is on (`World::craft_shift_grid`).
 pub fn set_craft_shift_announced(on: bool) {
     CRAFT_SHIFT_ANNOUNCED.store(on, Ordering::Relaxed);
 }
@@ -1614,7 +1614,8 @@ impl Menu<'_> {
     /// `InventoryMenu.onClickSlot(id, clickData, action, player)`: what the click picked (compared with the client's).
     pub fn click(&mut self, id: i32, click_data: i32, action: i32) -> Option<ItemStack> {
         // the grid shift-click is a shift-click (mode 1) whose grid part is `craft`; the button is then the vanilla one
-        let craft = action == 1 && click_data == CRAFT_SHIFT_BUTTON;
+        // (a server answers it only while its `craft-shift-into-grid` is on, else the button is nothing, as in 1.6.4; the client's menu has no world)
+        let craft = action == 1 && click_data == CRAFT_SHIFT_BUTTON && self.world.as_ref().is_none_or(|w| w.craft_shift_grid);
         let click_data = if craft { 0 } else { click_data };
         let mut picked: Option<ItemStack> = None;
         if action == 5 {
