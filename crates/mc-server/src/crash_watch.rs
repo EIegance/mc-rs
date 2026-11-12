@@ -295,11 +295,11 @@ pub fn hang_message(stalled: u64) -> String {
 
 /// The hang report `crash-DATE-server-hang.txt` in `dir` (its path).
 pub fn write_hang_report(dir: &Path, stalled: u64) -> std::io::Result<PathBuf> {
-    write_hang_report_with(dir, stalled, hang_message(stalled))
+    write_hang_report_with(dir, hang_message(stalled))
 }
 
 /// [`write_hang_report`] with the message of the caller (the stopping server says it never finished saving).
-pub fn write_hang_report_with(dir: &Path, stalled: u64, message: String) -> std::io::Result<PathBuf> {
+pub fn write_hang_report_with(dir: &Path, message: String) -> std::io::Result<PathBuf> {
     let secs = now_secs();
     let record = crate::crash::PanicRecord {
         message,
@@ -370,7 +370,7 @@ pub fn spawn_watchdog(
                 hang_message(age / 1000)
             };
             eprintln!("Encountered an unexpected exception: {message}");
-            match write_hang_report_with(&dir, age / 1000, message.clone()) {
+            match write_hang_report_with(&dir, message.clone()) {
                 Ok(p) => eprintln!("This crash report has been saved to: {}", p.display()),
                 Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
             }
