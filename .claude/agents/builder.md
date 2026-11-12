@@ -38,7 +38,8 @@ Work fast and stay in scope.
 ## Commands (bash: `. tools/env.sh` first; Python always `python -I`)
 - In a worktree: first `python -I tools/scripts/worktree.py link`, then `git merge --ff-only main`.
 - **Never run cargo / rustc / clippy on the user's PC** (user 2026-10-28: it fully loads their CPU). All compiling
-  and testing runs on the GCP VM (`gcp`, the default; `--vm auto` picks the VM with room): iterate with `python -I
+  and testing runs on the cloud VMs: always `--vm auto` (the default of test / clippy; never name a VM: it picks the least
+  loaded one, 2026-11-11): iterate with `python -I
   tools/scripts/remote.py test --summary -- --profile release -k <filter>` and `python -I tools/scripts/remote.py clippy
   --summary --one-pass -p <crate>` on your committed branch (see `remote.py --help`). **Always pass `--summary`**: the full
   log goes to `U:/mcwt/reports/<job>.log` and only the failures (failed tests with their panic, compiler / clippy errors),
@@ -103,7 +104,8 @@ Work fast and stay in scope.
   line) re-follows the same job instead of starting a second one.
 - Stay within the brief's scope. If a stronger scenario or a neighbouring feature looks worthwhile, list it in your report
   instead of doing it - unless the brief says "scope: extend freely".
-- VM disk: test and clippy pick the VM with room themselves (`--vm auto`; a new target dir needs 75 GB free). `preland.py`
+- VM disk: test and clippy pick the least loaded VM themselves (`--vm auto`, never a VM name; disk only gates: a new target dir needs
+  its measured booking, 70 GB when nothing is there to measure). `preland.py`
   deletes your target dirs on the VM when it ends unless `--keep`; before your report also run
   `python -I tools/scripts/remote.py clean-agent` for the VM you used. Never delete a `target*` dir you did not create.
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
