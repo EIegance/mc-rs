@@ -487,7 +487,7 @@ pub const KEYS: &[KeyDoc] = &[
         "ai.enabled",
         "true",
         &[
-            "Mobs that cannot reach a player walk to the closest spot beside them and wait there, facing them, instead of wandering off.",
+            "A mob that cannot reach a player walks to the closest spot beside them and waits there, facing them.",
             "true or false. Off = vanilla pursuit.",
         ],
     ),
@@ -502,7 +502,7 @@ pub const KEYS: &[KeyDoc] = &[
         "ai.node-budget-factor",
         "16",
         &[
-            "How hard a mob searches for a way to a player: at most this many path nodes per block of follow range (vanilla searches the whole area).",
+            "How hard a mob searches for a way to a player: path nodes per block of follow range (0 = no limit).",
             "Nodes per block, 0 to 1000. 0 = no limit.",
         ],
     ),
@@ -511,7 +511,7 @@ pub const KEYS: &[KeyDoc] = &[
         "ai.approach-sight-checks",
         "8",
         &[
-            "When there is no way to the player, how many candidate spots are checked for a clear line to the player before the nearest one is taken.",
+            "With no way to the player, how many candidate spots are checked for a clear line to them.",
             "Spots, 0 to 64. 0 = always the nearest spot.",
         ],
     ),
@@ -520,7 +520,7 @@ pub const KEYS: &[KeyDoc] = &[
         "ai.hold-repath-ticks",
         "20",
         &[
-            "How often, in ticks, a mob waiting beside an unreachable player looks for a way again (only when it or the player moved).",
+            "How often, in ticks, a waiting mob looks for a way again (only when it or the player moved).",
             "Ticks, 1 to 1000000.",
         ],
     ),
@@ -529,7 +529,7 @@ pub const KEYS: &[KeyDoc] = &[
         "ai.memory-ticks",
         "100",
         &[
-            "How long, in ticks, a mob keeps a player it lost sight of, walking to where it last saw them; vanilla gives up after 60.",
+            "How long, in ticks, a mob keeps a player it lost sight of; vanilla gives up after 60.",
             "Ticks, 60 to 1000000.",
         ],
     ),
