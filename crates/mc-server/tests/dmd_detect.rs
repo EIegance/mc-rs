@@ -370,7 +370,7 @@ fn without_the_unlock_the_zombie_gives_up_after_vanillas_60_ticks() {
     let n = ticks_until_dropped(&mut f, z, 150).expect("dropped");
     assert!((59..=66).contains(&n), "extension off: dropped after {n}");
     // tracking.enabled = false
-    let (mut f, a, z) = one_player("track-disabled", DmdConfig { tracking_enabled: false, ..DmdConfig::default() }, 60, MobKind::Zombie, 9.0);
+    let (mut f, a, z) = one_player("track-disabled", DmdConfig { tracking_enabled: false, ai_enabled: false, ..DmdConfig::default() }, 60, MobKind::Zombie, 9.0);
     assert!(f.run_until_target(z, 60));
     f.cell(a, STONE);
     let n = ticks_until_dropped(&mut f, z, 150).expect("dropped");
