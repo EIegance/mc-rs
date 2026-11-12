@@ -130,8 +130,9 @@ fn a_refused_apply_is_sorted_by_clicks_and_not_allowed_turns_the_path_off() {
         let applys = rig.srv.applys_seen.len();
         rig.srv.apply_refuse = None;
         let h = server_dump(&rig.srv);
-        rig.srv.foreign_set(0, Some(ItemStack::new(3, 5, 0)));
-        rig.p.slot_content(7, 0, Some(ItemStack::new(3, 5, 0)));
+        // (coal into the last, empty slot: the layout merges it into the coal stack, so there is something to sort)
+        rig.srv.foreign_set(26, Some(ItemStack::new(263, 3, 0)));
+        rig.p.slot_content(7, 26, Some(ItemStack::new(263, 3, 0)));
         rig.request(Part::Container, Order::Groups, Speed::Fast);
         rig.run_while_busy(6000);
         assert_ne!(h, server_dump(&rig.srv));
