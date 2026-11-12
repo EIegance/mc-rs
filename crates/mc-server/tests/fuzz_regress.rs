@@ -3,6 +3,7 @@
 //! - A piston block whose metadata names a direction past the six (`/setblock ~ ~ ~ piston 14`, an extension command; vanilla has no way to
 //!   make one but NBT editing and throws an ArrayIndexOutOfBounds in `PistonBaseBlock.push` / the retract branch): the block event it
 //!   schedules ended the server's tick. Such a piston does nothing.
+//! - A hopper with a facing past the six (`/setblock ~ ~ ~ hopper 6`): the same ArrayIndexOutOfBounds in vanilla's `pushItem`; it pushes nowhere.
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::entity::Entity;
@@ -45,6 +46,17 @@ fn a_piston_with_a_direction_past_six_does_nothing() {
     // (an unpowered one that is told it extended: the retraction branch)
     server.world.set_block_with_metadata(px - 3, py, pz, 29, 14, 3);
     for _ in 0..10 {
+        server.tick();
+    }
+}
+
+#[test]
+fn a_hopper_with_a_facing_past_six_pushes_nowhere() {
+    let (mut server, _idx, (px, py, pz)) = server_with_player();
+    for (i, meta) in [6, 7, 14, 15].into_iter().enumerate() {
+        server.world.set_block_with_metadata(px + 3 + 2 * i as i32, py, pz, 154, meta, 3);
+    }
+    for _ in 0..30 {
         server.tick();
     }
 }
