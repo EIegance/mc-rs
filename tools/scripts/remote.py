@@ -1506,6 +1506,7 @@ def cmd_verify(a):
     extra = "".join(f" {f}" for f in flags)
     # from a worktree the verify snapshot reads that worktree's snapshot overlay too (its unlanded goldens)
     env = {"OVERLAY_SRC": f"$HOME/{REMOTE_WT}/{snapname_for_cwd()}"} if overlay_mode() == "1" else {}
+    env.update(job_env(a))  # MCR_HEAVY_CLASS=0 from land.py --full: the gate's verify takes the land lane, not class 3 behind agent jobs
     job, rc = run(a.vm, "verify", "verify-snap", sha,
                   f"python3 -I tools/scripts/verify.py {sha}{extra}", env)
     REPORTS.mkdir(parents=True, exist_ok=True)
