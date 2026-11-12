@@ -215,6 +215,7 @@ fn a_recipient_that_leaves_mid_scan_does_no_harm() {
     assert_eq!(server.net().sonar.jobs.len(), 1, "a scan runs");
     let conn = server.net().players[idx].conn;
     server.disconnect_conn(conn, "bye");
+    let other = server.net().players.iter().position(|p| p.name == "stays").expect("the other player is still there");
     for _ in 0..60 {
         server.tick();
     }

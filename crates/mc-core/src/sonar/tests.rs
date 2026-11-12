@@ -21,7 +21,11 @@ fn plateau() -> (World, PlayerEntity) {
     for cx in -1..=1 {
         for cz in -1..=1 {
             let mut c = Chunk::from_blocks(&blocks, cx, cz, true);
-            // the light a generated chunk has: the sky above the heights, none inside the stone (a fresh section starts with a full sky)
+            // the air above the plateau is real sections (a generated chunk has them to the top), so the light engine finds the sky there
+            for i in 4..16 {
+                c.sections[i] = Some(Box::new(crate::chunk::Section::new(i as i32 * 16, true)));
+            }
+            // the light a generated chunk has: the sky above the heights, none inside the stone
             c.populate_height_map(true);
             for s in c.sections.iter_mut().take(4).flatten() {
                 for x in 0..16 {
@@ -108,7 +112,7 @@ fn the_sphere_limits_the_scan() {
     // vertically: the floor is 20 below the centre at y 40
     let mut out = Vec::new();
     scan_column(&mut w, 0, 0, (5, 60, 5), 15, &mut out);
-    assert!(out.is_empty(), "40 blocks below");
+    assert!(out.is_empty(), "40 blocks below: {out:?}");
 }
 
 /// Every cell of the box: the scan's answer is the definition's (`cell_weight`).
