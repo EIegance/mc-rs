@@ -77,13 +77,13 @@ fn players(dir: &Path) -> serde_json::Value {
 }
 
 #[test]
-fn with_custom_art_off_every_art_command_says_so() {
+fn with_custom_art_off_every_art_command_is_unknown() {
     let tmp = Temp::new("off");
     let mut host = open(&tmp.0, false);
     for line in ["art list", "art delete abcdef", "art ban bob", "art reload"] {
         let out = console(&mut host, line);
         assert_eq!(out.len(), 1, "{line}: {out:?}");
-        assert!(out[0].starts_with("Custom Art is off"), "{line}: {out:?}");
+        assert!(out[0].contains("commands.generic.notFound"), "{line}: {out:?}");
     }
     assert!(!tmp.0.join("art").exists(), "nothing was created");
 }

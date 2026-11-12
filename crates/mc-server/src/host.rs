@@ -631,6 +631,7 @@ impl Host {
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
         server.net().modern_commands = cfg.modern_commands;
+        server.net().content_packs = cfg.content_packs;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
         if cfg.mob_difficulty.is_some() {

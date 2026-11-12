@@ -56,11 +56,41 @@ fn count_kind(s: &Server, kind: MobKind) -> usize {
 
 #[test]
 fn with_the_switch_off_the_new_commands_are_unknown_and_names_are_not_numbers() {
-    let (mut s, _) = stage(false);
-    for c in ["locate village", "setblock 0 80 0 stone", "fill 0 80 0 1 81 1 stone", "clone 0 0 0 1 1 1 5 5 5"] {
+    let (mut s, idx) = stage(false);
+    let conn = s.net().players[idx].conn;
+    let spawn_before = s.world.spawn_point;
+    // every extension command is unknown, like a name that never existed: the text, the success count (a comparator) and, for a player, no permission line
+    for c in [
+        "locate village",
+        "setblock 0 80 0 stone",
+        "fill 0 80 0 1 81 1 stone",
+        "clone 0 0 0 1 1 1 5 5 5",
+        "setworldspawn",
+        "setworldspawn 10 70 10",
+        "summon Pig",
+        "summon Pig ~ ~1 ~",
+        "summon deep:cave_zombie",
+        "mobdifficulty info",
+        "art mine",
+        "art list",
+        "worldgen status",
+    ] {
         let out = joined(&mut s, c);
         // (the test server has no language file: a message is its key)
         assert!(out.contains("commands.generic.notFound"), "{c}: {out}");
+        assert!(!out.contains("is off") && !out.contains("Usage"), "{c}: {out}");
+        let ran = s.with_net(|net, w| net.run_command(w, &Source::Console, c));
+        assert_eq!(ran, 0, "{c}");
+        let ran = s.with_net(|net, w| net.run_command(w, &Source::Player(conn), c));
+        assert_eq!(ran, 0, "{c} as a player");
+    }
+    assert_eq!(s.world.spawn_point, spawn_before, "/setworldspawn did nothing");
+    // /help does not know them either; completion neither
+    assert!(joined(&mut s, "help summon").contains("commands.generic.notFound"));
+    assert!(joined(&mut s, "help setworldspawn").contains("commands.generic.notFound"));
+    for line in ["/setworldspawn ", "/summon ", "/mobdifficulty ", "/art ", "/worldgen ", "/setworldspawn"] {
+        let sugg = s.with_net(|net, w| net.command_suggestions(w, &Source::Console, line));
+        assert!(sugg.is_empty(), "{line}: {sugg:?}");
     }
     let out = joined(&mut s, "give tester diamond_sword");
     assert!(out.contains("commands.generic.num.invalid"), "{out}");
@@ -70,9 +100,14 @@ fn with_the_switch_off_the_new_commands_are_unknown_and_names_are_not_numbers() 
     assert!(out.contains("commands.generic.num.invalid"), "{out}");
     // the numbers keep working
     assert!(joined(&mut s, "give tester 276").contains("commands.give.success"));
-    // /summon without the switch is the content-pack form only
+    // /summon without the switch (and with the content packs off) does not exist
+    let out = joined(&mut s, "summon zombie");
+    assert!(out.contains("commands.generic.notFound"), "{out}");
+    // with the content packs on it is the pack form only
+    s.net().content_packs = true;
     let out = joined(&mut s, "summon zombie");
     assert!(out.contains("no entity variant") || out.contains("no entity variants"), "{out}");
+    s.net().content_packs = false;
     // the extra forms of other commands are the vanilla ones: /time query is a usage error, /kill takes no target
     assert!(!joined(&mut s, "time query daytime").contains("The time is"));
     // tab completion offers no modern command

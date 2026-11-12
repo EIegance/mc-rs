@@ -319,20 +319,7 @@ impl Net {
 
     /// Whether the player may use the command and its extension is on.
     fn suggest_available(&mut self, src: &Source, name: &str) -> Option<&'static CmdDef> {
-        let def = self.registry().get(name)?;
-        let ext = EXTENSION_COMMANDS.iter().any(|c| c.name == def.name);
-        if ext {
-            let on = match def.name {
-                "setworldspawn" => true,
-                "mobdifficulty" => self.dmd_config.is_some(),
-                "art" => self.art.enabled(),
-                "worldgen" => self.worldgen_dir.is_some(),
-                _ => self.modern_commands,
-            };
-            if !on {
-                return None;
-            }
-        }
+        let def = self.find_command(name)?;
         self.command_can_use(src, def).then_some(def)
     }
 

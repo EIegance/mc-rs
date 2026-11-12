@@ -486,6 +486,8 @@ pub struct Net {
     /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
     /// vanilla's command set.
     pub modern_commands: bool,
+    /// `content-packs` (ST-5, extension): the world's content packs are loaded; `/summon <pack:name>` exists only while it is on.
+    pub content_packs: bool,
     /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
     pub spectators: Vec<String>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
@@ -670,6 +672,7 @@ impl Net {
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,
+            content_packs: false,
             spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
