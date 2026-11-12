@@ -682,6 +682,8 @@ pub struct Game {
     pub downloading_screen: bool,
     /// The client's particles (`ParticleManager`, D178): the layers, the block displays and the events' particles.
     particles: crate::particles::ParticleManager,
+    /// ATM-2 (not vanilla): the biome atmosphere's per-game state (idle unless `biome_atmosphere` is on and a pack brought profiles).
+    atmos: crate::atmos_client::AtmosClient,
 }
 
 /// `Minecraft.runTick`: a left click runs `handleMouseClick(0)` only when the player is not using an item (`hasItemInUse`).
@@ -1006,6 +1008,7 @@ impl Game {
             lod_ns: 0,
             lod_ticks: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
+            atmos: crate::atmos_client::AtmosClient::default(),
             last_world_render: None,
             deferred_hand: None,
             remote: None,
@@ -3668,6 +3671,16 @@ impl Game {
             crate::anim_lazy::use_gl_mask(self.particle_sprites);
         }
         pm.settings.camera = cam;
+        // ATM-2 (not vanilla): the atmosphere's particles ride with the frame's (nothing at all while it is idle, the default)
+        if self.atmos.active() {
+            if let Some(w) = self.world.as_ref() {
+                let this = &*self;
+                let light = |x: i32, y: i32, z: i32| this.light_color(x, y, z);
+                let frustum = crate::gfx_options::particle_culling().then(crate::frustum::Frustum::current);
+                pm.content = this.atmos.draw_list(partial, cam, w, &this.colors, &light, frustum.as_ref());
+                pm.content_atlas = this.atmos.atlas();
+            }
+        }
         if pm.sink.wants_view() {
             // the native Vulkan pass cannot read the GL state: it gets the world camera, the fog and the lightmap as the terrain does
             let (proj, model_view) = crate::cam_matrix::matrices();
@@ -5624,8 +5637,13 @@ impl Game {
             10
         };
         // the native Vulkan terrain's draw list (VK10; Rust-only, no lines while the GL renderer runs)
-        for (i, l) in crate::vk_backend::terrain_f3_lines().iter().enumerate() {
+        let vk_lines = crate::vk_backend::terrain_f3_lines();
+        for (i, l) in vk_lines.iter().enumerate() {
             gui::draw_string(ctx, l, 2, 116 + shift + 10 * i as i32, grey);
+        }
+        // ATM-2 (not vanilla): the atmosphere's line, only while it runs
+        if let Some(l) = crate::atmos_client::f3_line() {
+            gui::draw_string(ctx, &l, 2, 116 + shift + 10 * vk_lines.len() as i32, grey);
         }
     }
 

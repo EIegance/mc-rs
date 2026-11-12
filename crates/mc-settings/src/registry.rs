@@ -186,6 +186,8 @@ const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
+/// ATM-2: the biome atmosphere's particle quality (`auto` follows the graphics card until the micro-bench exists).
+const ATMOS_PARTICLES: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
@@ -282,6 +284,18 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
         .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
+    // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
+    tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)
+        .vk()
+        .env(&["MC_GFX_BIOME_ATMOSPHERE"])
+        .hint("A world's packs may bring drifting particles for their biomes, such as mist, spores or falling leaves; off draws none.")
+        .at(U::Graphics, "Atmosphere").cost(C::LowCost),
+    choice("atmos_particles", Particles, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
+        .vk()
+        .needs("biome_atmosphere")
+        .env(&["MC_GFX_ATMOS_PARTICLES"])
+        .hint("The most atmosphere particles alive at once; Auto picks by your graphics card.")
+        .at(U::Graphics, "Atmosphere").cost(C::MediumCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])

@@ -118,6 +118,8 @@
 //!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
 //! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y, and how far the void fog pulls the fog distance in (`depth_fog.rs`).
 //!   Applies at once.
+//! - `biome_atmosphere=on|off` (ATM-2, `atmos_client.rs`, default off) and `atmos_particles=auto|off|low|medium|high` (default auto): the particles
+//!   (and later the haze) the world's packs bring for a biome; Vulkan only. Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
 //!   (EXT-LIGHTOV, `light_overlay.rs`, default off): the light level overlay on the top faces of the blocks a mob could spawn on; the key
 //!   `key.lightoverlay` (F9) flips `light_overlay`. Applies at once.
@@ -306,6 +308,8 @@ pub struct GfxOptions {
     pub hud: crate::hud_fade::HudOptions,
     /// The `clouds_far*` keys (CLOUDS-FAR, not vanilla; `clouds_far.rs`): clouds past the render distance with a fade-out, off by default.
     pub clouds_far: crate::clouds_far::CloudsFar,
+    /// The `biome_atmosphere` / `atmos_particles` keys (ATM-2, not vanilla; `atmos_client.rs`): the biome atmosphere's particles, off by default.
+    pub atmos: crate::atmos_client::AtmosOptions,
     /// The `chunk_fade_*` keys (FADE-IN, not vanilla; `chunk_fade.rs`; only the Vulkan renderer's native terrain reads them): off by default.
     pub chunk_fade: crate::chunk_fade::FadeOptions,
     /// The `shine_*` keys (SHINE, not vanilla; `shine.rs`): emissive glow, coloured light and bloom, off by default.
@@ -383,6 +387,7 @@ impl Default for GfxOptions {
             light_overlay: crate::light_overlay::OverlayOptions::default(),
             hud: crate::hud_fade::HudOptions::default(),
             clouds_far: crate::clouds_far::CloudsFar::default(),
+            atmos: crate::atmos_client::AtmosOptions::default(),
             chunk_fade: crate::chunk_fade::FadeOptions::default(),
             shine: crate::shine::ShineOptions::default(),
         }
@@ -625,6 +630,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.light_overlay = crate::light_overlay::resolve(&value, warnings);
     o.hud = crate::hud_fade::resolve(&value, warnings);
     o.clouds_far = crate::clouds_far::resolve(&value, warnings);
+    o.atmos = crate::atmos_client::resolve(&value, warnings);
     o.chunk_fade = crate::chunk_fade::resolve(&value, warnings);
     o.shine = crate::shine::resolve(&value, warnings);
     o
@@ -1371,6 +1377,11 @@ pub fn cloud_height() -> f32 {
     f32::from(current().clouds_far.height)
 }
 
+/// The biome atmosphere's options now (ATM-2): the master switch and the particle quality (live).
+pub fn atmos() -> crate::atmos_client::AtmosOptions {
+    current().atmos
+}
+
 /// The HUD options now (HUD-FADE): the parts' opacity and the idle fade.
 pub fn hud() -> crate::hud_fade::HudOptions {
     current().hud
@@ -1552,6 +1563,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v.push("antialiasing".to_string());
     v.extend(crate::light_overlay::KEYS.iter().map(|k| k.to_string()));
+    v.extend(crate::atmos_client::KEYS.iter().map(|k| k.to_string()));
     v
 }
 
@@ -1695,6 +1707,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
     v.push(("antialiasing".into(), o.aa.key().into()));
     v.extend(crate::light_overlay::entries(&o.light_overlay));
+    v.extend(crate::atmos_client::entries(&o.atmos));
     v
 }
 
@@ -2953,10 +2966,11 @@ anisotropic=16
 anisotropic=4", &[]);
         assert_eq!((o.mip.levels, o.mip.anisotropic, w.len()), (0, 4, 1));
         // both keys are in the written file, in the launcher's place (the end, before the six keys of the light overlay)
-        let (e, tail) = (entries(&GfxOptions::default()), crate::light_overlay::KEYS.len());
+        let (e, tail) = (entries(&GfxOptions::default()), crate::light_overlay::KEYS.len() + crate::atmos_client::KEYS.len());
         assert_eq!(&e[e.len() - tail - 3..e.len() - tail], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string()), ("antialiasing".to_string(), "off".to_string())]);
         let order = file_order();
         assert_eq!(&order[order.len() - tail - 3..order.len() - tail], ["mipmap_levels", "anisotropic", "antialiasing"]);
-        assert_eq!(&order[order.len() - tail..], crate::light_overlay::KEYS);
+        assert_eq!(&order[order.len() - tail..order.len() - crate::atmos_client::KEYS.len()], crate::light_overlay::KEYS);
+        assert_eq!(&order[order.len() - crate::atmos_client::KEYS.len()..], crate::atmos_client::KEYS);
     }
 }

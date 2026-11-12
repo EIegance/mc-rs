@@ -985,6 +985,7 @@ impl Remote {
                         if session.is_complete() {
                             self.content_packs = session.packs();
                             crate::content_entities::set_packs(&self.content_packs);
+                            crate::atmos_client::set_packs(&self.content_packs);
                         }
                         self.content = Some(session);
                         send(self, replies);
@@ -999,6 +1000,7 @@ impl Remote {
                         if let Some(r) = ready {
                             self.content_packs = session.packs();
                             crate::content_entities::set_packs(&self.content_packs);
+                            crate::atmos_client::set_packs(&self.content_packs);
                             self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
                             send(self, vec![r]);
                         }
@@ -2093,6 +2095,8 @@ impl Remote {
             self.conn.send(&Disconnect { reason: JString::from("Quitting") });
             self.conn.finish();
             self.phase = Phase::Closed;
+            // (ATM-2: the world's atmosphere goes with it)
+            crate::atmos_client::set_packs(&[]);
         }
     }
 }

@@ -177,7 +177,7 @@ impl UiPage {
     /// The category headers of the page, in the order they are listed.
     pub const fn categories(self) -> &'static [&'static str] {
         match self {
-            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Distant Terrain", "Shine", "Details", "Fixes"],
+            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Atmosphere", "Distant Terrain", "Shine", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Resolution", "Particles", "Low-End", "Diagnostics"],
             UiPage::PerfAdvanced => &["Chunk Loading", "Culling", "Frame Rate", "Optimisations", "Vulkan Optimisations", "Render Paths"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],

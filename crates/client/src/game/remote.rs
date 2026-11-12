@@ -1876,6 +1876,8 @@ impl Game {
         if let Some(w) = self.world.as_mut() {
             crate::frame_log::span("t_part", || crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body));
         }
+        // ATM-2 (not vanilla): the biome atmosphere's tick, after the vanilla particles' (its own random stream; idle and cheap while the master is off)
+        self.atmos_tick();
         if super::trace_p86() {
             self.p86_trace_line();
         }
@@ -1883,6 +1885,28 @@ impl Game {
             self.flight_tick(ctx, playing, &keys);
         }
         self.remesh();
+    }
+
+    /// ATM-2 (not vanilla): one tick of the biome atmosphere's particles (`atmos_client.rs`). With `biome_atmosphere` off (the default) and nothing
+    /// left from an earlier run it is a single comparison.
+    fn atmos_tick(&mut self) {
+        let opts = crate::gfx_options::atmos();
+        if !opts.on && self.atmos.idle() {
+            return;
+        }
+        let native = crate::vk_backend::particles_native();
+        let entity_id = self.remote.as_ref().and_then(|r| r.net.login.as_ref()).map_or(0, |l| l.entity_id);
+        let mut at = std::mem::take(&mut self.atmos);
+        match self.world.as_ref() {
+            Some(w) => {
+                let this = &*self;
+                let light = |x: i32, y: i32, z: i32| this.light_color(x, y, z);
+                let input = crate::atmos_client::TickInput { world: w, cam: [this.pos.0, this.pos.1, this.pos.2], light: &light, entity_id };
+                crate::frame_log::span("t_atmos", || at.tick(opts, native, &input));
+            }
+            None => at.stop(),
+        }
+        self.atmos = at;
     }
 
     /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
