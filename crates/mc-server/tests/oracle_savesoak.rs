@@ -6,6 +6,7 @@
 
 #[allow(dead_code)]
 mod common;
+use common::Ticks;
 #[path = "common/cells.rs"]
 mod cells;
 mod stage;
