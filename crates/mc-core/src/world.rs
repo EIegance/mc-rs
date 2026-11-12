@@ -1907,7 +1907,7 @@ impl World {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Structures);
         let seed = source.seed;
         for f in source.structures.iter_mut() {
-            let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
+            let f = f.as_mut().expect("the structure feature");
             let mut ctx = crate::structure::StartContext { seed, biome_source: &mut source.generator.biome_source, world_random };
             f.generate(seed, cx, cz, &mut ctx);
         }
