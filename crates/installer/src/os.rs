@@ -232,7 +232,7 @@ fn run(mut c: Command) -> Result<String, String> {
 }
 
 fn powershell(script: &str) -> Command {
-    let mut c = Command::new("powershell");
+    let mut c = Command::new(mc_update::sysutil::powershell_exe());
     c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &ps_encode(script)]);
     c
 }
@@ -269,7 +269,7 @@ impl Os for WinOs {
 
     fn is_elevated(&self) -> bool {
         // (`fltmc` lists the filter drivers and needs an administrator)
-        let mut c = Command::new("fltmc");
+        let mut c = Command::new(mc_update::sysutil::system_tool("fltmc.exe"));
         hide(&mut c);
         c.output().map(|o| o.status.success()).unwrap_or(false)
     }
@@ -295,7 +295,7 @@ impl Os for WinOs {
 
     fn write_uninstall_entry(&self, scope: Scope, e: &UninstallEntry) -> Result<(), String> {
         for args in uninstall_reg_commands(scope, e) {
-            let mut c = Command::new("reg");
+            let mut c = Command::new(mc_update::sysutil::system_tool("reg.exe"));
             c.args(args);
             run(c)?;
         }
@@ -303,7 +303,7 @@ impl Os for WinOs {
     }
 
     fn remove_uninstall_entry(&self, scope: Scope) -> Result<(), String> {
-        let mut c = Command::new("reg");
+        let mut c = Command::new(mc_update::sysutil::system_tool("reg.exe"));
         c.args(["delete", &uninstall_key(scope), "/f"]);
         match run(c) {
             Ok(_) => Ok(()),
@@ -314,7 +314,7 @@ impl Os for WinOs {
     }
 
     fn allow_users_to_write(&self, dir: &Path) -> Result<(), String> {
-        let mut c = Command::new("icacls");
+        let mut c = Command::new(mc_update::sysutil::system_tool("icacls.exe"));
         c.arg(dir).args(["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
         run(c).map(|_| ())
     }
@@ -327,8 +327,8 @@ impl Os for WinOs {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let mut c = Command::new("cmd");
-            c.arg("/C").raw_arg(format!("ping -n 4 127.0.0.1 >nul & del /f /q \"{}\"", file.display()));
+            let mut c = Command::new(mc_update::sysutil::system_tool("cmd.exe"));
+            c.arg("/C").raw_arg(crate::uninstall_copy::delete_command(file));
             c.creation_flags(0x0800_0000);
             let _ = c.spawn();
         }
@@ -498,5 +498,28 @@ mod tests {
         assert_eq!(find("UninstallString")[7], r#""D:\Minecraft 1.6.4 RS\uninstall.exe""#);
         assert_eq!(find("EstimatedSize")[5], "REG_DWORD");
         assert!(cmds.iter().all(|c| c[0] == "add" && c.last().unwrap() == "/f"));
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    /// Update audit 2026-11-11 (findings 1-2): no tool of the setup (it runs elevated from Downloads / a temp copy) is started by a bare name, which
+    /// the exe's own folder would shadow.
+    #[test]
+    fn no_tool_is_started_by_a_bare_name() {
+        let src = include_str!("os.rs");
+        let prod = &src[..src.find("#[cfg(test)]").unwrap()];
+        for (i, l) in prod.lines().enumerate() {
+            assert!(!l.contains("Command::new(\""), "os.rs:{}: a bare tool name: {l}", i + 1);
+        }
+        assert!(prod.contains("sysutil::powershell_exe()") && prod.contains("sysutil::system_tool(\"reg.exe\")"));
+    }
+
+    #[test]
+    fn main_hardens_the_dll_search_before_anything_else() {
+        let main = include_str!("main.rs");
+        let body = &main[main.find("fn main()").unwrap()..];
+        let first = body.lines().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with("//") && !l.contains("fn main")).unwrap();
+        assert!(first.contains("harden_dll_search"), "{first}");
     }
 }

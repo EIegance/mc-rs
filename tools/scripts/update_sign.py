@@ -327,7 +327,29 @@ def suite_members(zip_path, top="MC-RS/"):
     return out
 
 
-def build_suite(out_dir, zip_path, version, commit, compat, seed, notes="", top="MC-RS/", created=None):
+SEQUENCE_FILE = "suite-sequence.txt"
+
+
+def next_sequence(state_dir, now=None):
+    """The manifest `sequence` of the next suite build: it only ever grows (update audit 2026-11-11, finding 4: an installed build refuses an older
+    signed manifest). max(unix time, last + 1), remembered in `state_dir/suite-sequence.txt` next to the signing key (not secret). If the file
+    cannot be written the time alone is returned (still growing unless the clock goes back)."""
+    now = int(time.time() if now is None else now)
+    p = Path(state_dir) / SEQUENCE_FILE
+    try:
+        last = int(p.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        last = 0
+    seq = max(now, last + 1)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{seq}\n", encoding="ascii")
+    except OSError:
+        pass
+    return seq
+
+
+def build_suite(out_dir, zip_path, version, commit, compat, seed, notes="", top="MC-RS/", created=None, sequence=None, setup_sha256=""):
     """Writes `out_dir/{manifest.json, manifest.sig, files/<sha256>}` for every suite file of the zip (the layout the Server Manager serves);
     returns (out_dir, manifest dict). The manifest is signed with `seed` (the owner's key; this function never prints or stores it)."""
     out_dir = Path(out_dir)
@@ -346,11 +368,15 @@ def build_suite(out_dir, zip_path, version, commit, compat, seed, notes="", top=
             entries.append({"path": rel, "size": len(data), "sha256": h})
     if not entries:
         raise SystemExit("REFUSED: the zip holds no suite files")
-    manifest = json.dumps({
+    fields = {
         "format": SUITE_FORMAT, "name": SUITE_NAME, "version": version, "commit": commit, "compat": compat,
         "created": created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sequence": int(time.time()) if sequence is None else int(sequence),
         "files": entries, "notes": notes,
-    }, indent=1, sort_keys=True).encode("utf-8")
+    }
+    if setup_sha256:
+        fields["setup_sha256"] = setup_sha256  # the web setup (/setup.exe): signed, so the host serves only a setup this manifest names
+    manifest = json.dumps(fields, indent=1, sort_keys=True).encode("utf-8")
     (tmp / "manifest.json").write_bytes(manifest)
     (tmp / "manifest.sig").write_bytes(sign(seed, manifest))
     if out_dir.exists():
@@ -382,7 +408,7 @@ def suite_dir_name(version, commit8):
     return f"suite-{version}-{commit8}"
 
 
-def package_suite(out_dir, zip_path, version, commit8, notes="", label="suite", key_file=None, pubkey_file=None):
+def package_suite(out_dir, zip_path, version, commit8, notes="", label="suite", key_file=None, pubkey_file=None, setup_exe=None):
     """The packagers' entry: out_dir/suite-<version>-<commit8>/ from the finished zip. Returns (path, problem) like [package_bundle]: no key on this
     PC -> (None, the same warning the .mcu path prints); the committed public key not this key's -> written anyway, with the problem text."""
     seed = load_seed(key_file)
@@ -399,7 +425,10 @@ def package_suite(out_dir, zip_path, version, commit8, notes="", label="suite", 
         problem = (f"WRONG PUBLIC KEY: {pk} is not the public key of this PC's signing key, so builds do not accept this suite. Put the output of "
                    "`python -I tools/scripts/update_sign.py pubkey` into that file, commit it and build again.")
         banner(label, problem)
-    out, m = build_suite(Path(out_dir) / suite_dir_name(version, commit8), zip_path, version, commit8, read_compat(), seed, notes)
+    setup_sha = hashlib.sha256(Path(setup_exe).read_bytes()).hexdigest() if setup_exe and Path(setup_exe).is_file() else ""
+    seq = next_sequence(Path(key_file).parent if key_file else key_path().parent)
+    out, m = build_suite(Path(out_dir) / suite_dir_name(version, commit8), zip_path, version, commit8, read_compat(), seed, notes,
+                         sequence=seq, setup_sha256=setup_sha)
     total = sum(e["size"] for e in m["files"])
     print(f"[{label}] {out} ({len(m['files'])} files, {total // (1 << 20)} MB, compat {m['compat']}): manifest.json + manifest.sig + files/<sha256>")
     return out, problem

@@ -13,7 +13,7 @@ pub enum Cli {
     /// INST-3: `--apply-self-update <install> <exe> <sha256>`, the helper copy that swaps the staged launcher in after the old one exited.
     SelfUpdate { install: PathBuf, rel: String, sha256: String, deelevate: bool },
     /// INST polish: `--elevated-update <install> <base>`, the update step of a Program Files install, started elevated by the normal launcher.
-    ElevatedUpdate { install: PathBuf, base: String },
+    ElevatedUpdate { install: PathBuf, base: String, approved: crate::elevated_update::Approved },
     /// A normal start.
     Normal,
 }
@@ -23,7 +23,8 @@ pub fn parse(args: &[String]) -> Cli {
     if let Some(i) = args.iter().position(|a| a == crate::elevated_update::FLAG) {
         // (both values or a normal start)
         if let [install, base] = &args[i + 1..].iter().take(2).collect::<Vec<_>>()[..] {
-            return Cli::ElevatedUpdate { install: PathBuf::from(install), base: (*base).clone() };
+            let approved = crate::elevated_update::parse_approved(args.get(i + 3..).unwrap_or(&[]));
+            return Cli::ElevatedUpdate { install: PathBuf::from(install), base: (*base).clone(), approved };
         }
         return Cli::Normal;
     }
@@ -64,7 +65,7 @@ pub fn startup() -> Option<i32> {
     match parse(&args) {
         Cli::Apply { staging, connect } => Some(swap::updater_main(&install, &staging, connect.as_deref(), key.as_ref(), true)),
         Cli::SelfUpdate { install: target, rel, sha256, deelevate } => Some(crate::self_update::helper_main(&target, &rel, &sha256, deelevate)),
-        Cli::ElevatedUpdate { install: target, base } => Some(crate::elevated_update::elevated_main(&target, &base)),
+        Cli::ElevatedUpdate { install: target, base, approved } => Some(crate::elevated_update::elevated_main(&target, &base, &approved)),
         Cli::Normal => {
             swap::cleanup_old(&install);
             crate::self_update::cleanup(&install);
@@ -116,8 +117,17 @@ mod tests {
     fn the_elevated_update_needs_the_folder_and_the_address() {
         assert_eq!(
             parse(&args(&["--elevated-update", "C:/Program Files/X", "http://minecraft.boak.website:25580"])),
-            Cli::ElevatedUpdate { install: PathBuf::from("C:/Program Files/X"), base: "http://minecraft.boak.website:25580".into() }
+            Cli::ElevatedUpdate { install: PathBuf::from("C:/Program Files/X"), base: "http://minecraft.boak.website:25580".into(), approved: Default::default() }
         );
+        assert_eq!(
+            parse(&args(&["--elevated-update", "C:/i", "http://h:1", "--allow-downgrade"])),
+            Cli::ElevatedUpdate { install: PathBuf::from("C:/i"), base: "http://h:1".into(), approved: crate::elevated_update::Approved { allow_downgrade: true, manifest_sha256: None } }
+        );
+        let h = "ab".repeat(32);
+        let Cli::ElevatedUpdate { approved, .. } = parse(&args(&["--elevated-update", "C:/i", "http://h:1", "--manifest", &h])) else { panic!() };
+        assert_eq!(approved.manifest_sha256.as_deref(), Some(h.as_str()));
+        let Cli::ElevatedUpdate { approved, .. } = parse(&args(&["--elevated-update", "C:/i", "http://h:1", "--manifest", "nothex"])) else { panic!() };
+        assert_eq!(approved, Default::default(), "a garbage hash is dropped, not trusted");
         assert_eq!(parse(&args(&["--elevated-update", "C:/i"])), Cli::Normal, "nothing is installed from a guess");
         assert_eq!(parse(&args(&["--elevated-update"])), Cli::Normal);
     }

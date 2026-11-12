@@ -12,6 +12,7 @@ mod os;
 mod payload;
 mod setup_ui;
 mod uninstall;
+mod uninstall_copy;
 mod uninstall_ui;
 
 use cli::Mode;
@@ -35,6 +36,8 @@ fn window(title: &str, size: [f32; 2], make: impl FnOnce(&egui::Context) -> Box<
 }
 
 fn main() -> eframe::Result {
+    // (an elevated setup runs from Downloads: no DLL from there or from the current folder at run time; update audit 2026-11-11)
+    mc_update::sysutil::harden_dll_search();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let os: SharedOs = Arc::new(os::WinOs);
     match cli::parse(&args) {
@@ -46,7 +49,7 @@ fn main() -> eframe::Result {
             let r = window(&format!("Uninstall {NAME}"), [620.0, 380.0], move |_| Box::new(uninstall_ui::UninstallApp::new(o, dir, None)));
             // (the temp copy deletes itself after it has exited)
             if let Some(exe) = exe {
-                if exe.parent().is_some_and(|p| p == std::env::temp_dir()) {
+                if uninstall_copy::is_copy(&exe) {
                     os.delete_file_later(&exe);
                 }
             }
@@ -74,9 +77,13 @@ fn uninstall_stage_one(os: SharedOs) -> eframe::Result {
                 Err(os::Elevate::Failed(e)) => error = Some(format!("Could not ask for administrator rights: {e}")),
             }
         } else {
-            let tmp = std::env::temp_dir().join(format!("mc-rs-uninstall-{}.exe", std::process::id()));
-            if std::fs::copy(&exe, &tmp).is_ok() && os.start(&tmp, &["--uninstall-run".to_string(), dir.to_string_lossy().into_owned()], &std::env::temp_dir()).is_ok() {
-                return Ok(());
+            // (an elevated uninstall copies into an admin-only folder, never the user's temp: update audit 2026-11-11)
+            let copy = uninstall_copy::make(&exe, os.is_elevated(), &uninstall_copy::windows_temp(), &std::env::temp_dir()).ok();
+            if let Some(tmp) = copy {
+                let cwd = tmp.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+                if os.start(&tmp, &["--uninstall-run".to_string(), dir.to_string_lossy().into_owned()], &cwd).is_ok() {
+                    return Ok(());
+                }
             }
             // (could not make the copy: the window runs here and cannot delete this file itself)
         }

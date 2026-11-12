@@ -9,6 +9,7 @@
 //! - [`proto`]: the pre-login download request on the game port (resumable by offset) and the client's download.
 //! - [`server`]: the server's side: the `updates/` folder, the newest signed bundle, the per-IP limits.
 //! - [`suite`], [`suite_update`]: INST-1, the signed manifest of the whole installed suite and the delta update from a host (`/files/<sha256>`).
+//! - [`sysutil`]: absolute paths of the system tools and the safe DLL search rule, for the elevated programs (update audit 2026-11-11).
 //! - [`swap`]: the file swap with rollback, and the updater's main (the launcher runs it with `--apply-update`).
 //!
 //! The one rule that makes all of this safe: **a bundle is accepted only if its manifest is signed by the owner's key** (the public key is
@@ -27,6 +28,7 @@ pub mod sha;
 pub mod suite;
 pub mod suite_update;
 pub mod swap;
+pub mod sysutil;
 
 /// The compatibility number of this build. **Bump it when a client must update to play on a server of this build** (a new block, a new or
 /// changed packet, a changed world format): a server announces its own number and a client whose number is lower is offered the update.

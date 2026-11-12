@@ -161,6 +161,31 @@ class SuiteTests(unittest.TestCase):
             (out / "manifest.json").write_bytes((out / "manifest.json").read_bytes().replace(b"0.7.0", b"9.9.9"))
             self.assertIn("signature", u.verify_suite(out, pub)[1])
 
+    def test_the_sequence_only_grows_and_the_setup_hash_is_signed(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self.assertEqual(u.next_sequence(d, now=1000), 1000)
+            self.assertEqual(u.next_sequence(d, now=1000), 1001, "same second: still bigger")
+            self.assertEqual(u.next_sequence(d, now=500), 1002, "a clock that went back never lowers it")
+            self.assertEqual(u.next_sequence(d, now=5000), 5000)
+            (d / u.SEQUENCE_FILE).write_text("garbage", encoding="ascii")
+            self.assertEqual(u.next_sequence(d, now=7), 7, "a broken state file restarts from the clock")
+            key = d / "k" / "update-signing.key"
+            pub = u.keygen(key)
+            (d / "pub.txt").write_text(pub.hex(), encoding="ascii")
+            z = self.fake_zip(d)
+            setup = d / "mc-installer.exe"
+            setup.write_bytes(b"MZ web setup")
+            out1, problem = u.package_suite(d / "dist", z, "0.7.0", "abcd1234", label="t", key_file=key, pubkey_file=d / "pub.txt", setup_exe=setup)
+            self.assertIsNone(problem)
+            m1, why = u.verify_suite(out1, pub)
+            self.assertIsNone(why)
+            self.assertEqual(m1["setup_sha256"], __import__("hashlib").sha256(b"MZ web setup").hexdigest())
+            out2, _ = u.package_suite(d / "dist2", z, "0.7.1", "abcd1235", label="t", key_file=key, pubkey_file=d / "pub.txt")
+            m2, _ = u.verify_suite(out2, pub)
+            self.assertGreater(m2["sequence"], m1["sequence"], "each build gets a bigger sequence")
+            self.assertNotIn("setup_sha256", m2, "no setup given: none named")
+
     def test_no_key_skips_with_the_same_warning_and_a_wrong_public_key_is_flagged(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
