@@ -34,11 +34,11 @@ fn canyons(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(0.7);
     b.height_variation = Some(0.04);
     blend(&mut b, 40);
-    let mut gullies = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 110.0, octaves: 3, amplitude: -9.0, warp: 30.0 }, "Erosion gullies");
+    let mut gullies = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 110.0, octaves: 3, amplitude: -13.0, warp: 30.0 }, "Erosion gullies");
     gullies.salt = Some(91);
     let mut ledges = layer(LayerKind::Terraces(Terraces { step: 5.0, smoothness: 0.75 }), "Ledges");
     ledges.masks = vec![LayerMask::Slope { min: 0.0, max: 0.6, fade: 0.2 }];
-    b.layers = vec![layer(LayerKind::Cliffs(Cliffs { scale: 200.0, height: 9.0, threshold: 0.45, sharpness: 0.8 }), "Scarps"), gullies, ledges];
+    b.layers = vec![layer(LayerKind::Cliffs(Cliffs { scale: 200.0, height: 14.0, threshold: 0.45, sharpness: 0.85 }), "Scarps"), gullies, ledges];
     // the bands: sandstone with thin orange and yellow seams, leaning a little
     let mut strata = Strata::new(vec![
         StrataBand::new(24, 0, 5),
@@ -50,13 +50,13 @@ fn canyons(g: &mut GenConfig, ids: &mut Ids) -> i32 {
         StrataBand::new(24, 0, 3),
         StrataBand::new(159, 12, 1),
     ]);
-    strata.min_y = Some(sea - 6);
+    strata.min_y = Some(sea - 20);
     strata.tilt = 2.0;
     strata.wobble = Some(NoiseTerm::new(80.0, 2.5, 2));
     b.strata = vec![strata];
     // the faces: bare sandstone where steep, bare stone deep in the gorges, a gravel bed under the river
     let mut face = SurfaceRule::new(24, 24);
-    face.min_slope = Some(0.8);
+    face.min_slope = Some(0.5);
     let mut gorge = SurfaceRule::new(1, 1);
     gorge.min_slope = Some(2.4);
     let mut bed = SurfaceRule::new(13, 13);
@@ -81,19 +81,19 @@ fn atoll(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(-0.3);
     b.height_variation = Some(0.02);
     blend(&mut b, 40);
-    // the ring: a sand rim 2 to 4 blocks over the sea 25 to 65 blocks in from the edge of the cell (the cell's own ground is about 7 below the
-    // sea), the lagoon floor 6 to 7 below the sea inside
+    // the ring: a thin sand rim 2 to 3 blocks over the sea 15 to 50 blocks in from the edge of the cell (the cell's own ground is about 7 below
+    // the sea), the lagoon floor 6 to 8 below the sea inside, islets only in the lagoon
     let mut ring = layer(
         LayerKind::Curve {
             input: CurveSource::Interior { cap: 160.0 },
-            points: pts(&[(0.0, -5.0), (14.0, 0.0), (28.0, 7.0), (40.0, 10.0), (54.0, 9.0), (66.0, 4.0), (84.0, -2.0), (110.0, -6.0), (160.0, -7.0)]),
+            points: pts(&[(0.0, -6.0), (10.0, -1.0), (18.0, 6.0), (28.0, 9.0), (38.0, 8.0), (48.0, 2.0), (60.0, -4.0), (90.0, -7.0), (160.0, -8.0)]),
             smooth: true,
         },
         "Reef ring",
     );
     ring.salt = Some(92);
     let mut bars = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 36.0, octaves: 2, amplitude: 3.0, warp: 12.0 }, "Sandbars and islets");
-    bars.masks = vec![LayerMask::Interior { start: 12.0, full: 30.0 }];
+    bars.masks = vec![LayerMask::Interior { start: 50.0, full: 70.0 }];
     bars.salt = Some(93);
     b.layers = vec![ring, bars];
     // the floors: clay patches in the lagoon, gravel down the drop-off, sand elsewhere
@@ -128,13 +128,13 @@ fn lochs(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     let sea = g.terrain.sea_level;
     let mut b = biome(id, "highland_lochs", "Highland Lochs", BiomeKind::Taiga, 0.25, 0.8, 2, 3, 0x7FAE6B, 0x5E9E4A);
     b.colors.water = 0x2F5F8F;
-    b.base_height = Some(0.3);
+    b.base_height = Some(0.34);
     b.height_variation = Some(0.12);
     blend(&mut b, 32);
     let mut hummocks = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 110.0, octaves: 3, amplitude: 7.0, warp: 26.0 }, "Hummocks");
     hummocks.salt = Some(94);
     let mut basins = layer(
-        LayerKind::Curve { input: CurveSource::Noise { scale: 170.0, octaves: 2, warp: 45.0 }, points: pts(&[(-1.0, -20.0), (-0.55, -15.0), (-0.3, -4.0), (-0.12, 0.5), (0.0, 1.0), (1.0, 2.0)]), smooth: true },
+        LayerKind::Curve { input: CurveSource::Noise { scale: 260.0, octaves: 2, warp: 60.0 }, points: pts(&[(-1.0, -28.0), (-0.5, -22.0), (-0.25, -8.0), (-0.1, 0.5), (0.0, 1.0), (1.0, 2.0)]), smooth: true },
         "Loch basins",
     );
     basins.salt = Some(95);
