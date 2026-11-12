@@ -173,6 +173,18 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("echoing-chasms", "Echoing Chasms"),
     ("wonders-plus", "Wonders+"),
     ("wonders-plus-tall", "Wonders+ (tall)"),
+    // WG-PRESETS-C (PRESETS-3)
+    ("jagged-peaks", "Jagged Peaks"),
+    ("jagged-peaks-tall", "Jagged Peaks (tall)"),
+    ("stony-peaks", "Stony Peaks"),
+    ("stony-peaks-tall", "Stony Peaks (tall)"),
+    ("peaks-and-valleys", "Peaks and Valleys"),
+    ("peaks-and-valleys-tall", "Peaks and Valleys (tall)"),
+    ("new-lands", "New Lands"),
+    ("winding-caverns", "Winding Caverns"),
+    ("cheese-hollows", "Cheese Hollows"),
+    ("underground-rivers", "Underground Rivers"),
+    ("cathedral-halls", "Cathedral Halls"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
