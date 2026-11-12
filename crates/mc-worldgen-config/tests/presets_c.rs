@@ -177,7 +177,7 @@ fn the_noise_warp_is_absent_at_zero_and_round_trips() {
     assert_eq!(serde_json::from_str::<TerrainLayer>(&jw).unwrap(), warped);
     assert_eq!(serde_json::from_str::<TerrainLayer>(&jp).unwrap(), plain);
     // the compiled node carries the parameter only when set, and a graph with it converts back to a warped layer
-    let (gp, gw) = (compile_terrain(&[plain.clone()]).unwrap().graph, compile_terrain(&[warped.clone()]).unwrap().graph);
+    let (gp, gw) = (compile_terrain(std::slice::from_ref(&plain)).unwrap().graph, compile_terrain(std::slice::from_ref(&warped)).unwrap().graph);
     let node = |g: &Graph| g.nodes.iter().find(|n| n.kind == NodeKind::Noise).unwrap().clone();
     assert!(node(&gp).opt("warp").is_none() && node(&gw).opt("warp") == Some(40.0));
     assert_ne!(gp.semantic_key(), gw.semantic_key());
@@ -185,13 +185,12 @@ fn the_noise_warp_is_absent_at_zero_and_round_trips() {
     assert!(matches!(back[0].kind, LayerKind::Noise { warp: 40.0, .. }), "{back:?}");
     // the curve source too
     let curve = TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: 400.0, octaves: 2, warp: 120.0 }, points: vec![CurvePoint { at: -1.0, offset: -30.0 }, CurvePoint { at: 1.0, offset: 0.0 }], smooth: true });
-    let gc = compile_terrain(&[curve.clone()]).unwrap().graph;
+    let gc = compile_terrain(std::slice::from_ref(&curve)).unwrap().graph;
     assert_eq!(node(&gc).opt("warp"), Some(120.0));
     assert_eq!(layers_from_graph(&gc)[0].kind, curve.kind);
     // out of range is refused
     let mut b = BandBiome::frozen_peaks();
     b.layers = vec![TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 160.0, octaves: 2, amplitude: 10.0, warp: 300.0 })];
-    let mut cfg = GenConfig::default();
-    cfg.band_biomes = vec![b];
+    let cfg = GenConfig { band_biomes: vec![b], ..GenConfig::default() };
     assert!(validate(&cfg).iter().any(|i| i.path.contains("warp")), "{:?}", validate(&cfg));
 }
