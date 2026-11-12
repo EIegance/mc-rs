@@ -153,6 +153,7 @@ impl World {
         }
         self.chunks.remove(&(cx, cz));
         self.bp_observer_chunks.remove(&(cx, cz));
+        self.vox_poi_forget_chunk(cx, cz);
         self.light_marks_drop(cx, cz);
         if let Some(p) = self.chunk_list.iter().position(|&c| c == (cx, cz)) {
             self.chunk_list.remove(p);

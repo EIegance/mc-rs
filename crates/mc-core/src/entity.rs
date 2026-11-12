@@ -1498,6 +1498,9 @@ pub enum Goal {
     IronGolemLook { villager: Option<u64>, countdown: i32 },
     /// `FormCaravanGoal(villager, speed)`.
     FormCaravan { speed: f64, target: Option<u64>, countdown: i32 },
+    /// VOX (the villager overhaul): the day's schedule goal (work, gather, meal, sleep; `world/vox/schedule.rs`): the phase, the block it is about, the cell
+    /// it walks to, the path timer, the crop a farmer goes to, the ticks it has run.
+    VoxSchedule { phase: u8, target: (i32, i32, i32), goto: (i32, i32, i32), repath: i32, crop: Option<(i32, i32, i32)>, task: i32 },
     /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
     /// the entity looked at and the look timer.
     LookAtEntity { class: LookClass, range: f32, chance: f32, controls: i32, target: Option<u64>, look_time: i32 },
@@ -1544,6 +1547,7 @@ impl Goal {
                 | Goal::MoveTowardsTarget { .. }
                 | Goal::IronGolemLook { .. }
                 | Goal::FormCaravan { .. }
+                | Goal::VoxSchedule { .. }
                 | Goal::LookAtEntity { .. }
         )
     }
@@ -1571,6 +1575,7 @@ impl Goal {
             Goal::RestrictOpenDoor { .. } | Goal::LongDoorInteract { .. } => 0,
             Goal::VillagerMating { .. } | Goal::FollowGolem { .. } | Goal::IronGolemLook { .. } => 3,
             Goal::MoveTowardsTarget { .. } => 1,
+            Goal::VoxSchedule { .. } => 3,
             Goal::LookAtEntity { controls, .. } => *controls,
         }
     }

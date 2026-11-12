@@ -6,9 +6,24 @@ pub mod config;
 pub mod types;
 
 pub use config::{VoxConfig, VoxParts};
-pub use types::{Kingdom, KingdomId, Need, NeedReport, NeedState, Prof, VoxOffer, VoxVillage, VoxVillager};
+pub use types::{Mourning, Kingdom, KingdomId, Need, NeedReport, NeedState, Prof, VoxOffer, VoxVillage, VoxVillager};
 
 use std::sync::Arc;
+
+/// One point of interest the index lists: a bed head, a bell or a workstation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Poi {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub id: u16,
+}
+
+/// The POI index (plan section 3): per-chunk lists, built lazily on the first query, kept up to date by the block-change hook, never saved.
+#[derive(Clone, Debug, Default)]
+pub struct PoiIndex {
+    pub chunks: std::collections::HashMap<(i32, i32), Vec<Poi>>,
+}
 
 /// The world's VOX runtime (`World.vox`): the parameters and the villages' VOX records. `None` on the world is vanilla.
 #[derive(Clone, Debug)]
@@ -16,11 +31,37 @@ pub struct VoxWorld {
     pub cfg: Arc<VoxConfig>,
     pub villages: Vec<VoxVillage>,
     pub kingdoms: Vec<Kingdom>,
+    /// The POI index (runtime).
+    pub poi: PoiIndex,
+    /// The last `Vox` of each villager the AI ran (by network id), so a death can hand it to the zombie villager it becomes (runtime).
+    pub snap: std::collections::HashMap<i32, Arc<VoxVillager>>,
+    /// The `Vox` of a villager that just died (network id, state, village record index): the zombie that replaces it takes it.
+    pub dead: Option<(i32, Arc<VoxVillager>)>,
+    /// The world day last seen, and the day a time jump over a night was seen on (sleeping through the night counts as slept).
+    pub last_day_time: i64,
+    pub skipped_night_day: i64,
+    /// The next village-level pass (world time), and the day of the last daily pass.
+    pub next_pass: i64,
+    pub last_pass_day: i64,
+    /// The chest found near a bell (by bell position): (day looked, chest).
+    pub chests: std::collections::HashMap<[i32; 3], (i64, Option<[i32; 3]>)>,
 }
 
 impl VoxWorld {
     pub fn new(cfg: Arc<VoxConfig>) -> Self {
-        VoxWorld { cfg, villages: Vec::new(), kingdoms: Vec::new() }
+        VoxWorld {
+            cfg,
+            villages: Vec::new(),
+            kingdoms: Vec::new(),
+            poi: PoiIndex::default(),
+            snap: Default::default(),
+            dead: None,
+            last_day_time: 0,
+            skipped_night_day: -1,
+            next_pass: 0,
+            last_pass_day: -1,
+            chests: Default::default(),
+        }
     }
 }
 

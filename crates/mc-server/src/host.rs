@@ -634,6 +634,7 @@ impl Host {
         }
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
         server.set_villager_overhaul(cfg.villagers.clone());
+        load_vox_villages(&mut server.world, &dir);
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -860,6 +861,7 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
         server.with_end(|w| w.autosave_chunks());
     }
     save_villages(server, dir);
+    save_vox_villages(server, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
     save_structures(server, dir);
@@ -916,6 +918,49 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     match result {
         Ok(()) => server.world.villages.dirty = false,
         Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone.
+fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
+    let Some(root) = server.world.vox_villages_nbt() else { return };
+    let path = dir.join("data").join("mcrs_villages.dat");
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(old) = mc_core::nbt::read_compressed(&bytes) {
+            if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
+                return;
+            }
+        }
+    }
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving mcrs_villages.dat failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("mcrs_villages.dat.tmp");
+    if let Err(e) = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, &path)) {
+        eprintln!("Saving mcrs_villages.dat failed: {e}");
+    }
+}
+
+/// VOX: loads `data/mcrs_villages.dat` (nothing when the extension is off or the file is missing).
+fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
+    if world.vox.is_none() {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("mcrs_villages.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if !world.vox_villages_load(&root.compound) {
+                    eprintln!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
+                }
+            }
+            Err(e) => eprintln!("Failed to load mcrs_villages.dat: {e:?}"),
+        }
     }
 }
 

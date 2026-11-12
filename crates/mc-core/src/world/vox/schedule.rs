@@ -1,0 +1,346 @@
+//! VOX schedule goals (plan 1.2): the one goal `Goal::VoxSchedule` walks a villager to where its day says it should be (work at the claimed
+//! workstation, gather at the bell, the evening meal, sleep at the claimed bed) and runs what it does there: the flags the dawn job reads, the farmer's
+//! harvest, sharing, breeding. Priority 2 of the villager's goals (in front of the vanilla stay-indoors, which a bedless villager still runs).
+
+use super::rules::{self, Activity};
+use super::*;
+use crate::entity::Goal;
+use crate::math_helper::floor_d;
+use crate::vox_ext::types::flag;
+use std::sync::Arc;
+use super::super::ai::{LookControl, Navigation};
+
+pub const PHASE_NONE: u8 = 0;
+pub const PHASE_WORK: u8 = 1;
+pub const PHASE_GATHER: u8 = 2;
+pub const PHASE_MEAL: u8 = 3;
+pub const PHASE_SLEEP: u8 = 4;
+/// Walking to a provisional job claim.
+pub const PHASE_CLAIM: u8 = 5;
+
+pub(super) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
+    let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// The state of a villager that VOX changes (a copy-on-write of the shared record).
+pub(super) fn vox_mut(ax: &mut AnimalCtx) -> &mut VoxVillager {
+    Arc::make_mut(ax.vil.vox.as_mut().expect("a VOX villager"))
+}
+
+impl World {
+    /// Gives a villager the VOX goal when it lacks it (a villager made before the switch, or loaded from a save).
+    pub(super) fn vox_ensure_goal(&self, g: &mut crate::entity::GoalSelector) {
+        if g.goals.iter().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
+            return;
+        }
+        // appended: the indices of the goals that run stay valid; the priority puts it above the vanilla stay-indoors (2 is shared: the earlier
+        // listed goal wins a tie, so 1 would beat the flight from zombies; keep 2 and let the guard below decide)
+        g.goals.push((2, Goal::VoxSchedule { phase: PHASE_NONE, target: (0, 0, 0), goto: (0, 0, 0), repath: 0, crop: None, task: 0 }));
+    }
+
+    /// What the villager should be doing now and where: (phase, block).
+    fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx) -> (u8, (i32, i32, i32)) {
+        let none = (PHASE_NONE, (0, 0, 0));
+        let Some(vox) = self.vox.as_ref() else { return none };
+        let cfg = vox.cfg.clone();
+        let Some(v) = ax.vil.vox.as_deref() else { return none };
+        if ax.vil.customer.is_some() || ax.age < 0 || v.prof == Prof::Guard {
+            return none;
+        }
+        let tod = (self.day_time % 24000) as i32;
+        let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
+        let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
+            if let Some(b) = v.bell {
+                return Some(pos(b));
+            }
+            (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
+        };
+        let _ = e;
+        match rules::activity(&cfg, tod) {
+            Activity::Wander => none,
+            Activity::Sleep => v.bed.map_or(none, |b| (PHASE_SLEEP, pos(b))),
+            Activity::Meal => meet(ax).map_or(none, |m| (PHASE_MEAL, m)),
+            Activity::Gather => meet(ax).map_or(none, |m| (PHASE_GATHER, m)),
+            Activity::Work => match (v.prof, v.job) {
+                (Prof::Nitwit, _) | (_, None) => none,
+                (Prof::Unemployed, Some(j)) => (PHASE_CLAIM, pos(j)),
+                (_, Some(j)) => (PHASE_WORK, pos(j)),
+            },
+        }
+    }
+
+    /// A standable cell beside a solid block (the villager walks there, not into the block).
+    fn vox_approach(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for dy in [0, -1, 1] {
+                let (x, y, z) = (p.0 + dx, p.1 + dy, p.2 + dz);
+                let (below, feet, head) = (self.vox_block(x, y - 1, z), self.vox_block(x, y, z), self.vox_block(x, y + 1, z));
+                if below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && feet == 0 && head == 0 {
+                    return (x, y, z);
+                }
+            }
+        }
+        p
+    }
+
+    pub(super) fn vox_goal_can_start(&mut self, e: &EntityBase, goal: &mut Goal, ax: &AnimalCtx) -> bool {
+        if self.vox.is_none() {
+            return false;
+        }
+        let (p, t) = self.vox_pick(e, ax);
+        if p == PHASE_NONE {
+            return false;
+        }
+        let goto = if p == PHASE_GATHER || p == PHASE_MEAL { t } else { self.vox_approach(t) };
+        if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
+            (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
+        }
+        true
+    }
+
+    pub(super) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
+        let Goal::VoxSchedule { phase, target, .. } = goal else { return false };
+        if self.vox.is_none() {
+            return false;
+        }
+        let (p, t) = self.vox_pick(e, ax);
+        p == *phase && t == *target
+    }
+
+    pub(super) fn vox_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation) {
+        if let Goal::VoxSchedule { phase, crop, .. } = goal {
+            *phase = PHASE_NONE;
+            *crop = None;
+        }
+        nav.path = None;
+    }
+
+    pub(super) fn vox_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {
+        let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
+        *task += 1;
+        let (tx, ty, tz) = *target;
+        let reach = match *phase {
+            PHASE_SLEEP => 3.0,
+            PHASE_WORK => 4.0,
+            PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
+            _ => 5.0,
+        };
+        let near = dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach;
+        if !near {
+            *repath -= 1;
+            if *repath <= 0 || nav.is_done() {
+                *repath = 40;
+                let (gx, gy, gz) = *goto;
+                self.nav_move_to(e, l, nav, gx as f64 + 0.5, gy as f64, gz as f64 + 0.5, 0.6, ax.safe_fall);
+            }
+            return;
+        }
+        look.look_at(tx as f64 + 0.5, ty as f64 + 0.5, tz as f64 + 0.5, 10.0, 30.0);
+        let tod = (self.day_time % 24000) as i32;
+        let day = self.day_time / 24000;
+        match *phase {
+            PHASE_SLEEP => {
+                nav.path = None;
+                if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
+                    vox_mut(ax).flags |= flag::SLEPT;
+                }
+            }
+            PHASE_CLAIM => {
+                nav.path = None;
+                self.vox_finalize_job(ax, (tx, ty, tz), day);
+            }
+            PHASE_WORK => {
+                if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::WORKED == 0) {
+                    vox_mut(ax).flags |= flag::WORKED;
+                }
+                let prof = ax.vil.vox.as_ref().map_or(Prof::Unemployed, |v| v.prof);
+                if prof == Prof::Farmer {
+                    self.vox_farm_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, *task);
+                } else if *task % 100 == 0 {
+                    self.vox_produce(&cfg, ax, day);
+                }
+            }
+            PHASE_GATHER | PHASE_MEAL => {
+                if *task % 20 == 0 {
+                    let met = self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0).len() as i32;
+                    if met >= cfg.needs_social_villagers && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::MET == 0) {
+                        vox_mut(ax).flags |= flag::MET;
+                    }
+                }
+                if *task % 40 == 0 {
+                    if *phase == PHASE_MEAL || tod >= cfg.schedule_meal_start {
+                        self.vox_meal(&cfg, e, ax, (tx, ty, tz), day);
+                    } else {
+                        self.vox_deposit(&cfg, ax, (tx, ty, tz));
+                    }
+                }
+                if *task % 100 == 50 {
+                    self.vox_share(&cfg, e, ax);
+                    self.vox_try_breed(&cfg, e, l, ax, day);
+                }
+                // loiter around the bell
+                if nav.is_done() && l.random.next_int_bounded(20) == 0 {
+                    if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
+                        self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.5, ax.safe_fall);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A provisional claim becomes the profession once the villager stands at the workstation (plan 1.1).
+    fn vox_finalize_job(&mut self, ax: &mut AnimalCtx, job: (i32, i32, i32), day: i64) {
+        let id = self.vox_block(job.0, job.1, job.2);
+        let Some(p) = (id >= 0).then(|| Prof::for_workstation(id)).flatten() else { return };
+        let ledger = (p == Prof::Consul).then_some(BlockPos { x: job.0, y: job.1, z: job.2 });
+        let v = vox_mut(ax);
+        if v.prof != Prof::Unemployed || v.job != Some([job.0, job.1, job.2]) {
+            return;
+        }
+        v.prof = p;
+        v.cycle = -1;
+        let _ = day;
+        if let Some(pos) = ledger {
+            let at = (job.0, job.1, job.2);
+            self.vox_set_ledger(at, pos);
+        }
+    }
+
+    /// The farmer's work (plan 1.12): harvest a ripe crop within the large box of the composter and replant it from the inventory.
+    fn vox_farm_tick(&mut self, cfg: &VoxConfig, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: (i32, i32, i32), crop: &mut Option<(i32, i32, i32)>, task: i32) {
+        if let Some((cx, cy, cz)) = *crop {
+            if dist2(e, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5) <= 6.25 {
+                *crop = None;
+                let id = self.vox_block(cx, cy, cz);
+                if matches!(id, 59 | 141 | 142) && self.get_block_metadata(cx, cy, cz) >= 7 {
+                    self.set_block_with_metadata(cx, cy, cz, 0, 0, 3);
+                    let (seed, item) = match id {
+                        59 => (295, 296),
+                        141 => (391, 391),
+                        _ => (392, 392),
+                    };
+                    let n = 1 + l.random.next_int_bounded(2);
+                    let extra = if id == 59 { l.random.next_int_bounded(3) } else { l.random.next_int_bounded(3) };
+                    let v = vox_mut(ax);
+                    add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
+                    if id == 59 {
+                        add_item(cfg, &mut v.inventory, ItemStack::new(295, extra, 0));
+                    }
+                    // replant from the inventory
+                    if take_item(&mut v.inventory, seed, 1) {
+                        self.set_block_with_metadata(cx, cy, cz, id, 0, 3);
+                    }
+                }
+            } else if nav.is_done() {
+                self.nav_move_to(e, l, nav, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5, 0.6, ax.safe_fall);
+            }
+            return;
+        }
+        if task % 20 != 0 {
+            return;
+        }
+        let r = cfg.role_large_radius;
+        for _ in 0..24 {
+            let x = job.0 + l.random.next_int_bounded(2 * r + 1) - r;
+            let z = job.2 + l.random.next_int_bounded(2 * r + 1) - r;
+            let y = job.1 + l.random.next_int_bounded(3) - 1;
+            let id = self.vox_block(x, y, z);
+            if matches!(id, 59 | 141 | 142) && self.get_block_metadata(x, y, z) >= 7 {
+                *crop = Some((x, y, z));
+                break;
+            }
+        }
+    }
+
+    /// Daily production of the food roles (plan 1.12 with round 17): a fisherman whose water exists brings fish, a butcher's pen is handled at dawn.
+    fn vox_produce(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, day: i64) {
+        let Some(v) = ax.vil.vox.as_deref() else { return };
+        if v.work_day == day || v.prof != Prof::Fisherman || v.flags & flag::WORKED == 0 {
+            return;
+        }
+        // only with the basic role met at the last dawn
+        if !v.report.iter().any(|r| r.need == Need::RoleBasic && r.state == NeedState::Met) {
+            return;
+        }
+        let v = vox_mut(ax);
+        v.work_day = day;
+        add_item(cfg, &mut v.inventory, ItemStack::new(350, 3, 0));
+    }
+
+    /// Villagers within a box (not the one that asks: it is out of the map while it ticks).
+    pub(super) fn vox_villagers_near(&self, x: f64, y: f64, z: f64, rh: f64, rv: f64) -> Vec<u64> {
+        let b = Aabb::new(x - rh, y - rv, z - rh, x + rh, y + rv, z + rh);
+        self.entities_in_box_of_by(None, &b, section_class::MOB, |e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager))
+    }
+
+    pub(super) fn vox_cell_of(e: &EntityBase) -> (i32, i32, i32) {
+        (floor_d(e.x), floor_d(e.y), floor_d(e.z))
+    }
+}
+
+/// Puts a stack into an 8-slot inventory (stacks of 64); returns what did not fit.
+pub fn add_item(cfg: &VoxConfig, inv: &mut Vec<ItemStack>, mut s: ItemStack) -> i32 {
+    for slot in inv.iter_mut() {
+        if s.size <= 0 {
+            break;
+        }
+        if slot.id == s.id && slot.metadata == s.metadata && slot.size < 64 {
+            let n = (64 - slot.size).min(s.size);
+            slot.size += n;
+            s.size -= n;
+        }
+    }
+    while s.size > 0 && (inv.len() as i32) < cfg.food_inventory_slots {
+        let n = s.size.min(64);
+        inv.push(ItemStack::new(s.id, n, s.metadata));
+        s.size -= n;
+    }
+    s.size.max(0)
+}
+
+/// Takes `n` of an item out of the inventory; false (and nothing taken) when there is not enough.
+pub fn take_item(inv: &mut Vec<ItemStack>, id: i32, n: i32) -> bool {
+    if inv.iter().filter(|s| s.id == id).map(|s| s.size).sum::<i32>() < n {
+        return false;
+    }
+    let mut left = n;
+    for s in inv.iter_mut().filter(|s| s.id == id) {
+        let k = left.min(s.size);
+        s.size -= k;
+        left -= k;
+    }
+    inv.retain(|s| s.size > 0);
+    true
+}
+
+/// The count of an item in the inventory.
+pub fn count_item(inv: &[ItemStack], id: i32) -> i32 {
+    inv.iter().filter(|s| s.id == id).map(|s| s.size).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inventory_stacks_and_overflows() {
+        let cfg = VoxConfig::default();
+        let mut inv = Vec::new();
+        assert_eq!(add_item(&cfg, &mut inv, ItemStack::new(297, 70, 0)), 0);
+        assert_eq!(inv.len(), 2);
+        assert_eq!(count_item(&inv, 297), 70);
+        assert!(take_item(&mut inv, 297, 66));
+        assert_eq!(count_item(&inv, 297), 4);
+        assert!(!take_item(&mut inv, 297, 5));
+        assert_eq!(count_item(&inv, 297), 4);
+        // a full inventory of different items keeps the rest out
+        let mut full = Vec::new();
+        for i in 0..cfg.food_inventory_slots {
+            full.push(ItemStack::new(1000 + i, 1, 0));
+        }
+        assert_eq!(add_item(&cfg, &mut full, ItemStack::new(297, 3, 0)), 3);
+    }
+}

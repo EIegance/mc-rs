@@ -259,10 +259,35 @@ pub struct VoxVillager {
     /// The last needs report as bits (bit n: need n met).
     pub need_bits: i32,
     pub guard: Option<VoxGuardState>,
+    /// The day number of the last dawn evaluation (-1: none).
+    pub eval_day: i64,
+    /// The world time a provisional job claim was made.
+    pub claim_time: i64,
+    /// The bell it meets at (a cache the claim pass refreshes).
+    pub bell: Option<[i32; 3]>,
+    /// The UUID of the villager a zombie villager was (a cure removes that mourning entry); (0, 0) otherwise.
+    pub origin_uuid: (i64, i64),
+    /// The flags of the day before (a flag set on either of the last two days counts, balance review 5).
+    pub flags_prev: i32,
+    /// The latest needs report (the Needs message and the Ledger list read it; not saved, rebuilt at dawn).
+    pub report: Vec<NeedReport>,
+    /// The day the evening meal was eaten, and the food points eaten that evening.
+    pub meal_day: i64,
+    pub meal_points: i32,
+    /// The day of its last breeding (a villager breeds at most once a day).
+    pub bred_day: i64,
+    /// The day it last produced (a fisherman's catch).
+    pub work_day: i64,
 }
 
 impl VoxVillager {
     /// The state of a villager seen for the first time under VOX (plan 1.13): unemployed, level 1, of the given 1.6.4 family.
+    /// Whether a villager of this family may claim the workstation of `p` (a family of -1: born or spawned under VOX, no limit; the Consul's
+    /// Ledger is any unemployed villager's).
+    pub fn allows(&self, p: Prof) -> bool {
+        self.family < 0 || p == Prof::Consul || p.family() == self.family
+    }
+
     pub fn fresh(family: i32) -> Self {
         VoxVillager {
             version: 1,
@@ -280,6 +305,16 @@ impl VoxVillager {
             offers: Vec::new(),
             need_bits: 0,
             guard: None,
+            eval_day: -1,
+            claim_time: 0,
+            bell: None,
+            origin_uuid: (0, 0),
+            flags_prev: 0,
+            report: Vec::new(),
+            meal_day: -1,
+            meal_points: 0,
+            bred_day: -1,
+            work_day: -1,
         }
     }
 }
@@ -313,6 +348,12 @@ pub struct VoxVillage {
     pub members: Vec<String>,
     /// The Ledger block of the village, when it has a valid one; without it everyone is a stranger.
     pub ledger: Option<BlockPos>,
+    /// The vanilla village's centre and radius as of the last look (how a record is matched to a village: nearest centre within radius + 16).
+    pub center: (i32, i32, i32),
+    pub radius: i32,
+    /// Adult villagers and guards counted at the last dawn (runtime; the Master level reads the guard ratio).
+    pub adults: i32,
+    pub guards: i32,
 }
 
 /// The id of a kingdom in `mcrs_villages.dat`.
