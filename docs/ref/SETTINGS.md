@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 307 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 314 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -24,6 +24,7 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `anisotropic` | Anisotropic Filter | `off` | `off` / `2` / `4` / `8` / `16` | `MC_GFX_ANISOTROPIC` | Live | Low cost | Keeps ground and walls seen at a shallow angle sharp; it needs Mipmaps. |
 | `antialiasing` | Anti-Aliasing | `off` | `off` / `fxaa` / `smaa` / `msaa2` / `msaa4` / `msaa8` | `MC_GFX_ANTIALIASING` | Live | Medium cost | Smooths the 3D world's jagged edges, not the menus: FXAA and SMAA filter, MSAA draws more samples; TAAU replaces it. |
 | `biome_blend` | Biome Blend | `1` | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` | `MC_GFX_BIOME_BLEND` | Live | Low cost | The square of columns grass, leaves and water average their biome colour over; 3x3 is vanilla, Off blends none. |
+| `gpu_bench_screen` | Graphics Card Test... | absent | opens the `gpu_bench` editor | - | Live | No cost | What the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew. |
 | **Lighting** | | | | | | | |
 | `dynamic_lights` | Dynamic Lights | `off` | `off` / `fast` / `fancy` | `MC_GFX_DYNAMIC_LIGHTS` | Live | Low cost | Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second. |
 | `dynamic_lights_strength` | Dyn. Light Strength | `50` | 0..100% step 5 | `MC_GFX_DYNAMIC_LIGHTS_STRENGTH` | Live | No cost | How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength. |
@@ -198,7 +199,7 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
 | `command_suggestions` | Command Suggestions | `on` | on / off | - | Live | - | Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking an item at a crafting table puts it in the crafting grid first; off is vanilla. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
 | `craft_shift_into_inv_grid` | Shift-Click to 2x2 Grid | `off` | on / off | - | Live | - | Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
@@ -289,6 +290,11 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `inv_sort_buttons` | Sort Buttons | `off` | on / off | - | Live | - | Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers. |
 | `inv_sort_middle` | Middle-Click Sort | `off` | on / off | - | Live | - | The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied. |
 | `inv_sort_editor` | Edit Layouts... | absent | opens the `inv_sort` editor | - | Live | - | Set what each inventory slot should hold, and which slots a deposit leaves alone. |
+| **Mouse Tweaks** | | | | | | | |
+| `mouse_tweaks` | Mouse Tweaks | `on` | on / off | - | Live | - | Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's. |
+| `mt_collect` | Drag to Collect | `on` | on / off | - | Live | - | Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand. |
+| `mt_shift_drag` | Shift-Drag to Move | `on` | on / off | - | Live | - | Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too. |
+| `mt_wheel` | Wheel | `down` | `off` / `down` / `up` | - | Live | - | With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in. |
 
 ## World
 
@@ -341,6 +347,7 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
 | **Building** | | | | | | | |
 | `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
+| `bp_hopper_bowl` | Hopper Bowl | `on` | on / off | - | Next world | - | A hopper is a bowl, not a full block: drops over it stay in it and are taken instead of being pushed out. |
 | `bp_jukebox_multi` | Several Jukeboxes | `on` | on / off | - | Live | - | Several jukeboxes can play at once, each from its own place, instead of the newest stopping the others. |
 | `bp_floor_buttons` | Floor Buttons | `on` | on / off | - | Next world | - | Buttons can be placed on the top and underside of blocks. |
 | `bp_post_mounts` | Buttons on Posts | `on` | on / off | - | Next world | - | Floor buttons and levers can sit on top of fences, cobblestone walls and standing signs. |
@@ -372,6 +379,7 @@ Every key of the settings registry: 307 rows on 9 pages, in registry order, one 
 | `bp_wither_rose` | Wither Roses | `on` | on / off | - | Next world | - | Mobs killed by a wither leave a wither rose, which poisons with wither on touch. |
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
+| `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Butcher block, kiln, composter, grindstone, smithing table, fletching table, loom, cartography table, barrel, ledger and guard post: crafting, creative inventory and your own textures (also on the Easel and Disc Lathe). |
 
 ## Server
 

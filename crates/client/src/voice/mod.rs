@@ -237,6 +237,44 @@ pub fn head_icon(name: &str) -> Option<HeadIcon> {
     state_of(name)
 }
 
+/// The Voice screen has a text field (group name, password) in focus: the push-to-talk key is a letter then, not a microphone switch. The screen sets
+/// it each frame it draws with a field in focus; `frame` reads and clears it.
+static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See [`TYPING`].
+pub fn set_typing() {
+    TYPING.store(true, Ordering::Relaxed);
+}
+
+/// Whether the push-to-talk and whisper keys may open the microphone: in the world with no screen open, or on the Voice screen for the mic test, and never
+/// while a text field of that screen takes the typing.
+fn keys_usable(no_screen: bool, mic_test: bool, typing: bool) -> bool {
+    (no_screen || mic_test) && !typing
+}
+
+/// The window lost the focus or is hidden: a key held down will not be reported released, so the engine must not keep the microphone open for it.
+pub fn release_keys() {
+    let host = engine::HOST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = host.as_ref() {
+        e.shared.release_keys();
+    }
+}
+
+/// Whether the engine (and with it the microphone) should run: for the mic test, or while a voice session of the connection exists.
+fn engine_wanted(s: &Settings, has_session: bool) -> bool {
+    s.enabled && (s.mic_test || has_session)
+}
+
+/// The game connection ended (disconnect, kick, Save and Quit): the voice session is over and the microphone is released at once, not on the next frame
+/// (only the mic test of the Voice screen keeps its engine, it is the player's own request).
+pub fn end_session() {
+    net::reset();
+    if !Settings::current().mic_test {
+        let mut host = engine::HOST.lock().unwrap_or_else(|e| e.into_inner());
+        *host = None;
+    }
+}
+
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
 /// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
 pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
@@ -272,7 +310,7 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
         net::sync_state(!s.enabled);
     }
     // (the engine runs for the mic test, or while the server of the game connection has a voice session for this client)
-    let want = s.enabled && (s.mic_test || net::has_session());
+    let want = engine_wanted(&s, net::has_session());
     let mut host = engine::HOST.lock().unwrap();
     if !want {
         if host.is_some() {
@@ -285,7 +323,7 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
         let code = ctx.options.keys[index].code;
         code != NO_KEY && ctx.keys_down.contains(&code)
     };
-    let usable = no_screen || s.mic_test;
+    let usable = keys_usable(no_screen, s.mic_test, TYPING.swap(false, Ordering::Relaxed));
     let whisper_down = held(WHISPER_KEY_INDEX) && usable;
     // (the whisper key opens the microphone as push-to-talk does; with both held the whisper wins)
     let key_down = (held(KEY_INDEX) || whisper_down) && usable;
@@ -390,6 +428,27 @@ pub fn group_header(name: &str, kind: mc_voice::control::GroupKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Voice audit 2026-11-11 (1): the Mic Test plays the voice back to its owner and sends nothing to the server.
+    #[test]
+    fn the_mic_test_stays_local_and_speech_goes_to_the_server() {
+        assert_eq!(engine::mic_frame_goes(true), (true, false));
+        assert_eq!(engine::mic_frame_goes(false), (false, true));
+    }
+
+    /// Voice audit (1): a letter typed into the group name or password field is not a push-to-talk press; (2 of the rules of use): nothing changes without it.
+    #[test]
+    fn the_talk_keys_need_no_screen_or_the_mic_test_and_never_work_while_typing() {
+        assert!(keys_usable(true, false, false) && keys_usable(false, true, false));
+        assert!(!keys_usable(false, false, false), "a screen is open and there is no mic test");
+        assert!(!keys_usable(true, false, true) && !keys_usable(false, true, true), "a text field takes the typing");
+    }
+
+    /// Voice audit (2): releasing the keys with no engine running does nothing (it must not panic on the title screen).
+    #[test]
+    fn releasing_the_keys_without_an_engine_is_harmless() {
+        release_keys();
+    }
 
     fn words<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())

@@ -1,7 +1,7 @@
 # MOUSETWEAKS: mouse gestures in container screens (QUEUE row MOUSETWEAKS)
 
 User roadmap 2026-11-03 ("MouseTweaks"): inventory mouse tweaks after the MouseTweaks mod (ideas only, no code). Status: plan only.
-Open decisions in section 7 (recommendation first).
+Open decisions in section 7 (recommendation first). Status 2026-11-11: MT-1 + MT-2 built (T1, T2, T3) with the recommended answers; T4 not built; see `docs/decisions/pending/mousetweaks.md`.
 
 ## 1. What vanilla 1.6.4 already has (ported, `crates/client/src/container.rs`)
 

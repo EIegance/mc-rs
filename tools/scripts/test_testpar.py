@@ -207,6 +207,36 @@ class SlotQueue(unittest.TestCase):
         self.assertEqual(got, ["k", "subset", "workspace"])
         self.assertEqual(os.listdir(q), [])  # every ticket is gone
 
+    def test_land_lane_ignores_busy_heavy_slots(self):
+        holder = testpar._try_slots(self.dir, 1)  # every heavy slot is held (by an agent job of any version)
+        self.addCleanup(holder.close)
+        testpar.heavy_slot(slots=1, cls=testpar.CLASS_LAND, poll=0.01)  # returns at once: its own lock
+        self.assertIsNotNone(testpar._SLOT)
+        self.assertTrue((self.dir / testpar.LAND_LOCK).exists())
+        self.assertFalse((self.dir / "q").exists() and os.listdir(self.dir / "q"))  # no ticket
+        testpar._SLOT.close()
+
+    def test_land_lane_is_one_land_at_a_time(self):
+        import threading
+        holder = testpar._try_slots(self.dir, 1, [testpar.LAND_LOCK])
+        self.addCleanup(holder.close)
+        th = threading.Thread(target=testpar.heavy_slot, kwargs={"slots": 1, "cls": 0, "poll": 0.01}, daemon=True)
+        th.start()
+        th.join(0.3)
+        self.assertTrue(th.is_alive())  # the second land job waits for the first
+        holder.close()
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertIsNotNone(testpar._SLOT)
+        testpar._SLOT.close()
+
+    def test_agent_class_still_waits_for_heavy_slots(self):
+        holder = testpar._try_slots(self.dir, 1, [testpar.LAND_LOCK])  # a running land does not occupy an agent slot
+        self.addCleanup(holder.close)
+        testpar.heavy_slot(slots=1, cls=testpar.CLASS_K, poll=0.01)
+        self.assertEqual(testpar._SLOT.slot_index, 0)
+        testpar._SLOT.close()
+
     def test_tickets_vanish_when_the_wait_ends(self):
         holder = testpar._try_slots(self.dir, 1)  # the only slot is held
         self.addCleanup(holder.close)

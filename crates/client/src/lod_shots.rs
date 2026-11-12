@@ -305,7 +305,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
     let tables = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES);
     let mut r = LodReplay::new(&device, size().0, size().1).unwrap();
     r.set_atlas(aw, ah, &rgba).unwrap();
-    r.lod.set_tables(&lod::Tables { faces: tables.faces, tiles: tables.tiles, tints: tables.tints }).unwrap();
+    r.lod.set_tables(&lod::Tables { faces: tables.faces, tiles: tables.tiles, tints: tables.tints, images: tables.images, tile_edge: tables.tile_edge }).unwrap();
     let lm = [0xFFFF_FFFFu32; 256];
     let cam = (8.5f64, ground as f64 + 3.0, 8.5f64);
     // looking along +x over the land, a little down
@@ -373,6 +373,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
             fog: Fog { mode: FogMode::Linear, start: fog_end * 0.75, end: fog_end, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true },
             lightmap: &lm,
             max_distance: radius_blocks,
+            mip_levels: 0,
         };
         // the same scene through the GPU-driven pass (the default where the device can) and through the CPU path of L3
         let mut modes: Vec<(&str, render_vk::Frame, [lod::LodStats; 2], f64, f64)> = Vec::new();

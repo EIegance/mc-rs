@@ -38,6 +38,8 @@ pub struct ContainerState {
     pub items: ItemRenderer,
     /// `GuiElement.drawOffset`.
     pub draw_offset: f32,
+    /// MOUSETWEAKS: the drag and wheel state (idle unless the extension acts).
+    pub mt: crate::mouse_tweaks::DragState,
 }
 
 impl ContainerState {
@@ -63,6 +65,7 @@ impl ContainerState {
             shift_clicked_item: None,
             items: ItemRenderer::default(),
             draw_offset: 0.0,
+            mt: Default::default(),
         }
     }
 
@@ -323,6 +326,23 @@ pub trait Container {
         self.render_labels(ctx, mouse_x, mouse_y);
         // the sort buttons (EXT-SORT-7; only with Inventory Sorting and Sort Buttons on: otherwise nothing here runs)
         let sort_tip = if crate::inv_sort::buttons_on() { self.render_sort_buttons(ctx, mouse_x, mouse_y) } else { None };
+        // the wheel over a slot (MOUSETWEAKS; what a sort button took is gone from `ctx.wheel`)
+        if !ctx.wheel.is_empty() && self.st_ref().hovered.is_some() && self.cursor().is_none() && self.mt_allowed() {
+            let cfg = crate::mouse_tweaks::Config::current();
+            if cfg.wheel != crate::mouse_tweaks::WheelMode::Off {
+                let events = std::mem::take(&mut ctx.wheel);
+                let hovered = self.st_ref().hovered;
+                let st = self.st();
+                if st.mt.wheel_slot != hovered {
+                    st.mt.wheel_slot = hovered;
+                    st.mt.wheel_acc = 0;
+                }
+                let n = crate::mouse_tweaks::take_notches(&mut st.mt.wheel_acc, &events);
+                if n != 0 {
+                    self.mt_wheel(cfg, n);
+                }
+            }
+        }
         if let Some(mut cursor) = self.cursor() {
             let mut info = None;
             let (dragging, n) = (self.st_ref().is_dragging_item, self.st_ref().dragged_slots.len());
@@ -487,6 +507,11 @@ pub trait Container {
         let pick = ctx.options.keys[12].code + 100;
         let is_pick = button == pick;
         let slot = self.slot_at(mouse_x, mouse_y);
+        // MOUSETWEAKS: a press that picks up a stack (or shift-clicks one) may start a drag; judged before vanilla's press changes anything
+        let mt_cfg = crate::mouse_tweaks::Config::current();
+        let mt_was_empty = self.cursor().is_none();
+        self.st().mt.stop();
+        let mt_press_ok = button == 0 && mt_was_empty && (mt_cfg.collect || mt_cfg.shift_drag) && slot.is_some_and(|s| self.mt_press_ok(s));
         // the middle click sorts (EXT-SORT-7; Middle-Click Sort on): with an empty cursor, in place of the pick-item click, whose rule is in
         // `inv_sort::buttons`: creative keeps its copy on a slot that holds a stack
         if is_pick && crate::inv_sort::middle_on() && self.cursor().is_none() && !self.st_ref().is_dragging_item && self.sort_allowed() && self.middle_click_sort(ctx, slot) {
@@ -546,10 +571,17 @@ pub trait Container {
         st.clicked_slot = slot;
         st.last_button_click_time = now;
         st.last_clicked_button = button;
+        if mt_press_ok {
+            self.mt_pressed(mt_cfg, slot, is_shift_down(ctx), (mouse_x, mouse_y));
+        }
     }
 
     /// `mouseDragged(mouseX, mouseY, button, duration)`.
-    fn container_mouse_dragged(&mut self, _ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _button: i32) {
+    fn container_mouse_dragged(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _button: i32) {
+        if self.st_ref().mt.kind.is_some() {
+            let shift = is_shift_down(ctx);
+            self.mt_drag(crate::mouse_tweaks::Config::current(), (mouse_x, mouse_y), shift);
+        }
         let slot = self.slot_at(mouse_x, mouse_y);
         let cursor = self.cursor();
         if let (true, Some(s), Some(cur)) = (self.st_ref().is_dragging_item, slot, cursor.as_ref()) {
@@ -568,6 +600,7 @@ pub trait Container {
 
     /// `mouseReleased(mouseX, mouseY, button)`.
     fn container_mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        self.st().mt.stop();
         if self.player().borrow().sort.busy() {
             return;
         }
@@ -639,6 +672,110 @@ pub trait Container {
 
     /// `var14.inventory == var4.inventory` in the shift double click.
     fn same_inventory(&self, a: usize, b: usize) -> bool;
+
+    /// MOUSETWEAKS acts on this screen: every screen whose clicks are window clicks (packet 102); the creative screen's are not.
+    fn mt_allowed(&self) -> bool {
+        true
+    }
+
+    /// The window as it is now, for the planner.
+    fn mt_view(&self) -> crate::mouse_tweaks::View {
+        crate::mouse_tweaks::View::of(&self.player().borrow())
+    }
+
+    /// Sends planned clicks as a human's: `click_slot` runs each one on the menu and queues its packet.
+    fn mt_send(&mut self, clicks: &[crate::mouse_tweaks::Click]) {
+        for c in clicks {
+            self.click_slot(None, c.id, c.data, c.action);
+        }
+    }
+
+    /// A press on `slot` (before vanilla's click) may start a drag: a stack in a slot that takes part in the tweaks, nothing running that holds the clicks.
+    fn mt_press_ok(&self, slot: usize) -> bool {
+        if !self.mt_allowed() || self.player().borrow().sort.busy() || self.slot_item(slot).is_none() || !self.menu_can_remove_for_pickup_all(slot) {
+            return false;
+        }
+        crate::mouse_tweaks::side(&self.mt_view().menu, self.slot_index(slot).max(0) as usize).is_some()
+    }
+
+    /// After vanilla's press on `slot` with an empty cursor (judged by [`Self::mt_press_ok`]): a left press that picked a stack up starts T1 (collect), with
+    /// Shift (vanilla shift-clicked it) T2.
+    fn mt_pressed(&mut self, cfg: crate::mouse_tweaks::Config, slot: Option<usize>, shift: bool, at: (i32, i32)) {
+        use crate::mouse_tweaks::DragKind;
+        let Some(s) = slot else { return };
+        let kind = if shift {
+            cfg.shift_drag.then_some(DragKind::Shift)
+        } else {
+            (cfg.collect && self.cursor().is_some()).then_some(DragKind::Collect)
+        };
+        if let Some(kind) = kind {
+            let st = self.st();
+            st.mt.kind = Some(kind);
+            st.mt.visited = vec![s];
+            st.mt.last = at;
+        }
+    }
+
+    /// The mouse moved with the button held after a tweak press: each slot passed (the ones between two events too) is handled once.
+    fn mt_drag(&mut self, cfg: crate::mouse_tweaks::Config, at: (i32, i32), shift: bool) {
+        use crate::mouse_tweaks::DragKind;
+        let Some(kind) = self.st_ref().mt.kind else { return };
+        if !self.mt_allowed() || self.player().borrow().sort.busy() || (kind == DragKind::Collect && self.cursor().is_none()) {
+            self.st().mt.stop();
+            return;
+        }
+        let last = std::mem::replace(&mut self.st().mt.last, at);
+        // (Collect needs its switch; Shift also needs the key still down)
+        let live = match kind {
+            DragKind::Collect => cfg.collect,
+            DragKind::Shift => cfg.shift_drag && shift,
+        };
+        if !live {
+            return;
+        }
+        let slots = crate::mouse_tweaks::slots_on_segment(last, at, |x, y| self.slot_at(x, y).filter(|&s| self.slot_active(s)));
+        for s in slots {
+            if self.st_ref().mt.visited.contains(&s) {
+                continue;
+            }
+            self.st().mt.visited.push(s);
+            if !self.menu_can_remove_for_pickup_all(s) {
+                continue;
+            }
+            let id = self.slot_index(s);
+            let view = self.mt_view();
+            let plan = match kind {
+                DragKind::Collect => crate::mouse_tweaks::plan_collect(&view, id),
+                DragKind::Shift => crate::mouse_tweaks::plan_shift(&view, id, self.shift_button(id, 0)),
+            };
+            if let Some(clicks) = plan {
+                self.mt_send(&clicks);
+            }
+        }
+    }
+
+    /// `notches` whole wheel notches (positive = up) over the hovered slot: one item out to the other part or one in, by the wheel's setting, each
+    /// notch planned on the window as the one before left it. Stops at the first notch that has no plan.
+    fn mt_wheel(&mut self, cfg: crate::mouse_tweaks::Config, notches: i32) {
+        use crate::mouse_tweaks::WheelMode;
+        let Some(h) = self.st_ref().hovered else { return };
+        if cfg.wheel == WheelMode::Off || !self.mt_allowed() || self.player().borrow().sort.busy() || self.cursor().is_some() || self.st_ref().is_dragging_item {
+            return;
+        }
+        if !self.menu_can_remove_for_pickup_all(h) {
+            return;
+        }
+        let out = (notches < 0) == (cfg.wheel == WheelMode::DownOut);
+        for _ in 0..notches.abs() {
+            let id = self.slot_index(h);
+            let view = self.mt_view();
+            let plan = if out { crate::mouse_tweaks::plan_push(&view, id) } else { crate::mouse_tweaks::plan_pull(&view, id) };
+            match plan {
+                Some(clicks) => self.mt_send(&clicks),
+                None => break,
+            }
+        }
+    }
 
     /// `keyPressed(chr, key)`: true when the screen closes (`player.closeMenu()`).
     fn container_key_pressed(&mut self, ctx: &mut Ctx, key: i32) -> bool {

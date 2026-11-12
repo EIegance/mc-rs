@@ -20,6 +20,8 @@
 //! `mob-difficulty.properties`): the schema of a commented `key=value` file, its explanations (the Server Manager's tooltips and the comments
 //! written into the file), and the editor that keeps the comments.
 //!
+//! [`gpu_profile`] and [`gpu_tiers`] are the data of the GPU micro-bench (`docs/extensions/perf/GPU-MICROBENCH-PLAN.md`): the results file and the rules that turn an `auto` word into a tier.
+//!
 //! [`file`] is the one format of `rust-extensions.txt` (parse, the default rule, the text written, the atomic write) for the game's and the launcher's store.
 
 pub mod ext;
@@ -27,6 +29,8 @@ pub mod ext_ench;
 pub mod ext_files;
 pub mod ext_vox;
 pub mod file;
+pub mod gpu_profile;
+pub mod gpu_tiers;
 mod registry;
 
 pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SERVER_DIFFERENCES, SETTINGS};
@@ -181,7 +185,7 @@ impl UiPage {
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Resolution", "Particles", "Low-End", "Diagnostics"],
             UiPage::PerfAdvanced => &["Chunk Loading", "Culling", "Frame Rate", "Optimisations", "Vulkan Optimisations", "Render Paths"],
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Villagers", "Statistics", "Multiplayer", "Voice Chat"],
-            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting"],
+            UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Mouse Tweaks"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
             UiPage::Sounds => &["Sound"],
@@ -556,5 +560,7 @@ pub fn client_keys() -> impl Iterator<Item = &'static str> {
     SETTINGS.iter().filter(|s| s.side != Side::Dedicated).map(|s| s.key)
 }
 
+#[cfg(test)]
+mod gpu_tests;
 #[cfg(test)]
 mod tests;
