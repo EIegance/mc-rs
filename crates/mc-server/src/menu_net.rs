@@ -653,7 +653,7 @@ impl Net {
     /// `ServerPlayerEntity.openTraderMenu(villager, name)`: the menu is made and listened to (the contents, the cursor),
     /// then `OpenInventoryMenu` (type 6, the villager's custom name - an empty string, but a name nonetheless - and 3
     /// slots), then the villager's offers (made now if it has none) as the `MC|TrList` plugin message.
-    pub(crate) fn open_trader(&mut self, world: &mut World, idx: usize, villager: u64) {
+    pub fn open_trader(&mut self, world: &mut World, idx: usize, villager: u64) {
         self.bp_stat(world, idx, mc_core::bp_ext::stats::TALKED_TO_VILLAGER, 1);
         // VOX: a Consul shows its village's Ledger instead of trading (only to a client that has the channel)
         if self.vox_consul_opens(world, idx, villager) {
