@@ -923,6 +923,14 @@ def world_water():
     return w
 
 
+def world_water_shore():
+    """GLORDER: the pool of `water_pool` with a block of stone standing over its surface (x 15..17, y 7..8, z 10..11): the block outline seen
+    from under the water (vanilla draws it before the water pass then)."""
+    w = world_water()
+    w.fill(15, 7, 10, 17, 8, 11, 1)
+    return w
+
+
 def world_water_survival():
     """GUI-AUDIT: the pool of `water_pool` in survival mode (the air bubbles of the status bars)."""
     w = world_water()
@@ -1322,6 +1330,7 @@ WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal,
 
 
 WORLDS["packs"] = (world_packs, (16, 4, 4))
+WORLDS["water_shore"] = (world_water_shore, (16, 4, 8))
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))

@@ -3444,9 +3444,6 @@ impl Game {
         crate::frame_log::lap("l_terrain");
         crate::frame_log::span("entities", || self.render_entities(ctx, cam, partial));
         crate::frame_log::lap("l_entities");
-        // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
-        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
-        crate::frame_log::lap("l_particles");
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             if let Some(w) = self.world.as_mut() {
@@ -3496,9 +3493,22 @@ impl Game {
             crate::entity_render::end();
         }
         crate::frame_log::lap("l_blockent");
+        // GameRenderer.renderWorld: `renderEntities` holds the tile entity loop (WorldRenderer.java:387-392), and only then the lit particles and the
+        // rest (the lightmap still enabled; vanilla's `Lighting.turnOff` + `setupFog` between the two: the lights are off here already)
+        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
+        crate::frame_log::lap("l_particles");
         lighting::turn_off();
         self.setup_fog(ctx, 0, cam);
         render_gl::LightMapTexture::disable();
+        // GameRenderer.java:873-882: under water the outline comes right after the particles, before the translucent pass (seen through the
+        // surface, tinted by it); the other branch is after the water, below
+        let outline_target = self.target.filter(|_| (!self.hide_gui || self.scene_outline) && self.orbit.is_none());
+        let submerged = outline_target.is_some() && self.submerged_in_water();
+        if let Some(h) = outline_target.filter(|_| submerged) {
+            if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
+                render_world::draw_outline(b, cam);
+            }
+        }
         unsafe {
             gl::Disable(gl::BLEND);
             gl::Enable(gl::CULL_FACE);
@@ -3564,7 +3574,7 @@ impl Game {
             gl::Disable(gl::BLEND);
         }
         crate::frame_log::lap("l_water");
-        if let Some(h) = self.target.filter(|_| (!self.hide_gui || self.scene_outline) && self.orbit.is_none()) {
+        if let Some(h) = outline_target.filter(|_| !submerged) {
             // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
             if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
                 render_world::draw_outline(b, cam);
