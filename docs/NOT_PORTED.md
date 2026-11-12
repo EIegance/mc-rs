@@ -4,14 +4,14 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 160 game-path sites, 14 open, 146 D (kept).
+Counts: 157 game-path sites, 14 open, 143 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
-| items | 5 | 27 | 32 |
-| mobs | 0 | 23 | 23 |
+| items | 5 | 26 | 31 |
+| mobs | 0 | 22 | 22 |
 | combat | 0 | 20 | 20 |
-| blocks | 0 | 18 | 18 |
+| blocks | 0 | 17 | 17 |
 | projectiles | 0 | 12 | 12 |
 | vehicles | 0 | 10 | 10 |
 | redstone | 0 | 8 | 8 |
@@ -42,17 +42,17 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/structure/mod.rs:671` | guard | S1 | Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list) | from_nbt |
 | `crates/mc-core/src/structure/mod.rs:793` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
 | `crates/mc-core/src/structure/stronghold.rs:248` | arm | S1 | a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of) | from_nbt |
-| `crates/mc-core/src/world/entities.rs:1229` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_ex |
-| `crates/mc-core/src/world/maps.rs:120` | guard | D? | ArrayIndexOutOfBoundsException: an empty map packet (SavedMapData.update) is not ported | update |
-| `crates/mc-core/src/world/maps.rs:122` | guard | D? | ArrayIndexOutOfBoundsException: a map colour run without its column and row (SavedMapData.update) is not ported | update |
-| `crates/mc-core/src/world/maps.rs:127` | guard | D? | ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported | update |
-| `crates/mc-core/src/world/maps.rs:141` | guard | D? | ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported | update |
-| `crates/mc-core/src/world/maps.rs:362` | guard | D? | FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported | map_on_result |
+| `crates/mc-core/src/world/entities.rs:1231` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_ex |
+| `crates/mc-core/src/world/maps.rs:121` | guard | D? | ArrayIndexOutOfBoundsException: an empty map packet (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:123` | guard | D? | ArrayIndexOutOfBoundsException: a map colour run without its column and row (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:128` | guard | D? | ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:142` | guard | D? | ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:363` | guard | D? | FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported | map_on_result |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:285` | guard | S1 | a synced id outside 0..31 is not ported | put |
-| `crates/mc-server/src/host.rs:419` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
+| `crates/mc-server/src/host.rs:424` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
 
-## D (kept) (146): the panic stays
+## D (kept) (143): the panic stays
 
 | site | message | reason | note |
 |---|---|---|---|
@@ -81,8 +81,8 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:733` | a score of an unknown objective in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:764` | a team member that is no string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world.rs:2428` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
-| `crates/mc-core/src/world.rs:2718` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2444` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2734` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
 | `crates/mc-core/src/world/beds.rs:252` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:101` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
@@ -91,9 +91,9 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/combat.rs:534` | a {kind:?} attacking is not ported | callers are the melee goals and the old AI kinds that have melee | np3-damage-matrix |
 | `crates/mc-core/src/world/combat.rs:666` | a monster attacking {other:?} is not ported | a target is a goal's target (living) or the walk target = getAttacker() (alive) | np3-damage-matrix |
 | `crates/mc-core/src/world/drops.rs:201` | dropItems of block {other} not ported yet | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites |
-| `crates/mc-core/src/world/entities.rs:1158` | falling block {} landing not ported | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms |
-| `crates/mc-core/src/world/entities.rs:1227` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
-| `crates/mc-core/src/world/entities.rs:1848` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1160` | falling block {} landing not ported | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1229` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1850` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:411` | an explosion credited to an igniter that was never a player in the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/explosion.rs:479` | a vehicle blown up by an igniter that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/explosion.rs:909` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
@@ -116,7 +116,6 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/lightning.rs:331` | a lightning bolt striking an entity that is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/liquid.rs:232` | neighborChanged of block {other} not ported yet | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms |
 | `crates/mc-core/src/world/liquid.rs:385` | tick of block {other} not ported yet | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms |
-| `crates/mc-core/src/world/maps.rs:630` | a map over an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/mining.rs:424` | mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item) | player_mine_block has no callers | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:775` | a brewing stand over {other:?} is not ported | a block entity of another class cannot sit under the block (setBlock removes it) | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:813` | NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
@@ -127,10 +126,10 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/mining.rs:1870` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/world/mob_spawner.rs:356` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
 | `crates/mc-core/src/world/mob_spawner.rs:369` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/mobs.rs:1754` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1849` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1852` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:2679` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
+| `crates/mc-core/src/world/mobs.rs:1760` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1855` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1858` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:2685` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:834` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
@@ -162,10 +161,8 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-core/src/world/protection.rs:87` | an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/redstone.rs:245` | signal of block {id} (a redstone signal source) not ported yet | all 19 is_signal_source ids have arms | np1-block-arms |
 | `crates/mc-core/src/world/redstone_io.rs:31` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
-| `crates/mc-core/src/world/reinforce.rs:159` | a reinforcement added in an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/sb.rs:94` | the attacking player of that damage source is out of the entity map (scoreboard teams are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/sb.rs:102` | the killer {id} is out of the entity map (scoreboard kill counts are not ported for it) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/silverfish.rs:55` | a silverfish made in an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/spawner.rs:623` | natural spawning of {other} entities is not ported | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets |
 | `crates/mc-core/src/world/trade.rs:303` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/vehicles.rs:124` | riding {:?} is not ported | `Entity.mountEntity` callers: players on a cart / boat / pig / horse, `MinecartEntity.push` (a living pushee), the spider jockey, the chicken jockey; any other vehicle needs a crafted Riding tag | np9-open-sites |
@@ -192,7 +189,7 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-server/src/dimension.rs:364` | a dead entity changing dimension is not ported | every queue site checks removed first | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:144` | a player changing dimension outside the server's tick is not ported | hoist and base tick read the same portal state | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:781` | handling packet {other} is not ported | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms |
-| `crates/mc-server/src/integrated.rs:432` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
+| `crates/mc-server/src/integrated.rs:448` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
 | `crates/mc-server/src/interact.rs:314` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:496` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:685` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
@@ -201,4 +198,4 @@ Counts: 160 game-path sites, 14 open, 146 D (kept).
 | `crates/mc-server/src/menu_net.rs:749` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/menu_net.rs:831` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/netio.rs:483` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
-| `crates/mc-server/src/tracker.rs:944` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |
+| `crates/mc-server/src/tracker.rs:960` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |

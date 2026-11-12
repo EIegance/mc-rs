@@ -643,6 +643,11 @@ impl Container for CreativeScreen {
         inv(self.slots[a]) == inv(self.slots[b])
     }
 
+    /// MOUSETWEAKS: the creative screen's clicks are not window clicks (decision 5 of its plan).
+    fn mt_allowed(&self) -> bool {
+        false
+    }
+
     /// The player's own slots are only on the Inventory tab.
     fn sort_allowed(&self) -> bool {
         selected_tab() == INVENTORY_TAB

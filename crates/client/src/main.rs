@@ -19,6 +19,7 @@ mod atlas;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod exit_save;
 mod click_gate;
 mod flight;
 mod stall_stack;
@@ -31,6 +32,12 @@ mod fog_cull;
 mod fog_options;
 mod light_overlay;
 mod lod_cfg;
+mod gpu_bench;
+mod gpu_bench_screen;
+#[cfg(feature = "vulkan")]
+mod gpu_bench_vk;
+#[cfg(test)]
+mod gpu_bench_tests;
 mod lod_client;
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 mod lod_remote;
@@ -151,6 +158,7 @@ mod mesh_bench;
 mod tall_tests;
 mod mesh_order_log;
 mod mesh_queue;
+mod cp3_switch;
 mod menu_scene;
 mod mob_models;
 mod name_target;
@@ -170,6 +178,9 @@ mod custom_art_blocks;
 mod modern_f3;
 mod options_screens;
 mod particles;
+mod mouse_tweaks;
+#[cfg(test)]
+mod mouse_tweaks_screen_tests;
 mod pick_block;
 mod chunk_pace_client;
 mod pickup_fx;
@@ -508,6 +519,14 @@ impl Ctx {
         if let Some(key) = self.remote_skins.insert(name, rgba) {
             self.textures.remove(key);
         }
+    }
+
+    /// A new connection or none: the shared skins of the old server's players (and their textures) go; names are not unique across servers.
+    pub fn clear_remote_skins(&mut self) {
+        for key in self.remote_skins.clear() {
+            self.textures.remove(key);
+        }
+        self.skin_inbox.get_mut().clear();
     }
 
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
@@ -1341,11 +1360,7 @@ impl App {
                 self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
             }
             Action::QuitWorld => {
-                sound::world_changed();
-                if let Some(c) = self.ctx.as_ref() {
-                    c.stats.borrow_mut().store.leave();
-                    crate::inv_sort::store::set_scope(None);
-                }
+                self.end_world_session();
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
                 self.stop_integrated();
@@ -1388,6 +1403,7 @@ impl App {
             }
             st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
         }
+        ctx.clear_remote_skins();
         ctx.in_world = true;
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
@@ -1413,13 +1429,24 @@ impl App {
         self.init_top();
     }
 
-    /// `minecraft.setWorld(null)` for a game that ended by itself.
-    fn leave_world(&mut self) {
+    /// What every way out of a world shares (`leave_world`, "Save and Quit"): sounds stop, the stats record and the sort scope close, and the voice session
+    /// ends with the microphone (it must not stay open on the title screen).
+    fn end_world_session(&mut self) {
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
             crate::inv_sort::store::set_scope(None);
         }
+        voice::end_session();
+        client_light::release();
+        if let Some(c) = self.ctx.as_mut() {
+            c.clear_remote_skins();
+        }
+    }
+
+    /// `minecraft.setWorld(null)` for a game that ended by itself.
+    fn leave_world(&mut self) {
+        self.end_world_session();
         self.game = None;
         self.stop_integrated();
         if let Some(ctx) = self.ctx.as_mut() {
@@ -1877,7 +1904,7 @@ impl App {
                 let screen = self.stack.last().map_or("game", |s| s.type_name());
                 match input {
                     Input::Key { code, .. } => {
-                        flight::event("input", format_args!("key {code} screen={screen}"));
+                        flight::event("input", format_args!("{}", flight::key_line(code, screen)));
                         // F3 + R: the flight recorder (the key is not used by 1.6.4's F3 combinations)
                         if code == flight::key() && self.ctx.as_ref().is_some_and(|c| c.keys_down.contains(&keys::F3)) {
                             flight::request_capture();
@@ -2818,6 +2845,8 @@ impl App {
         if pace == bg_fps::Pace::Hidden {
             // minimized with the background cap: the ticks ran, no frame is drawn
             frame_log::count("#hidden", 1);
+            // (a push-to-talk key held while the window was hidden is never reported released: the microphone closes)
+            voice::release_keys();
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
@@ -3086,11 +3115,13 @@ impl App {
                 // with `gpu`)
                 let g = render_vk::emu::gpass::take();
                 let stages = [flight::Stage::GTerrain, flight::Stage::GLod, flight::Stage::GWater, flight::Stage::GEnt, flight::Stage::GPart, flight::Stage::GPose];
-                const LOG: [&str; 6] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part", "#gp_pose"];
+                const LOG: [&str; 7] = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part", "#gp_pose", "#gp_xfer"];
                 for ((st, us), name) in stages.into_iter().zip(g).zip(LOG) {
                     flight::stage_add(st, us);
                     frame_log::count(name, us);
                 }
+                // (P-1: the terrain's transfer block, beside the passes)
+                frame_log::count(LOG[6], g[6]);
             }
         }
         let limiter_at = std::time::Instant::now();
@@ -3153,6 +3184,40 @@ impl App {
             flight::stage_add(flight::Stage::RtAcquire, t[1]);
             flight::stage_add(flight::Stage::RtSubmit, t[2]);
             flight::stage_add(flight::Stage::RtPresent, t[3]);
+        }
+        // (CLIENT-PLAN-2 P-0: the render thread's time by subsystem and what it did: the recorder's `rt_ent` ... `rt_vkcmds`)
+        if let Some(v) = self.vk.as_ref() {
+            v.set_rt_accounting(recording || logging);
+            if recording || logging {
+                let (busy, idle, calls, breaks, upload_kb, vkcmds) = v.take_rt_figures();
+                use flight::Stage as S;
+                const RT_LOG: [&str; 8] = ["#rt_other_us", "#rt_ent_us", "#rt_be_us", "#rt_terrain_us", "#rt_part_us", "#rt_gui_us", "#rt_sky_us", "#rt_frame_us"];
+                for (name, us) in RT_LOG.into_iter().zip(busy) {
+                    frame_log::count(name, us);
+                }
+                frame_log::count("#rt_idle_us", idle);
+                frame_log::count("#rt_calls", calls);
+                frame_log::count("#rt_breaks", breaks);
+                frame_log::count("#rt_uploads_kb", upload_kb);
+                frame_log::count("#rt_vkcmds", vkcmds);
+                // (the order of `render_vk::emu::rt_stats::NAMES`: other, ent, be, terrain, part, gui, sky, frame)
+                for (stage, us) in [S::RtOther, S::RtEnt, S::RtBe, S::RtTerrain, S::RtPart, S::RtGui, S::RtSky, S::RtFrame].into_iter().zip(busy) {
+                    flight::stage_add(stage, us);
+                }
+                flight::stage_add(S::RtIdle, idle);
+                flight::stage_add(S::RtCalls, calls);
+                flight::stage_add(S::RtBreaks, breaks);
+                flight::stage_add(S::RtUploadsKb, upload_kb);
+                flight::stage_add(S::RtVkCmds, vkcmds);
+                // (P-1: what the render thread spent staging section uploads, and the arena growths)
+                let (stage_us, stage_kb, grows, copy_kb, arena_kb) = v.take_stream_figures();
+                frame_log::count("#rt_stage_us", stage_us);
+                frame_log::count("#rt_stage_kb", stage_kb);
+                frame_log::count("#arena_grows", grows);
+                frame_log::count("#arena_copy_kb", copy_kb);
+                frame_log::count("#arena_mb", arena_kb / 1024);
+                flight::stage_add(S::RtStaging, stage_us);
+            }
         }
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
         let limiter_at = std::time::Instant::now();
@@ -3474,12 +3539,16 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>[:cheats][:tall]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
+                // new:<seed>[:cheats][:tall][:creative]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
                 // (`:tall`: a deep and tall world, y -128..512 with the `vanilla` preset, as the Create World screen's Deep and Tall switch makes it)
-                let (rest, tall) = match o[4..].strip_suffix(":tall") {
+                let (body, creative) = match o[4..].strip_suffix(":creative") {
                     Some(rest) => (rest, true),
                     None => (&o[4..], false),
+                };
+                let (rest, tall) = match body.strip_suffix(":tall") {
+                    Some(rest) => (rest, true),
+                    None => (body, false),
                 };
                 let (seed, cheats) = match rest.strip_suffix(":cheats") {
                     Some(seed) => (seed, true),
@@ -3491,7 +3560,7 @@ impl App {
                     folder: folder.clone(),
                     name: folder,
                     seed: seed.parse().unwrap_or(0),
-                    game_type: 0,
+                    game_type: i32::from(creative),
                     hardcore: false,
                     structures: true,
                     allow_commands: cheats,
@@ -4976,6 +5045,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.has_focus = false;
+                // (a key held when the focus went is never reported released: push-to-talk must not stay on)
+                voice::release_keys();
                 if self.no_focus {
                     // a background test window gives the cursor back at once
                     self.set_grab(false);
@@ -5056,6 +5127,8 @@ fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Se
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let text = mc_server::crash::crash_report_text(secs, "Unexpected error in the client", &record, -1);
     eprintln!("{text}");
+    // SAVE-AUDIT 2: the single-player world is saved first (best effort, bounded)
+    let _ = std::panic::catch_unwind(|| exit_save::save_open_world(exit_save::SAVE_WAIT));
     let dir = game_dir.join("crash-reports");
     let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {

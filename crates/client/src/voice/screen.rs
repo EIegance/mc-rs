@@ -371,6 +371,9 @@ impl VoiceScreen {
         gui::draw_string(ctx, "Password (optional)", x, G_PW_LABEL, 0xA0A0A0);
         self.name_field.render(ctx);
         self.pw_field.render(ctx);
+        if self.name_field.is_focused() || self.pw_field.is_focused() {
+            crate::voice::set_typing();
+        }
         if let Some(n) = net::notice() {
             gui::draw_centered_string(ctx, n.text(), mid, G_NOTICE_Y, 0xFF5555);
         }
@@ -605,6 +608,8 @@ impl Screen for VoiceScreen {
             f.set_max_length(mc_voice::control::MAX_GROUP_TEXT);
             f.set_text(&ctx.font, &old);
         }
+        // (the password is not shown on a stream or in a screenshot)
+        self.pw_field.masked = true;
         self.name_field.set_focused(true);
         self.base.buttons.push(Button::sized(DONE, width / 2 - 100, height - 28, 200, 20, &ctx.lang.translate("gui.done")));
         self.last_edit = None;

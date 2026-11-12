@@ -974,14 +974,30 @@ impl Net {
     /// `handleMenuClickButton(packet)`: `menu.onButtonClick(player, buttonId)`, then `menu.updateListeners()`.
     pub(crate) fn handle_menu_click_button(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::MenuClickButton) {
         if pk.menuId != self.menu_id(idx) || !self.players[idx].menu_synced {
+            // (DESYNC-7: the client chose a cut at once; a choice the server drops is answered with the server's, so the button does not stay lit)
+            if pk.menuId == self.menu_id(idx) {
+                self.cutter_choice_echo(world, idx);
+            }
             return;
         }
         let xp = match &world.entity_map[&self.players[idx].eid] {
             Entity::Player(p) => p.xp_level,
             _ => unreachable!(),
         };
-        self.with_menu(world, idx, |m| m.button_click(pk.buttonId, xp));
+        let taken = self.with_menu(world, idx, |m| m.button_click(pk.buttonId, xp));
+        if !taken {
+            self.cutter_choice_echo(world, idx);
+        }
         self.menu_update_listeners(world, idx);
+    }
+
+    /// DESYNC-7: the open stonecutter menu's chosen cut (data 0, -1 none) goes to the client, which took its own choice before the server's answer.
+    /// Nothing for any other menu.
+    fn cutter_choice_echo(&mut self, world: &World, idx: usize) {
+        let Some(Entity::Player(p)) = world.entity_map.get(&self.players[idx].eid) else { return };
+        let Some(m) = p.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Stonecutter(..))) else { return };
+        let (tick, id, value) = (self.ticks, self.players[idx].open_id, m.cutter.selected);
+        self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value });
     }
 
     /// `MC|Beacon`: the two effects the client chose, for a beacon menu: the payment slot gives one item up (`removeItem(1)`),

@@ -440,6 +440,21 @@ fn http_like_name(s: &str) -> String {
     s.to_string()
 }
 
+/// A server over the network is vanilla until its announcement says otherwise: what the single-player world of this process set stays behind
+/// (Illumination's switch, the load flags of the backports; `Remote::new` resets the backports' own flags and Custom Art).
+fn forget_local_world_flags() {
+    mc_core::illum::set_active(false);
+    mc_core::bp_ext::blocks::set_keep_on_load(false);
+    mc_core::bp_ext::blocks::set_stamped_on_load(std::iter::empty());
+}
+
+/// A new connection (a server or the integrated one) starts without the tables of the earlier connection's server: the band biome definitions
+/// (`MCRS|Biome`, which a server without bands never sends or clears) and the content packs' entity variants.
+pub(crate) fn forget_earlier_connection() {
+    mc_core::client_bands::clear();
+    crate::content_entities::set_packs(&[]);
+}
+
 impl Remote {
     /// Opens the socket (`new Socket(InetAddress.getByName(address), port)`); `ConnectScreen` does this on a thread of its own.
     pub fn open(host: &str, port: u16) -> Result<Connection, OpenError> {
@@ -471,6 +486,8 @@ impl Remote {
         mc_core::bp_ext::render::set(mc_backports::Backports::none());
         // (CUSTOM-ART: a server over the network offers Custom Art only when its `MCRS|Art` Hello says so; a vanilla or older one never does)
         mc_core::custom_art::set_active(false);
+        // (the same for what an earlier single-player world left: Illumination, the backports' load flags)
+        forget_local_world_flags();
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
         let mut remote = Self::start(conn, Phase::WaitKey, host, port, username, settings);
@@ -481,6 +498,11 @@ impl Remote {
     fn start(conn: Connection, phase: Phase, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         // (VOICE: the voice session of an earlier connection is over)
         crate::voice::net::reset();
+        // (what an earlier connection's server defined: its band biomes and its content packs; unit tests share these process-wide tables and
+        // reset them themselves)
+        if !cfg!(test) {
+            forget_earlier_connection();
+        }
         // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
         mc_core::menu::set_craft_shift_announced(false);
         Remote {
@@ -1587,7 +1609,10 @@ impl Remote {
             131 => {
                 let p: mc_net::packets::MapData = raw.parse();
                 if p.type_ as i32 == mc_core::world::maps::FILLED_MAP {
-                    world.client_map_data(p.id).update(p.data.as_deref().unwrap_or(&[]));
+                    let data = world.client_map_data(p.id);
+                    data.update(p.data.as_deref().unwrap_or(&[]));
+                    // (MAP-TEX: the colours may have changed: the map's texture is written again at its next draw)
+                    crate::map_render::note_update(p.id as i32, data);
                 } else {
                     self.note(format!("Unknown itemid: {}", p.id));
                 }
@@ -1750,6 +1775,12 @@ impl Remote {
                     match p.data.as_deref().map(mc_net::skin_channel::decode_relay) {
                         Some(Ok((name, rgba))) => ev.push(Event::Skin { name, rgba }),
                         other => self.note(format!("{}: refused {:?}", mc_net::skin_channel::CHANNEL, other.map(|r| r.err()))),
+                    }
+                }
+                if p.channel.to_string() == mc_net::vehicle_channel::CHANNEL {
+                    // (`bp_boats`) the server refused a move of the boat this client drives and says where its boat is
+                    if let Some(m) = p.data.as_deref().and_then(mc_net::vehicle_channel::decode) {
+                        self.entities.vehicle_correction(&m);
                     }
                 }
                 if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
@@ -2110,6 +2141,7 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod join_reset_tests;
     mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
@@ -2511,6 +2543,7 @@ mod tests {
             mob_caps: mc_core::world::MobCaps::VANILLA,
             server_relight: false,
             modern_trapdoors: false,
+            craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
@@ -4506,3 +4539,6 @@ mod tests {
         assert!(ev.is_empty(), "{ev:?}");
     }
 }
+
+#[cfg(test)]
+mod vehicle_correction_tests;

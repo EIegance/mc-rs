@@ -466,6 +466,11 @@ pub fn reset(has_sky: bool) {
     *global().write().unwrap_or_else(|e| e.into_inner()) = LightMap::new(has_sky);
 }
 
+/// A world was left: the overlay's chunks are freed (whether or not the option is on).
+pub fn release() {
+    *global().write().unwrap_or_else(|e| e.into_inner()) = LightMap::new(true);
+}
+
 /// The overlay for a world (a map made for another kind of sky starts over).
 fn with_map<R>(world: &World, f: impl FnOnce(&mut LightMap) -> R) -> R {
     let mut g = global().write().unwrap_or_else(|e| e.into_inner());
