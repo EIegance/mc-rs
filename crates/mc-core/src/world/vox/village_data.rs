@@ -6,7 +6,6 @@ use super::rules::{self, HappyIn};
 use super::*;
 use crate::chunk::BlockPos;
 use crate::entity::PathMob;
-use crate::vox_ext::types::Mourning;
 use std::sync::Arc;
 
 impl World {
@@ -207,6 +206,7 @@ impl World {
             Some(v) => (v.cfg.clone(), v.snap.remove(&e.network_id)),
             None => return,
         };
+        let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
         if let Some(v) = self.vox.as_mut() {
             v.dead = snap.map(|a| (e.network_id, a));
         }
@@ -214,10 +214,11 @@ impl World {
         if !cfg.parts.happiness {
             return;
         }
-        let until = self.time + cfg.mourn_days as i64 * 24000;
+        // a guard's death is the half entry of WP-A (3 days); the cap of open entries keeps a mourning from becoming permanent
+        let guard = guard_dead;
         if let Some(i) = self.vox_village_at(at.0, at.1, at.2) {
             if let Some(v) = self.vox.as_mut() {
-                v.villages[i].mourning.push(Mourning { until, uuid_most: e.uuid.0, uuid_least: e.uuid.1 });
+                crate::vox_ext::happiness::add_mourning(&mut v.villages[i].mourning, self.time, e.uuid, guard, &cfg);
             }
         }
     }

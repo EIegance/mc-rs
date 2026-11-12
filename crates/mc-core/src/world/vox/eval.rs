@@ -155,7 +155,7 @@ impl World {
         let me = e.id;
         let vidx = self.vox_village_at(ex, ey, ez);
         let (vill_center, vill_radius, happiness, mourning, guards_ok) = match vidx.and_then(|i| self.vox.as_ref().map(|w| &w.villages[i])) {
-            Some(r) => (r.center, r.radius.max(16), r.happiness, rules::mourning_factor(cfg, r, self.time), r.adults == 0 || r.guards * 12 >= r.adults),
+            Some(r) => (r.center, r.radius.max(16), r.happiness, crate::vox_ext::happiness::mourning_factor(&r.mourning, self.time, cfg).min(0.99), r.adults == 0 || r.guards * 12 >= r.adults),
             None => ((ex, ey, ez), 40, 50, 0.0, true),
         };
         let skipped = self.vox.as_ref().is_some_and(|w| w.skipped_night_day == day);

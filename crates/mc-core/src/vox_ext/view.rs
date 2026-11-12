@@ -127,8 +127,7 @@ pub fn village_stats(cfg: &VoxConfig, v: &VoxVillage, adults: i32, guard_morales
     let size = (cfg.size_per_adult * f64::from((adults - cfg.size_free_adults).max(0))).min(cfg.size_cap);
     let price_happy = cfg.happy_price_base - cfg.happy_price_slope * f64::from(h) / 100.0;
     let live: Vec<i64> = v.mourning.iter().filter(|m| m.until > now).map(|m| m.until).collect();
-    let counted = live.len().min(cfg.mourn_max_entries.max(0) as usize);
-    let mourn_pct = (counted as f64 * cfg.mourn_penalty * 100.0).round().clamp(0.0, 100.0) as u8;
+    let mourn_pct = (super::happiness::mourning_factor(&v.mourning, now, cfg) * 100.0).round().clamp(0.0, 100.0) as u8;
     let mourn_days = live.iter().max().map_or(0, |u| ((u - now + DAY_TICKS - 1) / DAY_TICKS).clamp(1, 255)) as u8;
     let cycle = i64::from(cfg.economy_cycle_days.max(1));
     let day = now.max(0) / DAY_TICKS;
@@ -222,7 +221,7 @@ mod tests {
         assert_eq!(village_stats(&cfg, &village, 100, &[], 0).size_pct, 50);
         assert_eq!(village_stats(&cfg, &village, 20, &[], 24000).days_to_reroll, 1, "day 1 of the cycle 0..2");
         // two live entries stack, an old one counts for nothing
-        village.mourning = vec![Mourning { until: 100_000, uuid_most: 0, uuid_least: 1 }, Mourning { until: 60_000, uuid_most: 0, uuid_least: 2 }, Mourning { until: 10, uuid_most: 0, uuid_least: 3 }];
+        village.mourning = vec![Mourning { until: 100_000, uuid_most: 0, uuid_least: 1, guard: false }, Mourning { until: 60_000, uuid_most: 0, uuid_least: 2, guard: false }, Mourning { until: 10, uuid_most: 0, uuid_least: 3, guard: false }];
         let m = village_stats(&cfg, &village, 12, &[40, 60, 51], 24_000);
         assert_eq!((m.mourn_pct, m.mourn_days, m.guard_morale), (60, 4, 50));
         village.happiness = 400;

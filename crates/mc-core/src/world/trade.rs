@@ -424,7 +424,7 @@ impl World {
     fn vox_village_state(&self, village: Option<usize>) -> (i32, f64) {
         let Some(vw) = self.vox.as_ref() else { return (50, 0.0) };
         match self.vox_village_record(village) {
-            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time / 24000, &vw.cfg)),
+            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time, &vw.cfg)),
             None => (50, 0.0),
         }
     }

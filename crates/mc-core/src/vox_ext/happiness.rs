@@ -36,7 +36,7 @@ pub fn mourning_count(entries: &[Mourning], now: i64) -> i32 {
     open.ceil() as i32
 }
 
-/// Opens a mourning at `now` for the death of `uuid`. A death while the entries are at their limit extends no timer and adds nothing (the
+/// Opens a mourning at world time `now` (ticks; every `now` of the mourning functions is a world time) for the death of `uuid`. A death while the entries are at their limit extends no timer and adds nothing (the
 /// balance review: mourning cannot become permanent). `guard_on_patrol`: the half entry of 3 days. Returns whether an entry was added.
 pub fn add_mourning(entries: &mut Vec<Mourning>, now: i64, uuid: (i64, i64), guard_on_patrol: bool, cfg: &VoxConfig) -> bool {
     entries.retain(|m| m.until > now);
@@ -45,7 +45,7 @@ pub fn add_mourning(entries: &mut Vec<Mourning>, now: i64, uuid: (i64, i64), gua
         return false;
     }
     let days = if guard_on_patrol { 3.min(cfg.mourn_days) } else { cfg.mourn_days };
-    entries.push(Mourning { until: now + days as i64, uuid_most: uuid.0, uuid_least: uuid.1, guard: guard_on_patrol });
+    entries.push(Mourning { until: now + days as i64 * 24_000, uuid_most: uuid.0, uuid_least: uuid.1, guard: guard_on_patrol });
     true
 }
 
@@ -167,19 +167,20 @@ mod tests {
 
     #[test]
     fn mourning_stacks_to_sixty_percent_and_expires() {
+        const D: i64 = 24_000;
         let c = cfg();
         let mut list = Vec::new();
         assert_eq!(mourning_factor(&list, 0, &c), 0.0);
         assert!(add_mourning(&mut list, 0, (1, 1), false, &c));
-        assert!((mourning_factor(&list, 3, &c) - 0.3).abs() < 1e-9);
-        assert!(add_mourning(&mut list, 2, (2, 2), false, &c));
-        assert!((mourning_factor(&list, 3, &c) - 0.6).abs() < 1e-9);
+        assert!((mourning_factor(&list, 3*D, &c) - 0.3).abs() < 1e-9);
+        assert!(add_mourning(&mut list, 2*D, (2, 2), false, &c));
+        assert!((mourning_factor(&list, 3*D, &c) - 0.6).abs() < 1e-9);
         // a third death while two are open adds nothing and extends no timer
-        assert!(!add_mourning(&mut list, 3, (3, 3), false, &c));
+        assert!(!add_mourning(&mut list, 3*D, (3, 3), false, &c));
         assert_eq!(list.len(), 2);
         // the first ends at day 7, the second at day 9
-        assert!((mourning_factor(&list, 7, &c) - 0.3).abs() < 1e-9);
-        assert_eq!(mourning_factor(&list, 9, &c), 0.0);
+        assert!((mourning_factor(&list, 7*D, &c) - 0.3).abs() < 1e-9);
+        assert_eq!(mourning_factor(&list, 9*D, &c), 0.0);
         // curing the zombie villager removes its entry
         assert!(cure_mourning(&mut list, (2, 2)) && !cure_mourning(&mut list, (2, 2)));
         assert_eq!(list.len(), 1);
@@ -187,22 +188,23 @@ mod tests {
 
     #[test]
     fn a_guard_killed_on_patrol_is_half_a_mourning_for_three_days() {
+        const D: i64 = 24_000;
         let c = cfg();
         let mut list = Vec::new();
-        assert!(add_mourning(&mut list, 10, (9, 9), true, &c));
-        assert_eq!(list[0].until, 13);
-        assert!((mourning_factor(&list, 10, &c) - 0.15).abs() < 1e-9);
-        assert_eq!(mourning_count(&list, 10), 1);
-        assert_eq!(mourning_factor(&list, 13, &c), 0.0);
+        assert!(add_mourning(&mut list, 10*D, (9, 9), true, &c));
+        assert_eq!(list[0].until, 13 * D);
+        assert!((mourning_factor(&list, 10*D, &c) - 0.15).abs() < 1e-9);
+        assert_eq!(mourning_count(&list, 10*D), 1);
+        assert_eq!(mourning_factor(&list, 13*D, &c), 0.0);
         // a half entry and a full one: 0.45
-        add_mourning(&mut list, 10, (8, 8), false, &c);
-        assert!((mourning_factor(&list, 11, &c) - 0.45).abs() < 1e-9);
+        add_mourning(&mut list, 10*D, (8, 8), false, &c);
+        assert!((mourning_factor(&list, 11*D, &c) - 0.45).abs() < 1e-9);
         // two halves fill one slot's worth, a full one still fits (1.5 < 2), then 2.0 is full
         let mut l2 = Vec::new();
         for i in 0..3 {
             assert!(add_mourning(&mut l2, 0, (i, i), true, &c));
         }
-        assert!((mourning_factor(&l2, 1, &c) - 0.45).abs() < 1e-9);
+        assert!((mourning_factor(&l2, 1*D, &c) - 0.45).abs() < 1e-9);
     }
 
     #[test]

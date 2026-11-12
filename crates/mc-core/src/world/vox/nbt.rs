@@ -244,6 +244,7 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
             mc.put("Until", Nbt::Long(e.until));
             mc.put("UUIDMost", Nbt::Long(e.uuid_most));
             mc.put("UUIDLeast", Nbt::Long(e.uuid_least));
+            mc.put("Guard", Nbt::Byte(e.guard as i8));
             m.add(Nbt::Compound(mc));
         }
         c.put("Mourn", Nbt::List(m));
@@ -295,7 +296,7 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             if let Some(m) = c.get_list("Mourn") {
                 for e in &m.elements {
                     if let Nbt::Compound(mc) = e {
-                        v.mourning.push(Mourning { until: gl(mc, "Until").unwrap_or(0), uuid_most: gl(mc, "UUIDMost").unwrap_or(0), uuid_least: gl(mc, "UUIDLeast").unwrap_or(0) });
+                        v.mourning.push(Mourning { until: gl(mc, "Until").unwrap_or(0), uuid_most: gl(mc, "UUIDMost").unwrap_or(0), uuid_least: gl(mc, "UUIDLeast").unwrap_or(0), guard: gi(mc, "Guard").unwrap_or(0) != 0 });
                     }
                 }
             }
@@ -375,7 +376,7 @@ mod tests {
             id: 4,
             supply_iron: 7,
             happiness: 61,
-            mourning: vec![Mourning { until: 99, uuid_most: 1, uuid_least: 2 }],
+            mourning: vec![Mourning { until: 99, uuid_most: 1, uuid_least: 2, guard: true }],
             name: "Oakfield".into(),
             kingdom: Some(2),
             kings: vec!["Ann".into()],
