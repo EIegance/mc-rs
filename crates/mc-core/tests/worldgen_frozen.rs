@@ -153,8 +153,10 @@ fn place_centre(row: &str, preset: &str, seed: i64, cfg: &mc_worldgen_config::Ge
     } else {
         0
     };
-    let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -8192.0, -8192.0, 16384.0);
-    sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
+    // (the second massif of Peaks and Valleys keeps clear of the first and needs temperate land: it is looked for in a 32 km square)
+    let half = if def == 1 { 16384.0 } else { 8192.0 };
+    let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -half, -half, 2.0 * half);
+    sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within {} km for seed {seed}", half / 1000.0))
 }
 
 fn place_hash(row: &str, preset: &str, seed: i64) -> String {
