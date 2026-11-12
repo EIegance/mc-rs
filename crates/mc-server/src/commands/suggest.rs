@@ -417,7 +417,7 @@ impl Net {
                 match fm.arg_at(i) {
                     None => {}
                     Some(a) => match self.check_word(a, w) {
-                        Ok(()) => next.push(fm),
+                        Ok(()) => next.push(*fm),
                         Err(e) => {
                             err.get_or_insert(e);
                         }
