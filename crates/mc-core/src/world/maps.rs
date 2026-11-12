@@ -347,7 +347,8 @@ impl World {
         // Math.round(float): (int)Math.floor(f + 0.5F)
         let round = |f: f32| (f + 0.5f32).floor() as i32;
         d.center_x = round(self.spawn_point.0 as f32 / size as f32).wrapping_mul(size);
-        d.center_z = round(self.spawn_point.2 as f32 / size as f32).wrapping_mul(size);
+        // (`Math.round(world.getData().getSpawnZ() / var5)`: an int division, truncating toward zero, then `Math.round(float)`)
+        d.center_z = round((self.spawn_point.2.wrapping_div(size)) as f32).wrapping_mul(size);
         d.dimension = self.dimension as i8;
         d.dirty = true;
         self.maps.insert(stack.metadata, d);

@@ -296,6 +296,22 @@ impl World {
         true
     }
 
+    /// `ArmorItem.startUsing` as the server's `ServerPlayerInteractionManager.useItem` runs it: in creative mode the stack that
+    /// `startUsing` emptied (`stack.size = 0`) gets its old size back (and its old damage), so the hand keeps the armour while
+    /// the armour slot holds the copy. (The client's own `useItem` has no such restore: `player_equip_armor`.)
+    pub fn player_equip_armor_use_item(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let held = p.inventory.items[sel].clone();
+        let equipped = self.player_equip_armor(p);
+        if equipped && p.abilities.creative_mode {
+            let mut st = held.expect("the held armour");
+            let (old_size, old_damage) = (st.size, st.metadata);
+            super::tools::creative_use_item_restore(&mut st, old_size, old_damage);
+            p.inventory.items[sel] = Some(st);
+        }
+        equipped
+    }
+
     /// `Block.startMining(world, x, y, z, player)` for the ported blocks: the note block plays its note (`playNote` with
     /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`), a cake is eaten
     /// (`CakeBlock.eat`, the same as its `use`) and a dragon egg teleports. Others do nothing.

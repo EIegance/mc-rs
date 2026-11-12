@@ -676,7 +676,7 @@ impl Net {
             } else if mc_core::world::mining::armor_item(id).is_some() {
                 // ArmorItem.startUsing: into the empty armour slot (the stack consumed); the player's menu is sent again
                 // (setMenu(playerMenu): nothing in use); an occupied slot changes nothing
-                let equipped = with_player(world, eid, |w, p| w.player_equip_armor(p));
+                let equipped = with_player(world, eid, |w, p| w.player_equip_armor_use_item(p));
                 if equipped {
                     self.send_player_menu(world, idx);
                 }
