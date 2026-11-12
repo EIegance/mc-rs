@@ -39,8 +39,10 @@ pub const TIER_A_RATE: f32 = 2.0;
 pub const GRAD_BIAS: f32 = 0.5;
 /// LK-3: the scale of the layers of leaves a face stands for (`n = 1 + K * depth * voxel * fill`), and the shade of the leaves a filtered face's holes show
 /// (1 = none): look lane of the frame (`cam.w`, `camf.w`), `MC_LOD_LEAF_K` / `MC_LOD_LEAF_DARK` override them for tuning.
-pub const LEAF_K: f32 = 1.0;
-pub const LEAF_DARK: f32 = 1.0;
+/// (LK-3 tuning on the bench world, view 32, scenes S / E: K 1 closed the canopy (std L/T 0.74 / 0.71, dE worse); 0.1 and a shade of 0.6 give std 0.87 / 0.80,
+/// dE 6.4 / 6.3 against 7.8 / 8.9 without; the sky fraction under 256 blocks equals the truth's, the rest is the haze LK-7 adds.)
+pub const LEAF_K: f32 = 0.1;
+pub const LEAF_DARK: f32 = 0.6;
 
 pub struct TileArray {
     device: Arc<Device>,

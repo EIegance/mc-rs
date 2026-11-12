@@ -1005,7 +1005,7 @@ fn sky_fraction(f: &render_vk::Frame, x0: u32, y0: u32, w: u32, h: u32) -> f64 {
 #[test]
 fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
     let Some(e) = env() else { return };
-    // every level has half coverage (a = 128 / 255): with two layers the sky shows through 1/4 of the pixels, as (1 - a)^n says
+    // every level has half coverage (a = 128 / 255): the sky shows through (1 - a)^n of the pixels, n = 1 + K layers for a single leaf block
     let mut r = leaf_rig(&e, solid_chain([40, 200, 40, 128])[0].clone());
     let lm = [0xFFFF_FFFFu32; 256];
     // about four pixels a block (tier B): the camera 21 blocks over the slab's top
@@ -1013,7 +1013,8 @@ fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
     let (f, _) = r.render(SKY, &p).unwrap();
     save("lk3_far.png", &f);
     let a = 128.0f64 / 255.0;
-    let want = (1.0 - a).powi(2);
+    let layers = 1.0 + lod::tiles::LEAF_K as f64;
+    let want = (1.0 - a).powf(layers);
     let got = sky_fraction(&f, W / 2 - 24, H / 2 - 24, 48, 48);
     assert!((got - want).abs() < 0.03, "sky fraction {got:.3}, wanted (1 - a)^n = {want:.3}");
     drop(r);
@@ -1038,13 +1039,15 @@ fn a_near_leaf_face_fills_a_hole_with_the_leaves_behind_it_and_the_holes_sit_sti
     let (f, _) = r.render(SKY, &p).unwrap();
     save("lk3_near.png", &f);
     let got = sky_fraction(&f, W / 2 - 40, H / 2 - 40, 80, 80);
-    assert!((got - 0.25).abs() < 0.06, "sky fraction {got:.3}, wanted 1/4 (half the holes filled)");
+    let filled = render_vk::lod::look::behind_chance(128.0 / 255.0, 1.0 + lod::tiles::LEAF_K) as f64;
+    let want = 0.5 * (1.0 - filled);
+    assert!((got - want).abs() < 0.06, "sky fraction {got:.3}, wanted {want:.3} (half the pixels are holes, {filled:.2} of them filled)");
     // the filled holes show the mean colour a little darker than a solid texel
     let behind = (H / 2 - 40..H / 2 + 40).flat_map(|y| (W / 2 - 40..W / 2 + 40).map(move |x| (x, y))).filter(|&(x, y)| {
         let c = px(&f, x, y);
         !is_sky(c) && (c[1] as i32 - (200.0 * 0.8) as i32).abs() <= 3
     });
-    assert!(behind.count() > 800, "pixels of the leaves behind a hole");
+    assert!(behind.count() as f64 > 0.5 * 6400.0 * filled * 0.4, "pixels of the leaves behind a hole");
     // half a pixel to the side: only the pixels at a texel border change (the hashes belong to world texels)
     let p2 = params((16.3 + 0.5 / 57.0, 9.5, 16.3), [0.0, -1.0, 0.001], &lm);
     let (g, _) = r.render(SKY, &p2).unwrap();
