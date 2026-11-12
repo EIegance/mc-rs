@@ -178,7 +178,12 @@ impl World {
                     self.dispense_events(x, y, z, 1000, f);
                     return r;
                 };
-                let boat = self.new_boat(bx, by + off, bz);
+                let mut boat = self.new_boat(bx, by + off, bz);
+                if let (Entity::Boat(bt), true) = (&mut boat, crate::bp_ext::boats::on(self.backports)) {
+                    // (`bp_boats`: the boat leaves along the dispenser's facing)
+                    bt.base.yaw = crate::bp_ext::boats::dispense_heading(DX[f], DZ[f]);
+                    bt.last_yaw = bt.base.yaw;
+                }
                 self.add_entity(boat);
                 item.size -= 1;
                 self.dispense_events(x, y, z, 1000, f);

@@ -720,6 +720,11 @@ impl World {
         }
         let mut boat = BoatEntity::new((bx as f32 + 0.5f32) as f64, (by as f32 + 1.0f32) as f64, (bz as f32 + 0.5f32) as f64, self.entity_randoms);
         boat.base.yaw = (((crate::math_helper::floor_d((p.base.yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3) - 1) * 90) as f32;
+        if crate::bp_ext::boats::on(self.backports) {
+            // (`bp_boats`: the boat faces where the player looks)
+            boat.base.yaw = crate::bp_ext::boats::placement_heading(p.base.yaw);
+            boat.last_yaw = boat.base.yaw;
+        }
         let g = -0.1;
         let probe = boat.base.shape.grown(g, g, g);
         // (`BoatEntity.getCollisionAgainstShape`: the shape of every entity in the grown box; a client world's are `entities` and the player's)

@@ -22,6 +22,16 @@ pub struct DriveMove {
 }
 
 impl World {
+    /// `FluidState.getHeight(level, pos)`: water with water above it is a full block (else the boat's bottom, in the lower cell of a lake, would
+    /// find the surface 1/9 under the cell's top and fall out of the water: audit item 1), otherwise the block's own height.
+    fn boat_water_height(&mut self, x: i32, y: i32, z: i32, meta: i32) -> f64 {
+        if self.get_material(x, y + 1, z) == Material::Water {
+            1.0
+        } else {
+            boats::water_height(meta)
+        }
+    }
+
     /// `AbstractBoat.checkInWater` / `isUnderwater` / `getGroundFriction` together (`getStatus`): sets the surface and the friction under it.
     fn boat_modern_status(&mut self, b: &mut BoatEntity) -> Status {
         let s = b.base.shape;
@@ -35,7 +45,7 @@ impl World {
                 for z in z0..z1 {
                     if self.get_material(x, y, z) == Material::Water {
                         let meta = self.get_block_metadata(x, y, z);
-                        if d < y as f64 + boats::water_height(meta) {
+                        if d < y as f64 + self.boat_water_height(x, y, z, meta) {
                             if meta != 0 {
                                 b.bp_water_level = s.max_y;
                                 return Status::UnderFlowingWater;
@@ -59,7 +69,7 @@ impl World {
                 for z in z0..z1 {
                     if self.get_material(x, y, z) == Material::Water {
                         let meta = self.get_block_metadata(x, y, z);
-                        let top = y as f64 + boats::water_height(meta);
+                        let top = y as f64 + self.boat_water_height(x, y, z, meta);
                         level = level.max(top);
                         in_water |= s.min_y < top;
                     }
@@ -86,6 +96,14 @@ impl World {
     pub(super) fn boat_modern_physics(&mut self, b: &mut BoatEntity, input: Option<Input>) -> (Vec<crate::entity::HazardOp>, bool) {
         b.bp_old_status = b.bp_status;
         b.bp_status = self.boat_modern_status(b);
+        if b.bp_old_status == Status::InAir && b.bp_status == Status::InWater && b.base.velocity_y > -boats::SNAP_MAX_FALL {
+            // `floatBoat`: a boat that comes down onto the water is set on its surface at once, not left to plunge and bob (it keeps no fall speed);
+            // one that falls hard (3 blocks or more) still plunges in and splashes like 1.6.4's
+            let dy = b.bp_water_level - boats::REST_DEPTH - b.base.shape.min_y;
+            let (x, y, z) = (b.base.x, b.base.y, b.base.z);
+            b.base.set_position(x, y + dy, z);
+            b.base.velocity_y = 0.0;
+        }
         let player = input.is_some();
         let (inv, vy) = boats::float(b.bp_status, b.bp_water_level, b.base.shape.min_y, b.base.height as f64, b.base.velocity_y, b.bp_land_friction, player);
         b.base.velocity_x *= inv as f64;
