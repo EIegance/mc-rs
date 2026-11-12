@@ -87,6 +87,7 @@ VMS = {
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
+    "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit, ~8 days)
 }
 DEFAULT_SLOTS, DEFAULT_JOBS = 2, 8  # heavy slots per VM and CARGO_BUILD_JOBS per slot when a VMS row has no "slots" / "jobs"
 # 2026-11-11 (docs/decisions/pending/compute-efficiency.md item 5): gcp 2 x 8 (16 vCPU, cpu pressure 76 %: a third slot adds nothing),
@@ -106,11 +107,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp", "oracle")  # the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
+AUTO_VMS = ("gcp", "oracle", "ibm")  # ibm (IBM VPC) since 2026-11-12; the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("gcp", "oracle")  # goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md)
+GOLDENS_VMS = ("gcp", "oracle", "ibm")  # ibm: rsync from gcp 2026-11-12, 1120 entries, oracle_cmds3 passes; goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md)
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
@@ -1445,7 +1446,8 @@ def job_env(a):
     """Extra exports for a job: --no-sccache sets MCR_NO_SCCACHE=1 (tools/env.sh and testpar.cargo_env then skip the shared
     compile cache; for timing a cold build or ruling the cache out). MCR_HEAVY_CLASS of this process (land.py sets 0: the land's
     check goes first in the VM slot queue, testpar.job_class) is passed on.
-    >>> job_env(argparse.Namespace(no_sccache=True))
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {"MCR_HEAVY_CLASS": ""}): job_env(argparse.Namespace(no_sccache=True))
     {'MCR_NO_SCCACHE': '1'}
     """
     env = {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}

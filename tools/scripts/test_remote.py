@@ -278,6 +278,7 @@ class MergedAgents(unittest.TestCase):
 class JobEnv(unittest.TestCase):
     def test_no_sccache_flag_sets_the_env_switch(self):
         import argparse
+        self.enterContext(mock.patch.dict(os.environ, {"MCR_HEAVY_CLASS": ""}))  # a land runs these tests with MCR_HEAVY_CLASS=0
         self.assertEqual(remote.job_env(argparse.Namespace(no_sccache=True)), {"MCR_NO_SCCACHE": "1"})
         self.assertEqual(remote.job_env(argparse.Namespace(no_sccache=False)), {})
         self.assertEqual(remote.job_env(argparse.Namespace()), {})
@@ -464,7 +465,7 @@ class LoadAware(unittest.TestCase):
         now = time.time()
         table = {"gcp": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now},
                  "oracle": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 1, "load": 0.5, "cores": 20, "probe_t": now}}
-        with mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
+        with mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
                 mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
             picks = [remote.resolve_vm("auto", f"s-agent-{i}", "test", 10, True) for i in range(4)]
@@ -672,8 +673,8 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "oracle"))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "oracle", "ibm"))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "ibm"))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
@@ -685,7 +686,7 @@ class OracleOnly(unittest.TestCase):
             return {"free": 400 * GB if vm == "gcp" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
         with mock.patch.object(remote, "probe_vm", side_effect=probe):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
-        self.assertEqual(seen, ["gcp", "oracle"])
+        self.assertEqual(seen, list(remote.AUTO_VMS))
 
     def test_auto_refuses_when_no_vm_has_room(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 5 * GB, "total": 0, "goldens": 544, "dirs": {}}):

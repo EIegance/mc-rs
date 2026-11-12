@@ -795,7 +795,7 @@ class BranchDirsTests(Repo):
             self.branch("worktree-agent-abc", {"b.txt": "b\n"})
             line, rc = self.land("worktree-agent-abc", hooks=hooks)
             self.assertEqual(rc, 0, line)
-            self.assertEqual(seen, ["push", ("gcp", ["worktree-agent-abc"]), ("oracle", ["worktree-agent-abc"])])
+            self.assertEqual(seen, ["push"] + [(vm, ["worktree-agent-abc"]) for vm in remote.AUTO_VMS])
             seen.clear()
             line, rc = self.land("--no-push", hooks=hooks)
             self.assertEqual(seen, [])  # no push, nothing merged here: no VM work
