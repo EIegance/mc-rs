@@ -43,7 +43,17 @@ fn a_walking_player_is_pushed_by_falling_water() {
     let mut w = shaft();
     let mut p = body(&mut w, false);
     w.player_check_fall(&mut p, 0.0, true);
-    assert!((p.base.velocity_y + 0.014).abs() < 1e-9, "vy = {}", p.base.velocity_y);
+    assert!(
+        (p.base.velocity_y + 0.014).abs() < 1e-9,
+        "vy = {} in_water {} blocks {} {} {} shape {:?} y {}",
+        p.base.velocity_y,
+        p.living.in_water,
+        w.get_block(8, 64, 8),
+        w.get_block(8, 65, 8),
+        w.get_block(7, 64, 8),
+        p.base.shape,
+        p.base.y
+    );
 }
 
 #[test]
