@@ -49,7 +49,7 @@ impl World {
             if cfg.jobs_nitwit_one_in > 0 && m.living.random.next_int_bounded(cfg.jobs_nitwit_one_in) == 0 {
                 v.prof = crate::vox_ext::Prof::Nitwit;
             }
-            m.vil.vox = Some(std::sync::Arc::new(v));
+            m.vil.vox = Some(crate::world::vox::share(v));
         }
         self.add_entity(Entity::PathMob(m));
     }

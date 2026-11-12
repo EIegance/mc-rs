@@ -85,7 +85,7 @@ impl World {
             let only_id = only.and_then(|p| p.workstation());
             for p in w.vox_poi_near(ex, ey, ez, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| {
                 match only_id {
-                    Some(o) => id as u16 == o,
+                    Some(o) => id == o,
                     None => Prof::for_workstation(id).is_some_and(|pr| pr != Prof::Guard && v.allows(pr)),
                 }
             }) {

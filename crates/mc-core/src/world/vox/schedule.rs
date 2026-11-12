@@ -211,6 +211,7 @@ impl World {
     }
 
     /// The farmer's work (plan 1.12): harvest a ripe crop within the large box of the composter and replant it from the inventory.
+    #[allow(clippy::too_many_arguments)]
     fn vox_farm_tick(&mut self, cfg: &VoxConfig, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: (i32, i32, i32), crop: &mut Option<(i32, i32, i32)>, task: i32) {
         if let Some((cx, cy, cz)) = *crop {
             if dist2(e, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5) <= 6.25 {
@@ -224,7 +225,7 @@ impl World {
                         _ => (392, 392),
                     };
                     let n = 1 + l.random.next_int_bounded(2);
-                    let extra = if id == 59 { l.random.next_int_bounded(3) } else { l.random.next_int_bounded(3) };
+                    let extra = l.random.next_int_bounded(3);
                     let v = vox_mut(ax);
                     add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
                     if id == 59 {

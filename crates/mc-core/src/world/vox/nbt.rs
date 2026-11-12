@@ -386,7 +386,7 @@ mod tests {
             ..Default::default()
         };
         let k = Kingdom { id: 2, name: "Realm".into(), kings: vec!["Ann".into()] };
-        let (vs, ks) = villages_from_nbt(&villages_to_nbt(&[v.clone()], &[k.clone()])).expect("reads");
+        let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k))).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
     }

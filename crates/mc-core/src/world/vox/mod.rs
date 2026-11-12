@@ -4,6 +4,9 @@
 //!
 //! Every entry starts with `self.vox` (the master switch): `None` is the 1.6.4 code, no extra Random draw. Guards (WP-C2) are not here.
 
+// (`VoxVillager` holds item stacks, whose NBT tags use `Cell`s; the world is single-threaded, so the shared record is an `Arc` for its cheap clone)
+#![allow(clippy::arc_with_non_send_sync)]
+
 pub mod eval;
 pub mod food;
 pub mod nbt;
@@ -14,6 +17,11 @@ pub mod schedule;
 pub mod village_data;
 #[cfg(test)]
 mod tests;
+
+/// A shared `Vox` record.
+pub fn share(v: VoxVillager) -> std::sync::Arc<VoxVillager> {
+    std::sync::Arc::new(v)
+}
 
 pub(super) use super::mobs::AnimalCtx;
 pub(super) use super::*;
