@@ -243,6 +243,8 @@ fn main() {
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,
+        surface_ruins: s.surface_ruins,
+        deep_ruins: s.deep_ruins,
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
         fix_traveller_position: s.fix_traveller_position,

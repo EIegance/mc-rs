@@ -134,6 +134,8 @@ pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::E
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
     cfg.deep_rules = mc_core::world::DeepRules { hunt: ext.deep_hunt, no_portals: ext.deep_no_portals };
+    cfg.surface_ruins = ext.surface_ruins;
+    cfg.deep_ruins = ext.deep_ruins;
     cfg.mob_caps = mc_core::world::MobCaps {
         monster: ext.mob_cap_monsters as i32,
         creature: ext.mob_cap_animals as i32,

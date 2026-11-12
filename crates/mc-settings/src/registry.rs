@@ -1061,6 +1061,14 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
+    tog("surface_ruins", WorldRules, "Surface Ruins", "on", NextWorld)
+        .integrated("surface-ruins")
+        .hint("Rare small ruins in new chunks: a sunken courtyard, a collapsed watchtower, an overgrown well, a ring of pillars; off is vanilla.")
+        .at(U::World, "World Generation"),
+    tog("deep_ruins", WorldRules, "Deep Ruins", "on", NextWorld)
+        .integrated("deep-ruins")
+        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a flooded shrine, a library; set when the world is made.")
+        .at(U::World, "World Generation"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")

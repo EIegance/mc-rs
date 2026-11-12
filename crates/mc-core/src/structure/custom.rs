@@ -39,11 +39,13 @@ pub struct Variant {
     pub length: usize,
     blocks: Vec<u16>,
     data: Vec<u8>,
-    tiles: Vec<Tile>,
+    pub tiles: Vec<Tile>,
+    /// Per column (z * width + x): the highest layer with a block (air and the void block do not count), -1 for none.
+    tops: Vec<i16>,
 }
 
 impl Variant {
-    fn from_schematic(s: &Schematic) -> Variant {
+    fn from_schematic(s: &Schematic, void_block: u16) -> Variant {
         let tiles = s
             .tile_entities
             .iter()
@@ -53,7 +55,13 @@ impl Variant {
                 Some(Tile { x, y, z, nbt })
             })
             .collect();
-        Variant { width: s.width, height: s.height, length: s.length, blocks: s.blocks.clone(), data: s.data.clone(), tiles }
+        let mut tops = vec![-1i16; s.width * s.length];
+        for z in 0..s.length {
+            for x in 0..s.width {
+                tops[z * s.width + x] = (0..s.height).rev().find(|&y| !matches!(s.get(x, y, z).0, id if id == 0 || id == void_block)).map_or(-1, |y| y as i16);
+            }
+        }
+        Variant { width: s.width, height: s.height, length: s.length, blocks: s.blocks.clone(), data: s.data.clone(), tiles, tops }
     }
 
     /// (block id, metadata) at a cell.
@@ -61,6 +69,72 @@ impl Variant {
         let i = (y * self.length + z) * self.width + x;
         (self.blocks[i], self.data[i])
     }
+
+    /// The highest layer of column (x, z) that holds a block, -1 for none.
+    pub fn top(&self, x: usize, z: usize) -> i32 {
+        self.tops[z * self.width + x] as i32
+    }
+}
+
+/// What a cell of a placed structure puts into the world (STRUCTURES-1: after the void block and the decay).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cell {
+    /// Leave the terrain (schematic air with `air: keep`, or a crumbled block of such a structure).
+    Keep,
+    Air,
+    Block(u16, u8),
+    /// A vine (block 106) with these face bits, placed only where the world has air.
+    Vine(u8),
+}
+
+/// The cell (x, y, z) of `v` placed with its corner at world `origin`: the void block clears, a crumbled column top goes, the rest weathers.
+pub fn cell(ps: &PreparedStructure, v: &Variant, seed: i64, origin: (i32, i32, i32), (x, y, z): (usize, usize, usize)) -> Cell {
+    let c = block_cell(ps, v, seed, origin, (x, y, z));
+    if c != Cell::Keep && c != Cell::Air || ps.def.decay.vines <= 0.0 {
+        return c;
+    }
+    let (wx, wy, wz) = (origin.0 + x as i32, origin.1 + y as i32, origin.2 + z as i32);
+    let mut bits = 0u8;
+    for (dx, dz) in [(0i32, 1i32), (-1, 0), (0, -1), (1, 0)] {
+        let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+        if nx < 0 || nz < 0 || nx >= v.width as i32 || nz >= v.length as i32 {
+            continue;
+        }
+        if let Cell::Block(id, _) = block_cell(ps, v, seed, origin, (nx as usize, y, nz as usize)) {
+            if super::decay::is_ruin_block(id) {
+                bits |= super::decay::vine_bit(dx, dz);
+            }
+        }
+    }
+    if bits != 0 && super::decay::vine_here(&ps.def.decay, seed, ps.salt, (wx, wy, wz)) {
+        Cell::Vine(bits)
+    } else {
+        c
+    }
+}
+
+fn block_cell(ps: &PreparedStructure, v: &Variant, seed: i64, origin: (i32, i32, i32), (x, y, z): (usize, usize, usize)) -> Cell {
+    let (id, meta) = v.get(x, y, z);
+    let empty = if ps.def.air == Air::Clear { Cell::Air } else { Cell::Keep };
+    if id == 0 {
+        return empty;
+    }
+    if ps.def.void_block > 0 && id == ps.def.void_block as u16 {
+        return Cell::Air;
+    }
+    let d = &ps.def.decay;
+    if d.is_none() {
+        return Cell::Block(id, meta);
+    }
+    let (wx, wy, wz) = (origin.0 + x as i32, origin.1 + y as i32, origin.2 + z as i32);
+    if super::decay::is_ruin_block(id) {
+        let depth = super::decay::crumble_depth(d, seed, ps.salt, wx, wz);
+        if depth > 0 && y as i32 > v.top(x, z) - depth {
+            return empty;
+        }
+    }
+    let (id, meta) = super::decay::weathered(d, seed, ps.salt, (wx, wy, wz), id, meta);
+    Cell::Block(id, meta)
 }
 
 /// A structure ready to place: the definition and the schematic turned to every facing.
@@ -95,10 +169,11 @@ impl PreparedStructure {
             return Err(format!("the schematic uses blocks this game does not have (ids {})", unknown.keys().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")));
         }
         let canonical = schem.rotated(def.entrance.turns_to_north());
-        let variants: Vec<Variant> = (0..4).map(|q| Variant::from_schematic(&canonical.rotated(q))).collect();
+        let void = def.void_block.max(0) as u16;
+        let variants: Vec<Variant> = (0..4).map(|q| Variant::from_schematic(&canonical.rotated(q), void)).collect();
         let mirrored = if def.kind == DefKind::Standalone && def.standalone.mirror {
             let m = canonical.mirrored_x();
-            (0..4).map(|q| Variant::from_schematic(&m.rotated(q))).collect()
+            (0..4).map(|q| Variant::from_schematic(&m.rotated(q), void)).collect()
         } else {
             Vec::new()
         };
@@ -208,6 +283,17 @@ impl CustomStructures {
     /// The same set with a test bed.
     pub fn with_test_bed(&self, bed: TestBed) -> CustomStructures {
         CustomStructures { items: self.items.clone(), test_bed: Some(bed) }
+    }
+
+    /// The set plus more prepared structures (the game's built-in ruins, STRUCTURES-1), after the packs' (a pack structure of the same key wins).
+    pub fn with_more(cs: Option<&CustomStructures>, more: &[Arc<PreparedStructure>]) -> CustomStructures {
+        let mut out = cs.cloned().unwrap_or_default();
+        for p in more {
+            if !out.items.iter().any(|i| i.key == p.key) {
+                out.items.push(p.clone());
+            }
+        }
+        out
     }
 
     /// A string that differs when anything the structures place differs.
@@ -335,7 +421,8 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
     if x0 > x1 || z0 > z1 {
         return;
     }
-    let clear_air = ps.def.air == Air::Clear;
+    let seed = world.source.as_ref().map_or(0, |s| s.seed);
+    let void = ps.def.void_block.max(0) as u16;
     for y in 0..h {
         let wy = oy + y;
         if wy < clip.min_y || wy > clip.max_y {
@@ -343,15 +430,21 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
         }
         for z in z0..=z1 {
             for x in x0..=x1 {
-                let (id, meta) = v.get(x as usize, y as usize, z as usize);
                 let (wx, wz) = (ox + x, oz + z);
-                if id == 0 {
-                    if clear_air {
+                match cell(ps, v, seed, (ox, oy, oz), (x as usize, y as usize, z as usize)) {
+                    Cell::Keep => {}
+                    Cell::Air => {
                         world.set_block_with_metadata(wx, wy, wz, 0, 0, 2);
                     }
-                } else {
-                    let (id, meta) = swap(id, meta);
-                    world.set_block_with_metadata(wx, wy, wz, id as i32, meta as i32, 2);
+                    Cell::Block(id, meta) => {
+                        let (id, meta) = swap(id, meta);
+                        world.set_block_with_metadata(wx, wy, wz, id as i32, meta as i32, 2);
+                    }
+                    Cell::Vine(bits) => {
+                        if world.is_air(wx, wy, wz) {
+                            world.set_block_with_metadata(wx, wy, wz, 106, bits as i32, 2);
+                        }
+                    }
                 }
             }
         }
@@ -377,7 +470,7 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
                     wy += 1;
                 }
             }
-            if fit.foundation && v.get(x as usize, 0, z as usize).0 != 0 {
+            if fit.foundation && !matches!(v.get(x as usize, 0, z as usize).0, id if id == 0 || id == void) {
                 let (found, fmeta) = swap(fit.foundation_block as u16, 0);
                 let mut wy = oy - 1;
                 while wy > 1 {
@@ -394,6 +487,30 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
     }
 }
 
+/// The block entity a schematic tile (its NBT bytes) makes at a world position: the tag with its position moved; with `empty_chest` its items
+/// are dropped (a loot table fills them).
+pub fn tile_entity_at(bytes: &[u8], wx: i32, wy: i32, wz: i32, empty_chest: bool) -> Option<crate::block_entity::BlockEntity> {
+    let root = crate::nbt::read(bytes).ok()?;
+    let mut t = root.compound;
+    t.put("x", Nbt::Int(wx));
+    t.put("y", Nbt::Int(wy));
+    t.put("z", Nbt::Int(wz));
+    if empty_chest && t.contains("Items") {
+        t.put("Items", Nbt::List(NbtList::new()));
+    }
+    crate::chunk::block_entity_from_nbt(&t).map(|(be, _, _, _)| be)
+}
+
+/// (ST-6) Fill the chest at a world position from a loot table, with a Random of the world's seed and the chest's place, so the same world
+/// gives the same chest at the same spot.
+pub fn fill_structure_chest(world: &mut World, loot_table: &str, wx: i32, wy: i32, wz: i32) {
+    if let Some(h) = world.loot_lookup(loot_table) {
+        let seed = world.source.as_ref().map_or(0, |s| s.seed);
+        let random = mc_jvm::JavaRandom::new(seed ^ (wx as i64).wrapping_mul(341_873_128_712) ^ (wy as i64).wrapping_mul(132_897_987_541) ^ (wz as i64).wrapping_mul(42_317_861));
+        world.fill_chest_from_table(&h, &random, wx, wy, wz);
+    }
+}
+
 /// A block entity of the schematic at a world position: the tag with its position moved; a chest of a structure with a loot table starts empty.
 fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, loot_table: &str) {
     let empty_chests = !loot_table.is_empty();
@@ -401,26 +518,12 @@ fn place_tile(world: &mut World, bytes: &[u8], wx: i32, wy: i32, wz: i32, loot_t
     if !crate::block::by_id(id).is_some_and(|b| b.has_block_entity) {
         return;
     }
-    let Ok(root) = crate::nbt::read(bytes) else { return };
-    let mut t = root.compound;
-    t.put("x", Nbt::Int(wx));
-    t.put("y", Nbt::Int(wy));
-    t.put("z", Nbt::Int(wz));
-    if empty_chests && t.contains("Items") {
-        t.put("Items", Nbt::List(NbtList::new()));
-    }
-    let Some((be, _, _, _)) = crate::chunk::block_entity_from_nbt(&t) else { return };
+    let Some(be) = tile_entity_at(bytes, wx, wy, wz, empty_chests) else { return };
     if let Some(chunk) = world.chunk_mut(wx >> 4, wz >> 4) {
         let _ = chunk.add_block_entity(be, wx, wy, wz);
     }
-    // (ST-6) a chest of a structure with a loot table is filled from it, with a Random of the world's seed and the chest's place, so the same
-    // world gives the same chest at the same spot
     if empty_chests && matches!(id, 54 | 146) {
-        if let Some(h) = world.loot_lookup(loot_table) {
-            let seed = world.source.as_ref().map_or(0, |s| s.seed);
-            let random = mc_jvm::JavaRandom::new(seed ^ (wx as i64).wrapping_mul(341_873_128_712) ^ (wy as i64).wrapping_mul(132_897_987_541) ^ (wz as i64).wrapping_mul(42_317_861));
-            world.fill_chest_from_table(&h, &random, wx, wy, wz);
-        }
+        fill_structure_chest(world, loot_table, wx, wy, wz);
     }
 }
 

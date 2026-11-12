@@ -282,11 +282,34 @@ impl World {
                 let sections = gen.sections(cx, cz, has_sky);
                 self.band_load.deep_made.0 += sections.len() as u64;
                 self.band_load.deep_made.1 += t.elapsed().as_nanos() as u64;
+                let mut inserted = Vec::new();
                 if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
                     for (sy, s) in sections {
                         if e.section(sy).is_none() {
                             e.insert_generated(sy, s);
+                            inserted.push(sy);
                         }
+                    }
+                }
+                // STRUCTURES-1: the block entities of the deep ruins (a chest filled from its loot table, a spawner) in the sections just made;
+                // their section is stored from now on (a chest the player empties must not come back pristine)
+                for t in gen.ruin_tiles(cx, cz) {
+                    let sy = t.y >> 4;
+                    if !inserted.contains(&sy) {
+                        continue;
+                    }
+                    let Some(be) = crate::structure::custom::tile_entity_at(&t.nbt, t.x, t.y, t.z, !t.loot.is_empty()) else { continue };
+                    let placed = self.chunks.get_mut(&(cx, cz)).is_some_and(|c| {
+                        let ok = c.add_block_entity(be, t.x, t.y, t.z).is_ok();
+                        if ok {
+                            if let Some(e) = c.ext.as_deref_mut() {
+                                e.section_mut(sy);
+                            }
+                        }
+                        ok
+                    });
+                    if placed && !t.loot.is_empty() {
+                        crate::structure::custom::fill_structure_chest(self, &t.loot, t.x, t.y, t.z);
                     }
                 }
             }

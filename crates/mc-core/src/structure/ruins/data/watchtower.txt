@@ -1,0 +1,81 @@
+// Collapsed watchtower: a round cobblestone tower, the door to the north, a ladder up the south wall, a chest on the ground floor, the
+// upper floors fallen on the east side, rubble at the foot. 7 x 9 x 7; layer 0 lies under the ground (sink 1).
+palette
+o = 4
+M = 48
+p = 5
+c = 54:4 chest
+L = 65:2
+f = 85
+layer
+.ooooo.
+ooooooo
+ooooooo
+ooooooo
+ooooooo
+ooooooo
+.ooooo.
+layer
+Moo_oo.
+oo___oo
+o_____o
+o____co
+o__L__o
+oo___oo
+.ooooo.
+layer
+.oo_oo.
+oo___oo
+o_____o
+o_____o
+o__L__o
+oo___oo
+.ooooo.
+layer
+.ooooo.
+oo___oo
+o_____o
+o_____o
+o__L__o
+oo___oo
+.ooooo.
+layer
+.ooooo.
+oopppoo
+op_pppo
+opppp_o
+oppLppo
+oo_ppoo
+.ooooo.
+layer
+.ooooo.
+oo___oo
+o_____o
+o_____.
+o__L__.
+oo___o.
+.oooo..
+layer
+.ooo...
+oo___o.
+o______
+o______
+o__L___
+oo_____
+.ooo...
+layer
+.oo....
+oo_____
+o______
+o______
+o______
+of_____
+.......
+layer
+.o.....
+o______
+.......
+.......
+.......
+.......
+.......

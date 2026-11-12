@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 77] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -93,6 +93,8 @@ pub const KEYS: [&str; 75] = [
     "monster_spawn_max_light",
     "deep_hunt",
     "deep_no_portals",
+    "surface_ruins",
+    "deep_ruins",
     "dormant_mobs",
     "crowd_push_cap",
     "mob_cap_monsters",
@@ -249,6 +251,10 @@ pub struct ExtOptions {
     pub deep_hunt: bool,
     /// The single-player server's: No Nether portal below y 0 (`deep-no-portals`, DEEP-NO-PORTALS; default on, off is vanilla).
     pub deep_no_portals: bool,
+    /// The single-player server's: STRUCTURES-1, the built-in surface ruins (`surface-ruins`; default on, off is vanilla).
+    pub surface_ruins: bool,
+    /// The single-player server's: STRUCTURES-1, a new Deep and Tall world gets the built-in deep ruins (`deep-ruins`; default on).
+    pub deep_ruins: bool,
     /// The single-player server's: Crammed mobs that cannot reach their target skip their goal work (`dormant-mobs`, DORMANT-MOBS; default on, off is vanilla).
     pub dormant_mobs: bool,
     /// The single-player server's: A crammed crowd pushes every second or fourth tick (`crowd-push-cap`, DORMANT-MOBS; default on, off is vanilla).
@@ -361,6 +367,8 @@ impl Default for ExtOptions {
             monster_spawn_max_light: 7,
             deep_hunt: true,
             deep_no_portals: true,
+            surface_ruins: true,
+            deep_ruins: true,
             dormant_mobs: true,
             crowd_push_cap: true,
             mob_cap_monsters: 70,
@@ -460,6 +468,8 @@ impl ExtOptions {
             "monster_spawn_max_light" => self.monster_spawn_max_light.to_string(),
             "deep_hunt" => on_off(self.deep_hunt),
             "deep_no_portals" => on_off(self.deep_no_portals),
+            "surface_ruins" => on_off(self.surface_ruins),
+            "deep_ruins" => on_off(self.deep_ruins),
             "dormant_mobs" => on_off(self.dormant_mobs),
             "crowd_push_cap" => on_off(self.crowd_push_cap),
             "mob_cap_monsters" => self.mob_cap_monsters.to_string(),
@@ -553,6 +563,8 @@ impl ExtOptions {
             "monster_spawn_max_light" => parse_number(value, MONSTER_SPAWN_LIGHT_RANGE).map(|v| self.monster_spawn_max_light = v).is_some(),
             "deep_hunt" => parse_bool(value).map(|v| self.deep_hunt = v).is_some(),
             "deep_no_portals" => parse_bool(value).map(|v| self.deep_no_portals = v).is_some(),
+            "surface_ruins" => parse_bool(value).map(|v| self.surface_ruins = v).is_some(),
+            "deep_ruins" => parse_bool(value).map(|v| self.deep_ruins = v).is_some(),
             "dormant_mobs" => parse_bool(value).map(|v| self.dormant_mobs = v).is_some(),
             "crowd_push_cap" => parse_bool(value).map(|v| self.crowd_push_cap = v).is_some(),
             "mob_cap_monsters" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_monsters = v).is_some(),
@@ -1088,6 +1100,8 @@ mod tests {
             monster_spawn_max_light: 9,
             deep_hunt: false,
             deep_no_portals: false,
+            surface_ruins: false,
+            deep_ruins: false,
             dormant_mobs: false,
             crowd_push_cap: false,
             mob_cap_monsters: 80,
@@ -1422,6 +1436,8 @@ taau_sharpness=30");
             want.monster_spawn_max_light = d.monster_spawn_max_light;
             want.deep_hunt = d.deep_hunt;
             want.deep_no_portals = d.deep_no_portals;
+            want.surface_ruins = d.surface_ruins;
+            want.deep_ruins = d.deep_ruins;
             want.dormant_mobs = d.dormant_mobs;
             want.crowd_push_cap = d.crowd_push_cap;
             want.mob_cap_monsters = d.mob_cap_monsters;

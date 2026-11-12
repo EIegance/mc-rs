@@ -994,6 +994,11 @@ pub struct DeepConfig {
     /// Blotches of other blocks in the stone (WG-F6: gravel, dirt, obsidian ...), in list order. Empty (the default) = plain stone.
     #[serde(default)]
     pub stone_mix: Vec<crate::caves::StoneMix>,
+    /// STRUCTURES-1: the game's built-in deep ruins (a miner's camp, a crypt, a flooded shrine, a library alcove; `mc_core::structure::ruins`)
+    /// are stamped into the band, rarely. Off (the default, and what older configs mean): none. Set at world creation from the `deep-ruins`
+    /// setting, so a pristine section is the same whatever the setting becomes later.
+    #[serde(default)]
+    pub ruins: bool,
 }
 
 impl DeepConfig {
@@ -1043,6 +1048,7 @@ impl Default for DeepConfig {
             lava_lake_max_y: -104,
             lava_lake_radius: 6,
             stone_mix: Vec::new(),
+            ruins: false,
         }
     }
 }

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "title": "Flooded shrine",
+  "kind": "standalone",
+  "entrance": "north",
+  "air": "keep",
+  "fit": { "foundation": false, "foundation_block": 4, "clear_above": false, "sink": 0 },
+  "standalone": {
+    "rarity": "chance", "spacing": 24, "separation": 6, "chance": 0.002,
+    "biomes": [], "y_mode": "underground", "y_min": 12, "y_max": 110, "rotation": "random", "mirror": false
+  },
+  "loot_table": "minecraft:chests/simple_dungeon",
+  "void_block": 36,
+  "decay": { "mossy": 0.4, "cracked": 0.2, "crumble": 0.0, "crumble_max": 0, "vines": 0.0 }
+}
