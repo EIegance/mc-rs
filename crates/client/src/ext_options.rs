@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 76] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -83,6 +83,7 @@ pub const KEYS: [&str; 75] = [
     "mob_difficulty",
     "breakable_bedrock",
     "fix_traveller_position",
+    "dry_nether_end",
     "spectator_mode",
     "modern_commands",
     "world_gen",
@@ -210,6 +211,8 @@ pub struct ExtOptions {
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
+    /// The single-player server keeps the Nether and the End dry when the world starts while it rains (`dry-nether-end`; default on, launcher only; off is vanilla).
+    pub dry_nether_end: bool,
     pub spectator_mode: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
@@ -346,6 +349,7 @@ impl Default for ExtOptions {
             announce_achievements: false,
             stats_survival_only: true,
             fix_traveller_position: true,
+            dry_nether_end: true,
             spectator_mode: true,
             modern_commands: true,
             enchanting_rework: false,
@@ -445,6 +449,7 @@ impl ExtOptions {
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
             "fix_traveller_position" => on_off(self.fix_traveller_position),
+            "dry_nether_end" => on_off(self.dry_nether_end),
             "spectator_mode" => on_off(self.spectator_mode),
             "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -538,6 +543,7 @@ impl ExtOptions {
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
             "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
+            "dry_nether_end" => parse_bool(value).map(|v| self.dry_nether_end = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -1073,6 +1079,7 @@ mod tests {
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: true,
@@ -1386,6 +1393,7 @@ taau_sharpness=30");
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
             want.fix_traveller_position = true;
+            want.dry_nether_end = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
             want.modern_commands = true;

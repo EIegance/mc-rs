@@ -163,6 +163,9 @@ pub struct DedicatedSettings {
     /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
+    /// The extension `dry-nether-end` (not a vanilla property): the Nether and the End stay dry when the server is started while it rains
+    /// (vanilla: they take the overworld's rain for the whole run). Default on; never added to the file.
+    pub dry_nether_end: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
@@ -393,6 +396,7 @@ impl DedicatedSettings {
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
         let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
+        let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
@@ -465,6 +469,7 @@ impl DedicatedSettings {
             announce_achievements,
             stats_survival_only,
             fix_traveller_position,
+            dry_nether_end,
             spectator_mode,
             modern_commands,
             enchanting_rework,
@@ -895,6 +900,14 @@ ca-trash-days=9999
 ").0.spectator_mode);
         assert!(read_text(b"spectator-mode=true
 ").0.spectator_mode);
+    }
+
+    #[test]
+    fn dry_nether_end_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.dry_nether_end && !file.contains("dry-nether-end"), "{file}");
+        assert!(!read_text(b"dry-nether-end=false\n").0.dry_nether_end);
+        assert!(read_text(b"dry-nether-end=true\n").0.dry_nether_end);
     }
 
     #[test]

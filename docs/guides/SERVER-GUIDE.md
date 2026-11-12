@@ -207,6 +207,7 @@ An existing world can be upgraded to the deep and tall form once, from a command
 | `modern-trapdoors` | false in the server's code when the key is absent; the settings table says on (check) | Trapdoors place on floors and ceilings and need no support. | None. |
 | `content-packs` | true | The world loads packs from its content folder and sends them to joining players. | A little at join. |
 | `fix-traveller-position` | true | Players who come through a portal show at their real place to others, not misplaced for about 40 seconds. | None. |
+| `dry-nether-end` | true | The Nether and the End stay dry when the server is started while it rains; false is vanilla (they rain until the server stops, and tell a visitor so). | None. |
 | `server-relight` | false | The server repairs stale light vanilla leaves behind and resends it. It also changes spawning, grass and snow where the light was wrong. | Some CPU while it works. |
 | `stats-survival-only` | true | Statistics count only in survival and hardcore. | None. |
 | `announce-achievements` | false | The chat tells everybody when someone earns an achievement for the first time. | None. |

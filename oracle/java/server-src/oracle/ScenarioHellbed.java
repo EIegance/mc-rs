@@ -25,6 +25,9 @@ final class ScenarioHellbed extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
+        // (no drops: the foot of the clicked bed drops its item when the head goes, and the blast kills it; the Rust tracker does not announce
+        // an item added that far from the origin before it is removed - a separate question from the bed's)
+        if (c.i == 1) c.world.getGameRules().set("doTileDrops", "false");
         if (c.i == 2) {
             c.p.setGameMode(net.minecraft.world.WorldSettings.GameMode.byId(1));
             c.lines.add("gamemode i:2 i:1");

@@ -75,6 +75,8 @@ pub struct HostConfig {
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
+    /// The extension `dry-nether-end`: the Nether and the End made at start-up stay dry although the overworld rains (default on in the servers; off is vanilla).
+    pub dry_nether_end: bool,
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
     pub modern_commands: bool,
@@ -583,6 +585,8 @@ impl Host {
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
         apply_world_rules(&mut world, &cfg, level.hardcore);
+        // (read by the Nether and the End made below: `World.initWeather` of a world that starts while it rains)
+        world.dry_nether_end = cfg.dry_nether_end;
         // (`SavedDataStorage.getNextCount` writes `data/idcounts.dat` at once; the three dimensions share one storage)
         world.id_counts_file = Some(dir.join("data").join("idcounts.dat"));
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
@@ -1171,6 +1175,7 @@ mod tests {
             announce_achievements: false,
             stats_survival_only: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,

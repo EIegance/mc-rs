@@ -210,7 +210,10 @@ pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::serv
     }
     // the tracker's HashSet table is as large as the entities of generation made it
     let cap = records.iter().find(|r| r.op == "trackcap").expect("trackcap").v(0).i();
-    server.net().entity_map.set_table_size(cap as usize);
+    // (0: the HashSet's table was never allocated - no entity was tracked in generation, as in a world with no structures or animals)
+    if cap > 0 {
+        server.net().entity_map.set_table_size(cap as usize);
+    }
     server.net().generator_key = generator_key.to_string();
     let idx = server.login("probe");
     assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");

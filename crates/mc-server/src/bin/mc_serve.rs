@@ -246,6 +246,7 @@ fn main() {
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
         fix_traveller_position: s.fix_traveller_position,
+        dry_nether_end: s.dry_nether_end,
         spectator_mode: s.spectator_mode,
         modern_commands: s.modern_commands,
         enchanting_rework,

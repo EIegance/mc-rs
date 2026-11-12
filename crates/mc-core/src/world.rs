@@ -772,6 +772,10 @@ pub struct World {
     /// The extension `craft-shift-into-grid` (server side): a window click in mode 1 with button 2 puts a stack into the crafting grid first
     /// (`menu::CRAFT_SHIFT_BUTTON`). False (the default here) is vanilla: that button does nothing. A menu without a world (the client's) always allows it.
     pub craft_shift_grid: bool,
+    /// The extension `dry-nether-end` (not a vanilla property): the Nether and the End made at start-up stay dry although the overworld
+    /// rains at that moment. False (the default here) is vanilla: they take the overworld's rain (`World.initWeather` reads the shared
+    /// `DerivedWorldData`) and keep it until the server stops. Read by `World::new_nether_of` / `new_end_of` on the overworld.
+    pub dry_nether_end: bool,
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
@@ -1239,6 +1243,7 @@ impl World {
             band_edits: Vec::new(),
             modern_trapdoors: false,
             craft_shift_grid: false,
+            dry_nether_end: false,
             enderman_griefing: true,
             snow_golem_damage: 0,
             bedrock_tnt: None,

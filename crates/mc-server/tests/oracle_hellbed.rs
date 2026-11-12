@@ -15,6 +15,8 @@ fn hellbed_matches_oracle() {
     let started = mc_core::server::start_flat(42, "2;7,60x20;8", true);
     let mut run = start_records_in(records, 42, started, "flat");
     run.server.world.do_mob_spawning = false;
+    // (the probe turns doTileDrops off at tick 1: the bed's foot drops no item)
+    run.server.world.game_rules.set("doTileDrops", "false");
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }

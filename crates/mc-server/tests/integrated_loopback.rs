@@ -248,6 +248,7 @@ fn host_config(dir: &Path) -> HostConfig {
         announce_achievements: false,
         stats_survival_only: false,
         fix_traveller_position: false,
+        dry_nether_end: false,
         spectator_mode: false,
         modern_commands: false,
         enchanting_rework: None,
