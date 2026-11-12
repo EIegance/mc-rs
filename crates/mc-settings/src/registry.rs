@@ -10,10 +10,9 @@ use super::UiPage as U;
 use super::{Apply, Control, End, Page, PageId, Setting, Shown};
 
 /// Where the launcher's own default differs from the game's. SET-5 migrates with these in mind: the launcher wrote every key at each launch,
-/// so a launcher value equal to the game's default cannot be told from a chosen one, and these three cannot be dropped as defaults.
+/// so a launcher value equal to the game's default cannot be told from a chosen one, and these two cannot be dropped as defaults.
 /// `(key, the launcher's default, why)`.
 pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
-    ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
     ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
     ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
 ];
@@ -833,7 +832,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_MODERN_STATS_SCREEN"])
         .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's.")
         .at(U::Interface, "Screens"),
-    tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
+    tog("stats_per_world", QualityOfLife, "Stats per World", "on", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user.")
         .at(U::Gameplay, "Statistics"),
@@ -1007,10 +1006,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 15, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 32, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10.")
+        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10. Above 15 needs Extended View Distance.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
@@ -1146,6 +1145,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
+    tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
+        .integrated("extended-view-distance")
+        .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
+        .at(U::World, "Simulation"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")
@@ -1344,10 +1347,6 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")
         .at(U::Performance, "Diagnostics"),
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
-    tog("extended-view-distance", Server, "Extended View Distance", "false", Restart)
-        .dedicated()
-        .hint("Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
-        .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")

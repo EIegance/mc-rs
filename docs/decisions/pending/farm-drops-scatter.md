@@ -14,7 +14,8 @@ combination of the switches (all off + plain push, off + fused push, `crowd-push
 **What the cap does change (mobs only).** Peak mob speed in a crammed crowd: 100 zombies in the pen, fastest mob before the kill 2.2 blocks/tick
 (vanilla) vs 4.0 (cap on); open floor 1.4 vs 2.0. The average push is the same (the crowd's shape test, within 25 %), the kicks are 2x / 4x as
 hard every 2nd / 4th tick. Mobs of a farm pile are thrown about more, and their drops fall where each mob dies.
-Not changed: that is a visible effect of the cap, not of items. Open for the user: `crowd-push-cap` default (it buys about 6 % of the farm tick).
+Not changed: that is a visible effect of the cap, not of items. **DECIDED (user 2026-11-12): `crowd-push-cap` stays default ON** (it buys about 6 % of the farm tick). This is a server-perf / behaviour-changing extension that
+defaults on, an exception to the "server-perf extensions default off" rule; the single-player switch (`crowd_push_cap`, Mobs page) stays.
 
 **Work-around now:** Settings > World > Simulation > "Crowd Push Cap" off (single player, next world open), or `crowd-push-cap=false` in
 `server.properties` / the server manager. `dormant-mobs` need not be turned off for this.

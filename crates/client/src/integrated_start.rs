@@ -68,6 +68,18 @@ impl Integrated {
     }
 }
 
+/// The view distance the integrated server runs with: the Vulkan Render Distance's chunks when it is set (VK-RD, up to 32), else the Server View
+/// option, at most vanilla's 15 unless the `extended_view_distance` switch is on (then 32, like a dedicated server with `extended-view-distance`).
+/// Always 3..=32, which is what `ChunkMap::new` asserts.
+pub(crate) fn sp_view_distance(server_view: i32, extended: bool, render_distance: Option<i32>) -> i32 {
+    let (view, max) = match render_distance {
+        Some(rd) => (rd, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
+        None if extended => (server_view, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
+        None => (server_view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
+    };
+    view.clamp(3, max)
+}
+
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
 /// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, the base spawn
 /// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
@@ -93,16 +105,13 @@ fn host_config(
     let simulation = ext.simulation_distance as i32;
     // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated
     // server stays at 10, and `MC_INTEGRATED_VIEW` at 15 at most)
-    let (view, max_view) = match ctx.options.render_distance_chunks() {
-        Some(rd) => (rd, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
-        None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
-    };
+    let view = sp_view_distance(view, ext.extended_view_distance, ctx.options.render_distance_chunks());
     let cfg = HostConfig {
         clock_seed: None,
         seed: level.seed,
         generate_structures: level.map_features,
         // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
-        view_distance: view.clamp(3, max_view),
+        view_distance: view,
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         stats_survival_only: ext.stats_survival_only,
@@ -580,6 +589,31 @@ mod server_rules_tests {
         let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() };
         let r = opened(&vanilla);
         assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
+    }
+
+    #[test]
+    fn the_server_view_goes_past_15_only_with_the_extended_switch() {
+        // vanilla range: the slider's 16..32 is limited to 15 while the switch is off
+        assert_eq!((sp_view_distance(10, false, None), sp_view_distance(15, false, None), sp_view_distance(32, false, None), sp_view_distance(1, false, None)), (10, 15, 15, 3));
+        assert_eq!((sp_view_distance(10, true, None), sp_view_distance(24, true, None), sp_view_distance(32, true, None), sp_view_distance(99, true, None)), (10, 24, 32, 32));
+        // the Vulkan Render Distance decides when it is set, as before
+        assert_eq!((sp_view_distance(10, false, Some(28)), sp_view_distance(10, false, Some(40))), (28, 32));
+    }
+
+    /// The registry's slider and the options agree on 3..=32, and the switch is a single-player row of the dedicated server's `extended-view-distance`.
+    #[test]
+    fn the_extended_switch_is_a_single_player_row_off_by_default() {
+        let row = mc_settings::setting("extended_view_distance").expect("row");
+        assert_eq!(row.side, mc_settings::Side::Integrated { server_key: "extended-view-distance" });
+        assert_eq!(row.default_value(false, true), Some("off"));
+        assert_eq!(ExtOptions::default().get("extended_view_distance").as_deref(), Some("off"));
+        assert_eq!(crate::ext_options::SERVER_VIEW_DISTANCE_RANGE, (3, 32));
+        // a Host opens with 32 chunks (no assert in `ChunkMap::new`)
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path(), &ExtOptions::default());
+        cfg.view_distance = sp_view_distance(32, true, None);
+        let mut host = Host::open_integrated(cfg, |_, _| {}).expect("the world opens");
+        assert_eq!(host.server.with_net(|net, _| net.chunk_map.view_distance), 32);
     }
 
     /// The rows are the registry's: the client key, the server key of the dedicated server's file, the default the dedicated server has.
