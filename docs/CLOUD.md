@@ -253,3 +253,14 @@ No Arm VM is kept. The float code (`mc_jvm::soft_math`, D-pending arm-float-pari
 `apt install qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross`, `rustup target add aarch64-unknown-linux-gnu`, then
 `cargo test --release --target aarch64-unknown-linux-gnu -p mc-jvm` with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`
 and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu"`.
+
+## IBM VPC build VM `ibm` (2026-11-12): third heavy VM, temporary
+
+| | |
+|---|---|
+| Machine | IBM Cloud VPC `mcrs-build`, Dallas 1 (us-south-1), bx2d-16x64: 16 vCPU, 62 GB RAM, 10 GB boot + 559 GB local NVMe (`/dev/vdb`, label `mcdata` on `/data`; `/home` and `/tmp` are bind mounts of it, fstab `nofail`) |
+| Login | `ssh -i ~/.ssh/ibm_build ubuntu@174.37.175.82` (floating IP); `remote.py` name `ibm`, in `AUTO_VMS` and `GOLDENS_VMS` |
+| Cost | the user's $200 IBM credit (30-day expiry), about $0.85/h: delete the VM and its floating IP before about 2026-11-20 and drop `ibm` from the lists |
+| Caution | a STOP from the console wipes the NVMe (a reboot keeps it): redo mkfs + mounts, the set-up and the goldens |
+
+Set-up, as done: the Azure recipe (apt list + clang lld), `remote.py sync HEAD --vm ibm`, `cloud_setup.sh -j 16` (71 s); goldens rsync GCP -> IBM with a temporary key (removed from both sides afterwards), 1120 entries / 49 GB in 49 min. First runs: clippy cold OK; `-p mc-server -k oracle_cmds3` 2 passed (cold build 1883 s).
