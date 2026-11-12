@@ -20,6 +20,13 @@ What (from `parity-read-dimensions.md`, every extension off):
 - Row 9 (End exit health): `copyFrom(.., true)` -> `setHealth` clamps to the new player's maximum (20): `respawn.rs` clamps.
   Fixed from the Java source only (needs `/effect` Health Boost to show; no probe).
 
+- User decision on row 4: the base layer is vanilla (rain kept in the Nether / End after a rainy start, GameEvent 1 on entry), and the
+  extension `dry-nether-end` (registry row, `World::dry_nether_end`, `HostConfig` / `server.properties` key `dry-nether-end`, default on,
+  `Shown::Launcher`, `.integrated(..)` for the single-player switch) keeps them dry. Off = vanilla. Test in `dimension.rs` for both states.
+  The audit's "cauldrons fill in the End" does not hold: Nether / End biomes disable rain.
+- Unverified / found on the way: an item dropped by the bed's foot is not announced by the Rust tracker when it is added far from the origin
+  and removed by the same blast (`worldhellbed` first version; the probe now sets doTileDrops false). Worth its own probe.
+
 Left (not changed): row 1 (wolf target, another porter), rows 6, 7, 8 (need probes of their own: row 6 a fireball deflected by a player who
 then leaves through a portal; row 7 an item entering a portal in the same tick later entities act; row 8 two arrows hitting a crystal in
 the same tick).
