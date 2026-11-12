@@ -402,7 +402,7 @@ def run_local(p, crates, profiles, tag):
     if crates is not None and not crates:
         return out
     env = testpar.cargo_env()
-    testpar.heavy_slot()  # one of the machine-wide full-run slots; the testpar child below must not take a second one
+    testpar.heavy_slot(cls=testpar.job_class([], []))  # one of the machine-wide full-run slots (the land lane under MCR_HEAVY_CLASS=0); the testpar child below must not take a second one
     LOCAL_TARGET.mkdir(parents=True, exist_ok=True)
     if p["rust"]:
         log = REPORTS / f"preland-{tag}-local-clippy.log"
