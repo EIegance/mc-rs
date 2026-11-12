@@ -825,9 +825,6 @@ impl Remote {
             if crate::ext_options::current().far_chunks {
                 channels.push(mc_net::far_ring::CHANNEL);
             }
-            // (the join-time version check: our compat goes first, so a server of another build kicks us with a clear text before it answers anything)
-            let compat = mc_net::compat_channel::encode(mc_update::COMPAT);
-            self.conn.send(&CustomPayload { channel: JString::from(mc_net::compat_channel::CHANNEL), size: compat.len() as i32, data: Some(compat) });
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }

@@ -2,12 +2,8 @@
 
 Follows `protocol-audit.md`. Decisions I made where the brief left room:
 
-1. **Join check is strict equality** (`MCRS|Compat`, `mc-net/src/compat_channel.rs`). A Rust client sends `[1][u32 compat]` BEFORE its
-   REGISTER; the network listener (`netio.rs`, real sockets only: the integrated server and the in-process tests are not checked) kicks a
-   peer that lists any `MCRS|` channel without a matching compat. Lower / missing: "Outdated client: please update to <version>"; higher:
-   "Outdated server: ...". Consequence: from now on every COMPAT bump forces client and server to the same build (a NEWER client is kicked
-   by an older server too, the audit had left that open). `<version>` is the server's bundle version when it serves one, else "the server's
-   version (compat N)" (no build version is baked into the binaries). Vanilla-protocol clients (no `MCRS|` in a REGISTER) are not checked.
+1. **No join-time COMPAT check** (user 2026-11-11: "kick neither, it handles itself"). The `MCRS|Compat` channel I built first was removed
+   again (both directions); joining stays as it was, COMPAT only drives the update offer.
 2. **COMPAT 27 -> 28** (new channel, LOD VERSION 2, gated channels, Sugg cap).
 3. **`MCRS|Lod` VERSION 2** = codec FORMAT 2; a test (`lod_service_tests`) fails if the channel VERSION is below `mc_lod::codec::FORMAT`.
 4. **Sugg answers** are cut at 32000 bytes (items that do not fit are dropped, order kept). `Net::send` also drops (logs, does not panic)

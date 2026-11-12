@@ -47,8 +47,6 @@ struct Conn {
     /// When a connection that was closed from our side (`RemoteConnection.close()`) is dropped for good: two seconds after the close,
     /// unless the client has gone by then (what was queued is written meanwhile; the reader reads no more).
     close_at: Option<Instant>,
-    /// `MCRS|Compat`: the compat the client said it has (a client of our protocol sends it before its `REGISTER`).
-    compat: Option<u32>,
 }
 
 pub struct Listener {
@@ -62,9 +60,6 @@ pub struct Listener {
     /// SRV-UPDATE (`serve-client-updates`): the client update of the `updates/` folder. None (the default) is vanilla: the ping answer is the
     /// 1.6 one and the download request's id is a "Bad packet id".
     pub updates: Option<std::sync::Arc<mc_update::server::UpdateServer>>,
-    /// The compat a client of our protocol must have to join (`MCRS|Compat`; a vanilla-protocol client says nothing and is not checked).
-    /// Tests change it to play an older or newer server.
-    pub server_compat: u32,
 }
 
 fn frame(p: &dyn Packet) -> Vec<u8> {
@@ -130,7 +125,7 @@ impl Listener {
         listener.set_nonblocking(true)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
-        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None, server_compat: mc_update::COMPAT })
+        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None })
     }
 
     /// The port the listener is bound to (the one the OS gave for port 0).
@@ -203,7 +198,6 @@ impl Listener {
                 last_data: Instant::now(),
                 counted_tick: -1,
                 close_at: None,
-                compat: None,
             });
         }
         let mut conns = std::mem::take(&mut self.conns);
@@ -456,26 +450,6 @@ impl Listener {
                     }
                 }
                 id if is_queued(id) => {
-                    // the join-time compat check: a client of our protocol says its compat before its REGISTER (a vanilla one says nothing)
-                    if id == 250 {
-                        let p: mc_net::packets::CustomPayload = parse(raw);
-                        let channel = p.channel.to_string_lossy();
-                        // (the version to update to is looked up only when a check is due: the updates folder may be rescanned)
-                        let due = channel == mc_net::compat_channel::CHANNEL || channel == "REGISTER";
-                        let version = if due { self.updates.as_ref().and_then(|u| u.announce()).map(|a| a.version) } else { None };
-                        let (seen, kick) = mc_net::compat_channel::on_payload(
-                            self.server_compat,
-                            version.as_deref().unwrap_or(""),
-                            c.compat,
-                            &channel,
-                            p.data.as_deref().unwrap_or(&[]),
-                        );
-                        c.compat = seen;
-                        if let (Some(reason), Some(eid)) = (kick, c.player) {
-                            eprintln!("{} was kicked: {reason}", who(c));
-                            return server.disconnect_conn(eid, &reason);
-                        }
-                    }
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
                             if server.incoming_full(idx) {

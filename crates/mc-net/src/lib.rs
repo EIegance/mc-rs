@@ -16,7 +16,6 @@ pub mod art_client;
 pub mod biome_channel;
 pub mod cfb8;
 pub mod chunk_pace;
-pub mod compat_channel;
 pub mod ench_channel;
 pub mod ext_channel;
 pub mod dust_channel;
