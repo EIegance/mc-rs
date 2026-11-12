@@ -308,4 +308,33 @@ mod tests {
         assert_eq!(parse_int("+5"), Some(5));
         assert_eq!(parse_int("99999999999"), None);
     }
+
+    #[test]
+    fn unicode_digits_and_hex_floats() {
+        // Integer.parseInt: Character.digit takes the digits of every script
+        assert_eq!(parse_int("\u{FF11}\u{FF10}\u{FF10}\u{FF10}"), Some(1000));
+        assert_eq!(parse_int("-\u{0661}\u{0662}"), Some(-12));
+        assert_eq!(parse_int("\u{0967}5"), Some(15));
+        assert_eq!(parse_int("-2147483648"), Some(i32::MIN));
+        assert_eq!(parse_int("2147483648"), None);
+        assert_eq!(parse_int("-2147483649"), None);
+        assert_eq!(parse_int("-"), None);
+        assert_eq!(parse_int(""), None);
+        assert_eq!(parse_int(" 5"), None);
+        assert_eq!(parse_int("\u{00B2}"), None);
+        assert_eq!(parse_int("\u{1D7D8}"), None); // (a supplementary digit: Java reads chars)
+        // Double.parseDouble: hex floating-point literals
+        assert_eq!(parse_double("0x1p8"), Some(256.0));
+        assert_eq!(parse_double("0x1.8p1"), Some(3.0));
+        assert_eq!(parse_double("0x1.8p1d"), Some(3.0));
+        assert_eq!(parse_double("-0X1P-2"), Some(-0.25));
+        assert_eq!(parse_double("0x.8p1"), Some(1.0));
+        assert_eq!(parse_double("0x1.p0"), Some(1.0));
+        assert_eq!(parse_double("0x1"), None);
+        assert_eq!(parse_double("0xp1"), None);
+        assert_eq!(parse_double("0x1p"), None);
+        assert_eq!(parse_double("0x1p99999"), None, "infinite");
+        assert_eq!(parse_double("0x1.fffffffffffffp1023"), Some(f64::MAX));
+        assert_eq!(parse_double("0x123456789abcdef01p-4"), Some(0x1_2345_6789_abcd_ef01u128 as f64 / 16.0));
+    }
 }
