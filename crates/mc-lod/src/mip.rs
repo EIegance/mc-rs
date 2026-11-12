@@ -15,10 +15,6 @@
 //!    quartiles (`00` full, `01` 3/4, `10` 1/2, `11` 1/4 and less). A level-0 child counts 1 (its meta bits are the decay flags, ignored). The shader thins
 //!    the foliage with it; "one leaf beats air" still decides the shape.
 //!
-//! 7. (LK-3) A leaves group stores how full of leaves it is in meta bits 2..3 (see [`leaf_fill_code`]): the sum of the leaf children's fill over eight, in
-//!    quartiles (`00` full, `01` 3/4, `10` 1/2, `11` 1/4 and less). A level-0 child counts 1 (its meta bits are the decay flags, ignored). The shader thins
-//!    the foliage with it; "one leaf beats air" still decides the shape.
-//!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
 use std::collections::BTreeSet;
@@ -240,7 +236,8 @@ mod tests {
         let g = grp([v(STONE), AIR, AIR, AIR], [v(GLASS), v(GLASS), v(GLASS), v(GLASS)]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)), "one opaque beats four glass");
         let g = grp([AIR; 4], [v(LEAVES), AIR, AIR, AIR]);
-        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(LEAVES)), "one leaf beats air");
+        // (LK-3: the voxel keeps the leaves and says how thin it is: a quarter or less, code 3)
+        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(LEAVES)) | 3 << 2, "one leaf beats air");
         let g = grp([AIR; 4], [AIR; 4]);
         assert_eq!(reduce_group(&g, &t), 0);
     }
