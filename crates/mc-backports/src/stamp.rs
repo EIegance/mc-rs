@@ -18,6 +18,10 @@ pub struct Stamp {
     pub blocks: BTreeMap<String, u16>,
     #[serde(default)]
     pub enchantments: BTreeMap<String, u8>,
+    /// A floor or ceiling button, or a lever or button on a post, was placed (`bp_floor_buttons`, `bp_post_mounts`): they have no block id of their own, so
+    /// the world remembers them here and keeps them standing and working with the switches off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mounts: bool,
 }
 
 /// What differs between a stamp and this build's id table.
@@ -42,7 +46,7 @@ pub fn path(world: &Path) -> PathBuf {
 
 impl Default for Stamp {
     fn default() -> Stamp {
-        Stamp { format: FORMAT, blocks: BTreeMap::new(), enchantments: BTreeMap::new() }
+        Stamp { format: FORMAT, blocks: BTreeMap::new(), enchantments: BTreeMap::new(), mounts: false }
     }
 }
 
@@ -104,6 +108,17 @@ impl Stamp {
         Ok(changed)
     }
 
+    /// Notes in the world's stamp that it has a floor / ceiling button or a lever on a post, writing the file only when that changes it.
+    pub fn record_mounts(world: &Path) -> io::Result<bool> {
+        let mut stamp = Stamp::load(world)?.unwrap_or_default();
+        if stamp.mounts {
+            return Ok(false);
+        }
+        stamp.mounts = true;
+        stamp.save(world)?;
+        Ok(true)
+    }
+
     /// Compares the stamp with this build's ids.
     pub fn check(&self) -> Check {
         let mut c = Check::default();
@@ -141,6 +156,21 @@ mod tests {
     }
 
     #[test]
+    fn the_mounts_flag_is_written_once_and_an_old_stamp_reads_as_false() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(Stamp::record_mounts(d.path()).unwrap());
+        assert!(!Stamp::record_mounts(d.path()).unwrap(), "nothing changed: not rewritten");
+        assert!(Stamp::load(d.path()).unwrap().unwrap().mounts);
+        // a stamp without the field (every one written before) is false, and a false one does not write the field
+        let old = d.path().join("old");
+        std::fs::create_dir_all(path(&old).parent().unwrap()).unwrap();
+        std::fs::write(path(&old), "{\"format\":1,\"blocks\":{\"observer\":203}}").unwrap();
+        assert!(!Stamp::load(&old).unwrap().unwrap().mounts);
+        Stamp::record(&old, &["stonecutter"], &[]).unwrap();
+        assert!(!std::fs::read_to_string(path(&old)).unwrap().contains("mounts"));
+    }
+
+    #[test]
     fn recording_writes_the_ids_by_name_once() {
         let d = tempfile::tempdir().unwrap();
         assert!(Stamp::record(d.path(), &["stonecutter", "observer"], &["lure"]).unwrap());
@@ -161,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_renumbered_or_removed_id_is_reported_and_a_newer_format_or_garbage_is_refused() {
-        let s = Stamp { format: 1, blocks: [("stonecutter".to_string(), 150), ("gone".to_string(), 9)].into(), enchantments: [("lure".to_string(), 99)].into() };
+        let s = Stamp { format: 1, blocks: [("stonecutter".to_string(), 150), ("gone".to_string(), 9)].into(), enchantments: [("lure".to_string(), 99)].into(), mounts: false };
         let c = s.check();
         assert_eq!(c.renumbered, [("stonecutter".to_string(), 150, 200), ("lure".to_string(), 99, 62)]);
         assert_eq!(c.unknown, ["gone"]);

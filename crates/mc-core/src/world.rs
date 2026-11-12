@@ -296,7 +296,7 @@ static PLACEABLE_MAP: [u64; 64] = id_bitmap(&PLACEABLE);
 /// The blocks `set_block_in_chunk` runs an `onRemoved` for when they are replaced (besides those with a block entity):
 /// every branch of the chain there. Any other old block takes no callback.
 static REMOVED_CALLBACK_MAP: [u64; 64] =
-    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143]);
+    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143, 203]);
 /// The blocks `set_block_in_chunk` runs an `onAdded` chain for (the arms of that chain; the block entity and the pumpkin
 /// follow it separately).
 static ADDED_CALLBACK_MAP: [u64; 64] = id_bitmap(&[
@@ -750,6 +750,12 @@ pub struct World {
     pub(crate) jukebox_play: std::collections::BTreeMap<(i32, i32, i32), i64>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
+    /// `bp_floor_buttons` / `bp_post_mounts`: a floor or ceiling button, or a lever or button on a post, was placed in this world (kept in the world stamp,
+    /// `mc_backports::stamp::Stamp::mounts`). Such blocks keep working and standing with the switches off; a world without one is 1.6.4's.
+    pub bp_mounts_used: bool,
+    /// `bp_sponge`: the dry sponges that heard of a removal while another sponge was busy; each takes its turn when that one is done (modern lets the second
+    /// sponge run inside the first one's loop).
+    pub(crate) sponge_pending: Vec<(i32, i32, i32)>,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
     pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
     /// `bp_wither_rose`: the entities that stood in a wither rose this tick, given Wither at the next entity tick (`bp_blocks.rs`).
@@ -1230,6 +1236,8 @@ impl World {
             bp_observer_chunks: std::collections::HashSet::new(),
             jukebox_play: std::collections::BTreeMap::new(),
             sponge_busy: false,
+            bp_mounts_used: false,
+            sponge_pending: Vec::new(),
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),
             server_relight: false,
@@ -2527,6 +2535,12 @@ impl World {
             self.moving_block_on_removed(wx, y, wz);
         } else if old == 77 || old == 143 {
             self.button_on_removed(old, wx, y, wz, old_meta);
+        } else if old == 203 {
+            // ObserverBlock.affectNeighborsAfterRemoval (`bp_observer`): a powered observer that goes (broken, or moved by a piston) tells its output
+            // side that it is off, so what it powered through the block behind it does not stay on
+            if old_meta & 8 != 0 && id != 203 {
+                self.observer_update_back(wx, y, wz, crate::bp_ext::blocks::observer_facing(old_meta));
+            }
         } else if block::has_block_entity(old) {
             // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
             // (36, 149 and 150 are handled above)
@@ -3451,7 +3465,7 @@ mod wg_perf1_tests {
     /// Every id the `onRemoved` / `onAdded` chains of `set_block_in_chunk` test for is in the bitmap that guards the chain.
     #[test]
     fn callback_bitmaps_cover_the_chains() {
-        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143] {
+        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143, 203] {
             assert!(in_bitmap(&REMOVED_CALLBACK_MAP, id), "removed {id}");
         }
         for id in [

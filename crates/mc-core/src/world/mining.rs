@@ -957,7 +957,7 @@ impl World {
             // LeverBlock.canBePlaced(face)
             69 => {
                 (face == 0 && self.is_solid_block(x, y + 1, z))
-                    || (face == 1 && self.floor_mount_ok(x, y, z))
+                    || (face == 1 && self.floor_mount_place_ok(x, y, z))
                     || (face == 2 && self.is_solid_block(x, y, z + 1))
                     || (face == 3 && self.is_solid_block(x, y, z - 1))
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
@@ -970,7 +970,7 @@ impl World {
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
                     || (face == 5 && self.is_solid_block(x - 1, y, z))
                     || (self.backports.is(mc_backports::Feature::FloorButtons)
-                        && ((face == 1 && self.floor_mount_ok(x, y, z)) || (face == 0 && self.is_solid_block(x, y + 1, z))))
+                        && ((face == 1 && self.floor_mount_place_ok(x, y, z)) || (face == 0 && self.is_solid_block(x, y + 1, z))))
             }
             // DeadBushBlock.canBePlacedOn: sand
             32 => free && below == 12,
@@ -1216,7 +1216,7 @@ impl World {
                 if dir == 0 && self.is_solid_block(x, y + 1, z) {
                     f = 0;
                 }
-                if dir == 1 && self.floor_mount_ok(x, y, z) {
+                if dir == 1 && self.floor_mount_place_ok(x, y, z) {
                     f = 5;
                 }
                 if dir == 2 && self.is_solid_block(x, y, z + 1) {
@@ -1239,10 +1239,12 @@ impl World {
                 let powered = here & 8;
                 // (`bp_floor_buttons`: clicked on the top of a block 5, on the underside 0; `onPlaced` turns them with the player)
                 if self.backports.is(mc_backports::Feature::FloorButtons) {
-                    if dir == 1 && self.floor_mount_ok(x, y, z) {
+                    if dir == 1 && self.floor_mount_place_ok(x, y, z) {
+                        self.bp_mounts_used = true;
                         return 5 + powered;
                     }
                     if dir == 0 && self.is_solid_block(x, y + 1, z) {
+                        self.bp_mounts_used = true;
                         return powered;
                     }
                 }

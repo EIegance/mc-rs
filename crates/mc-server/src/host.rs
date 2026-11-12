@@ -610,6 +610,7 @@ impl Host {
         server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.set_craft_shift_grid(cfg.craft_shift_grid);
         server.set_backports(cfg.backports);
+        server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
@@ -785,11 +786,17 @@ impl Host {
     /// uses; a world that never stored one gets no file, and a stamp that already names them is not rewritten.
     pub fn write_backport_stamp(&mut self) {
         let used = self.server.bp_blocks_used();
-        if used == 0 {
+        let mounts = self.server.bp_mounts_used();
+        if used == 0 && !mounts {
             return;
         }
         if let Err(e) = mc_backports::stamp::Stamp::record(&self.dir, &mc_core::bp_ext::blocks::stamp_keys(used), &[]) {
             eprintln!("The backports stamp of the world could not be written: {e}");
+        }
+        if mounts {
+            if let Err(e) = mc_backports::stamp::Stamp::record_mounts(&self.dir) {
+                eprintln!("The backports stamp of the world could not be written: {e}");
+            }
         }
     }
 

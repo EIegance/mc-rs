@@ -87,7 +87,7 @@ impl World {
 
     /// `ObserverBlock.updateNeighborsInFront` (the output side, which is behind the observer in this numbering): the block behind and its neighbours except
     /// the observer's cell.
-    fn observer_update_back(&mut self, x: i32, y: i32, z: i32, facing: i32) {
+    pub(super) fn observer_update_back(&mut self, x: i32, y: i32, z: i32, facing: i32) {
         let Some(&(dx, dy, dz)) = STEP.get(facing as usize) else { return };
         let (bx, by, bz) = (x - dx, y - dy, z - dz);
         self.neighbor_changed(bx, by, bz, OBSERVER);

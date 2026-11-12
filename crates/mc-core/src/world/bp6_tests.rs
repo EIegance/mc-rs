@@ -622,3 +622,26 @@ fn a_hook_that_lies_on_the_ground_goes_away_after_1200_ticks() {
     let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the thrower") };
     assert!(p.fish_hook.is_none(), "the thrower forgets it");
 }
+
+#[test]
+fn a_second_dry_sponge_next_to_the_water_a_first_one_takes_soaks_its_share_after_it() {
+    // a dry sponge B stands in a dry world; water is then filled around (no updates, B stays dry), and a sponge A placed 3 cells away takes its water: the
+    // cells it removes touch B, which hears of it while A is busy and takes the water that is left when A is done
+    let mut w = sea(Backports::none().with(Feature::Sponge, true), 61, 60);
+    w.set_block_with_metadata(3, 62, 0, 19, 0, 3);
+    assert_eq!(w.get_block_metadata(3, 62, 0), 0, "no water yet: dry");
+    for x in -12..=12 {
+        for y in 60..64 {
+            for z in -12..=12 {
+                if (x, y, z) != (3, 62, 0) {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+    }
+    assert_eq!(w.get_block_metadata(3, 62, 0), 0);
+    assert!(w.set_block_with_metadata(0, 62, 0, 19, 0, 3));
+    assert_eq!(w.get_block_metadata(0, 62, 0), 1, "A is wet");
+    assert_eq!(w.get_block_metadata(3, 62, 0), 1, "B took its share after A");
+    assert!(w.sponge_pending.is_empty() && !w.sponge_busy);
+}

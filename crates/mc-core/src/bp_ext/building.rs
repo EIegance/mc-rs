@@ -43,12 +43,27 @@ pub fn egg_entity_name(damage: i32) -> Option<&'static str> {
 }
 
 impl World {
-    /// Whether the block below (x, y, z) carries a floor lever or button at (x, y, z): a solid top, or with `bp_post_mounts` the top of a post.
+    /// Whether the floor and ceiling buttons (metadata 5, 6, 7, 0) are in force: `bp_floor_buttons` is on, or this world has had one placed
+    /// ([`World::bp_mounts_used`], kept in the world stamp), so it keeps working when the switch is turned off. A world that never had one is 1.6.4's.
+    pub(crate) fn floor_buttons_kept(&self) -> bool {
+        self.bp_mounts_used || self.backports.is(Feature::FloorButtons)
+    }
+
+    /// Whether the block below (x, y, z) keeps a floor lever or button at (x, y, z) standing: a solid top, or with `bp_post_mounts` (or in a world that has
+    /// had one placed, [`World::bp_mounts_used`]) the top of a post. The switch itself only gates placing, [`World::floor_mount_place_ok`].
     pub(crate) fn floor_mount_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
         if self.has_solid_top(x, y - 1, z) {
             return true;
         }
-        self.backports.is(Feature::PostMounts) && is_post(self.get_block(x, y - 1, z))
+        (self.bp_mounts_used || self.backports.is(Feature::PostMounts)) && is_post(self.get_block(x, y - 1, z))
+    }
+
+    /// [`World::floor_mount_ok`] for putting a new lever or button there: the top of a post only with `bp_post_mounts`.
+    pub(crate) fn floor_mount_place_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let post = self.backports.is(Feature::PostMounts) && !self.has_solid_top(x, y - 1, z) && is_post(self.get_block(x, y - 1, z));
+        // (a lever or button on a post makes the world remember that: [`World::bp_mounts_used`])
+        self.bp_mounts_used |= post;
+        post || self.has_solid_top(x, y - 1, z)
     }
 
     /// `bp_cart_stacking`: a player holding a minecart item who right-clicks a minecart standing on a rail puts a new cart on that rail instead of
