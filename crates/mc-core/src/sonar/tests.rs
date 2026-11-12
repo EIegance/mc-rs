@@ -135,7 +135,6 @@ fn feature_cave() -> World {
     carve(&mut w, 2, 20, 2, 12, 23, 12);
     // the floor is y 19: odd floors
     w.set_block_with_metadata(4, 20, 4, 9, 0, 3); // water at the feet
-    w.set_block_with_metadata(6, 20, 4, 11, 0, 3); // lava at the feet
     w.set_block_with_metadata(8, 19, 4, 44, 0, 3); // a bottom slab: no solid top
     w.set_block_with_metadata(10, 19, 4, 44, 8, 3); // a top slab: a solid top
     w.set_block_with_metadata(4, 19, 8, 53, 0, 3); // stairs, upright
@@ -162,7 +161,6 @@ fn the_scan_equals_the_spawners_tests_on_a_cave_with_slabs_stairs_liquids_bedroc
     let cells = scan_chunk0(&mut w, (8, 21, 8));
     let at = |x: i32, y: i32, z: i32| cells.iter().find(|c| (c.x, c.y, c.z) == (x, y, z)).map(|c| c.eighths);
     assert_eq!(at(4, 20, 4), None, "water");
-    assert_eq!(at(6, 20, 4), None, "lava");
     assert_eq!(at(8, 20, 4), None, "a bottom slab is no floor");
     assert!(at(10, 20, 4).is_some(), "a top slab is");
     assert_eq!(at(4, 20, 8), None, "upright stairs");
@@ -172,12 +170,24 @@ fn the_scan_equals_the_spawners_tests_on_a_cave_with_slabs_stairs_liquids_bedroc
     assert_eq!(at(5, 20, 5), None, "a solid head");
     // the torch (block light 14 at its cell, 1 less per block): bright cells are not spawnable, the weight follows the light
     assert_eq!(at(11, 20, 11), None, "light 13 under the torch");
-    // every shown cell's weight follows its light (the lava and the torch light the cave), and some are dimmer than 8
+    // every shown cell's weight follows its light (the torch lights the cave), and some are dimmer than 8
     for c in &cells {
         let l = w.get_raw_block_light(c.x, c.y, c.z);
         assert_eq!(i32::from(c.eighths), 8 - l, "cell ({},{},{})", c.x, c.y, c.z);
     }
     assert!(cells.iter().any(|c| c.eighths < 8), "a lit cell with a weight below 8");
+}
+
+#[test]
+fn lava_at_the_feet_is_not_a_spawn_space_and_lights_the_cave() {
+    let (mut w, _) = plateau();
+    carve(&mut w, 4, 20, 4, 6, 22, 6);
+    w.set_block_with_metadata(5, 20, 5, 11, 0, 3);
+    let cells = scan_chunk0(&mut w, (5, 21, 5));
+    assert!(cells.iter().all(|c| (c.x, c.y, c.z) != (5, 20, 5)));
+    assert_eq!(cell_weight(&mut w, 5, 20, 5), None);
+    // the lava lights the other floor cells beyond the light limit: nothing is shown
+    assert!(cells.is_empty(), "{cells:?}");
 }
 
 #[test]
