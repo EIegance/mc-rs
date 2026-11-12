@@ -13,6 +13,9 @@
 //! - server -> client `[VERSION][2][seq u32][start u16][usage][count u16]` then per item `[kind u8][text][detail]`: the candidates replace the
 //!   characters of the line from `start` (a char index) on; `usage` is the remaining arguments of the command from the word being typed;
 //!   `detail` is the usage of a sub-command or command candidate (empty otherwise).
+//!   After the items an answer may carry the [`Marks`] of the line (an extension of VERSION 1, appended so that a client that does not know
+//!   them ignores the bytes and a server that does not send them leaves `marks` `None`): `[1][bad u16][error][count u16]` then one class
+//!   byte per word after the command name (see [`Marks`]).
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
 pub const CHANNEL: &str = "MCRS|Sugg";
@@ -24,6 +27,8 @@ pub const MAX_LINE: usize = 256;
 pub const MAX_ITEMS: usize = 200;
 /// The longest string in an answer (bytes); a longer one is cut.
 pub const MAX_STR: usize = 400;
+/// The most words an answer's marks carry.
+pub const MAX_WORDS: usize = 128;
 /// A `REGISTER` over this is refused before it is looked at.
 pub const MAX_PAYLOAD: usize = 16 * 1024;
 
@@ -86,6 +91,23 @@ pub struct Request {
     pub line: String,
 }
 
+/// How the typed line reads (modern Minecraft colours the arguments and the invalid part red, and says what is wrong above the line).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Marks {
+    /// One class per word after the command name: [`WORD_LITERAL`] (a keyword) or [`WORD_ARGUMENT`] (a value), `0` and `1`.
+    pub words: Vec<u8>,
+    /// The index of the first invalid word of the line (`0` is the command name, `1` the first argument): that word and all after it are
+    /// invalid. `None`: the line is valid so far.
+    pub bad: Option<usize>,
+    /// What is wrong at `bad` ("Unknown command", "Expected integer"); empty when nothing is.
+    pub error: String,
+}
+
+pub const WORD_LITERAL: u8 = 0;
+pub const WORD_ARGUMENT: u8 = 1;
+const MARKS_VERSION: u8 = 1;
+const NO_BAD: u16 = u16::MAX;
+
 /// The server's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Answer {
@@ -93,6 +115,8 @@ pub struct Answer {
     pub start: usize,
     pub usage: String,
     pub items: Vec<Item>,
+    /// `None` from a server that does not send them.
+    pub marks: Option<Marks>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +216,14 @@ pub fn encode(m: &ToClient) -> Vec<u8> {
                 put_str(&mut v, &i.text);
                 put_str(&mut v, &i.detail);
             }
+            if let Some(m) = &a.marks {
+                v.push(MARKS_VERSION);
+                v.extend_from_slice(&m.bad.map_or(NO_BAD, |b| b.min(NO_BAD as usize - 1) as u16).to_be_bytes());
+                put_str(&mut v, &m.error);
+                let n = m.words.len().min(MAX_WORDS);
+                v.extend_from_slice(&(n as u16).to_be_bytes());
+                v.extend_from_slice(&m.words[..n]);
+            }
             v
         }
     }
@@ -219,7 +251,21 @@ pub fn decode(d: &[u8]) -> Option<ToClient> {
                 let detail = r.string(MAX_STR)?;
                 items.push(Item { kind, text, detail });
             }
-            Some(ToClient::Answer(Answer { seq, start, usage, items }))
+            let marks = (|| {
+                // (an answer without the extension ends here; one with a version this client does not know, or a cut one, has none)
+                if r.u8()? != MARKS_VERSION {
+                    return None;
+                }
+                let bad = r.u16()?;
+                let error = r.string(MAX_STR)?;
+                let n = r.u16()? as usize;
+                if n > MAX_WORDS {
+                    return None;
+                }
+                let words = r.take(n)?.to_vec();
+                Some(Marks { words, bad: (bad != NO_BAD).then_some(bad as usize), error })
+            })();
+            Some(ToClient::Answer(Answer { seq, start, usage, items, marks }))
         }
         _ => None,
     }
@@ -241,9 +287,29 @@ mod tests {
             start: 4,
             usage: "<item> [amount]".to_string(),
             items: vec![Item { kind: Kind::Command, text: "give".into(), detail: "<player> <item>".into() }, Item::new(Kind::Player, "Steve")],
+            marks: Some(Marks { words: vec![WORD_ARGUMENT, WORD_LITERAL], bad: Some(3), error: "Expected integer".into() }),
         };
         assert_eq!(decode(&encode(&ToClient::Answer(a.clone()))), Some(ToClient::Answer(a)));
         assert_eq!(decode(&encode(&ToClient::Hello)), Some(ToClient::Hello));
+    }
+
+    #[test]
+    fn the_marks_are_optional_at_the_end_of_an_answer() {
+        let mut a = Answer { seq: 2, start: 1, usage: String::new(), items: vec![Item::new(Kind::Option, "on")], marks: None };
+        let plain = encode(&ToClient::Answer(a.clone()));
+        // an old server's answer (no marks) decodes with none
+        assert_eq!(decode(&plain), Some(ToClient::Answer(a.clone())));
+        a.marks = Some(Marks { words: vec![WORD_LITERAL], bad: None, error: String::new() });
+        let with = encode(&ToClient::Answer(a.clone()));
+        assert_eq!(decode(&with), Some(ToClient::Answer(a.clone())));
+        // the marks are appended: a client that stops after the items reads the same answer
+        assert!(with.starts_with(&plain));
+        // cut marks or another marks version: the answer is still there, without them
+        a.marks = None;
+        assert_eq!(decode(&with[..with.len() - 1]), Some(ToClient::Answer(a.clone())));
+        let mut other = with.clone();
+        other[plain.len()] = 9;
+        assert_eq!(decode(&other), Some(ToClient::Answer(a)));
     }
 
     #[test]
@@ -258,7 +324,7 @@ mod tests {
         let mut bad = good.clone();
         bad[1] = 2;
         assert_eq!(decode_request(&bad), None, "an answer is no request");
-        let a = encode(&ToClient::Answer(Answer { seq: 1, start: 0, usage: String::new(), items: vec![Item::new(Kind::Option, "on")] }));
+        let a = encode(&ToClient::Answer(Answer { seq: 1, start: 0, usage: String::new(), items: vec![Item::new(Kind::Option, "on")], marks: None }));
         assert_eq!(decode(&a[..a.len() - 1]), None);
         let mut bad = a.clone();
         let kind_at = a.len() - 7; // kind byte of the one item (kind, text length and "on", detail length)
@@ -272,7 +338,7 @@ mod tests {
         let enc = encode_request(&Request { seq: 1, target: None, line: long });
         assert_eq!(decode_request(&enc).unwrap().line.len(), MAX_LINE);
         let items: Vec<Item> = (0..500).map(|i| Item::new(Kind::Name, &format!("n{i}"))).collect();
-        let Some(ToClient::Answer(a)) = decode(&encode(&ToClient::Answer(Answer { seq: 1, start: 0, usage: "u".repeat(2000), items }))) else { panic!() };
+        let Some(ToClient::Answer(a)) = decode(&encode(&ToClient::Answer(Answer { seq: 1, start: 0, usage: "u".repeat(2000), items, marks: None }))) else { panic!() };
         assert_eq!(a.items.len(), MAX_ITEMS);
         assert_eq!(a.usage.len(), MAX_STR);
     }

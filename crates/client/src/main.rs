@@ -3404,7 +3404,7 @@ impl App {
                     mc_net::suggest_channel::Item { kind: mc_net::suggest_channel::Kind::Option, text: t.to_string(), detail: d.to_string() }
                 })
                 .collect();
-            let answer = mc_net::suggest_channel::Answer { seq: 0, start: num("suggest_start") as usize, usage: spec.keys.get("suggest_usage").cloned().unwrap_or_default(), items: list };
+            let answer = mc_net::suggest_channel::Answer { seq: 0, start: num("suggest_start") as usize, usage: spec.keys.get("suggest_usage").cloned().unwrap_or_default(), items: list, marks: None };
             let ctx = self.ctx.as_ref().unwrap();
             ctx.chat.borrow_mut().suggest_preview = Some((spec.keys.get("text").cloned().unwrap_or_default(), answer));
         }
