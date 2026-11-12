@@ -20,7 +20,8 @@ impl World {
     pub(in crate::world) fn vox_villager_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         if ax.vil.vox.is_none() {
-            ax.vil.vox = Some(Arc::new(VoxVillager::fresh(ax.vil.profession)));
+            // (a villager that never traded has no family limit: summoned and spawn-egg villagers take any job)
+            ax.vil.vox = Some(crate::world::vox::share(VoxVillager::fresh(if ax.vil.offers.is_some() { ax.vil.profession } else { -1 })));
         }
         if ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Guard) {
             if let Some(n) = self.vox.as_mut().and_then(|w| w.kills.remove(&e.id)) {

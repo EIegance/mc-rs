@@ -53,10 +53,21 @@ impl World {
             .map(|(i, _)| i)
     }
 
+    /// The record of the vanilla village around a point (the match of `vox_village_at`, without creating one).
+    fn vox_village_by_centre(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let a = self.villages.arena.get(self.villages.nearest_village(x, y, z, 32)?)?;
+        let (c, lim) = (a.center, i64::from(a.radius + 16) * i64::from(a.radius + 16));
+        let d2 = |p: (i32, i32, i32)| -> i64 { (0..3).map(|k| [p.0 - c.0, p.1 - c.1, p.2 - c.2][k]).map(|d| i64::from(d) * i64::from(d)).sum() };
+        self.vox.as_ref()?.villages.iter().position(|r| d2(r.center) <= lim)
+    }
+
     /// The village of a villager (by where it stands).
     pub fn vox_village_of_villager(&self, eid: u64) -> Option<usize> {
         match self.entity_map.get(&eid) {
-            Some(Entity::PathMob(m)) if m.kind == MobKind::Villager => self.vox_village_near(m.base.x, m.base.z),
+            Some(Entity::PathMob(m)) if m.kind == MobKind::Villager => {
+                // the nearest Ledger's village, else the record of the vanilla village around it (a village shows its numbers before it has a Ledger)
+                self.vox_village_near(m.base.x, m.base.z).or_else(|| self.vox_village_by_centre(m.base.x.floor() as i32, m.base.y.floor() as i32, m.base.z.floor() as i32))
+            }
             _ => None,
         }
     }
