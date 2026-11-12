@@ -527,25 +527,14 @@ impl World {
 
     /// `Entity.move` of a minecart and what it met on the way (`takeDamage`: cactus and fire hurt it for 1).
     fn minecart_move(&mut self, m: &mut MinecartEntity, dx: f64, dy: f64, dz: f64) {
-        // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a ridden cart landing with a fall is not ported
-        let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
+        // (Entity.checkFallDamage -> takeFallDamage: `move_minecart`, before the block collisions)
+        let (ops, fizz) = self.move_minecart(m, dx, dy, dz);
         self.minecart_move_after(m, ops, fizz);
     }
 
     /// What `Entity.move` meant for a minecart: the burning cart put out by rain (`random.fizz` from its own Random), the fall (a TNT cart
     /// goes off, the rider takes it), cactus and fire hurting it, the portals.
     pub(super) fn minecart_move_after(&mut self, m: &mut MinecartEntity, ops: Vec<crate::entity::HazardOp>, fizz: bool) {
-        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
-        if m.base.landed_fall > 0.0 {
-            // TntMinecartEntity.takeFallDamage: from 3 blocks, it goes off with the distance squared over 100
-            if m.variant == 3 && m.base.landed_fall >= 3.0f32 {
-                let v = m.base.landed_fall / 10.0f32;
-                self.tnt_cart_explode(m, (v * v) as f64, None);
-            }
-            if let Some(r) = m.base.rider {
-                self.rider_take_fall_damage(r, m.base.landed_fall);
-            }
-        }
         for op in ops {
             match op {
                 crate::entity::HazardOp::Cactus => {

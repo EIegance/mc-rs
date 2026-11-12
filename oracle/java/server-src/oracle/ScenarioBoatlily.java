@@ -51,8 +51,11 @@ class ScenarioBoatlily extends EdgeBase {
         if (i == 5) {
             double[] v = speeds();
             for (int k = 0; k < LANE_Z.length; k++) {
-                boat(c, px + 2.0, py + 1.0, pz + LANE_Z[k] + 0.5);
-                velocity(c, lastBoatId(c), v[k], 0.0, 0.0);
+                double bx = px + 2.0, by = py + 1.0, bz = pz + LANE_Z[k] + 0.5;
+                net.minecraft.entity.vehicle.BoatEntity b = new net.minecraft.entity.vehicle.BoatEntity(c.world, bx, by, bz);
+                c.world.addEntity(b);
+                c.lines.add("eboat i:" + c.i + " d:" + hex(bx) + " d:" + hex(by) + " d:" + hex(bz));
+                velocity(c, b.networkId, v[k], 0.0, 0.0);
             }
         }
         runSched(c);

@@ -559,11 +559,11 @@ impl World {
                 }
                 crate::entity::Entity::Boat(b) => {
                     b.base.in_water = b.in_water;
-                    let (ops, fizz) = self.move_entity_ex(&mut b.base, dx, dy, dz, false, true);
+                    let (ops, fizz) = self.move_boat(b, dx, dy, dz);
                     self.boat_move_after(b, ops, fizz);
                 }
                 crate::entity::Entity::Minecart(m) => {
-                    let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
+                    let (ops, fizz) = self.move_minecart(m, dx, dy, dz);
                     self.minecart_move_after(m, ops, fizz);
                 }
                 crate::entity::Entity::Player(p) => {
@@ -578,12 +578,7 @@ impl World {
                 }
                 crate::entity::Entity::FallingBlock(f) => {
                     let (lx, lz) = (f.last_x, f.last_z);
-                    let (damage, fizz) = self.move_entity_ex(&mut f.base, dx, dy, dz, false, true);
-                    // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
-                    if f.base.landed_fall > 0.0 {
-                        let d = f.base.landed_fall;
-                        self.falling_block_fall(f, d);
-                    }
+                    let (damage, fizz) = self.move_falling_block(f, dx, dy, dz);
                     self.falling_move_after(f, damage, fizz, lx, lz);
                 }
                 crate::entity::Entity::Firework(f) => {
