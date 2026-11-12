@@ -52,6 +52,18 @@ fn plan(kind: Kind, base: &PieceBase) -> Option<Plan> {
     })
 }
 
+/// The way the piece's local +z runs in the world, as the metadata of a bed's foot (0 head towards +z, 1 -x, 2 -z, 3 +x: the beds' own numbering, which is also
+/// the front of a VOX workstation: 0 south, 1 west, 2 north, 3 east). Read from the piece's own transform, so it holds for every facing.
+fn local_z_meta(b: &PieceBase) -> i32 {
+    let (dx, dz) = (b.transform_x(0, 1) - b.transform_x(0, 0), b.transform_z(0, 1) - b.transform_z(0, 0));
+    match (dx, dz) {
+        (0, 1) => 0,
+        (-1, 0) => 1,
+        (0, -1) => 2,
+        _ => 3,
+    }
+}
+
 impl VillagePiece {
     /// The kit of this piece (see the module doc), called after its vanilla drawing; nothing unless the overhaul is on.
     pub(super) fn vox_kit(&mut self, world: &mut World, clip: &StructureBox) {
@@ -61,9 +73,9 @@ impl VillagePiece {
         let base = self.base.clone();
         let Some(plan) = plan(self.kind, &base) else { return };
         let d = Draw { b: &base, desert: self.desert, clip };
-        // the way the piece's own z runs, as a bed direction: the head of a bed lies at local z + 1 (`post_process_meta` of the bed's meta 0), which is also
-        // the way a workstation faces (into the room, away from the front wall)
-        let foot = base.post_process_meta(BED, 0);
+        // the way the piece's own z runs, as a bed direction: the head of a bed lies at local z + 1, which is also the way a workstation faces (into the room,
+        // away from the front wall)
+        let foot = local_z_meta(&base);
         if let Some((block, x, z)) = plan.station {
             let meta = if vox::has_front(block) { foot } else { 0 };
             d.set(world, block, meta, x, 1, z);
@@ -166,7 +178,7 @@ mod tests {
             }
             assert_eq!(heads, 2);
             // the butcher block of the piece faces the way the piece's z runs
-            let want = p.base().post_process_meta(BED, 0);
+            let want = local_z_meta(p.base());
             let mut seen = None;
             for y in 0..120 {
                 for z in 0..30 {
