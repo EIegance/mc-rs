@@ -9,3 +9,4 @@
 - **Master off: the `Vox` NBT compound is not loaded** (so no metadata 17, no guard look, no zombie flee change). Cost: a villager saved while off loses its VOX state; the plan's "keep it raw" is not done.
 - Village record lookup in trading and the Needs panel is the centre match of `vox_village_at` (ids are not arena indices).
 - Not done from the review: #7 (WORKED flag at every dawn), #11 (three crosses for a missing bed), #12 (guard morale on days it may not patrol), #13 (save per dimension).
+- Review #10 (summoned villagers have no family limit) NOT done: the test the_family_limit_and_the_free_villager fixes the vanilla family limit for a villager first seen; testers summon with a spawn-egg profession instead.
