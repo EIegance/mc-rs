@@ -1080,12 +1080,45 @@ fn common_add(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) 
     let _ = w.add_entity(e);
 }
 
-/// One run: `Ok(ticks run)`, or the first panic (message, tick, last operations).
-fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
+/// A panic the run met: where it was (`file:line`), when, what the run did just before.
+#[derive(Clone)]
+struct Finding {
+    key: String,
+    seed: i64,
+    tick: i32,
+    /// true: it unwound out of the tick (a crash of the server); false: a packet handler's panic the server contained (the player is kicked
+    /// with "Internal server error", as `ConnectionListener.tick` does)
+    crash: bool,
+    detail: String,
+}
+
+/// `message @ file:line [frames]` -> `file:line`.
+fn panic_key(p: &str) -> String {
+    let after = p.rsplit(" @ ").next().unwrap_or(p);
+    after.split(" [").next().unwrap_or(after).to_string()
+}
+
+fn drain(r: &Run, seed: i64, tick: i32, crash: bool, out: &mut Vec<Finding>) {
+    for p in take_panics() {
+        let key = panic_key(&p);
+        if out.iter().any(|f| f.key == key) {
+            continue;
+        }
+        let trace = r.log.iter().rev().take(14).rev().cloned().collect::<Vec<_>>().join("\n    ");
+        out.push(Finding { key, seed, tick, crash, detail: format!("{p}\n  trace:\n    {trace}") });
+    }
+}
+
+/// One run: the distinct panics it met (the run goes on after a contained one, and ends at a crash).
+fn one_run(seed: i64, ticks: i32) -> Vec<Finding> {
     take_panics();
+    let mut out: Vec<Finding> = Vec::new();
     let mut r = match catch_unwind(AssertUnwindSafe(|| Run::new(seed))) {
         Ok(r) => r,
-        Err(_) => return Err(format!("setup: {}", take_panics().join(" | "))),
+        Err(_) => {
+            let p = take_panics().join(" | ");
+            return vec![Finding { key: format!("setup of seed {seed}"), seed, tick: 0, crash: true, detail: p }];
+        }
     };
     let dir = r.dir.clone();
     let mut tick = 0;
@@ -1113,13 +1146,9 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
                         }
                     }
                 }
-                if !take_panics_peek() {
-                    continue;
-                }
-                break;
             }
             r.tick();
-            // (a kicked player - spam, a long chat line - comes back, so the crowd stays at three)
+            // (a kicked player - a contained panic, spam, a long chat line - comes back, so the crowd stays at three)
             let names: Vec<String> = r.host.server.net().players.iter().map(|p| p.name.clone()).collect();
             for i in 0..3 {
                 let n = format!("p{i}");
@@ -1128,10 +1157,7 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
                     r.host.server.login(&n);
                 }
             }
-            // (a panic some code caught itself is a finding too)
-            if take_panics_peek() {
-                break;
-            }
+            drain(&r, seed, tick, false, &mut out);
             // a world restart now and then: everything the run wrote is read back
             if tick % 400 == 399 && tick + 1 < ticks {
                 r.host.shutdown();
@@ -1140,18 +1166,20 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
             }
         }
     }));
-    let seeds_panics = take_panics();
+    if res.is_err() {
+        // (an unwinding panic: the first record is where it started)
+        let before = out.len();
+        drain(&r, seed, tick, true, &mut out);
+        if out.len() == before {
+            out.push(Finding { key: format!("crash without a record at tick {tick}"), seed, tick, crash: true, detail: String::new() });
+        }
+        for f in out.iter_mut().skip(before) {
+            f.crash = true;
+        }
+    }
     drop(r.host);
     let _ = std::fs::remove_dir_all(&dir);
-    if res.is_err() || !seeds_panics.is_empty() {
-        let trace = r.log.iter().rev().take(14).rev().cloned().collect::<Vec<_>>().join("\n    ");
-        return Err(format!("tick {tick}: {}\n  trace:\n    {trace}", seeds_panics.first().cloned().unwrap_or_default()));
-    }
-    Ok(())
-}
-
-fn take_panics_peek() -> bool {
-    PANICS.with(|p| !p.borrow().is_empty())
+    out
 }
 
 #[test]
@@ -1166,31 +1194,37 @@ fn packet_fuzz() {
             std::thread::Builder::new()
                 .stack_size(64 << 20)
                 .spawn(move || {
-                    let mut found: Vec<(i64, String)> = Vec::new();
-                    let mut known = 0;
-                    let mut ok = 0;
+                    let mut all: Vec<Finding> = Vec::new();
+                    let mut clean = 0;
                     for seed in (seed0..seed0 + runs).filter(|s| (s - seed0) % threads == th) {
-                        match one_run(seed, ticks) {
-                            Ok(()) => ok += 1,
-                            Err(e) if is_known(&e) => known += 1,
-                            Err(e) => {
-                                println!("FUZZ PANIC seed {seed} {e}");
-                                found.push((seed, e));
-                            }
+                        let f = one_run(seed, ticks);
+                        if f.is_empty() {
+                            clean += 1;
                         }
+                        all.extend(f);
                     }
-                    (found, known, ok)
+                    (all, clean)
                 })
                 .unwrap()
         })
         .collect();
-    let (mut found, mut known, mut ok) = (Vec::new(), 0, 0);
+    let mut by_key: std::collections::BTreeMap<String, (Finding, usize)> = Default::default();
+    let mut clean = 0;
     for h in handles {
-        let (f, k, o) = h.join().unwrap();
-        found.extend(f);
-        known += k;
-        ok += o;
+        let (f, c) = h.join().unwrap();
+        clean += c;
+        for x in f {
+            by_key.entry(x.key.clone()).and_modify(|e| e.1 += 1).or_insert((x, 1));
+        }
     }
-    println!("FUZZ summary: seeds {seed0}..{} x {ticks} ticks: {ok} clean, {known} ended by a known panic, {} new panics", seed0 + runs, found.len());
-    assert!(found.is_empty(), "{} runs panicked (seeds {:?})", found.len(), found.iter().map(|f| f.0).collect::<Vec<_>>());
+    let mut new = 0;
+    for (key, (f, n)) in &by_key {
+        let known = is_known(key);
+        if !known {
+            new += 1;
+        }
+        println!("FUZZ {} {} {key} (seed {}, tick {}, {n} runs)\n  {}", if known { "KNOWN" } else { "NEW" }, if f.crash { "CRASH" } else { "contained" }, f.seed, f.tick, f.detail);
+    }
+    println!("FUZZ summary: seeds {seed0}..{} x {ticks} ticks: {clean} clean runs, {} distinct panic places, {new} not known", seed0 + runs, by_key.len());
+    assert_eq!(new, 0, "{new} panic places are not known (see the FUZZ NEW lines)");
 }
