@@ -587,7 +587,20 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             MobKind::Spider | MobKind::CaveSpider => m.living.climbing_wall = s.b("climbing"),
             MobKind::Ghast => m.ghast.charging = s.b("charging") as i8,
             MobKind::Blaze => m.blaze.fire_active = s.b("fire"),
-            MobKind::Villager => m.vil.profession = s.i("profession", 0),
+            MobKind::Villager => {
+                m.vil.profession = s.i("profession", 0);
+                // VOX: metadata index 17 (`vox_ext::view::unpack_meta`)
+                let meta = s.i("vox", -1);
+                if meta >= 0 {
+                    use mc_core::vox_ext::{types::{flag, Prof}, view, VoxVillager};
+                    let (prof, level, sleeping, angry) = view::unpack_meta(meta);
+                    let mut v = VoxVillager::fresh(m.vil.profession);
+                    v.prof = Prof::from_id(prof).unwrap_or(Prof::Unemployed);
+                    v.level = i32::from(level.max(1));
+                    v.flags = if sleeping { flag::SLEEPING_NOW } else { 0 } | if angry { flag::ANGRY_NOW } else { 0 };
+                    m.vil.vox = Some(Box::new(v));
+                }
+            }
             MobKind::IronGolem => {
                 m.vil.golem_attack_ticks = s.i("attackticks", 0);
                 m.vil.golem_looking_ticks = s.i("rose", 0);

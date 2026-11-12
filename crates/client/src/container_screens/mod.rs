@@ -19,6 +19,7 @@ pub mod hopper;
 pub mod horse;
 pub mod stonecutter;
 pub mod trade;
+pub mod trade_vox;
 
 use crate::container::{Container, ContainerState};
 use crate::player::SharedPlayer;
@@ -40,6 +41,8 @@ pub enum Kind {
     Brewing,
     /// `VillagerScreen` over `TraderMenu`.
     Trade,
+    /// VOX: the 1.14 style trading screen of the Balanced Villager Overhaul (a client the server said Hello to; `trade_vox`).
+    TradeVox,
     /// `HorseScreen` over `HorseMenu`: a donkey's or mule's chest, a horse's armour slot.
     Horse { chest: bool, armor: bool },
     /// `AnvilScreen` over `AnvilMenu`.
@@ -84,6 +87,7 @@ impl Kind {
             Kind::Beacon => beacon::BACKGROUND_WIDTH,
             Kind::Easel => easel::WIDTH,
             Kind::DiscLathe => disc_lathe::WIDTH,
+            Kind::TradeVox => trade_vox::WIDTH,
             _ => 176,
         }
     }
@@ -96,6 +100,7 @@ impl Kind {
             Kind::Beacon => beacon::BACKGROUND_HEIGHT,
             Kind::Easel => easel::HEIGHT,
             Kind::DiscLathe => disc_lathe::HEIGHT,
+            Kind::TradeVox => trade_vox::HEIGHT,
             _ => 166,
         }
     }
@@ -111,6 +116,7 @@ impl Kind {
             Kind::Enchant => enchanting_table::slot_pos(i),
             Kind::Brewing => brewing_stand::slot_pos(i),
             Kind::Trade => trade::slot_pos(i),
+            Kind::TradeVox => trade_vox::slot_pos(i),
             Kind::Horse { chest, .. } => horse::slot_pos(chest, i),
             Kind::Anvil => anvil::slot_pos(i),
             Kind::Beacon => beacon::slot_pos(i),
@@ -130,7 +136,7 @@ impl Kind {
             Kind::Hopper => 5 + 36,
             Kind::Enchant => 1 + 36,
             Kind::Brewing => 4 + 36,
-            Kind::Trade => 3 + 36,
+            Kind::Trade | Kind::TradeVox => 3 + 36,
             Kind::Horse { chest, .. } => horse::horse_slots(chest) + 36,
             Kind::Anvil => 3 + 36,
             Kind::Beacon => 1 + 36,
@@ -174,7 +180,7 @@ impl Kind {
     pub fn slot_allows(self, i: usize, s: &ItemStack) -> bool {
         match self {
             Kind::CraftingTable => i != 0,
-            Kind::Furnace | Kind::Trade | Kind::Anvil => i != 2,
+            Kind::Furnace | Kind::Trade | Kind::TradeVox | Kind::Anvil => i != 2,
             Kind::Stonecutter => i != 1,
             Kind::DiscLathe if i < 2 => i == 0 && mc_core::custom_art::lathe_accepts(s),
             Kind::Easel if i < 3 => (i == 0 && s.id == mc_core::custom_art::PAINTING_ITEM) || (i == 1 && s.id == mc_core::custom_art::DYE_ITEM),
@@ -219,6 +225,8 @@ pub struct ContainerScreen {
     book: enchanting_table::BookState,
     /// The trade screen's page and buttons.
     trade: trade::State,
+    /// VOX: the 1.14 style trading screen's tab, list position and scrollbar.
+    vox: trade_vox::State,
     /// The anvil screen's rename field (made by `init`).
     anvil: Option<anvil::State>,
     /// The beacon screen's buttons and its copy of the beacon.
@@ -237,6 +245,8 @@ impl ContainerScreen {
     /// The screen of the player's open container menu.
     pub fn new(player: SharedPlayer) -> Self {
         let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
+        // VOX: a server that said Hello has the 1.14 style trading screen
+        let kind = if kind == Kind::Trade && crate::vox_ui::active() { Kind::TradeVox } else { kind };
         let mut st = ContainerState::new();
         st.background_width = kind.background_width();
         st.background_height = kind.background_height();
@@ -246,7 +256,7 @@ impl ContainerScreen {
             _ => 0,
         };
         let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, cutter: Default::default(), lathe: None, easel: None, lapis }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, vox: Default::default(), anvil: None, beacon: None, cutter: Default::default(), lathe: None, easel: None, lapis }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -356,6 +366,7 @@ impl Container for ContainerScreen {
                 brewing_stand::render_background(ctx, &self.st, timer)
             }
             Kind::Trade => trade::render_background(ctx, &self.st, &self.player, &self.trade),
+            Kind::TradeVox => trade_vox::render_background(ctx, &self.st, &self.vox, mouse_x, mouse_y),
             Kind::Horse { chest, armor } => {
                 horse::render_background(ctx, &self.st, chest, armor);
                 let horse = self.player.borrow().open.as_ref().and_then(|o| o.preview.clone());
@@ -421,6 +432,9 @@ impl Container for ContainerScreen {
         if self.kind == Kind::Trade {
             trade::render_overlay(ctx, &mut self.st, &self.player, &self.trade, mouse_x, mouse_y);
         }
+        if self.kind == Kind::TradeVox {
+            trade_vox::render_overlay(ctx, &mut self.st, &self.player, &self.vox, mouse_x, mouse_y);
+        }
         if self.kind == Kind::Stonecutter {
             stonecutter::render_overlay(ctx, &mut self.st, &self.player, &self.cutter, mouse_x, mouse_y);
         }
@@ -458,6 +472,8 @@ impl Container for ContainerScreen {
                 let shown = if name.is_empty() { ctx.lang.translate("entity.Villager.name") } else { name };
                 trade::render_labels(ctx, &self.st, &shown)
             }
+            // (VOX: the title, the level and the tabs are drawn by the screen's own overlay)
+            Kind::TradeVox => {}
             Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
             Kind::Stonecutter => stonecutter::render_labels(ctx, &self.st, &title),
             Kind::DiscLathe => disc_lathe::render_labels(ctx, &title, self.lathe.as_ref(), mouse_x, mouse_y),
@@ -523,6 +539,10 @@ impl Screen for ContainerScreen {
             }
             self.cutter.drag(mouse_y - self.st.y, n);
         }
+        if self.kind == Kind::TradeVox {
+            // (the wheel and a held scrollbar move the offers' list)
+            trade_vox::drive(ctx, &self.st, &mut self.vox, mouse_y);
+        }
         if let Some(e) = self.easel.as_mut() {
             // (the Easel: the wheel zooms and a held press on the preview pans the crop)
             e.drive(ctx, mouse_x, mouse_y);
@@ -587,6 +607,9 @@ impl Screen for ContainerScreen {
             } else if stonecutter::on_track(px, py) {
                 self.cutter.scrolling = true;
             }
+        }
+        if self.kind == Kind::TradeVox && button == 0 && trade_vox::click(&self.st, &mut self.vox, &self.player, mouse_x, mouse_y) {
+            return Action::None;
         }
         if self.kind == Kind::Trade && button == 0 {
             // Screen.mouseClicked: the buttons first; buttonClicked changes the page and sends MC|TrSel
@@ -706,6 +729,9 @@ impl Screen for ContainerScreen {
 
     /// `removed()` after `player.closeMenu()`.
     fn removed(&mut self) {
+        if self.kind == Kind::TradeVox {
+            crate::vox_ui::clear_trade();
+        }
         if self.kind == Kind::DiscLathe {
             crate::custom_disc::lathe_closed();
         }
