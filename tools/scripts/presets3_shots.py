@@ -96,7 +96,8 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
                 while time.time() - t1 < a.timeout and client.poll() is None:
                     if "logged in" in slog.read_text(encoding="utf-8", errors="replace"):
                         time.sleep(2)
-                        server.stdin.write(f"tp Shot {x} {y} {z}\n".encode())
+                        # (clear weather and midday: rain and snow shorten the fog to a few chunks)
+                        server.stdin.write(f"tp Shot {x} {y} {z}\nweather clear 100000\ntime set 6000\n".encode())
                         server.stdin.flush()
                         break
                     time.sleep(1)
