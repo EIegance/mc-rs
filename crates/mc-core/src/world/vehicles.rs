@@ -976,7 +976,7 @@ impl World {
     /// the squared speed.)
     /// `attacker`: the player whose hit broke the cart; he is out of the world's entity map while his packet is handled, and
     /// the blast reaches him all the same (a copy of him is put in for the explosion and taken back).
-    fn tnt_cart_explode(&mut self, m: &mut MinecartEntity, distance: f64, attacker: Option<&mut PlayerEntity>) {
+    pub(super) fn tnt_cart_explode(&mut self, m: &mut MinecartEntity, distance: f64, attacker: Option<&mut PlayerEntity>) {
         let mut v = distance.sqrt();
         if v > 5.0 {
             v = 5.0;
