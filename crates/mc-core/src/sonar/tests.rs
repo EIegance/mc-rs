@@ -143,7 +143,7 @@ fn feature_cave() -> World {
     w.set_block_with_metadata(10, 19, 8, 78, 7, 3); // a full snow layer as a floor
     w.set_block_with_metadata(3, 19, 10, 7, 0, 3); // bedrock below
     w.set_block_with_metadata(5, 21, 5, 1, 0, 3); // a block over a cell: the head is solid
-    w.set_block_with_metadata(11, 21, 11, 50, 5, 3); // a torch
+    w.set_block_with_metadata(11, 20, 11, 50, 5, 3); // a torch on the floor
     w
 }
 
@@ -169,7 +169,7 @@ fn the_scan_equals_the_spawners_tests_on_a_cave_with_slabs_stairs_liquids_bedroc
     assert_eq!(at(3, 20, 10), None, "bedrock");
     assert_eq!(at(5, 20, 5), None, "a solid head");
     // the torch (block light 14 at its cell, 1 less per block): bright cells are not spawnable, the weight follows the light
-    assert_eq!(at(11, 20, 11), None, "light 13 under the torch");
+    assert_eq!(at(11, 20, 11), None, "the torch's own cell is bright");
     // every shown cell's weight follows its light (the torch lights the cave), and some are dimmer than 8
     for c in &cells {
         let l = w.get_raw_block_light(c.x, c.y, c.z);
