@@ -27,6 +27,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 /// Panics already reported by the audits and fixed on other branches; a run that hits one ends and counts it as known, not as a failure.
 /// (Remove an entry when its fix has landed: the fuzz should find it again if it comes back.)
 const KNOWN: &[&str] = &[
+    // a click on a slot past the window's last one: `Container.slotClick` throws IndexOutOfBounds in vanilla, `ConnectionListener` kicks the player
+    // with "Internal server error"; the port does the same (a contained panic)
+    "menu.rs:1609",
     "targets.rs:132",   // wolf / last-attacked non-living target
     "entities.rs:1158", // FallingSand of any id
     "liquid.rs:385",    // locked chest (95) random tick
@@ -569,6 +572,14 @@ impl Run {
         if idx >= self.host.server.net().players.len() {
             return;
         }
+        // (a packet the reader cannot parse never reaches the tick: the socket layer closes that connection)
+        let parses = match mc_net::create(bytes[0]) {
+            Some(mut p) => p.read(&mut mc_net::In::new(&bytes[1..])).is_ok(),
+            None => true,
+        };
+        if !parses {
+            return;
+        }
         self.note(format!("p{idx} {desc}: {}", hex(&bytes)));
         let t = self.t();
         self.host.server.queue_incoming(idx, t, bytes);
@@ -613,10 +624,14 @@ impl Run {
     }
 
     fn rand_slot(&mut self) -> i32 {
-        match self.rng.gen_range(0..6) {
-            0..=3 => self.rng.gen_range(-1..60),
-            4 => pick(&mut self.rng, &[-999, 999, 45, 44, 36, 5, 8, 9, 35, 100, 127, 128, 255, 256, 32767, -32768]),
-            _ => ipick(&mut self.rng, 0),
+        // (a slot past the window's last one makes `Container.slotClick` throw in vanilla too, and the player is kicked: rare, or the crowd is
+        // kicked all the time)
+        match self.rng.gen_range(0..40) {
+            0..=33 => self.rng.gen_range(-1..45),
+            34 => pick(&mut self.rng, &[-999, 999, 45, 44, 36, 5, 8, 9, 35, -2]),
+            35 => self.rng.gen_range(45..130),
+            36 => pick(&mut self.rng, &[100, 127, 128, 255, 256, 32767, -32768]),
+            _ => self.rng.gen_range(-1..45),
         }
     }
 
