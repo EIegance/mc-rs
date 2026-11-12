@@ -117,7 +117,7 @@ impl World {
         let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&id) else { unreachable!() };
         self.mob_add_effect(&mut v.living, EffectInstance::new(NAUSEA, 200, 0));
         self.entity_map.insert(id, Entity::PathMob(v));
-        self.entity_notify(EntityEvent::WorldEvent { event: 1017, x: c.base.x as i32, y: c.base.y as i32, z: c.base.z as i32, data: 0, except: None });
+        self.entity_notify(EntityEvent::WorldEvent { event: 1017, x: c.base.x as i32, y: self.path_trunc(c.base.y), z: c.base.z as i32, data: 0, except: None });
     }
 
     /// `ZombieEntity.onKill(victim)` for the zombie `killer` (its Random is `self.killer_random` meanwhile): on normal or hard
@@ -149,7 +149,7 @@ impl World {
             self.zombie_set_baby(&mut z);
         }
         self.add_entity(Entity::PathMob(z));
-        self.entity_notify(EntityEvent::WorldEvent { event: 1016, x: killer.x as i32, y: killer.y as i32, z: killer.z as i32, data: 0, except: None });
+        self.entity_notify(EntityEvent::WorldEvent { event: 1016, x: killer.x as i32, y: self.path_trunc(killer.y), z: killer.z as i32, data: 0, except: None });
     }
 
     // ---- BreakDoorGoal

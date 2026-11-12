@@ -105,6 +105,26 @@ pub fn taau_sharpen_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/taau_sharpen.spv")))
 }
 
+/// The GPU micro-bench's fill test: entry points `vs_main` and `fs_main` (`microbench_fill.wgsl`).
+pub fn microbench_fill_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/microbench_fill.spv")))
+}
+
+/// The GPU micro-bench's texture test: entry points `vs_main` and `fs_main` (`microbench_tex.wgsl`).
+pub fn microbench_tex_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/microbench_tex.spv")))
+}
+
+/// The GPU micro-bench's compute test: entry point `cs_main` (`microbench_alu.wgsl`).
+pub fn microbench_alu_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/microbench_alu.spv")))
+}
+
+/// The GPU micro-bench's bandwidth test: entry point `cs_main` (`microbench_bw.wgsl`).
+pub fn microbench_bw_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/microbench_bw.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]

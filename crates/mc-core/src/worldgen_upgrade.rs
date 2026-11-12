@@ -154,18 +154,16 @@ pub fn world_in_use(world: &Path, now: SystemTime) -> Option<String> {
     }
 }
 
-/// A world is open: (re)write `session.lock`, which is what [`world_in_use`] looks at. Best effort.
+/// A world is open and saved: refresh `session.lock`'s age, which is what [`world_in_use`] looks at (the content is the owner's start
+/// time, see [`crate::session_lock`]). Best effort.
 pub fn touch_session_lock(world: &Path) {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let _ = std::fs::write(world.join("session.lock"), now.to_be_bytes());
+    crate::session_lock::touch(world);
 }
 
-/// The world was closed cleanly: backdate `session.lock` so the next tool need not wait out [`FRESH_LOCK`]. Best effort.
+/// The world was closed cleanly: backdate `session.lock` so the next tool need not wait out [`FRESH_LOCK`] (a newer owner's lock is
+/// left alone). Best effort.
 pub fn release_session_lock(world: &Path) {
-    let lock = world.join("session.lock");
-    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&lock) {
-        let _ = f.set_modified(SystemTime::UNIX_EPOCH);
-    }
+    crate::session_lock::release(world);
 }
 
 /// `yyyymmdd-hhmmss` (UTC).

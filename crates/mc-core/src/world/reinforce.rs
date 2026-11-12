@@ -151,12 +151,12 @@ impl World {
                 let blocked_by_caller = !e.removed && e.shape.intersects(&z7.base.shape) || held_out.is_some_and(|b| b.intersects(&z7.base.shape));
                 if !blocked_by_caller && self.is_unobstructed_pub(&z7.base.shape) && self.get_collisions(&z7.base.shape).is_empty() && !self.contains_liquid_pub(&z7.base.shape) {
                     // (addEntity first, then setAttackTarget and initialize(null))
-                    self.add_mob_then(z7, |w, callee| {
+                    // (`addEntity` answers false for a chunk that is not loaded: the callee is lost, the caller still pays its charge)
+                    let _ = self.add_mob_then(z7, |w, callee| {
                         callee.mob.attack_target = Some(target);
                         w.monster_initialize(callee, &mut None);
                         callee.living.reinforce_mods.push(AttrMod { name: mc_jvm::JString::from("Zombie reinforcement callee charge"), amount: -0.05f32 as f64, operation: 0, id: (0, 0) });
-                    })
-                    .expect("a reinforcement added in an unloaded chunk is not ported");
+                    });
                     l.reinforce_mods.push(AttrMod { name: mc_jvm::JString::from("Zombie reinforcement caller charge"), amount: -0.05f32 as f64, operation: 0, id: (0, 0) });
                     return;
                 }

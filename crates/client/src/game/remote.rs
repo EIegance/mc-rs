@@ -33,6 +33,8 @@ pub(super) struct RemoteGame {
     pub ticks: i32,
     /// The first position packet came (`started`).
     pub started: bool,
+    /// Ticks left that the body is held after an arrival outside the vanilla height range, while the world's bands have not come (DESYNC-2).
+    pub arrival_hold: u16,
     /// Position packets applied (`handlePlayerMove`): the scripts' `untiltp:N` waits for N (the first one is the login's).
     pub teleports: u32,
     /// The game just started: the downloading screen closes (`openScreen(null)`).
@@ -88,6 +90,7 @@ impl RemoteGame {
                 info,
                 ticks: 0,
                 started: false,
+                arrival_hold: 0,
                 teleports: 0,
                 entered: false,
                 downloading_again: false,
@@ -452,6 +455,14 @@ pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool, backport
     w.modern_trapdoors = modern_trapdoors;
     w.backports = backports;
     w
+}
+
+/// What `Minecraft.setWorld(world)` does to the old world's leftovers when a respawn packet names another dimension: `soundEngine.playRecord(null)` and
+/// `soundEngine.stop()` (a music disc and the minecart's rolling loops end) and `ParticleManager.setWorld` (all four layers empty). A respawn in the same
+/// dimension never gets here.
+fn old_world_leaves(particles: &mut crate::particles::ParticleManager) {
+    crate::sound::world_changed();
+    particles.clear();
 }
 
 /// The world handed to `Game::new` for a login: empty (the chunks come as packets), seen from above the spawn point.
@@ -1971,6 +1982,15 @@ impl Game {
             self.pos = (b.base.x, b.base.y, b.base.z);
             return;
         }
+        // (DESYNC-2) the world below y 0 / above 256 is not there yet: no gravity, no walking, no movement packet until it is
+        if r.arrival_hold > 0 {
+            if super::arrival_hold::must_wait(w, b.base.x, b.base.shape.min_y, b.base.z) {
+                r.arrival_hold -= 1;
+                self.pos = (b.base.x, b.base.y, b.base.z);
+                return;
+            }
+            r.arrival_hold = 0;
+        }
         r.horse_jump.tick(false, keys.jump);
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
@@ -2098,9 +2118,14 @@ impl Game {
                 self.prev = self.pos;
                 if !r.started {
                     r.started = true;
+                    // (DESYNC-2: a body arriving below y 0 or above 256 stands until the world has its bands, instead of sinking into the floor)
+                    r.arrival_hold = super::arrival_hold::MAX_TICKS;
                     r.travelling = false;
                     r.entered = true;
                     eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
+                } else if self.world.as_ref().is_some_and(|w| super::arrival_hold::must_wait(w, b.base.x, b.base.shape.min_y, b.base.z)) {
+                    // (a respawn in the same dimension at a bed in the Deep, a `/tp` there: the sections of the new place are not here yet either)
+                    r.arrival_hold = super::arrival_hold::MAX_TICKS;
                 }
             }
             Event::Health { health, food, saturation } => {
@@ -2126,8 +2151,11 @@ impl Game {
             Event::Slot { window, slot, item } => self.player.borrow_mut().slot_content(window, slot, item),
             Event::Items { window, items } => self.player.borrow_mut().net_items(window, items),
             Event::MenuData { window, id, value } => {
-                // `menu.setData(id, value)` of the open menu
+                // `menu.setData(id, value)` of the open menu (the stonecutter's data 0 is the server's chosen cut, DESYNC-7)
                 let mut guard = self.player.borrow_mut();
+                if id == 0 {
+                    guard.net_cutter_choice(window, value);
+                }
                 if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
                     match &o.menu.kind {
                         MenuKind::Furnace(..) => match id {
@@ -2344,6 +2372,8 @@ impl Game {
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                     r.travelling = !crate::instant_travel::shows_screen(crate::instant_travel::enabled());
+                    // `Minecraft.setWorld`: a record and the looping sounds stop, the particle layers empty
+                    old_world_leaves(&mut self.particles);
                 }
                 // minecraft.respawnPlayer: `world.resetSpawnPoint()`, a new player (the server then puts it somewhere)
                 if let Some(w) = self.world.as_mut() {
@@ -3208,6 +3238,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// 1.6.4 `Minecraft.setWorld` (a respawn into another dimension): a music disc stops and the old dimension's particles go.
+    #[test]
+    fn a_dimension_change_stops_the_record_and_empties_the_particles() {
+        use crate::particles::{fx::Rnd, kinds, ParticleManager};
+        crate::sound::install_test_engine_with_record();
+        crate::sound::with(|e| e.play_record(Some("cat"), 1.0, 2.0, 3.0));
+        assert!(crate::sound::test_record_playing(), "the disc plays");
+        let mut pm = ParticleManager::new(1);
+        let (own, math) = (mc_jvm::JavaRandom::new(1), mc_jvm::JavaRandom::new(2));
+        pm.add(kinds::smoke(Rnd { own: &own, math: &math }, 1.0, 64.0, 1.0, 0.0, 0.0, 0.0, 1.0));
+        assert_eq!(pm.counts().iter().sum::<usize>(), 1);
+        old_world_leaves(&mut pm);
+        assert!(!crate::sound::test_record_playing(), "the disc ends with the old world");
+        assert_eq!(pm.counts(), [0; 4]);
+        // (nothing playing, nothing in the layers: it is a no-op and does not crash)
+        old_world_leaves(&mut pm);
+    }
 
     /// D232 (play-test 2: "in the End, block breaks and places are not shown until a server restart"): the world made for a dimension of a
     /// respawn packet follows the changes its block packets make, as the first world does - without it they were stored and never meshed.

@@ -219,10 +219,14 @@ def live_tickets(qdir, now, alive=pid_alive):
     return out
 
 
-def _try_slots(d, n):
-    """The open lock file of the first free slot among `n` (flock, nonblocking), or None."""
+LAND_LOCK = "land-0.lock"  # the land's dedicated lane: one class-0 job at a time, outside the heavy-N slots (older testpar copies never see it)
+
+
+def _try_slots(d, n, names=None):
+    """The open lock file of the first free slot among `n` (flock, nonblocking), or None. `names` replaces the heavy-<i>.lock
+    files (the land lane passes [LAND_LOCK])."""
     for i in range(n):
-        f = open(d / f"heavy-{i}.lock", "a+")
+        f = open(d / (names[i] if names else f"heavy-{i}.lock"), "a+")
         try:
             if os.name == "nt":
                 import msvcrt
@@ -243,13 +247,29 @@ def heavy_slot(slots=None, cls=CLASS_ALL, poll=5.0):
     their full runs instead of all compiling and testing on every core at once. Held until the process exits (an OS
     file lock, released even on a crash). MCR_HEAVY_SLOTS sets the count (default 2); MCR_NO_HEAVY_LOCK=1 skips it
     (mutate.py's per-mutant children: the mutate run holds one slot for all of them). Waiting jobs are served in
-    queue_order (class `cls`, see the ticket queue above); with nobody waiting a free slot is taken at once."""
+    queue_order (class `cls`, see the ticket queue above); with nobody waiting a free slot is taken at once.
+    Class 0 (the land, MCR_HEAVY_CLASS=0) does not compete for the heavy-N slots at all: it takes the dedicated lock land-0.lock
+    (one land job at a time), so agent jobs, whatever version of this file they run, can never starve a land. The land job
+    still runs next to the agents' slots; its CPU use stays bounded by CARGO_BUILD_JOBS of the job."""
     global _SLOT
     if _SLOT is not None or os.environ.get("MCR_NO_HEAVY_LOCK") == "1":
         return
     n = slots or int(os.environ.get("MCR_HEAVY_SLOTS", "2"))
     d = Path(os.environ.get("MCR_LOCK_DIR", "U:/mcwt/locks" if os.name == "nt" else "/tmp/mcwt-locks"))
     d.mkdir(parents=True, exist_ok=True)
+    if cls == CLASS_LAND:
+        waited = False
+        while True:
+            f = _try_slots(d, 1, [LAND_LOCK])
+            if f is not None:
+                _SLOT = f
+                if waited:
+                    print("[heavy] got the land lane", flush=True)
+                return
+            if not waited:
+                print("[heavy] another land job holds the land lane (land-0); waiting (class 0)", flush=True)
+                waited = True
+            time.sleep(poll)
     qd = d / "q"
     mine = None  # my ticket's name once I wait
     waited = False

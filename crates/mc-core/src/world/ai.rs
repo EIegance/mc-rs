@@ -4,7 +4,7 @@
 //!
 //! Doors are walked through when they are open (`DoorBlock.canWalkThrough`) and, for a navigation that opens them, when
 //! closed; the village restriction (`TargetFinder` with a village and a start offset) is `target_finder_ext`.
-//! Not ported (panics): path finding near unloaded chunks (vanilla's `WorldRegion` would load them).
+//! Path finding near unloaded chunks loads them like vanilla's `WorldRegion` (a chunk source), see `WorldRegion` below.
 // `!(a < b)` as vanilla writes it: NaN weights compare as vanilla's do
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
 
