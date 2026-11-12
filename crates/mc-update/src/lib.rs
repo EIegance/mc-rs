@@ -32,7 +32,7 @@ pub mod swap;
 /// changed packet, a changed world format): a server announces its own number and a client whose number is lower is offered the update.
 /// A client with a higher number than the server's is no longer let in as a matter of course: it is kicked "Outdated server" (integration review 2026-11-11), so a server
 /// is updated before its clients. `tools/scripts/update_sign.py` reads this line to stamp the bundles.
-pub const COMPAT: u32 = 28;
+pub const COMPAT: u32 = 29;
 
 /// The most bytes of a bundle a server serves and a client takes.
 pub const MAX_BUNDLE_BYTES: u64 = 200 << 20;

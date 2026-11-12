@@ -29,6 +29,7 @@
 
 pub mod cull;
 pub mod gpu;
+pub mod look;
 pub mod replay;
 pub mod tiles;
 
@@ -46,7 +47,7 @@ use crate::terrain::octree::{Class, Frustum};
 use crate::terrain::pass::{self, Fog};
 use cull::{CullPass, NodeSet, Part, Selection, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
 
-/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `fs_main`).
+/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `vs_indirect`, `fs_main`, `fs_a2c`).
 pub fn lod_spirv() -> Vec<u32> {
     include_bytes!(concat!(env!("OUT_DIR"), "/lod.spv")).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
@@ -916,9 +917,12 @@ impl Inner {
             return Ok(*p);
         }
         let d = self.device.raw().clone();
+        // LK-3: into a multisampled target the opaque layer's foliage leaves as alpha-to-coverage (the terrain's F2 rule: no alpha test per pixel, the leaves' coverage
+        // per sample); the other pixels of the layer write alpha 1, which covers every sample
+        let a2c = layer == 0 && samples != vk::SampleCountFlags::TYPE_1;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if indirect { c"vs_indirect" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if a2c { c"fs_a2c" } else { c"fs_main" }),
         ];
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
         let attributes = [vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32_UINT).offset(0)];
@@ -931,7 +935,7 @@ impl Inner {
             .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples).alpha_to_coverage_enable(a2c);
         // reverse-Z: GL's LEQUAL is GREATER_OR_EQUAL; the water does not write depth
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(layer == 0).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let att = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA);

@@ -50,7 +50,16 @@ fn classify(id: u16) -> (Class, bool) {
 /// The block classes of the registry, built on first use.
 pub fn class_table() -> &'static ClassTable {
     static TABLE: OnceLock<ClassTable> = OnceLock::new();
-    TABLE.get_or_init(|| ClassTable::from_fn(classify))
+    TABLE.get_or_init(|| {
+        let mut t = ClassTable::from_fn(classify);
+        // (LK-3: the leaves keep a fill quartile in the mips and a depth in the mesh)
+        for id in 1..4096u16 {
+            if block::by_id(id as i32).is_some_and(|b| matches!(b.material, Material::Leaves)) {
+                t.set_leaves(id, true);
+            }
+        }
+        t
+    })
 }
 
 /// One chunk, voxelized: the slabs of every section row of its bounds (`None`: no block in that row).
