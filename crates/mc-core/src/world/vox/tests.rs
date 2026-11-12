@@ -254,6 +254,46 @@ fn the_dawn_evaluation_reports_the_needs_clears_the_flags_and_counts_a_slept_nig
 }
 
 #[test]
+fn time_set_back_does_not_freeze_the_dawn_judgement() {
+    let mut w = flat();
+    vox(&mut w);
+    let id = spawn_villager(&mut w, 2.5, 2.5);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        let mut v = VoxVillager::fresh(0);
+        v.eval_day = 5;
+        m.vil.vox = Some(share(v));
+    }
+    // `/time set day`: the clock is on day 0 again, five days behind the villager's last judgement
+    run(&mut w, 100, 160);
+    let v = vox_of(&w, id);
+    assert_eq!(v.eval_day, 0);
+    assert!(!v.report.is_empty(), "judged on the first morning after the jump back");
+}
+
+#[test]
+fn the_offer_cycle_follows_the_world_time_not_the_day_time_a_slept_night_moves() {
+    let mut w = flat();
+    vox(&mut w);
+    let id = spawn_villager(&mut w, 2.5, 2.5);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        let mut v = VoxVillager::fresh(0);
+        v.prof = Prof::Mason;
+        v.cycle = -1;
+        m.vil.vox = Some(share(v));
+    }
+    // day_time on day 1, world time 30000 ticks further (a few slept nights apart): cycle (54000 / 24000) / 2 = 1
+    for t in 24000 + 40..24000 + 200 {
+        w.time = t + 30000;
+        w.day_time = t;
+        w.vox_tick();
+        w.tick_entities();
+    }
+    let v = vox_of(&w, id);
+    assert_eq!(v.cycle, 1, "the trigger and the roll use one clock");
+    assert!(!v.offers.is_empty() || v.prof != Prof::Mason);
+}
+
+#[test]
 fn a_villager_loaded_after_dawn_is_not_judged_that_day() {
     let mut w = flat();
     vox(&mut w);

@@ -37,7 +37,8 @@ impl World {
         let day = self.day_time / 24000;
         let tod = self.day_time % 24000;
         let eval_day = ax.vil.vox.as_ref().map_or(0, |v| v.eval_day);
-        if eval_day < day {
+        // (`!=`, not `<`: `/time set` moves `day_time` back, and the villager must not wait for the clock to catch up)
+        if eval_day != day {
             if tod < 3000 {
                 if tod >= 40 + (e.id % 100) as i64 {
                     self.vox_dawn_eval(&cfg, e, l, ax, day);
@@ -284,7 +285,7 @@ impl World {
         }
         // the bi-daily cycle (plan 1.7): a villager that reached its job in the closing cycle gets new offers (WP-A rolls them from `cycle`)
         if cfg.parts.economy {
-            let c = (day / cfg.economy_cycle_days.max(1) as i64) as i32;
+            let c = crate::vox_ext::trades::cycle_of(self.time / 24000, cfg); // the clock of `vox_reroll_offers` (world time, never moved by sleeping or `/time set`)
             if v.cycle != c && (v.flags & flag::WORKED != 0 || v.cycle < 0) {
                 v.offers.clear();
                 v.cycle = c;

@@ -413,11 +413,12 @@ impl World {
 
     /// The VOX record of the village the villager belongs to (`VillagerState.village`, an arena index).
     ///
-    /// SEAM for WP-C: the record is found by `VoxVillage.id == arena index` until `villages.dat` carries a stable `VoxId`; WP-C replaces this
-    /// one lookup.
     fn vox_village_record(&self, village: Option<usize>) -> Option<&crate::vox_ext::VoxVillage> {
-        let i = village?;
-        self.vox.as_ref()?.villages.iter().find(|r| r.id == i as i32)
+        // the same match as `vox_village_at` (the vanilla village's centre against the stored centre within radius + 16), without creating a record
+        let a = self.villages.arena.get(village?)?;
+        let (c, lim) = (a.center, (a.radius + 16) as i64 * (a.radius + 16) as i64);
+        let d2 = |p: (i32, i32, i32)| -> i64 { (p.0 - c.0) as i64 * (p.0 - c.0) as i64 + (p.1 - c.1) as i64 * (p.1 - c.1) as i64 + (p.2 - c.2) as i64 * (p.2 - c.2) as i64 };
+        self.vox.as_ref()?.villages.iter().find(|r| d2(r.center) <= lim)
     }
 
     /// The village happiness (50 for a village with no record yet) and the mourning production loss, for the stock of a re-roll.
@@ -683,5 +684,25 @@ mod vox_tests {
         assert!(!offers.is_empty());
         w.villager_trade(VID, 0);
         assert_eq!(state(&w).offers[0].uses, 1);
+    }
+
+    #[test]
+    fn the_village_record_is_found_by_centre_whatever_its_id() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Librarian, 1);
+        let vi = w.villages.new_village();
+        w.villages.arena[vi].center = (100, 64, 100);
+        w.villages.arena[vi].radius = 32;
+        w.villages.arena[vi].population_size = 20;
+        // WP-C numbers its records from 1 and matches them by centre: id 7 here is not the arena index
+        let rec = VoxVillage { id: 7, happiness: 50, center: (110, 64, 95), radius: 32, ledger: Some(crate::chunk::BlockPos { x: 100, y: 64, z: 100 }), members: vec!["Alex".into()], ..Default::default() };
+        w.vox.as_mut().expect("vox").villages.push(rec);
+        let member = w.vox_player_mult(Some(vi), Some("Alex"));
+        let stranger = w.vox_player_mult(Some(vi), Some("Steve"));
+        assert!((member - 1.14).abs() < 1e-9, "a member pays no stranger fee: {member}");
+        assert!((stranger - 1.71).abs() < 1e-9, "{stranger}");
+        // a village far from every record has none
+        w.villages.arena[vi].center = (900, 64, 900);
+        assert!((w.vox_player_mult(Some(vi), Some("Alex")) - 1.71).abs() < 1e-9);
     }
 }

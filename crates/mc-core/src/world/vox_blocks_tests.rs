@@ -93,6 +93,21 @@ fn a_barrel_opens_towards_the_player_up_and_down_included_and_is_a_container() {
 }
 
 #[test]
+fn a_chest_beside_a_barrel_stays_a_single_chest() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    w.set_block_with_metadata(13, 64, 12, 54, 0, 3);
+    match w.block_use(13, 64, 12, 1, 0.0, Some(&mut p)) {
+        BlockUse::OpenChest(inv) => assert_eq!((inv.parts.clone(), inv.size), (vec![(13, 64, 12)], 27), "the barrel is not a chest to join"),
+        other => panic!("{other:?}"),
+    }
+    match w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)) {
+        BlockUse::OpenChest(inv) => assert_eq!((inv.parts.clone(), inv.size), (vec![(12, 64, 12)], 27)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn right_clicking_a_barrel_opens_one_block_of_27_slots_under_any_block() {
     let (mut w, mut p) = plateau(on());
     place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);

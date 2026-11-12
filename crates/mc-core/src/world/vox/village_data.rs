@@ -67,7 +67,7 @@ impl World {
             return;
         }
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
-        if self.vox.as_ref().is_some_and(|v| v.villages.iter().all(|r| r.last_day == day) && v.last_pass_day == day) {
+        if self.vox.as_ref().is_some_and(|v| v.last_pass_day == day) {
             return;
         }
         struct Row {

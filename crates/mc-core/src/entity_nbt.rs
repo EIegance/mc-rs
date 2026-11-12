@@ -1236,7 +1236,7 @@ impl World {
                         m.vil.offers = crate::village::offers_from_nbt(n.get_compound("Offers")?);
                         assert!(m.vil.offers.is_some(), "a villager's offers with an unregistered item are not ported");
                     }
-                    m.vil.vox = n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(std::sync::Arc::new);
+                    m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
                 }
                 match kind {
                     MobKind::Sheep => {
@@ -1342,7 +1342,7 @@ impl World {
                         }
                         if get_boolean(n, "IsVillager").ok()? {
                             m.zombie_villager = true;
-                            m.vil.vox = n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(std::sync::Arc::new);
+                            m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
                         }
                         if n.contains("ConversionTime") && get_int(n, "ConversionTime").ok()? > -1 {
                             let time = get_int(n, "ConversionTime").ok()?;

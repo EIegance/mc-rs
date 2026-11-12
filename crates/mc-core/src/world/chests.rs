@@ -53,7 +53,8 @@ impl World {
     /// `isChestOfSameType`: a chest block of the given kind (normal or trapped) at (x, y, z).
     fn chest_same_type(&mut self, kind: i32, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        is_chest(id) && (id == 146) as i32 == kind
+        // (the VOX barrel is not a chest to join: only the two chest blocks)
+        (id == 54 || id == 146) && (id == 146) as i32 == kind
     }
 
     /// The four `isChestOfSameType` + `getBlockEntity` lookups of `updateShape` (west, east, north, south).
