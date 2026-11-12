@@ -178,7 +178,9 @@ impl GenConfig {
             .find(|d| d.biome == biome)
             // (WG-F1) a custom surface biome carries its own decorator
             .or_else(|| self.band_biome(biome).map(|b| &b.decorator))
-            .unwrap_or_else(|| panic!("no decorator for biome {biome}"))
+            // (a biome id with no decorator, e.g. a custom biome whose definition was removed from the config: plains', never a panic)
+            .or_else(|| self.decorators.iter().find(|d| d.biome == 1))
+            .unwrap_or_else(|| panic!("no decorator for biome {biome} (and no plains decorator)"))
     }
 }
 

@@ -3542,3 +3542,6 @@ mod bp13_modern_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;
+#[cfg(test)]
+#[path = "world/crash_fix_tests.rs"]
+mod crash_fix_tests;

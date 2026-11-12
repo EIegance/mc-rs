@@ -5,8 +5,9 @@
 //! (`SpawnerMinecartEntity`, ticked after its `MinecartEntity.tick`, at the cart's floored position).
 //!
 //! Kinds: the mobs of the port (a golem and the wither among them), a bat, and the minecarts (rideable, chest, furnace, TNT,
-//! hopper, spawner). Not ported (panics): an entity of the jar that the port does not make (items, arrows, boats, ...), an entry
-//! whose NBT has a `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
+//! hopper, spawner). Not ported (spawns nothing, one log line): an entity of the jar that the port does not make (items, arrows, boats,
+//! ...); an entry whose NBT has a `Riding` mount spawns its mob without the mount, one that does not read back spawns nothing. A name no
+//! entity has spawns nothing (`createSilently` gives null).
 
 use super::*;
 use crate::block_entity::{BlockEntity, MobSpawner, SpawnEntry};
@@ -63,6 +64,7 @@ fn mob_kind_of_name(name: &str) -> Option<MobKind> {
         "Enderman" => MobKind::Enderman,
         "EnderDragon" => MobKind::EnderDragon,
         "VillagerGolem" => MobKind::IronGolem,
+        "SnowMan" => MobKind::SnowGolem,
         "WitherBoss" => MobKind::Wither,
         _ => return None,
     })
@@ -76,7 +78,7 @@ fn unported_entity_name(name: &str) -> bool {
         name,
         "Item" | "XPOrb" | "LeashKnot" | "Painting" | "Arrow" | "Snowball" | "Fireball" | "SmallFireball" | "ThrownEnderpearl" | "EyeOfEnderSignal" | "ThrownPotion"
             | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "Giant"
-            | "SnowMan" | "EnderCrystal"
+            | "EnderCrystal"
     )
 }
 
@@ -352,8 +354,16 @@ impl World {
                 _ => false,
             },
             Some(entry) => {
-                let props = entry.properties.clone().unwrap_or_else(crate::nbt::NbtCompound::new);
-                assert!(!props.contains("Riding"), "a spawner entry whose entity rides a mount is not ported");
+                let mut props = entry.properties.clone().unwrap_or_else(crate::nbt::NbtCompound::new);
+                // (the mount chain of a `Riding` compound is not ported: the mob spawns without its mount. An operator's `/setblock` NBT or an
+                // import can put one on a spawner that a player stands next to, and the tick must not panic: the world soft-locks)
+                if props.contains("Riding") {
+                    static WARNED_RIDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !WARNED_RIDING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("A spawner entry of {} carries a Riding mount: the mount is not ported, the mob spawns alone", entry.kind);
+                    }
+                    props.remove("Riding");
+                }
                 // entity.writeNbtIfNotMount(nbt), the properties put over it, entity.readNbt(nbt), addEntity
                 let mut nbt = crate::entity_nbt::write_entity(&e).expect("a new mob or cart is saved");
                 for (k, v) in props.iter() {
@@ -366,7 +376,14 @@ impl World {
                 self.math_random = math;
                 self.entity_randoms = randoms;
                 self.next_network_id = network_id;
-                let Some(mut read) = read else { panic!("a spawner entry that does not read back is not ported") };
+                let Some(mut read) = read else {
+                    // (a wrong-typed tag in the entry's properties: nothing spawns, the spawner goes on with its delay)
+                    static WARNED_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !WARNED_READ.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("A spawner entry of {} does not read back: nothing spawns", entry.kind);
+                    }
+                    return false;
+                };
                 keep_constructed(&mut read, &e);
                 let id = self.add_entity_id(read);
                 self.apply_biome_mobs_opt(id);
