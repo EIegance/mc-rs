@@ -28,7 +28,10 @@ VIEWS = {
     "barrels": (13.0, 7.2, 15.5, 0, 38, True),
     "barrels_below": (13.0, 3.9, 15.5, 0, -25, True),
 }
-WORLD_OF = {"barrels": "voxbarrels", "barrels_below": "voxbarrels"}
+# one close view per facing (barrel0 .. barrel5: metadata k at x 8 + 2k), the camera straight in front of it, a little above
+for _k in range(6):
+    VIEWS[f"barrel{_k}"] = (8.5 + 2 * _k, 6.6, 17.6, 0, 35, True)
+WORLD_OF = {v: "voxbarrels" for v in VIEWS if v.startswith("barrel")}
 
 
 def main():

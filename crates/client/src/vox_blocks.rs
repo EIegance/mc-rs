@@ -114,12 +114,19 @@ pub fn barrel_sprite(face: usize, meta: i32) -> &'static str {
     }
 }
 
-/// The turn of each face of a barrel that faces `facing`, as the mesher's rotation codes (0 none, 1 a quarter): the staves' grain runs along the barrel's axis,
-/// so on a barrel lying north-south the west and east faces turn, and on one lying east-west the faces round it do. Bottom, top, north, south, west, east.
+/// The turn of each face of a barrel that faces `facing`, as the mesher's rotation codes (0 none, 1 a quarter, 2 a quarter the other way): the staves' grain
+/// runs along the barrel's axis, so on a barrel lying north-south the west and east faces turn, and on one lying east-west the faces round it do. Bottom, top,
+/// north, south, west, east.
+///
+/// The two quarter turns are not interchangeable: the iron hoops are not centred in the texture (a light edge, a dark one), so the four faces round the axis
+/// must all carry the texture's v (the hoop's profile) in the SAME direction along the axis, or the hoops break at the edges. Measured from the mesher's
+/// vertex tables (a full cube): the top face's code 1 runs v towards -x and its code 0 towards +z; the bottom's code 1 towards +x, 2 towards -x, 0 towards +z;
+/// north's 1 towards +x, 2 towards -x; south's 1 towards -x; the west face (which reads the "east" code, a vanilla quirk) 1 towards -z, 2 towards +z; the east
+/// face 1 towards +z. So v runs towards +z on a barrel lying north-south and towards -x on one lying east-west.
 pub fn barrel_face_rotations(facing: i32) -> [i32; 6] {
     match facing & 7 {
-        2 | 3 => [0, 0, 0, 0, 1, 1],
-        4 | 5 => [1, 1, 1, 1, 0, 0],
+        2 | 3 => [0, 0, 0, 0, 2, 1],
+        4 | 5 => [2, 1, 2, 1, 0, 0],
         _ => [0; 6],
     }
 }
@@ -343,8 +350,8 @@ mod tests {
         assert_eq!(r.sprite(2, 2 | 8), Some("vox_barrel_front_open"));
         assert_eq!(r.sprite(3, 2 | 8), Some("vox_barrel_back"));
         assert_eq!(r.sprite(2, 2), Some("vox_barrel_front"));
-        assert_eq!(barrel_face_rotations(2), [0, 0, 0, 0, 1, 1], "lying north-south: the west and east faces turn");
-        assert_eq!(barrel_face_rotations(5), [1, 1, 1, 1, 0, 0], "lying east-west");
+        assert_eq!(barrel_face_rotations(2), [0, 0, 0, 0, 2, 1], "lying north-south: the west and east faces turn, opposite ways");
+        assert_eq!(barrel_face_rotations(5), [2, 1, 2, 1, 0, 0], "lying east-west");
         // a metadata outside 0..=5 (6, 7) is a plain stave barrel, never a panic
         assert!((0..6).all(|f| r.sprite(f, 6) == Some("vox_barrel_side")));
         // every facing opens exactly one face
@@ -352,6 +359,37 @@ mod tests {
             let n = (0..6).filter(|&f| r.sprite(f, facing) == Some("vox_barrel_front")).count();
             assert_eq!(n, 1, "facing {facing}");
         }
+    }
+
+    /// Which way the texture's v runs along the world axis on a face of a full cube for a rotation code, read off the mesher's vertex tables
+    /// (`tesselate_*_face` in block_renderer.rs); the west face reads the "east" code and the east face the "west" one, so these are by face of the cube.
+    fn v_along_axis(face: usize, code: i32) -> &'static str {
+        match (face, code) {
+            (0, 0) | (1, 0) | (4, 2) | (5, 1) => "+z",
+            (0, 1) | (2, 1) => "+x",
+            (0, 2) | (1, 1) | (2, 2) | (3, 1) => "-x",
+            (4, 1) => "-z",
+            _ => panic!("face {face} code {code} is not in the table"),
+        }
+    }
+
+    #[test]
+    fn the_hoops_of_a_lying_barrel_run_the_same_way_on_the_four_faces_round_its_axis() {
+        // north-south (2, 3): bottom, top, west, east; east-west (4, 5): bottom, top, north, south
+        for (facings, ring) in [([2, 3], [0usize, 1, 4, 5]), ([4, 5], [0, 1, 2, 3])] {
+            for facing in facings {
+                let rot = barrel_face_rotations(facing);
+                let dirs: Vec<_> = ring.iter().map(|&f| v_along_axis(f, rot[f])).collect();
+                assert!(dirs.iter().all(|d| *d == dirs[0]), "facing {facing}: {dirs:?}");
+                // the end faces never turn
+                let (a, b) = if facing < 4 { (2, 3) } else { (4, 5) };
+                assert_eq!((rot[a], rot[b]), (0, 0), "facing {facing}");
+            }
+        }
+        // the same turns for the two ends of an axis, and an upright barrel turns nothing
+        assert_eq!(barrel_face_rotations(2), barrel_face_rotations(3));
+        assert_eq!(barrel_face_rotations(4), barrel_face_rotations(5));
+        assert_eq!(barrel_face_rotations(0), [0; 6]);
     }
 
     #[test]
