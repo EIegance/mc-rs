@@ -227,7 +227,7 @@ fn names_need_the_modern_commands_switch() {
     assert!(!has(&ask(&mut s, &c, "/summon pigl"), "zombified_piglin"));
     for typed in ["/summon ", "/summon z", "/summon m", "/summon i", "/summon s", "/summon e"] {
         for t in texts(&ask(&mut s, &c, typed)) {
-            assert!(mc_core::world::summon::ENTITY_NAMES.contains(&t.as_str()), "{typed}: {t}");
+            assert!(mc_core::world::summon::ENTITY_NAMES.contains(&t), "{typed}: {t}");
         }
     }
     assert!(has(&ask(&mut s, &c, "/locate vill"), "village"));
