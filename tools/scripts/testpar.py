@@ -133,40 +133,181 @@ def lower_priority():
 
 _SLOT = None
 
+# The ordered slot queue (docs/decisions/pending/compute-efficiency.md item 4). A job that finds every slot busy takes a ticket
+# file <lock dir>/q/<class>-<ms>-<pid>; a freed slot goes to the lowest live ticket (smallest class, then the oldest), so a 30 s
+# `-k` job no longer waits like a workspace run. Classes: 0 the land's check, 1 `-k` jobs (flake gate, iteration, reruns),
+# 2 `-p` subsets, 3 workspace (and every caller that names none). A waiter moves one class up per PROMOTE_S, so no job starves.
+CLASS_LAND, CLASS_K, CLASS_P, CLASS_ALL = 0, 1, 2, 3
+PROMOTE_S = 1200
+TICKET_STALE_S = 12 * 3600  # a ticket this old belongs to a job that is long gone (pid reuse)
 
-def heavy_slot(slots=None):
+
+def job_class(ks, ps, env=None):
+    """The queue class of a run: MCR_HEAVY_CLASS (0-3) when set (land.py sets 0), else 1 with `-k`, 2 with `-p`, 3 for the workspace.
+    >>> [job_class(["x"], []), job_class([], ["p"]), job_class([], []), job_class(["x"], [], {"MCR_HEAVY_CLASS": "0"}), job_class([], [], {"MCR_HEAVY_CLASS": "9"})]
+    [1, 2, 3, 0, 3]
+    """
+    e = os.environ if env is None else env
+    forced = e.get("MCR_HEAVY_CLASS", "")
+    if forced.isdigit() and 0 <= int(forced) <= CLASS_ALL:
+        return int(forced)
+    return CLASS_K if ks else (CLASS_P if ps else CLASS_ALL)
+
+
+def parse_ticket(name):
+    """(class, created seconds, pid) of a ticket file name `<class>-<ms>-<pid>`; None for anything else.
+    >>> [parse_ticket("1-1700000000123-42"), parse_ticket("x-1-2"), parse_ticket("1-2")]
+    [(1, 1700000000.123, 42), None, None]
+    """
+    parts = name.split("-")
+    if len(parts) != 3 or not all(x.isdigit() for x in parts):
+        return None
+    return int(parts[0]), int(parts[1]) / 1000.0, int(parts[2])
+
+
+def queue_order(names, now):
+    """The tickets in service order: smallest effective class first (class less one per PROMOTE_S waited, never below 0), then the
+    oldest, then the lowest pid. Names that are not tickets are dropped.
+    >>> now = 100000.0
+    >>> a, b, c = "3-%d-1" % ((now - 10) * 1000), "1-%d-2" % ((now - 5) * 1000), "3-%d-3" % ((now - 2500) * 1000)
+    >>> queue_order([a, b, c, "junk"], now) == [c, b, a]  # c waited 41 min: class 3 -> 1, and it is older than b
+    True
+    """
+    keyed = []
+    for n in names:
+        t = parse_ticket(n)
+        if t is not None:
+            cls, created, pid = t
+            keyed.append((max(0, cls - int(max(0.0, now - created) // PROMOTE_S)), created, pid, n))
+    return [k[3] for k in sorted(keyed)]
+
+
+def pid_alive(pid):
+    """True when the process exists (a crashed job's ticket must not block the queue)."""
+    if os.name == "nt":
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+        return bool(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, another user's
+    return True
+
+
+def live_tickets(qdir, now, alive=pid_alive):
+    """The ticket names in `qdir` whose process is alive and that are not stale; the dead ones are deleted."""
+    out = []
+    try:
+        names = os.listdir(qdir)
+    except OSError:
+        return out
+    for n in names:
+        t = parse_ticket(n)
+        if t is None:
+            continue
+        if now - t[1] > TICKET_STALE_S or not alive(t[2]):
+            try:
+                os.unlink(os.path.join(qdir, n))
+            except OSError:
+                pass
+            continue
+        out.append(n)
+    return out
+
+
+LAND_LOCK = "land-0.lock"  # the land's dedicated lane: one class-0 job at a time, outside the heavy-N slots (older testpar copies never see it)
+
+
+def _try_slots(d, n, names=None):
+    """The open lock file of the first free slot among `n` (flock, nonblocking), or None. `names` replaces the heavy-<i>.lock
+    files (the land lane passes [LAND_LOCK])."""
+    for i in range(n):
+        f = open(d / (names[i] if names else f"heavy-{i}.lock"), "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            f.slot_index = i
+            return f
+        except OSError:
+            f.close()
+    return None
+
+
+def heavy_slot(slots=None, cls=CLASS_ALL, poll=5.0):
     """Takes one of a few machine-wide slots for a whole-suite run (testpar, verify, mutate), so parallel agents queue
     their full runs instead of all compiling and testing on every core at once. Held until the process exits (an OS
     file lock, released even on a crash). MCR_HEAVY_SLOTS sets the count (default 2); MCR_NO_HEAVY_LOCK=1 skips it
-    (mutate.py's per-mutant children: the mutate run holds one slot for all of them)."""
+    (mutate.py's per-mutant children: the mutate run holds one slot for all of them). Waiting jobs are served in
+    queue_order (class `cls`, see the ticket queue above); with nobody waiting a free slot is taken at once.
+    Class 0 (the land, MCR_HEAVY_CLASS=0) does not compete for the heavy-N slots at all: it takes the dedicated lock land-0.lock
+    (one land job at a time), so agent jobs, whatever version of this file they run, can never starve a land. The land job
+    still runs next to the agents' slots; its CPU use stays bounded by CARGO_BUILD_JOBS of the job."""
     global _SLOT
     if _SLOT is not None or os.environ.get("MCR_NO_HEAVY_LOCK") == "1":
         return
     n = slots or int(os.environ.get("MCR_HEAVY_SLOTS", "2"))
     d = Path(os.environ.get("MCR_LOCK_DIR", "U:/mcwt/locks" if os.name == "nt" else "/tmp/mcwt-locks"))
     d.mkdir(parents=True, exist_ok=True)
-    waited = False
-    while True:
-        for i in range(n):
-            f = open(d / f"heavy-{i}.lock", "a+")
-            try:
-                if os.name == "nt":
-                    import msvcrt
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if cls == CLASS_LAND:
+        waited = False
+        while True:
+            f = _try_slots(d, 1, [LAND_LOCK])
+            if f is not None:
                 _SLOT = f
                 if waited:
-                    print(f"[heavy] got slot {i}", flush=True)
+                    print("[heavy] got the land lane", flush=True)
                 return
+            if not waited:
+                print("[heavy] another land job holds the land lane (land-0); waiting (class 0)", flush=True)
+                waited = True
+            time.sleep(poll)
+    qd = d / "q"
+    mine = None  # my ticket's name once I wait
+    waited = False
+    try:
+        while True:
+            now = time.time()
+            order = queue_order(live_tickets(qd, now), now)
+            if mine is None and order:  # others wait: queue behind them (or ahead of them by class)
+                mine = _take_ticket(qd, cls, now)
+                order = queue_order(live_tickets(qd, now), now)
+            if mine is None or (order and order[0] == mine):  # nobody ahead of me
+                f = _try_slots(d, n)
+                if f is not None:
+                    _SLOT = f
+                    if waited:
+                        print(f"[heavy] got slot {f.slot_index}", flush=True)
+                    return
+            if mine is None:
+                mine = _take_ticket(qd, cls, now)
+                order = queue_order(live_tickets(qd, now), now)
+            if not waited:
+                print(f"[heavy] all {n} slots busy (other full runs); waiting (class {cls})", flush=True)
+                waited = True
+            time.sleep(poll)
+    finally:
+        if mine is not None:
+            try:
+                os.unlink(qd / mine)
             except OSError:
-                f.close()
-        if not waited:
-            print(f"[heavy] all {n} slots busy (other full runs); waiting", flush=True)
-            waited = True
-        time.sleep(5)
+                pass
+
+
+def _take_ticket(qd, cls, now):
+    """Creates this process's ticket file in `qd` and returns its name."""
+    qd.mkdir(parents=True, exist_ok=True)
+    name = f"{cls}-{int(now * 1000)}-{os.getpid()}"
+    (qd / name).write_text("", encoding="utf-8")
+    return name
 
 
 def free_mb():
@@ -334,8 +475,14 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.nice:
         lower_priority()
+    cls = job_class(a.k, a.p)
+    if cls == CLASS_ALL and not a.nice and os.name != "nt":
+        try:  # workspace-size runs yield to the short jobs (-k, clippy) at load 60: CFS weight about 3:1 (item 6)
+            os.nice(5)
+        except OSError:
+            pass
     if not a.list:
-        heavy_slot()
+        heavy_slot(cls=cls)
     profiles = a.profile or ["checked", "release"]
     root = Path(a.root)
     if a.features and not a.target_dir:
