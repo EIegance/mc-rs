@@ -107,7 +107,7 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp", "oracle", "ibm")  # ibm (IBM VPC) since 2026-11-12; the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
+AUTO_VMS = ("gcp", "ibm")  # oracle out of auto 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm (IBM VPC) since 2026-11-12; the candidates of `--vm auto` (GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
@@ -961,19 +961,20 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'aws'
     >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
-    >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, False)[0]  # the production defaults
+    >>> go = {"candidates": ("gcp", "oracle")}
+    >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, False, **go)[0]  # gcp + oracle named here (the production list changes)
     'gcp'
-    >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True)[0]  # GCP down: Oracle
+    >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True, **go)[0]  # GCP down: Oracle
     'oracle'
     >>> busy = {"gcp": {"free": 400 * GB, "goldens": 640, "target": False, "jobs": 24, "load": 66.0, "cores": 16},
     ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 1, "load": 0.3, "cores": 20}}
-    >>> choose_vm(busy, 10, True)[0]  # the loaded gcp has the room, the idle oracle gets the job
+    >>> choose_vm(busy, 10, True, **go)[0]  # the loaded gcp has the room, the idle oracle gets the job
     'oracle'
-    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True)[0]  # its dir is on gcp, but 12 jobs/slot vs 0.5: move
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True, **go)[0]  # its dir is on gcp, but 12 jobs/slot vs 0.5: move
     'oracle'
-    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True, jobs=3)), 10, True)[0]  # 1.5 vs 0.5 jobs/slot: stay
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True, jobs=3)), 10, True, **go)[0]  # 1.5 vs 0.5 jobs/slot: stay
     'gcp'
-    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], jobs=0, load=0.1), oracle=dict(busy["oracle"], new_gb=200)), 10, True)[0]  # the disk gate
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], jobs=0, load=0.1), oracle=dict(busy["oracle"], new_gb=200)), 10, True, **go)[0]  # the disk gate
     'gcp'
     """
     candidates = AUTO_VMS if candidates is None else candidates  # read when called: tests name their own lists
