@@ -37,6 +37,10 @@ pub const ANISOTROPY: f32 = 4.0;
 pub const NOISE_INTENSITY: f32 = 1.0;
 pub const TIER_A_RATE: f32 = 2.0;
 pub const GRAD_BIAS: f32 = 0.5;
+/// LK-3: the scale of the layers of leaves a face stands for (`n = 1 + K * depth * voxel * fill`), and the shade of the leaves a filtered face's holes show
+/// (1 = none): look lane of the frame (`cam.w`, `camf.w`), `MC_LOD_LEAF_K` / `MC_LOD_LEAF_DARK` override them for tuning.
+pub const LEAF_K: f32 = 1.0;
+pub const LEAF_DARK: f32 = 1.0;
 
 pub struct TileArray {
     device: Arc<Device>,

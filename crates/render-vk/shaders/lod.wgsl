@@ -6,7 +6,7 @@
 // tile's level 0, point sampled, the real chunks' look; tier B: trilinear + anisotropic, one level sharper than the footprint says (BIAS); tier C (a block
 // under NOISE_P0 pixels): the filtered colour fades into the tile's mean plus a world-anchored noise that draws a random texel of the tile's own 4 x 4 mip
 // for every cell of 2^k blocks (the block's palette, not grey; the same block has the same noise in every frame and at every level).
-// LK-3 foliage (leaves tiles, flag bit 2 of the tile table; the quad's leaf depth - 1 in word 0 bits 30..31 and, at levels >= 1, the fill quartile in the leaves'
+// LK-3 foliage (the layer count is scaled by frame.camf.w (LEAF_K), the shade of what the holes of a filtered face show is frame.cam.w) (leaves tiles, flag bit 2 of the tile table; the quad's leaf depth - 1 in word 0 bits 30..31 and, at levels >= 1, the fill quartile in the leaves'
 // meta bits 2..3): a leaf face stands for n = min(1 + depth * voxel * fill, 8) layers of leaves. Tier A (the real chunks' look): a hole of the texture shows the
 // mean colour of the leaves behind it with the chance the deeper layers cover it, else the sky; tier B and C: the filtered coverage alpha becomes 1 - (1 - a)^n
 // and is tested against a hashed threshold in world texels of the sampled mip level (the holes sit still when the camera moves; Wyman and McGuire's remap keeps
@@ -422,7 +422,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             if (sc > 1.5) {
                 fill = 1.0 - f32((in.word1 >> 2u) & 3u) * 0.25;
             }
-            let layers = min(1.0 + f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX);
+            let layers = min(1.0 + frame.camf.w * f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX);
             let tp = (vec2<f32>(in.anchor) + in.uvb) * edge_texels;
             let plane = plane_of(blk, in.face);
             if (tier_a) {
@@ -441,7 +441,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 if (!msaa && leaf_a <= hashed_threshold(plane, in.face, tp, log2(max(rate * bias, 1.0)))) {
                     discard;
                 }
-                col = vec4<f32>(col.rgb, 1.0);
+                // (the part of the footprint the front leaves do not cover shows leaves deeper in, in shade: frame.cam.w, 1 = no shade)
+                col = vec4<f32>(col.rgb * mix(frame.cam.w, 1.0, col.a), 1.0);
             }
         }
     }

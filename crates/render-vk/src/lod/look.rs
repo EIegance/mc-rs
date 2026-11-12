@@ -57,9 +57,9 @@ pub fn hashed_threshold(plane: i32, face: u32, tp: [f32; 2], lod: f32) -> f32 {
 /// The layers of leaves a face stands for: `depth` voxels (1..=4) of `scale` blocks each (2^level) behind it, thinned by the voxel's fill code
 /// (`mc_lod::mip::leaf_fill_code`; read only at levels >= 1), plus the face itself. A single leaf block (depth 1, level 0) is 2: its front and its back
 /// seen through the holes, as vanilla's fancy leaves draw all their faces.
-pub fn leaf_layers(depth: u32, scale: f32, fill_code: u32) -> f32 {
+pub fn leaf_layers(depth: u32, scale: f32, fill_code: u32, k: f32) -> f32 {
     let fill = if scale > 1.5 { 1.0 - fill_code as f32 * 0.25 } else { 1.0 };
-    (1.0 + depth as f32 * scale * fill).min(LAYERS_MAX)
+    (1.0 + k * depth as f32 * scale * fill).min(LAYERS_MAX)
 }
 
 /// The chance that the layers behind a hole of a point-sampled leaf face cover its texel (tile coverage `cov`): `1 - (1 - cov)^(layers - 1)`.
@@ -148,15 +148,16 @@ mod tests {
     #[test]
     fn the_layers_of_foliage_follow_depth_scale_and_fill() {
         // a single leaf block: front + back
-        assert_eq!(leaf_layers(1, 1.0, 0), 2.0);
+        assert_eq!(leaf_layers(1, 1.0, 0, 1.0), 2.0);
+        assert_eq!(leaf_layers(2, 1.0, 0, 0.5), 2.0);
         // a 3-deep canopy at level 0
-        assert_eq!(leaf_layers(3, 1.0, 0), 4.0);
+        assert_eq!(leaf_layers(3, 1.0, 0, 1.0), 4.0);
         // level 1 voxels (2 blocks), a half full group (code 2): 1 + 2 * 2 * 0.5
-        assert_eq!(leaf_layers(2, 2.0, 2), 3.0);
+        assert_eq!(leaf_layers(2, 2.0, 2, 1.0), 3.0);
         // the fill code is not read at level 0 (the decay flags live there)
-        assert_eq!(leaf_layers(2, 1.0, 3), 3.0);
+        assert_eq!(leaf_layers(2, 1.0, 3, 1.0), 3.0);
         // capped
-        assert_eq!(leaf_layers(4, 8.0, 0), LAYERS_MAX);
+        assert_eq!(leaf_layers(4, 8.0, 0, 1.0), LAYERS_MAX);
         // the hole fill: nothing behind a single layer; with 2 layers and half coverage, half of the holes are filled
         assert_eq!(behind_chance(0.5, 1.0), 0.0);
         assert!((behind_chance(0.5, 2.0) - 0.5).abs() < 1e-6);
