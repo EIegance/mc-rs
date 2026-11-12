@@ -68,7 +68,11 @@ rock, like vanilla dungeons; the deep caves and caverns cross them often enough 
   --nocapture` prints `[sites] builtin:<name> at (x, z)` (surface: the grid start's chunk centre; the ruin sits at the ground there)
   and `(x, y, z)` (deep: a cell inside the room) within 60 chunks of the origin for the seed in the test (`DOC_SEED`).
 * Seed **20261112** (the screenshots' world: worldgen on, preset vanilla, height tall, both settings on):
-  SITES_PLACEHOLDER
+  surface (x, z; the ruin sits at the ground there): sunken courtyard **(472, 344)**, (408, -504); collapsed watchtower
+  **(56, -456)**, (472, 24); overgrown well **(312, -216)**, (648, -440); fallen pillar ring **(56, 152)**, (264, -568).
+  Deep (x, y, z; a cell inside the room): miner's camp **(8, -114, -120)**, (200, -102, -56), (376, -57, 24); crypt **(153, -74, -104)**,
+  (232, -101, -55); flooded shrine **(24, -55, -40)**, (-8, -41, 328); library alcove **(-55, -55, 121)**, (121, -32, -71).
+  With cheats: `/tp @s 472 ~ 344` and so on; a deep site needs digging down (or `/tp` with its y).
 * `/locate` does not know the ruins yet (open).
 
 ## Screenshots

@@ -4,10 +4,10 @@
 
 use mc_content::structures::Decay;
 
-const SALT_WEATHER: u64 = 0xDE_CA_0001;
-const SALT_CRUMBLE: u64 = 0xDE_CA_0002;
-const SALT_CRUMBLE_DEPTH: u64 = 0xDE_CA_0003;
-const SALT_VINE: u64 = 0xDE_CA_0004;
+const SALT_WEATHER: u64 = 0xDECA_0001;
+const SALT_CRUMBLE: u64 = 0xDECA_0002;
+const SALT_CRUMBLE_DEPTH: u64 = 0xDECA_0003;
+const SALT_VINE: u64 = 0xDECA_0004;
 
 /// SplitMix64's finaliser.
 pub fn mix64(mut z: u64) -> u64 {

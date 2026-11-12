@@ -192,7 +192,9 @@ pub struct DeepOverlay {
 }
 
 /// The deep ruin that starts in chunk (cx, cz), if any: the structure, its facing, and the corner of its box (world x, row, world z).
-pub fn deep_start(seed: i64, cx: i32, cz: i32) -> Option<(&'static Arc<PreparedStructure>, u8, (i32, i32, i32))> {
+pub type DeepStart = (&'static Arc<PreparedStructure>, u8, (i32, i32, i32));
+
+pub fn deep_start(seed: i64, cx: i32, cz: i32) -> Option<DeepStart> {
     let h = decay::hash(seed, SALT_DEEP, cx, 0, cz);
     let u = decay::unit(h);
     let mut acc = 0.0;
