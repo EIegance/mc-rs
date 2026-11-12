@@ -23,12 +23,14 @@ pub const INVERTED_DAYLIGHT_DETECTOR: u16 = 205;
 /// rows of [`BLOCKS`], the shapes and the recipes come with WP-B.
 pub const COMPOSTER: u16 = 206;
 pub const BARREL: u16 = 207;
-pub const BLAST_FURNACE: u16 = 208;
-pub const SMOKER: u16 = 209;
+/// The armorer's workstation (plan 7; replaces the blast furnace): a cauldron model with lava, light 13.
+pub const KILN: u16 = 208;
+/// The butcher's workstation (plan 7; replaces the smoker): no player function.
+pub const BUTCHER_BLOCK: u16 = 209;
 pub const CARTOGRAPHY_TABLE: u16 = 210;
 pub const FLETCHING_TABLE: u16 = 211;
 pub const LOOM: u16 = 212;
-pub const LECTERN: u16 = 213;
+// 213 is unused (the lectern of plan 2.4 was dropped by plan 7: the librarian uses the enchanting table)
 pub const GRINDSTONE: u16 = 214;
 pub const SMITHING_TABLE: u16 = 215;
 pub const BELL: u16 = 216;

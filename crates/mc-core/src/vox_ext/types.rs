@@ -32,6 +32,8 @@ pub enum Prof {
 /// The block ids that are not backport blocks: the brewing stand and the cauldron (1.6.4's own).
 pub const BREWING_STAND: u16 = 117;
 pub const CAULDRON: u16 = 118;
+/// The enchanting table: the librarian's workstation (plan 7).
+pub const ENCHANTING_TABLE: u16 = 116;
 
 impl Prof {
     /// Every profession, in id order.
@@ -71,13 +73,13 @@ impl Prof {
             Prof::Fisherman => ids::BARREL,
             Prof::Shepherd => ids::LOOM,
             Prof::Fletcher => ids::FLETCHING_TABLE,
-            Prof::Librarian => ids::LECTERN,
+            Prof::Librarian => ENCHANTING_TABLE,
             Prof::Cartographer => ids::CARTOGRAPHY_TABLE,
             Prof::Cleric => BREWING_STAND,
-            Prof::Armorer => ids::BLAST_FURNACE,
+            Prof::Armorer => ids::KILN,
             Prof::Weaponsmith => ids::GRINDSTONE,
             Prof::Toolsmith => ids::SMITHING_TABLE,
-            Prof::Butcher => ids::SMOKER,
+            Prof::Butcher => ids::BUTCHER_BLOCK,
             Prof::Leatherworker => CAULDRON,
             Prof::Mason => ids::STONECUTTER,
             Prof::Guard => ids::GUARD_POST,

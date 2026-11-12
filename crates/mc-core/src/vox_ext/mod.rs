@@ -39,7 +39,8 @@ mod tests {
         }
         assert_eq!((Prof::from_id(16), Prof::from_id(17), Prof::from_id(18)), (None, Some(Prof::Consul), None));
         assert_eq!(Prof::Consul.workstation(), Some(218));
-        assert_eq!(Prof::Librarian.workstation(), Some(213));
+        assert_eq!(Prof::Librarian.workstation(), Some(116));
+        assert_eq!((Prof::Butcher.workstation(), Prof::Mason.workstation()), (Some(209), Some(200)));
         assert_eq!(Prof::Guard.workstation(), Some(217));
         assert_eq!(Prof::for_workstation(208), Some(Prof::Armorer));
         assert_eq!(Prof::for_workstation(1), None);
