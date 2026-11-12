@@ -890,8 +890,7 @@ impl Game {
             vignette_brightness: Cell::new(1.0),
             hud_fade: RefCell::new(crate::hud_fade::Fade::default()),
             hud_cache: RefCell::new(crate::hud_cache::Cache::default()),
-            // (MC_HIDE_GUI=1: picture scripts start without the HUD, as F1 would; nothing vanilla reads it)
-            hide_gui: std::env::var_os("MC_HIDE_GUI").is_some_and(|v| v == "1"),
+            hide_gui: false,
             perspective: 0,
             camera_offset: Cell::new((0.0, 0.0, 0.0)),
             scene_rays: None,

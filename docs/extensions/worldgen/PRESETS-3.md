@@ -83,6 +83,21 @@ tree line y 122 / 190. The tall massifs are also wider (radius 950-1200 / 900-11
 All four keep the vanilla caves and ravines (the two simple ones make them a little rarer) and use no special blocks (gravel; the rivers sand
 and clay). The Deep page gets the same presets with deep-band numbers.
 
-## Pictures
+## Pictures (`U:/mcwt/reports/presets3/`, contact sheet `contact.png` + `contact.txt` with the tile order)
 
-(see the contact sheet `U:/mcwt/reports/presets3/contact.png`; the single pictures are listed in the report)
+Game pictures (`presets3_shots.py`, cross-built client and server, Vulkan, render distance 16-20, the HUD is on):
+`jagged-approach.png` (seed 0, from the meadow belt south of the massif centre 1623,1708 looking north), `jagged-core.png` (over the
+centre looking west: snow, ice, crags, troughs), `stony-approach.png` (seed 0, centre 1633,1727), `jagged-tall.png` (the tall world, centre
+4640,1673), `atoll.png` (seed 101, about 950,-520), `canyons.png` (about -560,-150), `lochs.png` (about 700,-500). Studio pictures (`try1/`):
+`studio-jagged-map.png` / `stony-map.png` (the ring layout and the river web of the first try), `jagged-3d-3.png` (the massif in the Studio's
+3D view after the river fix), `jagged-side-3.png` (the cut through the core), `atoll-3d.png`, `canyons-3d.png`, and the cave cuts
+`cut-<preset>.png` (side view at seed 7, z 0: the carved air is dark).
+
+What the pictures showed and what changed because of them: the first try flattened the massifs (region-level river valleys over a dense river
+web: decision 3), the atoll's rim was under the sea (now 2-4 blocks over it), the `--survey` biome cell lies up to ~100 blocks off the
+Studio map's edge of the biome (decision 7).
+
+Still to iterate (the next round, with the Studio's `MC_STUDIO_SET` edits on a built preset, no rebuild needed): the atoll's rim is a wide
+dune field rather than a thin reef ring (narrow the interior curve); the lochs are ponds rather than lochs (deepen the basins, 170 -> 260
+scale); the canyon plateau's bands show only on the gorge walls (raise the band start or expose faces with steeper scarps); the cathedral halls
+read as wide chambers in the cut rather than slots (a higher threshold, 0.85, and a smaller x/z scale).

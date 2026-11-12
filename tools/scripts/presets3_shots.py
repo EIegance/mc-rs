@@ -72,7 +72,7 @@ def run_one(a, name, preset, seed, x, y, z, yaw, pitch, tall):
     server_cmd = [str(Path(a.bin) / "mc_serve.exe"), "--world", str(world), "--files", str(files), "--port", str(port), "--host", "127.0.0.1", "--op", "Shot", "--jar", str(jar)]
     client_cmd = [str(Path(a.bin) / "mc-client.exe"), "--jar", str(jar), "--gameDir", str(game), "--username", "Shot", "--connect", f"127.0.0.1:{port}",
                   "--graphics", str(game / "rust-graphics.txt"), "--no-tips", "--width", str(a.width), "--height", str(a.height)]
-    env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_SHOT_AGES=f"{SETTLE + a.warm + 40}:{shot}", MC_GFX_RENDERER="vulkan", MC_HIDE_GUI="1")
+    env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_SHOT_AGES=f"{SETTLE + a.warm + 40}:{shot}", MC_GFX_RENDERER="vulkan")
     slog, clog = Path(a.out) / f"{name}.server.log", Path(a.out) / f"{name}.client.log"
     server = client = None
     try:
