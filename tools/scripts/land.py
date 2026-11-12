@@ -1180,6 +1180,7 @@ def main(argv):
         return 1
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     LOCK.write_text(str(os.getpid()))
+    os.environ["MCR_HEAVY_CLASS"] = "0"  # the land's VM jobs (check, tests) go first in the heavy-slot queue (testpar.job_class)
     try:
         try:
             line, rc = run(argv)

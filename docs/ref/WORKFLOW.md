@@ -142,6 +142,9 @@ docs/QUEUE.md").
   frees idle (30 min) agent dirs up to 220 GB; `land.py` and `preland.py` clean the targets of merged agents; check `remote.py
   status` when a job fails with "No space" / bus errors and delete finished agents' `~/mcwt/*agent-<id>*`. Cargo jobs run with
   `CARGO_BUILD_JOBS=8` (2 heavy slots x 8 = 16 vCPU); clippy jobs take one flock (`/tmp/mcwt-locks/heavy-clippy.lock`).
+  The land has its own lane: `land.py` exports `MCR_HEAVY_CLASS=0`, `remote.py` forwards it into the VM job, and `testpar.heavy_slot` then
+  takes `land-0.lock` (one land job at a time) instead of a `heavy-N.lock` slot, so agent jobs (any testpar version) cannot starve a land
+  (2026-11-11: a land waited 4 h at "all 2 slots busy"); the land job still runs at its `CARGO_BUILD_JOBS` cap.
 - Never push on top of a failed land; read the land's line first.
 - Phase 1 lessons (oracle captures, mutation campaigns, GCP): `docs/reports/workflow-lessons-phase1.md`.
 
