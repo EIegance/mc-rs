@@ -67,12 +67,14 @@ import argparse
 import contextlib
 import json
 import os
+import random
 import re
 import secrets
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -123,7 +125,11 @@ JOB_BOOKING_TTL_S = 180  # a job booking counts for the queue this long
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
 PROBE_TTL_S = 60  # a VM's free disk, golden count and target dir sizes are reused this long (else one ssh per probe)
 RESERVE_TTL_S = 600  # a booking whose target dirs have not appeared lapses after this (a started build shows in du at once)
-LOCK_STALE_S = 120  # the probe file's lock (cache_lock) older than this belonged to a crashed job: taken over
+LOCK_STALE_S = 120  # the probe file's lock (cache_lock) not touched for this long belonged to a crashed job: taken over
+LOCK_HEARTBEAT_S = 10  # the holder touches its lock this often (a slow probe under the lock must not look crashed)
+LOCK_WAIT_S = 3600  # a waiting job gives up on the lock only after this long (25 jobs queue behind each other's probes)
+CACHE_READ_RETRY_S = 10  # a torn / momentarily unreadable probe file is re-read for this long
+CACHE_WRITE_RETRY_S = 10  # a refused replace of the probe file is retried for this long
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
 PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n' + (
     'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done\n' % REMOTE_WT) + (
@@ -799,23 +805,52 @@ def new_target_gb(kind, dirs=None):
     return max(MIN_TEST_TARGET_GB, int(max(sizes) * TARGET_MEASURE_FACTOR / GB + 0.999))
 
 
+def _backoff(n, cap=2.0):
+    """Seconds to sleep before retry number `n`: 0.1 s growing 1.5x to `cap`, times a random 0.5-1.5 (jitter, so 25 waiting jobs
+    do not poll in step).
+    >>> all(0.05 <= _backoff(0) <= 0.15 for _ in range(20)), all(_backoff(50) <= 3.0 for _ in range(20))
+    (True, True)
+    """
+    return min(cap, 0.1 * 1.5 ** n) * random.uniform(0.5, 1.5)
+
+
 def load_cache():
-    """The probe file: {"probes": {vm: {"t", "free", "total", "goldens", "dirs"}}, "reserve": [booking]}; {} when absent."""
-    try:
-        d = json.loads(PROBE_FILE.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    """The probe file: {"probes": {vm: {"t", "free", "total", "goldens", "dirs"}}, "reserve": [booking]}; {} when absent.
+    A torn file (a writer mid-copy) or a read refused while another job replaces it (Windows PermissionError) is re-read with
+    backoff for up to CACHE_READ_RETRY_S before the file counts as unusable ({}): returning {} at once made the caller save a
+    cache without the bookings it could not see."""
+    t0 = time.time()
+    n = 0
+    while True:
+        try:
+            d = json.loads(PROBE_FILE.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            if time.time() - t0 > CACHE_READ_RETRY_S:
+                return {}
+            time.sleep(_backoff(n, 0.5))
+            n += 1
 
 
 def save_cache(cache):
-    try:
-        PROBE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = PROBE_FILE.with_name(f"{PROBE_FILE.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(cache), encoding="utf-8")
-        os.replace(tmp, PROBE_FILE)
-    except OSError:
-        pass  # a cache: losing it only costs a probe
+    """Writes the probe file atomically (tmp + replace). A replace refused because another job is reading the file (Windows
+    PermissionError) is retried with backoff for up to CACHE_WRITE_RETRY_S; after that the write is dropped (a cache)."""
+    t0 = time.time()
+    n = 0
+    while True:
+        try:
+            PROBE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = PROBE_FILE.with_name(f"{PROBE_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(cache), encoding="utf-8")
+            os.replace(tmp, PROBE_FILE)
+            return
+        except OSError:
+            if time.time() - t0 > CACHE_WRITE_RETRY_S:
+                return  # a cache: losing it only costs a probe
+            time.sleep(_backoff(n, 0.5))
+            n += 1
 
 
 def fresh(entry, now, ttl):
@@ -833,28 +868,67 @@ def _lock_stale(path):
         return False
 
 
+def _take_over_stale(path):
+    """Removes a stale lock without deleting a live one that another waiter took over a moment before us: the stale file is first
+    renamed to a name of our own (one waiter wins the rename), and a renamed file that turns out fresh is put back."""
+    mine = path.with_name(f"{path.name}.stale.{os.getpid()}.{random.randrange(1 << 30)}")
+    try:
+        os.replace(path, mine)
+    except OSError:
+        return  # someone else took it over (or released it) first
+    try:
+        fresh_now = time.time() - mine.stat().st_mtime <= LOCK_STALE_S
+    except OSError:
+        fresh_now = False
+    if fresh_now:  # we grabbed a live lock: give it back unless a third job has already created a new one
+        try:
+            os.link(mine, path)
+        except OSError:
+            pass
+    with contextlib.suppress(OSError):
+        mine.unlink()
+
+
 @contextlib.contextmanager
 def cache_lock():
     """Holds `<probe file>.lock` (created O_EXCL) while a job decides and books, so two jobs that start at the same moment decide
-    one after the other. A lock older than LOCK_STALE_S (a crashed job's) is taken over."""
+    one after the other. Waiters back off with jitter and wait up to LOCK_WAIT_S (25 jobs each probing two VMs queue for minutes);
+    only then SystemExit. The holder touches the lock every LOCK_HEARTBEAT_S, so a lock older than LOCK_STALE_S is a crashed
+    job's and is taken over, while a slow live holder is never robbed."""
     path = PROBE_FILE.with_name(PROBE_FILE.name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    n = 0
     while True:
         try:
             os.close(os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             break
         except FileExistsError:
             if _lock_stale(path):
-                with contextlib.suppress(OSError):
-                    path.unlink()
+                _take_over_stale(path)
                 continue
-            if time.time() - t0 > LOCK_STALE_S:
-                raise SystemExit(f"[remote] {path} is held by another job for over {LOCK_STALE_S} s; try again")
-            time.sleep(0.2)
+        except PermissionError:
+            pass  # Windows: the file is being deleted by its holder right now; retry
+        if time.time() - t0 > LOCK_WAIT_S:
+            raise SystemExit(f"[remote] the probe-cache lock {path} was held by other jobs for {LOCK_WAIT_S:.0f} s (it is "
+                             f"released when a job has decided its VM; a crashed holder's lock is taken over after {LOCK_STALE_S} s "
+                             f"without a heartbeat). Rerun this command; delete the lock file only if no remote.py job is running.")
+        time.sleep(_backoff(n))
+        n += 1
+    done = threading.Event()
+
+    def beat():
+        while not done.wait(LOCK_HEARTBEAT_S):
+            with contextlib.suppress(OSError):
+                os.utime(path, None)
+
+    hb = threading.Thread(target=beat, daemon=True)
+    hb.start()
     try:
         yield
     finally:
+        done.set()
+        hb.join(timeout=2)
         with contextlib.suppress(OSError):
             path.unlink()
 
