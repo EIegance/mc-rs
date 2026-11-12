@@ -28,7 +28,6 @@ crates/mc-core/src/world/redstone_io.rs:use of block {other} | only levers and b
 
 # --- np2: closed sets and small guards (9 sites) ---
 crates/mc-core/src/world/spawner.rs:natural spawning of | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets
-crates/mc-core/src/populate.rs:creature spawn entries of biome | biome above 22: vanilla's biomeList[id] is null and throws too | np2-closed-sets
 crates/mc-core/src/world/mobs.rs:the population of | the caller draws names only from creature_entries | np2-closed-sets
 crates/mc-core/src/world/monsters.rs:initializing a | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets
 crates/mc-core/src/world/monsters.rs:turning into a wither skeleton after its first tick | the callers run before any tick | np2-closed-sets
@@ -97,7 +96,6 @@ crates/mc-core/src/world/boats.rs:the fall of a rider that is not a living entit
 crates/mc-core/src/world/drops.rs:dropItems of block | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites
 crates/mc-core/src/world/horse_ride.rs:a rider of a horse that is neither a player nor | a horse is mounted by `interact` (players) and by a crafted Riding tag; no vanilla mob mounts a horse in 1.6.4 | np9-open-sites
 crates/mc-core/src/world/horses.rs:a bat rider taking a horse's fall damage | same: only a crafted Riding tag puts a bat on a horse | np9-open-sites
-crates/mc-core/src/world/mob_spawner.rs:a spawner entry whose entity rides a mount | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites
 crates/mc-core/src/world/vehicles.rs:riding {:?} is not ported | `Entity.mountEntity` callers: players on a cart / boat / pig / horse, `MinecartEntity.push` (a living pushee), the spider jockey, the chicken jockey; any other vehicle needs a crafted Riding tag | np9-open-sites
 crates/mc-core/src/world/vehicles.rs:a mob riding that entity is not ported | same | np9-open-sites
 crates/mc-core/src/world/vehicles.rs:riding that entity is not ported | same (a player mounts only through `interact` of a cart, boat, pig or horse) | np9-open-sites
@@ -141,7 +139,6 @@ crates/mc-core/src/world/hoppers.rs:a hopper facing | NP0 rule D1: vanilla throw
 crates/mc-core/src/world/leash.rs:a leash holder without a UUID | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/lightning.rs:a lightning bolt striking an entity that is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/maps.rs:a map over an unloaded chunk | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/mob_spawner.rs:a spawner entry that does not read back | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/monsters.rs:an enchantment entry that is not a compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/monsters.rs:an enchantment tag of another type | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/potions.rs:a CustomPotionEffects that is no list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
