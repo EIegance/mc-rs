@@ -91,11 +91,13 @@ fn right_turn_reads_writes_and_places() {
         l
     });
     assert!(piece.post_process(&mut w, &random, &clip));
-    // (the wall opening of a right turn is where a left turn's is not: facing 1 puts it at x 0 instead of x 4)
+    // (the wall opening of a right turn is where a left turn's is not: facing 1 puts it at z 0 instead of z 4)
     let mut w2 = nether();
     w2.load_chunk(0, 0);
     assert!(left.post_process(&mut w2, &JavaRandom::new(1), &clip));
-    let (a, b) = (w.get_block(0, 72, 2), w2.get_block(0, 72, 2));
-    let (c4, d4) = (w.get_block(4, 72, 2), w2.get_block(4, 72, 2));
+    // (facing 1 runs the piece's x along the world's z)
+    let (a, b) = (w.get_block(2, 72, 0), w2.get_block(2, 72, 0));
+    let (c4, d4) = (w.get_block(2, 72, 4), w2.get_block(2, 72, 4));
     assert_ne!((a, c4), (b, d4), "the two turns open opposite walls");
+    assert!(a != 0 || c4 != 0, "the right turn placed something");
 }
