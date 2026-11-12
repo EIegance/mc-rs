@@ -60,6 +60,8 @@ mod tests {
             ("stats_screens", include_str!("stats_screens.rs")),
             ("easel", include_str!("container_screens/easel.rs")),
             ("container_screens", include_str!("container_screens/mod.rs")),
+            ("mouse_tweaks", include_str!("mouse_tweaks.rs")),
+            ("container", include_str!("container.rs")),
         ] {
             assert!(!src.contains("ctx.mouse_down"), "{name} reads the game's held state");
         }

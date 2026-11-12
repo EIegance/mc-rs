@@ -165,6 +165,19 @@ impl Entities {
     fn target_interact(&mut self, id: i32, w: &mut World, h: &mut Hand) -> bool {
         let own = self.own_id;
         let Some(r) = self.map.get(&id) else { return false };
+        // (`bp_cart_stacking`, DESYNC-6: a minecart in hand goes on the rail under the cart; the server uses it up, so does the prediction)
+        if let Entity::Minecart(m) = &r.entity {
+            if w.backports.is(mc_backports::Feature::CartStacking) && h.id().is_some_and(mc_core::bp_ext::building::is_minecart_item) {
+                let (x, y, z) = (m.base.x.floor() as i32, m.base.y.floor() as i32, m.base.z.floor() as i32);
+                if mc_core::world::is_rail(w.get_block(x, y, z)) || mc_core::world::is_rail(w.get_block(x, y - 1, z)) {
+                    if !h.creative {
+                        h.dec();
+                        h.clear_if_empty();
+                    }
+                    return true;
+                }
+            }
+        }
         match &r.entity {
             Entity::Minecart(m) => {
                 let rider = m.base.rider;
@@ -200,8 +213,29 @@ impl Entities {
                     _ => false,
                 }
             }
-            // BoatEntity: true whoever rides it (`startRiding` is the server's)
-            Entity::Boat(_) => true,
+            // BoatEntity: true whoever rides it (`startRiding` is the server's); `bp_leads`: a lead is tied to it (and used up) first, the holder's click
+            // unties it
+            Entity::Boat(b) => {
+                if w.backports.is(mc_backports::Feature::Leads) {
+                    let own_nid = own.unwrap_or(-1);
+                    let (leashed, mine) = (b.leashed, b.leash_holder_nid == own_nid);
+                    let attach = !leashed && h.id() == Some(LEAD);
+                    if attach || (leashed && mine) {
+                        if let Some(Entity::Boat(b)) = self.map.get_mut(&id).map(|r| &mut r.entity) {
+                            if attach {
+                                (b.leashed, b.leash_holder, b.leash_holder_nid) = (true, Some(own_nid as u64), own_nid);
+                            } else {
+                                (b.leashed, b.leash_holder, b.leash_holder_nid) = (false, None, -1);
+                            }
+                        }
+                        if attach && !h.creative {
+                            h.dec();
+                            h.clear_if_empty();
+                        }
+                    }
+                }
+                true
+            }
             // ItemFrameEntity / LeadKnotEntity: true; the painting has none
             Entity::Hanging(hg) => matches!(hg.kind, mc_core::entity::HangingKind::ItemFrame { .. } | mc_core::entity::HangingKind::LeashKnot),
             Entity::PathMob(_) | Entity::Bat(_) => self.mob_interact(id, w, h),

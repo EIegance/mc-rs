@@ -2,6 +2,8 @@
 //! is authoritative, the server checks the move is one a boat can make: `mc_core::bp_ext::boats::move_is_sane`).
 //!
 //! client -> server `MCRS|Vehicle`: `[VERSION][vehicle network id i32][x f64][y f64][z f64][yaw f32][vx f64][vy f64][vz f64][flags u8]`, big endian;
+//! server -> client `MCRS|Vehicle`: the same payload, the server's own state of the boat the player drives, sent when it refused a move; the client
+//! sets its boat to it at any distance.
 //! `flags` bit 0 is "on the ground". A server with the switch off, a player who does not ride that boat or a move that is too far is ignored.
 
 /// The channel's name.

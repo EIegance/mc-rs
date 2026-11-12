@@ -145,3 +145,63 @@ fn a_device_below_the_baseline_is_refused_with_its_reason() {
     let e = VkError::Unsupported("Old GPU lacks dynamic rendering".into());
     assert_eq!(e.to_string(), "Old GPU lacks dynamic rendering");
 }
+
+#[test]
+fn a_retired_free_waits_for_the_frames_in_flight_and_a_skipped_frame_releases_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    let Some(mut r) = renderer(16, 16, true) else { return };
+    let counters = r.device().instance().counters();
+    let d = r.device().clone();
+    let freed = Arc::new(AtomicU32::new(0));
+    let (f1, f2) = (freed.clone(), freed.clone());
+    assert!(d.driven());
+    // retired while a frame is being recorded: the frame (and the one before it) may still use the thing
+    assert!(r.begin_frame().unwrap());
+    d.retire(move |_| {
+        f1.fetch_add(1, Ordering::SeqCst);
+    });
+    assert_eq!((freed.load(Ordering::SeqCst), d.retired_pending()), (0, 1), "not freed at once");
+    r.end_frame().unwrap();
+    assert_eq!(freed.load(Ordering::SeqCst), 0, "not at the end of the frame either");
+    // (one frame in flight: the next begin has waited for the frame that could use it)
+    assert!(r.begin_frame().unwrap());
+    assert_eq!((freed.load(Ordering::SeqCst), d.retired_pending()), (1, 0));
+    r.end_frame().unwrap();
+    // a minimised window begins no frame: the release of a skipped frame frees it all the same
+    d.retire(move |_| {
+        f2.fetch_add(10, Ordering::SeqCst);
+    });
+    assert_eq!(d.retired_pending(), 1);
+    r.release_idle(true);
+    assert_eq!((freed.load(Ordering::SeqCst), d.retired_pending()), (11, 0));
+    // what is still pending when the renderer goes is freed with it (no leak for the validation layer to find)
+    let f3 = freed.clone();
+    assert!(r.begin_frame().unwrap());
+    d.retire(move |_| {
+        f3.fetch_add(100, Ordering::SeqCst);
+    });
+    r.end_frame().unwrap();
+    drop(r);
+    assert_eq!(freed.load(Ordering::SeqCst), 111);
+    assert_eq!((counters.errors(), counters.warnings()), (0, 0), "{:?}", counters.messages());
+}
+
+#[test]
+fn a_lost_device_stops_the_frames_with_a_clear_error_and_ends_cleanly() {
+    let Some(mut r) = renderer(16, 16, true) else { return };
+    let counters = r.device().instance().counters();
+    assert!(r.begin_frame().unwrap());
+    r.simulate_device_lost();
+    assert!(r.device_lost());
+    // the frame in progress ends without touching the device; the next begin says why nothing is drawn, every time
+    r.end_frame().expect("a frame of a lost device just ends");
+    for _ in 0..2 {
+        let e = r.begin_frame().expect_err("no frame on a lost device");
+        assert!(e.is_device_lost(), "{e}");
+        assert!(e.to_string().contains("graphics device was lost"), "{e}");
+    }
+    assert_eq!(r.stats().frames, 0);
+    drop(r);
+    assert_eq!((counters.errors(), counters.warnings()), (0, 0), "{:?}", counters.messages());
+}
