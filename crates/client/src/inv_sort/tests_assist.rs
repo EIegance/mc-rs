@@ -43,7 +43,8 @@ fn assisted(mut rig: Rig) -> Rig {
 
 #[test]
 fn an_apply_sorts_every_container_kind_and_part_in_one_message() {
-    let kinds: Vec<(&str, usize, Box<dyn Fn(u64, u64) -> Rig>)> = vec![
+    type Make = Box<dyn Fn(u64, u64) -> Rig>;
+    let kinds: Vec<(&str, usize, Make)> = vec![
         ("chest 27", 27, Box::new(|seed, lat| assisted(chest_rig(27, seed, lat)))),
         ("chest 54", 54, Box::new(|seed, lat| assisted(chest_rig(54, seed, lat)))),
         ("dispenser", 9, Box::new(|seed, lat| assisted(small_rig(MenuKind::Dispenser(0, 0, 0), 9, seed, lat)))),
