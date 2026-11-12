@@ -925,5 +925,149 @@ class JobWait(unittest.TestCase):
         self.assertEqual((state, value), ("done", ""))
 
 
+class CacheLockContention(unittest.TestCase):
+    """cache_lock / load_cache / save_cache under contention (2026-11-12: ~25 agents failed on the probe-cache lock instead of
+    waiting): a held lock is waited for, a stale one taken over, a torn file re-read, concurrent writers lose no update."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        for p in (mock.patch.object(remote, "PROBE_FILE", self.dir / "probe.json"),
+                  mock.patch.object(remote, "LOCK_STALE_S", 120)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
+
+    def test_held_lock_is_waited_for_past_the_old_120_s_limit(self):
+        self.lock.write_text("x", encoding="utf-8")
+        sleeps = []
+        clock = [1000.0]
+
+        def fake_sleep(s):
+            sleeps.append(s)
+            clock[0] += 30  # a 30 s step per poll: 5 polls pass the old 120 s limit
+            if len(sleeps) == 6:
+                self.lock.unlink()
+
+        with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            with remote.cache_lock():
+                self.assertTrue(self.lock.exists())
+        self.assertEqual(len(sleeps), 6)
+        self.assertFalse(self.lock.exists())
+
+    def test_gives_up_only_after_the_long_timeout_with_a_clear_message(self):
+        self.lock.write_text("x", encoding="utf-8")
+        clock = [0.0]
+
+        def fake_sleep(s):
+            clock[0] += 100
+
+        with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            with self.assertRaises(SystemExit) as cm:
+                with remote.cache_lock():
+                    self.fail("must not get the lock")
+        self.assertIn("probe-cache lock", str(cm.exception))
+        self.assertGreaterEqual(clock[0], remote.LOCK_WAIT_S)
+
+    def test_backoff_grows_has_jitter_and_is_capped(self):
+        vals = [remote._backoff(n) for n in range(30)]
+        self.assertTrue(all(0.05 <= v <= 3.0 for v in vals))
+        self.assertGreater(len({round(remote._backoff(5), 6) for _ in range(20)}), 1)  # jitter
+
+    def test_stale_lock_takeover_does_not_remove_a_live_lock(self):
+        self.lock.write_text("live", encoding="utf-8")  # fresh: a waiter that thought it stale must put it back
+        remote._take_over_stale(self.lock)
+        self.assertTrue(self.lock.exists())
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "live")
+        self.assertEqual([p.name for p in self.dir.iterdir() if ".stale." in p.name], [])
+        old = time.time() - remote.LOCK_STALE_S - 5
+        os.utime(self.lock, (old, old))
+        remote._take_over_stale(self.lock)
+        self.assertFalse(self.lock.exists())
+        remote._take_over_stale(self.lock)  # already gone: no error
+
+    def test_heartbeat_keeps_a_slow_holder_from_looking_stale(self):
+        with mock.patch.object(remote, "LOCK_HEARTBEAT_S", 0.05):
+            with remote.cache_lock():
+                old = time.time() - 1000
+                os.utime(self.lock, (old, old))
+                time.sleep(0.4)
+                self.assertFalse(remote._lock_stale(self.lock))
+
+    def test_torn_file_is_reread_until_whole(self):
+        remote.PROBE_FILE.write_text('{"probes": {"a": ', encoding="utf-8")
+        calls = []
+
+        def fake_sleep(s):
+            calls.append(s)
+            if len(calls) == 2:
+                remote.PROBE_FILE.write_text('{"jobs": [1]}', encoding="utf-8")
+
+        with mock.patch.object(remote.time, "sleep", fake_sleep):
+            self.assertEqual(remote.load_cache(), {"jobs": [1]})
+        self.assertEqual(len(calls), 2)
+
+    def test_absent_file_is_empty_at_once_and_a_permanently_torn_one_after_the_retry_window(self):
+        with mock.patch.object(remote.time, "sleep", lambda s: self.fail("absent file must not wait")):
+            self.assertEqual(remote.load_cache(), {})
+        remote.PROBE_FILE.write_text("{nope", encoding="utf-8")
+        clock = [0.0]
+        with mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 4)):
+            self.assertEqual(remote.load_cache(), {})
+
+    def test_refused_replace_is_retried(self):
+        real = os.replace
+        n = [0]
+
+        def flaky(a, b):
+            n[0] += 1
+            if n[0] < 3:
+                raise PermissionError("in use")
+            return real(a, b)
+
+        with mock.patch.object(remote.os, "replace", flaky), mock.patch.object(remote.time, "sleep", lambda s: None):
+            remote.save_cache({"jobs": [2]})
+        self.assertEqual(json.loads(remote.PROBE_FILE.read_text(encoding="utf-8")), {"jobs": [2]})
+
+    def test_concurrent_threads_lose_no_update(self):
+        import threading
+        errors = []
+
+        def work():
+            try:
+                for _ in range(5):
+                    with remote.cache_lock():
+                        c = remote.load_cache()
+                        c["n"] = c.get("n", 0) + 1
+                        remote.save_cache(c)
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        ths = [threading.Thread(target=work) for _ in range(6)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(remote.load_cache()["n"], 30)
+        self.assertFalse(self.lock.exists())
+
+    def test_concurrent_processes_lose_no_update(self):
+        import subprocess
+        code = ("import sys, json; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import remote; "
+                "remote.PROBE_FILE = Path(sys.argv[2])\n"
+                "for _ in range(4):\n"
+                "    with remote.cache_lock():\n"
+                "        c = remote.load_cache(); c['n'] = c.get('n', 0) + 1; remote.save_cache(c)\n")
+        scripts = str(Path(__file__).resolve().parent)
+        procs = [subprocess.Popen([sys.executable, "-I", "-c", code, scripts, str(remote.PROBE_FILE)]) for _ in range(4)]
+        self.assertEqual([p.wait(timeout=120) for p in procs], [0, 0, 0, 0])
+        self.assertEqual(remote.load_cache()["n"], 16)
+
+
 if __name__ == "__main__":
     unittest.main()
