@@ -69,8 +69,8 @@ Outline (`.claude/skills/audit/SKILL.md` + `audit-brief.md`); read-only and zero
   this skill answers to that name. Edit: rename to `full-verify`; body = `remote.py verify REV` / `land.py --full` / `remote.py nightly`;
   first line "Coordinator only; agents never run this".
 - `mutate/SKILL.md:12-18`: local `mutate.py ... -n 4`, which `mutate.py:177-179` refuses on Windows -> `remote.py mutate ... --vm oracle -n 1`.
-- `capture/SKILL.md:9`: local `oracle.py -j 8` (8 JVMs x 2 GB on the PC) -> `remote.py capture <suite...> -j 8`.
-- Cheaper: delete mutate and capture as skills (parity lane only) and keep one line each in `PARITY.md`.
+- `capture/SKILL.md:9`: local `oracle.py -j 8` (8 JVMs x 2 GB on the PC) -> `remote.py capture <suite...> -j 8`. Or delete both as
+  skills (parity lane only) and keep one line each in `PARITY.md`.
 
 ## 8. pace skill and pace.py
 - Reset weekday (verify on the usage page): `pace.py:26-28` computes Tuesday 03:00 UTC. The dated new-week events in memory
@@ -92,10 +92,9 @@ Outline (`.claude/skills/audit/SKILL.md` + `audit-brief.md`); read-only and zero
 - `architect.md:7-9` (left open in `workflow-review-2-applied.md:19`) sends every job to `porter.md` (10 KB, partly stale), but
   WORKFLOW.md:24 uses the agent for feature plans, reviews and perf. Edit: porter.md only for jobs 1-3; add job 4 "Plan a feature" (plan
   rule WORKFLOW.md:35-43: decisions for the user, slices with files, no IMPL doc) and job 5 "Audit a bug class" (section 5).
-- `handoff/SKILL.md:3`: "Use at ~250k tokens of coordinator context" contradicts WORKFLOW.md:131 ("only when the user asks") and memory
-  `token-efficiency` (no auto hand-off). Cut it from the description.
+- `handoff/SKILL.md:3`: "Use at ~250k tokens of coordinator context" contradicts WORKFLOW.md:131 ("only when the user asks"): cut it.
 - `.claude/agents/reviewer.md` is untracked (`git log --all` has no commit of it) and 2 lines long, so each brief repeats the rules.
   Commit it with: reset to origin/main, read earlier `*-review*-applied.md`, report <= 100 lines in pending/, `docs:` commit.
 - `triage.md:20`: "for cargo in bash run `. tools/env.sh`" invites PC cargo: delete. `porter.md:59` names "Claude Opus 5.5" in the trailer.
-- Parallel steps: a builder can start its `-k` test job and `clippy --one-pass -p` as two background jobs in one message (if they use
-  separate target dirs; not checked) and write its report file while the one preland runs. Audits, reviews and plans need no VM slot.
+- Parallel: a builder can start its `-k` test and `clippy --one-pass -p` as two background jobs in one message (if their target dirs
+  are separate; not checked) and write its report file while the preland runs. Audits, reviews and plans need no VM slot.
