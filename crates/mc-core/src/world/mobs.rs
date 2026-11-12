@@ -1464,7 +1464,13 @@ impl World {
             if e.colliding_horizontally && self.is_climbing(e, l) {
                 e.velocity_y = 0.2;
             }
-            e.velocity_y -= 0.08;
+            if self.is_multiplayer && !self.chunks.contains_key(&((e.x as i32) >> 4, (e.z as i32) >> 4)) {
+                // the client, in a chunk that has not arrived (`EmptyChunk`, not `loaded`): a slow sink instead of gravity; none at the
+                // bottom of the world (vanilla's literal 0; a deep world's lower bound)
+                e.velocity_y = if e.y > self.min_y() as f64 { -0.1 } else { 0.0 };
+            } else {
+                e.velocity_y -= 0.08;
+            }
             e.velocity_y *= 0.98f32 as f64;
             e.velocity_x *= friction as f64;
             e.velocity_z *= friction as f64;
@@ -1861,7 +1867,7 @@ impl World {
     /// `BatEntity.serverTickAi` after the mob's.
     fn bat_server_tick_ai(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: &mut bool, hang: &mut Option<(i32, i32, i32)>) {
         if *roosting {
-            let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None };
+            let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: self.path_trunc(e.y), z: e.z as i32, data: 0, except: None };
             if !self.is_solid_block(floor_d(e.x), self.path_trunc(e.y) + 1, floor_d(e.z)) {
                 *roosting = false;
                 self.entity_notify(takeoff);

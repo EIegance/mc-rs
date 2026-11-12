@@ -96,7 +96,7 @@ fn rename(saves: &Path, folder: &str, new_name: &str) {
     data.put("LevelName", Nbt::String(new_name.into()));
     root.compound.put("Data", Nbt::Compound(data));
     if let Ok(raw) = nbt::write(&root) {
-        let _ = std::fs::write(&path, mc_core::compression::gzip_compress(&raw));
+        let _ = mc_core::atomic_io::write_atomic(&path, &mc_core::compression::gzip_compress(&raw));
     }
 }
 

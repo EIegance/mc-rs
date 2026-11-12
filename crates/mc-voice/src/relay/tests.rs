@@ -441,3 +441,20 @@ fn the_hello_tells_whether_groups_are_allowed() {
     let host = VoiceHost::start(loopback(), cfg()).unwrap();
     assert!(host.hello(1, [0; 32]).groups_allowed());
 }
+
+/// Voice audit 2026-11-11 (6): one connection that floods packet 248 fills its own share of the fallback queue; another player's frame still gets in.
+#[test]
+fn a_flooding_connection_cannot_fill_the_fallback_queue_for_the_others() {
+    let fx = fixture(&[(1, 0, 0.0), (2, 0, 5.0)], &[true; 2]);
+    let mut body = Vec::new();
+    wire::mic_payload(1, 0, &frame(1), &mut body);
+    for _ in 0..MAX_TCP_QUEUE * 2 {
+        fx.host.tcp_frame(1, body.clone());
+    }
+    {
+        let q = fx.host.shared.tcp_in.lock().unwrap();
+        assert_eq!(q.iter().filter(|(c, _)| *c == 1).count(), MAX_TCP_QUEUE_PER_CONN);
+    }
+    fx.host.tcp_frame(2, body);
+    assert!(fx.host.shared.tcp_in.lock().unwrap().iter().any(|(c, _)| *c == 2), "the other player's frame is queued");
+}

@@ -30,12 +30,14 @@ pub enum Pass {
     Particles,
     /// E2's pose pass (the part matrices of the entity records, a compute dispatch at the start of the frame).
     Pose,
+    /// P-1: the terrain's transfer block of the frame (arena growth copies, section uploads, atlas and table copies, with the barriers round them).
+    Xfer,
 }
 
 /// The number of [`Pass`]es.
-pub const PASSES: usize = 6;
+pub const PASSES: usize = 7;
 /// The names the flight recorder's columns use (`g_<name>`).
-pub const NAMES: [&str; PASSES] = ["terrain", "lod", "water", "ent", "part", "pose"];
+pub const NAMES: [&str; PASSES] = ["terrain", "lod", "water", "ent", "part", "pose", "xfer"];
 
 const RING: usize = 8;
 /// Stamps a frame can hold (a begin and an end per pass; the entity batches are the many).

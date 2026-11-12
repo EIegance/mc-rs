@@ -203,15 +203,12 @@ impl Smaa {
         let d = dev.raw();
         let s = slot % MAX_SLOTS;
         if self.slots[s].extent != extent || self.slots[s].edges.is_none() {
-            // (the frames in flight may still read the old images)
-            unsafe {
-                let _ = d.device_wait_idle();
+            // (the frames in flight, the one being recorded included, may still read the old images: they go when those are done)
+            if let Some(t) = self.slots[s].edges.take() {
+                dev.retire_target(t);
             }
-            if let Some(mut t) = self.slots[s].edges.take() {
-                dev.destroy_target(&mut t);
-            }
-            if let Some(mut t) = self.slots[s].blend.take() {
-                dev.destroy_target(&mut t);
+            if let Some(t) = self.slots[s].blend.take() {
+                dev.retire_target(t);
             }
             let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
             self.slots[s].edges = Some(dev.create_target(extent, vk::Format::R8G8_UNORM, usage, vk::ImageAspectFlags::COLOR, "smaa edges")?);

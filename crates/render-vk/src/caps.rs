@@ -126,6 +126,8 @@ pub struct Features {
 pub struct Limits {
     pub max_push_constants_size: u32,
     pub max_image_dimension_2d: u32,
+    /// `maxImageArrayLayers` (the spec's minimum is 256; the LOD tile array needs a layer per block texture).
+    pub max_image_array_layers: u32,
     pub max_sampler_anisotropy: f32,
     pub timestamp_period_ns: f32,
     pub subgroup_size: u32,
@@ -579,6 +581,7 @@ impl Caps {
             limits: Limits {
                 max_push_constants_size: l.max_push_constants_size,
                 max_image_dimension_2d: l.max_image_dimension2_d,
+                max_image_array_layers: l.max_image_array_layers,
                 max_sampler_anisotropy: l.max_sampler_anisotropy,
                 timestamp_period_ns: l.timestamp_period,
                 subgroup_size: if v11 { subgroup.subgroup_size } else { 0 },

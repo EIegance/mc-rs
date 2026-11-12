@@ -63,11 +63,45 @@ struct Core {
     /// Held while a region file is written to disk (and by a close that writes changed regions): a region leaves memory
     /// only after the write of its file ended, so a reopen reads the newest file.
     disk: Arc<Mutex<()>>,
+    /// Side files of chunks that became normal-size again: the stub in the region file is replaced in memory, but the side file is the only copy
+    /// on disk until the region file is written, so it goes only after that write succeeded (a crash in between keeps the chunk).
+    stale_side: Vec<((i32, i32), PathBuf)>,
 }
 
 impl Core {
+    /// The stale side files of a region, to delete once the region file with its new state is on disk.
+    fn take_stale(&mut self, key: (i32, i32)) -> Vec<PathBuf> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stale_side).into_iter().partition(|(k, _)| *k == key);
+        self.stale_side = rest;
+        mine.into_iter().map(|(_, p)| p).collect()
+    }
+
     fn path(&self, rx: i32, rz: i32) -> PathBuf {
         self.dir.join("region").join(format!("r.{rx}.{rz}.mca"))
+    }
+
+    /// SAVE-AUDIT 4: where a chunk too big for the region file's sector count is kept (zlib bytes).
+    fn side_path(&self, cx: i32, cz: i32) -> PathBuf {
+        self.dir.join("region").join(format!("c.{cx}.{cz}.mcc"))
+    }
+
+    /// The stored stream of chunk (cx, cz): the region file's, or the side file's when the region file holds the oversize stub.
+    fn chunk_stream(&mut self, cx: i32, cz: i32) -> Option<crate::region::ChunkStream> {
+        let side = self.side_path(cx, cz);
+        let r = self.region(cx, cz)?;
+        if let Some(s) = r.chunk_stream(cx & 31, cz & 31) {
+            return Some(s);
+        }
+        if r.is_oversize_stub(cx & 31, cz & 31) {
+            return match std::fs::read(&side) {
+                Ok(data) => Some(crate::region::ChunkStream { compression: 2, data }),
+                Err(e) => {
+                    eprintln!("the chunk {cx},{cz} is stored in {} which cannot be read: {e}", side.display());
+                    None
+                }
+            };
+        }
+        None
     }
 
     fn mark_dirty(&mut self, key: (i32, i32)) {
@@ -130,11 +164,18 @@ impl Core {
         let _disk = lock(&disk);
         // (a key that is changed but not open - its write is just being made or queued - stays changed)
         for key in self.dirty.keys().copied().filter(|k| self.regions.contains_key(k)).collect::<Vec<_>>() {
+            let stale = self.take_stale(key);
             match self.write_region(key) {
                 Ok(()) => {
                     self.dirty.remove(&key);
+                    for p in stale {
+                        let _ = std::fs::remove_file(p);
+                    }
                 }
-                Err(e) => eprintln!("Saving the region file {} failed: {e}", self.path(key.0, key.1).display()),
+                Err(e) => {
+                    self.stale_side.extend(stale.into_iter().map(|p| (key, p)));
+                    eprintln!("Saving the region file {} failed: {e}", self.path(key.0, key.1).display());
+                }
             }
         }
         let dirty = &self.dirty;
@@ -159,7 +200,36 @@ impl Core {
             return None;
         };
         let old = r.location(cx & 31, cz & 31).unwrap_or(0);
-        r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
+        let was_stub = r.is_oversize_stub(cx & 31, cz & 31);
+        // SAVE-AUDIT 4: 256 sectors or more do not fit the sector count (vanilla drops the write and keeps the old copy, silently): the
+        // chunk's bytes go to the side file `region/c.X.Z.mcc` and the region file gets a stub
+        let oversize = (compressed.len() as i64 + 5) / 4096 + 1 >= 256;
+        if oversize {
+            let side = self.side_path(cx, cz);
+            // (a world that was never flushed has no region folder yet)
+            let _ = std::fs::create_dir_all(self.dir.join("region"));
+            // (a stale side file of this chunk that is waiting for its delete is live again)
+            self.stale_side.retain(|(_, p)| *p != side);
+            if let Err(e) = write_file_atomically(&side, compressed) {
+                eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed) and its side file {} could not be written: {e}; the old copy stays", compressed.len(), side.display());
+                return None;
+            }
+            eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed): stored in {}", compressed.len(), side.display());
+        }
+        let r = self.regions.get_mut(&key)?;
+        if oversize {
+            r.write_oversize_stub(cx & 31, cz & 31).expect("the region file takes the stub");
+        } else {
+            r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
+            if was_stub {
+                // (deleted after the region file without the stub is on disk, see `stale_side`)
+                let side = self.side_path(cx, cz);
+                if !self.stale_side.iter().any(|(_, p)| *p == side) {
+                    self.stale_side.push((key, side));
+                }
+            }
+        }
+        let r = self.regions.get_mut(&key)?;
         let new = r.location(cx & 31, cz & 31).unwrap_or(0);
         *self.epochs.entry(key).or_insert(0) += 1;
         Some(((old >> 8, old & 0xFF), (new >> 8, new & 0xFF)))
@@ -167,21 +237,9 @@ impl Core {
 }
 
 fn write_file_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut tmp_name = path.file_name().expect("a region file name").to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    // SAVE-AUDIT 3: a newer process owns the world (`session.lock`): this one writes no region file (it stays changed, nothing is lost here)
+    crate::session_lock::guard_file(path)?;
+    crate::atomic_io::write_atomic(path, data)
 }
 
 /// Writes the changed region files to disk, one at a time (each through a temporary file, see [`write_file_atomically`]; the
@@ -207,6 +265,7 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
         };
         let data = r.file().data.clone();
         let path = core.path(key.0, key.1);
+        let stale = core.take_stale(key);
         let held = lock(&disk);
         drop(core);
         let result = write_file_atomically(&path, &data);
@@ -217,8 +276,14 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
                 if core.dirty.get(&key) == Some(&generation) {
                     core.dirty.remove(&key);
                 }
+                drop(core);
+                // (the region file without the stub is on disk: the side files it no longer names can go)
+                for p in stale {
+                    let _ = std::fs::remove_file(p);
+                }
             }
             Err(e) => {
+                lock(&shared.core).stale_side.extend(stale.into_iter().map(|p| (key, p)));
                 first_error.get_or_insert(e);
             }
         }
@@ -349,6 +414,7 @@ impl RegionStorage {
             dir: dir.clone(),
             regions: Default::default(),
             dirty: Default::default(),
+            stale_side: Vec::new(),
             generation: 0,
             epochs: Default::default(),
             disk: Arc::new(Mutex::new(())),
@@ -459,8 +525,7 @@ impl RegionStorage {
             }
         }
         let mut core = lock(&self.shared.core);
-        let r = core.region(cx, cz)?;
-        let s = r.chunk_stream(cx & 31, cz & 31)?;
+        let s = core.chunk_stream(cx, cz)?;
         s.read_nbt().ok().map(|n| n.compound)
     }
 
@@ -516,10 +581,8 @@ impl RegionStorage {
             }
             return;
         }
-        match lock(&self.shared.core).region(cx, cz) {
-            Some(r) => r.write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk"),
-            None => eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged"),
-        }
+        // (the region may be damaged: `apply_write` says so and drops the chunk)
+        lock(&self.shared.core).apply_write(cx, cz, &crate::compression::zlib_compress(&bytes));
     }
 
     /// The layer's region IO, made on first use (None: the layer is off).
@@ -1586,5 +1649,126 @@ mod chunk_tick_tests {
             }
         }
         assert_eq!(some, 16);
+    }
+}
+
+#[cfg(test)]
+mod oversize_tests {
+    //! SAVE-AUDIT 3 / 4: a chunk that compresses to a megabyte or more is stored in a side file instead of being dropped; a region file
+    //! is not written once a newer process owns the world.
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mcrs-oversize-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A chunk compound whose zlib stream is about `bytes` long (incompressible filler).
+    fn chunk(bytes: usize, seed: u32) -> NbtCompound {
+        let mut x = seed.wrapping_mul(2654435761).wrapping_add(1);
+        let filler: Vec<u8> = (0..bytes)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 8) as u8
+            })
+            .collect();
+        let mut level = NbtCompound::new();
+        level.put("Filler", Nbt::ByteArray(filler));
+        level.put("xPos", Nbt::Int(3));
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        root
+    }
+
+    fn filler_len(c: &NbtCompound) -> usize {
+        match c.get("Level") {
+            Some(Nbt::Compound(l)) => match l.get("Filler") {
+                Some(Nbt::ByteArray(b)) => b.len(),
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    fn sync_storage(dir: &std::path::Path) -> RegionStorage {
+        let mut s = RegionStorage::new_server(dir);
+        s.set_async_io(false);
+        s
+    }
+
+    #[test]
+    fn a_chunk_over_a_megabyte_is_stored_in_a_side_file_and_read_back_after_a_reopen() {
+        let dir = scratch("side");
+        let side = dir.join("region").join("c.3.5.mcc");
+        let mut s = sync_storage(&dir);
+        s.write(1, 1, &chunk(2000, 1));
+        s.write(3, 5, &chunk(1_300_000, 2));
+        s.flush().unwrap();
+        assert!(side.exists(), "the oversize chunk's bytes are in the side file");
+        assert_eq!(filler_len(&s.read(3, 5).unwrap()), 1_300_000);
+        assert_eq!(filler_len(&s.read(1, 1).unwrap()), 2000, "the neighbours are not disturbed");
+        // a new process: the region file holds the stub, the side file the chunk
+        let mut again = sync_storage(&dir);
+        assert!(again.has_chunk(3, 5));
+        assert_eq!(filler_len(&again.read(3, 5).unwrap()), 1_300_000);
+        assert_eq!(filler_len(&again.read(1, 1).unwrap()), 2000);
+        // a normal-size chunk over it replaces the stub and removes the side file
+        again.write(3, 5, &chunk(500, 3));
+        again.flush().unwrap();
+        assert!(!side.exists());
+        let mut third = sync_storage(&dir);
+        assert_eq!(filler_len(&third.read(3, 5).unwrap()), 500);
+        // an oversize chunk over a normal one
+        third.write(1, 1, &chunk(1_100_000, 4));
+        third.flush().unwrap();
+        assert_eq!(filler_len(&sync_storage(&dir).read(1, 1).unwrap()), 1_100_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_side_file_goes_only_after_the_region_file_without_its_stub_is_on_disk() {
+        let dir = scratch("stale");
+        let side = dir.join("region").join("c.3.5.mcc");
+        let mut s = sync_storage(&dir);
+        s.write(3, 5, &chunk(1_300_000, 2));
+        s.flush().unwrap();
+        assert!(side.exists());
+        // a normal chunk over the stub, not flushed yet: the side file is still the chunk's only copy on disk
+        s.write(3, 5, &chunk(500, 3));
+        assert!(side.exists(), "kept until the region file is written");
+        assert_eq!(filler_len(&sync_storage(&dir).read(3, 5).unwrap()), 1_300_000, "a crash here loses nothing");
+        // an oversize chunk again before the flush: the side file is live and stays
+        s.write(3, 5, &chunk(1_200_000, 4));
+        s.flush().unwrap();
+        assert!(side.exists());
+        assert_eq!(filler_len(&sync_storage(&dir).read(3, 5).unwrap()), 1_200_000);
+        s.write(3, 5, &chunk(500, 5));
+        s.flush().unwrap();
+        assert!(!side.exists(), "gone after the flush");
+        assert_eq!(filler_len(&sync_storage(&dir).read(3, 5).unwrap()), 500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_world_taken_by_a_newer_process_gets_no_region_file_from_the_old_one() {
+        let dir = scratch("lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::session_lock::acquire(&dir);
+        let mut s = sync_storage(&dir);
+        s.write(0, 0, &chunk(100, 1));
+        s.flush().unwrap();
+        let region = dir.join("region").join("r.0.0.mca");
+        let before = std::fs::read(&region).unwrap();
+        // another process opens the world later
+        let mine = crate::session_lock::read_token(&dir).unwrap();
+        std::fs::write(dir.join("session.lock"), (mine + 9).to_be_bytes()).unwrap();
+        s.write(0, 1, &chunk(100, 2));
+        assert!(s.flush().is_err(), "the write is refused, the region stays changed");
+        assert_eq!(std::fs::read(&region).unwrap(), before, "the other process's file is not rewritten");
+        crate::session_lock::release(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

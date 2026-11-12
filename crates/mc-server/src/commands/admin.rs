@@ -326,7 +326,7 @@ impl Net {
             text.push_str(n);
             text.push('\n');
         }
-        if let Err(e) = std::fs::write(f, text) {
+        if let Err(e) = mc_core::atomic_io::write_atomic(f.as_ref(), text.as_bytes()) {
             eprintln!("Failed to save {what}: {e}");
         }
     }
@@ -381,7 +381,7 @@ impl Net {
         let file = if ip { "banned-ips.txt" } else { "banned-players.txt" };
         let text = if ip { self.ip_bans.file_text() } else { self.bans.file_text() };
         if let Some(f) = self.list_file(file) {
-            if let Err(e) = std::fs::write(f, text) {
+            if let Err(e) = mc_core::atomic_io::write_atomic(f.as_ref(), text.as_bytes()) {
                 eprintln!("Could not save ban list: {e}");
             }
         }

@@ -825,6 +825,22 @@ impl Net {
         }
     }
 
+    /// A sleep packet of a bed outside the core band to the trackers of `nid` that negotiated our protocol for this world, as `UseBedV2`.
+    fn tracker_send_sleep_v2(&mut self, world: &World, nid: i32, p: &mc_net::packets_gen::PlayerSleep) {
+        if !matches!(self.entity_map.entities.get(&nid), Some(Some(_))) {
+            return;
+        }
+        let tick = self.ticks;
+        let viewers: Vec<i32> = self.tracked_mut(nid).players.key_list();
+        for v in viewers {
+            if let Some(idx) = self.players.iter().position(|q| q.network_id == v) {
+                if self.v2_to(world, idx) {
+                    self.send(idx, tick, &mc_net::proto2::UseBedV2 { id: p.id, action: p.action, x: p.x, y: p.y, z: p.z });
+                }
+            }
+        }
+    }
+
     /// `TrackedEntity.sendPacketToAll(packet)`: and to the entity itself if it is a player.
     fn tracker_send_all(&mut self, world: &World, eid: u64, nid: i32, packet: &dyn Packet) {
         self.tracker_send(nid, packet);
@@ -958,9 +974,11 @@ impl Net {
                 let nid = self.players[idx].network_id;
                 let pkt = mc_net::packets_gen::PlayerSleep { id: nid, x, y, z, action: 0 };
                 // entityMap.sendPacket(player, packet): the trackers; the teleport; the packet to the player itself
-                // (WG-D5: a bed outside the core band does not fit the vanilla packet: the others do not see it, the player gets `UseBedV2`)
+                // (WG-D5: a bed outside the core band does not fit the vanilla packet: the player and the trackers on our protocol get `UseBedV2`, the others nothing)
                 if (0..256).contains(&y) || world.bounds().is_vanilla() {
                     self.tracker_send_others(nid, &pkt);
+                } else {
+                    self.tracker_send_sleep_v2(world, nid, &pkt);
                 }
                 self.teleport_net(idx, px, py, pz, yaw, pitch);
                 self.send_sleep(world, idx, pkt);

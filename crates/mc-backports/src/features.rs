@@ -57,6 +57,9 @@ pub enum Feature {
     /// Server-only (`bp_dupe_guards`): item duplications and losses that 1.6.4 has are closed (a chest or hopper minecart sent through a portal while a
     /// player has it open can no longer be emptied twice).
     DupeGuards,
+    /// Server-only (`bp_hopper_bowl`): a hopper is a bowl, not a full cube, for what an item or an orb does inside it (no push-out through the sides of the
+    /// kill chamber), and a hopper takes the items lying in its bowl as well as those above it (modern 1.13 hopper shape).
+    HopperBowl,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
@@ -104,6 +107,7 @@ const TABLE: [(Feature, &str, Option<u8>); 41] = [
     (Feature::JukeboxMulti, "bp_jukebox_multi", None),
     (Feature::BeaconTallBeam, "bp_beacon_tall_beam", None),
     (Feature::DupeGuards, "bp_dupe_guards", None),
+    (Feature::HopperBowl, "bp_hopper_bowl", None),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.

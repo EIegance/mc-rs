@@ -17,6 +17,12 @@ use winit::window::{Window, WindowAttributes};
 /// (longest pick-up latency us, longest lock wait us, timed-out parks, longest sleep us).
 pub type EmuFigures = (u64, u64, u64, u64, (u64, &'static str, u32), (u64, u64, u64, u64));
 
+/// P-0: what the render thread did in a frame (`render_vk::emu::rt_stats`): microseconds by subsystem (other, ent, be, terrain, part, gui, sky, frame),
+/// idle us, queue entries run, rendering-scope breaks, uploads in KiB, draw commands recorded.
+pub type RtFigures = ([u64; 8], u64, u64, u64, u64, u64);
+/// P-1: the render thread's streaming figures: microseconds and KiB staged, arena buffers made, KiB the growth copies moved.
+pub type StreamFigures = (u64, u64, u64, u64, u64);
+
 /// Whether the fog is measured from the eye rather than by depth when the GL context cannot say. On by default (`MC_VK_FOG_RADIAL=0` turns it
 /// off): the original asks for `GL_EYE_RADIAL_NV` where the driver has `GL_NV_fog_distance`, which NVIDIA's do, and the oracle's screens were
 /// captured on one (VK9: planar fog differs in the far third of the picture, radial matches at a mean of 0.12).
@@ -411,6 +417,11 @@ mod real {
         render_vk::emu::active().is_some()
     }
 
+    /// Whether the Vulkan renderer's emulator draws the game's GL calls (false: the OpenGL renderer, which keeps vanilla's draw-time uploads).
+    pub fn emu_active() -> bool {
+        render_vk::emu::active().is_some()
+    }
+
     /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
     /// `taau`: the temporal upscaler draws the world (AA-2; it replaces `aa`).
     pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool) {
@@ -604,6 +615,12 @@ mod real {
             info.present_mode.map_or(String::new(), |m| format!(", present mode {m:?}, {} images", info.image_count)),
             if options.validation { ", validation on" } else { "" },
         );
+        // GPU-MICROBENCH (MB-2): the one-time test of the card, before the first frame and before anything else owns the queue (the terrain and the emulator
+        // come below). `MC_GPU_BENCH=0` skips it; a start with a complete entry in gpu-profile.txt does no GPU work.
+        {
+            let monitor = window.current_monitor().or_else(|| window.primary_monitor()).map(|m| (m.size().width, m.size().height)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((info.extent.0.max(1), info.extent.1.max(1)));
+            crate::gpu_bench::start_on_device(renderer.device(), monitor);
+        }
         let mut renderer = renderer;
         // `MC_VK_CLEAR=rrggbb`: clear to this colour whatever the game asks for, so a test can tell the drawn pixels from the clear
         if let Some(c) = std::env::var("MC_VK_CLEAR").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {
@@ -978,7 +995,7 @@ mod real {
                 }
                 Err(e) => {
                     eprintln!("mc-client: Vulkan: {e}");
-                    std::process::exit(1);
+                    crate::exit_save::exit_saving(1);
                 }
             }
         }
@@ -987,7 +1004,7 @@ mod real {
         fn check(emu: &render_vk::emu::Emu) {
             if let Some(e) = emu.take_frame_error() {
                 eprintln!("mc-client: Vulkan: {e}");
-                std::process::exit(1);
+                crate::exit_save::exit_saving(1);
             }
         }
 
@@ -1007,7 +1024,7 @@ mod real {
             }
             if let Err(e) = self.lock().end_frame() {
                 eprintln!("mc-client: Vulkan: {e}");
-                std::process::exit(1);
+                crate::exit_save::exit_saving(1);
             }
         }
 
@@ -1027,6 +1044,23 @@ mod real {
         /// present (PERF-FLIGHT-1104; on the render thread with `emu_thread`).
         pub fn take_render_times(&self) -> [u64; 4] {
             render_vk::frame_times::take()
+        }
+
+        /// P-0: the render thread's work per subsystem since the last call (only while the recorder keeps it: [`VkState::set_rt_accounting`]).
+        pub fn take_rt_figures(&self) -> RtFigures {
+            let f = render_vk::emu::rt_stats::take();
+            (f.busy_us, f.idle_us, f.calls, f.breaks, f.upload_kb, f.vkcmds)
+        }
+
+        /// P-1: the staging time / bytes and the arena growths since the last call.
+        pub fn take_stream_figures(&self) -> StreamFigures {
+            let f = render_vk::emu::rt_stats::take_stream();
+            (f.stage_us, f.stage_kb, f.arena_grows, f.arena_copy_kb, f.arena_kb)
+        }
+
+        /// P-0: whether the emulator's worker keeps its per-subsystem clock (the flight recorder is on).
+        pub fn set_rt_accounting(&self, on: bool) {
+            render_vk::emu::rt_stats::set_enabled(on);
         }
     }
 
@@ -1053,7 +1087,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1136,6 +1170,11 @@ mod none {
 
     /// No Vulkan in this build: no render scale.
     pub fn world_scale_available() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: no emulator.
+    pub fn emu_active() -> bool {
         false
     }
 
@@ -1329,11 +1368,23 @@ mod none {
         pub fn take_render_times(&self) -> [u64; 4] {
             match *self {}
         }
+
+        pub fn take_rt_figures(&self) -> RtFigures {
+            match *self {}
+        }
+
+        pub fn take_stream_figures(&self) -> StreamFigures {
+            match *self {}
+        }
+
+        pub fn set_rt_accounting(&self, _on: bool) {
+            match *self {}
+        }
     }
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
