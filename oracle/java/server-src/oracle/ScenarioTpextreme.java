@@ -6,8 +6,12 @@ package oracle;
  * creative mode. The server must neither crash nor kick: every packet and every state is compared with the port's.
  */
 final class ScenarioTpextreme extends CmdBase {
+    final java.util.Set<Integer> hashed = new java.util.HashSet<Integer>();
+
     void before(Ctx c) throws Exception {
         start(c);
+        // (chunk population makes horses: the identity hashes of their jump strength attributes)
+        D167.hashes(c, hashed);
         console(c, 3, "op probe");
         chat(c, 4, "/gamemode 1");
         chat(c, 10, "/tp probe 0 1e300 0");

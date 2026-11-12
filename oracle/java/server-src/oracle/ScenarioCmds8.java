@@ -8,8 +8,12 @@ package oracle;
  * (the too-big and too-small texts). probe is an operator from tick 3, probe2 joins at 40.
  */
 final class ScenarioCmds8 extends CmdBase {
+    final java.util.Set<Integer> hashed = new java.util.HashSet<Integer>();
+
     void before(Ctx c) throws Exception {
         start(c);
+        // (chunk population makes horses: the identity hashes of their jump strength attributes)
+        D167.hashes(c, hashed);
         console(c, 3, "op probe");
         // row 2: selector error paths (probe alone online)
         chat(c, 5, "/say @r[c=-1]");
