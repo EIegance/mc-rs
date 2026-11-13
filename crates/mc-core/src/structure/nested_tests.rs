@@ -95,9 +95,9 @@ fn right_turn_reads_writes_and_places() {
     let mut w2 = nether();
     w2.load_chunk(0, 0);
     assert!(left.post_process(&mut w2, &JavaRandom::new(1), &clip));
-    // (facing 1 runs the piece's x along the world's z)
-    let (a, b) = (w.get_block(2, 72, 0), w2.get_block(2, 72, 0));
-    let (c4, d4) = (w.get_block(2, 72, 4), w2.get_block(2, 72, 4));
-    assert_ne!((a, c4), (b, d4), "the two turns open opposite walls");
-    assert!(a != 0 || c4 != 0, "the right turn placed something");
+    // (the whole box of the piece: the two turns differ in which wall they open, and the right turn placed something)
+    let scan = |w: &World| -> Vec<_> { (0..5).flat_map(|x| (70..75).flat_map(move |y| (0..5).map(move |z| (x, y, z)))).map(|(x, y, z)| w.get_block(x, y, z)).collect() };
+    let (right, left) = (scan(&w), scan(&w2));
+    assert!(right.iter().any(|&b| b != 0), "the right turn placed something");
+    assert_ne!(right, left, "the two turns open opposite walls");
 }

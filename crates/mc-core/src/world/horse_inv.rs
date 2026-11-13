@@ -155,8 +155,10 @@ impl World {
     /// has died or is removed has none: `die` dropped its stacks as clones, and vanilla hands the *same* stacks to the item entities
     /// (a later pickup shrinks the menu's copy), so the viewer's menu must not keep serving them.
     pub fn horse_inventory(&self, horse: u64) -> Option<Vec<Option<ItemStack>>> {
-        match self.entity_or_ghost(horse) {
-            Some(Entity::PathMob(m)) if (m.base.removed || m.living.health <= 0.0) && self.backports.is(mc_backports::Feature::DupeGuards) => None,
+        // (a horse that left the world only has its ghost: with the guard that is no longer a horse to serve)
+        let found = if self.backports.is(mc_backports::Feature::DupeGuards) { self.entity_map.get(&horse) } else { self.entity_or_ghost(horse) };
+        match found {
+            Some(Entity::PathMob(m)) if self.backports.is(mc_backports::Feature::DupeGuards) && (m.base.removed || m.living.health <= 0.0) => None,
             Some(Entity::PathMob(m)) => m.living.horse.as_ref().map(|h| h.inventory.clone()),
             _ => None,
         }

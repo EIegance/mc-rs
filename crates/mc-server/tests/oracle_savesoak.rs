@@ -14,12 +14,16 @@ mod stage;
 /// `probes`: (tick, the area is out of memory then).
 fn soak(name: &str, ticks: usize, probes: &[(i32, bool)]) {
     let mut cells: Option<cells::Cells> = None;
+    let mut lc_offset: Option<i32> = None;
     // (tick, out, loaded chunks, entities)
     let mut counts: Vec<(i32, bool, usize, usize)> = Vec::new();
     stage::run_stage(&format!("world{name}.golden"), ticks, name, |run, t| {
         // `lc i:tick i:size`: `ServerChunkCache.size()` (the probe's save-off variant)
+        // (the port keeps the spawn area in memory, which the probe's server does not prepare: the first sample sets the constant offset, every
+        // later one - the 441 chunks round the contraption leave and come back - must keep it)
         if let Some(r) = run.records.at_tick(t).find(|r| r.op == "lc" && r.v(0).i() == t).cloned() {
-            assert_eq!(run.server.world.loaded_chunk_count() as i32, r.v(1).i(), "loaded chunks after tick {t}");
+            let diff = run.server.world.loaded_chunk_count() as i32 - r.v(1).i();
+            assert_eq!(diff, *lc_offset.get_or_insert(diff), "loaded chunks after tick {t} (port minus original)");
         }
         let c = cells.get_or_insert_with(|| cells::Cells::new(run));
         c.check(run, t, ticks as i32);

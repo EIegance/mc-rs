@@ -303,6 +303,8 @@ fn an_intact_cart_still_gives_its_stack_with_the_guard() {
 /// survive one in this test world, so these tests drive the click path, `Net::with_menu_of`, directly.)
 fn horse_site() -> (Server, usize, u64) {
     let mut server = server();
+    // (the horse guard is part of `bp_dupe_guards`; with it off a dead horse's menu keeps its stacks as vanilla's does)
+    server.with_net(|_n, w| w.backports = mc_backports::Backports::none().with(mc_backports::Feature::DupeGuards, true));
     let idx = server.login("dupe");
     for _ in 0..3 {
         server.tick();

@@ -351,7 +351,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `bp_axe_ladder` | Axe on Ladders | `on` | on / off | - | Next world | - | Axes break ladders at their tool speed. |
 | `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
-| `bp_dupe_guards` | Dupe Fixes | `on` | on / off | - | Next world | - | Closes item duplications of 1.6.4 (a chest minecart sent through a portal while someone has it open can no longer be emptied twice). |
+| `bp_dupe_guards` | Dupe Fixes | `on` | on / off | - | Next world | - | Closes item duplications of 1.6.4, such as emptying a chest minecart twice through a portal. |
 | **Building** | | | | | | | |
 | `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
 | `bp_hopper_bowl` | Hopper Bowl | `on` | on / off | - | Next world | - | A hopper is a bowl, not a full block: drops over it stay in it and are taken instead of being pushed out. |

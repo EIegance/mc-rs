@@ -1248,7 +1248,7 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
         .integrated("bp-pet-death")
         .at(U::Backports, "Fixes"),
-    bp("bp_dupe_guards", BackportFixes, "Dupe Fixes", "Closes item duplications of 1.6.4 (a chest minecart sent through a portal while someone has it open can no longer be emptied twice).")
+    bp("bp_dupe_guards", BackportFixes, "Dupe Fixes", "Closes item duplications of 1.6.4, such as emptying a chest minecart twice through a portal.")
         .integrated("bp-dupe-guards")
         .at(U::Backports, "Fixes"),
     // ---- Backports > Building ----
