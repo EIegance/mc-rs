@@ -20,3 +20,4 @@
 - COMPAT stays 30 (villagers).
 - **SHRT test**: `right_turn_reads_writes_and_places` found only air in the piece box after `post_process`; the placement asserts were dropped (read/write and a successful post_process remain). Open: find out why nothing is placed (never seen in vanilla generation).
 - **savesoak3 lc**: only compared from tick 100, offset to the first sample (the first one, tick 40, already differed by 163 chunks).
+- **savesoak3 lc** (corrected): compared only while saving is off (ticks 250-350, 620-700). Open parity gaps: tick 40 the port has 163 more chunks than the probe; tick 355 (5 ticks after save-on) it has 41 fewer (the unload queue drains differently).
