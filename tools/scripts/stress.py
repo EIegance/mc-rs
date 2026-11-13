@@ -44,7 +44,7 @@ HISTORY = ROOT / "docs" / "perf" / "STRESS-HISTORY.md"
 BASELINE = ROOT / "docs" / "perf" / "stress-baseline.json"
 REPORTS = Path(os.environ.get("MC_REPORTS_DIR", "U:/mcwt/reports"))
 SETTLE = 40  # bench.rs: the ticks counted before the path's tick 0
-WORLD_REV = 1  # bump when a probe builder changes: the cached scenario worlds are rebuilt
+WORLD_REV = 2  # bump when a probe builder changes: the cached scenario worlds are rebuilt
 SERVER_VM = "oracle"
 
 # ---- the scenarios --------------------------------------------------------------------------------------------------------------------------
