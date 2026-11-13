@@ -1423,6 +1423,7 @@ impl Game {
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
+                        l.apply_seed(p.seed, p.seed_threads);
                         // (the distance changed: the server is told, it may serve less)
                         if l.is_server_fed() && self.lod_hello.map(|h| h.1) != Some(p.distance_chunks) {
                             net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
@@ -1436,6 +1437,9 @@ impl Game {
                             if let Some(w) = self.world.as_deref() {
                                 l.adopt_world(w, std::time::Instant::now());
                             }
+                            // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
+                            l.set_seed_info(mc_core::lod_seed::SeedInfo::from_save(&site.save_dir));
+                            l.apply_seed(p.seed, p.seed_threads);
                             self.lod = Some(l);
                         }
                     }
@@ -1526,10 +1530,15 @@ impl Game {
             for msg in l.remote_tick(now) {
                 net.send_lod(msg);
             }
+            #[cfg(feature = "vulkan")]
+            l.seed_tick();
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
                     eprintln!("[lod] server: {rs:?}");
+                }
+                if let Some(ss) = l.seed_stats() {
+                    eprintln!("[lod] seed: {ss:?}");
                 }
                 #[cfg(feature = "vulkan")]
                 if let Some(line) = l.draw_line() {

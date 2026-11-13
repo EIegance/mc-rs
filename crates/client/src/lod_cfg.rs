@@ -8,7 +8,8 @@
 use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
-pub const KEYS: [&str; 9] = ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks"];
+pub const KEYS: [&str; 11] =
+    ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,9 @@ pub struct Params {
     /// GP-1 R1: real chunk meshes only out to `ring_chunks` chunks, the distant terrain's finest level beyond (needs `enabled`).
     pub ring: bool,
     pub ring_chunks: u32,
+    /// SEEDGEN-LOD: the client makes the terrain it has no data for from the seed (needs `enabled`), and the worker threads it may use (0 = Auto).
+    pub seed: bool,
+    pub seed_threads: u32,
 }
 
 impl Params {
@@ -79,6 +83,8 @@ impl Params {
             cache_mb: word("lod_cache_mb").parse().unwrap_or(2048),
             ring: on("lod") && on("lod_ring"),
             ring_chunks: word("lod_ring_chunks").parse().unwrap_or(8),
+            seed: on("lod") && on("lod_seed"),
+            seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
         }
     }
 
@@ -166,6 +172,28 @@ mod tests {
         // a value outside the slider is the default
         let bad = Params::from_words(&|k| (k == "lod_ring_chunks").then(|| "99".to_string()));
         assert_eq!(bad.ring_chunks, 8);
+    }
+
+    #[test]
+    fn seed_terrain_follows_lod_and_its_threads_default_to_auto() {
+        // SEEDGEN-LOD: on by default (it only runs once `lod` is on); the thread count is Auto (0) until the player picks one
+        let p = Params::from_words(&|k| (k == "lod").then(|| "on".to_string()));
+        assert!(p.seed);
+        assert_eq!(p.seed_threads, 0);
+        assert!(!Params::from_words(&|_| None).seed, "no distant terrain, no seed terrain");
+        assert!(!Params::from_words(&|k| match k {
+            "lod" => Some("on".to_string()),
+            "lod_seed" => Some("off".to_string()),
+            _ => None,
+        })
+        .seed);
+        let p = Params::from_words(&|k| match k {
+            "lod" => Some("on".to_string()),
+            "lod_seed_threads" => Some("3".to_string()),
+            _ => None,
+        });
+        assert_eq!(p.seed_threads, 3);
+        assert_eq!(setting("lod_seed_threads").unwrap().default_value(true, false), Some("0"));
     }
 
     #[test]

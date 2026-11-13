@@ -105,6 +105,11 @@ impl Section {
         s
     }
 
+    /// The same content under another key (a mip that keeps what its base held).
+    pub(crate) fn from_parts_copy(key: SectionKey, from: &Section) -> Section {
+        Section { key, source: from.source, stamp: from.stamp, version: from.version, edges: from.edges, voxels: from.voxels.clone() }
+    }
+
     /// Rebuilds from decoded parts without recomputing (codec only).
     pub(crate) fn from_parts(key: SectionKey, meta: SectionMeta, voxels: Voxels) -> Section {
         Section { key, source: meta.source, stamp: meta.stamp, version: meta.version, edges: meta.edges, voxels }

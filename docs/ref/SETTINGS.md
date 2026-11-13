@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 320 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 322 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -55,6 +55,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
 | `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
 | `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
+| `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant terrain you have not visited from the world's seed on spare processor threads; off shows only land you have seen. |
 | **Shine** | | | | | | | |
 | `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
 | `shine_glow` | Glow Strength | `100` | 0..100% step 5 | `MC_GFX_SHINE_GLOW` | Live | No cost | How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting. |
@@ -91,6 +92,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
+| `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
 | **Frame Rate** | | | | | | | |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `background_fps` | Background FPS | `0` | 1..60 fps step 1; extra notch left: Off | `MC_BG_FPS` | Live | Saves time | While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times. |

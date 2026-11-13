@@ -804,6 +804,17 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
         .at(U::Performance, "Chunk Loading").cost(C::NoCost),
+    // SEEDGEN-LOD (docs/extensions/lod/SEEDGEN-LOD-PLAN.md): the client makes the distant terrain it has no real data for from the world's seed
+    tog("lod_seed", DistantTerrain, "Terrain From Seed", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("Makes distant terrain you have not visited from the world's seed on spare processor threads; off shows only land you have seen.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
+    ends(slider("lod_seed_threads", DistantTerrain, "Seed Terrain Threads", 1, 16, 1, "", "0", Live), Some(End::Auto), None)
+        .vk()
+        .needs("lod_seed")
+        .hint("Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6.")
+        .at(U::Performance, "Chunk Loading").cost(C::NoCost),
     // ---- Shine (docs/extensions/shine/PLAN.md): emissive glow, coloured light and masked bloom; slice 1 is the glow ----
     tog("shine_emissive", Shine, "Emissive Glow", "off", Live)
         .env(&["MC_GFX_SHINE_EMISSIVE"])
