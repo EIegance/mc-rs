@@ -15,7 +15,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Rendering** | | | | | | | |
-| `render_distance` | Render Dist. | absent | 2..80 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE` | Live | High cost | How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings. Above 32 needs Extended View Distance. |
+| `render_distance` | Render Dist. | absent | 2..80 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE` | Live | High cost | Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings. |
 | `render_distance_gl` | Render Dist. | absent | 2..16 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE_GL` | Live | High cost | How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings. |
 | `entity_distance` | Entity Distance | `100` | 25..400% step 5 | `MC_ENTITY_DISTANCE` | Live | Medium cost | How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least. |
 | `skin_transparency` | Skin Transparency | `off` | on / off | `MC_SKIN_TRANSPARENCY` | Live | No cost | Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw. |
@@ -334,7 +334,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Lets Server View go up to 80 and the Render Dist. slider past 32 (full chunks, not LOD) where vanilla stops at 15; it costs a lot of memory, chunk generation and bandwidth. |
+| `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and Render Dist. past 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth. |
 
 ## Backports
 

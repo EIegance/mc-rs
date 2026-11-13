@@ -219,7 +219,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings. Above 32 needs Extended View Distance.")
+        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -1201,7 +1201,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
-        .hint("Lets Server View go up to 80 and the Render Dist. slider past 32 (full chunks, not LOD) where vanilla stops at 15; it costs a lot of memory, chunk generation and bandwidth.")
+        .hint("Server View up to 80 and Render Dist. past 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
         .at(U::World, "Simulation"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
