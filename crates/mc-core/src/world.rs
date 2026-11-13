@@ -523,6 +523,8 @@ impl std::fmt::Debug for BlockBounds {
 
 /// A server player's body that went this tick: its entity id, place and size ([`World::player_finish_removal`]).
 pub type PendingPuffs = (u64, (f64, f64, f64), f32, f32);
+/// A block position, and the (cook, fuel, total fuel) times of a furnace that left the world there ([`World::gone_furnaces`]).
+pub(crate) type GoneFurnace = ((i32, i32, i32), (i32, i32, i32));
 
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
@@ -813,7 +815,7 @@ pub struct World {
     pub saving_disabled: bool,
     /// The cook / fuel / total fuel times a furnace block entity had when it left the world (the last 16, newest last): an open furnace menu
     /// holds the removed object, whose fields it keeps comparing with its own copies at the viewer's next tick ([`World::gone_furnace`]).
-    pub(crate) gone_furnaces: Vec<((i32, i32, i32), (i32, i32, i32))>,
+    pub(crate) gone_furnaces: Vec<GoneFurnace>,
     /// The same for a brewing stand block entity: its brew time ([`World::gone_brewing`]).
     pub(crate) gone_stands: Vec<((i32, i32, i32), i32)>,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.

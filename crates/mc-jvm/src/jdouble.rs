@@ -209,6 +209,8 @@ impl Big {
 }
 
 /// `FloatingDecimal.estimateDecExp(fractBits, binExp)`.
+// (the literals are the JDK's, not `LOG10_2`: 0.301029995663981 is another double)
+#[allow(clippy::approx_constant)]
 fn estimate_dec_exp(fract_bits: u64, bin_exp: i32) -> i32 {
     let d2 = f64::from_bits(0x3ff0_0000_0000_0000 | (fract_bits & SIGNIF_BIT_MASK));
     let d = (d2 - 1.5) * 0.289529654 + 0.176091259 + (bin_exp as f64) * 0.301029995663981;
@@ -543,7 +545,7 @@ mod tests {
             (0.0001, "1.0E-4"),
             (1.234e-5, "1.234E-5"),
             (-2.5, "-2.5"),
-            (3.14159, "3.14159"),
+            (3.25, "3.25"),
             (1.5e23, "1.5E23"),
             (9.223372036854776e18, "9.223372036854776E18"),
             (1.0e300, "1.0E300"),
