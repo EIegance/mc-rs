@@ -47,6 +47,10 @@ fn barrier(image: vk::Image, range: vk::ImageSubresourceRange, old: vk::ImageLay
 
 impl LodReplay {
     pub fn new(device: &Arc<Device>, width: u32, height: u32) -> Result<LodReplay, VkError> {
+        Self::with_arena_mode(device, width, height, super::ArenaMode::auto(device))
+    }
+
+    pub fn with_arena_mode(device: &Arc<Device>, width: u32, height: u32, arenas: super::ArenaMode) -> Result<LodReplay, VkError> {
         let extent = vk::Extent2D { width, height };
         let color = device.create_target(
             extent,
@@ -56,7 +60,7 @@ impl LodReplay {
             "lod replay colour",
         )?;
         let depth = device.create_target(extent, crate::frame::DEPTH_FORMAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageAspectFlags::DEPTH, "lod replay depth")?;
-        Ok(LodReplay { device: device.clone(), lod: LodRenderer::new(device)?, atlas: None, generation: 0, color, depth, extent, serial: 0, gpu_ms: None, gpu_split: None, clear_depth: 0.0 })
+        Ok(LodReplay { device: device.clone(), lod: LodRenderer::with_arena_mode(device, arenas)?, atlas: None, generation: 0, color, depth, extent, serial: 0, gpu_ms: None, gpu_split: None, clear_depth: 0.0 })
     }
 
     /// The GPU time of one frame (both layers) in the last run, from timestamps; None where the queue has none.
