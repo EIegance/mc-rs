@@ -218,7 +218,7 @@ impl ParticlePass {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        let p = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        let p = unsafe { d.create_graphics_pipelines(self.device.pipeline_cache(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         Ok(p)
     }
 

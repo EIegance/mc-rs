@@ -213,6 +213,11 @@ mod real {
         });
     }
 
+    /// PIPELINE-CACHE (`vk_pipeline_cache`): whether the cache file is read (at the next device) and written (at the next save: after the first minute and at exit).
+    pub fn set_pipeline_cache(on: bool) {
+        render_vk::pipeline_cache::set_enabled(on);
+    }
+
     /// Draws that carried the early alpha test since the start.
     pub fn early_alpha_count() -> u64 {
         render_vk::emu::state::early_alpha_draws()
@@ -583,6 +588,8 @@ mod real {
         uncapped: bool,
     ) -> Result<VkState, String> {
         let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
+        // PIPELINE-CACHE: the file lives in the game directory's `cache` (`vk_pipeline_cache`); read when the device is made
+        render_vk::pipeline_cache::configure(Some(std::path::PathBuf::from("cache")), crate::gfx_options::get().vk_pipeline_cache);
         let options = RendererOptions {
             validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
             // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
@@ -1268,6 +1275,9 @@ mod none {
 
     /// No Vulkan in this build: nothing to switch.
     pub fn set_chunk_audit(_mode: crate::gfx_options::ChunkAudit) {}
+
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_pipeline_cache(_on: bool) {}
 
     /// No Vulkan in this build.
     pub fn early_alpha_count() -> u64 {

@@ -22,6 +22,7 @@ pub mod instance;
 pub mod lod;
 pub mod microbench;
 pub mod particles;
+pub mod pipeline_cache;
 pub mod post;
 pub mod present;
 pub mod shaders;

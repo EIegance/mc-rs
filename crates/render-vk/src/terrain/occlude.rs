@@ -281,7 +281,7 @@ impl Occlusion {
         let compute = |entry: &'static std::ffi::CStr| -> Result<vk::Pipeline, VkError> {
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.cs_module).name(entry);
             let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
-            Ok(unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0])
+            Ok(unsafe { d.create_compute_pipelines(dev.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0])
         };
         self.split = compute(c"cs_split")?;
         self.resolve = compute(c"cs_resolve")?;
@@ -344,7 +344,7 @@ impl Occlusion {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        let p = unsafe { dev.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        let p = unsafe { dev.raw().create_graphics_pipelines(dev.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         self.box_pipelines.insert(key, p);
         Ok(p)
     }

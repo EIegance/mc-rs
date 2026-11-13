@@ -425,7 +425,7 @@ impl GpuCull {
         self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts), None) }.ctx("vkCreatePipelineLayout")?;
         let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.shader).name(c"cs_main");
         let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
-        self.pipeline = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
+        self.pipeline = unsafe { d.create_compute_pipelines(dev.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
         let max_sets = (MAX_PASSES * 8) as u32;
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(5 * max_sets),

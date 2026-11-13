@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 320 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 321 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -169,6 +169,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
 | `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
 | `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
+| `vk_pipeline_cache` | Pipeline Cache | `on` | on / off | `MC_GFX_VK_PIPELINE_CACHE` | Live | Saves time | The graphics card's compiled pipelines are kept in a file, so the first sight of rain, water or a new menu does not stall after the first run; the picture is the same. |
 | **Render Paths** | | | | | | | |
 | `terrain_path` | Terrain | `native` | `native` / `emulated` | `MC_GFX_TERRAIN_PATH` | Live | - | Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison. |
 | `particle_path` | Particles | `native` | `native` / `emulated` | `MC_GFX_PARTICLE_PATH` | Live | - | Native draws particles as instanced billboards; Emulated goes through the GL emulator. |

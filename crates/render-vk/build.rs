@@ -34,6 +34,16 @@ fn main() {
     let tail = std::fs::read_to_string(&part).expect("read the bindless part");
     // (naga wants binding arrays announced: an `enable` directive comes before every item)
     compile("emu_bindless", &format!("enable wgpu_binding_array;\n{emu}\n{tail}"),&Path::new(&out).join("emu_bindless.spv"), false);
+    // a fingerprint of every compiled module (FNV-1a over the sorted file names and bytes): the pipeline cache file of the run-time (`pipeline_cache.rs`) is dropped when a shader changes
+    let mut spvs: Vec<_> = std::fs::read_dir(&out).expect("out dir").filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("spv")).collect();
+    spvs.sort();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in spvs {
+        for b in p.file_name().expect("name").to_string_lossy().bytes().chain(std::fs::read(&p).expect("read spv")) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    std::fs::write(Path::new(&out).join("shader_hash.txt"), format!("{h:016x}")).expect("write shader hash");
 }
 
 /// WGSL source -> SPIR-V file.

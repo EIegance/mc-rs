@@ -412,7 +412,7 @@ const SAME_PICTURE: &[&str] = &[
     "lazy_animation", "draw_lists", "entity_parallel", "frame_limiter", "limiter_point", "occlusion_culling", "particle_culling", "region_cull", "cull_faces",
     "entity_graph_cull", "section_graph", "section_graph_gl", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
     "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_gpu_pose", "vk_dry_entities_sink",
-    "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
+    "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "vk_pipeline_cache", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
 ];
 
 /// What stays on the Performance page: the rows that trade quality or looks for speed (and the renderer and the diagnostics).
