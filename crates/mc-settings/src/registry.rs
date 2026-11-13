@@ -605,11 +605,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
         .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("vk_pipeline_cache", VulkanOptimisations, "Pipeline Cache", "on", Live)
+    tog("vk_pipeline_cache", Optimisations, "Pipeline Cache", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_PIPELINE_CACHE"])
-        .hint("The graphics card's compiled pipelines are kept in a file, so the first sight of rain, water or a new menu does not stall after the first run; the picture is the same.")
-        .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
+        .hint("The card's compiled pipelines are kept in a file, so rain, water and menus stall less after the first run; same picture.")
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("be_cheap_culling", PerfCulling, "Cheap Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_BE_CHEAP_CULLING"])

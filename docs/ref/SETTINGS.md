@@ -156,6 +156,7 @@ Every key of the settings registry: 321 rows on 9 pages, in registry order, one 
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |
+| `vk_pipeline_cache` | Pipeline Cache | `on` | on / off | `MC_GFX_VK_PIPELINE_CACHE` | Live | Saves time | The card's compiled pipelines are kept in a file, so rain, water and menus stall less after the first run; same picture. |
 | **Vulkan Optimisations** | | | | | | | |
 | `vk_gpu_translucent` | GPU Translucent | `on` | on / off | `MC_GFX_VK_GPU_TRANSLUCENT` | Live | Saves time | The water, ice and glass pass is made by the compute shader too, in the same near-to-far order. |
 | `vk_opaque_front_to_back` | Near-to-Far Terrain | `on` | on / off | `MC_GFX_VK_OPAQUE_FRONT_TO_BACK` | Live | Saves time | The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same. |
@@ -169,7 +170,6 @@ Every key of the settings registry: 321 rows on 9 pages, in registry order, one 
 | `vk_cached_clouds` | Cached Clouds | `on` | on / off | `MC_GFX_VK_CACHED_CLOUDS` | Live | Saves time | The fancy clouds are a mesh kept on the graphics card instead of built again every frame; the picture is the same. |
 | `vk_sky_after_opaque` | Sky After Terrain | `on` | on / off | `MC_GFX_VK_SKY_AFTER_OPAQUE` | Live | Saves time | The sky is drawn after the terrain, only where it is visible; the picture is the same. |
 | `vk_early_alpha` | Early Alpha | `on` | on / off | `MC_GFX_VK_EARLY_ALPHA` | Live | Saves time | Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same. |
-| `vk_pipeline_cache` | Pipeline Cache | `on` | on / off | `MC_GFX_VK_PIPELINE_CACHE` | Live | Saves time | The graphics card's compiled pipelines are kept in a file, so the first sight of rain, water or a new menu does not stall after the first run; the picture is the same. |
 | **Render Paths** | | | | | | | |
 | `terrain_path` | Terrain | `native` | `native` / `emulated` | `MC_GFX_TERRAIN_PATH` | Live | - | Native is the Vulkan renderer's own terrain pass; Emulated goes through the GL emulator, for comparison. |
 | `particle_path` | Particles | `native` | `native` / `emulated` | `MC_GFX_PARTICLE_PATH` | Live | - | Native draws particles as instanced billboards; Emulated goes through the GL emulator. |
