@@ -22,11 +22,12 @@ fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32) {
     s.set_block(x & 15, y & 15, z & 15, id);
 }
 
-/// Grass over stone over chunks -3..=3, the overhaul on with every part, no village record yet.
+/// Grass over stone over chunks -6..=6, the overhaul on with every part, no village record yet.
 fn blank() -> World {
     let mut w = World::new(true);
-    for cx in -3..=3 {
-        for cz in -3..=3 {
+    // (an entity ticks only where the 65 x 65 columns around it are loaded: the ground is -48..48, the chunks reach two more beyond it)
+    for cx in -6..=6 {
+        for cz in -6..=6 {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
