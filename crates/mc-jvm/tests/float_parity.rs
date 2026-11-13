@@ -98,6 +98,7 @@ fn invalid_operations_give_the_x86_default_nan() {
 /// pseudo-random sample (the table above pins the model on every platform; this checks it beyond the recorded inputs).
 /// The hardware's own extended result is 1 ulp off the correctly rounded one in ~1 % of the inputs, and that changes the double
 /// in ~1e-5 of them (29 of 3 million measured on the Oracle VM): the model is expected to differ there, never more often.
+/// (The misses depend on the CPU vendor's microcode, which is why the game runs the model, not the instructions.)
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn the_x87_model_matches_the_hardware() {
@@ -119,7 +120,7 @@ fn the_x87_model_matches_the_hardware() {
         if x.abs() >= PI_4 {
             continue;
         }
-        let (hs, hc) = (java_math::sin(x), java_math::cos(x));
+        let (hs, hc) = (soft_math::hardware::fsin(x), soft_math::hardware::fcos(x));
         if soft_math::fsin(x).to_bits() != hs.to_bits() || soft_math::fcos(x).to_bits() != hc.to_bits() {
             bad.push(x.to_bits());
         }

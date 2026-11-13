@@ -23,51 +23,12 @@ use crate::soft_math;
 ///
 /// aarch64 Linux (the AWS / Oracle build VMs) takes the Linux column too, because the goldens are the x86_64 Linux JVM's:
 /// it has no x87 unit, so [`soft_math`] models `fsin` / `fcos` (D-pending arm-float-parity).
+///
+/// x86_64 runs the same software model, not the `fsin` / `fcos` instructions: their microcode is not host-independent (an
+/// Intel Xeon gives 1 ulp more than the AMD EPYC that recorded the goldens for `Math.sin(0x3fe16b0e955aff63)` and
+/// `Math.cos(0xbfd5753c2ad080e7)`), and the game must compute the same bits on every server and client (D-pending
+/// x87-host-independent). The instructions stay available to the measurement test as `soft_math::hardware`.
 pub const LINUX_X87: bool = cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod x87 {
-    use core::arch::asm;
-
-    /// `fsin` on the x87 stack at the process' precision control (Linux: extended, 64-bit mantissa), rounded to a
-    /// double by `fstp qword`.
-    pub fn fsin(x: f64) -> f64 {
-        let mut out = core::mem::MaybeUninit::<f64>::uninit();
-        // SAFETY: the pointers are to live locals; the x87 stack is empty on entry and left empty; `fstp qword` writes all 8 bytes.
-        unsafe {
-            asm!(
-                "fld qword ptr [{x}]",
-                "fsin",
-                "fstp qword ptr [{o}]",
-                x = in(reg) &x,
-                o = in(reg) out.as_mut_ptr(),
-                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
-                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
-                options(nostack)
-            );
-            out.assume_init()
-        }
-    }
-
-    /// `fcos`, see [`fsin`].
-    pub fn fcos(x: f64) -> f64 {
-        let mut out = core::mem::MaybeUninit::<f64>::uninit();
-        // SAFETY: as in `fsin`.
-        unsafe {
-            asm!(
-                "fld qword ptr [{x}]",
-                "fcos",
-                "fstp qword ptr [{o}]",
-                x = in(reg) &x,
-                o = in(reg) out.as_mut_ptr(),
-                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
-                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
-                options(nostack)
-            );
-            out.assume_init()
-        }
-    }
-}
 
 /// `Math.sin(x)`.
 #[inline]
@@ -75,9 +36,6 @@ pub fn sin(x: f64) -> f64 {
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     if x.abs() < std::f64::consts::FRAC_PI_4 {
         // HotSpot's trigfunc compares |x| with the double pi/4; the boundary records of javamath2 pin the test
-        #[cfg(target_arch = "x86_64")]
-        return x87::fsin(x);
-        #[cfg(not(target_arch = "x86_64"))]
         return soft_math::fsin(x);
     }
     strict_trig::sin(x)
@@ -88,9 +46,6 @@ pub fn sin(x: f64) -> f64 {
 pub fn cos(x: f64) -> f64 {
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     if x.abs() < std::f64::consts::FRAC_PI_4 {
-        #[cfg(target_arch = "x86_64")]
-        return x87::fcos(x);
-        #[cfg(not(target_arch = "x86_64"))]
         return soft_math::fcos(x);
     }
     strict_trig::cos(x)
@@ -259,20 +214,35 @@ mod tests {
     }
 
     /// The pi/4 boundary: HotSpot's `trigfunc` takes the x87 path for |x| < pi/4 only (the double pi/4). At pi/4 itself the x87 result and
-    /// fdlibm's are the same bits for sin and cos (measured on the Oracle VM: sin 3fe6a09e667f3bcc, cos 3fe6a09e667f3bcd), so `<` -> `<=`
-    /// in [`sin`] / [`cos`] is an equivalent mutant; the test pins the agreement, and that the next doubles below pi/4 take the x87 path.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// fdlibm's are the same bits for sin and cos (measured on the Oracle VM: sin 3fe6a09e667f3bcc, cos 3fe6a09e667f3bcd; the model
+    /// agrees), so `<` -> `<=` in [`sin`] / [`cos`] is an equivalent mutant; the test pins the agreement, and that the next doubles
+    /// below pi/4 take the x87 path.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
     fn the_pi_over_4_boundary_is_strict() {
         let x = std::f64::consts::FRAC_PI_4;
-        assert_eq!(x87::fsin(x).to_bits(), strict_trig::sin(x).to_bits());
-        assert_eq!(x87::fcos(x).to_bits(), strict_trig::cos(x).to_bits());
+        assert_eq!(soft_math::fsin(x).to_bits(), strict_trig::sin(x).to_bits());
+        assert_eq!(soft_math::fcos(x).to_bits(), strict_trig::cos(x).to_bits());
         let below = f64::from_bits(x.to_bits() - 1);
-        assert_eq!(sin(below).to_bits(), x87::fsin(below).to_bits());
-        assert_eq!(cos(below).to_bits(), x87::fcos(below).to_bits());
+        assert_eq!(sin(below).to_bits(), soft_math::fsin(below).to_bits());
+        assert_eq!(cos(below).to_bits(), soft_math::fcos(below).to_bits());
         assert_eq!(sin(x).to_bits(), strict_trig::sin(x).to_bits());
         assert_eq!(cos(x).to_bits(), strict_trig::cos(x).to_bits());
         assert_eq!(sin(-x).to_bits(), strict_trig::sin(-x).to_bits());
         assert_eq!(cos(-x).to_bits(), strict_trig::cos(-x).to_bits());
+    }
+
+    /// The two recorded inputs where the x87 unit of an Intel Xeon (IBM VPC bx2d, Cascade Lake) gives 1 ulp more than the AMD
+    /// EPYC that recorded `javamath2.golden`: the true values lie 0.008 / 0.014 extended ulps below an extended rounding tie, and
+    /// the double rounding turns the extended miss into a last-bit flip. The port gives the recorded (AMD) bits on every host.
+    #[test]
+    fn the_x87_range_is_host_independent() {
+        let (sx, cx) = (f64::from_bits(0x3fe1_6b0e_955a_ff63), f64::from_bits(0xbfd5_753c_2ad0_80e7));
+        assert_eq!(soft_math::fsin(sx).to_bits(), 0x3fe0_921b_162d_d9ae);
+        assert_eq!(soft_math::fcos(cx).to_bits(), 0x3fee_37da_858e_d591);
+        if LINUX_X87 {
+            assert_eq!(sin(sx).to_bits(), 0x3fe0_921b_162d_d9ae);
+            assert_eq!(cos(cx).to_bits(), 0x3fee_37da_858e_d591);
+        }
     }
 }
