@@ -27,6 +27,7 @@
 pub mod ext;
 pub mod ext_ench;
 pub mod ext_files;
+pub mod ext_vox;
 pub mod file;
 pub mod gpu_profile;
 pub mod gpu_tiers;
@@ -85,6 +86,9 @@ pub enum PageId {
     /// Gameplay > World Rules (titled "World Rules"): the bedrock and TNT switch (BEDROCK-TNT), the trapdoors, the world generation and the content packs.
     /// It holds the four rows that did not fit the Gameplay page (12 controls and navs at most).
     WorldRules,
+    /// Villagers (VOX, the Balanced Villager Overhaul, `docs/extensions/villagers/PLAN.md`): the master switch and the four part switches. A hub page of its
+    /// own (the in-game screen lists the rows under Gameplay > Villagers; Gameplay itself is full at 12 controls and navs).
+    Villagers,
     /// Backports (launcher only, BP-0, `docs/extensions/backports/PLAN.md`): the master switch and four sub-pages. Modern features in 1.6.4, all on by default.
     Backports,
     /// Backports > Fixes (titled "Backport Fixes": Video > Fixes is another page).
@@ -177,10 +181,10 @@ impl UiPage {
     /// The category headers of the page, in the order they are listed.
     pub const fn categories(self) -> &'static [&'static str] {
         match self {
-            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Distant Terrain", "Shine", "Details", "Fixes"],
+            UiPage::Graphics => &["Rendering", "Lighting", "Fog", "Sky and Clouds", "Atmosphere", "Distant Terrain", "Shine", "Details", "Fixes"],
             UiPage::Performance => &["Renderer", "Chunk Loading", "Frame Rate", "Culling", "Resolution", "Particles", "Low-End", "Diagnostics"],
             UiPage::PerfAdvanced => &["Chunk Loading", "Culling", "Frame Rate", "Optimisations", "Vulkan Optimisations", "Render Paths"],
-            UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Statistics", "Multiplayer", "Voice Chat"],
+            UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Villagers", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Mouse Tweaks"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],

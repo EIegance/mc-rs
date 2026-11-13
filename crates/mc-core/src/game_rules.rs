@@ -83,6 +83,11 @@ impl GameRules {
         self.hidden.insert(name.to_string());
     }
 
+    /// Puts a rule hidden by [`GameRules::hide`] back in view.
+    pub fn unhide(&mut self, name: &str) {
+        self.hidden.remove(name);
+    }
+
     /// `getAll()`: the names in order (ours with a default included, set or not).
     pub fn all(&self) -> Vec<String> {
         let names: BTreeSet<String> = self.values.keys().cloned().chain(UNWRITTEN_DEFAULTS.iter().map(|(k, _)| k.to_string())).collect();

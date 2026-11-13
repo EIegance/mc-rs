@@ -1,6 +1,7 @@
 //! WG-VOLC (world gen presets 2, slice 10): the volcano anchor. A `Cone` terrain layer lifts the ground into a volcano around the centre of a region
 //! (a gradual rise, a crater bowl); a `Cavity` carver hollows it out, open at the crater, with ledges and a lava pool deep down. Both are pure
 //! functions of the world seed and the position: a chunk is the same whatever order or window it was made in.
+#![allow(clippy::disallowed_methods)] // a test checking against the platform's math; worldgen itself uses mc_jvm::det_math
 
 use mc_core::overworld::{carve_chunk_anchored, survey_regions, CavityCell, CavityHollow, OverworldGenerator, RawChunk, RegionAnchor};
 use mc_worldgen_config::{

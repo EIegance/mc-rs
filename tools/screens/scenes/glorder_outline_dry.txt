@@ -1,0 +1,12 @@
+# GLORDER: the same outline from the shore (not submerged: drawn after the water pass, as before)
+world=water_shore
+seed=1
+x=16.5
+y=8.6
+z=6.5
+yaw=0
+pitch=25
+time=6000
+weather=clear
+wait=200
+outline=16:7:10

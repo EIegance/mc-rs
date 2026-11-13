@@ -177,9 +177,9 @@ fn pick_names(all: Vec<String>, typed: &str) -> Vec<String> {
     let mut first = Vec::new();
     let mut second = Vec::new();
     for c in all {
-        if c.starts_with(&t) {
+        if c.to_ascii_lowercase().starts_with(&t) {
             first.push(format!("{prefix}{c}"));
-        } else if !t.is_empty() && c.contains(&format!("_{t}")) {
+        } else if !t.is_empty() && c.to_ascii_lowercase().contains(&format!("_{t}")) {
             second.push(format!("{prefix}{c}"));
         }
     }
@@ -319,20 +319,7 @@ impl Net {
 
     /// Whether the player may use the command and its extension is on.
     fn suggest_available(&mut self, src: &Source, name: &str) -> Option<&'static CmdDef> {
-        let def = self.registry().get(name)?;
-        let ext = EXTENSION_COMMANDS.iter().any(|c| c.name == def.name);
-        if ext {
-            let on = match def.name {
-                "setworldspawn" => true,
-                "mobdifficulty" => self.dmd_config.is_some(),
-                "art" => self.art.enabled(),
-                "worldgen" => self.worldgen_dir.is_some(),
-                _ => self.modern_commands,
-            };
-            if !on {
-                return None;
-            }
-        }
+        let def = self.find_command(name)?;
         self.command_can_use(src, def).then_some(def)
     }
 
@@ -451,7 +438,7 @@ impl Net {
         match set {
             // (the names work with the extension only: the vanilla commands take numbers)
             Set::Item if modern => mk(Kind::Name, pick_names(names::item_names(), typed)),
-            Set::Entity if modern => mk(Kind::Name, pick_names(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.0.to_string()).collect(), typed)),
+            Set::Entity if modern => mk(Kind::Name, pick_names(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.to_string()).collect(), typed)),
             Set::Effect if modern => mk(Kind::Name, pick_names(names::effect_names(), typed)),
             Set::EffectOrClear => {
                 let mut v = if modern { names::effect_names() } else { Vec::new() };

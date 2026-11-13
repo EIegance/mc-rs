@@ -1,0 +1,287 @@
+//! VOX village records (plan 2.2, 1.6, 1.11, 6): matching a vanilla village to its `VoxVillage`, the daily happiness pass, mourning, the zombie villager
+//! that keeps its `Vox` and gets it back (a level lower) when cured, the Ledger, and the save of `mcrs_villages.dat`.
+
+use super::nbt as vnbt;
+use super::rules::{self, HappyIn};
+use super::*;
+use crate::chunk::BlockPos;
+use crate::entity::PathMob;
+use std::sync::Arc;
+
+impl World {
+    /// The VOX record of the village at a point: the nearest vanilla village within 32 blocks, matched to a stored centre within radius + 16 (else a new
+    /// record). None when there is no village or VOX is off.
+    pub(in crate::world) fn vox_village_at(&mut self, x: i32, y: i32, z: i32) -> Option<usize> {
+        self.vox.as_ref()?;
+        let a = self.villages.nearest_village(x, y, z, 32)?;
+        let (c, r) = (self.villages.arena[a].center, self.villages.arena[a].radius);
+        let vox = self.vox.as_mut()?;
+        let lim = (r + 16) as i64 * (r + 16) as i64;
+        let d2 = |p: (i32, i32, i32)| -> i64 { (p.0 - c.0) as i64 * (p.0 - c.0) as i64 + (p.1 - c.1) as i64 * (p.1 - c.1) as i64 + (p.2 - c.2) as i64 * (p.2 - c.2) as i64 };
+        let idx = match vox.villages.iter().position(|v| d2(v.center) <= lim) {
+            Some(i) => i,
+            None => {
+                let id = vox.villages.iter().map(|v| v.id).max().map_or(1, |m| m + 1);
+                vox.villages.push(VoxVillage { id, happiness: 50, last_day: -1, last_cycle: -1, center: c, radius: r, ..Default::default() });
+                vox.villages.len() - 1
+            }
+        };
+        let rec = &mut vox.villages[idx];
+        rec.center = c;
+        rec.radius = r;
+        Some(idx)
+    }
+
+    /// A Consul finalized its job at a Ledger: the village records it (plan section 6).
+    pub(in crate::world) fn vox_set_ledger(&mut self, at: (i32, i32, i32), pos: BlockPos) {
+        if let Some(i) = self.vox_village_at(at.0, at.1, at.2) {
+            if let Some(v) = self.vox.as_mut() {
+                v.villages[i].ledger = Some(pos);
+            }
+        }
+    }
+
+    /// The per-tick VOX work of the world: the time-jump watch, and every 100 ticks the village pass.
+    pub(in crate::world) fn vox_tick(&mut self) {
+        let dt = self.day_time;
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return };
+        let prev = vox.last_day_time;
+        vox.last_day_time = dt;
+        // sleeping through the night (or /time set): the clock jumps from the evening to the morning
+        if dt - prev > 1000 && dt % 24000 < 3000 && prev % 24000 >= 12000 || (dt / 24000 > prev / 24000 && dt - prev > 1000 && dt % 24000 < 3000) {
+            vox.skipped_night_day = dt / 24000;
+        }
+        if now < vox.next_pass {
+            return;
+        }
+        vox.next_pass = now + 100;
+        self.vox_village_pass();
+    }
+
+    /// Once a day, after dawn: happiness of every village from its villagers' last reports (plan 1.6), and the daily clean-up of the runtime caches.
+    fn vox_village_pass(&mut self) {
+        let day = self.day_time / 24000;
+        let tod = self.day_time % 24000;
+        if !(150..3000).contains(&tod) {
+            return;
+        }
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
+        if self.vox.as_ref().is_some_and(|v| v.last_pass_day == day) {
+            return;
+        }
+        struct Row {
+            pos: (i32, i32, i32),
+            child: bool,
+            prof: Prof,
+            level: i32,
+            bits: u32,
+            bell: bool,
+            nid: i32,
+            morale: i32,
+        }
+        let mut rows = Vec::new();
+        for e in self.entity_map.values() {
+            if let Entity::PathMob(m) = e {
+                if m.kind == MobKind::Villager {
+                    if let Some(v) = m.vil.vox.as_deref() {
+                        rows.push(Row {
+                            pos: (floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z)),
+                            child: m.age < 0,
+                            prof: v.prof,
+                            level: v.level,
+                            bits: v.need_bits as u32,
+                            bell: v.bell.is_some(),
+                            nid: m.base.network_id,
+                            morale: v.guard.as_ref().map_or(0, |g| g.morale),
+                        });
+                    }
+                }
+            }
+        }
+        #[derive(Default, Clone)]
+        struct Acc {
+            adults: i32,
+            guards: i32,
+            ratio_sum: f64,
+            ratio_n: i32,
+            decor: i32,
+            families: i32,
+            bell: bool,
+            nitwits: i32,
+            armour: i32,
+            weapon: i32,
+            morale_sum: i32,
+        }
+        let mut accs: Vec<(usize, Acc)> = Vec::new();
+        for r in &rows {
+            let Some(i) = self.vox_village_at(r.pos.0, r.pos.1, r.pos.2) else { continue };
+            let k = match accs.iter().position(|(j, _)| *j == i) {
+                Some(k) => k,
+                None => {
+                    accs.push((i, Acc::default()));
+                    accs.len() - 1
+                }
+            };
+            let a = &mut accs[k].1;
+            if r.child {
+                continue;
+            }
+            a.adults += 1;
+            a.bell |= r.bell;
+            if r.prof == Prof::Armorer {
+                a.armour = a.armour.max(r.level);
+            }
+            if r.prof == Prof::Weaponsmith {
+                a.weapon = a.weapon.max(r.level);
+            }
+            match r.prof {
+                Prof::Guard => {
+                    a.guards += 1;
+                    a.morale_sum += r.morale;
+                }
+
+                Prof::Nitwit => a.nitwits += 1,
+                _ => {
+                    let mask = rules::required_mask((r.level + 1).min(5));
+                    a.ratio_sum += (r.bits & mask).count_ones() as f64 / mask.count_ones().max(1) as f64;
+                    a.ratio_n += 1;
+                }
+            }
+            if r.bits & rules::bit(Need::HomeDecor) != 0 {
+                a.decor += 1;
+            }
+            if r.bits & rules::bit(Need::Family) != 0 {
+                a.families += 1;
+            }
+        }
+        let now = self.time;
+        for (i, a) in accs {
+            let (c, golems, attacks) = {
+                let rec = &self.vox.as_ref().expect("VOX").villages[i];
+                let arena = self.villages.nearest_village(rec.center.0, rec.center.1, rec.center.2, 0);
+                (rec.center, arena.map_or(0, |v| self.villages.arena[v].golems), arena.map_or(0, |v| self.villages.arena[v].attackers.len() as i32))
+            };
+            let _ = c;
+            let rec = &mut self.vox.as_mut().expect("VOX").villages[i];
+            let open = rec.mourning.iter().filter(|m| m.until > now).count() as i32;
+            let h = HappyIn {
+                needs_ratio: if a.ratio_n > 0 { a.ratio_sum / a.ratio_n as f64 } else { 0.5 },
+                adults: a.adults,
+                guards: a.guards,
+                guard_morale_avg: if a.guards > 0 { a.morale_sum / a.guards } else { 50 },
+                golems,
+                mourning_entries: open,
+                attacks,
+                bell_reachable: a.bell,
+                decorated_share: if a.adults > 0 { a.decor as f64 / a.adults as f64 } else { 0.0 },
+                families: a.families,
+                nitwits_at_bell: a.nitwits,
+                jukebox: false,
+                garden: false,
+            };
+            rec.happiness = rules::happiness(&cfg, &h);
+            rec.adults = a.adults;
+            rec.guards = a.guards;
+            rec.smith_armour = a.armour;
+            rec.smith_weapon = a.weapon;
+            rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };
+            rec.last_day = day;
+            if rec.mourning.len() > 8 {
+                let drop = rec.mourning.len() - 8;
+                rec.mourning.drain(..drop);
+            }
+        }
+        if let Some(vox) = self.vox.as_mut() {
+            let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
+            vox.snap.retain(|nid, _| alive.contains(nid));
+            vox.chests.retain(|_, (d, _)| *d == day);
+            vox.last_pass_day = day;
+        }
+    }
+
+    /// A villager died (the hook of `villager_die_hook`): its `Vox` waits for the zombie villager that may replace it, and the village mourns it (plan 1.11).
+    pub(in crate::world) fn vox_villager_died(&mut self, e: &EntityBase, l: &LivingBase) {
+        let (cfg, snap) = match self.vox.as_mut() {
+            Some(v) => (v.cfg.clone(), v.snap.remove(&e.network_id)),
+            None => return,
+        };
+        let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
+        if let Some(v) = self.vox.as_mut() {
+            v.dead = snap.map(|a| (e.network_id, a));
+        }
+        let at = l.village.map_or((floor_d(e.x), floor_d(e.y), floor_d(e.z)), |a| self.villages.arena[a].center);
+        if !cfg.parts.happiness {
+            return;
+        }
+        // a guard's death is the half entry of WP-A (3 days); the cap of open entries keeps a mourning from becoming permanent
+        let guard = guard_dead;
+        if let Some(i) = self.vox_village_at(at.0, at.1, at.2) {
+            if let Some(v) = self.vox.as_mut() {
+                crate::vox_ext::happiness::add_mourning(&mut v.villages[i].mourning, self.time, e.uuid, guard, &cfg);
+            }
+        }
+    }
+
+    /// The zombie villager a killed villager became keeps its `Vox` (plan 1.12).
+    pub(in crate::world) fn vox_zombie_keeps(&mut self, z: &mut PathMob, victim: &EntityBase) {
+        let Some(vox) = self.vox.as_mut() else { return };
+        let Some((nid, arc)) = vox.dead.take() else { return };
+        if nid != victim.network_id {
+            return;
+        }
+        let mut rec = (*arc).clone();
+        rec.origin_uuid = victim.uuid;
+        z.vil.vox = Some(Arc::new(rec));
+    }
+
+    /// A cured zombie villager gets its record back a level lower (minimum 1), re-rolls its offers next cycle, and its mourning entry is removed.
+    pub(in crate::world) fn vox_zombie_cured(&mut self, z: &PathMob, v: &mut PathMob) {
+        let Some(vox) = self.vox.as_mut() else { return };
+        let Some(arc) = z.vil.vox.clone() else { return };
+        let mut rec = (*arc).clone();
+        rec.level = (rec.level - 1).max(1);
+        rec.progress = 0.0;
+        rec.bad_days = 0;
+        rec.offers.clear();
+        rec.cycle = -1;
+        let ou = rec.origin_uuid;
+        if ou != (0, 0) {
+            v.base.uuid = ou;
+            for r in vox.villages.iter_mut() {
+                r.mourning.retain(|m| !(m.uuid_most == ou.0 && m.uuid_least == ou.1));
+            }
+            rec.origin_uuid = (0, 0);
+        }
+        v.vil.vox = Some(Arc::new(rec));
+    }
+
+    /// `mcrs_villages.dat` of this world; None with VOX off.
+    pub fn vox_villages_nbt(&self) -> Option<crate::nbt::NbtCompound> {
+        self.vox.as_ref().map(|v| vnbt::villages_to_nbt(&v.villages, &v.kingdoms))
+    }
+
+    /// Loads `mcrs_villages.dat`; false when its version is newer than this build's (VOX then keeps no records of its own for the world).
+    pub fn vox_villages_load(&mut self, n: &crate::nbt::NbtCompound) -> bool {
+        let Some(vox) = self.vox.as_mut() else { return true };
+        match vnbt::villages_from_nbt(n) {
+            Some((v, k)) => {
+                vox.villages = v;
+                vox.kingdoms = k;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pass_with_vox_off_is_a_no_op() {
+        let mut w = crate::world::World::new(true);
+        assert!(w.vox.is_none());
+        w.vox_tick();
+        assert!(w.vox_villages_nbt().is_none());
+    }
+}

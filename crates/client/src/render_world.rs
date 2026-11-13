@@ -79,6 +79,14 @@ pub struct CompiledChunk {
 /// The re-sorts handed to the translucent sort's worker in one frame at most (the nearest sections first; the others follow in the next frames).
 const SORT_JOBS_PER_FRAME: usize = 96;
 
+/// The re-sorts of one frame that lasted `dt_ms`: [`SORT_JOBS_PER_FRAME`] for a frame of 4 ms or less (250 fps and more), more in proportion for
+/// a slower one (up to 8x: 30 fps and below), so the backlog after a fast move drains as fast per second on a weak iGPU as on a fast PC (a fixed 96
+/// a frame was 2880 a second at 30 fps against 76800 at 800 fps). A NaN or negative `dt_ms` counts as a fast frame.
+fn sort_jobs_for(dt_ms: f64) -> usize {
+    let scale = if dt_ms.is_finite() { (dt_ms / 4.0).clamp(1.0, 8.0) } else { 1.0 };
+    (SORT_JOBS_PER_FRAME as f64 * scale) as usize
+}
+
 /// A section whose translucent layer is sorted (`WorldRenderer::tsort`).
 struct SortEntry {
     src: std::sync::Arc<crate::translucent_sort::SortSource>,
@@ -99,6 +107,8 @@ struct TranslucentSort {
     next_gen: u64,
     in_flight: usize,
     scratch: Vec<(f64, (i32, i32, i32))>,
+    /// When the last frame's sort ran (the frame length for [`sort_jobs_for`]).
+    last: Option<std::time::Instant>,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -1174,6 +1184,9 @@ impl WorldRenderer {
             self.tsort.worker = Some(crate::translucent_sort::Worker::new(self.sink.preparer()));
         }
         let eye = [cam.0, cam.1, cam.2];
+        let now = std::time::Instant::now();
+        let dt_ms = self.tsort.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+        let max_jobs = sort_jobs_for(dt_ms);
         while let Some(done) = self.tsort.worker.as_ref().and_then(|w| w.try_take()) {
             self.tsort.in_flight = self.tsort.in_flight.saturating_sub(1);
             let current = self.tsort.entries.get_mut(&done.key).filter(|e| e.gen == done.gen);
@@ -1213,9 +1226,9 @@ impl WorldRenderer {
                 want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
             }
         }
-        if want.len() > SORT_JOBS_PER_FRAME {
-            want.select_nth_unstable_by(SORT_JOBS_PER_FRAME, |a, b| a.0.total_cmp(&b.0));
-            want.truncate(SORT_JOBS_PER_FRAME);
+        if want.len() > max_jobs {
+            want.select_nth_unstable_by(max_jobs, |a, b| a.0.total_cmp(&b.0));
+            want.truncate(max_jobs);
         }
         crate::frame_log::count("#tsort_jobs", want.len() as u64);
         for &(_, key) in &want {
@@ -1422,8 +1435,18 @@ impl WorldRenderer {
         }
         // (CULL-FARM: a section remeshed with the same faces and the same opaque list answers `masks` as before: the verdicts that read it stand)
         let has_list = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
+        // (MEM-LEAK: a section that is gone keeps no version: the absent entry reads as 0, a number no list ever has, so a verdict that read it with
+        // another version still fails its check; a section that comes back gets a new epoch. Without this the map, and the worker's mirror of it,
+        // gained an entry for every section ever unloaded)
+        let present = self.sections.contains_key(&key);
         if had_list != has_list || old_masks.as_deref() != self.occ.get(&key).map(|b| &**b) {
-            self.sec_ver.insert(key, next_mask_epoch());
+            if present {
+                self.sec_ver.insert(key, next_mask_epoch());
+            } else {
+                self.sec_ver.remove(&key);
+            }
+            self.mirror_section(key);
+        } else if !present && self.sec_ver.remove(&key).is_some() {
             self.mirror_section(key);
         }
         // (the slot that holds this section now, if the window holds its column)
@@ -2735,6 +2758,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sort_jobs_per_frame_follow_the_frame_length() {
+        // a fast frame keeps the 96; a slow one gets more so the jobs per second hold up
+        assert_eq!(sort_jobs_for(1.25), SORT_JOBS_PER_FRAME);
+        assert_eq!(sort_jobs_for(0.0), SORT_JOBS_PER_FRAME);
+        assert_eq!(sort_jobs_for(f64::NAN), SORT_JOBS_PER_FRAME);
+        let per_s = |fps: f64| sort_jobs_for(1000.0 / fps) as f64 * fps;
+        assert!(per_s(60.0) > 96.0 * 60.0 * 2.0 && per_s(30.0) >= 8.0 * 96.0 * 30.0 - 1.0);
+        // a stall does not hand the worker an unbounded batch
+        assert_eq!(sort_jobs_for(5000.0), 8 * SORT_JOBS_PER_FRAME);
+    }
+
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
     /// has the same shape without the cap: `2 N + 1` columns.
     #[test]
@@ -3370,6 +3405,27 @@ mod tests {
         let r = headless(0);
         assert!(!r.wants_view());
         assert!(r.preparer().is_none());
+    }
+
+    /// MEM-LEAK: a section that is unloaded leaves no version behind (the map used to gain an entry per section ever unloaded).
+    #[test]
+    fn an_unloaded_section_keeps_no_version() {
+        use crate::occlusion::Source;
+        let mut r = headless(0);
+        for i in 0..1000 {
+            // (a section with an opaque list, and one with only a translucent list: both had a version)
+            r.sections.insert((i, 1, 5), SectionHandle([if i % 2 == 0 { 3 } else { 0 }, 4]));
+            r.sec_ver.insert((i, 1, 5), next_mask_epoch());
+        }
+        assert_eq!(r.sec_ver.len(), 1000);
+        for i in 0..1000 {
+            r.replace((i, 1, 5), None);
+        }
+        assert!(r.sec_ver.is_empty(), "{} versions left", r.sec_ver.len());
+        assert_eq!(r.section_version((3, 1, 5)), Some(0), "the version of a section that is not there reads 0");
+        // a section that was never there costs nothing either
+        r.replace((77, 1, 5), None);
+        assert!(r.sec_ver.is_empty());
     }
 
     #[test]
@@ -4117,7 +4173,8 @@ mod tests {
         let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
         let mut full = flat.world.chunk_map().clone();
         full.retain(|k, _| (k.0 - spawn.0).abs() <= 1 && (k.1 - spawn.1).abs() <= 1);
-        let ids = [200, 201, 202, 203, 204, 205, 232, 233];
+        // (206..218: VOX WP-B's workstations, the kiln's cauldron model included)
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 206, 207, 208, 209, 210, 211, 212, 214, 215, 217, 218];
         // (x, y, z) in the chunk: the middle, the corners of the chunk, the top and the bottom cell of a section
         let spots = [(8, 5, 8), (0, 5, 0), (15, 5, 15), (15, 15, 0), (8, 16, 8), (0, 31, 15)];
         for neighbours in [true, false] {
@@ -4166,7 +4223,7 @@ mod tests {
         let mut full = flat.world.chunk_map().clone();
         let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
         let mut rng = Lcg(0x5eed_0200);
-        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 1, 20, 9, 5];
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 207, 208, 209, 1, 20, 9, 5];
         let mut keys: Vec<(i32, i32)> = full.keys().copied().filter(|&(x, z)| (x - spawn.0).abs() <= 1 && (z - spawn.1).abs() <= 1).collect();
         keys.sort_unstable();
         for k in &keys {

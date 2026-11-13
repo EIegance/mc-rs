@@ -202,6 +202,7 @@ impl Net {
     /// The Disc Lathe's use (`BlockUse::OpenDiscLathe`): `OpenInventoryMenu` (type 14, "Disc Lathe", 2 slots), the menu (its slots live in the menu itself), its
     /// listener.
     pub fn open_disc_lathe(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;

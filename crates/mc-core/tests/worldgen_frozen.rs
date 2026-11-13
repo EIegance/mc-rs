@@ -29,6 +29,8 @@ const SEEDS: [i64; 3] = [12345, 7, 42];
 /// The chunk area: 6 x 6 chunks around the origin.
 const AREA: std::ops::RangeInclusive<i32> = -3..=2;
 const DATA_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/worldgen_frozen.txt");
+/// The same file compiled in: a cross-built test binary (the Windows exe of the cross-platform determinism check) has no checkout to read.
+const DATA: &str = include_str!("data/worldgen_frozen.txt");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -312,10 +314,7 @@ fn deep_rows_are_deterministic_and_distinct() {
 fn frozen_output_of_the_current_engine_is_unchanged() {
     let got = current_hashes();
     let path = std::path::Path::new(DATA_FILE);
-    let mut rows: Vec<Row> = match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
-        Err(_) => Vec::new(),
-    };
+    let mut rows: Vec<Row> = if std::env::var_os("WORLDGEN_BLESS").is_some() { std::fs::read_to_string(path).map(|t| parse(&t)).unwrap_or_default() } else { parse(DATA) };
 
     if std::env::var_os("WORLDGEN_BLESS").is_some() {
         for (preset, seed, hash) in &got {
@@ -354,9 +353,38 @@ fn frozen_output_of_the_current_engine_is_unchanged() {
 /// The golden file's rows parse, and the presets it names are the registry's (a preset without rows fails the test above).
 #[test]
 fn frozen_file_parses_and_is_sorted() {
-    let text = std::fs::read_to_string(DATA_FILE).expect("worldgen_frozen.txt");
-    let rows = parse(&text);
+    let text = DATA;
+    let rows = parse(text);
     assert!(!rows.is_empty());
     // (a checkout with CRLF line endings is the same file)
     assert_eq!(render(&rows), text.replace("\r\n", "\n"), "worldgen_frozen.txt is not in canonical form (rewrite it with WORLDGEN_BLESS=1)");
+}
+
+/// Report for a version bump (run with `DET_DIFF=1`): every row of this engine version against the same row of the previous one,
+/// `SAME` or `DIFF`, and the totals. The terrain a bump moves is the `DIFF` rows.
+#[test]
+fn diff_against_the_previous_engine() {
+    if std::env::var_os("DET_DIFF").is_none() {
+        return; // a report, not a check: `remote.py test --env DET_DIFF=1 -k diff_against_the_previous_engine`
+    }
+    let rows = parse(DATA);
+    let got = current_hashes();
+    let (mut same, mut diff, mut none) = (0, 0, 0);
+    for (preset, seed, hash) in &got {
+        match rows.iter().find(|r| r.engine + 1 == ENGINE_VERSION && r.preset == *preset && r.seed == *seed) {
+            Some(r) if r.hash == *hash => {
+                same += 1;
+                eprintln!("SAME {preset} {seed} {hash}");
+            }
+            Some(r) => {
+                diff += 1;
+                eprintln!("DIFF {preset} {seed} {} -> {hash}", r.hash);
+            }
+            None => {
+                none += 1;
+                eprintln!("NEW  {preset} {seed} {hash}");
+            }
+        }
+    }
+    eprintln!("engine v{} vs v{}: {same} same, {diff} different, {none} new of {}", ENGINE_VERSION - 1, ENGINE_VERSION, got.len());
 }

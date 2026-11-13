@@ -24,6 +24,8 @@ pub struct SharedStatics {
     shuffle_random: JavaRandom,
     live_seed: Option<i64>,
     scoreboard: crate::scoreboard::Scoreboard,
+    /// `LeavesBlock.decayRegion`'s centre cell: the one static array of the one `Block.LEAVES`, whatever world ticks.
+    decay_center: i32,
 }
 
 impl World {
@@ -50,6 +52,7 @@ impl World {
             shuffle_random: self.shuffle_random.clone(),
             live_seed: self.live_seed,
             scoreboard: self.scoreboard.clone(),
+            decay_center: self.decay_center,
         }
     }
 
@@ -69,6 +72,7 @@ impl World {
         self.shuffle_random = s.shuffle_random;
         self.live_seed = s.live_seed;
         self.scoreboard = s.scoreboard;
+        self.decay_center = s.decay_center;
     }
 
     /// `dimension.getMinSpawnY()`: 50 in the End, else 4 in a superflat world (the level data is shared) and 64.
@@ -92,9 +96,10 @@ impl World {
         w.dimension = -1;
         w.generator_flat = overworld.generator_flat;
         w.yeets_water = true;
-        let structures = overworld.source.as_ref().is_none_or(|s| s.place_structures);
         let mut source = ChunkSource::new_nether(seed);
-        source.place_structures = structures;
+        // (`NetherChunkGenerator` ignores `mapFeaturesEnabled`: its fortress places even with "Generate Structures" off. Only a
+        // Beta region world, an extension with no nether fortress, switches it off.)
+        source.place_structures = overworld.source.as_ref().is_none_or(|s| s.beta.is_none());
         w.source = Some(Box::new(source));
         w.random.set_seed(random_seed);
         w.portal_forcer = super::portal::PortalForcer::new(seed);
@@ -118,8 +123,8 @@ impl World {
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());
-        // (the weather stays clear: vanilla makes the Nether at start-up, taking the overworld's rain at that moment)
-        w.init_weather_and_darkness();
+        // (vanilla makes the Nether at start-up: `World.initWeather` reads the overworld's data, which a `DerivedWorldData` shares)
+        w.init_weather_from(overworld);
         w
     }
 
@@ -154,8 +159,22 @@ impl World {
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());
-        w.init_weather_and_darkness();
+        w.init_weather_from(overworld);
         w
+    }
+
+    /// `World.initWeather` of a dimension made at start-up: its `DerivedWorldData` answers `isRaining()` / `isThundering()` with the
+    /// overworld's, so a server started while it rains has `rain = 1` (and `thunder = 1`) here for the whole run (`tickWeather` does
+    /// nothing without sky: the gradients never change). The data's own flags stay clear (nothing here reads them).
+    fn init_weather_from(&mut self, overworld: &World) {
+        // (the extension `dry-nether-end`: the clear Nether and End this port had before; off is vanilla)
+        if !overworld.dry_nether_end {
+            self.weather.raining = overworld.weather.raining;
+            self.weather.thundering = overworld.weather.thundering;
+        }
+        self.init_weather_and_darkness();
+        self.weather.raining = false;
+        self.weather.thundering = false;
     }
 
     /// `World.addEntity(player)` for a player that arrives from another dimension (the same entity: its network id and
@@ -612,6 +631,26 @@ mod tests {
 
     fn item() -> Entity {
         Entity::Item(ItemEntity::new(0.5, 64.0, 0.5, ItemStack::new(1, 1, 0)))
+    }
+
+    /// A server started while it rains: the Nether and the End made at start-up take the overworld's rain and thunder (vanilla, extension
+    /// `dry-nether-end` off) or stay dry (extension on); a clear overworld leaves both clear either way.
+    #[test]
+    fn the_nether_and_end_take_the_start_up_rain_unless_the_extension_keeps_them_dry() {
+        for (dry, raining, thundering) in [(false, true, true), (false, true, false), (true, true, true), (false, false, false), (true, false, false)] {
+            let mut w = World::new(false);
+            w.weather.raining = raining;
+            w.weather.thundering = thundering;
+            w.init_weather_and_darkness();
+            w.dry_nether_end = dry;
+            let nether = World::new_nether_of(&w, 3, 5);
+            let end = World::new_end_of(&w, 3, 5);
+            for (name, d) in [("nether", &nether), ("end", &end)] {
+                assert_eq!(d.is_raining(), raining && !dry, "{name}: dry {dry}, raining {raining}");
+                assert_eq!(d.weather.rain, if raining && !dry { 1.0 } else { 0.0 }, "{name} rain gradient");
+                assert_eq!(d.weather.thunder, if raining && thundering && !dry { 1.0 } else { 0.0 }, "{name} thunder gradient");
+            }
+        }
     }
 
     /// `Entity.changeDimension(1)` of an end portal block: the End from the overworld and the Nether, the overworld from the End;

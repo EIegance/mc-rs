@@ -94,7 +94,7 @@ impl World {
     /// looks at (liquids count) when the block above it is air; the stack loses one outside creative mode. True when the stack changed
     /// (the caller sends the menu again).
     pub fn player_use_lily_pad(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held lily pad");
         let old_size = stack.size;
         if let Some(h) = self.player_use_target(p, true).filter(|h| self.can_modify(h.x, h.z)) {
@@ -120,7 +120,7 @@ impl World {
     /// source of water or lava it looks at, a filled one places its liquid against the face looked at. True when the
     /// stack changed (a new stack, another size): the caller sends the menu again.
     pub fn player_use_bucket(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held bucket");
         let liquid = match stack.id {
             325 => 0,
@@ -278,7 +278,7 @@ impl World {
     /// `TntBlock.use`: with flint and steel in hand the block is primed and removed and the item wears by one.
     /// False when the player holds anything else (`Block.use`).
     pub(super) fn tnt_use(&mut self, x: i32, y: i32, z: i32, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 259) {
             self.light_tnt_block_by(x, y, z, Some(p.base.id));
             self.take_damage_and_break(p, sel, 1);

@@ -15,6 +15,7 @@
 //! What stays on the tick thread, in vanilla order: the structure scans (they reseed `World.random`), `load_order` /
 //! `cascades`, inserting the chunk, population. `World::load_chunk` takes a ready result or computes inline; nothing
 //! observable depends on which.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use super::pool::Pool;
 use crate::gen_config::GenConfig;

@@ -342,7 +342,7 @@ impl Net {
             Ok(p) => p,
             Err(_) => {
                 // InvalidNumberException: the argument is a command name, whose usage is shown
-                return match self.registry().get(&args[0]) {
+                return match self.find_command(&args[0]) {
                     Some(d) => Err(CmdErr::usage(d.usage)),
                     None => Err(CmdErr::cmd("commands.generic.notFound", Vec::new())),
                 };

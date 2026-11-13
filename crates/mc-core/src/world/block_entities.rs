@@ -225,11 +225,12 @@ impl World {
         }
         // FurnaceBlock.onRemoved with ignoreBlockRemoval set (a lit-state swap) drops nothing
         let skip_drops = (old == 61 || old == 62) && self.ignore_furnace_removal;
-        if !skip_drops && matches!(old, CHEST | 146 | DISPENSER | 158 | 61 | 62 | 154 | 117) {
+        if !skip_drops && matches!(old, CHEST | 146 | 207 | DISPENSER | 158 | 61 | 62 | 154 | 117) {
             // the stored stacks of the block entity there, when one is (vanilla: `getBlockEntity` then `instanceof`)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
-                Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.inventory.clone()),
+                // (207: the VOX barrel's contents scatter as a chest's do)
+                Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 || old == 207 => Some(c.inventory.clone()),
                 Some(BlockEntity::Dispenser(d)) if old == DISPENSER => Some(d.inventory.clone()),
                 Some(BlockEntity::Dropper(d)) if old == 158 => Some(d.inventory.clone()),
                 Some(BlockEntity::Furnace(f)) if old == 61 || old == 62 => Some(f.inventory.clone()),

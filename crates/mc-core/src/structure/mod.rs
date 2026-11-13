@@ -1,6 +1,7 @@
 //! Structures (`net.minecraft.world.gen.structure`), bug-for-bug: `StructureBox`, `StructurePiece` helpers,
 //! `StructureStart`, `StructureFeature` (the per-type start map, created during `getChunk`, placed during
 //! population), and the piece types (`mineshaft`, ...). Piece and start NBT as `StructureManager` writes it.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 // Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -859,6 +860,9 @@ pub struct StructureFeature {
     custom_structs: Option<std::sync::Arc<custom::CustomStructures>>,
     /// ST-4: the standalone structure the start being made is for.
     pending_custom: Option<std::sync::Arc<custom::PreparedStructure>>,
+    /// The starts (indices into `starts`) whose `postProcess` is running right now: their pieces are taken out for it (a chunk
+    /// generated in the middle - the vanilla cascade - scans this feature again meanwhile, as in Java it iterates the same map).
+    placing: Vec<usize>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -961,6 +965,7 @@ impl StructureFeature {
             blend: None,
             custom_structs: None,
             pending_custom: None,
+            placing: Vec::new(),
         }
     }
 
@@ -1329,16 +1334,45 @@ impl StructureFeature {
 
     /// `StructureFeature.place(world, random, chunkX, chunkZ)` (population): every valid start whose bounds meet
     /// the 16x16 columns from (chunkX * 16 + 8, chunkZ * 16 + 8) post-processes them; true if any did.
-    pub fn place_in_chunk(&mut self, world: &mut World, random: &JavaRandom, chunk_x: i32, chunk_z: i32) -> bool {
+    ///
+    /// The feature stays in the world while its starts place (vanilla's `for (var9 : structures.values())`): a chunk the placing reads
+    /// or fills generates, and its `getChunk` scan reaches this feature again. As in Java, such a scan that makes a NEW start modifies
+    /// the map under the running iterator: the next `next()` throws `ConcurrentModificationException` (a crash in the original too),
+    /// unless the iteration was at its last start.
+    pub fn place_in_chunk(world: &mut World, feature: usize, random: &JavaRandom, chunk_x: i32, chunk_z: i32) -> bool {
+        fn this(world: &mut World, feature: usize) -> &mut StructureFeature {
+            world.source.as_mut().expect("the chunk source").structures[feature].as_mut().expect("the structure feature")
+        }
         let x = (chunk_x << 4) + 8;
         let z = (chunk_z << 4) + 8;
         let mut any = false;
-        for i in self.in_map_order() {
-            let s = &mut self.starts[i];
+        let order = this(world, feature).in_map_order();
+        // (`modCount` as the iterator saw it: only a put changes it here, and a start is never put twice)
+        let expected = this(world, feature).starts.len();
+        for (k, i) in order.into_iter().enumerate() {
+            let f = this(world, feature);
+            if k > 0 && f.starts.len() != expected {
+                panic!("ConcurrentModificationException: a structure start was made while the feature placed its starts (the original crashes here too)");
+            }
+            let s = &f.starts[i];
             if s.is_valid() && s.bounds.intersects_xz(x, z, x + 15, z + 15) {
-                s.post_process(world, random, &StructureBox::columns(x, z, x + 15, z + 15));
+                if f.placing.contains(&i) {
+                    // (java re-enters `postProcess` of the same start from the nested chunk's population)
+                    panic!("post-processing a structure start again while it is being post-processed (nested population) is not ported");
+                }
+                let hollow = StructureStart { kind: s.kind, chunk_x: s.chunk_x, chunk_z: s.chunk_z, pieces: Vec::new(), bounds: s.bounds, valid: s.valid };
+                let mut start = std::mem::replace(&mut f.starts[i], hollow);
+                f.placing.push(i);
+                #[cfg(test)]
+                if let Some((nx, nz)) = nested_tests::NESTED.with(|c| c.take()) {
+                    world.load_chunk(nx, nz);
+                }
+                start.post_process(world, random, &StructureBox::columns(x, z, x + 15, z + 15));
                 any = true;
-                self.save_structure(i);
+                let f = this(world, feature);
+                f.placing.retain(|&p| p != i);
+                f.starts[i] = start;
+                f.save_structure(i);
             }
         }
         any
@@ -1421,3 +1455,5 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
 
 #[cfg(test)]
 mod f4_tests;
+#[cfg(test)]
+mod nested_tests;

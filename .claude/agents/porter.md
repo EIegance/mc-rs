@@ -24,20 +24,20 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 
 ## Commands (bash: run `. tools/env.sh` first for cargo; Python always `python -I`)
 - capture: `python -I tools/scripts/oracle.py -j 8 <suite>` (prints `deterministic` per suite)
-- your test: `python -I tools/scripts/testpar.py --profile release -k <oracle_x>`
+- your test: `python -I tools/scripts/remote.py test --summary -- --profile release -k <oracle_x>` (VM, `--vm auto`)
 - BEFORE YOU REPORT (required, replaces a separate regression run and clippy run): `python -I tools/scripts/preland.py`
-  (runs on the Oracle VM; commit first or not, it checks the work as it is). It runs clippy for every feature set the land uses
+  (runs on a VM, `--vm auto`; commit first or not, it checks the work as it is). It runs clippy for every feature set the land uses
   (default, perf-layer + client/vulkan, `--all-targets`), the tests of the crates you touched AND their dependents (both
   profiles, like the land) and of any crate that reads a file you changed (e.g. client/testdata -> launcher), the
   tools/scripts/test_*.py of scripts you changed, and the not-ported check. Its last line must be `PRELAND OK ...`; a
   `PRELAND FAILED: <reasons>` is yours to fix (6 lands failed on exactly this kind of trivia, ~1 h each). `--dry-run`
   shows the plan; `--quick` = release profile only (iterating; the final run is the full one). Put the OK line in the report.
-- NEVER run mutation tests on the PC, not even an ad-hoc scratch script that sed-patches and reruns a test: only
-  `remote.py mutate ... --vm oracle` (Oracle is the only VM). `mutate.py` refuses to run on Windows.
-- HEAVY JOBS RUN ON THE ORACLE VM (the `remote.py` default; AWS was shut down 2026-10-28), not the user's PC (user, 2026-10-15): captures `python -I tools/scripts/remote.py capture
-  <suite...> --vm oracle -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --summary -- --profile
-  release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm oracle`. Local:
-  editing, `cargo check`, one clippy at the end, GPU screenshot tests (`screens.py`). Never start CPU load generators locally.
+- Never run cargo, tests, captures or mutation tests on the user's PC (user 2026-10-28). Everything heavy goes through `remote.py`
+  with `--vm auto` (never name a VM; the default picks the least loaded one): captures `python -I tools/scripts/remote.py capture
+  <suite...> -j 8` (the goldens stay on the VM), tests `remote.py test --summary -- --profile release -k <oracle_x>` (runs your
+  uncommitted worktree state), mutation runs `remote.py mutate ... --vm oracle -n 1` (the one place a VM is named; `mutate.py`
+  refuses to run on Windows, and an ad-hoc sed-patch-and-rerun script counts as a mutation run). The PC is for editing and GPU
+  screenshot tests (`screens.py`) only. Never start CPU load generators locally.
 - big edits: write a Python edit script with the Write tool and run it (heredocs with backslashes or quotes break).
 
 ## Porting rules (learned the hard way)
@@ -55,8 +55,9 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 
 ## In a worktree (when the brief says so)
 First `python -I tools/scripts/worktree.py link` (goldens, game files, reference, toolchains), then
-`git merge --ff-only main` (your branch may start at the last pushed commit; local `main` has the newest work).
-Commit there when identical (one conventional commit ending `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
+`git reset --hard origin/main` (a fresh worktree has nothing to lose; never take commits from local main, which may hold an
+in-flight land) [then `git merge <branch>` when the brief names an unlanded base].
+Commit there when identical (one conventional commit with the Co-Authored-By trailer you were given);
 the coordinator merges. In the main checkout: do not commit.
 
 ## Token and time discipline (the coordinator pays for every token you read and every time you stop)
@@ -81,12 +82,11 @@ the coordinator merges. In the main checkout: do not commit.
 - `rm -rf` / `Remove-Item -Recurse` only on an explicit path that contains your own agent id (`*agent-<your id>*`) or a
   scratch dir you created this session; never on a glob or parent such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root (2026-10-25 an agent emptied `U:/mcwt/`, the coordinator's logs and land lock).
-- Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy` (`--vm auto`: the least loaded VM, never name one; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
+- Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy --summary` (`--vm auto`; verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
-- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): test and clippy pick the least loaded VM themselves (`--vm auto`, never name one; disk gates: a new target dir needs 75 GB free, and `preland.py` deletes your target dirs on the VM when it ends unless `--keep`); mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
-  tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on the VM you used (oracle):
-  `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
-  Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
+- VM disk: test and clippy pick the least loaded VM themselves (`--vm auto`; disk gates: a new target dir needs 75 GB free, and
+  `preland.py` deletes your target dirs on the VM when it ends unless `--keep`). As your LAST step before reporting run
+  `python -I tools/scripts/remote.py clean-agent`. Several agents share the PC GPU: keep your processes / ports / dirs separate.
 
 - Windows: never start a game client window (Rust `mc-client`, the original Java client) except through `tools/scripts/bgproc.py` (`popen_background` / `run_background`) or the test harness (screens.py, check_*.py): no focus, no cursor grab on the user's PC. The Rust client is a background test window unless started with `--user`; never pass `--user`.
 

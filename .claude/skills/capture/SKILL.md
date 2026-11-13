@@ -6,8 +6,10 @@ description: Record oracle golden data from Mojang's original 1.6.4 jars for one
 # Capturing goldens
 
 ```bash
-python -I tools/scripts/oracle.py -j 8 worldbreed worldattack
+python -I tools/scripts/remote.py capture worldbreed worldattack -j 8     # on a VM; never oracle.py -j 8 on the PC
 ```
+Parity lane only. The goldens stay on the VM (a worktree's land in an overlay that `land.py` promotes); `oracle.py` is what runs
+there. 8 JVMs x 2 GB must never run on the user's PC.
 - World suites (`WORLDS` in `tools/scripts/oracle.py`) run as separate JVMs (2 GB heap each), each twice for the
   determinism check, `-j` at a time (default 6). The probe sources are recompiled first.
 - New player-scenario suite: `oracle/java/server-src/oracle/Scenario<Name>.java` (variant `<name>`, extends

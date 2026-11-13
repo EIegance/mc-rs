@@ -204,12 +204,36 @@ impl Registry {
         self.by_name.keys().map(|k| k.to_string_lossy()).collect()
     }
 
+    /// The 1.6.4 commands only (an extension command is [`Net::find_command`]'s, and only while its extension is on).
     pub fn get(&self, name: &str) -> Option<&'static CmdDef> {
-        self.by_name.get(&JString::from(name)).map(|&i| &COMMANDS[i]).or_else(|| EXTENSION_COMMANDS.iter().find(|c| c.name == name))
+        self.by_name.get(&JString::from(name)).map(|&i| &COMMANDS[i])
     }
 }
 
 impl Net {
+    /// Whether the extension that owns the extension command `name` is on (an off extension's command does not exist: `CommandRegistry.run` answers
+    /// `commands.generic.notFound`, `/help` and tab completion do not know it).
+    pub(crate) fn extension_command_on(&self, name: &str) -> bool {
+        match name {
+            // (`/setworldspawn` is one of the modern commands, from 1.7 on)
+            "setworldspawn" | "locate" | "setblock" | "fill" | "clone" => self.modern_commands,
+            // (the modern `/summon <entity>`, or the content packs' `/summon <pack:name>`)
+            "summon" => self.modern_commands || self.content_packs,
+            "mobdifficulty" => self.dmd_config.is_some(),
+            "art" => self.art.enabled(),
+            "worldgen" => self.worldgen_dir.is_some(),
+            _ => false,
+        }
+    }
+
+    /// `commandsByName.get(name)`: a 1.6.4 command, or an extension command whose extension is on.
+    pub(crate) fn find_command(&mut self, name: &str) -> Option<&'static CmdDef> {
+        if let Some(d) = self.registry().get(name) {
+            return Some(d);
+        }
+        EXTENSION_COMMANDS.iter().find(|c| c.name == name).filter(|c| self.extension_command_on(c.name))
+    }
+
     pub(crate) fn registry(&mut self) -> &Registry {
         let dedicated = self.dedicated;
         self.registry.get_or_insert_with(|| Box::new(Registry::new(dedicated)))
@@ -406,7 +430,7 @@ impl Net {
         let parts = jv::split_space(line);
         let name = parts[0].clone();
         let mut args: Vec<String> = parts[1..].to_vec();
-        let def = self.registry().get(&name).filter(|d| self.modern_commands || !modern::MODERN_ONLY.contains(&d.name));
+        let def = self.find_command(&name);
         // COMMANDS (`modern_commands`): `/effect give|clear <target> ...` is the vanilla form with the word dropped
         if self.modern_commands && name == "effect" && args.len() >= 2 && args[0] == "give" {
             args.remove(0);
@@ -431,7 +455,8 @@ impl Net {
                 return Ok(());
             }
             if let Some(si) = sel_index {
-                let targets = self.select(world, src, &args[si]).unwrap_or_default();
+                // (`null` (`@f`) is a NullPointerException in the `for` loop)
+                let Some(targets) = self.select(world, src, &args[si])? else { return Err(CmdErr::throwable("NullPointerException")) };
                 let original = args[si].clone();
                 for t in targets {
                     // (the player's name: a player removed by an earlier run is not there any more)
@@ -637,7 +662,7 @@ impl Net {
 
     /// `parsePlayer(source, s)`: a selector that picks one player, else a name.
     pub(crate) fn parse_player(&mut self, world: &mut World, src: &Source, s: &str) -> R<usize> {
-        if let Some(v) = self.select(world, src, s) {
+        if let Some(v) = self.select(world, src, s)? {
             if v.len() == 1 {
                 return Ok(v[0]);
             }
@@ -655,7 +680,7 @@ impl Net {
             }
             let mut s = a.clone();
             if selectors {
-                match self.selection_as_text(world, src, &s) {
+                match self.selection_as_text(world, src, &s)? {
                     Some(t) => s = t,
                     None if selector::is_valid(&s) => return Err(CmdErr::no_player()),
                     None => {}
@@ -722,7 +747,7 @@ impl Net {
             }
             return Some(out);
         }
-        let d = self.registry().get(&first)?;
+        let d = self.find_command(&first)?;
         self.command_args_suggestions(world, src, d.name, &pieces[1..])
     }
 

@@ -100,7 +100,7 @@ impl World {
         a.map(|mut a| {
             if a.player {
                 if let Some(Entity::Player(sp)) = self.entity_or_ghost(a.id) {
-                    a.looting = super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21);
+                    a.looting = super::monsters::ench_level(sp.inventory.items[sp.held_idx()].as_ref(), 21);
                 }
             }
             a
@@ -331,6 +331,14 @@ impl World {
         self.living_check_water(e, l);
     }
 
+    /// [`World::living_check_water_pub`] for a player of this world: `PlayerEntity.hasLiquidCollision()` is `!abilities.flying`, so the
+    /// flow of the water does not push a flying player.
+    pub(super) fn player_check_water(&mut self, p: &mut crate::entity::PlayerEntity) {
+        let before = std::mem::replace(&mut self.liquid_push_off, p.abilities.flying);
+        self.living_check_water(&mut p.base, &mut p.living);
+        self.liquid_push_off = before;
+    }
+
     fn living_check_water(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let sends_sounds = l.sends_sounds;
         self.check_water_collisions(e, &mut l.in_water, &l.random, sends_sounds);
@@ -537,8 +545,10 @@ impl World {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
             // (`attacker != null && !(attacker instanceof PlayerEntity) && !(attacker instanceof ArrowEntity)`)
+            // (a shooterless arrow is its own attacker, an ArrowEntity: no halving; a shooterless fireball (a dispenser's fire charge)
+            // is its own attacker too and is none of the excluded classes: it halves)
             if let Some(a) = attacker {
-                if !a.player && a.living {
+                if !a.player && (a.living || !matches!(w.entity_or_ghost(a.id), Some(Entity::Arrow(_)))) {
                     amount = (amount + 1.0f32) / 2.0f32;
                 }
             }
@@ -746,6 +756,9 @@ impl World {
             if !a.player && a.living {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
+                if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
+                    self.vox_guard_kill(a.id);
+                }
             }
         }
         l.dead = true;
@@ -985,7 +998,7 @@ impl World {
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
         if rest != 0.0 {
             let h = l.health;
-            l.set_health((h - rest).clamp(0.0, l.max_health));
+            l.set_health(crate::math_helper::clamp_f(h - rest, 0.0, l.max_health));
             // getDamageTracker().recordDamage(source, health, damage)
             l.record_damage(ticks, attacker.map(|a| (a.id, a.player)), rest);
             l.absorption = (l.absorption - rest).max(0.0);
@@ -1041,6 +1054,12 @@ impl World {
                 }
             }
             e.removed = true;
+            if !mob_xp && self.log_changes && !self.is_multiplayer {
+                // a server's player: `PlayerEntity.remove()` closes the menus (their drops draw from the player's Random) BEFORE the puffs'
+                // draws: the server does that in between (`player_finish_removal`)
+                self.pending_player_puffs = Some((e.id, (e.x, e.y, e.z), e.width, e.height));
+                return;
+            }
             // the 20 `explode` puffs of the body going (a client shows them: the sandbox's own world, a server's client)
             let puffs = super::client_ticks::death_puffs((e.x, e.y, e.z), e.width, e.height, &l.random);
             if self.log_client_particles || self.is_multiplayer {
@@ -3418,6 +3437,11 @@ impl World {
         }
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
+        if ax.kind == MobKind::Villager && self.vox.is_some() {
+            // VOX: the schedule goal joins the villager's goals
+            self.vox_ensure_goal(g);
+            self.vox_ensure_guard(g, ts, ax);
+        }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
         let leaping = match ax.dmd.as_mut() {
@@ -3608,7 +3632,9 @@ impl World {
                 Goal::HorseBond { .. } => self.horse_bond_tick(e, l),
                 Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
                     let t = target.expect("active with a target");
-                    let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that was never in the world");
+                    // (a target of the world the mob was just carried out of through a portal: that tick shoots at nothing, the copy of the mob
+                    // that stays has no target)
+                    let Some((tx, ty, tz, eye, min_y, _)) = self.target_body(t) else { continue };
                     let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
                     let d = dx * dx + dy * dy + dz * dz;
                     let sees = self.mob_can_see_cached(e, l, t);
@@ -4100,6 +4126,7 @@ impl World {
             | Goal::MoveTowardsTarget { .. }
             | Goal::IronGolemLook { .. }
             | Goal::FormCaravan { .. }
+            | Goal::VoxSchedule { .. }
             | Goal::LookAtEntity { .. } => self.vil_goal_can_start(e, l, nav, goal, ax),
             Goal::AvoidSunlight => self.ambient_darkness < 4,
             // EscapeSunlightGoal: sunny, burning, under the open sky; a shaded spot the mob favours (10 tries)

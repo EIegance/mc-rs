@@ -202,11 +202,13 @@ An existing world can be upgraded to the deep and tall form once, from a command
 | Key | Default | What it does | Cost |
 |---|---|---|---|
 | `breakable-bedrock` | true | TNT and TNT minecarts can break bedrock (ten blasts beside a block). Numbers in `bedrock-tnt.properties`. | None. |
+| `announce-sleep` | true | Adds the `announceSleep` game rule: the chat tells who got into a bed and how many players are asleep. Off is vanilla: no rule, no lines. | None. |
 | `spectator-mode` | true | Adds game mode 3, Spectator (`/gamemode spectator`). | None. |
 | `modern-commands` | true | Adds `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` for any mob, and names instead of numbers in `/give`, `/effect`, `/enchant`. | None. |
 | `modern-trapdoors` | false in the server's code when the key is absent; the settings table says on (check) | Trapdoors place on floors and ceilings and need no support. | None. |
 | `content-packs` | true | The world loads packs from its content folder and sends them to joining players. | A little at join. |
 | `fix-traveller-position` | true | Players who come through a portal show at their real place to others, not misplaced for about 40 seconds. | None. |
+| `dry-nether-end` | true | The Nether and the End stay dry when the server is started while it rains; false is vanilla (they rain until the server stops, and tell a visitor so). | None. |
 | `server-relight` | false | The server repairs stale light vanilla leaves behind and resends it. It also changes spawning, grass and snow where the light was wrong. | Some CPU while it works. |
 | `stats-survival-only` | true | Statistics count only in survival and hardcore. | None. |
 | `announce-achievements` | false | The chat tells everybody when someone earns an achievement for the first time. | None. |

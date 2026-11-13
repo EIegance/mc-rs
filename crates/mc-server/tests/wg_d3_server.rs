@@ -27,6 +27,7 @@ fn open(dir: &Path, bounds: Option<WorldBounds>) -> Host {
         worldgen: bounds.map(|_| "vanilla".to_string()),
         worldgen_bounds: bounds,
         content_packs: false,
+        modern_commands: true, // (`/setworldspawn` is an extension command now)
         ..HostConfig::integrated(dir.join("world"), "wgd3", 0, 0, dir.to_path_buf())
     };
     let mut host = Host::open(cfg, |_, _| {}).expect("the world opens");

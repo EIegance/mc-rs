@@ -1,0 +1,15 @@
+# PARITY-CLIENT 2: the survival inventory with the mouse over a firework rocket (hotbar slot 3: flight 2, one star-shaped explosion in green with a trail):
+# the tooltip shows the flight duration and the explosion's lines indented
+world=ents_survival
+seed=1
+time=18000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+inventory=195:187
+invitems=3:401:1:0
+invfw=3:2:2:3887386::1:0

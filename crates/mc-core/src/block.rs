@@ -140,6 +140,15 @@ macro_rules! id_bits {
             }
             i += 1;
         }
+        // (the VOX workstations, `bp_ext::vox_blocks`: always answered too)
+        let mut i = 0;
+        while i < crate::bp_ext::vox_blocks::ROWS.len() {
+            if crate::bp_ext::vox_blocks::ROWS[i].$field {
+                let id = crate::bp_ext::vox_blocks::ROWS[i].id as usize;
+                m[id >> 6] |= 1u64 << (id & 63);
+            }
+            i += 1;
+        }
         // (CUSTOM-ART's blocks, `custom_art`: always answered, whatever the switch)
         let mut i = 0;
         while i < crate::custom_art::ROWS.len() {
@@ -167,6 +176,13 @@ macro_rules! id_bytes {
             let v = crate::bp_ext::blocks::ROWS[i].$field;
             assert!(v >= 0 && v <= 255);
             t[crate::bp_ext::blocks::ROWS[i].id as usize] = v as u8;
+            i += 1;
+        }
+        let mut i = 0;
+        while i < crate::bp_ext::vox_blocks::ROWS.len() {
+            let v = crate::bp_ext::vox_blocks::ROWS[i].$field;
+            assert!(v >= 0 && v <= 255);
+            t[crate::bp_ext::vox_blocks::ROWS[i].id as usize] = v as u8;
             i += 1;
         }
         let mut i = 0;

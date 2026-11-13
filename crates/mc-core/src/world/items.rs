@@ -291,7 +291,8 @@ impl World {
             }
             false
         });
-        if length(v) > 0.0 {
+        // (`flow.length() > 0.0 && entity.hasLiquidCollision()`)
+        if length(v) > 0.0 && !self.liquid_push_off {
             let n = normalize(v);
             self.vec3_pool.create_n(1);
             let s = 0.014;

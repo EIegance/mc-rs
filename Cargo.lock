@@ -1867,6 +1867,7 @@ dependencies = [
 name = "mc-jvm"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "mc-golden",
 ]
 
@@ -1948,6 +1949,7 @@ dependencies = [
 name = "mc-worldgen-config"
 version = "0.1.0"
 dependencies = [
+ "mc-jvm",
  "serde",
  "serde_json",
  "tempfile",
@@ -3253,7 +3255,10 @@ name = "server-manager"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "lewton",
  "mc-content",
+ "mc-net",
+ "mc-server",
  "mc-settings",
  "mc-update",
  "png",

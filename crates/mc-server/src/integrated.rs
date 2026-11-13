@@ -625,12 +625,16 @@ impl HostConfig {
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
+            announce_sleep: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
+            villagers: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,
@@ -910,6 +914,7 @@ impl IntegratedServer {
                         crate::crash_watch::spawn_watchdog(
                             files,
                             std::time::Duration::from_secs(limit),
+                            crate::crash_watch::stop_limit(),
                             move || p_done.is_finished(),
                             move || p_stop.stop_requested(),
                             move |message| {
@@ -970,6 +975,39 @@ impl Handle {
     pub fn is_finished(&self) -> bool {
         self.join.as_ref().is_none_or(|j| j.is_finished())
     }
+
+    /// [`Handle::join`] with an end: waits for the server thread until it ends, the watchdog calls it hung ([`MemoryPipe::crashed`] while
+    /// stopping) or `limit` has passed. A thread that is still running is left alone (detached; it cannot be saved from outside without
+    /// racing it) and the outcome is [`StopWait::Hung`] with the reason. `poll` runs between the checks (the caller's frame work).
+    pub fn wait_stopped(self, limit: std::time::Duration, mut poll: impl FnMut()) -> StopWait {
+        let start = std::time::Instant::now();
+        let mut crashed_since: Option<std::time::Instant> = None;
+        loop {
+            if self.is_finished() {
+                return StopWait::Stopped(self.join());
+            }
+            // (a thread that panicked while stopping ends within moments: `crashed` is set a little before it returns; one that is still
+            // running 2 s later is the watchdog's hang)
+            if self.pipe.crashed() && crashed_since.get_or_insert_with(std::time::Instant::now).elapsed() >= std::time::Duration::from_secs(2) {
+                let why = self.pipe.error().unwrap_or_else(|| "the server thread hung".into());
+                return StopWait::Hung(why);
+            }
+            if start.elapsed() >= limit {
+                return StopWait::Hung(format!("the server thread did not end within {} s of the stop", limit.as_secs()));
+            }
+            poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// The end of [`Handle::wait_stopped`].
+#[derive(Debug, PartialEq)]
+pub enum StopWait {
+    /// The thread ended: [`Handle::join`]'s answer.
+    Stopped(Result<(), String>),
+    /// It did not (the reason): the program should end without it.
+    Hung(String),
 }
 
 /// `MC_TRACE_SRV=1` (INTERACT-AUDIT harness; the cells are `MC_TRACE_P86_WATCH`, `x:y:z;...`): the server's watched cells, the owner's inventory, food
@@ -1052,6 +1090,49 @@ mod tests {
     use mc_net::packets_gen::Disconnect;
     use mc_net::{JString, Out, Packet};
     use std::path::{Path, PathBuf};
+
+    // ---- the wait for a stopping server (THREADS-AUDIT 1)
+
+    #[test]
+    fn the_wait_for_the_server_thread_ends_when_it_does() {
+        let h = Handle { pipe: MemoryPipe::new(), join: Some(std::thread::spawn(|| Ok(()))) };
+        assert_eq!(h.wait_stopped(std::time::Duration::from_secs(30), || {}), StopWait::Stopped(Ok(())));
+        let h = Handle { pipe: MemoryPipe::new(), join: Some(std::thread::spawn(|| Err("no world".to_string()))) };
+        assert_eq!(h.wait_stopped(std::time::Duration::from_secs(30), || {}), StopWait::Stopped(Err("no world".into())));
+    }
+
+    #[test]
+    fn the_wait_for_a_hung_server_thread_is_bounded_and_leaves_the_thread() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let h = Handle { pipe: MemoryPipe::new(), join: Some(std::thread::spawn(move || { let _ = rx.recv(); Ok(()) })) };
+        let t = std::time::Instant::now();
+        let mut polls = 0;
+        let got = h.wait_stopped(std::time::Duration::from_millis(200), || polls += 1);
+        assert!(matches!(&got, StopWait::Hung(m) if m.contains("did not end")), "{got:?}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10) && polls > 0);
+        let _ = tx.send(());
+    }
+
+    #[test]
+    fn a_thread_that_panicked_while_stopping_is_joined_not_called_hung() {
+        let pipe = MemoryPipe::new();
+        pipe.fail_crash("boom".into());
+        let h = Handle { pipe, join: Some(std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_millis(300)); Err("boom".to_string()) })) };
+        assert_eq!(h.wait_stopped(std::time::Duration::from_secs(60), || {}), StopWait::Stopped(Err("boom".into())));
+    }
+
+    #[test]
+    fn the_wait_ends_soon_when_the_watchdog_called_the_thread_hung() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let pipe = MemoryPipe::new();
+        pipe.fail_crash("the server did not finish saving".into());
+        let h = Handle { pipe, join: Some(std::thread::spawn(move || { let _ = rx.recv(); Ok(()) })) };
+        let t = std::time::Instant::now();
+        let got = h.wait_stopped(std::time::Duration::from_secs(300), || {});
+        assert_eq!(got, StopWait::Hung("the server did not finish saving".into()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(20));
+        let _ = tx.send(());
+    }
 
     // ---- the run loop, with a counting target
 
@@ -1225,12 +1306,16 @@ mod tests {
                 deep_rules: mc_core::world::DeepRules::OFF,
                 announce_achievements: false,
                 stats_survival_only: false,
+                entity_net_smooth: false,
                 fix_traveller_position: false,
+                dry_nether_end: false,
+            announce_sleep: false,
                 spectator_mode: false,
                 modern_commands: false,
                 enchanting_rework: None,
                 mob_difficulty: None,
                 breakable_bedrock: None,
+                villagers: None,
                 worldgen: None,
                 worldgen_bounds: None,
                 content_packs: false,

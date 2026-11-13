@@ -348,7 +348,12 @@ impl World {
         if self.ghost_order.len() > GHOST_LIMIT {
             for _ in 0..GHOST_LIMIT / 4 {
                 if let Some(old) = self.ghost_order.pop_front() {
-                    self.ghosts.remove(&old);
+                    // (a villager that a player still trades with lives on in the open window: its object is kept)
+                    if matches!(self.ghosts.get(&old), Some(Entity::PathMob(v)) if v.vil.customer.is_some()) {
+                        self.ghost_order.push_back(old);
+                    } else {
+                        self.ghosts.remove(&old);
+                    }
                 }
             }
         }
@@ -1080,12 +1085,8 @@ impl World {
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
-        let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
-        // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
-        if f.base.landed_fall > 0.0 {
-            let d = f.base.landed_fall;
-            self.falling_block_fall(f, d);
-        }
+        // (takeFallDamage runs inside the move, before the block collisions)
+        let (damage, fizz) = self.move_falling_block(f, vx, vy, vz);
         self.falling_tick_rest(f, damage, fizz, lx, lz);
     }
 
@@ -1136,7 +1137,7 @@ impl World {
     }
 
     /// `FallingBlockEntity.tick` after its `move`: the drag, the first tick's `removeBlock`, the landing.
-    fn falling_tick_after_move(&mut self, f: &mut FallingBlockEntity) {
+    pub(super) fn falling_tick_after_move(&mut self, f: &mut FallingBlockEntity) {
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;
@@ -1157,25 +1158,34 @@ impl World {
             // (a piston's moving block under it: the block neither lands nor drops, the entity keeps falling on)
             if self.get_block(x, y, z) != 36 {
                 f.base.removed = true;
-                assert!(f.block == 12 || f.block == 13 || f.block == 122 || f.block == 145, "falling block {} landing not ported", f.block);
+                // (vanilla's `Block.BY_ID[block]` is null or out of range for a TileID that is no block: a NullPointerException /
+                // ArrayIndexOutOfBoundsException that crashes the server. Here the entity just goes.)
+                if !(1..4096).contains(&f.block) || block::by_id(f.block).is_none() {
+                    return;
+                }
                 if !f.broke_anvil
                     && self.falling_can_place(f.block, x, y, z)
                     && !self.falling_can_fall_through(x, y - 1, z)
                     && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)
                 {
-                    // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound; no block entity data
+                    // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound
                     if f.block == 145 {
                         self.do_event(None, 1022, x, y, z, 0);
                     }
+                    // `nbt != null && BY_ID[block] instanceof BlockEntityProvider`: TileEntityData merged over the block entity's own tag
+                    if let Some(data) = f.nbt.as_ref().filter(|_| block::has_block_entity(f.block)) {
+                        self.falling_merge_block_entity(x, y, z, data);
+                    }
                 } else if f.dropping && !f.broke_anvil {
-                    // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0, an anvil its wear
-                    let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+                    // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0)
+                    let damage = super::drops::drop_item_metadata(f.block, f.metadata);
                     self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
                 }
             }
         } else if f.falling_ticks > 100 && !(self.bounds.min_y + 1..=self.bounds.max_y).contains(&y) || f.falling_ticks > 600 {
-            if f.dropping {
-                let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+            // (a TileID that is no block: vanilla's `Block.BY_ID[block]` fails here too; nothing drops)
+            if f.dropping && (1..4096).contains(&f.block) && block::by_id(f.block).is_some() {
+                let damage = super::drops::drop_item_metadata(f.block, f.metadata);
                 self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
             }
             f.base.removed = true;
@@ -1198,17 +1208,37 @@ impl World {
         self.add_entity_id(Entity::Item(e))
     }
 
-    /// `World.canPlace(block, x, y, z, true, 1, null, null)` for sand and gravel (collision checks skipped): the
-    /// position holds nothing, a liquid, fire or a replaceable block, and `canBePlaced` (air or replaceable).
+    /// `World.canPlace(block, x, y, z, true, 1, null, null)` (collision checks skipped): the position holds nothing, a liquid, fire or a
+    /// replaceable block, and the block's own `canBePlaced(world, x, y, z, 1)` (torches, cactus, rails ... need their support).
     fn falling_can_place(&mut self, block: i32, x: i32, y: i32, z: i32) -> bool {
         let old = self.get_block(x, y, z);
-        let replaceable = |id: i32| block::by_id(id).expect("registered").material.props().replaceable;
-        let empty = old == 0 || [8, 9, 10, 11, 51].contains(&old) || replaceable(old);
+        let old_props = if old == 0 { None } else { block::by_id(old) };
+        let empty = old_props.is_none_or(|p| [8, 9, 10, 11, 51].contains(&old) || p.material.props().replaceable);
         // an anvil settles over a block of material DECORATION (torches, ..) too
-        if block == 145 && !empty && block::by_id(old).expect("registered").material == Material::Decoration {
+        if block == 145 && !empty && old_props.is_some_and(|p| p.material == Material::Decoration) {
             return true;
         }
-        block > 0 && empty && (old == 0 || replaceable(old))
+        block > 0 && empty && self.can_be_placed(block, x, y, z, 1)
+    }
+
+    /// `FallingBlockEntity.tick`'s landing, `nbt != null` part: the placed block's block entity writes its tag, every `TileEntityData` entry but
+    /// x, y, z is put over it, and the block entity reads the result back (`readNbt`, `markDirty`). The port rebuilds the block entity from the
+    /// merged tag (a fresh one: nothing but the saved fields to lose) and keeps the old one when the tag does not read.
+    fn falling_merge_block_entity(&mut self, x: i32, y: i32, z: i32, data: &crate::nbt::NbtCompound) {
+        let Some(be) = self.get_block_entity(x, y, z) else { return };
+        let mut tag = be.write_nbt(x, y, z);
+        for (name, value) in data.iter() {
+            // (`id` is no part of `readNbt`: the tag keeps the block entity's own)
+            if !matches!(name.to_string().as_str(), "x" | "y" | "z" | "id") {
+                tag.put(name.clone(), value.clone());
+            }
+        }
+        if let Some((new_be, ..)) = crate::chunk::block_entity_from_nbt(&tag) {
+            if std::mem::discriminant(&new_be) == std::mem::discriminant(&*be) {
+                *be = new_be;
+            }
+        }
+        self.block_entity_mark_dirty(x, y, z);
     }
 
     /// `Entity.move(dx, dy, dz)` (no sneaking: not a player): clipped against the collision boxes along y, x, z;
@@ -1219,14 +1249,66 @@ impl World {
     ///
     /// With `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`); without, it is refused.
     pub(super) fn move_entity_ex(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool, portal_ok: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+        let clipped = self.move_entity_begin(e, dx, dy, dz);
+        self.move_entity_finish(e, portal_ok, clipped)
+    }
+
+    /// `Entity.move` of a boat: the rider takes the fall (`checkFallDamage` -> `takeFallDamage`) before the block collisions.
+    pub(super) fn move_boat(&mut self, b: &mut crate::entity::BoatEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut b.base, dx, dy, dz);
+        if b.base.landed_fall > 0.0 {
+            if let Some(r) = b.base.rider {
+                self.rider_take_fall_damage(r, b.base.landed_fall);
+            }
+        }
+        self.move_entity_finish(&mut b.base, true, clipped)
+    }
+
+    /// `Entity.move` of a minecart: a TNT cart goes off in its fall damage and the rider takes it, before the block collisions.
+    pub(super) fn move_minecart(&mut self, m: &mut crate::entity::MinecartEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut m.base, dx, dy, dz);
+        if m.base.landed_fall > 0.0 {
+            // TntMinecartEntity.takeFallDamage: from 3 blocks, it goes off with the distance squared over 100
+            if m.variant == 3 && m.base.landed_fall >= 3.0f32 {
+                let v = m.base.landed_fall / 10.0f32;
+                self.tnt_cart_explode(m, (v * v) as f64, None);
+            }
+            if let Some(r) = m.base.rider {
+                self.rider_take_fall_damage(r, m.base.landed_fall);
+            }
+        }
+        self.move_entity_finish(&mut m.base, true, clipped)
+    }
+
+    /// `Entity.move` of a falling block: an anvil hurts what it lands on (`takeFallDamage`) before the block collisions.
+    pub(super) fn move_falling_block(&mut self, f: &mut crate::entity::FallingBlockEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut f.base, dx, dy, dz);
+        if f.base.landed_fall > 0.0 {
+            let d = f.base.landed_fall;
+            self.falling_block_fall(f, d);
+        }
+        self.move_entity_finish(&mut f.base, true, clipped)
+    }
+
+    /// The first half of `Entity.move`: the collision-clipped move, `checkFallDamage` (`landed_fall`: the caller's `takeFallDamage` runs
+    /// right after, before the block collisions of [`World::move_entity_finish`]) and the velocity zeroing. False for a no-clip entity.
+    pub(super) fn move_entity_begin(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64) -> bool {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
-            return (Vec::new(), false);
+            return false;
         }
         let m = self.move_collide(e, dx, dy, dz);
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
-        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+        true
+    }
+
+    /// The second half of `Entity.move` ([`World::move_tail`]: block collisions, fire).
+    pub(super) fn move_entity_finish(&mut self, e: &mut EntityBase, portal_ok: bool, clipped: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+        if !clipped {
+            return (Vec::new(), false);
+        }
         let r = self.move_tail(e, e.in_water, 0);
         assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported");
         r
@@ -1547,7 +1629,8 @@ impl World {
     }
 
     fn get_collisions_into_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb, out: &mut Vec<Aabb>) {
-        self.block_collisions_into(b, out);
+        // (`LilyPadBlock.addCollisions`: a boat mover is left out of the lily pad's box: `BoatEntity.tick` breaks the pad itself)
+        self.block_collisions_into(b, out, mover_kind == Some(2));
         // (a boat or minecart mover is not in the world yet when it is placed: `BoatItem.startUsing` tests the new boat's box
         // before adding it, and `BoatEntity.getCollisionAgainstShape` returns every entity's shape, so the entities count even
         // with no vehicle in the world)
@@ -1582,7 +1665,7 @@ impl World {
     fn block_collisions_list(&mut self, b: &Aabb) -> Vec<Aabb> {
         // (room for the usual few boxes: the list grew by doubling from nothing, every call)
         let mut out = Vec::with_capacity(8);
-        self.block_collisions_into(b, &mut out);
+        self.block_collisions_into(b, &mut out, false);
         out
     }
 
@@ -1607,7 +1690,7 @@ impl World {
     }
 
     /// [`World::block_collisions_list`] appending to `out`.
-    fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
+    pub(super) fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>, boat_mover: bool) {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
@@ -1640,7 +1723,9 @@ impl World {
                         let mut yy = seg.start;
                         while let Some((y, id)) = self.next_block_in_column(x, z, yy, seg.end) {
                             yy = y + 1;
-                            if id == 85 || id == 113 {
+                            if id == 111 && boat_mover {
+                                // (LilyPadBlock.addCollisions: no box for a boat)
+                            } else if id == 85 || id == 113 {
                                 self.fence_collisions(id, x, y, z, b, out);
                             } else if block::is_stairs(id) {
                                 self.stairs_collisions(x, y, z, b, out);

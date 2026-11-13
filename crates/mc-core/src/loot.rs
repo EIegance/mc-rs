@@ -9,7 +9,7 @@
 //! [`LootHandle::fill`] where it fills the chest. With no table replaced, no code of this module runs (the sites keep their 1.6.4 path), except
 //! under the test switch [`force_vanilla`], which sends them through the vanilla tables so the oracle tests prove the encoding.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -80,6 +80,10 @@ impl LootRegistry {
     /// Builds the registry of the packs' loot; the problems (an item this game has no item for, a table that does not exist) are reported and that
     /// part is left out when it rolls.
     pub fn build(w: &cl::WorldLoot) -> (LootRegistry, Vec<String>) {
+        // (the pack read already left the cycles out; a WorldLoot built another way is checked here too, so no table can nest into itself)
+        let mut w = w.clone();
+        w.reject_cycles();
+        let w = &w;
         let mut problems: Vec<String> = w.problems.clone();
         let mut r = LootRegistry::default();
         for (id, t) in &w.tables {
@@ -186,7 +190,8 @@ impl LootHandle {
                 vanilla::default(&full)
             }
         };
-        f(&Engine { random, ctx, resolve: &resolve, depth: 0, singly, worn })
+        let budget = Cell::new(MAX_WORK);
+        f(&Engine { random, ctx, resolve: &resolve, depth: 0, singly, worn, budget: &budget })
     }
 
     /// The draws that come first: the `once` functions of the entries, then the rolls of the first pool.
@@ -304,9 +309,14 @@ struct Engine<'a> {
     /// Every item of a stack drops on its own (a mob table's `drop_singly`).
     singly: bool,
     worn: &'a RefCell<Worn>,
+    /// What is left of this roll's work (picks, plus the single items of a `drop_singly` table, shared by the nested tables): a pack from a server must not be able to hang
+    /// the server with a table that rolls 1000 times and points at itself.
+    budget: &'a Cell<u32>,
 }
 
 const MAX_DEPTH: usize = 8;
+/// Picks (plus single items of a `drop_singly` table) one top-level roll may make (a chest holds 27 stacks; no vanilla table comes near this).
+pub const MAX_WORK: u32 = 4096;
 
 /// The id of an enchantment named by its config name (`sharpness`) or number.
 pub fn enchantment_id(name: &str) -> Option<i32> {
@@ -486,12 +496,19 @@ impl Engine<'_> {
                 }
             };
             for _ in 0..rolls.unwrap_or(0) {
+                if self.budget.get() == 0 {
+                    return;
+                }
                 self.one_roll(pool, row, emit);
             }
         }
     }
 
     fn one_roll(&self, pool: &Pool, row: &[Option<ItemStack>], emit: &mut dyn FnMut(ItemStack)) {
+        if self.budget.get() == 0 {
+            return;
+        }
+        self.budget.set(self.budget.get() - 1);
         // the pool's functions draw before the pick (a witch's count)
         let mut pending: Vec<(i32, bool)> = Vec::new();
         for f in &pool.functions {
@@ -535,7 +552,7 @@ impl Engine<'_> {
             EntryKind::Table(name) => {
                 if self.depth < MAX_DEPTH {
                     if let Some(t) = (self.resolve)(name) {
-                        let inner = Engine { random: self.random, ctx: self.ctx, resolve: self.resolve, depth: self.depth + 1, singly: self.singly, worn: self.worn };
+                        let inner = Engine { random: self.random, ctx: self.ctx, resolve: self.resolve, depth: self.depth + 1, singly: self.singly, worn: self.worn, budget: self.budget };
                         let prep = inner.prepare(&t, None);
                         inner.run(&t, None, prep, emit);
                     }
@@ -551,7 +568,9 @@ impl Engine<'_> {
                 }
                 if st.size > 0 {
                     if self.singly {
-                        for _ in 0..st.size {
+                        let n = (st.size as u32).min(self.budget.get());
+                        self.budget.set(self.budget.get() - n);
+                        for _ in 0..n {
                             let mut one = st.copy();
                             one.size = 1;
                             emit(one);
@@ -687,5 +706,45 @@ mod tests {
         let v = roll_all(one_pool(Num::Const(1.0), vec![e]), 3, &Context::default());
         let tag = v[0].nbt.as_ref().expect("a tag");
         assert!(tag.contains("StoredEnchantments"));
+    }
+
+    fn table_entry(name: &str) -> Entry {
+        Entry { kind: EntryKind::Table(name.into()), weight: 1, quality: 0, conditions: vec![], functions: vec![] }
+    }
+
+    #[test]
+    fn a_registry_leaves_a_cycle_out_and_names_it() {
+        let mut w = cl::WorldLoot::default();
+        w.tables.insert("p:a".into(), one_pool(Num::Const(1000.0), vec![table_entry("p:b")]));
+        w.tables.insert("p:b".into(), one_pool(Num::Const(1000.0), vec![table_entry("p:a")]));
+        w.tables.insert("p:self".into(), one_pool(Num::Const(1000.0), vec![table_entry("self")]));
+        w.tables.insert("p:ok".into(), one_pool(Num::Const(1.0), vec![Entry::item("stick", 1)]));
+        let (reg, problems) = LootRegistry::build(&w);
+        assert_eq!(reg.len(), 1, "{problems:?}");
+        assert!(reg.lookup("p:ok").is_some() && reg.lookup("p:a").is_none());
+        assert!(problems.iter().any(|p| p.contains("p:a") && p.contains("itself")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("p:self")), "{problems:?}");
+    }
+
+    #[test]
+    fn huge_rolls_and_a_chain_of_tables_end_fast() {
+        // 8 nested tables of 1000 rolls each would be 1000^8 picks without the budget; a chain with no cycle at all
+        let mut r = LootRegistry::default();
+        for i in 0..8 {
+            let next = if i == 7 { Entry::item("stick", 1) } else { table_entry(&format!("p:t{}", i + 1)) };
+            r.tables.insert(format!("p:t{i}"), Arc::new(one_pool(Num::Const(1000.0), vec![next])));
+        }
+        let h = LootHandle::new(r.tables["p:t0"].clone(), Some(Arc::new(r)));
+        let mut n = 0u32;
+        h.roll(&JavaRandom::new(1), &Context::default(), &mut |_| n += 1);
+        assert!(n <= MAX_WORK, "{n}");
+        // a mob table that drops 640 items singly, 1000 times, is cut off at the budget too
+        let mut e = Entry::item("stick", 1);
+        e.functions.push(Func::new(FuncKind::SetCount { count: Num::Const(640.0), add: false, max_per_looting: 0 }));
+        let mut t = one_pool(Num::Const(1000.0), vec![e]);
+        t.drop_singly = true;
+        let h = LootHandle::new(Arc::new(t), None);
+        let d = h.drops(&JavaRandom::new(1), &Context::default());
+        assert!(d.len() as u32 <= MAX_WORK && d.len() > 1000, "{}", d.len());
     }
 }

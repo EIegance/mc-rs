@@ -196,7 +196,9 @@ impl World {
         let id = self.get_block(x, y, z);
         let m = self.get_block_metadata(x, y, z);
         let f = m & 7;
-        if f == 7 {
+        // (`f != 7`: the sentinel of the original; a direction past the six - 6 as well, from `/setblock piston 14` or an edited chunk - would index
+        // the facing tables out of range, an ArrayIndexOutOfBounds of vanilla that ends the tick: such a piston does nothing)
+        if f >= 6 {
             return;
         }
         let should = self.piston_should_extend(x, y, z, f);
@@ -214,6 +216,10 @@ impl World {
     /// `PistonBaseBlock.doEvent(world, x, y, z, type, data)`: type 0 extends (pushing), 1 retracts (a sticky
     /// piston pulls the block two away). Returns whether the event is sent on to clients.
     fn piston_do_event(&mut self, id: i32, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
+        // (a block event of a piston with a direction past the six, queued before the guard of `piston_check_extended` or by a stale event)
+        if !(0..6).contains(&data) {
+            return false;
+        }
         // (a client does not ask whether the piston should: it was told it did)
         if !self.is_multiplayer {
             let should = self.piston_should_extend(x, y, z, data);
@@ -559,11 +565,11 @@ impl World {
                 }
                 crate::entity::Entity::Boat(b) => {
                     b.base.in_water = b.in_water;
-                    let (ops, fizz) = self.move_entity_ex(&mut b.base, dx, dy, dz, false, true);
+                    let (ops, fizz) = self.move_boat(b, dx, dy, dz);
                     self.boat_move_after(b, ops, fizz);
                 }
                 crate::entity::Entity::Minecart(m) => {
-                    let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
+                    let (ops, fizz) = self.move_minecart(m, dx, dy, dz);
                     self.minecart_move_after(m, ops, fizz);
                 }
                 crate::entity::Entity::Player(p) => {
@@ -578,12 +584,7 @@ impl World {
                 }
                 crate::entity::Entity::FallingBlock(f) => {
                     let (lx, lz) = (f.last_x, f.last_z);
-                    let (damage, fizz) = self.move_entity_ex(&mut f.base, dx, dy, dz, false, true);
-                    // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
-                    if f.base.landed_fall > 0.0 {
-                        let d = f.base.landed_fall;
-                        self.falling_block_fall(f, d);
-                    }
+                    let (damage, fizz) = self.move_falling_block(f, dx, dy, dz);
                     self.falling_move_after(f, damage, fizz, lx, lz);
                 }
                 crate::entity::Entity::Firework(f) => {
@@ -629,14 +630,22 @@ impl World {
                     let (ops, fizz) = self.move_entity_ex(&mut c.base, dx, dy, dz, false, true);
                     assert!(!fizz, "a burning ender crystal put out while a piston moves it is not ported (its Random is not kept)");
                     let mut hurt = false;
+                    let mut crossed = false;
                     for op in ops {
                         match op {
                             crate::entity::HazardOp::Portal => c.base.on_portal_block_collision(lx, lz),
-                            crate::entity::HazardOp::EndPortal => panic!("an ender crystal in an end portal block while a piston moves it is not ported"),
+                            crate::entity::HazardOp::EndPortal => {
+                                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): the crystal is carried over, the rest of the move runs there
+                                crossed = true;
+                                break;
+                            }
                             _ => hurt = true,
                         }
                     }
-                    if hurt {
+                    if crossed {
+                        self.queue_end_portal_change(crate::entity::Entity::Crystal(c.clone()));
+                        c.base.removed = true;
+                    } else if hurt {
                         // EnderCrystalEntity.takeDamage (cactus, fire): any damage makes it explode; the moved crystal is where the blast finds it
                         self.entity_map.insert(id, crate::entity::Entity::Crystal(c.clone()));
                         self.crystal_take_damage(id);
@@ -1024,5 +1033,20 @@ mod tests {
             added(w, Entity::Crystal(c))
         });
         assert!(w.entity_map[&id].base().removed);
+    }
+
+    /// An ender crystal pushed into an end portal block changes the dimension (it used to panic): queued for the End like any other entity.
+    #[test]
+    fn a_pushed_crystal_in_an_end_portal_block_is_queued_for_the_end() {
+        let (w, id) = push(119, |w| {
+            let mut c = CrystalEntity::new(9);
+            c.place(-0.5, 64.0, 0.5, 0.0);
+            added(w, Entity::Crystal(c))
+        });
+        assert!(w.entity_map[&id].base().removed);
+        assert_eq!(w.pending_transfers.len(), 1);
+        let (e, to) = &w.pending_transfers[0];
+        assert!(matches!(e, Entity::Crystal(_)) && !e.base().removed && e.base().move_only_tail);
+        assert_eq!((*to, e.base().dimension), (1, 1));
     }
 }

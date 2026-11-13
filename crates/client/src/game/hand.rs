@@ -425,7 +425,7 @@ impl Game {
         let gui = stack.as_ref().and_then(crate::item_render::gui);
         match &stack {
             Some(s) => {
-                let tint = gui.map_or(0xFFFFFF, |g| g.tint[0]);
+                let tint = crate::item_render::color_tint(s, 0);
                 let (r, g, bl) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
                 let _ = s;
                 unsafe { gl::Color4f(var9 * r, var9 * g, var9 * bl, 1.0) };
@@ -531,7 +531,7 @@ impl Game {
             let layered = gui.is_some_and(|g| g.layered);
             if layered {
                 item_in_hand(ctx, s, 0, bow_sprite);
-                let tint = gui.map_or(0xFFFFFF, |g| g.tint[1]);
+                let tint = crate::item_render::color_tint(s, 1);
                 let (r, g, bl) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
                 unsafe { gl::Color4f(var9 * r, var9 * g, var9 * bl, 1.0) };
                 item_in_hand(ctx, s, 1, None);

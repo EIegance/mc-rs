@@ -85,13 +85,16 @@ impl Net {
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)
         let spawn = world.spawn_point;
         let name = sp.name.clone();
-        let mut p = world.new_server_player(&name, spawn, self.spawn_protection, 0);
+        // (`world.getData().getDefaultGamemode() != ADVENTURE` decides the spawn fuzz: the level's mode, as at the login)
+        let mut p = world.new_server_player(&name, spawn, self.spawn_protection, self.default_game_mode);
         // (`lastActionTime` belongs to the entity: a new one has done nothing)
         sp.last_action_ms = 0;
         // copyFrom(player, false): keepInventory is off (the ender chest only); lastSentXp, lastHealth, lastHungerLevel
         // reset; the removed-entity list carries over (it is the connection's here)
         p.ender_items = ender_items;
         sp.last_sent_xp = -1;
+        // (a new `ServerPlayerEntity`: `ping` starts at 0 and climbs back with the next keep-alive answers)
+        sp.ping = 0;
         sp.last_health = -1.0;
         // (a new ServerPlayerEntity: completeHealth starts over)
         sp.complete_health = f32::from_bits(1);
@@ -102,7 +105,9 @@ impl Net {
             p.inventory = old_player.inventory.clone();
             // (`PlayerInventory.copy` copies the selected slot too)
             p.selected_slot = old_player.selected_slot;
-            p.living.health = old_player.living.health;
+            // (`setHealth(player.getHealth())` clamps to the new player's maximum, 20: a Health Boost left behind with the effects)
+            let (h, max) = (old_player.living.health, p.living.max_health);
+            p.living.health = if h < 0.0 { 0.0 } else if h > max { max } else { h };
             p.food_level = old_player.food_level;
             p.saturation = old_player.saturation;
             p.exhaustion = old_player.exhaustion;

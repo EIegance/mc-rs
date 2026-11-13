@@ -245,7 +245,8 @@ impl StrongholdPiece {
             "SHLi" => Type::Library,
             "SHPR" => Type::EndPortalRoom,
             "SHPH" => Type::Prison,
-            "SHRT" => panic!("a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of)"),
+            // (the original never writes one - RightTurn.of is LeftTurn.of - but a saved "SHRT" reads back as RightTurn)
+            "SHRT" => Type::RightTurn,
             "SHRC" => Type::RoomCrossing,
             "SHSD" => Type::SpiralStaircase,
             "SHStart" => Type::Start,
@@ -319,7 +320,7 @@ impl StrongholdPiece {
             Type::SpiralStaircase | Type::Start => self.post_process_spiral_staircase(&b, world, random, clip),
             Type::StraightCorridor => self.post_process_straight_corridor(&b, world, random, clip),
             Type::StraightStairs => self.post_process_straight_stairs(&b, world, random, clip),
-            Type::RightTurn => unreachable!("RightTurn pieces are never created (RightTurn.of is LeftTurn.of)"),
+            Type::RightTurn => self.post_process_right_turn(&b, world, random, clip),
         }
     }
 }
@@ -569,7 +570,13 @@ impl Gen<'_> {
                     self.right(pieces, b, 1, 2);
                 }
             }
-            Type::RightTurn => unreachable!(),
+            Type::RightTurn => {
+                if b.facing != 2 && b.facing != 3 {
+                    self.left(pieces, b, 1, 1);
+                } else {
+                    self.right(pieces, b, 1, 1);
+                }
+            }
         }
     }
 }
@@ -787,6 +794,21 @@ impl StrongholdPiece {
             b.fill_outline(world, clip, 4, 1, 1, 4, 3, 3, 0, 0, false);
         } else {
             b.fill_outline(world, clip, 0, 1, 1, 0, 3, 3, 0, 0, false);
+        }
+        true
+    }
+
+    /// `RightTurn.postProcess` (a piece read from a saved structure only: the original never creates one).
+    fn post_process_right_turn(&mut self, b: &PieceBase, world: &mut World, random: &JavaRandom, clip: &StructureBox) -> bool {
+        if b.borders_on_liquids(world, clip) {
+            return false;
+        }
+        b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 4, 4, true);
+        entrance(b, world, clip, self.entrance, 1, 1, 0);
+        if b.facing != 2 && b.facing != 3 {
+            b.fill_outline(world, clip, 0, 1, 1, 0, 3, 3, 0, 0, false);
+        } else {
+            b.fill_outline(world, clip, 4, 1, 1, 4, 3, 3, 0, 0, false);
         }
         true
     }

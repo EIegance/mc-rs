@@ -134,7 +134,7 @@ impl World {
 
     /// A player as a bobber of another dimension reads its thrower.
     pub fn foreign_thrower_of(p: &PlayerEntity) -> ForeignThrower {
-        let held = p.inventory.items[p.selected_slot as usize].as_ref();
+        let held = p.inventory.items[p.held_idx()].as_ref();
         ForeignThrower { id: p.base.id, pos: (p.base.x, p.base.y, p.base.z), alive: !p.base.removed && p.living.health > 0.0, holds_rod: held.is_some_and(|s| s.id == FISHING_ROD) }
     }
 
@@ -156,7 +156,7 @@ impl World {
         // the thrower is gone, dead, holds no fishing rod, or is 32 blocks away
         let gone = match self.entity_map.get(&t.thrower) {
             Some(Entity::Player(p)) => {
-                let held = p.inventory.items[p.selected_slot as usize].as_ref();
+                let held = p.inventory.items[p.held_idx()].as_ref();
                 let (dx, dy, dz) = (t.base.x - p.base.x, t.base.y - p.base.y, t.base.z - p.base.z);
                 // (isAlive: not removed and `getHealth() > 0.0F`)
                 let alive = !p.base.removed && p.living.health > 0.0;
@@ -560,7 +560,7 @@ impl World {
     /// takes the wear `retrieve()` returned; the arm swings either way. True when the stack changed (damage or size):
     /// `useItem` then stores it and the caller sends the menu again (an emptied stack leaves the slot first).
     pub fn player_use_fishing_rod(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let (old_size, old_damage) = {
             let s = p.inventory.items[sel].as_ref().expect("the held fishing rod");
             (s.size, s.metadata)
@@ -687,7 +687,7 @@ mod tests {
             }
         }
         let mut p = w.new_server_player("a", (0, 64, 0), 0, 2);
-        let slot = p.selected_slot as usize;
+        let slot = p.held_idx();
         p.inventory.items[slot] = rod.then(|| ItemStack::new(FISHING_ROD, 1, 0));
         let mut b = w.new_bobber_by(&p);
         b.base.set_position(p.base.x + 1.0, p.base.y, p.base.z);
@@ -771,7 +771,7 @@ mod tests {
         p.base.removed = true;
         assert!(!World::foreign_thrower_of(&p).alive);
         p.base.removed = false;
-        let slot = p.selected_slot as usize;
+        let slot = p.held_idx();
         p.inventory.items[slot] = Some(ItemStack::new(FISHING_ROD + 1, 1, 0));
         assert!(!World::foreign_thrower_of(&p).holds_rod);
         p.inventory.items[slot] = None;

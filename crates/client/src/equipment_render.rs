@@ -348,7 +348,7 @@ pub fn render_held(ctx: &mut crate::entity_par::Ec, arm: &Part, stack: &ItemStac
         Holder::Player => {
             // PlayerRenderer: each layer tinted with `getColorTint` (the players' light is the vertex colour)
             for layer in 0..(if layered { 2 } else { 1 }) {
-                let tint = gui.map_or(0xFFFFFF, |g| g.tint[layer]);
+                let tint = item_render::color_tint(stack, layer);
                 let (r, g, b) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
                 unsafe { gl::Color4f(r * bright, g * bright, b * bright, 1.0) };
                 item_in_hand(ctx.full(), stack, layer, if layer == 0 { bow_sprite } else { None });

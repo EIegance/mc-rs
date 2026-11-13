@@ -2,6 +2,7 @@
 //!
 //! Kept vanilla quirks: in the `size_y == 1` path the first corner uses the 2D gradient and the others the 3D
 //! gradient with y = 0; `PerlinNoise` wraps integer coordinates modulo 2^24 per octave.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use crate::math_helper;
 use mc_jvm::JavaRandom;

@@ -923,6 +923,14 @@ def world_water():
     return w
 
 
+def world_water_shore():
+    """GLORDER: the pool of `water_pool` with a block of stone standing over its surface (x 15..17, y 7..8, z 10..11): the block outline seen
+    from under the water (vanilla draws it before the water pass then)."""
+    w = world_water()
+    w.fill(15, 7, 10, 17, 8, 11, 1)
+    return w
+
+
 def world_water_survival():
     """GUI-AUDIT: the pool of `water_pool` in survival mode (the air bubbles of the status bars)."""
     w = world_water()
@@ -1322,6 +1330,7 @@ WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal,
 
 
 WORLDS["packs"] = (world_packs, (16, 4, 4))
+WORLDS["water_shore"] = (world_water_shore, (16, 4, 8))
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
@@ -1826,6 +1835,59 @@ def world_bpglass():
 
 
 WORLDS["bpglass"] = (world_bpglass, (12, 4, 4))
+
+
+def world_bptex():
+    """The user's own textures (stained glass, panes, sponges; `tools/scripts/bp_tex_shots.py`): the 16 stained glass blocks (x 8..23, z 20) and the 16
+    stained panes (z 22) in front of a white wool backdrop (z 26), a dry sponge (x 14) and a wet one (x 16) at z 17, and a clear glass block beside them."""
+    w = World()
+    w.fill(4, 3, 14, 28, 3, 26, 1)
+    w.fill(6, 4, 26, 26, 8, 26, 35, 0)
+    for k in range(16):
+        w.set(8 + k, 5, 20, 201, k)
+        w.set(8 + k, 5, 22, 202, k)
+    # connected textures: walls of blue and lime glass blocks (x 36..39, 41..44) and of red and cyan panes (x 26..29, 31..34), 4 wide 3 high, at z 20
+    w.fill(36, 5, 20, 39, 7, 20, 201, 11)
+    w.fill(41, 5, 20, 44, 7, 20, 201, 5)
+    w.fill(26, 5, 20, 29, 7, 20, 202, 14)
+    w.fill(31, 5, 20, 34, 7, 20, 202, 9)
+    w.set(14, 4, 17, 19, 0)
+    w.set(16, 4, 17, 19, 1)
+    w.set(18, 4, 17, 20)
+    return w
+
+
+WORLDS["bptex"] = (world_bptex, (16, 4, 4))
+
+
+def world_voxblocks():
+    """VOX WP-B (`tools/scripts/vox_block_shots.py`): the workstation blocks in a row along x at z 20 (every second cell from x 8), their fronts towards the
+    viewer in the north (metadata 2): composter, barrels (facing north closed, open, up, east), kiln, butcher block, cartography table, fletching table, loom,
+    grindstone, smithing table, guard post, ledger, and CUSTOM-ART's easel and disc lathe, on a stone floor in front of a white wool backdrop."""
+    w = World()
+    w.fill(4, 3, 14, 40, 3, 26, 1)
+    w.fill(6, 4, 26, 38, 8, 26, 35, 0)
+    row = [(206, 0), (207, 2), (207, 2 | 8), (207, 1), (207, 5), (208, 0), (209, 2), (210, 2), (211, 2), (212, 2), (214, 2), (215, 2), (217, 0), (218, 2), (232, 2), (233, 2)]
+    for k, (block, meta) in enumerate(row):
+        w.set(8 + 2 * k, 4, 20, block, meta)
+    return w
+
+
+WORLDS["voxblocks"] = (world_voxblocks, (16, 4, 4))
+
+
+def world_voxbarrels():
+    """The six facings of the VOX barrel (metadata 0..5: down, up, north, south, west, east) in a row along x at z 20 (x 8, 10 .. 18), closed, on a stone
+    floor in front of a white wool backdrop (`vox_block_shots.py` view `barrels`)."""
+    w = World()
+    w.fill(4, 3, 14, 40, 3, 26, 1)
+    w.fill(6, 4, 26, 38, 8, 26, 35, 0)
+    for k in range(6):
+        w.set(8 + 2 * k, 4, 20, 207, k)
+    return w
+
+
+WORLDS["voxbarrels"] = (world_voxbarrels, (16, 4, 4))
 
 
 def world_ctmedge():

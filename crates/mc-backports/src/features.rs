@@ -54,6 +54,12 @@ pub enum Feature {
     JukeboxMulti,
     /// Client-only (`bp_beacon_tall_beam`, live): a beacon's beam reaches 1024 blocks above the beacon (vanilla 256).
     BeaconTallBeam,
+    /// The VOX workstation blocks (`bp_vox_blocks`, VOX WP-B): the butcher block, kiln, composter, grindstone, smithing table, fletching table, loom,
+    /// cartography table, barrel, ledger and guard post - their recipes, creative entries and the user's textures (and the Easel's and Disc Lathe's).
+    VoxBlocks,
+    /// Server-only (`bp_dupe_guards`): item duplications and losses that 1.6.4 has are closed (a chest or hopper minecart sent through a portal while a
+    /// player has it open can no longer be emptied twice).
+    DupeGuards,
     /// Server-only (`bp_hopper_bowl`): a hopper is a bowl, not a full cube, for what an item or an orb does inside it (no push-out through the sides of the
     /// kill chamber), and a hopper takes the items lying in its bowl as well as those above it (modern 1.13 hopper shape).
     HopperBowl,
@@ -62,7 +68,7 @@ pub enum Feature {
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill, bed wood and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 41] = [
+const TABLE: [(Feature, &str, Option<u8>); 43] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -103,6 +109,8 @@ const TABLE: [(Feature, &str, Option<u8>); 41] = [
     (Feature::JukeboxAutomation, "bp_jukebox_automation", None),
     (Feature::JukeboxMulti, "bp_jukebox_multi", None),
     (Feature::BeaconTallBeam, "bp_beacon_tall_beam", None),
+    (Feature::VoxBlocks, "bp_vox_blocks", Some(23)),
+    (Feature::DupeGuards, "bp_dupe_guards", None),
     (Feature::HopperBowl, "bp_hopper_bowl", None),
 ];
 
@@ -117,10 +125,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 41] = {
-        let mut all = [Feature::GhastAim; 41];
+    pub const ALL: [Feature; 43] = {
+        let mut all = [Feature::GhastAim; 43];
         let mut i = 0;
-        while i < 41 {
+        while i < 43 {
             all[i] = TABLE[i].0;
             i += 1;
         }

@@ -1217,6 +1217,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return s;
             }
         }
+        // `bp_sponge`: the dry sponge (19:0) is the user's own texture when its file is in the atlas
+        if id == 19 && meta & 1 == 0 && crate::backport::dry_sprite_in_atlas() && mc_core::bp_ext::render::is(mc_backports::Feature::Sponge) {
+            if let Some(s) = self.atlas.try_sprite(crate::backport::DRY_SPONGE_SPRITE) {
+                return s;
+            }
+        }
         // (SOD-23: the table entry's sprite is looked up once per atlas: `Atlas::table_sprite` gives what `sprite(name)` of `BlockRender::sprite` gives)
         match info(id) {
             Some(b) => self.atlas.table_sprite(b.sprite_index(face, meta)),
@@ -1875,6 +1881,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         match var5 {
             // `bp_observer` (203): its model is turned as a whole per facing (`tesselate_observer`)
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
+            // the VOX barrel (207): its staves turn with its axis (`vox_blocks::barrel_face_rotations`)
+            0 if id == 207 => self.tesselate_barrel(id, x, y, z),
             0 if self.buried_plain_cube(id, x, y, z) => {
                 // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
                 // the end state of its two paths: no ambient occlusion pending, and the AO path's `tess.brightness(983055)`
@@ -2044,6 +2052,21 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.north_face_rotation = r[2];
         self.south_face_rotation = r[3];
         // as in vanilla 1.6.4, `tesselate_west_face` reads `east_face_rotation` and `tesselate_east_face` reads `west_face_rotation`
+        self.east_face_rotation = r[4];
+        self.west_face_rotation = r[5];
+        let drew = self.tesselate_block(id, x, y, z);
+        self.clear_rotations();
+        drew
+    }
+
+    /// The VOX barrel: a cube whose staves run along its axis (`vox_blocks::barrel_face_rotations` of its facing).
+    fn tesselate_barrel(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let r = crate::vox_blocks::barrel_face_rotations(self.world.get_metadata(x, y, z));
+        self.bottom_face_rotation = r[0];
+        self.top_face_rotation = r[1];
+        self.north_face_rotation = r[2];
+        self.south_face_rotation = r[3];
+        // (as for the observer: `tesselate_west_face` reads `east_face_rotation`)
         self.east_face_rotation = r[4];
         self.west_face_rotation = r[5];
         let drew = self.tesselate_block(id, x, y, z);

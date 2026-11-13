@@ -56,11 +56,41 @@ fn count_kind(s: &Server, kind: MobKind) -> usize {
 
 #[test]
 fn with_the_switch_off_the_new_commands_are_unknown_and_names_are_not_numbers() {
-    let (mut s, _) = stage(false);
-    for c in ["locate village", "setblock 0 80 0 stone", "fill 0 80 0 1 81 1 stone", "clone 0 0 0 1 1 1 5 5 5"] {
+    let (mut s, idx) = stage(false);
+    let conn = s.net().players[idx].conn;
+    let spawn_before = s.world.spawn_point;
+    // every extension command is unknown, like a name that never existed: the text, the success count (a comparator) and, for a player, no permission line
+    for c in [
+        "locate village",
+        "setblock 0 80 0 stone",
+        "fill 0 80 0 1 81 1 stone",
+        "clone 0 0 0 1 1 1 5 5 5",
+        "setworldspawn",
+        "setworldspawn 10 70 10",
+        "summon Pig",
+        "summon Pig ~ ~1 ~",
+        "summon deep:cave_zombie",
+        "mobdifficulty info",
+        "art mine",
+        "art list",
+        "worldgen status",
+    ] {
         let out = joined(&mut s, c);
         // (the test server has no language file: a message is its key)
         assert!(out.contains("commands.generic.notFound"), "{c}: {out}");
+        assert!(!out.contains("is off") && !out.contains("Usage"), "{c}: {out}");
+        let ran = s.with_net(|net, w| net.run_command(w, &Source::Console, c));
+        assert_eq!(ran, 0, "{c}");
+        let ran = s.with_net(|net, w| net.run_command(w, &Source::Player(conn), c));
+        assert_eq!(ran, 0, "{c} as a player");
+    }
+    assert_eq!(s.world.spawn_point, spawn_before, "/setworldspawn did nothing");
+    // /help does not know them either; completion neither
+    assert!(joined(&mut s, "help summon").contains("commands.generic.notFound"));
+    assert!(joined(&mut s, "help setworldspawn").contains("commands.generic.notFound"));
+    for line in ["/setworldspawn ", "/summon ", "/mobdifficulty ", "/art ", "/worldgen ", "/setworldspawn"] {
+        let sugg = s.with_net(|net, w| net.command_suggestions(w, &Source::Console, line));
+        assert!(sugg.is_empty(), "{line}: {sugg:?}");
     }
     let out = joined(&mut s, "give tester diamond_sword");
     assert!(out.contains("commands.generic.num.invalid"), "{out}");
@@ -70,9 +100,14 @@ fn with_the_switch_off_the_new_commands_are_unknown_and_names_are_not_numbers() 
     assert!(out.contains("commands.generic.num.invalid"), "{out}");
     // the numbers keep working
     assert!(joined(&mut s, "give tester 276").contains("commands.give.success"));
-    // /summon without the switch is the content-pack form only
+    // /summon without the switch (and with the content packs off) does not exist
+    let out = joined(&mut s, "summon zombie");
+    assert!(out.contains("commands.generic.notFound"), "{out}");
+    // with the content packs on it is the pack form only
+    s.net().content_packs = true;
     let out = joined(&mut s, "summon zombie");
     assert!(out.contains("no entity variant") || out.contains("no entity variants"), "{out}");
+    s.net().content_packs = false;
     // the extra forms of other commands are the vanilla ones: /time query is a usage error, /kill takes no target
     assert!(!joined(&mut s, "time query daytime").contains("The time is"));
     // tab completion offers no modern command
@@ -172,7 +207,7 @@ fn summon_makes_a_mob_by_name_where_told_with_tags() {
     let (mut s, _) = stage(true);
     let (x, y, z) = spawn(&s);
     let out = joined(&mut s, &format!("summon minecraft:Zombie {x} {y} {z} {{CustomName:\"Big Bob\",Health:5,CanPickUpLoot:1b}}"));
-    assert!(out.contains("Summoned zombie"), "{out}");
+    assert!(out.contains("Summoned Zombie"), "{out}");
     let zombie = s.world.entity_map.values().find_map(|e| match e {
         Entity::PathMob(m) if m.kind == MobKind::Zombie => Some(m.clone()),
         _ => None,
@@ -183,11 +218,11 @@ fn summon_makes_a_mob_by_name_where_told_with_tags() {
     assert!(zombie.living.pickup_loot);
     assert!((zombie.base.x - (x as f64 + 0.5)).abs() < 1e-6, "an integer coordinate is the middle of its block, as in /tp");
     // without tags a mob is initialized (a skeleton gets its bow)
-    assert!(joined(&mut s, &format!("summon skeleton {x} {y} {z}")).contains("Summoned skeleton"));
+    assert!(joined(&mut s, &format!("summon skeleton {x} {y} {z}")).contains("Summoned Skeleton"));
     assert_eq!(count_kind(&s, MobKind::Skeleton), 1);
     // relative coordinates are the sender's (the console stands at the origin)
     let out = joined(&mut s, "summon pig ~ ~ ~");
-    assert!(out.contains("Summoned pig") || out.contains("not loaded"), "{out}");
+    assert!(out.contains("Summoned Pig") || out.contains("not loaded"), "{out}");
 }
 
 #[test]
@@ -212,7 +247,7 @@ fn summon_other_entities_and_every_listed_name_works() {
     let (mut s, _) = stage(true);
     let (x, y, z) = spawn(&s);
     let out = joined(&mut s, &format!("summon item {x} {y} {z} {{Item:{{id:\"diamond\",Count:3}}}}"));
-    assert!(out.contains("Summoned item"), "{out}");
+    assert!(out.contains("Summoned Item"), "{out}");
     let item = s.world.entity_map.values().find_map(|e| match e {
         Entity::Item(i) if i.stack.id == 264 => Some(i.stack.clone()),
         _ => None,
@@ -220,9 +255,9 @@ fn summon_other_entities_and_every_listed_name_works() {
     let st = item.expect("the diamonds");
     assert_eq!((st.id, st.size), (264, 3));
     let out = joined(&mut s, &format!("summon tnt {x} {y} {z} {{Fuse:100}}"));
-    assert!(out.contains("Summoned tnt"), "{out}");
+    assert!(out.contains("Summoned PrimedTnt"), "{out}");
     assert!(s.world.entity_map.values().any(|e| matches!(e, Entity::PrimedTnt(t) if t.fuse == 100)));
-    for (name, _) in mc_core::world::summon::ENTITY_NAMES {
+    for name in mc_core::world::summon::ENTITY_NAMES.iter().copied().chain(mc_core::world::summon::ENTITY_ALIASES.iter().map(|a| a.0)) {
         // (the dragon and the wither are bosses: they are made, and tick below with the rest)
         let out = joined(&mut s, &format!("summon {name} {x} {y} {z}"));
         assert!(out.contains("Summoned"), "{name}: {out}");
@@ -513,7 +548,9 @@ fn tab_completion_offers_the_names() {
     assert!(sugg("/give tester stonec").contains(&"stonecutter".to_string()));
     assert!(sugg("/effect tester sp").contains(&"speed".to_string()));
     assert!(sugg("/enchant tester sharp").contains(&"sharpness".to_string()));
-    assert!(sugg("/summon zomb").contains(&"zombie".to_string()));
+    assert!(sugg("/summon zomb").contains(&"Zombie".to_string()));
+    assert!(sugg("/summon pigz").contains(&"PigZombie".to_string()));
+    assert!(!sugg("/summon ").iter().any(|n| n.contains("piglin") || n.contains('_')), "only the 1.6.4 names are shown");
     assert!(sugg("/locate vill").contains(&"village".to_string()));
     assert!(sugg("/locate bio").contains(&"biome".to_string()));
     assert!(sugg("/locate biome des").contains(&"desert".to_string()));

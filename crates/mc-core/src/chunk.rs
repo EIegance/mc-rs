@@ -479,6 +479,13 @@ pub use mc_worldgen_config::GenStamp;
 /// `MCRS.Cross` (`bp_dust_dots`): an int array of [`Chunk::dust_cross`] cells.
 const DUST_CROSS_KEY: &str = "MCRS.Cross";
 
+/// `MCRS.Gaps` / `MCRS.LowestHeight`: the light-gap flags (a byte array of 256) and `lowestHeight` of a chunk of a freshly created
+/// single-player world. The create path generates the world in memory, saves it and the integrated server loads the folder; a
+/// vanilla first session keeps the generated chunks in memory (with their flags) instead. Read when present, written only by
+/// [`Chunk::write_nbt_first_session`]; the server's own saves never write them (vanilla loses them when a chunk is saved).
+const GAPS_KEY: &str = "MCRS.Gaps";
+const LOWEST_HEIGHT_KEY: &str = "MCRS.LowestHeight";
+
 /// The key of the generation stamp compound.
 const GEN_STAMP_KEY: &str = "MCRS.Gen";
 
@@ -1020,6 +1027,18 @@ impl Chunk {
         }
         self.recheck_gap.iter_mut().for_each(|g| *g = true);
         self.recheck_gaps = true;
+    }
+
+    /// [`Chunk::write_nbt`] for the chunk of a world that was just created in memory: the light-gap flags and `lowestHeight` go along
+    /// (`MCRS.Gaps`, `MCRS.LowestHeight`; see [`GAPS_KEY`]), so the first session that opens the folder sees the chunk as vanilla's
+    /// in-memory one.
+    pub fn write_nbt_first_session(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
+        let mut nbt = self.write_nbt(world_time, has_sky_light, world_ticks);
+        if self.recheck_gaps {
+            nbt.put(GAPS_KEY, Nbt::ByteArray(self.recheck_gap.iter().map(|&g| g as u8).collect()));
+        }
+        nbt.put(LOWEST_HEIGHT_KEY, Nbt::Int(self.lowest_height));
+        nbt
     }
 
     /// `AnvilChunkStorage.writeChunkToNbt` into a new `Level` compound.
@@ -1834,6 +1853,16 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     if let Some(Nbt::IntArray(v)) = nbt.get(DUST_CROSS_KEY) {
         c.dust_cross = v.clone();
     }
+    // (a chunk written by `write_nbt_first_session`: the flags and the height the generator left)
+    if let Some(Nbt::ByteArray(v)) = nbt.get(GAPS_KEY) {
+        if v.len() == 256 {
+            c.recheck_gap = v.iter().map(|&b| b != 0).collect();
+            c.recheck_gaps = c.recheck_gap.iter().any(|&g| g);
+        }
+    }
+    if let Some(Nbt::Int(h)) = nbt.get(LOWEST_HEIGHT_KEY) {
+        c.lowest_height = *h;
+    }
     let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();
     for e in list.elements {
@@ -1934,6 +1963,27 @@ mod tests {
         s.recount_blocks_from_server();
         assert_eq!(s.blocks[..4], [1, 200, 201, 0], "the stonecutter and stained glass stay, id 250 has no block");
         assert_eq!(s.non_air_block_count(), 3);
+    }
+
+    /// PARITY-READ item 2: the first-session writer keeps the light-gap flags and `lowestHeight`; a normal save loses them (as vanilla's).
+    #[test]
+    fn the_first_session_writer_keeps_the_gap_flags() {
+        let mut c = Chunk::empty(2, -3);
+        c.recheck_gap = vec![false; 256];
+        c.recheck_gap[17] = true;
+        c.recheck_gaps = true;
+        c.lowest_height = 41;
+        let load = |level: NbtCompound| {
+            let mut root = NbtCompound::new();
+            root.put("Level", Nbt::Compound(level));
+            Chunk::load_nbt(&root, 2, -3, true, &mut Vec::new()).unwrap().unwrap()
+        };
+        let back = load(c.write_nbt_first_session(0, true, &[]));
+        assert!(back.recheck_gaps && back.recheck_gap[17] && back.recheck_gap.iter().filter(|&&g| g).count() == 1);
+        assert_eq!(back.lowest_height, 41);
+        let plain = load(c.write_nbt(0, true, &[]));
+        assert!(!plain.recheck_gaps && plain.recheck_gap.iter().all(|&g| !g));
+        assert_eq!(plain.lowest_height, 0);
     }
 
     /// Entities are not ported: refusing is better than silently writing something vanilla would not (D24).

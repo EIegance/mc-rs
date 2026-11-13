@@ -287,12 +287,12 @@ impl RegionSet {
                         break;
                     }
                 }
-                points.push(((r * t.cos()) as f32, (r * t.sin()) as f32, id));
+                points.push(((r * mc_jvm::det_math::cos(t)) as f32, (r * mc_jvm::det_math::sin(t)) as f32, id));
             }
         }
         // the tests
         let u = [u01(h(2)) as f32, u01(hash4(key, 0xc0de, 1, 2)) as f32];
-        let p = Placed { def: d, cx: px, cz: pz, a, b, cos: angle.cos(), sin: angle.sin(), ext, key, points, u };
+        let p = Placed { def: d, cx: px, cz: pz, a, b, cos: mc_jvm::det_math::cos(angle), sin: mc_jvm::det_math::sin(angle), ext, key, points, u };
         if forced.is_none() && (def.allow.land_fraction_min > 0.0 || def.allow.climate != mc_worldgen_config::Climate::Any) {
             let centre = self.probe_id(p.cx, p.cz);
             match def.allow.climate {
@@ -304,7 +304,7 @@ impl RegionSet {
                 let mut land = u32::from(!is_ocean(centre));
                 for k in 0..8 {
                     let t = k as f64 * std::f64::consts::FRAC_PI_4;
-                    let (u, v) = (0.7 * a * t.cos(), 0.7 * b * t.sin());
+                    let (u, v) = (0.7 * a * mc_jvm::det_math::cos(t), 0.7 * b * mc_jvm::det_math::sin(t));
                     let (x, z) = (p.cx + u * p.cos - v * p.sin, p.cz + u * p.sin + v * p.cos);
                     land += u32::from(!is_ocean(self.probe_id(x, z)));
                 }
@@ -370,7 +370,7 @@ impl RegionSet {
         let rho0 = match &def.interior {
             RegionInterior::Ridge { taper, .. } => {
                 let e = (2.0 - (*taper as f64).clamp(0.0, 1.0)).max(1.0);
-                (nu.powf(e) + nv.powf(e)).powf(1.0 / e)
+                mc_jvm::det_math::powf(mc_jvm::det_math::powf(nu, e) + mc_jvm::det_math::powf(nv, e), 1.0 / e)
             }
             _ => (nu * nu + nv * nv).sqrt(),
         };
@@ -410,7 +410,7 @@ impl RegionSet {
                     let Some(pid) = self.placed(d, cx, cz) else { continue };
                     let p = &self.arena[pid];
                     let (nx, nz) = (p.cx.clamp(x0, x1), p.cz.clamp(z0, z1));
-                    if (p.cx - nx).hypot(p.cz - nz) <= reach {
+                    if mc_jvm::det_math::hypot(p.cx - nx, p.cz - nz) <= reach {
                         out.push(RegionAnchor { def: d as u32 + 1, cx: p.cx, cz: p.cz, u: p.u, key: p.key });
                     }
                 }
@@ -604,7 +604,7 @@ impl RegionSet {
         let flag = self.any_avoid();
         let mut hits: Vec<Option<Hit>> = Vec::with_capacity(out.len());
         // the cell bounds per private stack
-        let mut bounds: HashMap<usize, (i32, i32, i32, i32)> = HashMap::new();
+        let mut bounds: std::collections::BTreeMap<usize, (i32, i32, i32, i32)> = std::collections::BTreeMap::new();
         for j in 0..sz {
             for i in 0..sx {
                 let k = (i + j * sx) as usize;

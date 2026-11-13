@@ -34,6 +34,11 @@ pub const UNDER_WATER_FRICTION: f32 = 0.45;
 pub const LAND_FRICTION: f32 = 0.6;
 /// What the buoyancy adds to the vertical velocity per unit of the submerged part (`0.04 / 0.65`).
 pub const BUOYANCY: f64 = 0.04 / 0.65;
+/// The buoyancy factor of a boat under the surface (in the units of the surface's `f`): the vertical speed settles at
+/// `(1.3 * BUOYANCY - 0.04) * 0.75 / 0.25`, about 0.12 blocks a tick up, so a boat 3 blocks under is at the surface in about 30 ticks.
+pub const RISE: f64 = 1.3;
+/// A boat coming down onto the water at less than this speed (blocks a tick, about a 3 block fall) is set on the surface; a harder fall plunges and splashes.
+pub const SNAP_MAX_FALL: f64 = 0.5;
 /// How deep the bottom of the hull rests under the surface: 1.6.4's boat (five buoyancy slices) floats with the bottom of its box at the surface
 /// (measured over 100 ticks in still water: 0.003 under it), so the hull stands out of the water; a little under it keeps the balance off the
 /// edge of "in water". Modern's own balance is 0.65 of the height under (0.39 for this 0.6 hull), which sat the hull 0.36 lower than the 1.6.4
@@ -120,7 +125,7 @@ pub fn control(delta_rotation: &mut f32, i: Input) -> (f32, f32) {
 /// `water_level` is the surface the boat floats on, `bottom` the bottom of its box, `height` its height, `land_friction` what it rests on;
 /// `player` is true when a player rides it (the land friction is then halved again, modern's `landFriction /= 2`).
 pub fn float(status: Status, water_level: f64, bottom: f64, height: f64, vy: f64, land_friction: f32, player: bool) -> (f32, f64) {
-    let mut e = -GRAVITY;
+    let e = -GRAVITY;
     let mut f = 0.0;
     let mut inv;
     match status {
@@ -129,12 +134,13 @@ pub fn float(status: Status, water_level: f64, bottom: f64, height: f64, vy: f64
             f = (water_level - bottom + BALANCE * height - REST_DEPTH) / height;
             inv = WATER_FRICTION;
         }
+        // (a boat under the surface rises to it: modern's 0.01 sank it; the user wants it up: [`RISE`])
         Status::UnderFlowingWater => {
-            e = -7.0E-4;
+            f = RISE;
             inv = WATER_FRICTION;
         }
         Status::UnderWater => {
-            f = 0.01f32 as f64;
+            f = RISE;
             inv = UNDER_WATER_FRICTION;
         }
         Status::InAir => inv = WATER_FRICTION,
@@ -161,6 +167,17 @@ pub fn ground_friction(_block_under: i32) -> f32 {
 pub fn push_vector(yaw: f32, push: f32) -> (f64, f64) {
     let a = yaw as f64 * std::f64::consts::PI / 180.0;
     (mc_jvm::java_math::cos(a) * push as f64, mc_jvm::java_math::sin(a) * push as f64)
+}
+
+/// The heading a boat placed by a player looking along `player_yaw` (a player looks along `(-sin, cos)`) gets: the look direction itself, not snapped
+/// (modern: `boat.setYRot(player.getYRot())`; 1.6.4 snapped to 90 degrees and put the bow towards the player).
+pub fn placement_heading(player_yaw: f32) -> f32 {
+    wrap(player_yaw + 90.0)
+}
+
+/// The heading of a boat a dispenser facing the horizontal direction `(dx, dz)` puts out (modern: along the dispenser's facing).
+pub fn dispense_heading(dx: i32, dz: i32) -> f32 {
+    (dz as f32).atan2(dx as f32).to_degrees()
 }
 
 /// Where the rider sits relative to the boat's centre: 1.6.4's `BoatEntity.updateRiderPosition` (0.4 along the heading), kept as it was.

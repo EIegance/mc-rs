@@ -333,7 +333,8 @@ fn the_console_command_asks_first_then_saves_backs_up_upgrades_and_stops() {
             host.server.net().console_lines.clear();
             mc_server::console::run(&mut host.server, "worldgen upgrade confirm", 0);
             let lines = host.server.net().console_lines.clone();
-            assert!(lines.iter().any(|l| l.contains("World generation is off")), "{lines:?}");
+            // (with the extension off the command does not exist at all: the 1.6.4 "Unknown command")
+            assert!(lines.iter().any(|l| l.contains("commands.generic.notFound")), "{lines:?}");
             assert!(host.server.net().worldgen_upgrade_request.is_none());
             host.shutdown();
         }

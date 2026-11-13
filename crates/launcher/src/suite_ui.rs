@@ -22,6 +22,8 @@ enum State {
     Idle,
     UpToDate { version: String },
     Available(Available),
+    /// The host serves a build OLDER than the installed one: not an update; "Install the older version" is the user's explicit request.
+    Older(Available),
     /// Update was pressed but these apps of the install still run; it installs when they are closed.
     Waiting(Available, Vec<&'static str>),
     Updating(Available),
@@ -42,6 +44,7 @@ enum Act {
     None,
     Check,
     Update,
+    Downgrade,
     Cancel,
     StopWaiting,
     SourceChanged,
@@ -176,7 +179,7 @@ impl SuiteUi {
             let (install, ctx2, a2, base2) = (self.install.clone(), ctx.clone(), a.clone(), base.clone());
             let spawned = std::thread::Builder::new().name("suite-update-elevated".into()).spawn(move || {
                 let r = match std::env::current_exe() {
-                    Ok(exe) => elevated_update::run_elevated_update(&elevated_update::WinElevator, &exe, &install, &base2),
+                    Ok(exe) => elevated_update::run_elevated_update_with(&elevated_update::WinElevator, &exe, &install, &base2, &elevated_update::Approved::of(&a2)),
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = tx.send(Msg::ElevatedUpdated(Box::new(a2), r));
@@ -228,6 +231,10 @@ impl SuiteUi {
                     Ok(Check::Available(a)) => {
                         self.note = None;
                         self.state = State::Available(*a);
+                    }
+                    Ok(Check::Older(a)) => {
+                        self.note = None;
+                        self.state = State::Older(*a);
                     }
                     // (a failed automatic check does not hide an update that is on offer)
                     Err(e) if matches!(self.state, State::Available(_)) => self.note = Some(format!("The last check failed: {e}")),
@@ -423,6 +430,14 @@ impl SuiteUi {
                     act = Act::Update;
                 }
             }
+            State::Older(a) => {
+                ui.colored_label(theme::warn(ui), egui::RichText::new(format!("The host offers version {}, which is OLDER than the installed one.", a.version)).strong());
+                ui.weak("This is not an update; nothing was changed. It may be an old build served by mistake. Install it only if you want to go back.");
+                ui.add_space(6.0);
+                if theme::big_button(ui, "Install the older version", 220.0, false, true).clicked() {
+                    act = Act::Downgrade;
+                }
+            }
             State::Waiting(a, running) => {
                 describe(ui, a);
                 ui.add_space(6.0);
@@ -495,6 +510,13 @@ impl SuiteUi {
                 }
             }
             Act::Update => self.begin_update(ctx, &source),
+            Act::Downgrade => {
+                // (the user's explicit request: the older build goes through the normal update steps, marked as a downgrade)
+                if let State::Older(a) = std::mem::replace(&mut self.state, State::Idle) {
+                    self.state = State::Available(a);
+                    self.begin_update(ctx, &source);
+                }
+            }
             Act::Cancel => self.cancel.store(true, Ordering::Relaxed),
             Act::StopWaiting => {
                 if let State::Waiting(a, _) = std::mem::replace(&mut self.state, State::Idle) {

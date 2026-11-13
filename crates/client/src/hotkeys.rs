@@ -19,9 +19,40 @@ const KEY_F5: i32 = 63;
 /// of the frame, before the buffers are swapped (`take_screenshot`).
 static SCREENSHOT_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// F1 and F5 are in `Minecraft.tick`'s `screen == null` branch (a screen's `handleKeyboard` takes the key instead); F2 (the screenshot) is
+/// outside it.
+pub fn acts(code: i32, screen_open: bool) -> bool {
+    !(screen_open && matches!(code, KEY_F1 | KEY_F5))
+}
+
+/// The vanilla F3 combinations of `Minecraft.tick` (the key goes on to its own binding as well): H toggles the advanced item tooltips (saved),
+/// F steps the render distance (Shift: back), P toggles `pauseOnUnfocus` (saved), A reloads the world renderer. (F3 + S / T reload the
+/// resources, F3 + B draws the hitboxes: elsewhere.) With `bp_modern_f3` the modern handler owns H and A (and prints its chat lines).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum F3Combo {
+    AdvancedTooltips,
+    RenderDistance { back: bool },
+    PauseOnUnfocus,
+    ReloadRenderer,
+}
+
+/// The combination `code` makes with F3 held (LWJGL key codes: A 30, F 33, H 35, P 25).
+pub fn f3_combo(code: i32, shift: bool, modern_f3: bool) -> Option<F3Combo> {
+    match code {
+        35 if !modern_f3 => Some(F3Combo::AdvancedTooltips),
+        30 if !modern_f3 => Some(F3Combo::ReloadRenderer),
+        33 => Some(F3Combo::RenderDistance { back: shift }),
+        25 => Some(F3Combo::PauseOnUnfocus),
+        _ => None,
+    }
+}
+
 /// A key press in `Minecraft.runTick`'s keyboard loop (`Keyboard.getEventKey()` with the key down). Screens get the
 /// key as well, as in vanilla: this only toggles the HUD or asks for a screenshot.
-pub fn key_pressed(game: Option<&mut Game>, code: i32) {
+pub fn key_pressed(game: Option<&mut Game>, code: i32, screen_open: bool) {
+    if !acts(code, screen_open) {
+        return;
+    }
     match code {
         KEY_F1 => {
             if let Some(g) = game {
@@ -80,6 +111,29 @@ fn next_file(dir: &Path, stamp: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PARITY-CLIENT 5: F1 (hide the HUD) and F5 (perspective) do nothing while a screen is open; F2 always works.
+    #[test]
+    fn f1_and_f5_need_no_screen() {
+        assert!(acts(KEY_F1, false) && acts(KEY_F5, false));
+        assert!(!acts(KEY_F1, true) && !acts(KEY_F5, true));
+        assert!(acts(KEY_F2, true) && acts(KEY_F2, false));
+        assert!(acts(1, true));
+    }
+
+    /// PARITY-CLIENT 6: the vanilla F3 combinations.
+    #[test]
+    fn the_vanilla_f3_combinations() {
+        assert_eq!(f3_combo(35, false, false), Some(F3Combo::AdvancedTooltips));
+        assert_eq!(f3_combo(30, false, false), Some(F3Combo::ReloadRenderer));
+        assert_eq!(f3_combo(33, false, false), Some(F3Combo::RenderDistance { back: false }));
+        assert_eq!(f3_combo(33, true, true), Some(F3Combo::RenderDistance { back: true }));
+        assert_eq!(f3_combo(25, false, false), Some(F3Combo::PauseOnUnfocus));
+        // the modern debug screen owns H and A
+        assert_eq!(f3_combo(35, false, true), None);
+        assert_eq!(f3_combo(30, false, true), None);
+        assert_eq!(f3_combo(1, false, false), None);
+    }
 
     #[test]
     fn stamp_has_vanilla_shape() {

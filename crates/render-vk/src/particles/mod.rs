@@ -8,7 +8,7 @@
 //! (colour + reverse-Z `D32_SFLOAT` depth attachments, `LOAD` ops, the formats the pass was made with). The depth convention is the track's
 //! (D3): cleared to 0, nearer is larger, tested `GREATER_OR_EQUAL`, never written by the pass; [`data::reverse_z`] is the one mapping from
 //! OpenGL clip space (the emulator and the native terrain must use the same). Where the particles belong in the frame is where vanilla
-//! draws them: after the entities, before the block entities. [`replay::Replay`] is a complete frame around the pass (background,
+//! draws them: after the entities and the block entities (GameRenderer.renderWorld). [`replay::Replay`] is a complete frame around the pass (background,
 //! depth, readback) for the tests and the bench.
 
 pub mod data;
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-pub use data::{Batch, Fog, FogMode, FrameState, Instance, Run, Shape, TextureSlot, View};
+pub use data::{Batch, Fog, FogMode, FrameState, Instance, Run, RunBlend, Shape, TextureSlot, View};
 use tex::{make_sampler, HostBuffer, SampledImage};
 
 use crate::device::{Device, Graveyard};
@@ -74,7 +74,8 @@ pub struct ParticlePass {
     tex_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     /// By sample count (F2): the pass draws into single-sample and multisampled attachments; made when first needed.
-    pipelines: std::collections::HashMap<u32, vk::Pipeline>,
+    /// (sample count, additive): the additive one (ATM-2) is made when a batch first has an additive run.
+    pipelines: std::collections::HashMap<(u32, bool), vk::Pipeline>,
     formats: (vk::Format, vk::Format),
     pool: vk::DescriptorPool,
     frame_set: vk::DescriptorSet,
@@ -152,13 +153,13 @@ impl ParticlePass {
         let write = vk::WriteDescriptorSet::default().dst_set(self.frame_set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&buffer_info);
         unsafe { d.update_descriptor_sets(&[write], &[]) };
 
-        let p = self.make_pipeline(vk::SampleCountFlags::TYPE_1)?;
-        self.pipelines.insert(1, p);
+        let p = self.make_pipeline(vk::SampleCountFlags::TYPE_1, false)?;
+        self.pipelines.insert((1, false), p);
         Ok(())
     }
 
     /// The pipeline for attachments of `samples` samples (F2).
-    fn make_pipeline(&self, samples: vk::SampleCountFlags) -> Result<vk::Pipeline, VkError> {
+    fn make_pipeline(&self, samples: vk::SampleCountFlags, additive: bool) -> Result<vk::Pipeline, VkError> {
         let d = self.device.raw().clone();
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
@@ -185,14 +186,19 @@ impl ParticlePass {
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         // reverse-Z: GL's LEQUAL becomes GREATER_OR_EQUAL; glDepthMask(false)
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(false).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
-        // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) for colour and alpha
+        // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) for colour and alpha; the additive pipeline (ATM-2) adds `src * a` and keeps the alpha
+        let (dst_color, src_alpha, dst_alpha) = if additive {
+            (vk::BlendFactor::ONE, vk::BlendFactor::ZERO, vk::BlendFactor::ONE)
+        } else {
+            (vk::BlendFactor::ONE_MINUS_SRC_ALPHA, vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        };
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .dst_color_blend_factor(dst_color)
             .color_blend_op(vk::BlendOp::ADD)
-            .src_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .src_alpha_blend_factor(src_alpha)
+            .dst_alpha_blend_factor(dst_alpha)
             .alpha_blend_op(vk::BlendOp::ADD)
             .color_write_mask(vk::ColorComponentFlags::RGBA)];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
@@ -348,11 +354,16 @@ impl ParticlePass {
             None => return Err(VkError::Alloc("no instance buffer".into())),
         };
         self.uniform.write(slot as u64 * UNIFORM_STRIDE, &state.uniform_bytes())?;
-        if !self.pipelines.contains_key(&samples.as_raw()) {
-            let p = self.make_pipeline(samples)?;
-            self.pipelines.insert(samples.as_raw(), p);
+        let any_additive = batch.runs.iter().any(|r| r.blend == RunBlend::Additive);
+        for additive in [false, true] {
+            if (additive && !any_additive) || self.pipelines.contains_key(&(samples.as_raw(), additive)) {
+                continue;
+            }
+            let p = self.make_pipeline(samples, additive)?;
+            self.pipelines.insert((samples.as_raw(), additive), p);
         }
-        let pipeline = self.pipelines[&samples.as_raw()];
+        let pipeline = self.pipelines[&(samples.as_raw(), false)];
+        let mut additive_now = false;
 
         let d = self.device.raw();
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
@@ -368,6 +379,11 @@ impl ParticlePass {
                     stats.skipped_runs += 1;
                     continue;
                 };
+                let additive = run.blend == RunBlend::Additive;
+                if additive != additive_now {
+                    additive_now = additive;
+                    d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipelines[&(samples.as_raw(), additive)]);
+                }
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 1, &[t.set], &[]);
                 d.cmd_draw(cmd, 6, run.count, 0, run.first);
                 stats.draws += 1;

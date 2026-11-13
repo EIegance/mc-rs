@@ -118,7 +118,7 @@ VERSION + docs/BUILDS.md (`docs/BUILDS.md` lists what each build contains). Tell
 
 ## Hourly check (the cron / loop prompt)
 One command, no skill load and no QUEUE read on a hold hour: `python -I tools/scripts/pace.py <weekly used %>` (the `/pace` skill:
-99.9 % at the Tue 03:00 UTC reset, line = 99.9 - rate x hours_left, no 5-hour caps). It prints `GO` / `HOLD`, the margin and the
+99.9 % at the Wed 03:00 UTC reset - `--reset <resetsAt from get_usage>` is the truth, `--target P --by ISO` a user burn target - line = 99.9 - rate x hours_left, no 5-hour caps). It prints `GO` / `HOLD`, the margin and the
 first `todo` row. `HOLD` (or 2 agents already working and nothing finished): answer with that one line and stop, no other tool
 calls. `GO`: start the printed item with the right model (Haiku: INTEG merges, docs-only edits, queue archiving, one registry row;
 Sonnet: a slice with new logic; Opus: only the plan rule above).

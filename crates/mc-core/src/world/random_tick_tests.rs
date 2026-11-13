@@ -267,3 +267,52 @@ fn the_block_table_bit_sets_give_the_answers_of_the_rows() {
         assert_eq!(block::is_stairs(id), block::by_id(id).is_some_and(|b| b.class == "StairsBlock"), "is_stairs of {id}");
     }
 }
+
+/// `LeavesBlock.decayRegion` is the one static array of `Block.LEAVES`: the centre cell a dimension's leaf left carries over to the next world
+/// (the statics move between the worlds when the server switches), not only to the next tick of the same one.
+#[test]
+fn the_stale_decay_centre_travels_with_the_shared_statics() {
+    let mut a = World::new(true);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            a.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+        }
+    }
+    a.set_block_with_metadata(8, 64, 8, 18, 8, 0);
+    // no log in reach: the search finds nothing (centre -2) and the leaf decays
+    a.leaves_tick(8, 64, 8);
+    assert_eq!(a.decay_center, -2);
+    let mut b = World::new(true);
+    b.put_statics(a.take_statics());
+    assert_eq!(b.decay_center, -2);
+}
+
+/// The locked chest (95) ticks randomly and removes itself (`AprilFoolsChestBlock.tick`); the drop damage of the blocks that have one
+/// (`getDropItemMetadata`); a falling block of an id that is no block lands without a crash (vanilla's `Block.BY_ID[block]` fails there).
+#[test]
+fn the_locked_chest_removes_itself_and_odd_falling_blocks_do_not_crash() {
+    let mut w = World::new(true);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+        }
+    }
+    w.set_block_with_metadata(3, 70, 3, 95, 0, 0);
+    assert!(block::ticks_randomly(95));
+    w.tick_block(95, 3, 70, 3, None);
+    assert_eq!(w.get_block(3, 70, 3), 0);
+    assert_eq!(super::drops::drop_item_metadata(35, 14), 14);
+    assert_eq!(super::drops::drop_item_metadata(17, 9), 1);
+    assert_eq!(super::drops::drop_item_metadata(21, 0), 4);
+    assert_eq!(super::drops::drop_item_metadata(155, 4), 2);
+    assert_eq!(super::drops::drop_item_metadata(145, 9), 2);
+    assert_eq!(super::drops::drop_item_metadata(1, 7), 0);
+    w.set_block_with_metadata(5, 63, 5, 1, 0, 0);
+    for tile in [-3, 253, 5000] {
+        let mut f = crate::entity::FallingBlockEntity::new(5.5, 64.0, 5.5, tile, 0);
+        f.falling_ticks = 5;
+        f.base.on_ground = true;
+        w.falling_tick_after_move(&mut f);
+        assert!(f.base.removed, "tile {tile}");
+    }
+}

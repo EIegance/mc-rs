@@ -522,7 +522,8 @@ impl World {
     /// `World.getMoonSize()`.
     pub(super) fn moon_size(&self) -> f32 {
         const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
-        MOON[((self.day_time / 24000) % 8) as usize]
+        // `(int)(t / 24000L) % 8` indexes the array (an edited level.dat with a negative time throws in vanilla: here the phase wraps)
+        MOON[((self.day_time / 24000) as i32).rem_euclid(8) as usize]
     }
 
     /// `World.getLocalDifficulty(x, y, z)`.

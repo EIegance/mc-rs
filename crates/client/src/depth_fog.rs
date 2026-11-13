@@ -38,6 +38,13 @@ pub fn deep_view() -> bool {
     *ON.get_or_init(|| std::env::var("MC_DEEP_VIEW").map_or(true, |v| v.trim() != "0"))
 }
 
+/// DEEP-HOLE-VIEW: whether the sky draws the Deep's void through an opening in the bedrock: a world with rows below 0, the test hook
+/// [`deep_view`] and the live `deep_view` option (Options > Graphics > Details; off leaves the dark floor of the horizon plane). The fog edge
+/// above is not part of this switch.
+pub fn hole_view(min_y: i32, option: bool) -> bool {
+    min_y < 0 && option && deep_view()
+}
+
 /// How many blocks of depth above the line the clamp is eased over.
 pub const EASE_BLOCKS: f64 = 12.0;
 /// How long the fog distance takes to move across its whole range (seconds).
@@ -106,6 +113,14 @@ mod tests {
             rgb[2] = (rgb[2] as f64 * var14) as f32;
         }
         rgb
+    }
+
+    #[test]
+    fn the_hole_view_needs_a_deep_world_and_the_deep_view_option() {
+        // (the option row is live: off draws the dark floor, on the void; a world without rows below 0 never has the view)
+        assert_eq!(hole_view(-128, true), deep_view());
+        assert!(!hole_view(-128, false));
+        assert!(!hole_view(0, true) && !hole_view(0, false));
     }
 
     /// DEEP-FOG-EDGE: no step anywhere on the way down (1 block of depth is 1/32 of the term), the clamp vanilla has below the line is kept,

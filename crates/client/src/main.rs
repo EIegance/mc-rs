@@ -16,6 +16,7 @@ mod audio_stats;
 mod anim_lazy;
 mod animal_models;
 mod atlas;
+mod atmos_client;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
@@ -29,6 +30,7 @@ mod gl_no_error;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_cull;
+mod smooth_camera;
 mod fog_options;
 mod light_overlay;
 mod lod_cfg;
@@ -94,6 +96,8 @@ mod disc_texture;
 mod custom_painting;
 mod my_art;
 mod my_art_screen;
+mod vox_ledger_screen;
+mod vox_ui;
 mod creative;
 mod credits;
 mod death;
@@ -169,8 +173,10 @@ mod server_ping;
 mod server_update;
 mod options;
 mod orbit_cam;
+mod ragdoll;
 mod backport;
 mod backport_blocks;
+mod vox_blocks;
 mod beam_tint;
 mod custom_art_blocks;
 mod modern_f3;
@@ -211,6 +217,7 @@ mod scene_entities;
 mod screen;
 mod skin_alpha;
 mod skins;
+mod tex_store;
 mod book_screen;
 mod sign_screen;
 mod command_block_screen;
@@ -257,6 +264,9 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 #[cfg(mcrs_window_icon)]
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
 
+/// A picture or entity-pack texture not bound for this long is freed.
+const ART_TEXTURE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// What the GUI code needs: resources, the tesselator, the font, translations, textures, the timer, the display
 /// size, the options and the input state screens poll (LWJGL's `Mouse.isButtonDown`, `Keyboard.isKeyDown`).
 pub struct Ctx {
@@ -266,7 +276,9 @@ pub struct Ctx {
     /// `enchantingPhraseRenderer` (the standard galactic alphabet).
     pub galactic: font::TextRenderer,
     pub lang: lang::Lang,
-    textures: HashMap<String, Texture>,
+    textures: tex_store::TexMap<Texture>,
+    /// The connection / pack-set counts the `ca:` and `content:` textures were made under (see `Ctx::sweep_art_textures`).
+    art_epochs: (u64, u64),
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
     /// The frame each animated sprite of the blocks atlas shows now (RGBA, by sprite name): `TextureAtlas.updateAnimations` writes
@@ -517,6 +529,24 @@ impl Ctx {
         if let Some(key) = self.remote_skins.insert(name, rgba) {
             self.textures.remove(key);
         }
+        for key in self.remote_skins.take_evicted() {
+            self.textures.remove(key);
+        }
+    }
+
+    /// The textures made from a server's pictures (`ca:`: custom paintings, the Easel preview) and packs (`content:`) are freed when a new
+    /// connection (or pack set) replaces what they were made from, and when they were not bound for [`ART_TEXTURE_IDLE`]; they are made
+    /// again from the picture when a painting comes into view. Called when one is about to be made: the growth point.
+    fn sweep_art_textures(&mut self) {
+        let (ca, content) = (custom_painting::epoch(), content_entities::epoch());
+        if ca != self.art_epochs.0 {
+            self.textures.remove_prefix("ca:");
+        }
+        if content != self.art_epochs.1 {
+            self.textures.remove_prefix("content:");
+        }
+        self.art_epochs = (ca, content);
+        self.textures.evict_idle(std::time::Instant::now(), ART_TEXTURE_IDLE);
     }
 
     /// A new connection or none: the shared skins of the old server's players (and their textures) go; names are not unique across servers.
@@ -537,6 +567,9 @@ impl Ctx {
         }
         if let Some(t) = self.textures.get(path) {
             t.bind();
+            if path.starts_with("ca:") || path.starts_with("content:") {
+                self.textures.mark_used(path, std::time::Instant::now());
+            }
             return;
         }
         if let Some(img) = self.remote_skins.image(path) {
@@ -547,6 +580,7 @@ impl Ctx {
             return;
         }
         if let Some(rest) = path.strip_prefix("ca:") {
+            self.sweep_art_textures();
             // CUSTOM-ART: a custom painting's picture (by hash) or the Easel's preview, from `custom_painting`; one that is not there (yet) binds the grey
             // placeholder and is not remembered, so the next frame asks again
             return match custom_painting::texture_image(rest) {
@@ -554,6 +588,8 @@ impl Ctx {
                     let t = Texture::upload(&img);
                     t.bind();
                     self.textures.insert(path.to_string(), t);
+                    // (stamped now, so a texture bound once and never again is still evicted by the idle rule)
+                    self.textures.mark_used(path, std::time::Instant::now());
                 }
                 None => {
                     if !self.textures.contains_key("ca:placeholder") {
@@ -567,6 +603,7 @@ impl Ctx {
             };
         }
         if path.starts_with("content:") {
+            self.sweep_art_textures();
             // ST-5: the texture of an entity variant, from the pack the server sent (the key holds a hash of the picture, so it is never stale)
             let img = content_entities::texture_png(path).and_then(|png| Image::decode_png(&png).ok());
             let t = match img {
@@ -578,6 +615,7 @@ impl Ctx {
             };
             t.bind();
             self.textures.insert(path.to_string(), t);
+            self.textures.mark_used(path, std::time::Instant::now());
             return;
         }
         let tex = match self.res.get_with_meta(path).and_then(|(b, m)| Image::decode_png(&b).map(|i| (i, m))) {
@@ -824,9 +862,7 @@ impl Ctx {
         let code = self.options.language.clone();
         self.lang = self.read_lang(&code);
         // TextureManager.reload
-        for (_, t) in self.textures.drain() {
-            t.delete();
-        }
+        self.textures.clear();
         for a in self.atlases.iter_mut() {
             if let Some((_, t)) = a.take() {
                 t.delete();
@@ -1558,6 +1594,7 @@ impl App {
                     let (items, tab) = self.scene.as_ref().map_or((Vec::new(), None), |s| (s.extra.inv_items.clone(), s.extra.creative_tab));
                     let books = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_books.clone());
                     let effects = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_effects.clone());
+                    let (dyes, fws, stored) = self.scene.as_ref().map_or_else(Default::default, |s| (s.extra.inv_dye.clone(), s.extra.inv_fw.clone(), s.extra.inv_stored.clone()));
                     {
                         // a fresh survival player (`creative=<tab>`: a creative one): nothing in the inventory but the scene's stacks
                         let mut p = g.player.borrow_mut();
@@ -1574,6 +1611,66 @@ impl App {
                             if let Some(a) = author {
                                 tag.put("author", mc_core::nbt::Nbt::String(mc_jvm::JString::from(a.as_str())));
                             }
+                            if let Some(st) = p.inv.items[slot].as_mut() {
+                                st.nbt = Some(tag);
+                            }
+                        }
+                    }
+                    {
+                        // `invdye=` / `invfw=` / `invstored=` (PARITY-CLIENT): the tags the oracle's SceneShot puts on those stacks
+                        use mc_core::nbt::{Nbt, NbtCompound, NbtList};
+                        let mut p = g.player.borrow_mut();
+                        for (slot, rgb) in dyes {
+                            let mut display = NbtCompound::new();
+                            display.put("color", Nbt::Int(rgb));
+                            let mut tag = NbtCompound::new();
+                            tag.put("display", Nbt::Compound(display));
+                            if let Some(st) = p.inv.items[slot].as_mut() {
+                                st.nbt = Some(tag);
+                            }
+                        }
+                        for (slot, spec) in fws {
+                            let f: Vec<&str> = spec.split(':').collect();
+                            let colors = |s: &str| -> Vec<i32> { s.split('+').filter_map(|c| c.parse().ok()).collect() };
+                            let mut ex = NbtCompound::new();
+                            ex.put("Type", Nbt::Byte(f[1].parse().unwrap_or(0)));
+                            if !colors(f[2]).is_empty() {
+                                ex.put("Colors", Nbt::IntArray(colors(f[2])));
+                            }
+                            if !colors(f[3]).is_empty() {
+                                ex.put("FadeColors", Nbt::IntArray(colors(f[3])));
+                            }
+                            if f[4] == "1" {
+                                ex.put("Trail", Nbt::Byte(1));
+                            }
+                            if f[5] == "1" {
+                                ex.put("Flicker", Nbt::Byte(1));
+                            }
+                            let mut tag = NbtCompound::new();
+                            let Some(st) = p.inv.items[slot].as_mut() else { continue };
+                            if st.id == 402 {
+                                tag.put("Explosion", Nbt::Compound(ex));
+                            } else {
+                                let mut fw = NbtCompound::new();
+                                fw.put("Flight", Nbt::Byte(f[0].parse().unwrap_or(0)));
+                                let mut list = NbtList::new();
+                                list.add(Nbt::Compound(ex));
+                                fw.put("Explosions", Nbt::List(list));
+                                tag.put("Fireworks", Nbt::Compound(fw));
+                            }
+                            st.nbt = Some(tag);
+                        }
+                        for (slot, spec) in stored {
+                            let mut list = NbtList::new();
+                            for e in spec.split('+') {
+                                let Some((id, lvl)) = e.split_once('-') else { continue };
+                                let mut c = NbtCompound::new();
+                                c.put("id", Nbt::Short(id.parse().unwrap_or(0)));
+                                c.put("lvl", Nbt::Short(lvl.parse().unwrap_or(0)));
+                                list.add(Nbt::Compound(c));
+                            }
+                            let mut tag = NbtCompound::new();
+                            tag.put("StoredEnchantments", Nbt::List(list));
                             if let Some(st) = p.inv.items[slot].as_mut() {
                                 st.nbt = Some(tag);
                             }
@@ -1754,7 +1851,7 @@ impl App {
     fn open_inventory(&mut self, event_loop: &ActiveEventLoop) {
         let Some(g) = self.game.as_ref() else { return };
         // (SPECTATOR: no inventory)
-        if !g.can_edit() || g.is_spectator() {
+        if !g.can_edit() || g.is_spectator() || g.limp() {
             return;
         }
         // on a horse the key asks the server for the horse's window
@@ -1913,7 +2010,7 @@ impl App {
                 }
             }
             if let Input::Key { code, .. } = input {
-                hotkeys::key_pressed(self.game.as_mut(), code);
+                hotkeys::key_pressed(self.game.as_mut(), code, !self.stack.is_empty());
             }
             if let Input::Key { code: keys::F11, .. } = input {
                 self.toggle_fullscreen();
@@ -1959,7 +2056,7 @@ impl App {
                 let ctrl = self.ctx.as_ref().unwrap().ctrl;
                 if let Some(g) = self.game.as_mut() {
                     // (ORBIT-CAM: the player stands still while the orbit view is on; the middle button orbits)
-                    let orbit = g.orbit_active();
+                    let orbit = g.input_blocked();
                     match button {
                         0 if !orbit => g.break_block(),
                         1 if !orbit => g.use_item(),
@@ -1975,6 +2072,13 @@ impl App {
                 // in the game: F3 + S or F3 + T is `reloadResources()` (the key goes on to its own binding as well: T is the chat key)
                 if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
                     self.ctx.as_mut().unwrap().reload_resources();
+                }
+                // the vanilla F3 combinations (`Minecraft.tick`): H, F, P, A
+                if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
+                    let shift = self.ctx.as_ref().unwrap().keys_down.contains(&42) || self.ctx.as_ref().unwrap().keys_down.contains(&54);
+                    if let Some(combo) = hotkeys::f3_combo(code, shift, backport::modern_f3()) {
+                        self.vanilla_f3_combo(combo);
+                    }
                 }
                 // F3 + G / H / A of the modern debug screen (`bp_modern_f3`): chunk borders, advanced tooltips, reload chunks
                 if let Some(sc) = modern_f3::Shortcut::of_key(code) {
@@ -1993,10 +2097,15 @@ impl App {
                             g.f3_combo = false;
                         }
                     }
+                    // F8: the cinematic camera (`options.smoothCamera`)
+                    66 => {
+                        let o = &mut self.ctx.as_mut().unwrap().options;
+                        o.smooth_camera = !o.smooth_camera;
+                    }
                     // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
                     c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
                         let whole = self.ctx.as_ref().unwrap().ctrl;
-                        if let Some(g) = self.game.as_mut().filter(|g| !g.orbit_active()) {
+                        if let Some(g) = self.game.as_mut().filter(|g| !g.input_blocked()) {
                             g.drop_item(whole);
                         }
                     }
@@ -2014,6 +2123,13 @@ impl App {
                             g.toggle_orbit();
                         }
                     }
+                    // the ragdoll key (no default; RAGDOLL, not vanilla): the own player collapses, or gets up
+                    c if c != ragdoll::NO_KEY && c == self.ctx.as_ref().unwrap().options.keys[ragdoll::KEY_INDEX].code && !options::vanilla_menus() => {
+                        let ctx = self.ctx.as_ref().unwrap();
+                        if let Some(g) = self.game.as_mut() {
+                            g.toggle_ragdoll(ctx);
+                        }
+                    }
                     // the Voice Chat key (no default; VOICE V4, not vanilla): the Voice screen
                     c if c != voice::NO_KEY
                         && c == self.ctx.as_ref().unwrap().options.keys[voice::SCREEN_KEY_INDEX].code
@@ -2026,8 +2142,13 @@ impl App {
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
-                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code => self.handle(Action::OpenChat(String::new()), event_loop),
-                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code => self.handle(Action::OpenChat("/".into()), event_loop),
+                    // (chat visibility "Hidden": neither key opens the chat, `var11 = chatVisibility != 2`)
+                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                        self.handle(Action::OpenChat(String::new()), event_loop)
+                    }
+                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                        self.handle(Action::OpenChat("/".into()), event_loop)
+                    }
                     // 1-9: the hotbar slot
                     2..=10 => {
                         if let Some(g) = self.game.as_mut() {
@@ -2190,6 +2311,11 @@ impl App {
         if my_art::take_open_request() && self.game.is_some() {
             self.set_grab(false);
             self.handle(Action::Open(Box::new(my_art_screen::MyArtScreen::new())), event_loop);
+        }
+        // VOX: a VillageInfo (the Ledger block, the Consul) opens the Ledger screen; an open one reads the refreshed data itself
+        if vox_ui::take_open_ledger() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxLedgerScreen") {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(vox_ledger_screen::VoxLedgerScreen::new())), event_loop);
         }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {
@@ -2676,6 +2802,28 @@ impl App {
     }
 
     /// F3 + G, H or A with the modern debug screen on. The F3 press that began the combination is taken back (the screen keeps its state).
+    /// One of the vanilla F3 combinations (`hotkeys::f3_combo`).
+    fn vanilla_f3_combo(&mut self, combo: hotkeys::F3Combo) {
+        use hotkeys::F3Combo;
+        let ctx = self.ctx.as_mut().unwrap();
+        match combo {
+            F3Combo::AdvancedTooltips => {
+                ctx.options.advanced_item_tooltips = !ctx.options.advanced_item_tooltips;
+                ctx.options.save();
+            }
+            F3Combo::RenderDistance { back } => ctx.options.cycle(options::Opt::RenderDistance, if back { -1 } else { 1 }),
+            F3Combo::PauseOnUnfocus => {
+                ctx.options.pause_on_lost_focus = !ctx.options.pause_on_lost_focus;
+                ctx.options.save();
+            }
+            F3Combo::ReloadRenderer => {
+                if let Some(g) = self.game.as_mut() {
+                    g.reload_chunks(ctx);
+                }
+            }
+        }
+    }
+
     fn modern_f3_shortcut(&mut self, sc: modern_f3::Shortcut) {
         use modern_f3::Shortcut;
         let ctx = self.ctx.as_mut().unwrap();
@@ -2857,6 +3005,12 @@ impl App {
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
+        // F8 (the cinematic camera): the frame's turn of the camera, while the game has the mouse
+        if self.grabbed && self.stack.is_empty() {
+            if let Some(g) = self.game.as_mut() {
+                g.smooth_look_frame(ctx, partial);
+            }
+        }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
         voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
@@ -3689,6 +3843,30 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 .map(|s| {
                     let f: Vec<&str> = s.trim().split(':').collect();
                     (f[0].trim().parse().unwrap_or(0), f.get(1).unwrap_or(&"").trim().to_string(), f.get(2).map(|a| a.trim().to_string()))
+                })
+                .collect()
+        }),
+        inv_dye: keys.get("invdye").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rgb) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rgb.trim().parse().ok()?))
+                })
+                .collect()
+        }),
+        inv_fw: keys.get("invfw").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rest) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rest.to_string()))
+                })
+                .collect()
+        }),
+        inv_stored: keys.get("invstored").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .filter_map(|s| {
+                    let (slot, rest) = s.trim().split_once(':')?;
+                    Some((slot.trim().parse().ok()?, rest.to_string()))
                 })
                 .collect()
         }),
@@ -4923,7 +5101,8 @@ impl ApplicationHandler for App {
             font,
             galactic,
             lang,
-            textures: HashMap::new(),
+            textures: tex_store::TexMap::new(),
+            art_epochs: (custom_painting::epoch(), content_entities::epoch()),
             timer: timer::TickTimer::new(20.0),
             mouse_px: (0, 0),
             display_width: size.width.max(1) as i32,
@@ -5058,6 +5237,7 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(key) = event.physical_key else { return };
                 let code = keys::lwjgl_code(key);
                 let Some(ctx) = self.ctx.as_mut() else { return };
+                let was_down = ctx.keys_down.contains(&code);
                 if event.state == ElementState::Pressed {
                     ctx.keys_down.insert(code);
                     // Keyboard.enableRepeatEvents(true) in text screens: repeats go to screens only
@@ -5068,6 +5248,10 @@ impl ApplicationHandler for App {
                     }
                 } else {
                     ctx.keys_down.remove(&code);
+                }
+                // (VOICE: push-to-talk follows the key at once, not at the next frame; an edge only)
+                if was_down != (event.state == ElementState::Pressed) {
+                    voice::key_event(ctx, self.stack.is_empty());
                 }
             }
             WindowEvent::RedrawRequested => self.frame(event_loop),

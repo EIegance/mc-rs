@@ -1,4 +1,5 @@
 //! Custom trees and rule conditions in the config (WG-TREES): the file format, hash neutrality, validation.
+#![allow(clippy::disallowed_methods)] // a test checking against the platform's math; worldgen itself uses mc_jvm::det_math
 
 use mc_worldgen_config::*;
 

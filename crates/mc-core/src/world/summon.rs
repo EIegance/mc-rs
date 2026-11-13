@@ -10,31 +10,23 @@ use crate::entity::{Entity, MobKind};
 use crate::math_helper::wrap_degrees_f;
 use crate::nbt::{Nbt, NbtCompound};
 
-/// The names `/summon` knows: `(name, the entity's save id)`. The save id itself (`PigZombie`) is taken too, whatever its case.
-pub const ENTITY_NAMES: &[(&str, &str)] = &[
-    ("creeper", "Creeper"),
-    ("skeleton", "Skeleton"),
-    ("spider", "Spider"),
-    ("zombie", "Zombie"),
-    ("slime", "Slime"),
-    ("ghast", "Ghast"),
+/// The names `/summon` shows (tab completion, messages): the entity's 1.6.4 `EntityList` name, which is its save id.
+pub const ENTITY_NAMES: &[&str] = &[
+    "Creeper", "Skeleton", "Spider", "Zombie", "Slime", "Ghast", "PigZombie", "Enderman", "CaveSpider", "Silverfish", "Blaze", "LavaSlime", "EnderDragon",
+    "WitherBoss", "Bat", "Witch", "Pig", "Sheep", "Cow", "Chicken", "Squid", "Wolf", "MushroomCow", "SnowMan", "Ozelot", "VillagerGolem", "EntityHorse",
+    "Villager", "Item", "XPOrb", "PrimedTnt", "FallingSand", "Arrow", "Snowball", "ThrownEnderpearl", "ThrownExpBottle", "EnderCrystal", "Boat",
+    "MinecartRideable", "MinecartChest", "MinecartFurnace", "MinecartTNT", "MinecartSpawner", "MinecartHopper",
+    // (CULL-FARM, the repro's item frames: the wall block is `TileX/Y/Z` (the block it is summoned in without tags), `Direction` 0 +z, 1 -x, 2 -z, 3 +x)
+    "ItemFrame",
+];
+
+/// The modern names that are also taken when typed (`(alias, save id)`); they are never shown or completed.
+pub const ENTITY_ALIASES: &[(&str, &str)] = &[
     ("zombie_pigman", "PigZombie"),
     ("zombified_piglin", "PigZombie"),
-    ("enderman", "Enderman"),
-    ("cave_spider", "CaveSpider"),
-    ("silverfish", "Silverfish"),
-    ("blaze", "Blaze"),
     ("magma_cube", "LavaSlime"),
     ("ender_dragon", "EnderDragon"),
     ("wither", "WitherBoss"),
-    ("bat", "Bat"),
-    ("witch", "Witch"),
-    ("pig", "Pig"),
-    ("sheep", "Sheep"),
-    ("cow", "Cow"),
-    ("chicken", "Chicken"),
-    ("squid", "Squid"),
-    ("wolf", "Wolf"),
     ("mooshroom", "MushroomCow"),
     ("mushroom_cow", "MushroomCow"),
     ("snow_golem", "SnowMan"),
@@ -42,36 +34,29 @@ pub const ENTITY_NAMES: &[(&str, &str)] = &[
     ("ocelot", "Ozelot"),
     ("iron_golem", "VillagerGolem"),
     ("horse", "EntityHorse"),
-    ("villager", "Villager"),
-    ("item", "Item"),
     ("xp_orb", "XPOrb"),
     ("experience_orb", "XPOrb"),
     ("tnt", "PrimedTnt"),
     ("falling_block", "FallingSand"),
     ("falling_sand", "FallingSand"),
-    ("arrow", "Arrow"),
-    ("snowball", "Snowball"),
     ("ender_pearl", "ThrownEnderpearl"),
     ("experience_bottle", "ThrownExpBottle"),
     ("xp_bottle", "ThrownExpBottle"),
     ("ender_crystal", "EnderCrystal"),
     ("end_crystal", "EnderCrystal"),
-    ("boat", "Boat"),
     ("minecart", "MinecartRideable"),
     ("chest_minecart", "MinecartChest"),
     ("furnace_minecart", "MinecartFurnace"),
     ("tnt_minecart", "MinecartTNT"),
     ("spawner_minecart", "MinecartSpawner"),
     ("hopper_minecart", "MinecartHopper"),
-    // (CULL-FARM, the repro's item frames: the wall block is `TileX/Y/Z` (the block it is summoned in without tags), `Direction` 0 +z, 1 -x, 2 -z, 3 +x)
-    ("item_frame", "ItemFrame"),
 ];
 
-/// The save id of an entity name (`minecraft:` optional, case and `-` ignored), or of a save id.
+/// The save id of an entity name (`minecraft:` optional, case and `-` ignored): the 1.6.4 name itself, or a modern alias.
 pub fn entity_save_id(name: &str) -> Option<&'static str> {
     let n = name.trim().to_ascii_lowercase();
     let n = n.strip_prefix("minecraft:").unwrap_or(&n).replace(['-', ' '], "_");
-    ENTITY_NAMES.iter().find(|(a, _)| *a == n).or_else(|| ENTITY_NAMES.iter().find(|(_, id)| id.to_ascii_lowercase() == n)).map(|e| e.1)
+    ENTITY_NAMES.iter().find(|id| id.to_ascii_lowercase() == n).copied().or_else(|| ENTITY_ALIASES.iter().find(|(a, _)| *a == n).map(|e| e.1))
 }
 
 fn mob_kind(save_id: &str) -> Option<MobKind> {

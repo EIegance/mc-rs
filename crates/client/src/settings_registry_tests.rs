@@ -51,7 +51,7 @@ fn the_registry_keeps_the_games_defaults() {
     let (g, e) = (GfxOptions::default(), ExtOptions::default());
     for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated && !registry_only(s)) {
         let in_code = if ext::KEYS.contains(&s.key) { e.get(s.key) } else { gfx::entry(&g, s.key) };
-        let want = s.default_value(false, cfg!(feature = "perf-layer")).map(str::to_string);
+        let want = s.default_value(gfx::default_renderer() == "vulkan", cfg!(feature = "perf-layer")).map(str::to_string);
         if s.key == "renderer" {
             // (VULKAN-DEFAULT: the registry's default is Vulkan; a build without the feature starts gl)
             assert_eq!(want.as_deref(), Some("vulkan"));

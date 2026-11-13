@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use render_vk::device::Device;
 use render_vk::instance::Counters;
-use render_vk::particles::data::{self, Batch, Fog, FogMode, FrameState, Instance, Shape, TextureSlot, View};
+use render_vk::particles::data::{self, Batch, Fog, FogMode, FrameState, Instance, RunBlend, Shape, TextureSlot, View};
 use render_vk::particles::replay::Replay;
 use render_vk::{Instance as VkInstance, VkError};
 
@@ -502,6 +502,66 @@ fn many_particles_grow_the_instance_buffer_and_all_of_them_draw() {
     // a second, smaller frame reuses the buffer
     let (_, stats) = r.render(&background(), None, &s, &one(sheet_billboard([0.0, 0.0, 5.0], 1.0, [255, 255, 255, 255], Some(0)))).expect("render");
     assert_eq!(stats.instances, 1);
+    drop(r);
+    e.finish();
+}
+
+#[test]
+fn a_rotated_billboard_matches_the_cpu_reference_corner_by_corner() {
+    // ATM-2: the quad turned by 0.7 rad in its plane; each corner's texel is where `data::corners` says the corner is
+    let Some(e) = env() else { return };
+    let mut r = replay(&e);
+    let s = state(0.0, 0.0);
+    let inst = sheet_billboard([0.0, 0.0, 5.0], 1.0, [255, 255, 255, 255], Some(0)).with_rotation(0.7);
+    let (frame, stats) = r.render(&background(), None, &s, &one(inst)).expect("render");
+    assert_eq!(stats.instances, 1);
+    let corners = data::corners(&inst, &s.view);
+    let (cx, cy, _) = project(&s, [0.0, 0.0, 5.0]);
+    let tex = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+    for (i, c) in corners.iter().enumerate() {
+        let (px_, py_, _) = project(&s, *c);
+        // 30 % of the way from the corner to the centre lies in the corner's own texel of the 2 x 2 image
+        let (x, y) = (px_ + (cx - px_) * 0.3, py_ + (cy - py_) * 0.3);
+        let [u, v] = data::corner_uv(&inst, i);
+        let want = tex[usize::from(v >= 0.5) * 2 + usize::from(u >= 0.5)];
+        assert!(near(px(&frame, x, y), want, 0), "corner {i} at ({x:.1}, {y:.1}): {:?} vs {want:?}", px(&frame, x, y));
+    }
+    // the unrotated quad is not the same picture (the turn moved the texels)
+    let (flat, _) = r.render(&background(), None, &s, &one(sheet_billboard([0.0, 0.0, 5.0], 1.0, [255, 255, 255, 255], Some(0)))).expect("render");
+    assert_ne!(frame.rgba, flat.rgba);
+    drop(r);
+    e.finish();
+}
+
+#[test]
+fn an_additive_run_adds_source_times_alpha_and_alpha_runs_still_blend() {
+    // ATM-2: the additive pipeline (SRC_ALPHA, ONE) and the switch back to the alpha one inside one batch
+    let Some(e) = env() else { return };
+    let mut r = replay(&e);
+    let s = state(0.0, 0.0);
+    let (lx, ly, _) = project(&s, [-1.6, 0.0, 5.0]);
+    let (rx, ry, _) = project(&s, [1.6, 0.0, 5.0]);
+    let (qx, _, _) = project(&s, [0.4, 0.0, 5.0]);
+    let q = (qx - project(&s, [0.0, 0.0, 5.0]).0).abs();
+    let mut b = Batch::default();
+    // an alpha quad on the left, an additive one on the right, both with the red texel at the top left, alpha 128
+    b.push_blend(TextureSlot::Sheet, RunBlend::Alpha, sheet_billboard([-1.6, 0.0, 5.0], 1.0, [255, 255, 255, 128], Some(0)));
+    b.push_blend(TextureSlot::Sheet, RunBlend::Additive, sheet_billboard([1.6, 0.0, 5.0], 1.0, [255, 255, 255, 128], Some(0)));
+    let (frame, stats) = r.render(&background(), None, &s, &b).expect("render");
+    assert_eq!((stats.draws, stats.instances), (2, 2));
+    let a = 128.0 / 255.0;
+    // alpha: bg * (1 - a) + src * a
+    let alpha_want = [0, 1, 2].map(|i| (f32::from(BG[i]) * (1.0 - a) + [255.0, 0.0, 0.0][i] * a).round() as u8);
+    let got = px(&frame, lx - q, ly - q);
+    assert!(near(got, alpha_want, 2), "alpha {got:?} vs {alpha_want:?}");
+    // additive: bg + src * a, clamped
+    let add_want = [0, 1, 2].map(|i| (f32::from(BG[i]) + [255.0, 0.0, 0.0][i] * a).round().min(255.0) as u8);
+    let got = px(&frame, rx - q, ry - q);
+    assert!(near(got, add_want, 2), "additive {got:?} vs {add_want:?}");
+    // the green texel adds nothing to red and blue: only the green channel moves
+    let got = px(&frame, rx + q, ry - q);
+    let green = [BG[0], (f32::from(BG[1]) + 255.0 * a).round() as u8, BG[2]];
+    assert!(near(got, green, 2), "additive green {got:?} vs {green:?}");
     drop(r);
     e.finish();
 }

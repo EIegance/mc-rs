@@ -550,6 +550,12 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         let var18 = self.atlas.sprite("cauldron_inner");
         self.tesselate_top_face(x as f64, (yf - 1.0 + 0.25) as f64, z as f64, var18);
         self.tesselate_bottom_face(x as f64, (yf + 1.0 - 0.75) as f64, z as f64, var18);
+        if id == mc_core::bp_ext::vox_blocks::KILN {
+            // the VOX kiln (`bp_vox_blocks`): full of lava, 1/16 under the rim (a cauldron's third water level); the animated lava sprite, at the light of the block (13)
+            let lava = self.atlas.sprite("lava_still");
+            self.tesselate_top_face(x as f64, (yf - 1.0 + 15.0 / 16.0) as f64, z as f64, lava);
+            return true;
+        }
         let mut var14 = self.world.get_metadata(x, y, z);
         if var14 > 0 {
             let var15 = self.atlas.sprite("water_still");

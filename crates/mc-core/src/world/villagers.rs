@@ -43,6 +43,14 @@ impl World {
         }
         let mut m = self.new_villager(profession, fx, fy, fz);
         Self::set_position_and_angles(&mut m.base, &mut m.living, fx, fy, fz, 0.0, 0.0);
+        if let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) {
+            // VOX: a villager of a new village has no family limit and may be a nitwit (1 in `jobs.nitwit-one-in`)
+            let mut v = crate::vox_ext::VoxVillager::fresh(-1);
+            if cfg.jobs_nitwit_one_in > 0 && m.living.random.next_int_bounded(cfg.jobs_nitwit_one_in) == 0 {
+                v.prof = crate::vox_ext::Prof::Nitwit;
+            }
+            m.vil.vox = Some(crate::world::vox::share(v));
+        }
         self.add_entity(Entity::PathMob(m));
     }
 
@@ -99,6 +107,7 @@ impl World {
     pub(super) fn vil_goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         let (fx, fy, fz) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
         match goal {
+            Goal::FleeZombie { .. } if self.vox.is_some() && ax.vil.vox.as_ref().is_some_and(|v| v.prof == crate::vox_ext::Prof::Guard) => false,
             Goal::FleeZombie { class, range, target, path, .. } => {
                 let first = if *class == crate::entity::FleeClass::Player {
                     // a tamed pet does not flee; else the nearest player within the range (no filter)
@@ -163,6 +172,7 @@ impl World {
                     Some(p) => p.length > 0 && p.nodes[p.length as usize - 1].0 == px as i32 && p.nodes[p.length as usize - 1].2 == pz as i32,
                 }
             }
+            Goal::VoxSchedule { .. } => self.vox_goal_can_start(e, goal, ax),
             Goal::StopFollowingCustomer => {
                 if !(l.is_alive(e)) || l.in_water || !e.on_ground || e.damaged {
                     return false;
@@ -273,6 +283,7 @@ impl World {
                 *path = self.nav_find_path_xyz(e, l, &closed, x as f64, y as f64, z as f64, ax.safe_fall);
                 path.is_some()
             }
+            Goal::VillagerMating { .. } if self.vox.is_some() => false,
             Goal::VillagerMating { mate, village, .. } => {
                 if ax.age != 0 {
                     return false;
@@ -358,6 +369,7 @@ impl World {
         match goal {
             // FleeEntityGoal, StayIndoorsGoal, WanderThroughVillageGoal: the navigation still runs
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } => !nav.is_done(),
+            Goal::VoxSchedule { .. } => self.vox_goal_continue(e, goal, ax),
             Goal::WanderThroughVillageAtNight { next_door, .. } => {
                 if nav.is_done() {
                     return false;
@@ -403,6 +415,10 @@ impl World {
                 self.nav_move_along(e, l, nav, p, s);
             }
             Goal::StopFollowingCustomer => nav.path = None,
+            Goal::VoxSchedule { goto, .. } => {
+                let (gx, gy, gz) = *goto;
+                self.nav_move_to(e, l, nav, gx as f64 + 0.5, gy as f64, gz as f64 + 0.5, 0.6, ax.safe_fall);
+            }
             Goal::StayIndoors { door, x, .. } => {
                 *x = -1;
                 let d = self.villages.doors[door.expect("started with a door")].clone();
@@ -457,6 +473,7 @@ impl World {
         let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
+            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav),
             Goal::StopFollowingCustomer => ax.vil.customer = None,
             Goal::StayIndoors { door, x, y } => {
                 let d = &self.villages.doors[door.expect("started with a door")];
@@ -554,6 +571,7 @@ impl World {
                 *look_time -= 1;
             }
             Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_tick(e, l, nav, look, goal, ax),
+            Goal::VoxSchedule { .. } => self.vox_goal_tick(e, l, nav, look, goal, ax),
             Goal::StopFollowingCustomer | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::WanderThroughVillageAtNight { .. } => {}
             other => unreachable!("{other:?} is not a villager goal"),
         }
@@ -596,6 +614,9 @@ impl World {
 
     /// `VillagerEntity.mobAiTick`: the village lookup every 70 + `nextInt(50)` ticks, then the level-up after a trade.
     pub(super) fn villager_ai_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
+        if self.vox.is_some() {
+            self.vox_villager_tick(e, l, ax);
+        }
         let (fx, fy, fz) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
         ax.vil.divider -= 1;
         if ax.vil.divider <= 0 {

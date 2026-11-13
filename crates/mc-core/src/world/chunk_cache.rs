@@ -93,7 +93,8 @@ impl World {
     /// `ServerChunkCache.tick()`: up to 100 queued chunks are unloaded and saved.
     pub(super) fn chunk_cache_tick(&mut self) {
         // (an empty queue stays empty: the remaining iterations would do nothing)
-        if self.chunks_to_unload.is_empty() {
+        // (`if (!this.world.savingDisabled)`: `save-off` keeps the queued chunks loaded and unwritten)
+        if self.saving_disabled || self.chunks_to_unload.is_empty() {
             return;
         }
         // unloading changes no pending tick: with several chunks to save, one index of the ticks serves them all
@@ -153,6 +154,7 @@ impl World {
         }
         self.chunks.remove(&(cx, cz));
         self.bp_observer_chunks.remove(&(cx, cz));
+        self.vox_poi_forget_chunk(cx, cz);
         self.light_marks_drop(cx, cz);
         if let Some(p) = self.chunk_list.iter().position(|&c| c == (cx, cz)) {
             self.chunk_list.remove(p);
