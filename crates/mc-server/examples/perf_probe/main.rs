@@ -488,7 +488,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest", "field"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest", "field", "base"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -1029,6 +1029,85 @@ fn run() {
                     p.ticks += 1;
                 }
                 p.notes.push(format!("TNT left {}, entities {}", (-4..=4).flat_map(|dx| (0..9).flat_map(move |dy| (-4..=4).map(move |dz| (dx, dy, dz)))).filter(|&(dx, dy, dz)| server.world.get_block(sx + dx, sy + dy, sz + dz) == 46).count(), server.world.entity_map.len()));
+            }
+            "base" => {
+                // SP3-BE: a storage / smelting base in the air next to the spawn: 12 hopper lines of 12 (facing east, the first hopper
+                // of every third line holds items) ending in chests, 48 chests (every other one next to a neighbour: double chests),
+                // 40 furnaces (half hold ore and coal), 20 comparators behind chests. The player stands next to it (no mobs).
+                let (x, y, z) = (spawn.0 as f64 + 0.5, spawn.1 as f64 + 2.0, spawn.2 as f64 + 0.5);
+                let tk = server.net().ticks + 1;
+                server.teleport_player_at(idx, tk, x, y, z, 0.0, 0.0);
+                server.world.spawn_animals = false;
+                server.world.spawn_monsters = false;
+                let y0 = spawn.1 + 30;
+                let t = server.net().ticks + 1;
+                server.world_edit_at(t, |w| {
+                    let (bx, bz) = (spawn.0 - 20, spawn.2 - 20);
+                    for dx in 0..42 {
+                        for dz in 0..42 {
+                            w.set_block_with_metadata(bx + dx, y0 - 1, bz + dz, 1, 0, 3);
+                        }
+                    }
+                    let stack = |id: i32, n: i32| {
+                        let mut s = mc_core::item::ItemStack::new(id, n, 0);
+                        s.size = n;
+                        s
+                    };
+                    for row in 0..12 {
+                        let z = bz + 1 + row * 3;
+                        for i in 0..12 {
+                            w.set_block_with_metadata(bx + 1 + i, y0, z, 154, 5, 3);
+                        }
+                        w.set_block_with_metadata(bx + 13, y0, z, 54, 2, 3);
+                        if row % 3 == 0 {
+                            if let Some(mc_core::block_entity::BlockEntity::Hopper(h)) = w.get_block_entity(bx + 1, y0, z) {
+                                h.inventory[0] = Some(stack(4, 64));
+                                h.inventory[1] = Some(stack(1, 64));
+                            }
+                        }
+                    }
+                    for i in 0..48 {
+                        let (cx, cz) = (bx + 16 + (i % 12) * 2 + (i / 24), bz + 1 + (i / 12) * 3);
+                        w.set_block_with_metadata(cx, y0, cz, 54, 2, 3);
+                        if i % 2 == 0 {
+                            w.set_block_with_metadata(cx, y0, cz + 1, 54, 2, 3);
+                        }
+                    }
+                    for i in 0..20 {
+                        w.set_block_with_metadata(bx + 16 + i, y0, bz + 38, 54, 2, 3);
+                        w.set_block_with_metadata(bx + 16 + i, y0, bz + 39, 149, 2, 3);
+                    }
+                    for i in 0..40 {
+                        let (fx, fz) = (bx + 1 + (i % 20) * 2, bz + 36 - (i / 20) * 2);
+                        w.set_block_with_metadata(fx, y0, fz, 61, 2, 3);
+                        if i % 2 == 0 {
+                            if let Some(mc_core::block_entity::BlockEntity::Furnace(f)) = w.get_block_entity(fx, y0, fz) {
+                                f.inventory[0] = Some(stack(15, 64));
+                                f.inventory[1] = Some(stack(263, 64));
+                            }
+                        }
+                    }
+                });
+                let (px, py, pz, yaw, pitch) = player_pos(&server, eid);
+                let start = server.net().ticks;
+                for t in 1..=busy_ticks as i32 + 100 {
+                    server.queue_incoming(idx, start + t, move_packet(px, py, pz, yaw, pitch, true));
+                }
+                set_phase(0);
+                for k in 0..busy_ticks + 100 {
+                    if k == 100 {
+                        quiesce(&mut server);
+                        set_phase(id);
+                    }
+                    let c = mark();
+                    server.tick();
+                    net.drain(&mut server);
+                    if k >= 100 {
+                        p.rec(c);
+                        p.ticks += 1;
+                    }
+                }
+                p.notes.push(format!("entities {}", server.world.entity_map.len()));
             }
             "edit" => {
                 // light stress (SERVER_PERF SP6): 8 block changes a tick around the spawn for 400 ticks, dug out,
