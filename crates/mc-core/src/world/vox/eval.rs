@@ -31,9 +31,14 @@ impl World {
         }
         if ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Guard) {
             if let Some(n) = self.vox.as_mut().and_then(|w| w.kills.remove(&e.id)) {
-                let v = vox_mut(ax);
-                if let Some(g) = v.guard.as_mut() {
-                    g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                if cfg.parts.patrols_on() {
+                    // alpha 2 (E1): merit, form, the night's morale cap, the group kill
+                    self.vox_guard_kills_credit(&cfg, e, ax, n);
+                } else {
+                    let v = vox_mut(ax);
+                    if let Some(g) = v.guard.as_mut() {
+                        g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                    }
                 }
             }
         }
