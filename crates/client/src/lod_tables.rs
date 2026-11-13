@@ -166,6 +166,7 @@ pub fn tinted(_state: u16, _face: u8) -> bool {
 }
 
 /// Whether a face's tint kind reads the clipmap (the shader's `kind` 1..3).
+#[cfg(test)]
 pub fn clip_tinted(state: u16, face: u8) -> bool {
     matches!(tint_kind(state >> 4, (state & 15) as u8, face), TINT_GRASS | TINT_FOLIAGE | TINT_WATER)
 }
