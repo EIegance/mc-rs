@@ -119,9 +119,6 @@ pub const CREST_LARGE_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-5.0, -15.0, -
 /// The dark red a bandit's guard texture is multiplied by.
 pub const BANDIT_TINT: [f32; 3] = [0.62, 0.28, 0.28];
 
-/// The texture path a bandit uses when the user supplied one (else the guard's skin tinted [`BANDIT_TINT`]).
-pub const BANDIT_TEXTURE: &str = "textures/entity/villager/bandit.png";
-
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // work particles and sounds (1.6.4's own: the villager's happy particles, the anvil, the enchanting glyphs...)
 
@@ -159,12 +156,10 @@ pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
                 };
             }
         }
-        act::CELEBRATE => {
-            if t % 8 == 0 {
-                // (the note's colour is its velocity x: a pseudo-random from the tick, never the world's Random)
-                let colour = f64::from(((ticks ^ salt.wrapping_mul(31)) & 0xFF) % 24) / 24.0;
-                fx.particle = Some(("note".to_string(), 2.1, colour));
-            }
+        // (the note's colour is its velocity x: a pseudo-random from the tick, never the world's Random)
+        act::CELEBRATE if t % 8 == 0 => {
+            let colour = f64::from(((ticks ^ salt.wrapping_mul(31)) & 0xFF) % 24) / 24.0;
+            fx.particle = Some(("note".to_string(), 2.1, colour));
         }
         _ => {}
     }
