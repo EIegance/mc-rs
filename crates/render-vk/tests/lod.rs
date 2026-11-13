@@ -952,3 +952,62 @@ fn an_animated_layer_changes_the_picture_after_set_tile_layer_and_a_bad_chain_is
     drop(r);
     e.finish();
 }
+
+fn rig_with(e: &Env, mode: lod::ArenaMode) -> LodReplay {
+    let mut r = LodReplay::with_arena_mode(&e.device, W, H, mode).unwrap();
+    let (rgba, w, h) = atlas();
+    r.set_atlas(w, h, &rgba).unwrap();
+    r.lod.set_tables(&tables()).unwrap();
+    r
+}
+
+/// LG-3: quads in device-local arenas (staged copies) draw the very picture host-written arenas draw, on both layers; a section that is replaced or removed
+/// before its copy was recorded never shows; a replaced section shows its new quads.
+#[test]
+fn device_local_arenas_draw_the_same_picture_as_host_arenas() {
+    let Some(e) = env() else { return };
+    let lm = [0xFFFF_FFFFu32; 256];
+    let p = params((16.0, 13.0, 6.0), [0.0, -0.35, 1.0], &lm);
+    let scene = |r: &LodReplay| {
+        for (i, (x, top)) in [(0, 8), (1, 5), (2, 9)].into_iter().enumerate() {
+            let s = ground_section(SectionKey::new(x, 0, 0, 0, 0), top, 10);
+            upload(r, &s);
+            assert!(r.lod.contains(s.key.raw()), "{i}");
+        }
+    };
+    let mut host = rig_with(&e, lod::ArenaMode::Host);
+    scene(&host);
+    let (fh, sh) = host.render(SKY, &p).unwrap();
+    let mut dev = rig_with(&e, lod::ArenaMode::Device);
+    scene(&dev);
+    let (fd, sd) = dev.render(SKY, &p).unwrap();
+    assert!(sh[0].drawn > 0 && sh[1].drawn > 0, "the scene draws both layers");
+    assert_eq!((sh[0].drawn, sh[0].quads, sh[1].drawn, sh[1].quads), (sd[0].drawn, sd[0].quads, sd[1].drawn, sd[1].quads));
+    assert_eq!(fh.rgba, fd.rgba, "staged device-local arenas change no pixel");
+    save("arena_device.png", &fd);
+    // replaced before the first frame: only the last upload of a key is drawn
+    let mut dev2 = rig_with(&e, lod::ArenaMode::Device);
+    let k = SectionKey::new(0, 0, 0, 0, 0);
+    upload(&dev2, &ground_section(k, 3, 3));
+    upload(&dev2, &ground_section(k, 8, 10));
+    upload(&dev2, &ground_section(SectionKey::new(1, 0, 0, 0, 0), 5, 10));
+    dev2.lod.remove(SectionKey::new(1, 0, 0, 0, 0).raw());
+    let (f2, s2) = dev2.render(SKY, &p).unwrap();
+    assert_eq!(s2[0].drawn, 1, "the removed section never shows");
+    let mut one = rig_with(&e, lod::ArenaMode::Host);
+    upload(&one, &ground_section(k, 8, 10));
+    let (f1, _) = one.render(SKY, &p).unwrap();
+    assert_eq!(f1.rgba, f2.rgba, "the replacement's quads are the ones drawn");
+    // removed after a frame, and a second frame with nothing pending
+    dev2.lod.remove(k.raw());
+    let (f3, s3) = dev2.render(SKY, &p).unwrap();
+    assert_eq!(s3[0].drawn + s3[1].drawn, 0);
+    assert!((0..H).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| is_sky(px(&f3, x, y))));
+    // a cleared renderer with a copy pending does not fail
+    upload(&dev2, &ground_section(k, 8, 10));
+    dev2.lod.clear();
+    let (_, s4) = dev2.render(SKY, &p).unwrap();
+    assert_eq!(s4[0].drawn, 0);
+    drop((host, dev, dev2, one));
+    e.finish();
+}

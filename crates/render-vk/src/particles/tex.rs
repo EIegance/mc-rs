@@ -61,6 +61,11 @@ impl HostBuffer {
         Ok(())
     }
 
+    /// The property flags of the memory the buffer lives in (device-local or system, host visible).
+    pub fn memory_flags(&self) -> vk::MemoryPropertyFlags {
+        self.alloc.as_ref().map_or(vk::MemoryPropertyFlags::empty(), |a| a.memory_properties())
+    }
+
     /// The mapped bytes after the GPU wrote them (a readback); invalidates the range when the memory is not coherent.
     pub fn read(&self, len: usize) -> Result<Vec<u8>, VkError> {
         let alloc = self.alloc.as_ref().ok_or_else(|| VkError::Alloc("no buffer memory".into()))?;
