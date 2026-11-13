@@ -245,6 +245,7 @@ mod tests {
             let flat = crate::server::start_flat(1, "", true);
             flat.world
         };
+        halves.backports = mc_backports::Backports::none().with(mc_backports::Feature::VoxBlocks, true);
         halves.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
         let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63, max_z: 8 + 12 };
         let mut piece = VillagePiece::new(Kind::ButcherHouse, 0, false, b, 0);
