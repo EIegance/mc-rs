@@ -1025,7 +1025,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance.")
+        .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
@@ -1201,7 +1201,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
-        .hint("Server View up to 80 and Render Dist. past 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
+        .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])

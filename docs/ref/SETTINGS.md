@@ -319,7 +319,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
-| `server_view_distance` | Server View | `10` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance. |
+| `server_view_distance` | Server View | `10` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
@@ -334,7 +334,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and Render Dist. past 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth. |
+| `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth. |
 
 ## Backports
 
