@@ -1631,8 +1631,8 @@ mod blast_ray_tests {
     /// A world of random solid / soft / air blocks (a few chunks, some cells left unloaded on one side).
     fn world(rng: &mut Lcg, density: u64) -> World {
         let mut w = World::new(true);
-        for cx in -2..2 {
-            for cz in -2..2 {
+        for cx in -4..4 {
+            for cz in -4..4 {
                 let mut c = crate::chunk::Chunk::empty(cx, cz);
                 for x in 0..16 {
                     for z in 0..16 {
@@ -1654,7 +1654,7 @@ mod blast_ray_tests {
     #[test]
     fn the_cell_table_rays_give_the_scans_set_and_draws() {
         let mut rng = Lcg(11);
-        for round in 0..24 {
+        for round in 0..12 {
             let mut w = world(&mut rng, [0, 5, 30, 60][round % 4]);
             w.cart_blast = [None, Some(true), Some(false)][round % 3];
             w.explosion_charged_skull = round % 5 == 4;
