@@ -48,6 +48,16 @@ fn record(id: i32, c: (i32, i32, i32)) -> VoxVillage {
     VoxVillage { id, happiness: 50, last_day: -1, last_cycle: -1, center: c, radius: 20, ..Default::default() }
 }
 
+/// The two vanilla villages (the VOX records are matched to them): a centre and a radius each, no doors (the soak never runs the village tick).
+fn vanilla_villages(w: &mut World, centres: &[(i32, i32, i32)]) {
+    for &c in centres {
+        let v = w.villages.new_village();
+        w.villages.arena[v].center = c;
+        w.villages.arena[v].radius = 20;
+        w.villages.list.push(v);
+    }
+}
+
 fn spawn(w: &mut World, x: f64, z: f64, make: impl FnOnce(&mut PathMob)) -> u64 {
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
@@ -82,6 +92,7 @@ fn zombies(w: &mut World, at: (f64, f64)) {
 /// A server restart: a new world with the same blocks, the clock, the VOX village records and every mob read back from its NBT.
 fn restart(old: World, player_at: (f64, f64)) -> (World, u64) {
     let mut w = blank();
+    vanilla_villages(&mut w, &[(-30, 61, -30), (40, 61, 40)]);
     w.time = old.time;
     w.day_time = old.day_time;
     let n = old.vox_villages_nbt().expect("a VOX world saves its villages");
@@ -136,6 +147,7 @@ fn three_days_with_guards_bandits_zombies_and_a_restart_in_the_middle() {
         vox.villages.push(record(1, a));
         vox.villages.push(record(2, b));
     }
+    vanilla_villages(&mut w, &[a, b]);
     // the village: guards (some from an old save: no attack damage) and plain villagers
     for i in 0..GUARDS {
         spawn(&mut w, -33.5 + i as f64, -30.5, |m| {
