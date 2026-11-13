@@ -12,7 +12,6 @@ crates/mc-core/src/block_logic.rs:canBePlaced of block | every caller passes a f
 crates/mc-core/src/world/liquid.rs:neighborChanged of block | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms
 crates/mc-core/src/world/liquid.rs:tick of block | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms
 crates/mc-core/src/world.rs:block callbacks not ported yet | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms
-crates/mc-core/src/world/entities.rs:falling block {} landing | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms
 crates/mc-core/src/world/entities.rs:step sounds / onSteppedOn | every move_entity caller passes makes_steps = false | np1-block-arms
 crates/mc-core/src/world/entities.rs:collision box of block | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms
 crates/mc-core/src/world/mining.rs:mining a TripwireBlock without its player | player_mine_block has no callers | np1-block-arms

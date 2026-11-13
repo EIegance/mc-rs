@@ -930,7 +930,7 @@ impl World {
 
     /// `Block.canBePlaced(world, x, y, z, face, item)` of the block: the class's own rule (soil, support, the chest
     /// count, ...) or the default (air or a replaceable material).
-    fn can_be_placed(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
+    pub(super) fn can_be_placed(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
         let at = self.get_block(x, y, z);
         let free = at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable);
         let below = self.get_block(x, y - 1, z);
