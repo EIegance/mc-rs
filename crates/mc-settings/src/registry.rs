@@ -56,6 +56,8 @@ pub static PAGES: &[Page] = &[
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
+    // (INTEG 2026-11-12: World Rules was full at 12 with the ruins rows; the world content switches moved to a sub-page)
+    page(Structures, "Structures", Some(WorldRules), "Structures..."),
     // (VOX: the Villager Overhaul's switches; the game lists them under Gameplay > Villagers, `UiPage::Gameplay`)
     page(Villagers, "Villagers", None, "Villagers..."),
     // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
@@ -1130,14 +1132,22 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")
         .at(U::World, "Rules"),
-    tog("world_gen", WorldRules, "World Generation", "off", NextWorld)
+    tog("world_gen", Structures, "World Generation", "off", NextWorld)
         .integrated("worldgen")
         .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets.")
         .at(U::World, "World Generation"),
-    tog("content_packs", WorldRules, "Content Packs", "on", NextWorld)
+    tog("content_packs", Structures, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
+    tog("surface_ruins", Structures, "Surface Ruins", "on", NextWorld)
+        .integrated("surface-ruins")
+        .hint("Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla.")
+        .at(U::World, "World Generation"),
+    tog("deep_ruins", Structures, "Deep Ruins", "on", NextWorld)
+        .integrated("deep-ruins")
+        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
+        .at(U::World, "World Generation"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")

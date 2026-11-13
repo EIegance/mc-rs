@@ -198,6 +198,31 @@ impl DeepGenerator {
 
     /// The 128 rows of the chunk's column of blocks (index `(x * 16 + z) * 128 + (y + 128)`), rows below the world's bottom left as air.
     pub fn column(&self, cx: i32, cz: i32) -> Vec<u8> {
+        let ov = self.ruins_overlay(cx, cz);
+        self.column_with(cx, cz, ov.as_ref())
+    }
+
+    /// STRUCTURES-1: the deep ruins of the chunk (`DeepConfig::ruins`), `None` when the config has none. A pure function of the seed and the chunk.
+    fn ruins_overlay(&self, cx: i32, cz: i32) -> Option<crate::structure::ruins::DeepOverlay> {
+        (self.cfg.enabled && self.cfg.ruins).then(|| crate::structure::ruins::deep_overlay(self.seed, cx, cz))
+    }
+
+    /// Stage 8: the ruins' cells replace what the column holds, except bedrock (the floor and the ceiling are never breached).
+    fn apply_ruins(a: &mut [u8], ov: &crate::structure::ruins::DeepOverlay) {
+        for &(x, row, z, id, _) in &ov.cells {
+            let i = at(x as i32, z as i32, row as i32);
+            if a[i] != block::BEDROCK && id <= 255 {
+                a[i] = id as u8;
+            }
+        }
+    }
+
+    /// The block entities of the chunk's deep ruins (chests to fill from their loot table, spawners), in world coordinates; empty without ruins.
+    pub fn ruin_tiles(&self, cx: i32, cz: i32) -> Vec<crate::structure::ruins::DeepTile> {
+        self.ruins_overlay(cx, cz).map(|o| o.tiles).unwrap_or_default()
+    }
+
+    fn column_with(&self, cx: i32, cz: i32, ov: Option<&crate::structure::ruins::DeepOverlay>) -> Vec<u8> {
         if !self.cfg.enabled {
             return self.base_column(cx, cz);
         }
@@ -224,6 +249,10 @@ impl DeepGenerator {
         self.stone_mix(cx, cz, &mut a);
         self.lava_lakes(cx, cz, &mut a);
         self.ores(cx, cz, &mut a);
+        // 8. the deep ruins (STRUCTURES-1)
+        if let Some(ov) = ov {
+            Self::apply_ruins(&mut a, ov);
+        }
         a
     }
 
@@ -457,7 +486,8 @@ impl DeepGenerator {
         if !self.cfg.enabled {
             return Vec::new();
         }
-        let col = self.column(cx, cz);
+        let ov = self.ruins_overlay(cx, cz);
+        let col = self.column_with(cx, cz, ov.as_ref());
         let first = self.bottom >> 4;
         (first..0)
             .map(|sy| {
@@ -471,7 +501,17 @@ impl DeepGenerator {
                         }
                     }
                 }
-                (sy, Section::from_blocks(sy << 4, has_sky_light, blocks))
+                let mut s = Section::from_blocks(sy << 4, has_sky_light, blocks);
+                // (the ruins' metadata: mossy bricks, facing chests and stairs; only where the block was placed)
+                if let Some(ov) = &ov {
+                    for &(x, row, z, id, meta) in &ov.cells {
+                        let row = row as i32;
+                        if meta != 0 && row >= row0 && row < row0 + 16 && col[at(x as i32, z as i32, row)] as u16 == id {
+                            s.set_metadata(x as i32, row - row0, z as i32, meta as i32);
+                        }
+                    }
+                }
+                (sy, s)
             })
             .collect()
     }

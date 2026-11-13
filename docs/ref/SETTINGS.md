@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 322 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 324 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -308,6 +308,8 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 |---|---|---|---|---|---|---|---|
 | **World Generation** | | | | | | | |
 | `world_gen` | World Generation | `off` | on / off | - | Next world | - | New worlds keep their own world generation settings in a worldgen folder; Create World offers presets. |
+| `surface_ruins` | Surface Ruins | `on` | on / off | - | Next world | - | Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla. |
+| `deep_ruins` | Deep Ruins | `on` | on / off | - | Next world | - | A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library. |
 | **Rules** | | | | | | | |
 | `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
@@ -400,7 +402,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
 | **World Generation** | | | | | | | |
-| `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
+| `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` / `jagged-peaks` / `jagged-peaks-tall` / `stony-peaks` / `stony-peaks-tall` / `peaks-and-valleys` / `peaks-and-valleys-tall` / `new-lands` / `winding-caverns` / `cheese-hollows` / `underground-rivers` / `cathedral-halls` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |
 | **Client Updates** | | | | | | | |
 | `serve-client-updates` | Serve Client Updates | `true` | on / off | - | Restart | - | Rust clients too old for this server can download the signed update in the updates folder before joining. |

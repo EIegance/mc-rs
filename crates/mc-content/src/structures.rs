@@ -200,6 +200,30 @@ impl Default for Standalone {
     }
 }
 
+/// Deterministic decay (STRUCTURES-1): a structure placed as a ruin. Every number is a chance, 0 (the default: the schematic as it is) to 1. The
+/// choices are hashes of the world seed and the block's place (SplitMix64), never a draw from a `Random`, so a structure placed chunk by chunk
+/// decays the same way however the chunks come.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Decay {
+    /// Stone bricks become mossy stone bricks, cobblestone mossy cobblestone, cobblestone walls mossy walls.
+    pub mossy: f64,
+    /// Stone bricks become cracked stone bricks.
+    pub cracked: f64,
+    /// A column of the schematic loses its top blocks (1 to `crumble_max` of them, the ruin blocks only: bricks, cobble, walls, slabs, stairs,
+    /// fences, torches ...) with this chance.
+    pub crumble: f64,
+    pub crumble_max: i32,
+    /// An air cell of the schematic next to a ruin block grows a vine on it with this chance (the cell must be air in the world too).
+    pub vines: f64,
+}
+
+impl Decay {
+    pub fn is_none(&self) -> bool {
+        self.mossy <= 0.0 && self.cracked <= 0.0 && (self.crumble <= 0.0 || self.crumble_max <= 0) && self.vines <= 0.0
+    }
+}
+
 /// `structures/<name>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -216,6 +240,11 @@ pub struct StructureDef {
     pub standalone: Standalone,
     /// Present: the chests of the schematic are placed empty and wait for this loot table (ST-6). Absent: they keep the items of the schematic.
     pub loot_table: String,
+    /// STRUCTURES-1: a block id of the schematic that stands for "clear to air here" even with `air: keep` (a sunken courtyard dug into a
+    /// hillside: the terrain stays around it, the pit is dug out). 0 = none.
+    pub void_block: i32,
+    /// STRUCTURES-1: deterministic decay (none by default).
+    pub decay: Decay,
 }
 
 impl Default for StructureDef {
@@ -230,6 +259,8 @@ impl Default for StructureDef {
             village: Village::default(),
             standalone: Standalone::default(),
             loot_table: String::new(),
+            void_block: 0,
+            decay: Decay::default(),
         }
     }
 }
@@ -294,6 +325,18 @@ impl StructureDef {
         }
         if self.loot_table.len() > 128 || self.loot_table.chars().any(char::is_control) {
             return bad("the loot table name is too long".into());
+        }
+        if !(0..=255).contains(&self.void_block) {
+            return bad("the void block must be a block id (0 = none)".into());
+        }
+        let d = &self.decay;
+        for (name, v) in [("mossy", d.mossy), ("cracked", d.cracked), ("crumble", d.crumble), ("vines", d.vines)] {
+            if !(0.0..=1.0).contains(&v) || v.is_nan() {
+                return bad(format!("decay.{name} must be between 0 and 1"));
+            }
+        }
+        if !(0..=16).contains(&d.crumble_max) {
+            return bad("decay.crumble_max must be 0 to 16".into());
         }
         if let Some((w, h, l)) = size {
             let (max_side, max_h) = if self.kind == Kind::Village { (MAX_VILLAGE_SIDE, MAX_VILLAGE_HEIGHT) } else { (MAX_STANDALONE_SIDE, MAX_HEIGHT) };

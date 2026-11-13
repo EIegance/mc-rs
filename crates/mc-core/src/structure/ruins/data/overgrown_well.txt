@@ -1,0 +1,50 @@
+// Overgrown well: a cobblestone shaft four blocks deep with water in it and a chest at the bottom, a rim at the ground, fence posts and
+// a wooden slab roof, half gone. 5 x 7 x 5; layers 0..3 lie under the ground (sink 4).
+palette
+o = 4
+W = 9
+c = 54:2 chest
+f = 85
+p = 126:0
+layer
+.....
+.ooo.
+.oco.
+.ooo.
+.....
+layer
+.....
+.ooo.
+.oWo.
+.ooo.
+.....
+layer
+.....
+.ooo.
+.oWo.
+.ooo.
+.....
+layer
+.....
+.ooo.
+.oWo.
+.ooo.
+.....
+layer
+.....
+.ooo.
+.o_o.
+.ooo.
+.....
+layer
+.....
+.f.f.
+.._..
+.f.f.
+.....
+layer
+.....
+.ppp.
+.ppp.
+.ppp.
+.....

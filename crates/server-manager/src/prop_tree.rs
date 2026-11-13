@@ -133,7 +133,7 @@ pub fn category_of(key: &str) -> &'static str {
     }
     match page_of(key) {
         Some(PageId::Server) => "server",
-        Some(PageId::Gameplay) | Some(PageId::WorldRules) | Some(PageId::Villagers) => "gameplay",
+        Some(PageId::Gameplay) | Some(PageId::WorldRules) | Some(PageId::Structures) | Some(PageId::Villagers) => "gameplay",
         Some(PageId::MobRules) | Some(PageId::MobCaps) => "mobs",
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",

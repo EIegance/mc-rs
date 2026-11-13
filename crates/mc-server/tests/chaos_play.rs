@@ -129,6 +129,8 @@ impl Run {
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
+            surface_ruins: false,
+            deep_ruins: false,
             announce_achievements: false,
             stats_survival_only: false,
             entity_net_smooth: false,

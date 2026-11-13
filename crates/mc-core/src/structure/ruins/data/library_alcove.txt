@@ -1,0 +1,63 @@
+// Buried library alcove (the Deep): a small room walled with bookshelves at the end of a passage from the north, a table (fence and
+// pressure plate) with two chairs, torches, cobwebs, a chest with the library's books. 9 x 5 x 9.
+palette
+B = 47
+p = 5
+f = 85
+P = 72
+s = 53:0
+S = 53:1
+c = 54:5 chest
+T = 50:1
+U = 50:2
+w = 30
+layer
+.........
+.........
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+layer
+...._....
+...._....
+BBBB_BBBB
+B______wB
+B_______B
+B__sfS__B
+B_______B
+Bc______B
+BBBBBBBBB
+layer
+...._....
+...._....
+BBBB_BBBB
+Bw______B
+B_______B
+BT__P__UB
+B_______B
+B______wB
+BBBBBBBBB
+layer
+.........
+.........
+BBBBBBBBB
+B_______B
+B_______B
+B_______B
+B_______B
+B_______B
+BBBBBBBBB
+layer
+.........
+.........
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
+ppppppppp
