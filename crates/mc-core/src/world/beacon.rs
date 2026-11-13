@@ -178,7 +178,11 @@ mod tests {
 
     /// A beacon at (0, y, 0) with one level and the speed effect, and a player standing at (8.5, y, 8.5).
     fn beacon_and_player(w: &mut World, y: i32) -> u64 {
-        w.insert_chunk(Chunk::empty(0, 0));
+        for cx in -2..=1 {
+            for cz in -2..=1 {
+                w.insert_chunk(Chunk::empty(cx, cz));
+            }
+        }
         assert!(w.set_block_with_metadata(0, y, 0, 138, 0, 3));
         w.set_block_entity(0, y, 0, BlockEntity::Beacon { levels: 1, primary: SPEED, secondary: 0, active: true, inventory: None, custom_name: None });
         let mut p = w.new_server_player("t", (8, y, 8), 0, 0);
