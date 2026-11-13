@@ -256,6 +256,7 @@ fn main() {
         craft_shift_grid: s.craft_shift_grid,
         backports: s.backports,
         enderman_griefing: s.enderman_griefing,
+        tick_limit_to_view: s.tick_limit_to_view,
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,

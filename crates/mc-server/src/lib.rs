@@ -1853,15 +1853,21 @@ impl Server {
         n
     }
 
-    /// Limits the random ticks and the spawner of every dimension to the chunks the players hold (the view distance): vanilla's radii 7
-    /// and 8 reach past a small view distance, where `getChunkAt` would generate chunks no holder keeps (they never unload). With a view
-    /// of 8 or more, the usual case, nothing changes. Call after the dimensions exist.
-    pub fn limit_ticking_to_view(&mut self) {
-        let view = self.net().chunk_map.view_distance;
-        self.world.held_view = Some(view);
+    /// The extension `tick-limit-to-view`. On: limits the random ticks, the thunder / snow / ice rolls and the spawner of every dimension to the
+    /// chunks the players hold (the view distance): vanilla's radii 7 and 8 reach past a small view distance, where `getChunkAt` would generate
+    /// chunks no holder keeps (they never unload). With a view of 8 or more, the usual case, nothing changes. Off: [`World::held_view`] is
+    /// None, the radii are vanilla's (the simulation distance, 7). Call after the dimensions exist.
+    pub fn set_tick_limit_to_view(&mut self, on: bool) {
+        let view = on.then(|| self.net().chunk_map.view_distance);
+        self.world.held_view = view;
         for o in self.net().others.iter_mut() {
-            o.world.held_view = Some(view);
+            o.world.held_view = view;
         }
+    }
+
+    /// [`Server::set_tick_limit_to_view`] on.
+    pub fn limit_ticking_to_view(&mut self) {
+        self.set_tick_limit_to_view(true);
     }
 
     /// Makes the Nether (`new ServerWorld(.., -1)`): its chunk source from the world seed, and the Randoms vanilla leaves

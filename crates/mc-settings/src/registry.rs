@@ -1028,6 +1028,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10.")
         .at(U::World, "Simulation"),
+    tog("tick_limit_to_view", Gameplay, "Tick Only Held Chunks", "on", NextWorld)
+        .integrated("tick-limit-to-view")
+        .hint("Random ticks, lightning, snow, ice and mob spawning stay within the view distance; off ticks the full simulation radius (7) like vanilla, even past a small view.")
+        .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")

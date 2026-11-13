@@ -146,6 +146,7 @@ fn host_config(
 /// [`mc_core::world::MobCaps::VANILLA`] (the Deep's own cap acts only in a world that has a Deep), light 7, endermen griefing, no server relight.
 pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::ExtOptions) -> HostConfig {
     cfg.enderman_griefing = ext.enderman_griefing;
+    cfg.tick_limit_to_view = ext.tick_limit_to_view;
     cfg.monster_spawn_block_light_limit = ext.monster_spawn_max_light as i32;
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
@@ -635,6 +636,7 @@ mod server_rules_tests {
             ("deep_hunt", "deep-hunt", "on"),
             ("deep_no_portals", "deep-no-portals", "on"),
             ("enderman_griefing", "enderman-griefing", "on"),
+            ("tick_limit_to_view", "tick-limit-to-view", "on"),
             ("monster_spawn_max_light", "monster-spawn-max-light", "7"),
             ("mob_cap_monsters", "mob-cap-monsters", "70"),
             ("mob_cap_split_monsters", "mob-cap-split-monsters", "off"),

@@ -320,6 +320,7 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |
+| `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Random ticks, lightning, snow, ice and mob spawning stay within the view distance; off ticks the full simulation radius (7) like vanilla, even past a small view. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |

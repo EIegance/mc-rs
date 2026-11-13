@@ -62,6 +62,9 @@ pub struct HostConfig {
     pub backports: mc_backports::Backports,
     /// The extension `enderman-griefing`: endermen pick up and put down blocks. True (the default, vanilla); applied to the three dimensions.
     pub enderman_griefing: bool,
+    /// The extension `tick-limit-to-view`: random ticks, lightning, snow / ice and the spawner stay within the chunks the players hold (the view
+    /// distance). True (the default) is the behaviour before the setting; false ticks the full simulation radius (7, the spawner 8) like vanilla.
+    pub tick_limit_to_view: bool,
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
     /// dedicated server; the single-player server takes its Gameplay setting). Applied to the three dimensions.
     pub snow_golem_damage: i32,
@@ -612,7 +615,7 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
-        server.limit_ticking_to_view();
+        server.set_tick_limit_to_view(cfg.tick_limit_to_view);
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
@@ -1238,6 +1241,7 @@ mod tests {
             craft_shift_grid: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
+            tick_limit_to_view: true,
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
