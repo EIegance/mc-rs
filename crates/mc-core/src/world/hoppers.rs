@@ -810,7 +810,11 @@ impl World {
     /// The private `pushItem()`: one item of the first stack that fits goes into the inventory the hopper faces.
     fn hopper_push(&mut self, x: i32, y: i32, z: i32) -> bool {
         let facing = self.get_block_metadata(x, y, z) & 7;
-        assert!(facing < 6, "a hopper facing {facing} (ArrayIndexOutOfBoundsException) is not ported");
+        // (a facing past the six - `/setblock hopper 6`, an edited chunk - is an ArrayIndexOutOfBounds of vanilla that ends the tick: such a hopper
+        // pushes nowhere)
+        if facing >= 6 {
+            return false;
+        }
         let f = facing as usize;
         let Some(target) = self.inventory_at(x + DX[f], y + DY[f], z + DZ[f]) else { return false };
         let me: Inv = vec![(x, y, z)];

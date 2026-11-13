@@ -1255,7 +1255,9 @@ impl World {
             match id {
                 Some(261) => self.bow_stop_using(p, slot, p.item_use_timer),
                 Some(_) => {} // Item.stopUsing does nothing (food)
-                None => panic!("releasing an item that left its slot is not ported"),
+                // (the original releases the stack object it started to use, wherever it went; the port finds the stack by its slot, and a slot
+                // that was emptied since - a creative click, a drop - releases nothing)
+                None => {}
             }
         }
         Self::player_clear_item_in_use(p);

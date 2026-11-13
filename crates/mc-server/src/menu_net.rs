@@ -317,6 +317,8 @@ impl Net {
             });
             s
         });
+        // (a stack whose enchantment or attribute tags would throw in the tick that reads them is dropped like one of an unknown id: see `tag_is_safe`)
+        let sane = sane && stack.as_ref().is_none_or(mc_core::item_attrs::tag_is_safe);
         if in_menu && known && sane {
             let slot = pk.slot as usize;
             with_player(world, eid, |w, p| {

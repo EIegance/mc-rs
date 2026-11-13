@@ -65,6 +65,55 @@ fn string_of(c: &NbtCompound, k: &str) -> JString {
     c.get_string(k).cloned().unwrap_or_else(|| panic!("{k}: not a string (a CrashException in the original)"))
 }
 
+/// Whether the tags of a stack that the server's code reads - the enchantment lists (`ench`, `StoredEnchantments`) and `AttributeModifiers` - have
+/// the shapes that code handles. A stack of another shape (a list that is a string, an entry that is not a compound, an enchantment id that is
+/// not one of the ported ones or outside 0..255, a modifier with no name or an operation past 2) throws in the original - a `CrashException` or
+/// `ArrayIndexOutOfBoundsException` of the tick, from an item only a creative client can send - and the port panics the same way: the creative slot
+/// packet drops such a stack (as it drops one with an unknown id) instead of putting it where the next tick reads it.
+pub fn tag_is_safe(stack: &ItemStack) -> bool {
+    let Some(tag) = stack.nbt.as_ref() else { return true };
+    for key in ["ench", "StoredEnchantments"] {
+        if !tag.contains(key) {
+            continue;
+        }
+        let Some(list) = tag.get_list(key) else { return false };
+        for el in &list.elements {
+            let Nbt::Compound(c) = el else { return false };
+            for k in ["id", "lvl"] {
+                if !matches!(c.get(k), None | Some(Nbt::Short(_))) {
+                    return false;
+                }
+            }
+            let id = match c.get("id") {
+                Some(Nbt::Short(v)) => *v as i32,
+                _ => 0,
+            };
+            if !(matches!(id, 0..=7 | 16..=21 | 32..=35 | 48..=51 | 61 | 62) || id == crate::illum::ID) {
+                return false;
+            }
+        }
+    }
+    if tag.contains("AttributeModifiers") {
+        let Some(list) = tag.get_list("AttributeModifiers") else { return false };
+        for el in &list.elements {
+            let Nbt::Compound(c) = el else { return false };
+            let long_ok = |k: &str| !c.contains(k) || c.get_long(k).is_some();
+            let (most, least) = (long_ok("UUIDMost"), long_ok("UUIDLeast"));
+            let name_ok = c.contains("Name") && c.get_string("Name").is_some_and(|n| !n.units().is_empty());
+            let amount_ok = !c.contains("Amount") || matches!(c.get("Amount"), Some(Nbt::Double(_)));
+            let op_ok = !c.contains("Operation") || c.get_int("Operation").is_some_and(|o| (0..=2).contains(&o));
+            if !(most && least && name_ok && amount_ok && op_ok) {
+                return false;
+            }
+            let zero = |k: &str| c.get_long(k).unwrap_or(0) == 0;
+            if !zero("UUIDMost") && !zero("UUIDLeast") && c.contains("AttributeName") && c.get_string("AttributeName").is_none() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// `ItemStack.getAttributeModifiers()`: the (attribute name, modifier) entries of the stack's multimap, in its `entries()` order.
 /// With the `AttributeModifiers` tag, `EntityAttributes.fromNbt` of each compound (a name that is empty, or an operation outside
 /// 0 to 2, throws in the `AttributeModifier` constructor); a modifier whose UUID has a zero half is not put; the attribute is

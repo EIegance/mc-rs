@@ -2050,6 +2050,22 @@ impl Server {
         });
     }
 
+    /// `ServerPlayerEntity.changeDimension(to)` of player `idx` between ticks (logged at `tick`), as a portal does it (the packet fuzz and tests
+    /// use it; false and nothing done when the pair of dimensions is not one the game travels).
+    pub fn change_dimension_at(&mut self, idx: usize, tick: i32, to: i32) -> bool {
+        let dim = self.net().players[idx].dim;
+        if !matches!((dim, to), (0, -1) | (-1, 0) | (0, 1) | (1, -1) | (-1, 1)) {
+            return false;
+        }
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            net.change_dimension(world, idx, to);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+        true
+    }
+
     /// A change of the world of dimension `dim` between ticks, the trackers' packets logged at `tick`.
     pub fn world_edit_in_at(&mut self, dim: i32, tick: i32, f: impl FnOnce(&mut World)) {
         self.with_net_in(dim, |net, world| {

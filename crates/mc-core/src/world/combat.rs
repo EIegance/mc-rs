@@ -663,6 +663,10 @@ impl World {
             // player or a mob, never a bat, which does not attack) or the old AI's walk target, `source.getAttacker()`: a living
             // attacker, or a shooterless arrow or fireball (its own attacker), which is removed in the tick it hurt the mob, so
             // `walkTarget.isAlive()` is false before `targetInSight` can run)
+            // (the target is no longer in this world: it left it, or the mob was carried through a portal in its own tick with a target of the
+            // world it left - `Entity.changeDimension` ticks the old object once in the destination, and the copy made of its NBT has no target:
+            // that tick attacks nothing)
+            None => false,
             other => panic!("a monster attacking {other:?} is not ported"),
         };
         // ZombieEntity.tryDamage: `isOnFire()` (the timer or the synced flag; a zombie is never fire-immune)
