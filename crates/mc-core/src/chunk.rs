@@ -310,7 +310,8 @@ impl Section {
                 for z in 0..16 {
                     let id = self.try_get_block(x, y, z)?;
                     if id > 0 {
-                        match block::by_id(id).filter(|_| from_server || crate::bp_ext::blocks::survives_load(id)) {
+                        let props = if crate::fallback::oracle_vanilla() { block::registered(id) } else { block::by_id(id) };
+                        match props.filter(|_| from_server || crate::bp_ext::blocks::survives_load(id)) {
                             None => {
                                 self.blocks[(y << 8 | z << 4 | x) as usize] = 0;
                                 if let Some(add) = &mut self.add {
@@ -573,7 +574,7 @@ impl Chunk {
                 b.removed = false;
             }
             self.block_entities.insert(key, be);
-        } else if id != 0 && crate::fallback::is_placeholder_block(id) {
+        } else if id != 0 && !crate::fallback::oracle_vanilla() && crate::fallback::is_placeholder_block(id) {
             // F2: a block entity of a block this build lacks (a newer build's barrel holding a `Chest`): kept, not dropped with its contents; written back as it was
             let mut be = be;
             self.forget_kept_block_entity(x, y, z);
@@ -1627,7 +1628,8 @@ fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, Ch
     } else {
         None
     };
-    Ok(crate::item::by_id(id).map(|_| crate::item::ItemStack { id, size, metadata, nbt }))
+    let known = if crate::fallback::oracle_vanilla() { crate::item::registered(id) } else { crate::item::by_id(id) };
+    Ok(known.map(|_| crate::item::ItemStack { id, size, metadata, nbt }))
 }
 
 /// The `Items` list of a container (`size` slots); `mask` is whether the slot byte is `& 255`'d (chests, dispensers) or
@@ -1971,8 +1973,8 @@ mod tests {
         };
         let mut s = fill();
         s.recount_blocks_from_server();
-        assert_eq!(s.blocks[..4], [1, 200, 201, 0], "the stonecutter and stained glass stay, id 250 has no block");
-        assert_eq!(s.non_air_block_count(), 3);
+        assert_eq!(s.blocks[..4], [1, 200, 201, 250], "the stonecutter and stained glass stay, id 250 (a newer build's block) stays too (F2)");
+        assert_eq!(s.non_air_block_count(), 4);
     }
 
     /// PARITY-READ item 2: the first-session writer keeps the light-gap flags and `lowestHeight`; a normal save loses them (as vanilla's).

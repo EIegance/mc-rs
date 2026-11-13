@@ -338,6 +338,7 @@ fn sort_scores(n: &mut NbtCompound) {
 
 #[test]
 fn nbt_round_trips_like_the_original() {
+    mc_core::fallback::set_oracle_vanilla(true); // the original erases / drops ids it lacks (F2 keeps them in play)
     let mut world = World::new(true);
     let mut started: Option<mc_core::server::StartedWorld> = None;
     run(&["entity", "tile", "item", "player", "level", "scoreboard", "map", "village"], &mut |cat, input, time| ours(cat, &mut world, &mut started, input, time));
@@ -347,6 +348,7 @@ fn nbt_round_trips_like_the_original() {
 /// chain mounted again, its ticks scheduled) and saved as `saved_chunk_root` writes them.
 #[test]
 fn chunks_loaded_by_the_world_save_like_the_original() {
+    mc_core::fallback::set_oracle_vanilla(true); // the original erases / drops ids it lacks (F2 keeps them in play)
     let dir = std::env::temp_dir().join(format!("mc-nbtfuzz-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut w = World::new(true);

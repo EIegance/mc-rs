@@ -427,6 +427,20 @@ pub fn unknown_item_for(id: i32) -> ItemProps {
     ItemProps { id, ..UNKNOWN_ITEM }
 }
 
+static ORACLE_VANILLA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook of the parity tests (`oracle_chunk`, `oracle_nbtfuzz`): with it set, the loaders treat an id this build lacks as the original does (a block id is erased,
+/// an item stack and a block entity of it are dropped), so the goldens of the original 1.6.4 keep comparing byte for byte. Nothing but those tests sets it.
+pub fn set_oracle_vanilla(on: bool) {
+    ORACLE_VANILLA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_oracle_vanilla`] is on.
+#[inline]
+pub fn oracle_vanilla() -> bool {
+    ORACLE_VANILLA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`UNKNOWN_ITEM`] with the real id, as a reference (`item::by_id`): `Some` only for a placeholder id ([`is_placeholder_item`]'s ranges, 174..=255 and 2300..=32000).
 pub fn unknown_item_ref(id: i32) -> Option<&'static ItemProps> {
     static TABLE: OnceLock<Vec<ItemProps>> = OnceLock::new();

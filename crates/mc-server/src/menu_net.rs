@@ -343,7 +343,7 @@ impl Net {
         let throw = pk.slot < 0;
         let item = pk.item.as_ref();
         let in_menu = pk.slot >= 1 && pk.slot < 36 + 9;
-        let known = item.is_none_or(|i| i.id >= 0 && i.id < 32000 && mc_core::item::by_id(i.id).is_some());
+        let known = item.is_none_or(|i| i.id >= 0 && i.id < 32000 && mc_core::item::registered(i.id).is_some());
         let sane = item.is_none_or(|i| i.metadata >= 0 && i.size <= 64 && i.size > 0);
         let stack = item.map(|i| {
             let mut s = ItemStack::new(i.id, i.size, i.metadata);

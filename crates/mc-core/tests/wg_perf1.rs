@@ -101,7 +101,7 @@ fn vein_place_equals_reference() {
 #[test]
 fn compact_block_tables_equal_the_rows() {
     for id in 0..4096 {
-        let p = block::by_id(id);
+        let p = block::registered(id);
         assert_eq!(block::opacity(id), p.map_or(0, |b| b.opacity), "opacity {id}");
         assert_eq!(block::light(id), p.map_or(0, |b| b.light), "light {id}");
         assert_eq!(block::ticks_randomly(id), p.is_some_and(|b| b.ticks_randomly), "ticks_randomly {id}");
