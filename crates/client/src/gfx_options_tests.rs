@@ -237,7 +237,8 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     let start = GfxOptions::default();
     assert!(restart_keys(&start, &start).is_empty());
     let mut now = start.clone();
-    now.renderer = "vulkan".into();
+    // (a renderer other than the build's default: the shipped build starts on Vulkan, the default build on GL)
+    now.renderer = if start.renderer == "vulkan" { "gl" } else { "vulkan" }.into();
     now.vk_tier = VkTier::Modern;
     now.client_relight = true;
     now.slab_shading_fix = true;

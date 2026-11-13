@@ -1871,6 +1871,12 @@ mod tests {
         (o, warnings)
     }
 
+    /// Like [`options`] with the renderer pinned to GL (the file's own `renderer` line still wins): the renderer-dependent defaults are the GL ones
+    /// in the default build and in the shipped Vulkan build alike.
+    fn gl_options(file: &str, env: &[(&str, &str)]) -> (GfxOptions, Vec<String>) {
+        options(&format!("renderer=gl\n{file}"), env)
+    }
+
     #[test]
     fn no_file_gives_the_defaults() {
         let (o, w) = options("", &[]);
@@ -2066,7 +2072,7 @@ particle_culling=off", &[]);
         assert!(!o.slab_shading_fix && w.is_empty(), "{w:?}");
         assert!(!options("renderer=vulkan", &[]).0.slab_shading_fix);
         let (o, _) = options("slab_shading_fix=on", &[]);
-        assert!(!o.client_relight && !o.rod_fix && o.particle_culling);
+        assert!(!o.client_relight && o.rod_fix == default_rod_fix(&o.renderer) && o.particle_culling);
     }
 
     #[test]
@@ -2110,7 +2116,7 @@ particle_culling=off", &[]);
             assert!(!o.rod_fix);
         }
         let (o, w) = options("renderer=gl", &[("MC_GFX_RENDERER", "metal")]);
-        assert_eq!(o.renderer, "gl");
+        assert_eq!(o.renderer, default_renderer(), "a bad environment value keeps the build's default renderer");
         assert_eq!(w.len(), 1);
     }
 
@@ -2132,14 +2138,14 @@ particle_culling=off", &[]);
     #[test]
     fn lazy_animation_follows_the_renderer_the_key_and_the_environment() {
         assert!(!default_lazy_animation("gl") && default_lazy_animation("vulkan") == crate::anim_lazy::DEFAULT_ON_VULKAN);
-        assert!(!options("", &[]).0.lazy_animation);
-        assert!(options("lazy_animation=on", &[]).0.lazy_animation);
-        assert!(!options("lazy_animation=off", &[]).0.lazy_animation);
-        assert!(!options("lazy_animation=on", &[("MC_LAZY_ANIMATION", "0")]).0.lazy_animation);
-        assert!(options("lazy_animation=off", &[("MC_LAZY_ANIMATION", "yes")]).0.lazy_animation);
-        assert!(options("lazy_animation=off", &[("MC_GFX_LAZY_ANIMATION", "on")]).0.lazy_animation);
-        assert!(!options("", &[("MC_LAZY_ANIMATION", "maybe")]).0.lazy_animation);
-        let (o, w) = options("lazy_animation=maybe", &[]);
+        assert!(!gl_options("", &[]).0.lazy_animation);
+        assert!(gl_options("lazy_animation=on", &[]).0.lazy_animation);
+        assert!(!gl_options("lazy_animation=off", &[]).0.lazy_animation);
+        assert!(!gl_options("lazy_animation=on", &[("MC_LAZY_ANIMATION", "0")]).0.lazy_animation);
+        assert!(gl_options("lazy_animation=off", &[("MC_LAZY_ANIMATION", "yes")]).0.lazy_animation);
+        assert!(gl_options("lazy_animation=off", &[("MC_GFX_LAZY_ANIMATION", "on")]).0.lazy_animation);
+        assert!(!gl_options("", &[("MC_LAZY_ANIMATION", "maybe")]).0.lazy_animation);
+        let (o, w) = gl_options("lazy_animation=maybe", &[]);
         assert_eq!((o.lazy_animation, w.len()), (false, 1));
         assert!(w[0].contains("lazy_animation"), "{w:?}");
         // the renderer's default, and the renderer that fell back to GL
@@ -2147,26 +2153,26 @@ particle_culling=off", &[]);
         assert!(!gl_fallback("renderer=vulkan", &none).lazy_animation);
         assert!(gl_fallback("renderer=vulkan
 lazy_animation=on", &none).lazy_animation);
-        let (o, _) = options("renderer=vulkan", &[]);
+        let (o, _) = gl_options("renderer=vulkan", &[]);
         assert_eq!(o.lazy_animation, o.renderer == "vulkan" && crate::anim_lazy::DEFAULT_ON_VULKAN);
     }
 
     #[test]
     fn rod_fix_is_off_for_gl_and_follows_the_key() {
         assert!(!default_rod_fix("gl") && default_rod_fix("vulkan"));
-        assert!(!options("", &[]).0.rod_fix);
-        assert!(options("rod_fix=on", &[]).0.rod_fix);
-        assert!(!options("rod_fix=off", &[]).0.rod_fix);
-        assert!(options("rod_fix=off", &[("MC_GFX_ROD_FIX", "yes")]).0.rod_fix);
-        assert!(!options("rod_fix=on", &[("MC_GFX_ROD_FIX", "0")]).0.rod_fix);
+        assert!(!gl_options("", &[]).0.rod_fix);
+        assert!(gl_options("rod_fix=on", &[]).0.rod_fix);
+        assert!(!gl_options("rod_fix=off", &[]).0.rod_fix);
+        assert!(gl_options("rod_fix=off", &[("MC_GFX_ROD_FIX", "yes")]).0.rod_fix);
+        assert!(!gl_options("rod_fix=on", &[("MC_GFX_ROD_FIX", "0")]).0.rod_fix);
         // (the key is known: no warning; a bad value warns and keeps the renderer's default)
-        let (o, w) = options("rod_fix=on", &[]);
+        let (o, w) = gl_options("rod_fix=on", &[]);
         assert!(o.rod_fix && w.is_empty(), "{w:?}");
-        let (o, w) = options("rod_fix=sometimes", &[]);
+        let (o, w) = gl_options("rod_fix=sometimes", &[]);
         assert!(!o.rod_fix && w.len() == 1 && w[0].contains("rod_fix"), "{w:?}");
         // (the other keys leave it alone)
-        assert!(!options("particle_culling=off", &[]).0.rod_fix);
-        assert!(options("rod_fix=on\nparticle_culling=off", &[]).0.rod_fix);
+        assert!(!gl_options("particle_culling=off", &[]).0.rod_fix);
+        assert!(gl_options("rod_fix=on\nparticle_culling=off", &[]).0.rod_fix);
     }
 
     #[test]
@@ -2272,7 +2278,7 @@ lazy_animation=on", &none).lazy_animation);
         seed_live(&GfxOptions { rod_fix: true, ..GfxOptions::default() });
         assert!(rod_fix());
         seed_live(&GfxOptions::default());
-        assert!(!rod_fix());
+        assert_eq!(rod_fix(), GfxOptions::default().rod_fix);
         set_bool("rod_fix", rod);
         // `slab_shading_fix` has its own slot, and the options seed it
         let slab = slab_shading_fix();
@@ -2627,7 +2633,7 @@ lazy_animation=on", &none).lazy_animation);
         assert!(o.details.flags[0] && !o.details.flags[7]);
         assert_eq!(o.details.fog_scale, 2.0);
         // (the other keys are untouched by the details)
-        assert!(o.particle_culling && !o.rod_fix);
+        assert!(o.particle_culling && o.rod_fix == default_rod_fix(&o.renderer));
     }
 
     #[test]
