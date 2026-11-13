@@ -82,6 +82,14 @@ impl World {
     pub(super) fn tick_be_list(&mut self) {
         let list = self.be_list.clone();
         for (x, y, z) in list {
+            // (a moving piston block: it ticks where it stands in the one list, see `World::moving_list_push`)
+            if x == i32::MIN {
+                let mark = (x, y, z);
+                if let Some(m) = self.moving_list.iter().find(|m| Self::moving_mark(m) == mark).cloned() {
+                    self.tick_moving_entry(&m);
+                }
+                continue;
+            }
             if !self.is_chunk_loaded_at(x >> 4, z >> 4) {
                 continue;
             }
