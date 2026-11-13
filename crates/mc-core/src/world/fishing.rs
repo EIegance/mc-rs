@@ -117,6 +117,20 @@ impl World {
         false
     }
 
+    /// A bobber whose chunk unloaded: it leaves the world, the thrower's `fishingBobber` still names it. Kept for `retrieve()`; the ones
+    /// nobody holds any more (the thrower here forgot it, or died as another object) are let go.
+    pub(super) fn strand_bobber(&mut self, id: u64, b: &BobberEntity) {
+        if b.base.removed {
+            return;
+        }
+        let entity_map = &self.entity_map;
+        self.stranded_bobbers.retain(|k, s| match entity_map.get(&s.thrower) {
+            Some(Entity::Player(p)) => p.fish_hook == Some(*k),
+            _ => true,
+        });
+        self.stranded_bobbers.insert(id, b.clone());
+    }
+
     /// `FishingBobberEntity.remove()`: removed, and the thrower's `fishingBobber` cleared (unconditionally).
     pub(super) fn bobber_remove(&mut self, t: &mut BobberEntity) {
         t.base.removed = true;
@@ -178,8 +192,9 @@ impl World {
         if let Some(h) = t.hooked_entity {
             // a hooked ender dragon part (`takeDamage` is true): it never gets `removed`, the bobber follows its box
             if super::dragon::dragon_part_of(h).is_some() {
-                let Some((shape, (px, _, pz))) = super::dragon::part_shape(self, h) else { panic!("a bobber hooked to an ender dragon part whose dragon is gone is not ported") };
-                let height = super::dragon::part_height(self, h).expect("the part's height");
+                // (the dragon is gone - dead and buried, unloaded, in another world - and its parts are never `removed`: the part object keeps
+                // its last box, and the bobber sits where it followed it last, until the thrower check removes it)
+                let (Some((shape, (px, _, pz))), Some(height)) = (super::dragon::part_shape(self, h), super::dragon::part_height(self, h)) else { return };
                 t.base.x = px;
                 t.base.y = shape.min_y + height as f64 * 0.8;
                 t.base.z = pz;
@@ -565,11 +580,38 @@ impl World {
             let s = p.inventory.items[sel].as_ref().expect("the held fishing rod");
             (s.size, s.metadata)
         };
+        let foreign = self.foreign_reel.take();
         if let Some(bid) = p.fish_hook {
-            let Some(Entity::Bobber(mut b)) = self.entity_map.remove(&bid) else { panic!("a fishing bobber that is gone but still held is not ported") };
-            let modern = b.modern.is_some();
-            let damage = self.bobber_retrieve(&mut b, p);
-            self.entity_map.insert(bid, Entity::Bobber(b));
+            // `FishingRodItem.startUsing`: `player.fishingBobber.retrieve()`, on the object the player holds, wherever it is: in this world, in
+            // a chunk that unloaded since (never ticked again, still reachable), or in another dimension (`foreign_reel`: the server reeled it in
+            // there and hands over the wear). A hook that names nothing cannot be reached in vanilla: it is dropped.
+            let (damage, modern) = if let Some((wear, modern)) = foreign {
+                p.fish_hook = None;
+                (wear, modern)
+            } else {
+                let found = match self.entity_map.remove(&bid) {
+                    Some(Entity::Bobber(b)) => Some((b, true)),
+                    Some(other) => {
+                        self.entity_map.insert(bid, other);
+                        None
+                    }
+                    None => self.stranded_bobbers.remove(&bid).map(|b| (b, false)),
+                };
+                match found {
+                    Some((mut b, in_map)) => {
+                        let modern = b.modern.is_some();
+                        let damage = self.bobber_retrieve(&mut b, p);
+                        if in_map {
+                            self.entity_map.insert(bid, Entity::Bobber(b));
+                        }
+                        (damage, modern)
+                    }
+                    None => {
+                        p.fish_hook = None;
+                        (0, false)
+                    }
+                }
+            };
             if modern {
                 // (`bp_fishing`: modern's `FISHING_BOBBER_RETRIEVE`, whatever the reel pulled in)
                 let pitch = 0.4f32 / (self.random.next_float() * 0.4f32 + 0.8f32);
@@ -634,7 +676,7 @@ impl World {
         }
     }
 
-    pub(super) fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
+    pub fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
         if b.modern.is_some() {
             return self.bobber_modern_retrieve(b, p);
         }
@@ -661,7 +703,13 @@ impl World {
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 2025, amount: 1 });
             let xp = b.random.next_int_bounded(6) + 1;
             let orb = XpOrbEntity::new(p.base.x, p.base.y + 0.5, p.base.z + 0.5, xp, self.entity_randoms);
-            self.add_entity(Entity::XpOrb(orb));
+            match self.foreign_spawns.as_mut() {
+                // (the thrower's world is another one: `thrower.world.addEntity`, the server adds it there)
+                Some(v) => v.push(Entity::XpOrb(orb)),
+                None => {
+                    self.add_entity(Entity::XpOrb(orb));
+                }
+            }
             wear = 1;
         }
         if b.in_ground {
@@ -776,5 +824,77 @@ mod tests {
         assert!(!World::foreign_thrower_of(&p).holds_rod);
         p.inventory.items[slot] = None;
         assert!(!World::foreign_thrower_of(&p).holds_rod);
+    }
+
+    /// A bobber hooked to a dragon part whose dragon is not in the world (dead and buried, unloaded, another dimension): the part is never
+    /// `removed`, the bobber stays where it is and goes on to be checked against its thrower; no panic.
+    #[test]
+    fn a_bobber_hooked_to_a_part_of_a_gone_dragon_stays_put() {
+        let (mut w, mut b, _) = rig(true);
+        let (x, y, z) = (b.base.x, b.base.y, b.base.z);
+        b.hooked_entity = Some((1u64 << 32) | 999);
+        for _ in 0..3 {
+            w.bobber_tick(&mut b);
+        }
+        assert!(!b.base.removed);
+        assert_eq!((b.base.x, b.base.y, b.base.z), (x, y, z));
+        assert_eq!(b.hooked_entity, Some((1u64 << 32) | 999));
+        // the thrower check still applies: a rod put away removes it
+        let pid = b.thrower;
+        let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) else { panic!("the thrower") };
+        let slot = p.held_idx();
+        p.inventory.items[slot] = None;
+        w.bobber_tick(&mut b);
+        assert!(b.base.removed);
+    }
+
+    /// The bobber of a chunk that unloaded is not ticked again but the thrower holds it: using the rod reels it in (`retrieve()` on that
+    /// object: a biting fish lands, the orb comes to the thrower, wear 1) instead of panicking.
+    #[test]
+    fn a_bobber_of_an_unloaded_chunk_is_reeled_in() {
+        let (mut w, mut b, pid) = rig(true);
+        b.fish_travel_timer = 5;
+        let id = w.add_entity_id(Entity::Bobber(b)).expect("added");
+        let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) else { panic!("the thrower") };
+        p.fish_hook = Some(id);
+        // its chunk unloads: the entity leaves at the next tickEntities
+        w.entities_to_remove.push(id);
+        w.tick_entities();
+        assert!(!w.entity_map.contains_key(&id) && w.stranded_bobbers.contains_key(&id));
+        let Some(Entity::Player(mut p)) = w.entity_map.remove(&pid) else { panic!("the thrower") };
+        assert_eq!(p.fish_hook, Some(id), "the thrower still names it");
+        let changed = w.player_use_fishing_rod(&mut p);
+        assert!(changed, "the rod took wear 1");
+        assert_eq!(p.fish_hook, None);
+        let slot = p.held_idx();
+        assert_eq!(p.inventory.items[slot].as_ref().map(|s| s.metadata), Some(1));
+        assert!(w.stranded_bobbers.is_empty());
+        assert!(w.entity_map.values().any(|e| matches!(e, Entity::Item(_))), "the fish");
+        assert!(w.entity_map.values().any(|e| matches!(e, Entity::XpOrb(_))), "the orb");
+    }
+
+    /// Where the bobber's chunk is not loaded the fish is refused (`World.addEntity`) but the orb and the wear are the same.
+    #[test]
+    fn a_stranded_bobber_in_an_unloaded_chunk_drops_no_fish() {
+        let (mut w, mut b, pid) = rig(true);
+        b.fish_travel_timer = 5;
+        b.base.set_position(1000.5, 64.0, 1000.5);
+        b.base.id = 777;
+        w.strand_bobber(777, &b);
+        let Some(Entity::Player(mut p)) = w.entity_map.remove(&pid) else { panic!("the thrower") };
+        p.fish_hook = Some(777);
+        assert!(w.player_use_fishing_rod(&mut p));
+        assert!(!w.entity_map.values().any(|e| matches!(e, Entity::Item(_))));
+        assert!(w.entity_map.values().any(|e| matches!(e, Entity::XpOrb(_))));
+    }
+
+    /// A hook that names no bobber anywhere (not reachable in vanilla) is dropped: no panic, no wear.
+    #[test]
+    fn a_hook_naming_nothing_is_dropped() {
+        let (mut w, _b, pid) = rig(true);
+        let Some(Entity::Player(mut p)) = w.entity_map.remove(&pid) else { panic!("the thrower") };
+        p.fish_hook = Some(4242);
+        assert!(!w.player_use_fishing_rod(&mut p));
+        assert_eq!(p.fish_hook, None);
     }
 }

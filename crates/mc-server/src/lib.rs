@@ -85,6 +85,8 @@ mod portal_death_tests;
 mod deep_entities_tests;
 #[cfg(test)]
 mod dupe_tests;
+#[cfg(test)]
+mod fishing_dim_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
