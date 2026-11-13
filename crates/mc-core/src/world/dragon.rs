@@ -668,7 +668,7 @@ impl World {
                 p.living.last_attack_time = p.base.ticks;
             }
             // ItemStack.attack(dragon, player): swords wear by 1, tools by 2; the used-item stat
-            let sel = p.selected_slot as usize;
+            let sel = p.held_idx();
             if let Some(item) = p.inventory.items[sel].as_ref().map(|s| s.id) {
                 let wear = match item {
                     267 | 268 | 272 | 276 | 283 => 1,

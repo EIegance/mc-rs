@@ -161,7 +161,7 @@ impl World {
     /// else one fewer and a potion into the inventory (dropped when it is full). True when the stack changed (the
     /// caller sends the menu again).
     pub fn player_use_glass_bottle(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         // the held stack stays in its slot while it is used (vanilla decrements it in place): the potion put into the
         // inventory goes to another slot, never over the bottles
         let mut stack = p.inventory.items[sel].clone().expect("the held glass bottle");
@@ -195,7 +195,7 @@ impl World {
 
     /// `CauldronBlock.use` (the server's part). True always (`use` returns true after the early `null` stack).
     pub(super) fn cauldron_use(&mut self, x: i32, y: i32, z: i32, p: &mut PlayerEntity) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(held) = p.inventory.items[sel].clone() else { return };
         let level = self.get_block_metadata(x, y, z);
         if held.id == 326 {

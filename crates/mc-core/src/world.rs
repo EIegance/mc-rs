@@ -521,6 +521,9 @@ impl std::fmt::Debug for BlockBounds {
     }
 }
 
+/// A server player's body that went this tick: its entity id, place and size ([`World::player_finish_removal`]).
+pub type PendingPuffs = (u64, (f64, f64, f64), f32, f32);
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -793,6 +796,10 @@ pub struct World {
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
+    /// The extension `announce-sleep`: the `announceSleep` rule exists and the chat lines are sent ([`World::set_announce_sleep`]). Off is vanilla.
+    pub announce_sleep: bool,
+    /// A server player's body went this tick: its entity id, place and size, for the puffs [`World::player_finish_removal`] draws.
+    pub pending_player_puffs: Option<PendingPuffs>,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
     /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
     pub snow_golem_damage: i32,
@@ -1265,6 +1272,8 @@ impl World {
             craft_shift_grid: false,
             dry_nether_end: false,
             enderman_griefing: true,
+            announce_sleep: false,
+            pending_player_puffs: None,
             snow_golem_damage: 0,
             bedrock_tnt: None,
             vox: None,
@@ -1288,7 +1297,12 @@ impl World {
             push_ctx: None,
             minecart_listed: false,
             mob_visibility: Default::default(),
-            game_rules: crate::game_rules::GameRules::new(),
+            game_rules: {
+                // (the rule belongs to the extension `announce-sleep`, off here: vanilla has no such rule)
+                let mut r = crate::game_rules::GameRules::new();
+                r.hide("announceSleep");
+                r
+            },
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
             scoreboard_packets: std::collections::VecDeque::new(),

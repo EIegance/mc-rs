@@ -388,7 +388,7 @@ fn a_fishing_rod_takes_luck_of_the_sea_and_lure_at_a_table_and_a_book_offers_the
 fn pool_with_bobber(b: Backports, rod: ItemStack) -> (World, BobberEntity, u64) {
     let mut w = sea(b, 60, 63);
     let mut p = w.new_server_player("a", (0, 64, 0), 0, 2);
-    let slot = p.selected_slot as usize;
+    let slot = p.held_idx();
     p.inventory.items[slot] = Some(rod);
     p.base.set_position(0.5, 64.0, 0.5);
     let mut bob = if w.modern_fishing() { w.new_modern_bobber_by(&p) } else { w.new_bobber_by(&p) };
@@ -417,7 +417,7 @@ fn enchanted_rod(luck: i32, lure: i32) -> ItemStack {
 fn a_cast_reads_the_rods_enchantments_and_leaves_in_the_look_direction() {
     let mut w = sea(Backports::all(), 60, 63);
     let mut p = w.new_server_player("a", (0, 64, 0), 0, 2);
-    let slot = p.selected_slot as usize;
+    let slot = p.held_idx();
     p.inventory.items[slot] = Some(enchanted_rod(2, 3));
     p.base.yaw = 0.0;
     p.living.pitch = 0.0;
@@ -598,7 +598,7 @@ fn a_hook_that_lies_on_the_ground_goes_away_after_1200_ticks() {
     // dry land: stone up to y = 59, no water
     let mut w = sea(Backports::all(), 61, 60);
     let mut p = w.new_server_player("a", (0, 64, 0), 0, 2);
-    let slot = p.selected_slot as usize;
+    let slot = p.held_idx();
     p.inventory.items[slot] = Some(ItemStack::new(346, 1, 0));
     let mut b = w.new_modern_bobber_by(&p);
     b.base.set_position(0.5, 60.4, 8.5);

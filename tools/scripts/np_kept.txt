@@ -134,11 +134,8 @@ crates/mc-core/src/world/golems.rs:a villager killed by an attacker that left th
 crates/mc-core/src/world/hoppers.rs:a dropper facing | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/leash.rs:a leash holder without a UUID | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/lightning.rs:a lightning bolt striking an entity that is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-<<<<<<< HEAD
-crates/mc-core/src/world/mob_spawner.rs:a spawner entry that does not read back | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
-=======
 crates/mc-core/src/world/maps.rs:a map over an unloaded chunk | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
->>>>>>> worktree-agent-affba427d7ddd0387
+crates/mc-core/src/world/mob_spawner.rs:a spawner entry that does not read back | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/monsters.rs:an enchantment entry that is not a compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/monsters.rs:an enchantment tag of another type | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/potions.rs:a CustomPotionEffects that is no list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule

@@ -44,7 +44,7 @@ fn join(w: &mut World, p: PlayerEntity) -> u64 {
 
 fn hold(w: &mut World, player: u64, item: Option<i32>) {
     let Some(Entity::Player(p)) = w.entity_map.get_mut(&player) else { panic!("the player") };
-    let sel = p.selected_slot as usize;
+    let sel = p.held_idx();
     p.inventory.items[sel] = item.map(|i| ItemStack::new(i, 1, 0));
 }
 

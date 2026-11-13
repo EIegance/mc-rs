@@ -1091,6 +1091,10 @@ pub static SETTINGS: &[Setting] = &[
         .shown(Shown::Launcher)
         .hint("The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops.")
         .at(U::World, "Rules"),
+    tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
+        .integrated("announce-sleep")
+        .hint("Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla.")
+        .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")

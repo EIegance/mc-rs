@@ -121,6 +121,7 @@ fn host_config(
         entity_net_smooth: ext.entity_net_smooth,
         fix_traveller_position: ext.fix_traveller_position,
         dry_nether_end: ext.dry_nether_end,
+        announce_sleep: ext.announce_sleep,
         spectator_mode: ext.spectator_mode,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,

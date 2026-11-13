@@ -582,7 +582,7 @@ impl World {
     /// player's selected stack, a mob's hand slot (D197).
     fn display_item_name(&self, id: u64) -> Option<&'static str> {
         match self.entity_map.get(&id) {
-            Some(Entity::Player(a)) => a.inventory.items[a.selected_slot as usize].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
+            Some(Entity::Player(a)) => a.inventory.items[a.held_idx()].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
             Some(Entity::PathMob(m)) => m.living.equipment[0].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
             _ => None,
         }

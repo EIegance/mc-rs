@@ -73,7 +73,7 @@ impl World {
         // the ATTACK_DAMAGE attribute: base 1, the held item's modifiers (operation 0: added)
         let mut dmg = crate::entity::attribute_value(p.attack_base, &p.attack_mods) as f32;
         // the target is living: the held item's damage enchantments (by the target's mob type) and knockback
-        let held = p.inventory.items[p.selected_slot as usize].clone();
+        let held = p.inventory.items[p.held_idx()].clone();
         let target_kind = match &t {
             Entity::PathMob(m) => Some(m.kind),
             _ => None,
@@ -201,7 +201,7 @@ impl World {
                 }
             }
             // ItemStack.attack: swords wear by 1, tools by 2; the used-item stat
-            let sel = p.selected_slot as usize;
+            let sel = p.held_idx();
             if let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) {
                 let wear = match id {
                     267 | 268 | 272 | 276 | 283 => 1,
@@ -276,7 +276,7 @@ impl World {
             }
             _ => {}
         }
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let held = p.inventory.items[sel].as_ref().map(|s| s.id);
         let creative = p.abilities.creative_mode;
         // MobEntity.interact (final): the leash, before the kind's interactMob
@@ -572,7 +572,7 @@ impl World {
                     if let Some(d) = damage {
                         // the monster takes the damage through its own takeDamage (the pigman's anger, the zombie's reinforcements,
                         // the walk target); the thorns of the player's armour name the player as the attacker
-                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true, looting: super::monsters::ench_level(p.inventory.items[p.selected_slot as usize].as_ref(), 21) };
+                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true, looting: super::monsters::ench_level(p.inventory.items[p.held_idx()].as_ref(), 21) };
                         self.monster_take_damage_parts(e, l, mp, kind, Some(atk), d as f32, false, None);
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }

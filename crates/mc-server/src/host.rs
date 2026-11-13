@@ -79,6 +79,8 @@ pub struct HostConfig {
     pub fix_traveller_position: bool,
     /// The extension `dry-nether-end`: the Nether and the End made at start-up stay dry although the overworld rains (default on in the servers; off is vanilla).
     pub dry_nether_end: bool,
+    /// The extension `announce-sleep`: the `announceSleep` game rule exists (chat lines when a player gets into a bed). Default false (vanilla).
+    pub announce_sleep: bool,
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
     pub modern_commands: bool,
@@ -621,6 +623,7 @@ impl Host {
         server.set_backports(cfg.backports);
         server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
         server.set_enderman_griefing(cfg.enderman_griefing);
+        server.set_announce_sleep(cfg.announce_sleep);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
         server.set_deep_rules(cfg.deep_rules);
@@ -1236,6 +1239,7 @@ mod tests {
             entity_net_smooth: false,
             fix_traveller_position: false,
             dry_nether_end: false,
+            announce_sleep: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,

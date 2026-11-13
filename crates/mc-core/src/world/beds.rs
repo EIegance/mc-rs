@@ -243,6 +243,31 @@ impl World {
         }
     }
 
+    /// The rest of `LivingEntity.tickPostDeath` for a server's player, after `PlayerEntity.remove()` closed its menus: the 20 `explode` puffs
+    /// (drawn from the player's Random, kept for the client-side particle log as for any body going).
+    pub fn player_finish_removal(&mut self, p: &mut PlayerEntity) {
+        if let Some((id, pos, w, h)) = self.pending_player_puffs {
+            if id == p.base.id {
+                self.pending_player_puffs = None;
+                let puffs = super::client_ticks::death_puffs(pos, w, h, &p.living.random);
+                if self.log_client_particles || self.is_multiplayer {
+                    self.client_particles.extend(puffs);
+                }
+            }
+        }
+    }
+
+    /// The extension `announce-sleep` (not in 1.6.4): the `announceSleep` rule (default on) exists and a sleeper is announced in chat. Off, the
+    /// rule is neither listed nor found (`/gamerule` has vanilla's nine) and nothing extra is sent.
+    pub fn set_announce_sleep(&mut self, on: bool) {
+        self.announce_sleep = on;
+        if on {
+            self.game_rules.unhide("announceSleep");
+        } else {
+            self.game_rules.hide("announceSleep");
+        }
+    }
+
     /// `ServerPlayerEntity.trySleep(x, y, z)` (`PlayerEntity.trySleep` on the server, then the packets).
     pub fn player_try_sleep(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) -> SleepStatus {
         if p.living.sleeping || !p.living.is_alive(&p.base) {
@@ -256,11 +281,16 @@ impl World {
         if (p.base.x - x as f64).abs() > 3.0 || (p.base.y - y as f64).abs() > 2.0 || (p.base.z - z as f64).abs() > 3.0 {
             return SleepStatus::TooFarAway;
         }
+        // `getEntitiesOfType(MonsterEntity.class, ..)`: every `MonsterEntity` (not the slimes, ghasts or the dragon, which only
+        // implement `Monster`)
         let b = crate::entity::Aabb::new(x as f64 - 8.0, y as f64 - 5.0, z as f64 - 8.0, x as f64 + 8.0, y as f64 + 5.0, z as f64 + 8.0);
         for id in self.entities_in_box(None, &b) {
             if let Some(Entity::PathMob(m)) = self.entity_map.get(&id) {
                 use crate::entity::MobKind as K;
-                if matches!(m.kind, K::Zombie | K::Skeleton | K::Creeper | K::Spider) {
+                if matches!(
+                    m.kind,
+                    K::Zombie | K::Skeleton | K::Creeper | K::Spider | K::CaveSpider | K::Enderman | K::ZombiePigman | K::Silverfish | K::Witch | K::Blaze | K::Wither
+                ) {
                     return SleepStatus::NotSafe;
                 }
             }
@@ -272,8 +302,8 @@ impl World {
         Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
         self.sync_player_pos(p.base.id, (px, py, pz));
         self.entity_notify(EntityEvent::Sleep { player: p.base.id, x, y, z, px, py, pz, yaw: p.base.yaw, pitch: p.living.pitch });
-        // gamerule announceSleep (ours, default on): the chat lines, with the count of the overworld's players asleep
-        if self.game_rules.get_bool("announceSleep") {
+        // extension `announce-sleep` (ours): the gamerule announceSleep (default on) and the chat lines, with the count of the overworld's players asleep
+        if self.announce_sleep && self.game_rules.get_bool("announceSleep") {
             let total = self.player_ids.len() as i32;
             let sleeping = self.player_ids.iter().filter(|&&id| self.player_sleeping_state(id, Some(p)).is_some_and(|s| s.0)).count() as i32;
             self.entity_notify(EntityEvent::SleepAnnounce { player: p.base.id, sleeping, total });

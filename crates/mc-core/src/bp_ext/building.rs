@@ -83,7 +83,7 @@ impl World {
         if !self.backports.is(Feature::CartStacking) {
             return false;
         }
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if !p.inventory.items[sel].as_ref().is_some_and(|s| is_minecart_item(s.id)) {
             return false;
         }

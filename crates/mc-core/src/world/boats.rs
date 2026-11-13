@@ -641,7 +641,7 @@ impl World {
     /// [`World::player_use_boat`] on a client world: `entities` are the shapes (and `hasCollision`) of the entities the server told about,
     /// which are not in this world's table; the boat is not added there (`if (!world.isMultiplayer)`), the stack is used all the same.
     pub fn player_use_boat_among(&mut self, p: &mut PlayerEntity, entities: &[(Aabb, bool)]) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held boat");
         let (old_size, old_damage) = (stack.size, stack.metadata);
         self.boat_item_start_using(p, &mut stack, entities);

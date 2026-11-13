@@ -1796,6 +1796,12 @@ impl Server {
         mc_core::bp_ext::blocks::set_keep_on_load(!b.is_empty());
     }
 
+    /// The extension `announce-sleep`: the `announceSleep` game rule exists (listed, read) and a player getting into a bed is announced in
+    /// chat ([`World::set_announce_sleep`]). Off is vanilla: no such rule.
+    pub fn set_announce_sleep(&mut self, on: bool) {
+        self.world.set_announce_sleep(on);
+    }
+
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.
     pub fn set_enderman_griefing(&mut self, on: bool) {
         self.world.enderman_griefing = on;
@@ -1972,8 +1978,10 @@ impl Server {
             }
             net.log_tick = Some(tick);
             // PlayerManager.onLogin: the world of the dimension the player file says (the Nether, when it exists)
+            // `MinecraftServer.getWorld`: -1 is the Nether, 1 the End, every other id (a hand-edited file) the overworld; the
+            // player keeps its odd id until a respawn (`base.dimension` is only read when a portal moves it)
             let dim = p.base.dimension;
-            if dim != 0 {
+            if (dim == -1 || dim == 1) && net.has_dimension(world, dim) {
                 net.enter_dim(world, dim);
             }
             let idx = net.on_login(world, p, riding, tick);

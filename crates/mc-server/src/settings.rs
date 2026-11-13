@@ -168,6 +168,9 @@ pub struct DedicatedSettings {
     /// The extension `dry-nether-end` (not a vanilla property): the Nether and the End stay dry when the server is started while it rains
     /// (vanilla: they take the overworld's rain for the whole run). Default on; never added to the file.
     pub dry_nether_end: bool,
+    /// The extension `announce-sleep` (not a vanilla property): the `announceSleep` game rule exists and a player getting into a bed is announced
+    /// in chat. Default on; never added to the file.
+    pub announce_sleep: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
@@ -405,6 +408,7 @@ impl DedicatedSettings {
         let entity_net_smooth = if p.contains("entity-net-smooth") { p.get_bool("entity-net-smooth", true) } else { true };
         let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
         let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
+        let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
@@ -487,6 +491,7 @@ impl DedicatedSettings {
             entity_net_smooth,
             fix_traveller_position,
             dry_nether_end,
+            announce_sleep,
             spectator_mode,
             modern_commands,
             enchanting_rework,
@@ -927,6 +932,14 @@ ca-trash-days=9999
         assert!(s.dry_nether_end && !file.contains("dry-nether-end"), "{file}");
         assert!(!read_text(b"dry-nether-end=false\n").0.dry_nether_end);
         assert!(read_text(b"dry-nether-end=true\n").0.dry_nether_end);
+    }
+
+    #[test]
+    fn announce_sleep_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.announce_sleep && !file.contains("announce-sleep"), "{file}");
+        assert!(!read_text(b"announce-sleep=false\n").0.announce_sleep);
+        assert!(read_text(b"announce-sleep=true\n").0.announce_sleep);
     }
 
     #[test]

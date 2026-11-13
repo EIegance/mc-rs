@@ -202,6 +202,7 @@ An existing world can be upgraded to the deep and tall form once, from a command
 | Key | Default | What it does | Cost |
 |---|---|---|---|
 | `breakable-bedrock` | true | TNT and TNT minecarts can break bedrock (ten blasts beside a block). Numbers in `bedrock-tnt.properties`. | None. |
+| `announce-sleep` | true | Adds the `announceSleep` game rule: the chat tells who got into a bed and how many players are asleep. Off is vanilla: no rule, no lines. | None. |
 | `spectator-mode` | true | Adds game mode 3, Spectator (`/gamemode spectator`). | None. |
 | `modern-commands` | true | Adds `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` for any mob, and names instead of numbers in `/give`, `/effect`, `/enchant`. | None. |
 | `modern-trapdoors` | false in the server's code when the key is absent; the settings table says on (check) | Trapdoors place on floors and ceilings and need no support. | None. |
