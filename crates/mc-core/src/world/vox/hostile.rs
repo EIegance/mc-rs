@@ -533,6 +533,7 @@ mod tests {
     use super::*;
     use crate::chunk::{Chunk, Section};
     use crate::vox_ext::VoxWorld;
+    use crate::world::mobs::Attacker;
 
     fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32) {
         let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
