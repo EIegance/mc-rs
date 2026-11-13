@@ -130,6 +130,7 @@ impl Run {
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
+            world_stamp: false,
             stats_survival_only: false,
             entity_net_smooth: false,
             fix_traveller_position: false,

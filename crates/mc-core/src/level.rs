@@ -216,6 +216,30 @@ pub fn load_level(level_dat: Option<&[u8]>, level_dat_old: Option<&[u8]>) -> Lev
     LevelLoad::NewWorld { primary_error, old_error }
 }
 
+/// WORLD-STAMP: the `level.dat` `Data` tag with the version of the build that saved the world (`mc_update::build_stamp::TAG_VERSION`).
+pub const BUILD_TAG: &str = "mcrsBuild";
+/// WORLD-STAMP: the tag with that build's commit.
+pub const BUILD_COMMIT_TAG: &str = "mcrsBuildCommit";
+
+/// Puts the build stamp into a `Data` compound (harmless to a build that does not know the tags: `WorldData` reads by key).
+pub fn put_build_stamp(data: &mut NbtCompound, version: &str, commit: &str) {
+    data.put(BUILD_TAG, Nbt::String(JString::from(version)));
+    data.put(BUILD_COMMIT_TAG, Nbt::String(JString::from(commit)));
+}
+
+/// The `(version, commit)` stamp of a level.dat file's bytes (gzip), or None: no file content, no `Data`, no tag, a tag of another type.
+/// Never an error: a world whose level.dat cannot be read is the loader's problem, not the warning's.
+pub fn read_build_stamp(level_dat: &[u8]) -> Option<(String, String)> {
+    let root = nbt::read(level_dat).ok()?;
+    let data = root.compound.get_compound("Data")?;
+    let text = |k: &str| match data.get(k) {
+        Some(Nbt::String(s)) => Some(s.to_string_lossy()),
+        _ => None,
+    };
+    let version = text(BUILD_TAG)?;
+    Some((version, text(BUILD_COMMIT_TAG).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +492,50 @@ mod resave {
         assert_eq!(key(Some("LARGEBIOMES"), Some(0)), "largeBiomes");
         assert_eq!(key(Some("default_1_1"), None), "default_1_1");
         assert_eq!(key(Some("nonsense"), Some(0)), "default", "an unknown key is DEFAULT, unversioned");
+    }
+}
+
+#[cfg(test)]
+mod build_stamp_tests {
+    //! WORLD-STAMP: the tags a save adds and the read that finds them.
+    use super::*;
+    use crate::compression::gzip_compress;
+    use crate::nbt::NamedCompound;
+
+    fn file(data: Option<NbtCompound>) -> Vec<u8> {
+        let mut root = NbtCompound::new();
+        if let Some(d) = data {
+            root.put("Data", Nbt::Compound(d));
+        }
+        gzip_compress(&nbt::write(&NamedCompound { name: JString::new(), compound: root }).unwrap())
+    }
+
+    #[test]
+    fn a_stamp_written_is_the_stamp_read_and_world_data_still_loads() {
+        let mut d = NbtCompound::new();
+        d.put("RandomSeed", Nbt::Long(5));
+        put_build_stamp(&mut d, "0.7.11", "abcd1234");
+        let bytes = file(Some(d));
+        assert_eq!(read_build_stamp(&bytes), Some(("0.7.11".to_string(), "abcd1234".to_string())));
+        // an older build of ours (and vanilla) reads the file as before: the tags are unknown keys
+        match load_level(Some(&bytes), None) {
+            LevelLoad::Loaded { data, .. } => assert_eq!(data.seed, 5),
+            _ => panic!("the stamped level.dat loads"),
+        }
+    }
+
+    #[test]
+    fn no_file_no_data_no_tag_or_a_wrong_type_is_no_stamp() {
+        assert_eq!(read_build_stamp(b""), None);
+        assert_eq!(read_build_stamp(b"not gzip at all"), None);
+        assert_eq!(read_build_stamp(&file(None)), None);
+        assert_eq!(read_build_stamp(&file(Some(NbtCompound::new()))), None);
+        let mut d = NbtCompound::new();
+        d.put(BUILD_TAG, Nbt::Int(7));
+        assert_eq!(read_build_stamp(&file(Some(d))), None);
+        // a version without a commit tag still reads
+        let mut d = NbtCompound::new();
+        d.put(BUILD_TAG, Nbt::String(JString::from("0.7.9")));
+        assert_eq!(read_build_stamp(&file(Some(d))), Some(("0.7.9".to_string(), String::new())));
     }
 }

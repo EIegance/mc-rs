@@ -938,6 +938,12 @@ impl World {
     /// [`World::level_dat`] with the single-player data (`WorldData.writeNbt(nbt, playerData)`: a `Player` compound after the
     /// game rules, when the integrated server's player manager has one).
     pub fn level_dat_with_player(&self, level: &crate::level::NewLevel, player: Option<&NbtCompound>) -> Vec<u8> {
+        self.level_dat_stamped(level, player, None)
+    }
+
+    /// [`World::level_dat_with_player`] with the build stamp (WORLD-STAMP: the `(version, commit)` of the saving build as two extra
+    /// tags in `Data`); None writes the vanilla file.
+    pub fn level_dat_stamped(&self, level: &crate::level::NewLevel, player: Option<&NbtCompound>, stamp: Option<(&str, &str)>) -> Vec<u8> {
         let mut root = level.to_nbt();
         let mut d = root.get_compound("Data").cloned().unwrap_or_default();
         d.put("SpawnX", Nbt::Int(self.spawn_point.0));
@@ -957,6 +963,9 @@ impl World {
         d.put("GameRules", Nbt::Compound(rules));
         if let Some(p) = player {
             d.put("Player", Nbt::Compound(p.clone()));
+        }
+        if let Some((version, commit)) = stamp {
+            crate::level::put_build_stamp(&mut d, version, commit);
         }
         root.put("Data", Nbt::Compound(d));
         let raw = crate::nbt::write(&crate::nbt::NamedCompound { name: JString::new(), compound: root }).expect("level.dat");

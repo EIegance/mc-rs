@@ -1,6 +1,7 @@
 //! SRV-UPDATE: a Rust client that is too old for a server updates itself from that server, through the server's own IP and port.
 //! Design: `docs/extensions/server-updates.md`.
 //!
+//! - [`build_stamp`]: WORLD-STAMP, the build version a world was saved by and the warning for a world from a newer build.
 //! - [`bundle`]: the signed update bundle (`.mcu`, a zip of the manifest, its ed25519 signature and our own binaries), its checks and the staging.
 //! - [`ed25519`], [`sha`]: the signature check and the hashes, no dependencies.
 //! - [`announce`]: the fields the server adds to its server-list answer (compat, version, size, bundle hash).
@@ -18,6 +19,7 @@
 
 pub mod addr;
 pub mod announce;
+pub mod build_stamp;
 pub mod bundle;
 pub mod ed25519;
 pub mod job;

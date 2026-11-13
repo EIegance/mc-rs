@@ -1115,6 +1115,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
+    tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
+        .integrated("world-newer-warning")
+        .hint("Saves stamp the world with this build; opening a world a newer build saved asks first. Never makes a backup.")
+        .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
@@ -1419,6 +1423,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
+        .at(U::Server, "Server"),
+    tog("refuse-newer-world", Server, "Refuse Newer World", "false", Restart)
+        .dedicated()
+        .hint("The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)

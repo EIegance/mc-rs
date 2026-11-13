@@ -73,6 +73,9 @@ pub struct HostConfig {
     pub deep_rules: mc_core::world::DeepRules,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
+    /// WORLD-STAMP (`world-newer-warning`): every save writes the build version and commit into level.dat (`mcrsBuild`, `mcrsBuildCommit`). False
+    /// writes the vanilla file.
+    pub world_stamp: bool,
     /// The extension `entity-net-smooth` (MOB-WALL-SNAP; default on): clients that list `MCRS|Prec` are sent the exact positions of the entities they track.
     pub entity_net_smooth: bool,
     pub stats_survival_only: bool,
@@ -253,6 +256,8 @@ pub struct Host {
     /// `content-packs` was on when the world opened (a live publish needs it).
     pub content_enabled: bool,
     pub level: NewLevel,
+    /// WORLD-STAMP: [`HostConfig::world_stamp`].
+    pub world_stamp: bool,
     pub dir: PathBuf,
     pub files: PathBuf,
     /// SAVE-AUDIT 3: the start time this host wrote into `session.lock` (`AlphaWorldStorage.startTime`): another start time in the file
@@ -688,9 +693,9 @@ impl Host {
             );
         }
         if !integrated || dat.is_none() && old.is_none() {
-            write_world(&mut server, &dir, &level, true);
+            write_world(&mut server, &dir, &level, true, cfg.world_stamp);
         }
-        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, dir, files: cfg.files, session_token })
+        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, world_stamp: cfg.world_stamp, dir, files: cfg.files, session_token })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -798,7 +803,7 @@ impl Host {
             eprintln!("{message}");
             return;
         }
-        write_world(&mut self.server, &self.dir, &self.level, wait);
+        write_world(&mut self.server, &self.dir, &self.level, wait, self.world_stamp);
         self.write_backport_stamp();
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
     }
@@ -881,7 +886,7 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
 }
 
 /// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
-fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool) {
+fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool, stamp: bool) {
     server.save_players();
     // (the extension `worldgen`, chunk blending: the old chunks' summaries built since the last save go to worldgen/blend/)
     if let Some(blend) = server.world.source.as_ref().and_then(|s| s.blend.clone()) {
@@ -916,7 +921,9 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
     stamped.last_played = now_millis();
     // (`ServerWorld.saveData`: `storage.saveData(data, playerManager.getSingleplayerData())`: the integrated server's owner)
     let player = server.net().sp_save.clone();
-    write_level_dat(dir, &server.world.level_dat_with_player(&stamped, player.as_ref()));
+    // (WORLD-STAMP: the build that saved the world, when the setting is on)
+    let build = stamp.then_some((mc_update::build_stamp::VERSION, mc_update::build_stamp::COMMIT));
+    write_level_dat(dir, &server.world.level_dat_stamped(&stamped, player.as_ref(), build));
 }
 
 /// `System.currentTimeMillis()`.
@@ -1242,6 +1249,7 @@ mod tests {
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
+            world_stamp: false,
             stats_survival_only: false,
             entity_net_smooth: false,
             fix_traveller_position: false,

@@ -95,6 +95,7 @@ pub const KEYS: [&str; 83] = [
     "modern_commands",
     "world_gen",
     "content_packs",
+    "world_newer_warning",
     "ca_enabled",
     "snow_golem_damage",
     "enderman_griefing",
@@ -258,6 +259,9 @@ pub struct ExtOptions {
     /// The single-player server loads the world's `content/` packs and offers them to joining Rust clients (`content-packs`, ST-3; default on).
     /// Without packs it does nothing.
     pub content_packs: bool,
+    /// WORLD-STAMP (`world-newer-warning`; default on): every save stamps level.dat with the build, and the world list asks before opening a world
+    /// that a newer build saved. Off: no stamp, no question.
+    pub world_newer_warning: bool,
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
@@ -386,6 +390,7 @@ impl Default for ExtOptions {
             vox_guards: true,
             world_gen: false,
             content_packs: true,
+            world_newer_warning: true,
             ca_enabled: true,
             snow_golem_damage: 1,
             enderman_griefing: true,
@@ -493,6 +498,7 @@ impl ExtOptions {
             "vox_guards" => on_off(self.vox_guards),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
+            "world_newer_warning" => on_off(self.world_newer_warning),
             "ca_enabled" => on_off(self.ca_enabled),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
             "enderman_griefing" => on_off(self.enderman_griefing),
@@ -594,6 +600,7 @@ impl ExtOptions {
             "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
+            "world_newer_warning" => parse_bool(value).map(|v| self.world_newer_warning = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
             "enderman_griefing" => parse_bool(value).map(|v| self.enderman_griefing = v).is_some(),
@@ -1137,6 +1144,7 @@ mod tests {
             vox_guards: false,
             world_gen: true,
             content_packs: false,
+            world_newer_warning: false,
             ca_enabled: false,
             snow_golem_damage: 5,
             enderman_griefing: false,
@@ -1470,6 +1478,8 @@ taau_sharpness=30");
             want.modern_trapdoors = true;
             // (nor does `content_packs`)
             want.content_packs = true;
+            // (nor `world_newer_warning`: no launcher flag, the game default, on)
+            want.world_newer_warning = true;
             // (nor does `ca_enabled`: no launcher flag, the game default, on)
             want.ca_enabled = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)

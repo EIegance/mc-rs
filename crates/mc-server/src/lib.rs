@@ -33,6 +33,7 @@ pub mod properties;
 pub mod query;
 pub mod rcon;
 pub mod settings;
+pub mod world_stamp;
 pub mod console;
 pub mod interact;
 pub mod achievement_ext;
