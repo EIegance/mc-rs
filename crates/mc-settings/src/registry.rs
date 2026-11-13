@@ -1051,7 +1051,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("server_view_distance", Gameplay, "Server View", 3, 32, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance.")
+        .hint("Single-player: chunks around you the server sends; vanilla is 10, and 15 is the most without Extended View Distance.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
