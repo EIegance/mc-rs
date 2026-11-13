@@ -2832,7 +2832,9 @@ mod tests {
 
     /// A sink that records every entry with its ghost flag and says whether it wants the ghosts (CLIENT-PERF-5).
     #[derive(Clone)]
-    struct GhostRec(std::rc::Rc<std::cell::RefCell<Vec<Vec<(u32, bool)>>>>, bool);
+    struct GhostRec(std::rc::Rc<std::cell::RefCell<Vec<GhostPass>>>, bool);
+    /// One pass: (handle, ghost) of each entry.
+    type GhostPass = Vec<(u32, bool)>;
 
     impl TerrainSink for GhostRec {
         fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
