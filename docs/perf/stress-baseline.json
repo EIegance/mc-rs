@@ -1,0 +1,53 @@
+{
+ "server": {
+  "commit": "dbe0dc50f",
+  "date": "2026-11-13",
+  "machine": "oracle VM",
+  "scenarios": {
+   "srv-survival8": {
+    "wall_ms": 12.84,
+    "cpu_ms": 12.821,
+    "p99_ms": 34.529,
+    "ticks": 1200,
+    "entities": 2460,
+    "minsn": 80.2342
+   },
+   "srv-crowd8": {
+    "wall_ms": 14.977556109725686,
+    "cpu_ms": 14.351,
+    "p99_ms": 50.822,
+    "ticks": 401,
+    "entities": 1766,
+    "minsn": 102.3139
+   },
+   "srv-farm": {
+    "wall_ms": 4.798333333333333,
+    "cpu_ms": 3.45,
+    "p99_ms": 6.44,
+    "ticks": 600,
+    "entities": 546,
+    "minsn": 24.9199
+   }
+  }
+ },
+ "client": {
+  "commit": "dbe0dc50f",
+  "date": "2026-11-13",
+  "machine": "DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti",
+  "scenarios": {
+   "redstone": {
+    "frames": 23806,
+    "fps": 792.2817130923805,
+    "low1": 195.93331352046886,
+    "wall_p99": 2.865,
+    "main_ms": 0.6055701083760396,
+    "main_p99": 2.478,
+    "rt_ms": 0.9588875913635218,
+    "gpu_ms": 1.0881100562883306,
+    "gpu_p99": 3.174,
+    "other_clients": 1,
+    "rounds": 1
+   }
+  }
+ }
+}

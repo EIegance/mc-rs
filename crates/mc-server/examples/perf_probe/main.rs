@@ -447,6 +447,7 @@ fn run() {
     let mut far_player = 4.5f64;
     let mut far_boat = false;
     let mut hoppers = 0usize;
+    let mut open_pen = false;
     let mut fuse = 600i32;
     let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -477,6 +478,8 @@ fn run() {
             "--far-boat" => far_boat = true,
             // STRESS suite (tools/scripts/stress.py): `--hoppers N` adds N rows of 24 hoppers (a chest at the end, the first hopper full) to the
             // farm / hall phases; `--fuse N` is the fuse of the primed TNT the `tntbuild` phase leaves in the saved world
+            // `--open`: the farm / hall pen has no roof and no slit (3-high walls) and holds cows, pigs, sheep and chickens (daylight-proof, visible from above)
+            "--open" => open_pen = true,
             "--hoppers" => hoppers = args.next().unwrap().parse().unwrap(),
             "--fuse" => fuse = args.next().unwrap().parse().unwrap(),
             "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
@@ -703,7 +706,7 @@ fn run() {
                             let wall = (x - cx).abs() == o || (z - cz).abs() == o;
                             for y in by..=by + 2 {
                                 let slit = x == cx - o && y == by + 1 && (z - cz).abs() <= half;
-                                if y == by + 2 || wall && !slit {
+                                if open_pen && wall || !open_pen && (y == by + 2 || wall && !slit) {
                                     w.set_block_with_metadata(x, y, z, 1, 0, 3);
                                 }
                             }
@@ -713,9 +716,13 @@ fn run() {
                         let a = i as f64 * 2.399963;
                         let r = if n == 1 { 0.0 } else { (half as f64 + 0.15) * ((i as f64 + 0.5) / n as f64).sqrt() };
                         let (x, z) = (cx as f64 + 0.5 + r * a.cos(), cz as f64 + 0.5 + r * a.sin());
-                        let kind = match i % 4 {
-                            2 => mc_core::entity::MobKind::Skeleton,
-                            3 => mc_core::entity::MobKind::Creeper,
+                        let kind = match (open_pen, i % 4) {
+                            (true, 0) => mc_core::entity::MobKind::Cow,
+                            (true, 1) => mc_core::entity::MobKind::Pig,
+                            (true, 2) => mc_core::entity::MobKind::Sheep,
+                            (true, _) => mc_core::entity::MobKind::Chicken,
+                            (_, 2) => mc_core::entity::MobKind::Skeleton,
+                            (_, 3) => mc_core::entity::MobKind::Creeper,
                             _ => mc_core::entity::MobKind::Zombie,
                         };
                         let mut m = w.new_animal(kind, x, by as f64, z);

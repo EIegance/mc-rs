@@ -52,7 +52,7 @@ SERVER_VM = "oracle"
 # The probe recipes of the scenario worlds: (probe phases, probe args). `--busy N` is the ticks the probe plays the phase before it saves.
 WORLDS = {
     "forest": (["forest", "save"], "--seed 4242 --busy 200"),
-    "hall": (["hall", "save"], "--seed 4242 --mobs 420 --busy 120"),
+    "hall": (["hall", "save"], "--seed 4242 --open --mobs 420 --hoppers 20 --busy 120"),
     "clocks": (["clocks", "save"], "--seed 4242"),
     "tnt": (["tntbuild", "save"], "--seed 4242 --fuse 500"),
 }
@@ -67,9 +67,9 @@ def cam_forest(m):  # in the canopy, at the west edge of the 96-block forest, fl
     return {"x": sx - 40 + 0.5, "y": sy + 8.0, "z": sz + 0.5, "yaw": -90.0, "pitch": 5.0}
 
 
-def cam_hall(m):  # outside the slit of the 21 x 21 hall in the sky (perf_probe `hall`: by = spawn y + 90, player 4.5 blocks west of the wall)
+def cam_hall(m):  # above and south of the open 21 x 21 pen in the sky (perf_probe `hall --open`: by = spawn y + 90), looking down into it
     sx, sy, sz = m["spawn"]
-    return {"x": sx - 15.5, "y": min(sy + 90, 200) + 1.62, "z": sz + 0.5, "yaw": -90.0, "pitch": 0.0}
+    return {"x": sx + 0.5, "y": min(sy + 90, 200) + 12.0, "z": sz - 14.0, "yaw": 0.0, "pitch": 45.0}
 
 
 def cam_clocks(m):  # south of the wall of 8 x 6 clocks, looking down on it
@@ -86,9 +86,9 @@ def cam_tnt(m):  # 22 blocks west of the 9 x 9 x 9 cube, looking east
 CLIENT = {
     "flyover32": {"title": "flyover, RD 32, mixed terrain (bench world 4242)", "world": "bench", "cam": cam_bench, "view": 32, "gfx": {},
                   "path": {"warm": 900, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
-    "forest16": {"title": "dense forest (576 oaks, leaf decay), RD 16", "world": "forest", "cam": cam_forest, "view": 16, "gfx": {},
+    "forest16": {"title": "dense jungle forest (natural jungle + 576 planted oaks, leaf decay), RD 16", "world": "forest", "cam": cam_forest, "view": 16, "gfx": {},
                  "path": {"warm": 400, "spin": 0, "fly": 500, "tail": 0, "speed": 0.35, "flyyaw": -90, "back": 1}},
-    "mobs420": {"title": "420 mobs in a sealed hall + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {},
+    "mobs420": {"title": "420 animals in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {},
                 "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": -90, "back": 0}},
     "redstone": {"title": "48 redstone clocks + 96 pistons, RD 16", "world": "clocks", "cam": cam_clocks, "view": 16, "gfx": {},
                  "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": 0, "back": 0}},
@@ -106,7 +106,7 @@ CLIENT = {
 SERVER = {
     "srv-survival8": {"title": "busy survival world, 8 simulated players (survey-busy scene without the TNT)", "group": "survival", "phase": "busy"},
     "srv-crowd8": {"title": "8 players flying through fresh terrain (chunk gen + send)", "group": "survival", "phase": "crowd"},
-    "srv-farm": {"title": "mob farm (420 mobs) + 20 hopper chains", "group": "farm", "phase": "hall"},
+    "srv-farm": {"title": "mob farm (420 mobs, sealed hall) + 20 hopper chains", "group": "farm", "phase": "hall"},
 }
 SERVER_GROUPS = {
     "survival": {"phases": ["fly", "crowd", "busy"], "probe_args": ""},
@@ -414,7 +414,7 @@ def ensure_world(name):
     return wdir, meta
 
 
-def run_scenario(exe, label, name, rnd, world, meta, size, other_clients):
+def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=None):
     """One game run of a scenario; the metrics of its window (or None)."""
     import chunk_insert_bench as cb
     import perf_bench as pb
@@ -436,6 +436,10 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients):
     frames.parent.mkdir(parents=True, exist_ok=True)
     frames.unlink(missing_ok=True)
     env = cb.env_for(spec, frames, sc["view"], [f"MC_INTEGRATED_VIEW={sc['view']}", "MC_GPU_TIMER=1"])
+    if shots:  # a picture in the middle of the window (MC_SHOT_AGES counts from the world's first tick: SETTLE + path tick)
+        w0, w1 = window(sc["path"])
+        Path(shots).mkdir(parents=True, exist_ok=True)
+        env["MC_SHOT_AGES"] = f"{SETTLE + (w0 + w1) // 2}:{Path(shots) / f'{label}-{name}.png'}"
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--integrated", str(save), "--graphics", str(g / "rust-graphics.txt"),
            "--username", "Bench", "--no-tips", "--width", str(size[0]), "--height", str(size[1])]
     timeout = 300 + total_ticks(sc["path"]) // 8
@@ -475,7 +479,7 @@ def client_half(a, head_sha, exes):
                 busy = cb.wait_idle(120)
                 if busy:
                     print(f"  note: {busy} other client(s) still on the PC: the numbers share the GPU", flush=True)
-                r = run_scenario(exe, lab, n, rnd, wdir, meta, size, busy)
+                r = run_scenario(exe, lab, n, rnd, wdir, meta, size, busy, a.shots if rnd == 0 else None)
                 if r:
                     runs[lab][n].append(r)
                     print(f"  round {rnd} {lab:10} {n:10} {r['fps']:6.0f} fps (1% low {r['low1']:5.0f})  main {r['main_ms']:5.2f}  render {r['rt_ms']:5.2f}  gpu {r['gpu_ms']:5.2f} ms", flush=True)
@@ -546,6 +550,7 @@ def main(argv):
     ap.add_argument("--label", help="the commit name of --exe in the history (default: HEAD's)")
     ap.add_argument("--bench-world-from", type=Path, help="copy a finished bench world (chunk_insert_bench.py gen) into the stress dir")
     ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--shots", type=Path, help="save a picture of every client scenario (middle of its window, first round) in this directory")
     ap.add_argument("--vm", default=SERVER_VM, help="the server half's VM (instruction counts need the PMU: oracle)")
     ap.add_argument("--set-baseline", action="store_true")
     ap.add_argument("--no-history", action="store_true")
