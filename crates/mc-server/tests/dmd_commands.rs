@@ -58,13 +58,14 @@ fn file_text(dir: &Path) -> String {
 }
 
 #[test]
-fn with_the_extension_off_the_command_answers_that_it_is_off_and_creates_nothing() {
+fn with_the_extension_off_the_command_is_unknown_and_creates_nothing() {
     let tmp = Temp::new("off");
     let mut host = open(&tmp.0, false);
     let lines = console(&mut host, "mobdifficulty exempt list");
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("Dynamic Mob Difficulty is off"), "{lines:?}");
-    assert!(console(&mut host, "mobdifficulty reload")[0].starts_with("Dynamic Mob Difficulty is off"));
+    // (the test server has no language file: a message is its key; an off extension's command is unknown)
+    assert!(lines[0].contains("commands.generic.notFound"), "{lines:?}");
+    assert!(console(&mut host, "mobdifficulty reload")[0].contains("commands.generic.notFound"));
     assert!(host.server.world.dmd.is_none() && host.server.net().dmd_file.is_none());
     drop(host);
     assert!(!tmp.0.join(FILE_NAME).exists(), "an off server never creates the file");

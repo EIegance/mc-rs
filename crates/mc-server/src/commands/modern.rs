@@ -628,7 +628,7 @@ impl Net {
                 pick(v)
             }
             ("enchant", 2) => pick(names::enchantment_names()),
-            ("summon", 1) => pick(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.0.to_string()).collect()),
+            ("summon", 1) => pick(mc_core::world::summon::ENTITY_NAMES.iter().map(|e| e.to_string()).collect()),
             ("locate", 1) => {
                 let mut v: Vec<String> = names::structure_names().iter().map(|s| s.to_string()).collect();
                 v.push("biome".to_string());

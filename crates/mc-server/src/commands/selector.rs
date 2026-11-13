@@ -1,7 +1,7 @@
 //! `TargetSelector`: `@p`, `@a`, `@r` (and `@f`, which matches the pattern but selects nothing) with their `[x,y,z,r,...]` /
 //! `[key=value,...]` arguments, and `PlayerManager.getMatching`.
 
-use super::{jv, Source};
+use super::{jv, CmdErr, Source, R};
 use crate::Net;
 use mc_core::world::World;
 use mc_jvm::{JString, JavaHashMap};
@@ -167,10 +167,10 @@ pub fn is_valid(s: &str) -> bool {
 }
 
 impl Net {
-    /// `TargetSelector.select(source, s)`: the indices of the selected players (None: `null`, the string is no selector or
-    /// `@f`).
-    pub(crate) fn select(&mut self, world: &mut World, src: &Source, s: &str) -> Option<Vec<usize>> {
-        let (kind, inner) = pattern(s)?;
+    /// `TargetSelector.select(source, s)`: the indices of the selected players (`Ok(None)`: `null`, the string is no selector or `@f`; `Err`:
+    /// the exception `@r` throws, `Collections.shuffle(null)` with nobody online or `subList(0, c)` of a negative count).
+    pub(crate) fn select(&mut self, world: &mut World, src: &Source, s: &str) -> R<Option<Vec<usize>>> {
+        let Some((kind, inner)) = pattern(s) else { return Ok(None) };
         let args = parse_args(inner);
         let (mut min_r, mut max_r, mut min_xp, mut max_xp) = (0i32, 0i32, 0i32, i32::MAX);
         let mut count = target_count(kind);
@@ -228,21 +228,21 @@ impl Net {
         }
         let dim = if in_world { Some(self.source_dimension(src)) } else { None };
         match kind {
-            'p' | 'a' => Some(self.get_matching(world, (x, y, z), min_r, max_r, count, mode, min_xp, max_xp, &scores, name, team, dim).unwrap_or_default()),
+            'p' | 'a' => Ok(Some(self.get_matching(world, (x, y, z), min_r, max_r, count, mode, min_xp, max_xp, &scores, name, team, dim).unwrap_or_default())),
             'r' => {
                 let list = self.get_matching(world, (x, y, z), min_r, max_r, 0, mode, min_xp, max_xp, &scores, name, team, dim);
                 // Collections.shuffle(null) is a NullPointerException; subList(0, negative) an IllegalArgumentException (both end as
-                // `commands.generic.exception`: here no selection)
-                let mut list = list?;
+                // `commands.generic.exception`)
+                let Some(mut list) = list else { return Err(CmdErr::throwable("NullPointerException")) };
                 let rnd = self.shuffle_random();
                 jv::shuffle(&mut list, rnd);
                 if count < 0 {
-                    return None;
+                    return Err(CmdErr::throwable("IllegalArgumentException"));
                 }
                 list.truncate((count as usize).min(list.len()));
-                Some(list)
+                Ok(Some(list))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
@@ -303,9 +303,10 @@ impl Net {
             if min_r > 0 || max_r > 0 {
                 let (bx, by, bz) = self.player_block_pos(world, i);
                 // Vec3i.squaredDistanceTo: float math
-                let dx = (pos.0 - bx) as f32;
-                let dy = (pos.1 - by) as f32;
-                let dz = (pos.2 - bz) as f32;
+                // (int subtraction: it wraps)
+                let dx = pos.0.wrapping_sub(bx) as f32;
+                let dy = pos.1.wrapping_sub(by) as f32;
+                let dz = pos.2.wrapping_sub(bz) as f32;
                 let d = dx * dx + dy * dy + dz * dz;
                 if (min_r > 0 && d < r2_min as f32) || (max_r > 0 && d > r2_max as f32) {
                     continue;
@@ -364,13 +365,13 @@ impl Net {
     }
 
     /// `TargetSelector.getSelectionAsText(source, s)`: the display names, as `a, b and c`; None when nothing is selected.
-    pub(crate) fn selection_as_text(&mut self, world: &mut World, src: &Source, s: &str) -> Option<String> {
-        let sel = self.select(world, src, s)?;
+    pub(crate) fn selection_as_text(&mut self, world: &mut World, src: &Source, s: &str) -> R<Option<String>> {
+        let Some(sel) = self.select(world, src, s)? else { return Ok(None) };
         if sel.is_empty() {
-            return None;
+            return Ok(None);
         }
         let names: Vec<String> = sel.iter().map(|&i| world.player_display_name(&self.players[i].name)).collect();
-        Some(jv::list_args(&names))
+        Ok(Some(jv::list_args(&names)))
     }
 }
 

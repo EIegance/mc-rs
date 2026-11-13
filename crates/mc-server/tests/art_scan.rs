@@ -515,7 +515,7 @@ fn console(server: &mut Server, line: &str) -> Vec<String> {
 fn art_scan_says_so_with_custom_art_off_and_without_a_world_folder() {
     let tmp = Tmp::new("off");
     let mut s = server(&tmp.0, false);
-    assert!(console(&mut s, "art scan")[0].starts_with("Custom Art is off"));
+    assert!(console(&mut s, "art scan")[0].contains("commands.generic.notFound"));
     let mut s = server(&tmp.0, true);
     s.net().player_dir = None;
     assert!(console(&mut s, "art scan")[0].contains("no world folder"));

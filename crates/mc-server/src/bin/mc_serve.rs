@@ -316,6 +316,7 @@ fn main() {
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.modern_commands = s.modern_commands;
+        net.content_packs = s.content_packs;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

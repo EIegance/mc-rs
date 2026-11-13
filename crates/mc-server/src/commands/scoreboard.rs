@@ -113,7 +113,7 @@ impl Net {
     /// `AbstractCommand.parsePlayerName(source, s)`: the name of the one player a selector picks, a name as it is, or
     /// "player not found" for a selector that picks none (or several).
     fn parse_player_name(&mut self, world: &mut World, src: &Source, s: &str) -> R<String> {
-        if let Some(v) = self.select(world, src, s) {
+        if let Some(v) = self.select(world, src, s)? {
             if v.len() == 1 {
                 return Ok(self.players[v[0]].name.clone());
             }
