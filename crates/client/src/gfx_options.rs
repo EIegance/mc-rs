@@ -85,7 +85,7 @@
 //!   (`block_renderer.rs`, both renderers). A stair (PT9-STAIRS) also takes the light of a slab or stair beside it on its open sides (the side its half
 //!   slab leaves free, its front and flanks, not its back), which vanilla reads as a wall. Read at start-up.
 //!
-//! - `render_distance=2..32` (VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
+//! - `render_distance=2..32` (2..80 with the Extended View Distance option on; VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
 //!   (which are 16 / 8 / 4 / 2 chunks); a value outside 2..32 is limited with a warning. Also the single-player server's view distance (it sends
 //!   what is drawn). On a server the client draws what the server sends and never asks for more: the picture ends where the chunks end.
 //!   Absent: the presets. The `gl` renderer ignores it.
@@ -1431,8 +1431,11 @@ pub fn deep_view() -> bool {
 
 // ---- VK-RD: the render distance in chunks (a separate block; docs/decisions/pending/vk-rd-render-distance.md) ----
 
-/// The smallest and largest `render_distance`, in chunks. 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
-pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 32);
+/// The smallest and largest `render_distance`, in chunks, with the Extended View Distance option on (the slider goes to 80; native chunks, not LOD).
+/// 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
+pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 80);
+/// The largest `render_distance` with the option off (VK-RD's 32): what the game has always allowed.
+pub const RENDER_DISTANCE_PLAIN_MAX: i32 = 32;
 /// The same for the OpenGL renderer (`render_distance_gl`): vanilla's Far, 16 chunks, is the most.
 pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 16);
 
@@ -1494,28 +1497,36 @@ static RD_GL_LIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 /// distance that is not a preset (the in-game slider moved). None means the game's Far / Normal / Short / Tiny preset decides.
 pub fn render_distance() -> Option<i32> {
     get();
-    let live = if RD_VULKAN.load(Ordering::Relaxed) { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
-    (live != 0).then_some(live)
+    let vulkan = RD_VULKAN.load(Ordering::Relaxed);
+    let live = if vulkan { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
+    // (a value above 32 in the file stands only with Extended View Distance on, else it is the 32 the game always limited it to)
+    (live != 0).then(|| if vulkan { limit_render_distance(live, crate::ext_options::extended_view_distance()) } else { live })
 }
 
-/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer, 2 to 16 (vanilla's Far) with OpenGL.
+/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer (to 80 with Extended View Distance on), 2 to 16
+/// (vanilla's Far) with OpenGL.
 pub fn render_distance_range() -> (i32, i32) {
     get();
-    range_for(RD_VULKAN.load(Ordering::Relaxed))
+    range_for(RD_VULKAN.load(Ordering::Relaxed), crate::ext_options::extended_view_distance())
 }
 
-fn range_for(vulkan: bool) -> (i32, i32) {
+fn range_for(vulkan: bool, extended: bool) -> (i32, i32) {
     if vulkan {
-        RENDER_DISTANCE_RANGE
+        (RENDER_DISTANCE_RANGE.0, if extended { RENDER_DISTANCE_RANGE.1 } else { RENDER_DISTANCE_PLAIN_MAX })
     } else {
         GL_RENDER_DISTANCE_RANGE
     }
 }
 
+/// The Vulkan render distance `chunks` as the game runs it: at most 32, or 80 with Extended View Distance on.
+pub fn limit_render_distance(chunks: i32, extended: bool) -> i32 {
+    chunks.min(range_for(true, extended).1)
+}
+
 /// What the render distance slider at `chunks` writes: the distance limited to the renderer's range, the key and its value (none: the key is removed).
 /// With OpenGL a preset's distance (16 / 8 / 4 / 2 chunks) removes `render_distance_gl`; the game then runs the preset `viewDistance` of options.txt says.
-pub fn render_distance_edit(chunks: i32, vulkan: bool) -> (i32, &'static str, Option<String>) {
-    let (lo, hi) = range_for(vulkan);
+pub fn render_distance_edit(chunks: i32, vulkan: bool, extended: bool) -> (i32, &'static str, Option<String>) {
+    let (lo, hi) = range_for(vulkan, extended);
     let c = chunks.clamp(lo, hi);
     if vulkan {
         (c, "render_distance", Some(c.to_string()))
@@ -1530,7 +1541,7 @@ pub fn render_distance_edit(chunks: i32, vulkan: bool) -> (i32, &'static str, Op
 /// ([`save_if_dirty`]; the launcher takes the value over, VK-UI): `render_distance` with Vulkan; with OpenGL `render_distance_gl`, removed for a preset's
 /// distance (16 / 8 / 4 / 2 chunks), which the caller stores in `viewDistance` of options.txt ([`nearest_preset`]) and the game then runs as vanilla does.
 pub fn set_render_distance(chunks: i32) -> i32 {
-    let (c, key, value) = render_distance_edit(chunks, vulkan_running());
+    let (c, key, value) = render_distance_edit(chunks, vulkan_running(), crate::ext_options::extended_view_distance());
     edit(key, value.as_deref());
     c
 }
