@@ -673,6 +673,7 @@ mod tests {
         p.spawn_protection_ticks = 0;
         let id = w.add_player_entity(Entity::Player(Box::new(p)));
         w.player_ids.push(id);
+        w.players.push((x, 61.0, z));
         id
     }
 
@@ -711,6 +712,14 @@ mod tests {
 
         // a guard of the village (no saved damage either) and a zombie beside it trade blows
         let mut w = world();
+        for cx in -5..=5 {
+            for cz in -5..=5 {
+                if !w.chunks.contains_key(&(cx, cz)) {
+                    w.insert_chunk(Chunk::empty(cx, cz));
+                }
+            }
+        }
+        player_at(&mut w, "alice", 20.5, 20.5);
         let cfg = w.vox.as_ref().unwrap().cfg.clone();
         let mut m = w.new_villager(0, 3.5, 61.0, 3.5);
         World::set_position_and_angles(&mut m.base, &mut m.living, 3.5, 61.0, 3.5, 0.0, 0.0);

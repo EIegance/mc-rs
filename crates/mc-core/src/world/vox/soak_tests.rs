@@ -64,6 +64,8 @@ fn player(w: &mut World, x: f64, z: f64) -> u64 {
     p.living.health = 1000.0;
     let id = w.add_player_entity(Entity::Player(Box::new(p)));
     w.player_ids.push(id);
+    // (the entity tick idles without a player position)
+    w.players.push((x, 61.0, z));
     id
 }
 
