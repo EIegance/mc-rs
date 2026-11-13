@@ -20,12 +20,15 @@
 
 use super::trigger::{self, same_option};
 use crate::player::{NetOut, SandboxPlayer};
-use mc_core::inv_sort::{plan, DepositMode, Order, PlanOpts, Step};
+use mc_core::inv_sort::{assist, plan, DepositMode, Order, PlanOpts, Step};
+use mc_net::sort_channel as chan;
 use mc_core::item::ItemStack;
 use std::collections::VecDeque;
 
 /// Ticks without any answer after which a sort gives up.
 pub const GIVE_UP_TICKS: u64 = 100;
+/// Ticks an Apply may wait for its answer before the clicks take over.
+const APPLY_TIMEOUT: u64 = 40;
 /// How many times a sort is planned again after the first plan.
 pub const MAX_REPLANS: u8 = 2;
 /// Ticks the executor waits for the cursor's 103 after the window's 104.
@@ -118,6 +121,10 @@ pub enum Obs {
     Closed,
     /// 100: the server opened another window.
     Opened,
+    /// `MCRS|Sort` Done (EXT-SORT-8): the Apply `txn` was carried out (its slot packets came before).
+    SortDone { txn: u16 },
+    /// `MCRS|Sort` Refused: the Apply `txn` changed nothing (`reason` is `assist::Reason`'s byte).
+    SortRefused { txn: u16, reason: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -127,6 +134,8 @@ enum State {
     Running,
     Draining,
     Resync,
+    /// An Apply (`MCRS|Sort`) is out: nothing is sent until Done or Refused (EXT-SORT-8).
+    Applying,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +167,8 @@ struct Run {
     chain_origin: Option<usize>,
     sent: usize,
     last_send: u64,
+    /// The Apply in flight: its transaction number and the tick it went out.
+    apply: Option<(u16, u64)>,
 }
 
 /// The executor state of one player (`SandboxPlayer::sort`).
@@ -183,6 +194,13 @@ pub struct Sorter {
     /// The player layout (the editor's, `store::active_layout`) the player part of a sort follows; `None` or one with no rule: the main inventory is
     /// laid out like a chest and the hotbar stays (`trigger::player_target`).
     pub layout: Option<mc_core::inv_sort::Layout>,
+    /// The server said `Hello` on `MCRS|Sort`: a sort goes out as one Apply (EXT-SORT-8), the clicks only when it is refused.
+    assist: bool,
+    /// An Apply was refused as not allowed or not conserving: the server and this client disagree about the layout rules, so the clicks are used for
+    /// the rest of the connection.
+    assist_off: bool,
+    /// The number of the last Apply.
+    txn: u16,
 }
 
 /// The plan's target as the live checks (`tools/scripts/check_sorting.py`) read it: every slot of the section as `slot=id*count@damage` (`slot=-`: empty), the
@@ -229,6 +247,17 @@ impl Sorter {
         } else {
             asked
         }
+    }
+
+    /// The server's `Hello` on `MCRS|Sort`: bit 0 says the player's own section may be sorted by an Apply.
+    pub fn set_assist(&mut self, flags: u8) {
+        self.assist = flags & chan::FLAG_PLAYER != 0;
+    }
+
+    /// Whether sorts go out as an Apply (tests).
+    #[cfg(test)]
+    pub fn assist_on(&self) -> bool {
+        self.assist && !self.assist_off
     }
 
     /// The connection starts over (a new login).
@@ -299,6 +328,13 @@ impl Sorter {
                     self.drained(p);
                 }
             }
+            State::Applying => {
+                let late = self.run.as_ref().and_then(|r| r.apply).is_some_and(|(_, at)| now - at >= APPLY_TIMEOUT);
+                if late {
+                    self.note("no answer to the Apply: the clicks sort it".into());
+                    self.fall_back(p);
+                }
+            }
             State::Resync => {
                 let ready = self.run.as_ref().is_some_and(|r| r.items_seen && (r.cursor_seen || now - r.items_tick >= CURSOR_WAIT));
                 if ready {
@@ -332,6 +368,10 @@ impl Sorter {
     // ---- planning ----
 
     fn begin(&mut self, p: &mut SandboxPlayer, req: Request) {
+        self.begin_with(p, req, true);
+    }
+
+    fn begin_with(&mut self, p: &mut SandboxPlayer, req: Request, allow_apply: bool) {
         if !p.net {
             return;
         }
@@ -351,6 +391,9 @@ impl Sorter {
                 }
                 None => self.note("creative sort: the cursor holds a stack".into()),
             }
+            return;
+        }
+        if allow_apply && self.assist && !self.assist_off && self.try_apply(p, &req, &goal) {
             return;
         }
         let steps = match self.make_plan(p, &goal) {
@@ -381,8 +424,62 @@ impl Sorter {
             chain_origin: None,
             sent: 0,
             last_send: 0,
+            apply: None,
         });
         self.state = State::Running;
+    }
+
+    /// The one-step path (EXT-SORT-8): the goal goes to the server as one Apply. `false`: not applicable (the cursor holds a stack, the stacks are
+    /// not a conserving rearrangement, nothing to change), the clicks plan it.
+    fn try_apply(&mut self, p: &mut SandboxPlayer, req: &Request, goal: &trigger::Goal) -> bool {
+        let n = goal.section.len();
+        if p.inv.cursor.as_ref().is_some_and(|c| c.size > 0) || n > assist::MAX_SLOTS || goal.section.iter().any(|&s| s > 254) {
+            return false;
+        }
+        let Ok(window) = i8::try_from(goal.window) else { return false };
+        let before: Vec<Option<ItemStack>> = goal.section.iter().map(|&s| live_slot(p, goal.window, s)).collect();
+        if before.iter().zip(&goal.target).all(|(b, t)| same_option(b.as_ref(), t.as_ref())) {
+            return false;
+        }
+        let Some(entries) = assist::entries_for(&before, &goal.target) else { return false };
+        let slots: Vec<u8> = goal.section.iter().map(|&s| s as u8).collect();
+        let txn = self.txn.wrapping_add(1);
+        let msg = chan::Apply { txn, window, before: assist::section_hash(&slots, &before), slots, entries };
+        let Some(data) = chan::encode_apply(&msg) else { return false };
+        self.txn = txn;
+        p.net_out.push(NetOut::Payload { channel: chan::CHANNEL, data });
+        let now = self.tick;
+        self.note(format!("window {} {:?}: Apply {txn} over {n} slots", goal.window, req.part));
+        self.note(target_text(goal.window, &goal.section, &goal.target));
+        self.run = Some(Run {
+            req: req.clone(),
+            window: goal.window,
+            section: goal.section.clone(),
+            target: goal.target.clone(),
+            steps: VecDeque::new(),
+            in_flight: VecDeque::new(),
+            replans: 0,
+            foreign: false,
+            flight_at_drain: false,
+            resync_id: None,
+            items_seen: false,
+            cursor_seen: false,
+            items_tick: 0,
+            last_progress: now,
+            chain_origin: None,
+            sent: 0,
+            last_send: 0,
+            apply: Some((txn, now)),
+        });
+        self.state = State::Applying;
+        true
+    }
+
+    /// The Apply came to nothing (refused or unanswered): the same request goes out as clicks, planned from what the window holds now.
+    fn fall_back(&mut self, p: &mut SandboxPlayer) {
+        let Some(req) = self.run.as_ref().map(|r| r.req.clone()) else { return };
+        self.end();
+        self.begin_with(p, req, false);
     }
 
     fn make_plan(&mut self, p: &SandboxPlayer, goal: &trigger::Goal) -> Option<VecDeque<Step>> {
@@ -505,6 +602,11 @@ impl Sorter {
         self.state = State::Resync;
     }
 
+    /// The Apply was answered with Done: the layout is checked against the window (the slot packets came first).
+    fn finish_applied(&mut self, p: &SandboxPlayer) {
+        self.finish(p);
+    }
+
     fn finish(&mut self, p: &SandboxPlayer) {
         let ok = self.run.as_ref().is_some_and(|r| r.section.iter().zip(&r.target).all(|(&s, t)| same_option(live_slot(p, r.window, s).as_ref(), t.as_ref())));
         let (sent, replans) = self.run.as_ref().map_or((0, 0), |r| (r.sent, r.replans));
@@ -515,11 +617,28 @@ impl Sorter {
 
     // ---- what came back ----
 
-    fn apply(&mut self, _p: &mut SandboxPlayer, o: Obs) {
+    fn apply(&mut self, p: &mut SandboxPlayer, o: Obs) {
         let tick = self.tick;
         self.explain_refusal(o);
         let Some((window, part)) = self.run.as_ref().map(|r| (r.window, r.req.part)) else { return };
+        let applying = self.state == State::Applying;
+        let asked = self.run.as_ref().and_then(|r| r.apply).map(|(t, _)| t);
         match o {
+            Obs::SortDone { txn } if applying && asked == Some(txn) => {
+                self.note(format!("Apply {txn} done"));
+                self.finish_applied(p);
+            }
+            Obs::SortRefused { txn, reason } if applying && asked == Some(txn) => {
+                self.note(format!("Apply {txn} refused (reason {reason}): the clicks sort it"));
+                if matches!(assist::Reason::from_byte(reason), Some(assist::Reason::NotAllowed | assist::Reason::NotConserved)) {
+                    self.assist_off = true;
+                }
+                self.fall_back(p);
+            }
+            // (an answer to an Apply that is not the one in flight, or none is: stale, ignored)
+            Obs::SortDone { .. } | Obs::SortRefused { .. } => {}
+            // (the slot packets of the Apply's own result, and nobody else's change is told apart from it: the layout is checked at Done)
+            Obs::Confirm { .. } | Obs::Slot { .. } | Obs::Items { .. } if applying => {}
             Obs::Closed | Obs::Opened => {
                 self.note("the server closed or replaced the window: the sort ends".into());
                 self.end();

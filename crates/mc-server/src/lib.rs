@@ -50,6 +50,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod vox_net;
+pub mod sort_net;
 pub mod ext_net;
 pub mod spectator;
 pub mod chan_gate;
@@ -249,6 +250,9 @@ pub struct ServerPlayer {
     pub ench_capable: bool,
     /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
     pub vox_registered: bool,
+    /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
+    pub sort_registered: bool,
+    pub sort_last_tick: i32,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -338,6 +342,8 @@ impl ServerPlayer {
             ench_registered: false,
             vox_registered: false,
             ench_capable: false,
+            sort_registered: false,
+            sort_last_tick: i32::MIN / 2,
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
             skin: None,
@@ -460,6 +466,8 @@ pub struct Net {
     pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
+    /// `sort-assist` (extension, EXT-SORT-8): a Rust client that registered `MCRS|Sort` is sent `Hello` and may sort a window in one step (`sort_net`).
+    pub sort_assist: bool,
     /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
     /// a bare `Net` has; the hosts set [`chunk_send_rate_for`] of the setting.
     pub chunk_send_rate: usize,
@@ -680,6 +688,7 @@ impl Net {
             command_blocks: false,
             block_source: None,
             share_skins: true,
+            sort_assist: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             voice: None,
             voice_cfg: voice_net::VoiceConfig::default(),

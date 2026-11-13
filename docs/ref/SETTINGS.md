@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 325 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 326 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -402,6 +402,7 @@ Every key of the settings registry: 325 rows on 9 pages, in registry order, one 
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
+| `sort-assist` | Sort Assist | `true` | on / off | - | Restart | - | Rust clients with Inventory Sorting can sort a chest or inventory in one step; vanilla clients are not affected. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` / `jagged-peaks` / `jagged-peaks-tall` / `stony-peaks` / `stony-peaks-tall` / `peaks-and-valleys` / `peaks-and-valleys-tall` / `new-lands` / `winding-caverns` / `cheese-hollows` / `underground-rivers` / `cathedral-halls` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |

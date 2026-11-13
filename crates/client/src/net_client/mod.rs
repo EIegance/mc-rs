@@ -229,6 +229,8 @@ pub enum Event {
     Skin { name: String, rgba: Vec<u8> },
     /// The server's `MCRS|Ench` Config (the canonical `EnchConfig` text of a version this client knows, already checked to parse).
     EnchConfig { text: String },
+    /// A message of the server on `MCRS|Sort` (EXT-SORT-8): `Hello` (the server sorts a window in one step), `Done` or `Refused` of an Apply.
+    Sort(mc_net::sort_channel::ToClient),
     /// `handleCustomPayload` of `MC|TrList`: the trade offers of the window (`TradeOffers.deserialize`).
     Trades { window: i32, offers: Vec<mc_core::village::TradeOffer> },
     /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
@@ -384,6 +386,8 @@ pub struct Remote {
     pub deep_view_force: Option<bool>,
     /// A client that never lists `MCRS|Proto2` (an old Rust client): the server serves it the core band with the v1 packets.
     pub proto2_off: bool,
+    /// This connection's REGISTER listed `MCRS|Sort` (EXT-SORT-8: Inventory Sorting was on at login); only then is its `Hello` taken.
+    sort_listed: bool,
     /// The block of the last use packet (15) that named one, and the ticks since it (EXT-SORT-7: a window that opens soon after is that block's).
     last_use: Option<(i32, i32, i32)>,
     use_age: u32,
@@ -551,6 +555,7 @@ impl Remote {
             backports: mc_backports::Backports::none(),
             proto2: None,
             proto2_off: false,
+            sort_listed: false,
             deep_view_told: None,
             deep_view_force: None,
             last_use: None,
@@ -875,6 +880,11 @@ impl Remote {
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
+            // (EXT-SORT-8: a client with Inventory Sorting off at login does not list the channel, so a server never sends it a byte of it)
+            self.sort_listed = crate::inv_sort::enabled();
+            if self.sort_listed {
+                channels.push(mc_net::sort_channel::CHANNEL);
+            }
             // (CMD-SUGGEST: with Command Suggestions off at login no structured answer is asked for or sent)
             if crate::ext_options::command_suggestions() {
                 channels.push(mc_net::suggest_channel::CHANNEL);
@@ -1833,6 +1843,13 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
                     self.ench_message(p.data.as_deref(), ev);
+                }
+                if p.channel.to_string() == mc_net::sort_channel::CHANNEL {
+                    // (EXT-SORT-8: only a client that listed the channel is ever sent a byte of it; a message that does not decode is ignored)
+                    match p.data.as_deref().map(mc_net::sort_channel::decode_to_client) {
+                        Some(Ok(m)) if self.sort_listed => ev.push(Event::Sort(m)),
+                        other => self.note(format!("{}: ignored {:?}", mc_net::sort_channel::CHANNEL, other)),
+                    }
                 }
                 if p.channel.to_string() == mc_net::art_channel::CHANNEL {
                     self.art_message(p.data.as_deref());

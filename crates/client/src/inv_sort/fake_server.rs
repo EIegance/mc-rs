@@ -12,6 +12,7 @@
 
 use super::trigger::same_option;
 use crate::player::{NetOut, OpenContainer, SandboxPlayer};
+use mc_core::inv_sort::assist;
 use mc_core::inventory::PlayerInventory;
 use mc_core::item::ItemStack;
 use mc_core::menu::{slot_of, slot_of_mut, Menu, MenuKind, PlayerMenu};
@@ -24,6 +25,8 @@ pub enum ToClient {
     Slot { window: i32, slot: i32, item: Option<ItemStack> },
     Items { window: i32, items: Vec<Option<ItemStack>> },
     Close,
+    /// `MCRS|Sort` (EXT-SORT-8): Done or Refused of an Apply.
+    Sort(mc_net::sort_channel::ToClient),
 }
 
 /// `(slot, click_data, action, the client's prediction, the server's result)` of a refused click.
@@ -56,6 +59,15 @@ pub struct FakeVanillaServer {
     late: Vec<usize>,
     /// The refused clicks as `(slot, click_data, action, the client's prediction, the server's result)` (the tests read them).
     pub refused_clicks: Vec<RefusedClick>,
+    /// A Rust server with `sort-assist` on: it answers `MCRS|Sort` Applys (a vanilla one ignores the channel).
+    pub assist: bool,
+    /// Refuses every Apply with this reason.
+    pub apply_refuse: Option<assist::Reason>,
+    /// Applys that were carried out / refused.
+    pub applied: u32,
+    pub apply_refused: u32,
+    /// Slot packets (103) of an Apply's result go out one tick late, after Done is not possible: they are sent before it, as the server does.
+    pub applys_seen: Vec<mc_net::sort_channel::Apply>,
 }
 
 impl FakeVanillaServer {
@@ -87,6 +99,11 @@ impl FakeVanillaServer {
             creative_slots: Vec::new(),
             late: Vec::new(),
             refused_clicks: Vec::new(),
+            assist: false,
+            apply_refuse: None,
+            applied: 0,
+            apply_refused: 0,
+            applys_seen: Vec::new(),
         }
     }
 
@@ -140,6 +157,11 @@ impl FakeVanillaServer {
                         }
                     }
                 }
+                NetOut::Payload { channel: "MCRS|Sort", data } if self.assist => {
+                    if let Ok(a) = mc_net::sort_channel::decode_apply(&data) {
+                        self.apply(a);
+                    }
+                }
                 NetOut::Payload { channel: "confirm", data } => {
                     let w = i32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                     let id = i16::from_be_bytes([data[4], data[5]]);
@@ -150,6 +172,62 @@ impl FakeVanillaServer {
                 _ => {}
             }
         }
+    }
+
+    /// `sort_net`'s checks and effect, on the fake's window.
+    fn apply(&mut self, a: mc_net::sort_channel::Apply) {
+        self.applys_seen.push(a.clone());
+        let result = match self.apply_refuse {
+            Some(r) => Err(r),
+            None => self.try_apply(&a),
+        };
+        match result {
+            Ok(changed) => {
+                self.applied += 1;
+                let window = self.window;
+                for slot in changed {
+                    let item = slot_of(&self.inv, &self.menu, slot).cloned();
+                    self.reply(ToClient::Slot { window, slot: slot as i32, item });
+                }
+                self.reply(ToClient::Sort(mc_net::sort_channel::ToClient::Done { txn: a.txn }));
+            }
+            Err(reason) => {
+                self.apply_refused += 1;
+                self.reply(ToClient::Sort(mc_net::sort_channel::ToClient::Refused { txn: a.txn, reason: reason as u8 }));
+            }
+        }
+    }
+
+    fn try_apply(&mut self, a: &mc_net::sort_channel::Apply) -> Result<Vec<usize>, assist::Reason> {
+        use assist::Reason;
+        if i32::from(a.window) != self.window {
+            return Err(Reason::Stale);
+        }
+        if !self.synced {
+            return Err(Reason::Unsynced);
+        }
+        if self.inv.cursor.as_ref().is_some_and(|c| c.size > 0) {
+            return Err(Reason::Unsynced);
+        }
+        let allowed: std::collections::HashSet<usize> = assist::allowed_slots(&self.menu).into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        if a.slots.iter().any(|&s| !allowed.contains(&(s as usize)) || !seen.insert(s)) {
+            return Err(Reason::NotAllowed);
+        }
+        let before: Vec<Option<ItemStack>> = a.slots.iter().map(|&s| self.slot(s as usize)).collect();
+        if assist::section_hash(&a.slots, &before) != a.before {
+            return Err(Reason::Stale);
+        }
+        let after = assist::result_of(&before, &a.entries)?;
+        let mut changed = Vec::new();
+        for ((&s, b), st) in a.slots.iter().zip(&before).zip(after) {
+            if !same_option(b.as_ref(), st.as_ref()) {
+                changed.push(s as usize);
+            }
+            let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative: self.creative, events: Vec::new(), world: None };
+            m.set_item(s as usize, st);
+        }
+        Ok(changed)
     }
 
     fn click(&mut self, window: i32, slot: i32, click_data: i32, action: i32, item: Option<ItemStack>, id: i16) {

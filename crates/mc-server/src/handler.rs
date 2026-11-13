@@ -646,6 +646,7 @@ impl Net {
                     self.channels_resend(world, idx, newly);
                     self.ench_register(idx, p.data.as_deref());
                     self.vox_register(world, idx, p.data.as_deref());
+                    self.sort_register(idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
@@ -667,6 +668,9 @@ impl Net {
                 }
                 if ch == mc_net::vox_channel::CHANNEL {
                     return self.vox_message(world, idx, p.data.as_deref());
+                }
+                if ch == mc_net::sort_channel::CHANNEL {
+                    return self.sort_message(world, idx, p.data.as_deref());
                 }
                 if ch == mc_content::wire::CHANNEL {
                     return self.content_message(idx, p.data.as_deref());

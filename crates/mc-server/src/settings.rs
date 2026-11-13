@@ -149,6 +149,9 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `sort-assist` (not a vanilla property): Rust clients may sort a chest or inventory with one message (`sort_net`; EXT-SORT-8).
+    /// Default true; read only when the file has it, never written back.
+    pub sort_assist: bool,
     /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
     /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
     pub chunk_send_rate: i32,
@@ -389,6 +392,7 @@ impl DedicatedSettings {
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
         // (0, or any number below it, is Auto; 1 to 4 are raised to vanilla's 5)
         let chunk_send_rate = if p.contains("chunk-send-rate") {
             match p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE) {
@@ -495,6 +499,7 @@ impl DedicatedSettings {
             lod_server_cache,
             simulation_distance,
             share_skins,
+            sort_assist,
             chunk_send_rate,
             serve_client_updates,
             voice,
@@ -1052,6 +1057,21 @@ ca-trash-days=9999
 ", false)] {
             let mut p = ServerProperties::from_text(text).unwrap();
             assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_sort_assist_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).sort_assist);
+        assert!(!p.contains("sort-assist") && !p.store_text(0).contains("sort-assist"));
+        for (text, want) in [(&b"sort-assist=false
+"[..], false), (b"sort-assist=true
+", true), (b"sort-assist=maybe
+", false)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).sort_assist, want, "{text:?}");
         }
     }
 

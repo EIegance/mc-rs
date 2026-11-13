@@ -17,6 +17,7 @@ pub mod biome_channel;
 pub mod cfb8;
 pub mod chunk_pace;
 pub mod ench_channel;
+pub mod sort_channel;
 pub mod ext_channel;
 pub mod dust_channel;
 pub mod prec_channel;
