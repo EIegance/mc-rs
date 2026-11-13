@@ -2624,6 +2624,7 @@ mod tests {
             server_relight: false,
             modern_trapdoors: false,
             craft_shift_grid: true,
+            sort_assist: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,
