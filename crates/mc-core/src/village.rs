@@ -84,6 +84,8 @@ pub struct Village {
     /// `Village.Attacker`s: the attacker's entity id and `lastUpdateTick`.
     pub attackers: Vec<(u64, i32)>,
     pub golems: i32,
+    /// VOX hostile villages (alpha 2, E5; runtime, never saved): a bandit village spawns no iron golems (`World::village_tick`); set by `vox_hostile_*`.
+    pub vox_hostile: bool,
 }
 
 impl Village {
@@ -100,6 +102,7 @@ impl Village {
             reputations: BTreeMap::new(),
             attackers: Vec::new(),
             golems: 0,
+            vox_hostile: false,
         }
     }
 

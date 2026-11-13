@@ -265,8 +265,14 @@ impl World {
             None => return,
         };
         let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
+        let bandit = snap.as_ref().filter(|a| a.bandit).map(|a| a.guard.is_some());
         if let Some(v) = self.vox.as_mut() {
             v.dead = snap.map(|a| (e.network_id, a));
+        }
+        // alpha 2 (E5): a bandit is not mourned; a bandit guard's death counts down to the conquest
+        if let Some(guard) = bandit {
+            self.vox_bandit_died(e, guard);
+            return;
         }
         let at = l.village.map_or((floor_d(e.x), floor_d(e.y), floor_d(e.z)), |a| self.villages.arena[a].center);
         if !cfg.parts.happiness {

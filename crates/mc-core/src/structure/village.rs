@@ -18,6 +18,8 @@ use mc_jvm::JavaRandom;
 
 // VOX WP-B: the beds and workstations a village gets under the Balanced Villager Overhaul (nothing while it is off)
 mod kit;
+// VOX alpha 2 (E5): the hostile village's kit (skulls on the well, the bandits)
+mod hostile;
 
 const COBBLESTONE: i32 = 4;
 const PLANKS: i32 = 5;
@@ -157,6 +159,10 @@ pub struct VillagePiece {
     pub length: i32,
     /// Kind `Custom`: the structure (ST-4).
     pub custom: Option<CustomRef>,
+    /// VOX hostile villages (E5): the chunk its village starts in (in memory only, set by `create_start`), and whether the village was found hostile
+    /// (decided at the piece's first post-process; saved as `VoxHostile` only when true, so a vanilla village's NBT is untouched).
+    pub start: Option<(i32, i32)>,
+    pub hostile: bool,
 }
 
 impl VillagePiece {
@@ -176,6 +182,8 @@ impl VillagePiece {
             terrace: false,
             length: 0,
             custom: None,
+            start: None,
+            hostile: false,
         }
     }
 
@@ -209,6 +217,7 @@ impl VillagePiece {
         let mut p = Self::new(kind, base.depth, nbt_bool(c, "Desert"), base.bounds, base.facing);
         p.hpos = nbt_int(c, "HPos");
         p.village_count = nbt_int(c, "VCount");
+        p.hostile = nbt_bool(c, "VoxHostile");
         match kind {
             Kind::BlacksmithHouse => p.has_chest = nbt_bool(c, "Chest"),
             Kind::DoubleFarm => p.crops = [nbt_int(c, "CA"), nbt_int(c, "CB"), nbt_int(c, "CC"), nbt_int(c, "CD")],
@@ -230,6 +239,9 @@ impl VillagePiece {
         c.put("HPos", Nbt::Int(self.hpos));
         c.put("VCount", Nbt::Int(self.village_count));
         c.put("Desert", Nbt::Byte(self.desert as i8));
+        if self.hostile {
+            c.put("VoxHostile", Nbt::Byte(1));
+        }
         match self.kind {
             Kind::BlacksmithHouse => c.put("Chest", Nbt::Byte(self.has_chest as i8)),
             Kind::DoubleFarm => {
@@ -617,11 +629,15 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut Bi
         }
     }
     let non_roads = g.pieces.iter().filter(|p| p.kind != Kind::Road).count();
+    let mut pieces = g.pieces;
+    for p in pieces.iter_mut() {
+        p.start = Some((cx, cz));
+    }
     let mut s = StructureStart {
         kind: StartKind::Village,
         chunk_x: cx,
         chunk_z: cz,
-        pieces: g.pieces.into_iter().map(Piece::Village).collect(),
+        pieces: pieces.into_iter().map(Piece::Village).collect(),
         bounds: StructureBox::infinite(),
         valid: Some(non_roads > 2),
     };
@@ -779,6 +795,10 @@ impl VillagePiece {
                 self.village_count += 1;
                 let profession = self.profession(i);
                 world.village_spawn_villager(wx, wy, wz, profession);
+                // (VOX hostile village: the villager just spawned is a bandit; nothing without the overhaul)
+                if self.vox_is_hostile(world) {
+                    world.vox_hostile_spawned(wx, wy, wz);
+                }
             }
         }
     }
@@ -822,6 +842,8 @@ impl VillagePiece {
                     self.base.bounds.shift(0, dy, 0);
                 }
                 self.well(world, clip);
+                // (VOX hostile village: skulls on the well; no vanilla Random draw; only while the overhaul is on)
+                self.vox_hostile_well(world, clip);
                 true
             }
             _ => {
