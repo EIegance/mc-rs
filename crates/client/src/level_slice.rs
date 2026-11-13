@@ -280,6 +280,64 @@ impl LevelSlice {
         Some(row)
     }
 
+    /// MESH-BITMASK: for the section whose lowest block is `(ox, oy, oz)`, one `u16` per row `(y - oy) * 16 + (z - oz)`, bit `x - ox` set when the cell is a
+    /// plain cube of layer 0 (`burial_class`) whose six neighbours are all `solid_render` as `BlockRenderer::is_solid_render_at` reads them: `tesselate_in_world`
+    /// draws nothing for it. The neighbours outside the section are read as the renderer reads them (the slice where it holds the cell, else the view); only
+    /// the six face neighbours of the section's cells are read (no corner or edge cell of the 18 x 18 x 18 box).
+    pub fn buried_rows(&self, view: &ChunkMapView<'_>, ox: i32, oy: i32, oz: i32, fancy: bool) -> [u16; 256] {
+        use crate::block_renderer::{burial_class, BlockView};
+        // solid bits of the 18 x 18 rows (x - ox + 1 is the bit), candidate bits of the 16 x 16 rows of the section
+        let mut solid = [0u32; 324];
+        let mut cand = [0u16; 256];
+        for yy in 0..18usize {
+            for zz in 0..18usize {
+                let (y, z) = (oy - 1 + yy as i32, oz - 1 + zz as i32);
+                let (iy, iz) = ((1..=16).contains(&yy), (1..=16).contains(&zz));
+                if !iy && !iz {
+                    continue;
+                }
+                let mut bits = 0u32;
+                if iy && iz {
+                    let mut cb = 0u16;
+                    let row = self.block_row(ox, y, z);
+                    for i in 0..16usize {
+                        let id = match &row {
+                            Some(r) => r[i] as i32,
+                            None => view.get_block(ox + i as i32, y, z),
+                        };
+                        let (s, c) = burial_class(id, fancy);
+                        bits |= (s as u32) << (i + 1);
+                        cb |= (c as u16) << i;
+                    }
+                    for (xx, x) in [(0u32, ox - 1), (17, ox + 16)] {
+                        bits |= (burial_class(view.get_block(x, y, z), fancy).0 as u32) << xx;
+                    }
+                    cand[(yy - 1) * 16 + zz - 1] = cb;
+                } else {
+                    for i in 0..16usize {
+                        bits |= (burial_class(view.get_block(ox + i as i32, y, z), fancy).0 as u32) << (i + 1);
+                    }
+                }
+                solid[yy * 18 + zz] = bits;
+            }
+        }
+        let mut out = [0u16; 256];
+        for y in 0..16usize {
+            for z in 0..16usize {
+                let c = cand[y * 16 + z];
+                if c == 0 {
+                    continue;
+                }
+                let (yy, zz) = (y + 1, z + 1);
+                let s = solid[yy * 18 + zz];
+                let (west, east) = ((s & 0xFFFF) as u16, ((s >> 2) & 0xFFFF) as u16);
+                let at = |a: usize, b: usize| ((solid[a * 18 + b] >> 1) & 0xFFFF) as u16;
+                out[y * 16 + z] = c & west & east & at(yy - 1, zz) & at(yy + 1, zz) & at(yy, zz - 1) & at(yy, zz + 1);
+            }
+        }
+        out
+    }
+
     #[inline(always)]
     pub fn metadata(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         self.index(x, y, z).map(|i| self.cells[i].meta as i32)

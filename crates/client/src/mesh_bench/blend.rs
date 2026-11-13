@@ -31,18 +31,18 @@ fn biome_blend_meshes_are_identical() {
         for _ in 0..samples {
             let key = w.keys[rng.below(w.keys.len())];
             let (fancy, ao) = [(true, 2), (false, 0), (true, 1)][rng.below(3)];
-            ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+            ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true, mask: true }.apply();
             // (no override: the option's own radius, 1)
             let default = render_world::compile_chunk(&w.chunks, &atlas, &colors, fancy, ao, true, key);
             let vanilla = with_radius(Some(1), || render_world::compile_chunk(&w.chunks, &atlas, &colors, fancy, ao, true, key));
             assert!(same_mesh(&default, &vanilla), "{}: section {key:?} differs between the default and radius 1", w.name);
             for r in 0..=7u8 {
-                ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+                ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true, mask: true }.apply();
                 let (copy, bound) = copy_for(&w.chunks, key);
                 let cached = with_radius(Some(r), || render_world::compile_chunk(&w.chunks, &atlas, &colors, fancy, ao, true, key));
                 let cached_copy = with_radius(Some(r), || render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, true, key, Some(&bound), None));
                 assert!(!bound.escaped.get(), "{}: section {key:?} at radius {r} reads outside the 3 x 3 columns", w.name);
-                ReadMode { mode: 0, margin: 1, cache: false, tint: false, fluid: false }.apply();
+                ReadMode { mode: 0, margin: 1, cache: false, tint: false, fluid: false, mask: true }.apply();
                 let direct = with_radius(Some(r), || render_world::compile_chunk(&w.chunks, &atlas, &colors, fancy, ao, true, key));
                 assert!(same_mesh(&direct, &cached), "{}: section {key:?} (fancy {fancy}, ao {ao}) differs at radius {r} with the tables", w.name);
                 assert!(same_mesh(&direct, &cached_copy), "{}: section {key:?} differs from its copy at radius {r}", w.name);
@@ -56,7 +56,7 @@ fn biome_blend_meshes_are_identical() {
             drawn += default.is_some() as usize;
         }
     }
-    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true, mask: true }.apply();
     eprintln!("biome blend: {compared} section meshes identical with and without the tables ({drawn} sections drawn, {differs} differ from radius 1)");
     assert!(compared > if release { 8 * 5 * 150 } else { 8 * 5 * 8 } && drawn * 4 > compared / 8);
     assert!(differs > 0, "no radius changed the synthetic world's colours");
@@ -74,7 +74,7 @@ fn biome_blend_bench() {
         eprintln!("no client jar: skipped");
         return;
     };
-    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true, mask: true }.apply();
     let mut report = String::new();
     for w in bench_worlds(8, 8).into_iter().filter(|w| ["explore", "forest", "jungle", "swamp", "river", "tint_soup"].contains(&w.name)) {
         let radii = [1u8, 0, 2, 3, 4, 5, 6, 7];

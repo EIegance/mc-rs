@@ -358,6 +358,43 @@ fn plain_cube_table() -> &'static [bool] {
     })
 }
 
+/// MESH-BITMASK: what the section mask (`LevelSlice::buried_rows`) needs of a block id, one byte: bit 0 = `solid_render_table` (leaves, id 18, are decided by `fancy`
+/// at the call), bit 1 = the id is a plain cube of the standard layer (render layer 0): `tesselate_in_world` for it is the `buried_plain_cube` arm whenever its
+/// six neighbours are solid.
+fn class_table() -> &'static [u8] {
+    static T: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let (solid, plain) = (solid_render_table(), plain_cube_table());
+        (0..4096).map(|id| solid[id] as u8 | (plain[id] && info(id as i32).is_some_and(|b| b.render_layer == 0)) as u8 * 2).collect()
+    })
+}
+
+/// MESH-BITMASK: `(solid_render, plain cube of layer 0)` of a block id as the renderer reads it (`is_solid_render_id`, `plain_cube_table`).
+#[inline(always)]
+pub(crate) fn burial_class(id: i32, fancy: bool) -> (bool, bool) {
+    if id == 18 {
+        return (!fancy, false);
+    }
+    let c = class_table().get(id as usize).copied().unwrap_or(0);
+    (c & 1 != 0, c & 2 != 0)
+}
+
+/// Whether the chunk compile skips the cells a section mask says are buried (tests and the bench flip it; the mesh is the same either way).
+static BURIED_MASK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(test)]
+pub fn set_buried_mask(on: bool) {
+    BURIED_MASK_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Cells `skip_buried` took, for the tests.
+#[cfg(test)]
+pub static BURIED_SKIPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn buried_mask_on() -> bool {
+    BURIED_MASK_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The static table entry of a block id (unregistered ids render nothing).
 fn info(id: i32) -> Option<&'static BlockRender> {
     crate::backport_blocks::render(id)
@@ -1934,6 +1971,19 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             // every other render type (22, the chest-like block entities included) draws nothing here
             _ => false,
         }
+    }
+
+    /// MESH-BITMASK: what `tesselate_in_world` does for a plain cube of layer 0 whose six neighbours are solid (the section mask said so), without the table
+    /// rows, the `updateShape` and the six reads: the renderer and the tessellator end as in the `buried_plain_cube` arm (a plain cube's `updateShape` is the
+    /// full box, see `buried_tests`).
+    pub(crate) fn skip_buried(&mut self, id: i32) {
+        #[cfg(test)]
+        BURIED_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.prepare(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        if self.ao_setting != 0 && block::light(id) == 0 {
+            self.tess.brightness(983055);
+        }
+        self.ambient_occlusion = false;
     }
 
     /// SOD-23: whether the block `id` at (x, y, z), whose shape was just prepared, is a full opaque cube (a block whose faces `should_render_face` decides by
