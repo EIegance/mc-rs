@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(vox.villages[0].last_feast, 12);
         assert!(vox.villages[0].feast_until > w.time + 2 * 24_000);
         w.vox_events_dawn(&cfg, 0, 13);
-        assert!(w.vox.as_ref().expect("VOX").rt.show.get(&1).is_none());
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
     }
 
     #[test]
@@ -487,7 +487,7 @@ mod tests {
         w.time += 24_000;
         w.day_time = w.time;
         w.vox_events_dawn(&cfg, 0, 11);
-        assert!(w.vox.as_ref().expect("VOX").rt.show.get(&1).is_none());
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
     }
 
     #[test]
