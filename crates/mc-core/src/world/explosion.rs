@@ -1640,7 +1640,7 @@ mod blast_ray_tests {
                             if rng.next(100) < density {
                                 // stone, dirt, obsidian, water, glass, rails, a plant, a chest
                                 let id = [1, 3, 49, 9, 20, 66, 31, 54, 7][rng.next(9) as usize];
-                                c.set_block(x, y, z, id);
+                                c.set_block(x, y, z, id, 0, false);
                             }
                         }
                     }
