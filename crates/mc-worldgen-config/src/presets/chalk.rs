@@ -31,7 +31,7 @@ pub fn add(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     cliff.salt = Some(41);
     b.layers = vec![
         cliff,
-        layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 4.0 }, "Rolling downs"),
+        layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 4.0, warp: 0.0 }, "Rolling downs"),
         layer(LayerKind::Cliffs(Cliffs { scale: 256.0, height: 3.0, threshold: 0.5, sharpness: 0.6 }), "Small steps"),
     ];
     // the surface (first rule that holds wins): wave-cut platform, shingle at the foot, bare chalk on the faces, grass on top

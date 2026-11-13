@@ -73,7 +73,7 @@ fn birch_highlands(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(0.45);
     b.height_variation = Some(0.35);
     blend(&mut b, 32);
-    b.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 128.0, octaves: 2, amplitude: 10.0 }, "Rolling highlands")];
+    b.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 128.0, octaves: 2, amplitude: 10.0, warp: 0.0 }, "Rolling highlands")];
     b.decorator.tree_attempts = 7.0;
     b.decorator.grass_attempts = 4.0;
     b.decorator.flower_attempts = 2.0;
@@ -103,7 +103,7 @@ fn bayou(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.height_variation = Some(0.04);
     blend(&mut b, 24);
     b.layers = vec![layer(
-        LayerKind::Curve { input: CurveSource::Noise { scale: 56.0, octaves: 2 }, points: pts(&[(-1.0, -8.0), (-0.4, -6.0), (0.0, -3.0), (0.35, 0.5), (1.0, 3.0)]), smooth: true },
+        LayerKind::Curve { input: CurveSource::Noise { scale: 56.0, octaves: 2, warp: 0.0 }, points: pts(&[(-1.0, -8.0), (-0.4, -6.0), (0.0, -3.0), (0.35, 0.5), (1.0, 3.0)]), smooth: true },
         "Channels and islands",
     )];
     b.decorator.tree_attempts = 3.0;
@@ -127,7 +127,7 @@ fn karst(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(0.12);
     b.height_variation = Some(0.12);
     blend(&mut b, 24);
-    b.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 3.0 }, "Rolling grass")];
+    b.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 3.0, warp: 0.0 }, "Rolling grass")];
     b.decorator.grass_attempts = 10.0;
     b.decorator.flower_attempts = 2.0;
     b.decorator.tree_attempts = -999.0;
@@ -204,7 +204,7 @@ fn tidal_shoals(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     blend(&mut b, 24);
     let mut shelf = layer(LayerKind::Curve { input: CurveSource::OceanDistance { cap: 48.0 }, points: pts(&[(0.0, -4.0), (8.0, -2.0), (22.0, -0.5), (48.0, 0.0)]), smooth: true }, "Shelf");
     shelf.salt = Some(61);
-    let mut bars = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 40.0, octaves: 2, amplitude: 4.0 }, "Sandbars");
+    let mut bars = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 40.0, octaves: 2, amplitude: 4.0, warp: 0.0 }, "Sandbars");
     bars.masks = vec![LayerMask::OceanDistance { min: 0.0, max: 26.0, fade: 8.0 }];
     b.layers = vec![shelf, bars];
     // the floor: clay in some patches, gravel in others, sand elsewhere
@@ -242,7 +242,7 @@ fn glacier_coast(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     blend(&mut b, 32);
     let mut cliff = layer(LayerKind::Curve { input: CurveSource::OceanDistance { cap: 48.0 }, points: pts(&[(0.0, 0.0), (4.0, 16.0), (20.0, 22.0), (48.0, 14.0)]), smooth: true }, "Ice cliff");
     cliff.salt = Some(62);
-    b.layers = vec![cliff, layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 80.0, octaves: 2, amplitude: 3.0 }, "Ice ridges")];
+    b.layers = vec![cliff, layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 80.0, octaves: 2, amplitude: 3.0, warp: 0.0 }, "Ice ridges")];
     // the faces are ice, the plateau is snow
     let mut face = SurfaceRule::new(79, 79);
     face.min_slope = Some(1.0);

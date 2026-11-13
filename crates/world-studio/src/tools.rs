@@ -455,7 +455,7 @@ mod tests {
     const SEED: i64 = 12345;
 
     fn noise(amp: f32) -> TerrainLayer {
-        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: amp })
+        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: amp, warp: 0.0 })
     }
 
     /// A config whose whole world is one band biome (id 41) with these layers.

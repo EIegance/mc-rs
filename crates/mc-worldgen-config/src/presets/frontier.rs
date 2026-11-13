@@ -116,7 +116,7 @@ pub fn add(g: &mut GenConfig, ids: &mut Ids, not_within: u32) {
     hi.base_height = Some(0.6);
     hi.height_variation = Some(0.45);
     blend(&mut hi, 32);
-    hi.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 160.0, octaves: 3, amplitude: 14.0 }, "Ridges")];
+    hi.layers = vec![layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 160.0, octaves: 3, amplitude: 14.0, warp: 0.0 }, "Ridges")];
     let mut steep = SurfaceRule::new(1, 1);
     steep.min_slope = Some(1.2);
     hi.surface_rules = vec![steep];

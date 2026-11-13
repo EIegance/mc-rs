@@ -37,7 +37,7 @@ pub fn add(g: &mut GenConfig, ids: &mut Ids, tall: bool, not_within: u32) {
     v.height_variation = Some(0.05);
     v.layers = vec![
         layer(LayerKind::Cone(spec.clone()), "Volcano cone"),
-        layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 64.0, octaves: 2, amplitude: if tall { 5.0 } else { 3.0 } }, "Rough rock"),
+        layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 64.0, octaves: 2, amplitude: if tall { 5.0 } else { 3.0 }, warp: 0.0 }, "Rough rock"),
     ];
     let line = if tall { 170 } else { 118 };
     let mut gravel = SurfaceRule::new(13, 13);

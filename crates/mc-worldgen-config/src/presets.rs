@@ -10,6 +10,8 @@ mod extra;
 mod fjord;
 mod frontier;
 mod kit;
+mod lands;
+mod peaks;
 mod range;
 mod volcano;
 
@@ -23,7 +25,7 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 23] = [
+pub const PRESETS: [PresetInfo; 34] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
@@ -120,11 +122,59 @@ pub const PRESETS: [PresetInfo; 23] = [
         title: "Wonders+ (tall)",
         description: "Wonders+ at full scale: a 440-block Grand Range and 320-block volcanoes. Needs a tall world.",
     },
+    // WG-PRESETS-C (PRESETS-3): taller mountains with valleys, three new lands, four cave worlds
+    PresetInfo {
+        id: "jagged-peaks",
+        title: "Jagged Peaks",
+        description: "A rare cold massif: warped jagged crags with snow and glacier ice, glacial troughs and river valleys leading in through snowy spruce slopes and an alpine meadow. Peaks to about y 240.",
+    },
+    PresetInfo {
+        id: "jagged-peaks-tall",
+        title: "Jagged Peaks (tall)",
+        description: "The Jagged Peaks at full scale: a wider massif with summits to about y 470, snow from y 245 and ice from y 335. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "stony-peaks",
+        title: "Stony Peaks",
+        description: "A rare temperate massif: bare rock summits banded with gravel and light stone, rock steps on the slopes, a moor of hummocks, shrubs and boulders, a highland meadow with lakes. Peaks to about y 225.",
+    },
+    PresetInfo {
+        id: "stony-peaks-tall",
+        title: "Stony Peaks (tall)",
+        description: "The Stony Peaks at full scale: summits to about y 430 with a dusting of snow on the very top. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "peaks-and-valleys",
+        title: "Peaks+Valleys",
+        description: "Both massifs (Jagged Peaks and Stony Peaks) and the three New Lands in one world.",
+    },
+    PresetInfo {
+        id: "peaks-and-valleys-tall",
+        title: "Peaks+Valleys (tall)",
+        description: "Peaks and Valleys at full scale: 470-block jagged peaks and 430-block stony peaks. Needs a tall world.",
+    },
+    PresetInfo {
+        id: "new-lands",
+        title: "New Lands",
+        description: "Three new biomes: Sandstone Canyons (a banded tableland cut by slot canyons), Atolls (ring islands round a lagoon) and Highland Lochs (a cold moor full of lakes).",
+    },
+    PresetInfo { id: "winding-caverns", title: "Winding Caverns", description: "Long winding spaghetti tunnels that join small rooms; plain stone, nothing special. Vanilla caves a little rarer." },
+    PresetInfo { id: "cheese-hollows", title: "Cheese Hollows", description: "Big hollow chambers with pillars near the surface and thin noodle passages between them, gravel on some floors." },
+    PresetInfo {
+        id: "underground-rivers",
+        title: "Underground Rivers",
+        description: "Round tunnels at one level whose low parts fill with water: rivers and lakes to boat through under the ground, with sand and clay beds. The vanilla caves stay.",
+    },
+    PresetInfo {
+        id: "cathedral-halls",
+        title: "Cathedral Halls",
+        description: "Tall narrow halls like slot canyons under the ground, in some regions only, with a few light wells open to the sky. The vanilla caves stay.",
+    },
 ];
 
 /// The presets of the places (WG-PRESETS-A): they use layers, regions, formations, extra carvers and band biomes, which the older presets and their
 /// "the document is what it was" tests do not. Those tests walk [`older_preset_ids`].
-pub const PLACE_PRESET_IDS: [&str; 16] = [
+pub const PLACE_PRESET_IDS: [&str; 27] = [
     "chalk-coasts",
     "grand-range",
     "grand-range-tall",
@@ -142,6 +192,18 @@ pub const PLACE_PRESET_IDS: [&str; 16] = [
     "echoing-chasms",
     "wonders-plus",
     "wonders-plus-tall",
+    // WG-PRESETS-C
+    "jagged-peaks",
+    "jagged-peaks-tall",
+    "stony-peaks",
+    "stony-peaks-tall",
+    "peaks-and-valleys",
+    "peaks-and-valleys-tall",
+    "new-lands",
+    "winding-caverns",
+    "cheese-hollows",
+    "underground-rivers",
+    "cathedral-halls",
 ];
 
 /// The ids of the presets that existed before the places, `vanilla` first.
@@ -232,6 +294,28 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
         "echoing-chasms" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "echoing-chasms", false).expect("preset")),
         "wonders-plus" => make(default, &|g| wonders_plus(g, false)),
         "wonders-plus-tall" => make(default, &|g| wonders_plus(g, true)),
+        // WG-PRESETS-C (PRESETS-3): the two massifs, the new lands, the cave worlds
+        "jagged-peaks" => make(default, &|g| {
+            peaks::add_jagged(g, &mut Ids(40), false, 0);
+        }),
+        "jagged-peaks-tall" => make(default, &|g| {
+            peaks::add_jagged(g, &mut Ids(40), true, 0);
+        }),
+        "stony-peaks" => make(default, &|g| {
+            peaks::add_stony(g, &mut Ids(40), false, 0);
+        }),
+        "stony-peaks-tall" => make(default, &|g| {
+            peaks::add_stony(g, &mut Ids(40), true, 0);
+        }),
+        "peaks-and-valleys" => make(default, &|g| peaks_and_valleys(g, false)),
+        "peaks-and-valleys-tall" => make(default, &|g| peaks_and_valleys(g, true)),
+        "new-lands" => make(default, &|g| {
+            lands::add_all(g, &mut Ids(40));
+        }),
+        "winding-caverns" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "winding-caverns", false).expect("preset")),
+        "cheese-hollows" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "cheese-hollows", false).expect("preset")),
+        "underground-rivers" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "underground-rivers", false).expect("preset")),
+        "cathedral-halls" => make(default, &|g| g.carvers = apply_cave_preset(&g.carvers, "cathedral-halls", false).expect("preset")),
         _ => return None,
     })
 }
@@ -262,6 +346,14 @@ fn wonders_plus(g: &mut GenConfig, tall: bool) {
     if let Some(tubes) = apply_cave_preset(&g.carvers, "lava-tubes", false) {
         g.carvers.extra.extend(tubes.extra);
     }
+}
+
+/// Both massifs (the Stony Peaks keep 512 blocks clear of the Jagged Peaks) and the three New Lands in one world.
+fn peaks_and_valleys(g: &mut GenConfig, tall: bool) {
+    let mut ids = Ids(40);
+    peaks::add_jagged(g, &mut ids, tall, 0);
+    peaks::add_stony(g, &mut ids, tall, 512);
+    lands::add_all(g, &mut ids);
 }
 
 /// The terrain of the Tall Mountains presets: extreme hills four times as likely, peaks to 300-480, caves reaching up into them.

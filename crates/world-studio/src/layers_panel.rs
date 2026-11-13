@@ -295,12 +295,12 @@ pub const TERRAIN_KINDS: &[(&str, &str, &str)] = &[
 /// A new terrain layer of the named kind with usable starting numbers.
 pub fn new_terrain_layer(key: &str) -> Option<TerrainLayer> {
     let pts = |v: &[(f32, f32)]| v.iter().map(|&(at, offset)| CurvePoint { at, offset }).collect::<Vec<_>>();
-    let noise = |shape, name: &str, scale, octaves, amp| TerrainLayer::new(LayerKind::Noise { shape, scale, octaves, amplitude: amp }).named(name);
+    let noise = |shape, name: &str, scale, octaves, amp| TerrainLayer::new(LayerKind::Noise { shape, scale, octaves, amplitude: amp, warp: 0.0 }).named(name);
     Some(match key {
         "noise" => noise(NoiseShape::Plain, "Hills", 256.0, 3, 24.0),
         "ridged" => noise(NoiseShape::Ridged, "Mountains", 320.0, 4, 60.0),
         "billow" => noise(NoiseShape::Billow, "Rolling hills", 200.0, 3, 20.0),
-        "curve" => TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: 320.0, octaves: 2 }, points: pts(&[(-1.0, -8.0), (0.0, 0.0), (1.0, 24.0)]), smooth: true }).named("Curve"),
+        "curve" => TerrainLayer::new(LayerKind::Curve { input: CurveSource::Noise { scale: 320.0, octaves: 2, warp: 0.0 }, points: pts(&[(-1.0, -8.0), (0.0, 0.0), (1.0, 24.0)]), smooth: true }).named("Curve"),
         "interior_curve" => TerrainLayer::new(LayerKind::Curve { input: CurveSource::Interior { cap: 128.0 }, points: pts(&[(0.0, 0.0), (64.0, 16.0), (128.0, 48.0)]), smooth: true }).named("Edge to middle"),
         "rise" => TerrainLayer::new(LayerKind::Rise(InteriorRise::new(8.0, 96.0, 48.0))).named("Rise"),
         "cliffs" => TerrainLayer::new(LayerKind::Cliffs(Cliffs { scale: 400.0, height: 24.0, threshold: 0.5, sharpness: 0.8 })).named("Cliffs"),
@@ -1059,6 +1059,7 @@ fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, l: &
             row(ui, cx, ops, &format!("{k}.scale"), "Scale (blocks)", "Wavelength of the largest bumps. Each further octave halves it.", fk(16.0, 4096.0), json!(256.0));
             row(ui, cx, ops, &format!("{k}.octaves"), "Detail (octaves)", "How many finer layers of bumps are added (1 to 6).", ik(1, 6), json!(3));
             row(ui, cx, ops, &format!("{k}.amplitude"), "Height (blocks)", "How far the noise moves the ground at full strength; negative digs.", fk(-512.0, 512.0), json!(24.0));
+            row(ui, cx, ops, &format!("{k}.warp"), "Warp (blocks)", "Domain warp: pushes the noise about by up to this many blocks, so ridges bend and valleys meander instead of lying in even lanes. 0 = none.", fk(0.0, 128.0), json!(0.0));
         }),
         LayerKind::Curve { input, points, smooth } => {
             let warp = matches!(input, CurveSource::Y);
@@ -1081,6 +1082,7 @@ fn kind_rows(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, st: &Stack, j: usize, l: &
                         CurveSource::Noise { .. } => {
                             row(ui, cx, ops, &format!("{k}.input.scale"), "Scale (blocks)", "Wavelength of the largest bumps of the noise.", fk(16.0, 4096.0), json!(320.0));
                             row(ui, cx, ops, &format!("{k}.input.octaves"), "Detail (octaves)", "Finer layers of bumps (1 to 6).", ik(1, 6), json!(2));
+                            row(ui, cx, ops, &format!("{k}.input.warp"), "Warp (blocks)", "Domain warp: pushes the noise about by up to this many blocks, so its lines meander. 0 = none.", fk(0.0, 128.0), json!(0.0));
                         }
                         CurveSource::Interior { .. } | CurveSource::OceanDistance { .. } => {
                             row(ui, cx, ops, &format!("{k}.input.cap"), "Furthest distance (blocks)", "The curve's right end: distances beyond this count as this.", fk(4.0, 512.0), json!(128.0));

@@ -478,7 +478,7 @@ pub fn presets_for(deep: bool) -> impl Iterator<Item = &'static CavePreset> {
     CAVE_PRESETS.iter().filter(move |p| deep || !p.deep_only)
 }
 
-pub const CAVE_PRESETS: [CavePreset; 14] = [
+pub const CAVE_PRESETS: [CavePreset; 18] = [
     CavePreset { id: "vanilla", title: "Vanilla", description: "The 1.6.4 caves and ravines, nothing added.", deep_only: false },
     CavePreset { id: "sparse", title: "Sparse", description: "A third of the caves and half the ravines: mostly solid ground.", deep_only: false },
     CavePreset { id: "swiss-cheese", title: "Swiss cheese", description: "Many round holes of 3 to 8 blocks everywhere, vanilla caves a bit rarer.", deep_only: false },
@@ -490,6 +490,11 @@ pub const CAVE_PRESETS: [CavePreset; 14] = [
     CavePreset { id: "lush-grottos", title: "Lush grottos", description: "Rare mossy caverns with grass floors, clay-bottomed pools and mushrooms; the vanilla caves stay.", deep_only: false },
     CavePreset { id: "lava-tubes", title: "Lava tubes", description: "Long round tunnels of 3 to 5 blocks with gravel floors and lava pooling in the low parts of some regions; the vanilla caves stay.", deep_only: false },
     CavePreset { id: "echoing-chasms", title: "Echoing chasms", description: "Few but deep and narrow rifts open to the sky, with hidden water in their walls and side passages; no ravines.", deep_only: false },
+    // WG-PRESETS-C (PRESETS-3): two simple cave worlds and two experimental ones, no special blocks
+    CavePreset { id: "winding-caverns", title: "Winding caverns", description: "Long winding spaghetti tunnels that join small rooms, vanilla caves a little rarer; plain stone, nothing special.", deep_only: false },
+    CavePreset { id: "cheese-hollows", title: "Cheese hollows", description: "Big hollow chambers with pillars near the surface, thin noodle passages between them, gravel on some floors.", deep_only: false },
+    CavePreset { id: "underground-rivers", title: "Underground rivers", description: "Round tunnels at one level whose low parts fill with water: rivers and lakes to boat through under the ground, sand and clay beds.", deep_only: false },
+    CavePreset { id: "cathedral-halls", title: "Cathedral halls", description: "Tall, narrow halls like slot canyons under the ground, with a few light wells open to the sky; vanilla caves stay.", deep_only: false },
     CavePreset { id: "deep-cheese-noodles", title: "Deep: cheese + noodles", description: "Big hollow cheese caverns with pillars, thin winding noodle tunnels, gravel floors; vanilla caves a bit rarer.", deep_only: true },
     CavePreset { id: "deep-crystal-halls", title: "Deep: crystal halls", description: "Large halls with glowstone in the ceilings and obsidian crystal rooms lined with glowstone.", deep_only: true },
     CavePreset { id: "deep-lava-lakes", title: "Deep: lava lakes", description: "Wide low sheets and big caverns flooded with lava, netherrack patches on the floors, lava zones in the old caves.", deep_only: true },
@@ -616,6 +621,89 @@ pub fn apply_cave_preset(base: &CarverConfig, id: &str, deep: bool) -> Option<Ca
             side.frequency = 0.01;
             k.extra.extend([chasm, side]);
         }
+        "winding-caverns" => {
+            // (WG-PRESETS-C) spaghetti: long ridge tunnels and small rooms, nothing else
+            k.caves = CaveConfig { rarity: cave(&k).rarity * 1.4, ..cave(&k) };
+            let (lo, hi) = if deep { (6, 100) } else { (8, 72) };
+            let mut tunnels = ExtraCarver::new(ExtraKind::NoiseCaves, deep);
+            tunnels.frequency = 1.1;
+            tunnels.size = 2.2;
+            tunnels.min_y = lo;
+            tunnels.max_y = hi;
+            let mut rooms = ExtraCarver::new(ExtraKind::Caverns, deep);
+            rooms.frequency = 0.07;
+            rooms.size = 9.0;
+            rooms.min_y = lo + 4;
+            rooms.max_y = hi - 20;
+            k.extra.extend([tunnels, rooms]);
+        }
+        "cheese-hollows" => {
+            // (WG-PRESETS-C) hollow chambers with pillars, noodles between them, gravel on some floors
+            k.caves = CaveConfig { rarity: cave(&k).rarity * 1.3, ..cave(&k) };
+            let (lo, hi) = if deep { (10, 100) } else { (14, 58) };
+            let mut cheese = ExtraCarver::new(ExtraKind::Cheese, deep);
+            cheese.frequency = 0.12;
+            cheese.size = r_deep(12.0, 14.0);
+            cheese.pillars = 0.4;
+            cheese.min_y = lo;
+            cheese.max_y = hi;
+            cheese.rules.push(CaveRule::new(13, CaveFace::Floor, 0.3, lo, hi));
+            let mut noodles = ExtraCarver::new(ExtraKind::Noodles, deep);
+            noodles.frequency = 0.8;
+            noodles.size = 1.0;
+            noodles.min_y = lo - 4;
+            noodles.max_y = hi + 6;
+            k.extra.extend([cheese, noodles]);
+        }
+        "underground-rivers" => {
+            // (WG-PRESETS-C) round tunnels at one level, water in their low parts; sand, clay and gravel beds
+            let (lo, hi) = if deep { (30, 70) } else { (22, 46) };
+            let level = r_deep(29.0, 37.0) as i32;
+            let mut rivers = ExtraCarver::new(ExtraKind::Tubes, deep);
+            rivers.frequency = 0.9;
+            rivers.size = 2.8;
+            rivers.min_y = lo;
+            rivers.max_y = hi;
+            rivers.fill = Fill::Water;
+            rivers.fill_level = level;
+            rivers.rules.push(CaveRule::new(82, CaveFace::Floor, 0.25, lo, level - 2));
+            rivers.rules.push(CaveRule::new(12, CaveFace::Floor, 0.5, lo, hi));
+            rivers.rules.push(CaveRule::new(13, CaveFace::Floor, 0.3, lo, hi));
+            let mut lakes = ExtraCarver::new(ExtraKind::FluidZone, deep);
+            lakes.fill = Fill::Water;
+            lakes.frequency = 0.4;
+            lakes.scale = 128.0;
+            lakes.min_y = lo - 2;
+            lakes.max_y = hi;
+            lakes.fill_level = level + 2;
+            k.extra.extend([rivers, lakes]);
+        }
+        "cathedral-halls" => {
+            // (WG-PRESETS-C) tall narrow halls: the ridge of a noise stretched along y, limited to some regions by a second noise; light wells
+            let (lo, hi) = if deep { (14, 96) } else { (12, 64) };
+            let mut halls = ExtraCarver::new(ExtraKind::Recipe, deep);
+            halls.min_y = lo;
+            halls.max_y = hi;
+            let mut sheet = NoiseLayer::blobs(26.0, 0.86);
+            sheet.scale = [26.0, 150.0, 26.0];
+            sheet.ridge = true;
+            sheet.warp = 8.0;
+            sheet.gain = 6.0;
+            sheet.fade_in = Some(crate::cave_kinds::YFade { from: lo, to: lo + 6 });
+            sheet.fade_out = Some(crate::cave_kinds::YFade { from: hi - 10, to: hi });
+            let mut zones = NoiseLayer::blobs(180.0, 0.5);
+            zones.scale = [180.0, 180.0, 180.0];
+            zones.octaves = 1;
+            zones.op = crate::cave_kinds::Combine::Min;
+            halls.recipe = vec![sheet, zones];
+            halls.rules.push(CaveRule::new(13, CaveFace::Floor, 0.25, lo, hi));
+            let mut wells = ExtraCarver::new(ExtraKind::Shafts, deep);
+            wells.frequency = 0.02;
+            wells.size = 2.5;
+            wells.min_y = hi - 20;
+            wells.max_y = if deep { DEEP_LAST_ROW } else { 110 };
+            k.extra.extend([halls, wells]);
+        }
         "deep-cheese-noodles" => {
             k.caves = CaveConfig { rarity: cave(&k).rarity * 1.5, ..cave(&k) };
             let mut cheese = ExtraCarver::new(ExtraKind::Cheese, true);
@@ -696,8 +784,8 @@ mod tests {
             assert_eq!(apply_cave_preset(&d, p.id, false).is_some(), !p.deep_only, "{}", p.id);
             assert!(apply_cave_preset(&dd, p.id, true).is_some(), "{}", p.id);
         }
-        assert_eq!(presets_for(false).count(), 11);
-        assert_eq!(presets_for(true).count(), 14);
+        assert_eq!(presets_for(false).count(), 15);
+        assert_eq!(presets_for(true).count(), 18);
         assert!(apply_cave_preset(&d, "nope", false).is_none());
     }
 
