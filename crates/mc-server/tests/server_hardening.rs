@@ -84,12 +84,15 @@ fn a_far_move_is_set_back_and_loads_nothing_with_the_switch_on() {
 }
 
 #[test]
-fn a_far_move_teleports_the_player_with_the_switch_off_as_in_vanilla() {
-    let (mut server, idx) = server(false);
-    let (x, y, z) = pos(&mut server, idx);
-    send(&mut server, idx, move_packet(x + 300.0, y, z));
-    let (nx, _, _) = pos(&mut server, idx);
-    assert!(nx > x + 200.0, "vanilla's per-axis min(|delta|, |velocity|) lets a far target with no velocity through: {nx} (was {x})");
+fn a_jump_in_one_packet_is_taken_with_the_switch_off_and_set_back_with_it_on() {
+    // 30 blocks straight up through air: vanilla's per-axis min(|delta|, |velocity|) is about 0 for a player that is not moving, so it passes
+    for (hardening, taken) in [(false, true), (true, false)] {
+        let (mut server, idx) = server(hardening);
+        let (x, y, z) = pos(&mut server, idx);
+        send(&mut server, idx, move_packet(x, y + 30.0, z));
+        let (_, ny, _) = pos(&mut server, idx);
+        assert_eq!(ny > y + 20.0, taken, "hardening {hardening}: y {ny} (was {y})");
+    }
 }
 
 #[test]
