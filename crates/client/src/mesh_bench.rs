@@ -372,6 +372,8 @@ fn mesh_bench() {
     for w in bench_worlds(8, 8) {
         measure(&w, &atlas, &colors, &modes);
     }
+    // (the runner shows the output of a failing test only: `MC_MESH_BENCH_SHOW=1` fails it on purpose so the figures come back)
+    assert!(std::env::var("MC_MESH_BENCH_SHOW").is_err(), "bench figures above");
 }
 
 fn same_layer(x: &Option<render_gl::TessBuffer>, y: &Option<render_gl::TessBuffer>) -> bool {
