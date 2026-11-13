@@ -96,8 +96,18 @@ fn right_turn_reads_writes_and_places() {
     w2.load_chunk(0, 0);
     assert!(left.post_process(&mut w2, &JavaRandom::new(1), &clip));
     // (the whole box of the piece: the two turns differ in which wall they open, and the right turn placed something)
-    let scan = |w: &World| -> Vec<_> { (0..5).flat_map(|x| (70..75).flat_map(move |y| (0..5).map(move |z| (x, y, z)))).map(|(x, y, z)| w.get_block(x, y, z)).collect() };
-    let (right, left) = (scan(&w), scan(&w2));
+    let scan = |w: &mut World| -> Vec<_> {
+        let mut v = Vec::new();
+        for x in 0..5 {
+            for y in 70..75 {
+                for z in 0..5 {
+                    v.push(w.get_block(x, y, z));
+                }
+            }
+        }
+        v
+    };
+    let (right, left) = (scan(&mut w), scan(&mut w2));
     assert!(right.iter().any(|&b| b != 0), "the right turn placed something");
     assert_ne!(right, left, "the two turns open opposite walls");
 }
