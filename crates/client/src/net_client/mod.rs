@@ -1841,6 +1841,13 @@ impl Remote {
                     // (VOX: the Hello, the trader's Offers and Needs, the Ledger's VillageInfo; a payload that does not decode is ignored)
                     if let Some(d) = p.data.as_deref() {
                         crate::vox_ui::on_message(d);
+                        // (alpha 2: a tier-up or a conquest title shows as the overlay line over the hotbar, like the jukebox's text; a chat line when no sound engine runs)
+                        for text in crate::vox_ui::take_titles() {
+                            if crate::sound::with(|e| e.overlay = Some(text.clone())).is_none() {
+                                let escaped: String = text.chars().flat_map(|c| if c == '"' || c == '\\' { vec!['\\', c] } else { vec![c] }).collect();
+                                ev.push(Event::Chat(format!("{{\"text\":\"{escaped}\"}}")));
+                            }
+                        }
                     }
                 }
                 if p.channel.to_string() == mc_net::ext_channel::CHANNEL {

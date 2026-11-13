@@ -84,8 +84,20 @@ impl VillageInfo {
     }
 }
 
+/// The Ledger's Guards tab (the Guards message, alpha 2): the village's tier and coverage, its patrols and its guards.
+#[derive(Clone, Debug, Default)]
+pub struct GuardsInfo {
+    pub village: i32,
+    pub coverage: u8,
+    pub tier: u8,
+    pub patrols: Vec<ch::PatrolRow>,
+    pub guards: Vec<ch::GuardRow>,
+}
+
 #[derive(Default)]
 struct State {
+    guards: Option<GuardsInfo>,
+    titles: Vec<String>,
     active: bool,
     trader: Option<Trader>,
     needs: Option<NeedsInfo>,
@@ -94,7 +106,7 @@ struct State {
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { active: false, trader: None, needs: None, village: None, open_ledger: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, village: None, open_ledger: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,6 +144,21 @@ pub fn clear_trade() {
 /// The last VillageInfo.
 pub fn village() -> Option<VillageInfo> {
     with(|s| s.village.clone())
+}
+
+/// The last Guards message (the Ledger's Guards tab).
+pub fn guards() -> Option<GuardsInfo> {
+    with(|s| s.guards.clone())
+}
+
+/// The screen titles that arrived (tier-up, conquest) and have not been shown yet.
+pub fn take_titles() -> Vec<String> {
+    with(|s| std::mem::take(&mut s.titles))
+}
+
+/// Sends a message built by a screen (the Guards tab's edits).
+pub fn send(m: &ch::Message) {
+    queue(m);
 }
 
 /// Whether a VillageInfo arrived that the game should show as the Ledger screen (taken once).
@@ -198,8 +225,12 @@ pub fn on_message(data: &[u8]) {
             s.open_ledger = true;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
-        // (alpha 2, E6 fills these: the Guards tab rows and the titles)
-        ch::Message::Guards { .. } | ch::Message::Title { .. } => {}
+        ch::Message::Guards { village, coverage, tier, patrols, guards } => s.guards = Some(GuardsInfo { village, coverage, tier, patrols, guards }),
+        ch::Message::Title { kind, tier, name } => {
+            if s.titles.len() < 8 {
+                s.titles.push(crate::vox_show::title_text(kind, tier, &name));
+            }
+        }
         ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } => {}
     });
 }
@@ -243,7 +274,26 @@ pub fn hint_text(row: &ch::NeedRow) -> String {
             1 => "Warning: 1 day before losing a level".to_string(),
             n => format!("Warning: {n} days before losing a level"),
         },
+        // (alpha 2)
+        ch::hint::BARRACKS => numbers("No barracks bed (a roofed room with beds)"),
+        ch::hint::FORGE => "No forge nearby (an anvil and a furnace)".to_string(),
+        ch::hint::BELL_CHEST => "No chest with food by the bell".to_string(),
         _ => "Not met".to_string(),
+    }
+}
+
+/// The tier word of the Ledger's header ("Town"); empty when the Guards message of this village has not arrived.
+pub fn tier_word(village: i32) -> &'static str {
+    guards().filter(|g| g.village == village).map_or("", |g| mc_core::vox_ext::types::tier::name(g.tier))
+}
+
+/// The name of a guard rank.
+pub fn rank_name(rank: u8) -> &'static str {
+    match rank {
+        3 => "Centurion",
+        2 => "Optio",
+        1 => "Legionary",
+        _ => "Recruit",
     }
 }
 
