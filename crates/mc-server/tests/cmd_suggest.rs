@@ -384,3 +384,83 @@ fn a_flood_of_requests_is_cut_to_a_few_a_tick() {
     let got = messages(&mut s, idx).len() - before;
     assert!((1..=8).contains(&got), "{got}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------- the marks of the line
+
+fn marks(a: &Answer) -> &sc::Marks {
+    a.marks.as_ref().expect("a slash line carries marks")
+}
+
+#[test]
+fn an_unknown_command_is_invalid_from_its_name() {
+    let (mut s, idx) = stage(true);
+    let p = player(&mut s, idx);
+    for line in ["/nonexistent", "/nonexistent 1 2"] {
+        let m = ask(&mut s, &Source::Console, line);
+        assert_eq!(marks(&m).bad, Some(0), "{line}");
+        assert_eq!(marks(&m).error, "Unknown command");
+    }
+    // a name still being typed is fine, so is the empty one; a command the player may not use is unknown to them
+    assert_eq!(marks(&ask(&mut s, &Source::Console, "/gam")).bad, None);
+    assert_eq!(marks(&ask(&mut s, &Source::Console, "/")).bad, None);
+    s.net().allow_commands = false;
+    assert_eq!(marks(&ask(&mut s, &p, "/give tester stone")).bad, Some(0));
+    // plain chat has no marks
+    assert!(ask(&mut s, &Source::Console, "hello").marks.is_none());
+}
+
+#[test]
+fn arguments_are_classed_and_the_first_wrong_word_is_named() {
+    let (mut s, _) = stage(true);
+    let c = Source::Console;
+    // keywords and values
+    let a = ask(&mut s, &c, "/time set day");
+    assert_eq!((marks(&a).bad, &marks(&a).words[..]), (None, &[sc::WORD_LITERAL, sc::WORD_ARGUMENT][..]));
+    let a = ask(&mut s, &c, "/give tester stone 5 ");
+    assert_eq!((marks(&a).bad, &marks(&a).words[..]), (None, &[sc::WORD_ARGUMENT; 3][..]));
+    // a number that is none: the word is named, from there on everything is invalid
+    let a = ask(&mut s, &c, "/give tester stone abc ");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(3), "Expected integer"));
+    let a = ask(&mut s, &c, "/tp 1 2 x");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(3), "Expected a coordinate"));
+    // a value that is not in the list, too many arguments
+    let a = ask(&mut s, &c, "/gamemode lava ");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(1), "Incorrect argument for command"));
+    let a = ask(&mut s, &c, "/seed 5");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(1), "Incorrect argument for command"));
+    // names are checked with the modern commands only
+    let a = ask(&mut s, &c, "/give tester nonsense ");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(2), "Unknown item"));
+    assert_eq!(marks(&ask(&mut s, &c, "/give tester minecraft:Diamond_Sword 1 0 ")).bad, None);
+    assert_eq!(marks(&ask(&mut s, &c, "/give tester 276 1 ")).bad, None);
+    let (mut s2, _) = stage(false);
+    assert_eq!(marks(&ask(&mut s2, &c, "/give tester nonsense ")).bad, None);
+}
+
+#[test]
+fn a_word_being_typed_is_not_red_while_it_can_still_be_valid() {
+    let (mut s, _) = stage(true);
+    let c = Source::Console;
+    // a prefix of an option, of a name, a minus sign on the way to a number
+    for line in ["/gamemode cr", "/give tester sto", "/give tester stone -", "/tp ~ ~ ", "/gamemode creative te"] {
+        assert_eq!(marks(&ask(&mut s, &c, line)).bad, None, "{line}");
+    }
+    // typed to the end and wrong
+    assert_eq!(marks(&ask(&mut s, &c, "/gamemode xyz")).bad, Some(1));
+    assert_eq!(marks(&ask(&mut s, &c, "/give tester stone q")).bad, Some(3));
+    // an empty last word is the next one to type
+    assert_eq!(marks(&ask(&mut s, &c, "/give tester ")).words, vec![sc::WORD_ARGUMENT]);
+}
+
+#[test]
+fn extension_commands_are_unknown_while_their_switch_is_off() {
+    let (mut s, _) = stage(false);
+    let a = ask(&mut s, &Source::Console, "/locate village");
+    assert_eq!((marks(&a).bad, marks(&a).error.as_str()), (Some(0), "Unknown command"));
+    let (mut s, _) = stage(true);
+    assert_eq!(marks(&ask(&mut s, &Source::Console, "/locate village")).bad, None);
+    assert_eq!(marks(&ask(&mut s, &Source::Console, "/locate nothing_here")).bad, Some(1));
+    // a command without a form table is left uncoloured, never red
+    let a = ask(&mut s, &Source::Console, "/scoreboard objectives add x dummy");
+    assert_eq!((marks(&a).bad, marks(&a).words.len()), (None, 0));
+}

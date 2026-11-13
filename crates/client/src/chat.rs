@@ -413,6 +413,8 @@ pub struct ChatScreen {
     uri: Option<String>,
     /// CMD-SUGGEST (`command_suggestions`): the popup of the command line.
     popup: crate::chat_suggest::Popup,
+    /// Where the mouse was at the last render (the list selects only when it moves, so the arrow keys still work over it).
+    last_mouse: (i32, i32),
 }
 
 impl ChatScreen {
@@ -430,7 +432,17 @@ impl ChatScreen {
             field: TextField::new(0, 0, 0, 0),
             uri: None,
             popup: Default::default(),
+            last_mouse: (i32::MIN, i32::MIN),
         }
+    }
+
+    /// CMD-SUGGEST: the candidate of the popup's list under the mouse.
+    fn popup_row_at(&self, ctx: &Ctx, mx: i32, my: i32) -> Option<usize> {
+        let v = self.popup.view()?;
+        let text = self.field.text();
+        let before: String = text.chars().take(v.start).collect();
+        let lay = crate::chat_suggest::layout(&|t| ctx.font.width(t), &v, &before, self.base.width, self.base.height - 14);
+        crate::chat_suggest::row_at(&lay, &v, mx, my)
     }
 
     /// CMD-SUGGEST: the line before the cursor while the popup applies (the option is on and the line is a command).
@@ -674,6 +686,15 @@ impl Screen for ChatScreen {
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        // CMD-SUGGEST: a click on a candidate inserts it
+        if button == 0 {
+            if let (Some(idx), Some(line)) = (self.popup_row_at(ctx, mouse_x, mouse_y), self.popup_line()) {
+                if let Some(e) = self.popup.click(idx, &line) {
+                    self.apply_edit(ctx, e);
+                }
+                return Action::None;
+            }
+        }
         if button == 0 && ctx.options.chat_links {
             let scale = crate::gui_scale_factor(ctx.display_width, ctx.display_height, ctx.options.gui_scale);
             let raw = self.chat.borrow().raw_uri_at(&ctx.font, &ctx.options, scale, ctx.mouse_px.0, ctx.mouse_px.1);
@@ -705,12 +726,23 @@ impl Screen for ChatScreen {
         Action::None
     }
 
-    fn render(&mut self, ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32, _delta: f32) {
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        // CMD-SUGGEST: the mouse over the list selects (when it moved), the wheel over it scrolls it
+        let over_list = self.popup_row_at(ctx, mouse_x, mouse_y);
+        if let Some(idx) = over_list {
+            if (mouse_x, mouse_y) != self.last_mouse {
+                self.popup.hover(idx);
+            }
+        }
+        self.last_mouse = (mouse_x, mouse_y);
         // handleMouse: the wheel scrolls the chat (7 lines a notch, 1 with Shift)
         let wheel = std::mem::take(&mut ctx.wheel);
         for d in wheel {
             if d != 0 {
                 let mut d = d.clamp(-1, 1);
+                if over_list.is_some() && self.popup.scroll_by(d) {
+                    continue;
+                }
                 if !ctx.shift {
                     d *= 7;
                 }
@@ -719,9 +751,20 @@ impl Screen for ChatScreen {
         }
         let (w, h) = (self.base.width, self.base.height);
         gui::fill(&mut ctx.tess, 2, h - 14, w - 2, h - 2, i32::MIN);
+        // CMD-SUGGEST: the arguments of the command in their colours, the invalid part red
+        let text = self.field.text();
+        self.field.char_colors = self.popup.char_colors(&text, self.field.editable_color);
         self.field.render(ctx);
+        // the selected candidate greyed after the cursor (modern Minecraft's inline completion)
+        if self.field.cursor() == text.chars().count() {
+            if let Some(g) = self.popup.ghost(&text) {
+                let x = 4 + ctx.font.width(&text);
+                if x + ctx.font.width(&g) < w - 4 {
+                    ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &g, x, h - 12, 0x808080);
+                }
+            }
+        }
         if let Some(v) = self.popup.view() {
-            let text = self.field.text();
             let before: String = text.chars().take(v.start).collect();
             crate::chat_suggest::draw(ctx, &v, &before, w, h - 14);
         }

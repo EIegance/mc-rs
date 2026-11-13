@@ -3550,16 +3550,24 @@ impl App {
                 chat.add_message(&ctx.font, &ctx.options, l);
             }
         }
+        // (`suggest_marks=1,0,1` the classes of the words after the command, `suggest_bad=3` the first invalid word, `suggest_error=...`)
+        let marks = |spec: &menu_scene::MenuSpec| {
+            let words = spec.keys.get("suggest_marks")?.split(',').filter_map(|w| w.trim().parse::<u8>().ok()).collect();
+            let bad = spec.keys.get("suggest_bad").and_then(|v| v.trim().parse::<usize>().ok());
+            Some(mc_net::suggest_channel::Marks { words, bad, error: spec.keys.get("suggest_error").cloned().unwrap_or_default() })
+        };
         // CMD-SUGGEST (a scene of our own): `suggest_items=a~detail,b` (and `suggest_start`, `suggest_usage`) preset the chat's popup for `text`
-        if let Some(items) = spec.keys.get("suggest_items") {
+        if spec.keys.contains_key("suggest_items") || spec.keys.contains_key("suggest_marks") {
+            let items = spec.keys.get("suggest_items").map_or("", |s| s.as_str());
             let list = items
                 .split(',')
+                .filter(|i| !i.is_empty())
                 .map(|i| {
                     let (t, d) = i.split_once('~').unwrap_or((i, ""));
                     mc_net::suggest_channel::Item { kind: mc_net::suggest_channel::Kind::Option, text: t.to_string(), detail: d.to_string() }
                 })
                 .collect();
-            let answer = mc_net::suggest_channel::Answer { seq: 0, start: num("suggest_start") as usize, usage: spec.keys.get("suggest_usage").cloned().unwrap_or_default(), items: list };
+            let answer = mc_net::suggest_channel::Answer { seq: 0, start: num("suggest_start") as usize, usage: spec.keys.get("suggest_usage").cloned().unwrap_or_default(), items: list, marks: marks(spec) };
             let ctx = self.ctx.as_ref().unwrap();
             ctx.chat.borrow_mut().suggest_preview = Some((spec.keys.get("text").cloned().unwrap_or_default(), answer));
         }

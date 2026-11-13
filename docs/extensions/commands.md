@@ -80,4 +80,11 @@ Escape closes the popup before the screen. Plain chat keeps vanilla's player-nam
 - Server (`commands/suggest.rs`): the argument forms of each command; only commands the player may run; extension commands only while on; names for
   ids only with `modern_commands`. Packet 203's answers are unchanged.
 - Client: `chat_suggest.rs` (the state machine and the drawing), `chat.rs` (keys). Requests are debounced (one tick) and only the newest answer counts.
+- Modern look (user 2026-11-12, "it should have that full preview setup"): the answer also carries the line's *marks* (appended to the `MCRS|Sugg`
+  answer, COMPAT 29; a server without them leaves the line plain): the colour class of each word, the first invalid word and the error text. The
+  client colours the arguments (aqua, yellow, green, light purple, gold) and the invalid word and the rest red, greys the selected candidate's
+  remainder after the cursor, shows the red error ("Unknown command", "Expected integer", "Unknown item") above the input when nothing is to
+  suggest, the usage in a box above the list, a dashed edge when the list scrolls, and takes the mouse (hover selects, click inserts, wheel
+  scrolls). The server validates words against the same form table and the command registry (a command the player may not run, or whose
+  extension is off, is "Unknown command").
 - Decisions and details: `docs/decisions/pending/cmd-suggest.md`.

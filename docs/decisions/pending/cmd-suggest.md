@@ -24,4 +24,11 @@ suggestions (no form table). Packet 203's answers are unchanged.
 - A flood guard on the server: at most 4 requests per player per tick.
 - No server setting (the user: "respects nothing new"); single-player uses the same channel through the integrated server.
 
+**Modern look (2026-11-12) decisions.** Marks ride at the end of the VERSION 1 answer (an old client stops reading after the items; an old
+server sends none, the client then shows the plain popup): no version kick. Argument colours as modern (aqua, yellow, green, light purple, gold;
+keywords stay white); the invalid word and all after it red. A word still being typed is red only when it has no candidates and cannot become a
+number. Names are validated only with `modern_commands` (ids otherwise). The list stays top-down (first candidate on top). The mouse selects only
+when it moves; the wheel over the list scrolls it, elsewhere the chat. Player names are not validated (they may be offline). Scenes:
+`gui_chat_suggest_error.txt`, `gui_chat_suggest_usage.txt`.
+
 **Not done.** No Vulkan/GL drawing path of its own (the popup is plain GUI fills and text). Scene check: `tools/screens/scenes/gui_chat_suggest.txt` (Rust only).
