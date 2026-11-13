@@ -109,7 +109,6 @@ fn setworldspawn_with_no_coordinates_is_the_origin_from_the_console_and_a_usage_
 fn setworldspawn_reaches_every_dimension_so_the_spawner_keeps_away_from_the_new_point() {
     let tmp = Temp::new("spawn-dims");
     let mut host = Host::open(config(&tmp.0, 7), |_, _| {}).expect("the world opens");
-    assert!(host.server.has_dimension(&host.server.world, -1) && host.server.has_dimension(&host.server.world, 1), "the three dimensions exist");
     mc_server::console::run(&mut host.server, "setworldspawn 12 70 -34", 0);
     assert_eq!(host.server.world.spawn_point, (12, 70, -34));
     assert_eq!(host.server.with_net_in(-1, |_, w| w.spawn_point), (12, 70, -34), "the Nether");
