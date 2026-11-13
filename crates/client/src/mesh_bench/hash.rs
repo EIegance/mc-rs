@@ -21,7 +21,7 @@ fn mesh_hash() {
         eprintln!("no client jar: skipped");
         return;
     };
-    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true, mask: true }.apply();
     let mut report = String::new();
     let mut total = 0u64;
     for w in bench_worlds(5, 5) {

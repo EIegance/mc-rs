@@ -282,6 +282,8 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
     let mut tint_glass = false;
     // the translucent sort: its back faces are culled, so water is meshed facing both ways (`translucent_sort`)
     let sort_on = crate::gfx_options::translucent_sort();
+    // MESH-BITMASK: the cells of the section that are plain cubes with six solid neighbours, found with bit tests (their `tesselate_in_world` draws nothing)
+    let buried = if crate::block_renderer::buried_mask_on() { view.slice.as_ref().map(|s| s.buried_rows(&view, ox, oy, oz, fancy)) } else { None };
     for layer in 0..2 {
         let (mut other, mut drew, mut begun) = (false, false, false);
         // (translucent layer: the blocks of stained glass come after the others, so that water and ice behind them are in the buffer before them: the
@@ -307,7 +309,10 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                                 r.tess.begin();
                                 r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
                             }
-                            if let Some(b) = crate::backport_blocks::render(id) {
+                            if layer == 0 && buried.as_ref().is_some_and(|m| m[((y - oy) * 16 + (z - oz)) as usize] >> (x - ox) & 1 != 0) {
+                                // (a plain cube of layer 0 inside solid cubes: what `tesselate_in_world` leaves, `drew` and `tint_glass` unchanged)
+                                r.skip_buried(id);
+                            } else if let Some(b) = crate::backport_blocks::render(id) {
                                 if b.render_layer != layer {
                                     other = true;
                                 } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
