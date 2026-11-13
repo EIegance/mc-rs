@@ -970,7 +970,7 @@ fn device_local_arenas_draw_the_same_picture_as_host_arenas() {
     let p = params((16.0, 13.0, 6.0), [0.0, -0.35, 1.0], &lm);
     let scene = |r: &LodReplay| {
         for (i, (x, top)) in [(0, 8), (1, 5), (2, 9)].into_iter().enumerate() {
-            let s = ground_section(SectionKey::new(x, 0, 0, 0, 0), top, 10);
+            let s = ground_section(SectionKey::new(0, 0, x, 0, 0), top, 10);
             upload(r, &s);
             assert!(r.lod.contains(s.key.raw()), "{i}");
         }
@@ -990,8 +990,8 @@ fn device_local_arenas_draw_the_same_picture_as_host_arenas() {
     let k = SectionKey::new(0, 0, 0, 0, 0);
     upload(&dev2, &ground_section(k, 3, 3));
     upload(&dev2, &ground_section(k, 8, 10));
-    upload(&dev2, &ground_section(SectionKey::new(1, 0, 0, 0, 0), 5, 10));
-    dev2.lod.remove(SectionKey::new(1, 0, 0, 0, 0).raw());
+    upload(&dev2, &ground_section(SectionKey::new(0, 0, 1, 0, 0), 5, 10));
+    dev2.lod.remove(SectionKey::new(0, 0, 1, 0, 0).raw());
     let (f2, s2) = dev2.render(SKY, &p).unwrap();
     assert_eq!(s2[0].drawn, 1, "the removed section never shows");
     let mut one = rig_with(&e, lod::ArenaMode::Host);
