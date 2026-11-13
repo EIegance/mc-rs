@@ -226,7 +226,7 @@ mod tests {
             match rng.next(8) {
                 0 => c = rng.next(7) as i32,
                 1 => r = 1 + rng.next(5) as i32,
-                2 | 3 | 4 => {
+                2..=4 => {
                     let k = (rng.next(7) as i32, rng.next(16) as i32, rng.next(7) as i32);
                     let empty = rng.next(3) == 0;
                     full.compiled(k, empty);
