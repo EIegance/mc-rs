@@ -543,16 +543,19 @@ def remote_plan(args):
     return p.returncode
 
 
-def clean_agent_targets(logs, keep):
+def clean_agent_targets(logs, keep, failed=False):
     """Deletes this checkout's agent target dirs on each VM a job ran on (the `[remote] <vm> job` lines of the logs), unless
-    `keep`. Prints what it removed; a VM that fails to answer is only a line."""
+    `keep` (a FAILED preland passes keep=True, failed=True: the dirs stay so the rerun is incremental). Prints what it
+    removed; a VM that fails to answer is only a line."""
     vms = []
     for log in logs:
         for vm in re.findall(r"\[remote\] (\w+) job ", read_text(log)):
             if vm not in vms:
                 vms.append(vm)
     if keep:
-        print(f"[preland] --keep: this checkout's agent target dirs stay on {', '.join(vms) or 'no VM'}")
+        why = "preland failed, so" if failed else "--keep:"
+        print(f"[preland] {why} this checkout's agent target dirs stay on {', '.join(vms) or 'no VM'}"
+              + (" (python -I tools/scripts/remote.py clean-agent --vm <vm> frees them)" if failed else ""))
         return
     for vm in vms:
         p = subprocess.run([sys.executable, "-I", str(SCRIPTS / "remote.py"), "clean-agent", "--vm", vm], cwd=ROOT,
@@ -776,8 +779,9 @@ def main(argv):
         if not counts and any(gate_rcs):
             problems.append(f"flake gate job exit {next(rc for rc in gate_rcs if rc)}")
         results["flake"] = (not problems, "; ".join(problems) if problems else f"ok ({len(counts)} run(s) x{fg.FLAKE_REPEAT})")
-    clean_agent_targets(list(logs.values()), a.keep) if logs else None
     bad = [f"{k} {v[1]}" for k, v in results.items() if not v[0]]
+    if logs:  # a failed preland keeps its target dirs: the rerun after the fix is incremental (`remote.py clean-agent` frees them)
+        clean_agent_targets(list(logs.values()), a.keep or bool(bad), failed=bool(bad) and not a.keep)
     elapsed = time.time() - t0
     if bad:
         print(f"PRELAND FAILED: {'; '.join(bad)} ({elapsed:.0f}s)")

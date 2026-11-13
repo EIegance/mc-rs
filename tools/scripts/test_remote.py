@@ -363,6 +363,36 @@ class JobIds(unittest.TestCase):
             # every step chained with && so a failed mkdir makes the ssh call fail (a `;` would report success)
             self.assertTrue(wrapper.endswith("&) && echo started"), wrapper)
 
+    def test_job_script_exports_and_touches_its_lease_and_every_poll_renews_it(self):
+        (a, _), ssh = self._start_twice()
+        script = ssh.call_args_list[0].kwargs["stdin"].decode()
+        self.assertIn(f'export MCR_JOB_LEASE="$HOME/mcwt/jobs/{a}/lease"; touch "$MCR_JOB_LEASE"', script)
+        self.assertIn('touch "$d/lease"', remote.poll_cmd(a))
+
+    def test_full_test_jobs_get_j_from_nproc_per_slot_but_k_and_land_jobs_do_not(self):
+        import argparse
+        seen = []
+
+        def fake_run(vm, kind, name, sha, body, env=None):
+            seen.append(body)
+            return "job", 0
+
+        def go(args, env):
+            ns = argparse.Namespace(args=args, vm="gcp", no_goldens=True, force_disk=False, dry_run=False)
+            with mock.patch.object(remote, "resolve_vm", return_value="gcp"), mock.patch.object(remote, "snapshot_commit", return_value="a" * 40), \
+                    mock.patch.object(remote, "sync"), mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "scp_from"), \
+                    mock.patch.object(remote, "job_env", return_value={}), mock.patch.dict(os.environ, env):
+                remote.cmd_test(ns)
+            return seen[-1]
+
+        full = go(["--profile", "release"], {"MCR_HEAVY_CLASS": ""})
+        self.assertIn('J=$(( $(nproc) / 2 ))', full)
+        self.assertIn('-j "$J" --report', full)
+        for args, env in ((["-k", "x"], {"MCR_HEAVY_CLASS": ""}), (["-j", "5"], {"MCR_HEAVY_CLASS": ""}), (["--profile", "release"], {"MCR_HEAVY_CLASS": "0"})):
+            body = go(args, env)
+            self.assertNotIn("nproc", body)
+            self.assertNotIn('-j "$J"', body)
+
     def test_an_id_already_in_use_fails_the_start(self):
         failed = mock.Mock(returncode=1, stdout=b"", stderr=b"mkdir: cannot create directory: File exists\n")
         with mock.patch.object(remote, "overlay_mode", return_value="0"), \

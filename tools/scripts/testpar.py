@@ -154,6 +154,15 @@ def job_class(ks, ps, env=None):
     return CLASS_K if ks else (CLASS_P if ps else CLASS_ALL)
 
 
+def default_workers(cls, cpus=None):
+    """Default `-j`: cores - 2, but at most K_LANE_J for a `-k` job (class 1).
+    >>> [default_workers(3, 16), default_workers(1, 16), default_workers(1, 4), default_workers(3, 2), default_workers(0, 16)]
+    [14, 4, 2, 1, 14]
+    """
+    n = max(1, (cpus or os.cpu_count() or 4) - 2)
+    return min(n, K_LANE_J) if cls == CLASS_K else n
+
+
 def parse_ticket(name):
     """(class, created seconds, pid) of a ticket file name `<class>-<ms>-<pid>`; None for anything else.
     >>> [parse_ticket("1-1700000000123-42"), parse_ticket("x-1-2"), parse_ticket("1-2")]
@@ -219,7 +228,35 @@ def live_tickets(qdir, now, alive=pid_alive):
     return out
 
 
+K_LANES = 2  # short-lane locks (k-0, k-1) per machine for `-k` jobs, next to the heavy-N slots and land-0
+K_LANE_J = 4  # default `-j` of a `-k` job (a short run does not need 14 workers; two lanes + 2 slots stay below the core count)
 LAND_LOCK = "land-0.lock"  # the land's dedicated lane: one class-0 job at a time, outside the heavy-N slots (older testpar copies never see it)
+
+
+LEASE_TTL_S = 1800  # a queued job whose lease file is older than this has lost its follower (remote.py polls renew it every ~10 s)
+
+
+def queue_lease_expired(path, now, ttl=LEASE_TTL_S):
+    """True when the lease file `path` (MCR_JOB_LEASE, touched by remote.py's polls) exists and is older than `ttl`; False for no
+    lease (a local run, an older remote.py) or an unreadable one. Only a job still waiting for a slot checks it: a started run is
+    never killed by it.
+    >>> import tempfile; d = tempfile.mkdtemp(); p = os.path.join(d, "lease"); open(p, "w").close(); m = os.path.getmtime(p)
+    >>> [queue_lease_expired(p, m + 10), queue_lease_expired(p, m + LEASE_TTL_S + 1), queue_lease_expired(p + "x", m + 9999), queue_lease_expired("", m + 9999)]
+    [False, True, False, False]
+    """
+    try:
+        return bool(path) and now - os.path.getmtime(path) > ttl
+    except OSError:
+        return False
+
+
+def _queue_wait(poll):
+    """One poll sleep of a job waiting for a slot; a job whose follower is gone (stale MCR_JOB_LEASE) exits instead of queueing
+    forever and building a target dir nobody reads (2026-11-12: ghost jobs of finished agents filled the VM disk)."""
+    if queue_lease_expired(os.environ.get("MCR_JOB_LEASE", ""), time.time()):
+        print(f"[heavy] no follower polled this job for {LEASE_TTL_S // 60} min while it waited for a slot: giving up (not started)", flush=True)
+        raise SystemExit(75)
+    time.sleep(poll)
 
 
 def _try_slots(d, n, names=None):
@@ -273,6 +310,22 @@ def heavy_slot(slots=None, cls=CLASS_ALL, poll=5.0):
                 print("[heavy] another land job holds the land lane (land-0); waiting (class 0)", flush=True)
                 waited = True
             time.sleep(poll)
+    if cls == CLASS_K and os.environ.get("MCR_NO_K_LANE") != "1":
+        # the short lane: a `-k` job takes k-0 / k-1 (MCR_K_LANES, default 2) and never queues behind a full run; with both busy it
+        # may still take a free heavy slot, and keeps polling both (older testpar copies only know the heavy slots: they still work)
+        waited = False
+        while True:
+            f = _try_slots(d, int(os.environ.get("MCR_K_LANES", str(K_LANES))), [f"k-{i}.lock" for i in range(8)]) \
+                or _try_slots(d, n)
+            if f is not None:
+                _SLOT = f
+                if waited:
+                    print("[heavy] got a short lane (-k job)", flush=True)
+                return
+            if not waited:
+                print("[heavy] both short lanes (k-0, k-1) and all heavy slots busy; waiting (class 1)", flush=True)
+                waited = True
+            _queue_wait(poll)
     qd = d / "q"
     mine = None  # my ticket's name once I wait
     waited = False
@@ -296,7 +349,7 @@ def heavy_slot(slots=None, cls=CLASS_ALL, poll=5.0):
             if not waited:
                 print(f"[heavy] all {n} slots busy (other full runs); waiting (class {cls})", flush=True)
                 waited = True
-            time.sleep(poll)
+            _queue_wait(poll)
     finally:
         if mine is not None:
             try:
@@ -464,7 +517,7 @@ def list_tests(exe, env):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", action="append")
-    ap.add_argument("-j", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument("-j", type=int, default=None, help="test workers (default: cores - 2; 4 for a -k job, see default_workers)")
     ap.add_argument("-k", action="append", default=[])
     ap.add_argument("-p", action="append", default=[])
     ap.add_argument("--root", default=str(ROOT))
@@ -484,6 +537,8 @@ def main(argv):
     if a.nice:
         lower_priority()
     cls = job_class(a.k, a.p)
+    if a.j is None:
+        a.j = default_workers(cls)
     if cls == CLASS_ALL and not a.nice and os.name != "nt":
         try:  # workspace-size runs yield to the short jobs (-k, clippy) at load 60: CFS weight about 3:1 (item 6)
             os.nice(5)
