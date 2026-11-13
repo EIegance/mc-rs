@@ -25,7 +25,9 @@ pub enum Prof {
     Mason = 13,
     Nitwit = 14,
     Guard = 15,
-    /// The village's Consul (plan section 6; id 16 is kept for the alpha-2 bandit).
+    /// A bandit of a hostile village (alpha 2, E5): no trades, no needs, attacks players. Never a normal villager's profession.
+    Bandit = 16,
+    /// The village's Consul (plan section 6).
     Consul = 17,
 }
 
@@ -37,7 +39,7 @@ pub const ENCHANTING_TABLE: u16 = 116;
 
 impl Prof {
     /// Every profession, in id order.
-    pub const ALL: [Prof; 17] = [
+    pub const ALL: [Prof; 18] = [
         Prof::Unemployed,
         Prof::Farmer,
         Prof::Fisherman,
@@ -54,6 +56,7 @@ impl Prof {
         Prof::Mason,
         Prof::Nitwit,
         Prof::Guard,
+        Prof::Bandit,
         Prof::Consul,
     ];
 
@@ -68,7 +71,7 @@ impl Prof {
     /// The workstation block (the job site) of the profession; none for the unemployed and the nitwit.
     pub fn workstation(self) -> Option<u16> {
         Some(match self {
-            Prof::Unemployed | Prof::Nitwit => return None,
+            Prof::Unemployed | Prof::Nitwit | Prof::Bandit => return None,
             Prof::Farmer => ids::COMPOSTER,
             Prof::Fisherman => ids::BARREL,
             Prof::Shepherd => ids::LOOM,
@@ -95,7 +98,7 @@ impl Prof {
     /// The 1.6.4 `Profession` int (the family; 5 is the generic one of the unemployed and the nitwit).
     pub fn family(self) -> i32 {
         match self {
-            Prof::Unemployed | Prof::Nitwit | Prof::Consul => 5,
+            Prof::Unemployed | Prof::Nitwit | Prof::Consul | Prof::Bandit => 5,
             Prof::Farmer | Prof::Fisherman | Prof::Shepherd | Prof::Fletcher => 0,
             Prof::Librarian | Prof::Cartographer => 1,
             Prof::Cleric => 2,
@@ -123,6 +126,7 @@ impl Prof {
             Prof::Mason => "Mason",
             Prof::Nitwit => "Nitwit",
             Prof::Guard => "Guard",
+            Prof::Bandit => "Bandit",
             Prof::Consul => "Consul",
         }
     }
@@ -203,6 +207,33 @@ pub struct NeedReport {
     pub want: i16,
 }
 
+/// The activity byte of a villager (metadata index 18, `VoxVillager::activity`): what the client animates. The schedule owns 0..=5 (`world/vox/show.rs`
+/// `schedule_activity` never overwrites a higher one); the event code (E4, E1) sets 6..=11 and clears them itself.
+pub mod act {
+    pub const IDLE: u8 = 0;
+    pub const WORK: u8 = 1;
+    pub const GATHER: u8 = 2;
+    pub const MEAL: u8 = 3;
+    pub const SLEEP: u8 = 4;
+    pub const SIT: u8 = 5;
+    pub const MOURN: u8 = 6;
+    pub const CELEBRATE: u8 = 7;
+    pub const MARCH: u8 = 8;
+    pub const RING: u8 = 9;
+    pub const THROW: u8 = 10;
+    pub const SURRENDER: u8 = 11;
+    /// The highest valid code.
+    pub const MAX: u8 = 11;
+}
+
+/// Guard ranks (`VoxGuardState::rank`; metadata index 17 carries it in 2 bits).
+pub mod rank {
+    pub const NONE: u8 = 0;
+    pub const LEGIONARY: u8 = 1;
+    pub const OPTIO: u8 = 2;
+    pub const CENTURION: u8 = 3;
+}
+
 /// The bits of [`VoxVillager::flags`] (the runtime flags the AI sets during the day, judged at dawn).
 pub mod flag {
     pub const SLEPT: i32 = 1;
@@ -233,6 +264,24 @@ pub struct VoxGuardState {
     pub weapon_tier: i32,
     /// The loot the guard's kills filled (item names).
     pub loot: Vec<String>,
+    /// Alpha 2 (E1): the rank ([`rank`]), the merit (kills and nights), the kills of each of the last 3 nights (the form; index 0 is the latest), the
+    /// patrol it belongs to (0 none; ids are 1-based, see [`Patrol::id`]) and whether the King set it to garrison (never patrols).
+    pub rank: u8,
+    pub merit: u16,
+    pub form: [u8; 3],
+    pub patrol: u8,
+    pub garrison: bool,
+    /// The world day it became a guard (ties of the rank order: the oldest first).
+    pub hired: i64,
+    /// Alpha 2 (E2): the barracks bed it is billeted in.
+    pub billet: Option<[i32; 3]>,
+}
+
+impl VoxGuardState {
+    /// The form: kills of the last 3 nights added up.
+    pub fn form_sum(&self) -> i32 {
+        self.form.iter().map(|f| *f as i32).sum()
+    }
 }
 
 /// The `Vox` compound of a villager entity, and of a zombie villager (plan 2.2).
@@ -281,6 +330,12 @@ pub struct VoxVillager {
     pub bred_day: i64,
     /// The day it last produced (a fisherman's catch).
     pub work_day: i64,
+    /// Alpha 2: what the client animates ([`act`]); runtime, never saved (rebuilt by the schedule and the events).
+    pub activity: u8,
+    /// The world day it last moved house (E3: at most one move per 2 days; -1 never).
+    pub moved_day: i64,
+    /// A bandit of a hostile village (E5; `prof` is [`Prof::Bandit`] unless it is a bandit guard, which is a guard with this flag).
+    pub bandit: bool,
 }
 
 impl VoxVillager {
@@ -293,7 +348,7 @@ impl VoxVillager {
 
     pub fn fresh(family: i32) -> Self {
         VoxVillager {
-            version: 1,
+            version: crate::world::vox::nbt::VERSION as u8,
             prof: Prof::Unemployed,
             family,
             level: 1,
@@ -318,6 +373,9 @@ impl VoxVillager {
             meal_points: 0,
             bred_day: -1,
             work_day: -1,
+            activity: 0,
+            moved_day: -1,
+            bandit: false,
         }
     }
 }
@@ -366,6 +424,67 @@ pub struct VoxVillage {
     pub guard_morale: i32,
     /// Only Kings add members (a stranger's join is refused); a King sets it at the Ledger. Default off: anyone joins (user round 14).
     pub invite_only: bool,
+    /// Alpha 2 (E1): the patrol groups, and the share of the ring sectors covered tonight (0..=100).
+    pub patrols: Vec<Patrol>,
+    pub coverage: u8,
+    /// Alpha 2 (E4): the tier ([`tier`]), the dawns in a row below it, the dawns in a row at festival happiness, the days of the last feast and festival
+    /// (0: never; day 0 never has one), the world time the feast's leisure bonus ends, and the next re-roll draws the rare roll twice.
+    pub tier: u8,
+    pub tier_low: u8,
+    pub h_streak: u8,
+    pub last_feast: i64,
+    pub last_festival: i64,
+    pub feast_until: i64,
+    pub extra_rare: bool,
+    /// A promotion happened at the last dawn (the ceremony at the next gather), a villager died (the funeral at the next gather).
+    pub rank_changed: bool,
+    pub funeral_due: bool,
+    /// Alpha 2 (E5): a hostile (bandit) village, the bandit guards still alive (counted down on every death, unloaded ones too), the vault's chest
+    /// (empty until the conquest) and the bell chests (E3; up to 2).
+    pub hostile: bool,
+    pub bandit_guards: i32,
+    pub vault: Option<BlockPos>,
+    pub bell_chests: Vec<BlockPos>,
+    /// Runtime, rebuilt at each dawn (never saved): the forge quality 0..=3 of the best armorer and weaponsmith (E2), the beds of the barracks (E2),
+    /// the distinct professions and the best leatherworker level (E0, village pass), the food points and kinds in the bell chests (E3).
+    pub forge_armour: u8,
+    pub forge_weapon: u8,
+    pub barracks_beds: i32,
+    pub professions: i32,
+    pub clothing_level: i32,
+    pub bell_food: i32,
+    pub bell_food_kinds: i32,
+}
+
+/// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Patrol {
+    /// 1-based, unique in the village.
+    pub id: u8,
+    /// "I Century", "II Century", ... or a King's name.
+    pub name: String,
+    /// The ring sector a King pinned it to (-1: none), and tonight's sector (-1: none).
+    pub pin: i8,
+    pub sector: i8,
+    /// The cleric (UUID) that supports it tonight, if any (E2).
+    pub cleric: Option<(i64, i64)>,
+}
+
+/// The village tiers (`VoxVillage::tier`).
+pub mod tier {
+    pub const HAMLET: u8 = 0;
+    pub const VILLAGE: u8 = 1;
+    pub const TOWN: u8 = 2;
+    pub const CITY: u8 = 3;
+
+    pub fn name(t: u8) -> &'static str {
+        match t {
+            HAMLET => "Hamlet",
+            VILLAGE => "Village",
+            TOWN => "Town",
+            _ => "City",
+        }
+    }
 }
 
 /// The id of a kingdom in `mcrs_villages.dat`.

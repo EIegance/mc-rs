@@ -4,12 +4,12 @@
 use crate::chunk::BlockPos;
 use crate::item::ItemStack;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
-use crate::vox_ext::types::{Mourning, VoxGuardState};
+use crate::vox_ext::types::{Mourning, Patrol, VoxGuardState};
 use crate::vox_ext::{Kingdom, Prof, VoxOffer, VoxVillage, VoxVillager};
 use mc_jvm::JString;
 
-/// The version of both formats.
-pub const VERSION: i32 = 1;
+/// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
+pub const VERSION: i32 = 2;
 
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
@@ -112,7 +112,7 @@ fn stacks_from_list(n: &NbtCompound, k: &str) -> Vec<ItemStack> {
 /// The `Vox` compound of a villager.
 pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     let mut n = NbtCompound::new();
-    n.put("V", Nbt::Byte(v.version as i8));
+    n.put("V", Nbt::Byte(VERSION as i8));
     n.put("Prof", Nbt::Byte(v.prof.id() as i8));
     n.put("Fam", Nbt::Byte(v.family as i8));
     n.put("Lvl", Nbt::Byte(v.level as i8));
@@ -139,6 +139,10 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     n.put("MealPts", Nbt::Int(v.meal_points));
     n.put("Bred", Nbt::Long(v.bred_day));
     n.put("Work", Nbt::Long(v.work_day));
+    n.put("Moved", Nbt::Long(v.moved_day));
+    if v.bandit {
+        n.put("Bandit", Nbt::Byte(1));
+    }
     if v.origin_uuid != (0, 0) {
         n.put("OriginMost", Nbt::Long(v.origin_uuid.0));
         n.put("OriginLeast", Nbt::Long(v.origin_uuid.1));
@@ -163,6 +167,15 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
         c.put("Tier", Nbt::Byte(g.armour_tier as i8));
         c.put("Wpn", Nbt::Byte(g.weapon_tier as i8));
         c.put("Loot", str_list(&g.loot));
+        c.put("Rank", Nbt::Byte(g.rank as i8));
+        c.put("Merit", Nbt::Int(g.merit as i32));
+        c.put("Form", Nbt::ByteArray(g.form.to_vec()));
+        c.put("Patrol", Nbt::Byte(g.patrol as i8));
+        c.put("Garrison", Nbt::Byte(g.garrison as i8));
+        c.put("Hired", Nbt::Long(g.hired));
+        if let Some(b) = g.billet {
+            c.put("Billet", Nbt::IntArray(b.to_vec()));
+        }
         n.put("Guard", Nbt::Compound(c));
     }
     n
@@ -195,6 +208,8 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.meal_points = gi(n, "MealPts").unwrap_or(0);
     v.bred_day = gl(n, "Bred").unwrap_or(-1);
     v.work_day = gl(n, "Work").unwrap_or(-1);
+    v.moved_day = gl(n, "Moved").unwrap_or(-1);
+    v.bandit = gi(n, "Bandit").unwrap_or(0) != 0;
     v.origin_uuid = (gl(n, "OriginMost").unwrap_or(0), gl(n, "OriginLeast").unwrap_or(0));
     if let Some(l) = n.get_list("Offers") {
         for e in &l.elements {
@@ -216,6 +231,16 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
             armour_tier: gi(c, "Tier").unwrap_or(0),
             weapon_tier: gi(c, "Wpn").unwrap_or(0),
             loot: read_strs(c, "Loot"),
+            rank: gi(c, "Rank").unwrap_or(0).clamp(0, 3) as u8,
+            merit: gi(c, "Merit").unwrap_or(0).clamp(0, u16::MAX as i32) as u16,
+            form: match c.get("Form") {
+                Some(Nbt::ByteArray(a)) if a.len() == 3 => [a[0], a[1], a[2]],
+                _ => [0; 3],
+            },
+            patrol: gi(c, "Patrol").unwrap_or(0).clamp(0, 255) as u8,
+            garrison: gi(c, "Garrison").unwrap_or(0) != 0,
+            hired: gl(c, "Hired").unwrap_or(0),
+            billet: ga(c, "Billet"),
         });
     }
     Some(v)
@@ -263,6 +288,40 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
         c.put("Radius", Nbt::Int(v.radius));
         c.put("Adults", Nbt::Int(v.adults));
         c.put("Guards", Nbt::Int(v.guards));
+        let mut pl = NbtList::new();
+        for p in &v.patrols {
+            let mut pc = NbtCompound::new();
+            pc.put("Id", Nbt::Byte(p.id as i8));
+            put_str(&mut pc, "Name", &p.name);
+            pc.put("Pin", Nbt::Byte(p.pin));
+            pc.put("Sector", Nbt::Byte(p.sector));
+            if let Some((m, l)) = p.cleric {
+                pc.put("ClericMost", Nbt::Long(m));
+                pc.put("ClericLeast", Nbt::Long(l));
+            }
+            pl.add(Nbt::Compound(pc));
+        }
+        c.put("Patrols", Nbt::List(pl));
+        c.put("Coverage", Nbt::Byte(v.coverage as i8));
+        c.put("Tier", Nbt::Byte(v.tier as i8));
+        c.put("TierLow", Nbt::Byte(v.tier_low as i8));
+        c.put("HStreak", Nbt::Byte(v.h_streak as i8));
+        c.put("LastFeast", Nbt::Long(v.last_feast));
+        c.put("LastFestival", Nbt::Long(v.last_festival));
+        c.put("FeastUntil", Nbt::Long(v.feast_until));
+        c.put("ExtraRare", Nbt::Byte(v.extra_rare as i8));
+        c.put("RankChanged", Nbt::Byte(v.rank_changed as i8));
+        c.put("FuneralDue", Nbt::Byte(v.funeral_due as i8));
+        c.put("Hostile", Nbt::Byte(v.hostile as i8));
+        c.put("BanditGuards", Nbt::Int(v.bandit_guards));
+        if let Some(l) = &v.vault {
+            c.put("Vault", pos_arr(l));
+        }
+        let mut bl = NbtList::new();
+        for b in &v.bell_chests {
+            bl.add(pos_arr(b));
+        }
+        c.put("BellChests", Nbt::List(bl));
         list.add(Nbt::Compound(c));
     }
     root.put("Villages", Nbt::List(list));
@@ -313,6 +372,44 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             v.radius = gi(c, "Radius").unwrap_or(0);
             v.adults = gi(c, "Adults").unwrap_or(0);
             v.guards = gi(c, "Guards").unwrap_or(0);
+            if let Some(pl) = c.get_list("Patrols") {
+                for e in &pl.elements {
+                    let Nbt::Compound(pc) = e else { continue };
+                    let cleric = match (gl(pc, "ClericMost"), gl(pc, "ClericLeast")) {
+                        (Some(m), Some(l)) => Some((m, l)),
+                        _ => None,
+                    };
+                    v.patrols.push(Patrol {
+                        id: gi(pc, "Id").unwrap_or(0).clamp(0, 255) as u8,
+                        name: gs(pc, "Name").unwrap_or_default(),
+                        pin: gi(pc, "Pin").unwrap_or(-1).clamp(-1, 127) as i8,
+                        sector: gi(pc, "Sector").unwrap_or(-1).clamp(-1, 127) as i8,
+                        cleric,
+                    });
+                }
+            }
+            v.coverage = gi(c, "Coverage").unwrap_or(0).clamp(0, 100) as u8;
+            v.tier = gi(c, "Tier").unwrap_or(0).clamp(0, 3) as u8;
+            v.tier_low = gi(c, "TierLow").unwrap_or(0).clamp(0, 255) as u8;
+            v.h_streak = gi(c, "HStreak").unwrap_or(0).clamp(0, 255) as u8;
+            v.last_feast = gl(c, "LastFeast").unwrap_or(0);
+            v.last_festival = gl(c, "LastFestival").unwrap_or(0);
+            v.feast_until = gl(c, "FeastUntil").unwrap_or(0);
+            v.extra_rare = gi(c, "ExtraRare").unwrap_or(0) != 0;
+            v.rank_changed = gi(c, "RankChanged").unwrap_or(0) != 0;
+            v.funeral_due = gi(c, "FuneralDue").unwrap_or(0) != 0;
+            v.hostile = gi(c, "Hostile").unwrap_or(0) != 0;
+            v.bandit_guards = gi(c, "BanditGuards").unwrap_or(0);
+            v.vault = ga(c, "Vault").map(|a| BlockPos { x: a[0], y: a[1], z: a[2] });
+            if let Some(bl) = c.get_list("BellChests") {
+                for e in &bl.elements {
+                    if let Nbt::IntArray(a) = e {
+                        if a.len() == 3 {
+                            v.bell_chests.push(BlockPos { x: a[0], y: a[1], z: a[2] });
+                        }
+                    }
+                }
+            }
             villages.push(v);
         }
     }
@@ -348,7 +445,9 @@ mod tests {
         v.eval_day = 12;
         v.origin_uuid = (-5, 9);
         v.offers.push(VoxOffer { a: ItemStack::new(388, 3, 0), b: None, r: ItemStack::new(265, 2, 0), uses: 1, max: 4, tier: 2 });
-        v.guard = Some(VoxGuardState { morale: 50, armour_tier: 1, weapon_tier: 2, loot: vec!["bone".into()] });
+        v.guard = Some(VoxGuardState { morale: 50, armour_tier: 1, weapon_tier: 2, loot: vec!["bone".into()], rank: 2, merit: 300, form: [1, 0, 4], patrol: 2, garrison: true, hired: 9, billet: Some([5, 64, 6]) });
+        v.bandit = true;
+        v.moved_day = 11;
         let back = vox_from_nbt(&vox_to_nbt(&v)).expect("reads");
         assert_eq!((back.prof, back.level, back.family, back.locked), (Prof::Armorer, 3, 3, true));
         assert_eq!((back.job, back.bed, back.bell), (v.job, v.bed, v.bell));
@@ -357,6 +456,8 @@ mod tests {
         assert_eq!(back.offers.len(), 1);
         assert_eq!(back.offers[0].r.id, 265);
         assert_eq!(back.guard.as_ref().map(|g| g.loot.len()), Some(1));
+        assert_eq!(back.guard, v.guard);
+        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, 2));
         assert!((back.progress - 1.5).abs() < 1e-6);
     }
 
@@ -366,7 +467,7 @@ mod tests {
         n.put("V", Nbt::Byte(99));
         assert!(vox_from_nbt(&n).is_none());
         let mut root = villages_to_nbt(&[], &[]);
-        root.put("V", Nbt::Int(2));
+        root.put("V", Nbt::Int(VERSION + 1));
         assert!(villages_from_nbt(&root).is_none());
     }
 
@@ -384,11 +485,52 @@ mod tests {
             ledger: Some(BlockPos { x: 3, y: 70, z: 5 }),
             center: (10, 64, 10),
             radius: 20,
+            patrols: vec![Patrol { id: 1, name: "I Century".into(), pin: 2, sector: -1, cleric: Some((7, 8)) }, Patrol { id: 2, name: "II Century".into(), pin: -1, sector: 3, cleric: None }],
+            coverage: 75,
+            tier: 2,
+            tier_low: 1,
+            h_streak: 2,
+            last_feast: 40,
+            last_festival: 33,
+            feast_until: 99_000,
+            extra_rare: true,
+            rank_changed: true,
+            funeral_due: true,
+            hostile: true,
+            bandit_guards: 4,
+            vault: Some(BlockPos { x: 1, y: 64, z: 2 }),
+            bell_chests: vec![BlockPos { x: 3, y: 64, z: 3 }, BlockPos { x: 4, y: 64, z: 4 }],
             ..Default::default()
         };
         let k = Kingdom { id: 2, name: "Realm".into(), kings: vec!["Ann".into()] };
         let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k))).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
+    }
+
+    #[test]
+    fn a_v1_file_loads_with_the_alpha_2_defaults() {
+        // a V1 villager (no rank, no activity fields) and a V1 villages file: every new field reads its default
+        let mut n = vox_to_nbt(&VoxVillager::fresh(1));
+        n.put("V", Nbt::Byte(1));
+        let mut g = NbtCompound::new();
+        g.put("Mor", Nbt::Byte(40));
+        n.put("Guard", Nbt::Compound(g));
+        let v = vox_from_nbt(&n).expect("a V1 villager loads");
+        let g = v.guard.expect("guard");
+        assert_eq!((g.morale, g.rank, g.merit, g.form, g.patrol, g.garrison, g.billet), (40, 0, 0, [0; 3], 0, false, None));
+        assert_eq!((v.moved_day, v.bandit, v.activity), (-1, false, 0));
+        let mut root = NbtCompound::new();
+        root.put("V", Nbt::Int(1));
+        let mut l = NbtList::new();
+        let mut c = NbtCompound::new();
+        c.put("Id", Nbt::Int(3));
+        c.put("H", Nbt::Byte(61));
+        l.add(Nbt::Compound(c));
+        root.put("Villages", Nbt::List(l));
+        let (vs, _) = villages_from_nbt(&root).expect("a V1 file loads");
+        assert_eq!(vs.len(), 1);
+        let v = &vs[0];
+        assert_eq!((v.id, v.happiness, v.tier, v.coverage, v.hostile, v.vault, v.patrols.len(), v.bell_chests.len()), (3, 61, 0, 0, false, None, 0, 0));
     }
 }

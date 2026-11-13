@@ -1077,6 +1077,26 @@ pub static SETTINGS: &[Setting] = &[
         .needs("villager_overhaul")
         .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
         .at(U::Gameplay, "Villagers"),
+    tog("vox_patrols", Villagers, "Guard Patrols", "on", NextWorld)
+        .integrated("vox-patrols")
+        .needs("vox_guards")
+        .hint("Guards form patrol groups under a Centurion and an Optio, march out at dusk and keep monsters away from the walls.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_cleric_magic", Villagers, "Cleric Magic", "on", NextWorld)
+        .integrated("vox-cleric-magic")
+        .needs("villager_overhaul")
+        .hint("Clerics splash slowness, weakness and regeneration in the village by day; high-level clerics support a patrol at night.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
+        .integrated("vox-village-life")
+        .needs("villager_overhaul")
+        .hint("Funerals, feasts and festivals, village tiers, a food chest at the bell, kept animal pens, moving house, clothing and nitwit leisure.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_hostile", Villagers, "Hostile Villages", "on", NextWorld)
+        .integrated("vox-hostile-villages")
+        .needs("villager_overhaul")
+        .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
+        .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
