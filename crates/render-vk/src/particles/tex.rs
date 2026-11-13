@@ -74,7 +74,7 @@ impl HostBuffer {
                 failed = true;
                 break;
             };
-            for (d, w) in dst.chunks_exact_mut(4).zip(words) {
+            for (d, w) in dst.as_chunks_mut::<4>().0.iter_mut().zip(words) {
                 d.copy_from_slice(&w.to_le_bytes());
             }
             first = Some(first.map_or(offset, |f| f.min(offset)));
