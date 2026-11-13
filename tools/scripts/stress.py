@@ -408,7 +408,7 @@ def ensure_world(name):
     shutil.copy2(lvl, wdir / "level.dat")
     bx, bz = cb.spawn()
     if abs(meta["spawn"][0] - bx) > 2 or abs(meta["spawn"][2] - bz) > 2:
-        print(f"[stress] warning: the {name} world's spawn {meta['spawn']} is not the bench world's ({bx}, {bz})", flush=True)
+        print(f"[stress] note: the {name} world's spawn {meta['spawn']} differs from the bench world's ({bx}, {bz}); the cameras use the probe's", flush=True)
     meta["recipe"] = recipe
     meta_p.write_text(json.dumps(meta), encoding="utf-8")
     return wdir, meta
