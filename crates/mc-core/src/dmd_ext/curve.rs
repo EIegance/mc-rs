@@ -51,6 +51,8 @@ pub struct Unlocks {
     pub arrow_speed: f64,
     /// The explosion power a creeper adds at this level (0 at and below the unlock level, capped by `blast.max-bonus`).
     pub blast_bonus: f64,
+    /// The smarter pursuit (approach point, hold, cadence, memory) applies.
+    pub ai: bool,
 }
 
 impl Unlocks {
@@ -72,6 +74,7 @@ impl Unlocks {
             aim: unlocked(cfg.aim_enabled, cfg.aim_unlock_level),
             aim_inaccuracy_scale: if unlocked(cfg.aim_enabled, cfg.aim_unlock_level) { 1.0 - bonus(&cfg.aim_inaccuracy_curve(), l) } else { 1.0 },
             arrow_speed: if cfg.arrow_speed_enabled { 1.0 + bonus(&cfg.arrow_speed_curve(), l) } else { 1.0 },
+            ai: unlocked(cfg.ai_enabled, cfg.ai_unlock_level),
             blast_bonus: if cfg.blast_enabled && l > cfg.blast_unlock_level {
                 (cfg.blast_power_per_level * (l - cfg.blast_unlock_level) as f64).min(cfg.blast_max_bonus)
             } else {

@@ -3583,11 +3583,19 @@ impl World {
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     let (pause, s) = (*pause_when_idle, *speed);
                     let hunt_gate = if ax.hunter { self.hunt_gate(e, l, &ax.hunt_cd, t) } else { super::deep_hunt::HuntGate::Vanilla };
+                    let dmd_ai = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) };
                     if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
                         // DEEP-HUNT: the target is far or out of sight: re-plan on the cadence, no Random draw
                         if hunt_gate == super::deep_hunt::HuntGate::Replan {
                             self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
                         }
+                    } else if let Some(cfg) = dmd_ai {
+                        // DMD-AI: pursue on the cadence to the approach point (or where the target was last seen), then wait there facing it
+                        let sees = self.mob_can_see_cached(e, l, t);
+                        let safe_fall = ax.safe_fall;
+                        let st = ax.dmd.as_mut().expect("the setting came from the state");
+                        let aim = Self::dmd_aim_point(st, sees, (tx, min_y, tz));
+                        self.dmd_pursue_nav(e, l, nav, st, cfg, aim, s, safe_fall);
                     } else if pause || self.mob_can_see_cached(e, l, t) {
                         *update_countdown -= 1;
                         if *update_countdown <= 0 {
@@ -3650,6 +3658,13 @@ impl World {
                     }
                     if !(d > range_sq) && *seen_target_ticks >= 20 {
                         nav.path = None;
+                    } else if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
+                        // DMD-AI: on the cadence, to the approach point (or where the target was last seen), not a search every tick
+                        let s = *speed;
+                        let safe_fall = ax.safe_fall;
+                        let st = ax.dmd.as_mut().expect("the setting came from the state");
+                        let aim = Self::dmd_aim_point(st, sees, (tx, min_y, tz));
+                        self.dmd_pursue_nav(e, l, nav, st, cfg, aim, s, safe_fall);
                     } else {
                         let s = *speed;
                         // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping
@@ -4102,6 +4117,18 @@ impl World {
                 if ax.hunter && self.hunt_gate(e, l, &ax.hunt_cd, t) == super::deep_hunt::HuntGate::Hold {
                     return false;
                 }
+                // DMD-AI: the search ends at the approach point; no way at all is no reason not to go (the goal then waits facing the target)
+                if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
+                    let aim = match ax.dmd.as_ref() {
+                        Some(st) if !self.mob_can_see_cached(e, l, t) => Self::dmd_aim_unseen(st, (tx, min_y, tz)),
+                        _ => (tx, min_y, tz),
+                    };
+                    let range = l.follow_range() as f32;
+                    self.dmd_search_on(cfg, range);
+                    *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
+                    self.dmd_search_off();
+                    return true;
+                }
                 *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
                 path.is_some()
             }
@@ -4178,7 +4205,8 @@ impl World {
                     let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
                     ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz))
                 } else {
-                    !nav.is_done()
+                    // (DMD-AI: a mob waiting at the approach point goes on while it has the target)
+                    !nav.is_done() || (!ax.hunter && self.dmd_ai_cfg(ax.dmd.as_ref()).is_some())
                 }
             }
             // ProjectileAttackGoal.shouldContinue: canStart() (taking a new attack target) or the navigation runs on
@@ -4336,9 +4364,11 @@ impl World {
                 *break_progress = 0;
             }
             Goal::MeleeAttack { speed, update_countdown, path, .. } => {
-                let p = path.clone().expect("started with a path");
-                let s = *speed;
-                self.nav_move_along(e, l, nav, p, s);
+                // (no path: DMD-AI starts the goal to wait at the approach point)
+                if let Some(p) = path.clone() {
+                    let s = *speed;
+                    self.nav_move_along(e, l, nav, p, s);
+                }
                 *update_countdown = 0;
             }
             Goal::ProjectileAttack { .. } => {}

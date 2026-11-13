@@ -41,6 +41,7 @@ const L: &str = "Creeper";
 const A: &str = "Skeleton aim";
 const AS: &str = "Skeleton arrow speed";
 const B: &str = "Skeleton burst";
+const AI: &str = "Pathing";
 const X: &str = L;
 
 /// Every key of the file in file order.
@@ -481,6 +482,57 @@ pub const KEYS: &[KeyDoc] = &[
         "1.0",
         &["Damage of the follow-up arrows as a multiple of a normal shot's.", "Factor, 0 to 10."],
     ),
+    kd(
+        AI,
+        "ai.enabled",
+        "true",
+        &[
+            "A mob that cannot reach a player walks to the closest spot beside them and waits there, facing them.",
+            "true or false. Off = vanilla pursuit.",
+        ],
+    ),
+    kd(
+        AI,
+        "ai.unlock-level",
+        "0",
+        &["The level from which the smarter pursuit applies (0 = every player).", "Experience levels, 0 to 10000."],
+    ),
+    kd(
+        AI,
+        "ai.node-budget-factor",
+        "16",
+        &[
+            "How hard a mob searches for a way to a player: path nodes per block of follow range (0 = no limit).",
+            "Nodes per block, 0 to 1000. 0 = no limit.",
+        ],
+    ),
+    kd(
+        AI,
+        "ai.approach-sight-checks",
+        "8",
+        &[
+            "With no way to the player, how many candidate spots are checked for a clear line to them.",
+            "Spots, 0 to 64. 0 = always the nearest spot.",
+        ],
+    ),
+    kd(
+        AI,
+        "ai.hold-repath-ticks",
+        "20",
+        &[
+            "How often, in ticks, a waiting mob looks for a way again (only when it or the player moved).",
+            "Ticks, 1 to 1000000.",
+        ],
+    ),
+    kd(
+        AI,
+        "ai.memory-ticks",
+        "100",
+        &[
+            "How long, in ticks, a mob keeps a player it lost sight of; vanilla gives up after 60.",
+            "Ticks, 60 to 1000000.",
+        ],
+    ),
 ];
 
 /// Every number and switch of the extension. `Default` is the table of design section 7.
@@ -549,6 +601,12 @@ pub struct DmdConfig {
     pub blast_unlock_level: i32,
     pub blast_power_per_level: f64,
     pub blast_max_bonus: f64,
+    pub ai_enabled: bool,
+    pub ai_unlock_level: i32,
+    pub ai_node_budget_factor: i32,
+    pub ai_approach_sight_checks: i32,
+    pub ai_hold_repath_ticks: i32,
+    pub ai_memory_ticks: i32,
 }
 
 impl Default for DmdConfig {
@@ -615,6 +673,12 @@ impl Default for DmdConfig {
             blast_unlock_level: 30,
             blast_power_per_level: 0.02,
             blast_max_bonus: 1.0,
+            ai_enabled: true,
+            ai_unlock_level: 0,
+            ai_node_budget_factor: 16,
+            ai_approach_sight_checks: 8,
+            ai_hold_repath_ticks: 20,
+            ai_memory_ticks: 100,
         }
     }
 }
@@ -782,6 +846,12 @@ impl DmdConfig {
             "blast.unlock-level" => self.blast_unlock_level = lv(v)?,
             "blast.power-per-level" => self.blast_power_per_level = scale(v)?,
             "blast.max-bonus" => self.blast_max_bonus = parse_float(v, 0.0, 20.0)?,
+            "ai.enabled" => self.ai_enabled = parse_bool(v)?,
+            "ai.unlock-level" => self.ai_unlock_level = lv(v)?,
+            "ai.node-budget-factor" => self.ai_node_budget_factor = parse_int(v, 0, 1000)?,
+            "ai.approach-sight-checks" => self.ai_approach_sight_checks = parse_int(v, 0, 64)?,
+            "ai.hold-repath-ticks" => self.ai_hold_repath_ticks = ticks(v)?,
+            "ai.memory-ticks" => self.ai_memory_ticks = parse_int(v, 60, MAX_TICKS)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -852,6 +922,12 @@ impl DmdConfig {
             ("burst.extra-cooldown-ticks", self.burst_extra_cooldown_ticks.to_string()),
             ("burst.divergence-scale", fl(self.burst_divergence_scale)),
             ("burst.damage-scale", fl(self.burst_damage_scale)),
+            ("ai.enabled", flag(self.ai_enabled)),
+            ("ai.unlock-level", self.ai_unlock_level.to_string()),
+            ("ai.node-budget-factor", self.ai_node_budget_factor.to_string()),
+            ("ai.approach-sight-checks", self.ai_approach_sight_checks.to_string()),
+            ("ai.hold-repath-ticks", self.ai_hold_repath_ticks.to_string()),
+            ("ai.memory-ticks", self.ai_memory_ticks.to_string()),
         ];
         rows.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
@@ -1047,7 +1123,7 @@ mod tests {
     fn keys_table_matches_the_entries_and_the_defaults() {
         let d = DmdConfig::default();
         let entries = d.entries();
-        assert_eq!(KEYS.len(), 61);
+        assert_eq!(KEYS.len(), 67);
         assert_eq!(entries.len(), KEYS.len());
         for (doc, (k, v)) in KEYS.iter().zip(&entries) {
             assert_eq!(doc.key, k);

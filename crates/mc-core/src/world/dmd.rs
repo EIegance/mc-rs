@@ -43,6 +43,10 @@ pub fn dmd_apply(cfg: &DmdConfig, l: &mut LivingBase, st: &mut DmdMobState, leve
     if !st.parkour {
         st.reset_leap();
     }
+    st.ai = st.mob != 9 && u.is_some_and(|u| u.ai);
+    if !st.ai {
+        st.reset_pursuit();
+    }
     st.aim = st.mob == 1 && u.is_some_and(|u| u.aim);
     st.aim_scale = if st.aim { u.map_or(1.0, |u| u.aim_inaccuracy_scale) } else { 1.0 };
     if !st.aim {
@@ -313,6 +317,7 @@ impl World {
             st.reset_burst();
             st.reset_leap();
             st.reset_aim();
+            st.reset_pursuit();
         }
         st.applied = key;
         dmd_apply(&d.config, l, st, key.map(|k| k.1));

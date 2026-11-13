@@ -57,6 +57,7 @@ impl Dmd {
                 parkour_unlock_level: 10000,
                 lunge_unlock_level: 10000,
                 burst_unlock_level: 10000,
+                ai_unlock_level: 10000,
                 ..DmdConfig::default()
             }),
         }
