@@ -62,9 +62,18 @@ fn world_at(d: &std::path::Path) -> World {
     w
 }
 
+/// Empty chunks -1..=1 (spawning a mob or a player looks at the neighbours).
+fn around(w: &mut World) {
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+    }
+}
+
 /// Stone floor at y 60 over chunk (0, 0), the unknown blocks above it.
 fn floor(w: &mut World) {
-    w.insert_chunk(Chunk::empty(0, 0));
+    around(w);
     for x in 0..16 {
         for z in 0..16 {
             put(w, x, 60, z, 1, 0);
@@ -212,6 +221,7 @@ fn unknown_item_stacks_merge_and_click_without_panicking() {
 #[test]
 fn unknown_items_in_a_player_inventory_are_saved_back() {
     let mut w = World::new(true);
+    around(&mut w);
     let mut p = w.new_server_player("keeper", (8, 64, 8), 16, 0);
     p.inventory.items[9] = Some(unknown_stack(UI, 5, 2));
     p.inventory.items[0] = Some(unknown_stack(UI2, 64, 0));
