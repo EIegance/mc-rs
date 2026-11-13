@@ -31,14 +31,14 @@ fn sample_map() -> HashMap<String, String> {
     m
 }
 
-/// What the migration must write for the samples: every key, except the four the samples spell with the game's default (`stats_per_world=off`,
-/// `announce_achievements=off` and `entity_parallel=off`, which are not the launcher's default but are the game's, and `renderer=vulkan`, the default
-/// since VULKAN-DEFAULT: a default is not written).
+/// What the migration must write for the samples: every key, except the three the samples spell with the game's default (`announce_achievements=off`
+/// and `entity_parallel=off`, which are not the launcher's default but are the game's, and `renderer=vulkan`, the default
+/// since VULKAN-DEFAULT: a default is not written). `stats_per_world=off` is a chosen value now (the default is on) and stays.
 /// The files alone write `stats_survival_only=off` (not the game's default, which is on); a launcher json that lacks it gets the game's on,
 /// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["stats_per_world", "announce_achievements", "entity_parallel", "renderer"] {
+    for k in ["announce_achievements", "entity_parallel", "renderer"] {
         assert!(m.remove(k).is_some());
     }
     m
@@ -272,12 +272,13 @@ fn the_newest_value_wins_the_game_over_the_json_over_the_launcher_files() {
 
 #[test]
 fn what_the_launcher_passed_at_every_launch_with_its_own_default_stays() {
-    // a launcher.json that never named the three keys stands for the launcher's value (it passed it at each launch)
+    // a launcher.json that never named the two keys stands for the launcher's value (it passed it at each launch); stats_per_world is the game's
+    // default now, so nothing is written for it
     let json = serde_json::json!({ "username": "Steve" });
     let dir = tempfile::tempdir().unwrap();
     let perf = BuildFeatures { found: true, vulkan: false, perf_layer: true };
     let (store, _) = ExtStore::open(dir.path(), Some(&json), perf);
-    assert_eq!(store.get("stats_per_world"), Some("on"));
+    assert_eq!(store.get("stats_per_world"), None, "on is the one default now");
     assert_eq!(store.get("render_distance"), Some("12"));
     assert_eq!(store.get("occlusion_culling"), None, "on is the default of a build with the performance layer");
     // the same file for a build the launcher could not read keeps `occlusion_culling=on` (it is not the default of the faithful core)
