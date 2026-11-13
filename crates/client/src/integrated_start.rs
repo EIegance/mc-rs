@@ -304,7 +304,9 @@ impl App {
             let lan = crate::settings_store::with(|st| st.effective("voice_lan", &|name| std::env::var(name).ok())).is_some_and(|w| w == "on");
             s.enabled && lan
         };
+        let hardening = crate::ext_options::current().server_hardening;
         cfg.setup = Some(Box::new(move |net, _| {
+            net.hardening = hardening;
             net.voice_cfg = mc_server::voice_net::VoiceConfig { enabled: voice_lan, ..Default::default() };
             net.far_max = far_max;
             net.far_threads = 1;
@@ -649,6 +651,7 @@ mod server_rules_tests {
             ("mob_cap_deep_ambient", "mob-cap-deep-ambient", "15"),
             ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
             ("server_relight", "server-relight", "off"),
+            ("server_hardening", "server-hardening", "on"),
         ] {
             let row = mc_settings::setting(key).unwrap_or_else(|| panic!("{key} has no registry row"));
             assert_eq!(row.side, mc_settings::Side::Integrated { server_key }, "{key}");

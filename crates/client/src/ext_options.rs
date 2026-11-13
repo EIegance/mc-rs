@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 83] = [
+pub const KEYS: [&str; 84] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -92,6 +92,7 @@ pub const KEYS: [&str; 83] = [
     "dry_nether_end",
     "announce_sleep",
     "spectator_mode",
+    "server_hardening",
     "modern_commands",
     "world_gen",
     "content_packs",
@@ -226,6 +227,9 @@ pub struct ExtOptions {
     /// The single-player server has the `announceSleep` game rule (`announce-sleep`; default on): chat lines when a player gets into a bed.
     pub announce_sleep: bool,
     pub spectator_mode: bool,
+    /// The single-player server limits far move jumps, far block uses and book pages for what a LAN guest sends (`server-hardening`, ROBUST-HARDEN; default
+    /// on, off is vanilla).
+    pub server_hardening: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
     pub modern_commands: bool,
@@ -373,6 +377,7 @@ impl Default for ExtOptions {
             dry_nether_end: true,
             announce_sleep: true,
             spectator_mode: true,
+            server_hardening: true,
             modern_commands: true,
             enchanting_rework: false,
             illumination_enchant: true,
@@ -480,6 +485,7 @@ impl ExtOptions {
             "dry_nether_end" => on_off(self.dry_nether_end),
             "announce_sleep" => on_off(self.announce_sleep),
             "spectator_mode" => on_off(self.spectator_mode),
+            "server_hardening" => on_off(self.server_hardening),
             "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "illumination_enchant" => on_off(self.illumination_enchant),
@@ -581,6 +587,7 @@ impl ExtOptions {
             "dry_nether_end" => parse_bool(value).map(|v| self.dry_nether_end = v).is_some(),
             "announce_sleep" => parse_bool(value).map(|v| self.announce_sleep = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
+            "server_hardening" => parse_bool(value).map(|v| self.server_hardening = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "illumination_enchant" => parse_bool(value).map(|v| self.illumination_enchant = v).is_some(),
@@ -1124,6 +1131,7 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            server_hardening: false,
             modern_commands: false,
             enchanting_rework: true,
             illumination_enchant: false,
@@ -1446,6 +1454,7 @@ taau_sharpness=30");
             want.announce_sleep = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
+            want.server_hardening = true;
             want.modern_commands = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;

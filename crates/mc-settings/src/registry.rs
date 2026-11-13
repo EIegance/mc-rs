@@ -1099,6 +1099,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
+        .integrated("server-hardening")
+        .hint("Refuses far move jumps, block uses far away or in unloaded chunks, and books over 50 pages; off is vanilla 1.6.4.")
+        .at(U::World, "Rules"),
     tog("modern_commands", WorldRules, "Modern Commands", "on", NextWorld)
         .integrated("modern-commands")
         .hint("Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant.")
@@ -1419,6 +1423,14 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
+        .at(U::Server, "Server"),
+    slider("max-connections-per-ip", Server, "Connections per Address", 0, 100, 1, "", "32", Restart)
+        .dedicated()
+        .hint("The most connections one address may have open at once; 0 is no limit. Loopback (a local proxy) is never limited.")
+        .at(U::Server, "Server"),
+    slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
+        .dedicated()
+        .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)

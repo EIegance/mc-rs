@@ -315,6 +315,7 @@ fn main() {
         net.entity_net_smooth = s.entity_net_smooth;
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
+        net.hardening = s.server_hardening;
         net.modern_commands = s.modern_commands;
         net.content_packs = s.content_packs;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
@@ -331,6 +332,12 @@ fn main() {
         std::process::exit(1);
     });
     let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    // ROBUST-NET: `max-connections-per-ip` and `login-timeout` (0 = off)
+    {
+        let mut l = listener.borrow_mut();
+        l.max_connections_per_ip = s.max_connections_per_ip.max(0) as usize;
+        l.login_timeout = std::time::Duration::from_secs(s.login_timeout.max(0) as u64);
+    }
     // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)
     match host.server.net().start_voice(&bind_ip, port, &s.voice) {
         Ok(0) => {}
