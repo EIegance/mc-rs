@@ -1518,6 +1518,7 @@ impl Game {
                     window: renderer.window_chunks(),
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
+                    chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(|c| c.biomes.clone()),
                     atlas: &self.atlas,
                     colors: &self.colors,
                     fancy: self.fancy,

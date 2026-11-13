@@ -1,12 +1,12 @@
 //! LOD slice L3: the mesher. One section (and its six same-level neighbours) in, packed **8-byte quads** out (PLAN section 5).
 //!
-//! A quad is a w x h rectangle of voxel faces that share state, light and tint biome, found by a greedy merge per face direction and slice.
+//! A quad is a w x h rectangle of voxel faces that share state and light (LK-4: not the biome: the tint comes from the client's clipmap), found by a greedy merge per face direction and slice.
 //! Pure data (no GPU, no block registry): the renderer decodes the quad in its vertex shader, looks the block's texture up per (state, face) and
 //! tiles it once per block over the merged rectangle.
 //!
 //! ```text
 //! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], 29 reserved) | leaf depth - 1 30..32 (LK-3)
-//! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (0 for an untinted face)
+//! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0)
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
 //! along the face's first axis and `h` along its second ([`face_axes`]). Faces: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X (vanilla's order).
@@ -85,6 +85,47 @@ pub struct SectionMesh {
     pub solid: Vec<Quad>,
     /// Water faces (the blended pass).
     pub water: Vec<Quad>,
+    /// LK-4: the biome of the columns whose surface is in this section (see [`Surface`]); None when no column of it has its top here.
+    pub surface: Option<Box<Surface>>,
+}
+
+/// LK-4: the biome of every column of a section whose highest block lies in it (the column's top: a block with air above it, inside the section or in
+/// the section above, whose first layer is air or which is not there). The tint clipmap of the client reads it; the quads carry no biome any more.
+/// Column `z * 32 + x`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Surface {
+    pub biome: [u8; 1024],
+    /// Bit `z * 32 + x`: the column has its top here.
+    pub mask: [u32; 32],
+}
+
+impl Surface {
+    /// Whether column `(x, z)` has its top in the section.
+    #[inline]
+    pub fn has(&self, x: usize, z: usize) -> bool {
+        let i = z * SECTION_DIM + x;
+        self.mask[i >> 5] >> (i & 31) & 1 == 1
+    }
+}
+
+/// The surface map of `s` (None when no column has its top in it).
+pub fn surface_of(s: &Section, n: &Neighbors<'_>) -> Option<Box<Surface>> {
+    let up = n.sides[FACE_UP as usize];
+    let mut out = Box::new(Surface { biome: [0; 1024], mask: [0; 32] });
+    let mut any = false;
+    for z in 0..SECTION_DIM {
+        for x in 0..SECTION_DIM {
+            let Some(y) = (0..SECTION_DIM).rev().find(|&y| !voxel::is_air(s.get(x, y, z))) else { continue };
+            if y == SECTION_DIM - 1 && up.is_some_and(|u| !voxel::is_air(u.get(x, 0, z))) {
+                continue;
+            }
+            let i = z * SECTION_DIM + x;
+            out.biome[i] = voxel::biome(s.get(x, y, z));
+            out.mask[i >> 5] |= 1 << (i & 31);
+            any = true;
+        }
+    }
+    any.then_some(out)
 }
 
 impl SectionMesh {
@@ -233,6 +274,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
             }
         }
     }
+    out.surface = surface_of(s, n);
     out
 }
 
@@ -585,6 +627,43 @@ mod tests {
         assert_eq!(tops.len(), 2, "two biomes, two quads");
         assert!(tops.iter().any(|q| q.8 == 4) && tops.iter().any(|q| q.8 == 9));
         assert!(tinted.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 != FACE_UP).all(|q| q.8 == 0), "the sides stay untinted");
+    }
+
+    #[test]
+    fn the_surface_map_has_the_biome_of_each_column_that_has_its_top_in_the_section() {
+        // a stepped section: columns x < 16 have grass up to y 8 in biome 4, the others up to y 20 in biome 9; one column (0, 0) is empty
+        let s = section(|x, y, z| {
+            let top = if x < 16 { 8 } else { 20 };
+            if y < top && (x, z) != (0, 0) { voxel::pack(GRASS << 4, if x < 16 { 4 } else { 9 }, 0) } else { 0 }
+        });
+        let m = mesh(&s);
+        let surf = m.surface.expect("a surface");
+        assert!(!surf.has(0, 0), "an empty column has none");
+        assert!(surf.has(1, 0) && surf.has(31, 31));
+        assert_eq!((surf.biome[1], surf.biome[16], surf.biome[31 * 32 + 31]), (4, 9, 9));
+        assert_eq!(surf.mask.iter().map(|w| w.count_ones()).sum::<u32>(), 1023);
+        // a full column whose section above has a block at its bottom is not a top; the same with air above is
+        let full = section(|_, _, _| v(STONE));
+        let cover = section(|x, y, _| if y == 0 && x == 0 { v(STONE) } else { 0 });
+        let mut sides = [None; 6];
+        sides[FACE_UP as usize] = Some(&cover);
+        let under = mesh_section(&full, &Neighbors { sides }, &table(), &|_, _| false).surface.unwrap();
+        assert_eq!(under.mask.iter().map(|w| w.count_ones()).sum::<u32>(), 1024 - 32, "the 32 columns with x = 0 are covered");
+        assert!(!under.has(0, 5) && under.has(1, 5));
+        let open = mesh(&full).surface.unwrap();
+        assert!(open.has(0, 0), "no section above: the top is here");
+        assert!(mesh(&Section::empty(key(), Source::Real, 0)).surface.is_none());
+    }
+
+    #[test]
+    fn the_biome_is_out_of_the_quads_when_the_caller_says_the_face_is_not_tinted() {
+        // 16 columns of biome 4 beside 16 of biome 9, grass tops: one top quad when the biome is not in the key, two when it is
+        let s = section(|x, y, _| if y == 0 { voxel::pack(GRASS << 4, if x < 16 { 4 } else { 9 }, 0) } else { 0 });
+        let top_quads = |m: &SectionMesh| decoded(&m.solid).iter().filter(|q| q.5 == FACE_UP).count();
+        let out = mesh_section(&s, &Neighbors::default(), &table(), &|_, _| false);
+        let keyed = mesh_section(&s, &Neighbors::default(), &table(), &|st, f| (st >> 4) == GRASS && f == FACE_UP);
+        assert_eq!((top_quads(&out), top_quads(&keyed)), (1, 2));
+        assert!(out.quads() < keyed.quads());
     }
 
     #[test]

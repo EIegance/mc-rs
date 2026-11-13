@@ -51,6 +51,8 @@ mod lod_ring;
 mod lod_shots;
 #[cfg(feature = "vulkan")]
 mod lod_tables;
+#[cfg(feature = "vulkan")]
+mod lod_tint;
 mod mip_options;
 mod aa_options;
 mod rod_fix;
