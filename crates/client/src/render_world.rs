@@ -464,6 +464,30 @@ struct Slot {
     graph: crate::section_graph::Entry,
 }
 
+/// The last colour pass' translucent sort: the list it sorted (`pre`), the camera, the order it made (`post`), and the sort keys' buffer.
+#[derive(Default)]
+struct WSortCache {
+    cam: (f64, f64, f64),
+    pre: Vec<SectionDraw>,
+    post: Vec<SectionDraw>,
+    keyed: Vec<(f64, SectionDraw)>,
+}
+
+/// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
+/// the sort is stable). The keys are made once per section into `keyed` (a buffer kept from call to call); the result is the order that
+/// `draws.sort_by(|a, b| dist(b).total_cmp(&dist(a)))` gives.
+fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionDraw)>, cam: (f64, f64, f64)) {
+    let dist = |o: (i32, i32, i32)| {
+        let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    keyed.clear();
+    keyed.extend(draws.iter().map(|d| (dist(d.origin), *d)));
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    draws.clear();
+    draws.extend(keyed.iter().map(|&(_, d)| d));
+}
+
 /// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
 /// (`bring_sprites_up_to_date`) goes over these instead of every slot of the window with a read each. Every slot with both is in `list`
 /// once (`member`) while `valid`: `refresh_slot` adds a slot that has them, the catch-up drops (lazily) the ones that lost either. `valid`
@@ -720,6 +744,8 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// The translucent pass' sort keys (`render_pass`): the squared distance of each section, made once per section instead of twice per comparison.
+    wsort_cache: WSortCache,
     /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
     #[cfg(test)]
     ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
@@ -832,6 +858,7 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -1849,24 +1876,41 @@ impl WorldRenderer {
         // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
         // the depth-only pass after it).
         if sorted {
-            let dist = |o: (i32, i32, i32)| {
-                let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-            };
-            draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+            // (CLIENT-PERF-4: the colour pass sorts on keys made once, the same order as `sort_by` with the distance in the comparator; its depth-only
+            // twin, which follows in the same frame with the same list and camera, takes the order the colour pass made instead of sorting again)
+            crate::frame_log::span("t_wsort", || {
+                let cache = &mut self.wsort_cache;
+                if self.depth_only && cache.cam == cam && cache.pre == draws {
+                    draws.clear();
+                    draws.extend_from_slice(&cache.post);
+                } else {
+                    if !self.depth_only {
+                        cache.cam = cam;
+                        cache.pre.clear();
+                        cache.pre.extend_from_slice(&draws);
+                    }
+                    sort_far_to_near(&mut draws, &mut cache.keyed, cam);
+                    if !self.depth_only {
+                        cache.post.clear();
+                        cache.post.extend_from_slice(&draws);
+                    }
+                }
+            });
         }
         let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
         let leave_out = glass && self.depth_only;
         if !leave_out {
-            self.sink.draw_pass(&PassDraw {
-                layer: pass,
-                depth_only: self.depth_only,
-                view: self.view.as_ref(),
-                cam,
-                atlas: self.atlas,
-                sections: &draws,
-                no_depth_write: glass && !self.depth_only,
-                sorted,
+            crate::frame_log::span("t_sink", || {
+                self.sink.draw_pass(&PassDraw {
+                    layer: pass,
+                    depth_only: self.depth_only,
+                    view: self.view.as_ref(),
+                    cam,
+                    atlas: self.atlas,
+                    sections: &draws,
+                    no_depth_write: glass && !self.depth_only,
+                    sorted,
+                })
             });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
@@ -2055,7 +2099,7 @@ impl WorldRenderer {
         good
     }
 
-    /// RENDER-AUDIT: every third frame (every frame under `chunk_audit=full`, none under `off`) with a walk that holds, up to two sections the walk left out
+    /// RENDER-AUDIT: every sixteenth frame under `chunk_audit=light` (AUDIT-SAMPLE; every frame under `full`, none under `off`) with a walk that holds, up to two sections the walk left out
     /// (visible by the game's flag, with a drawn list, among the nearest) are tried with random segments from the eye to points of them that the frame
     /// can see, against the quads the walk's data was made from (`section_graph::audit_section`). A segment that reaches one unblocked means the graph
     /// hides what the screen shows: the graph is left out for [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section,
@@ -2072,7 +2116,7 @@ impl WorldRenderer {
         let frames = self.walk.audit.frames;
         let mut rng = if self.walk.audit.rng == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.walk.audit.rng };
         // the candidates: the sections the walk left out, one of five of those among the nearest (rotating), two at most
-        let rotate = (frames / 3) as usize % 5;
+        let rotate = (frames / if mode == crate::gfx_options::ChunkAudit::Light { crate::gfx_options::graph_audit_period() } else { 3 }) as usize % 5;
         let mut picked: Vec<(usize, (i32, i32, i32))> = Vec::new();
         let mut ghosts = 0usize;
         for &s in self.sorted.iter().take(1500) {
@@ -2694,6 +2738,38 @@ mod tests {
         assert_eq!(sort_jobs_for(5000.0), 8 * SORT_JOBS_PER_FRAME);
     }
 
+    /// CLIENT-PERF-4: the keyed sort of the translucent pass gives the order of `sort_by` with the distance in the comparator, ties included (stable).
+    #[test]
+    fn the_keyed_far_to_near_sort_is_the_comparator_sort() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % m
+        };
+        let mut keyed = Vec::new();
+        for n in [0usize, 1, 2, 7, 100, 1500] {
+            for case in 0..4 {
+                // (few distinct origins: many ties; the handle tells equal origins apart, so a wrong tie order shows)
+                let spread = if case == 0 { 3 } else { 40 };
+                let draws: Vec<SectionDraw> = (0..n)
+                    .map(|i| SectionDraw { handle: i as u32 + 1, origin: (next(spread) as i32 * 16 - 100, next(8) as i32 * 16, next(spread) as i32 * 16), lod: 0, ghost: next(2) == 0 })
+                    .collect();
+                let cam = (next(400) as f64 / 4.0 - 20.0, 70.5, next(400) as f64 / 4.0 - 20.0);
+                let dist = |o: (i32, i32, i32)| {
+                    let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                };
+                let mut want = draws.clone();
+                want.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+                let mut got = draws;
+                sort_far_to_near(&mut got, &mut keyed, cam);
+                assert_eq!(got, want, "n {n} case {case}");
+            }
+        }
+    }
+
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
     /// has the same shape without the cap: `2 N + 1` columns.
     #[test]
@@ -2784,6 +2860,7 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,

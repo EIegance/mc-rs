@@ -500,6 +500,8 @@ struct Inner {
     pending_since: Option<(u64, bool)>,
     /// The next table slot the audit's stepwise scan of the book looks at, and the sections it has looked at in the pass so far.
     audit_cursor: u32,
+    /// (`MC_VK_TERRAIN_LOG`: nanoseconds spent in `audit_frame` / in the id loop of `draw_pass_ids_in_frame`, since the start)
+    audit_ns: [u64; 2],
     audit_scanned: u32,
     /// Frames whose transfers failed since the start, and the last error (the passes draw what exists).
     transfer_failures: u64,
@@ -810,16 +812,19 @@ impl Terrain {
     /// layer draws nothing.
     pub fn draw_pass_ids_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, ids: impl IntoIterator<Item = u32>) {
         let mut g = self.lock();
+        let started = g.log.then(Instant::now);
         let mut handles = std::mem::take(&mut g.id_scratch);
         handles.clear();
         // (the audit: the game lists an id only for a section it holds a mesh of, so a listed id that draws nothing is a lost section; Off: no audit work)
-        let audited = !params.depth_only && audit::mode() != audit::Mode::Off;
+        let mode = audit::mode();
+        let audited = !params.depth_only && mode != audit::Mode::Off;
+        let sample = audit::Sample::new(mode, g.submitted);
         let mut listed = 0u64;
         let mut faults: Vec<(u32, audit::Fault)> = Vec::new();
         handles.extend(ids.into_iter().map(|id| {
             let raw = (id & !GHOST) as usize;
             let h = g.ids.get(raw).map_or(0, |h| h[params.layer]);
-            if audited && raw != 0 {
+            if audited && raw != 0 && sample.hits(raw as u32) {
                 listed += 1;
                 let key = (g.id_keys.len() > raw).then(|| g.id_keys[raw]);
                 if let Some(f) = audit::judge_handle(&g.book, key, h, params.layer) {
@@ -834,6 +839,9 @@ impl Terrain {
         }));
         if audited {
             g.audit_listed(params.layer, listed, &faults);
+        }
+        if let Some(t) = started {
+            g.audit_ns[1] += t.elapsed().as_nanos() as u64;
         }
         g.queue_pass(params, &handles);
         g.id_scratch = handles;
@@ -1231,6 +1239,7 @@ impl Inner {
             audit_quiet_until: 0,
             pending_since: None,
             audit_cursor: 0,
+            audit_ns: [0; 2],
             audit_scanned: 0,
             transfer_failures: 0,
             dev,
@@ -1796,12 +1805,17 @@ impl Inner {
     fn end_frame(&mut self) {
         if self.log && self.submitted.is_multiple_of(100) {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
+            eprintln!("[terrain-log] audit_frame {} ns a frame, id loop {} ns a frame", self.audit_ns[0] / self.submitted.max(1), self.audit_ns[1] / self.submitted.max(1));
             if let Some(o) = &self.occ {
                 eprintln!("[terrain-log] occlusion {:?} hidden {:.1} %", o.stats, o.stats.hidden_share() * 100.0);
             }
         }
         self.stats.total_draws += u64::from(self.stats.draws);
+        let t = self.log.then(Instant::now);
         self.audit_frame();
+        if let Some(t) = t {
+            self.audit_ns[0] += t.elapsed().as_nanos() as u64;
+        }
         self.ended_stats = self.stats();
         self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;

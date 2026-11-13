@@ -1168,8 +1168,20 @@ pub fn chunk_audit() -> ChunkAudit {
 pub fn graph_audit_due(mode: ChunkAudit, frame: u64) -> bool {
     match mode {
         ChunkAudit::Off => false,
-        ChunkAudit::Light => frame.is_multiple_of(3),
+        ChunkAudit::Light => frame.is_multiple_of(graph_audit_period()),
         ChunkAudit::Full => true,
+    }
+}
+
+/// CLIENT-PLAN-3 AUDIT-SAMPLE (user decision D1): the frames between two graph audits in Light, 16 (it was 3; `MC_AUDIT_SAMPLE=off` brings 3 back).
+/// The render thread's judge of the listed ids samples the same way (`render_vk::terrain::audit::SAMPLE_PERIOD`, 16 too; the client builds without
+/// the Vulkan crate, so the number is spelled here).
+pub fn graph_audit_period() -> u64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("MC_AUDIT_SAMPLE").map_or(true, |v| !matches!(v.trim(), "off" | "0"))) {
+        16
+    } else {
+        3
     }
 }
 
@@ -2589,10 +2601,10 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn the_graph_audit_looks_every_third_frame_in_light_every_frame_in_full_and_never_in_off() {
+    fn the_graph_audit_looks_every_sixteenth_frame_in_light_every_frame_in_full_and_never_in_off() {
         assert!((1..=30).all(|f| !graph_audit_due(ChunkAudit::Off, f)), "off: no graph audit");
-        let light: Vec<u64> = (1..=10).filter(|&f| graph_audit_due(ChunkAudit::Light, f)).collect();
-        assert_eq!(light, vec![3, 6, 9], "light: every third frame, as before");
+        let light: Vec<u64> = (1..=40).filter(|&f| graph_audit_due(ChunkAudit::Light, f)).collect();
+        assert_eq!(light, vec![16, 32], "light: every sixteenth frame (AUDIT-SAMPLE)");
         assert!((1..=30).all(|f| graph_audit_due(ChunkAudit::Full, f)), "full: every frame");
     }
 

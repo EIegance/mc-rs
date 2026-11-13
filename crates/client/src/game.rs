@@ -1797,9 +1797,9 @@ impl Game {
         let key = self.pass_key(ctx);
         let mesh = &self.mesh;
         let (since, changed) = mesh.visible_log();
-        self.renderer.prepare_visibility(mesh.visible_epoch(), since, changed, &|k| mesh.is_visible(k), &|x, z, y0, n| mesh.visible_mask(x, z, y0, n));
+        crate::frame_log::span("t_vis", || self.renderer.prepare_visibility(mesh.visible_epoch(), since, changed, &|k| mesh.is_visible(k), &|x, z, y0, n| mesh.visible_mask(x, z, y0, n)));
         self.mesh.clear_visible_log();
-        self.renderer.render_pass(cam, self.pos, key, pass, &|k| self.mesh.is_visible(k))
+        crate::frame_log::span("t_render", || self.renderer.render_pass(cam, self.pos, key, pass, &|k| self.mesh.is_visible(k)))
     }
 
     /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is

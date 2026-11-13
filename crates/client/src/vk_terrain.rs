@@ -136,7 +136,7 @@ impl TerrainSink for VkTerrainSink {
         };
         self.handles.clear();
         // (SOD-6: a ghost keeps its place for the order of the regions, `render_vk::terrain::GHOST`)
-        self.handles.extend(pass.sections.iter().flat_map(|s| (s.handle | if s.ghost { terrain::GHOST } else { 0 }).to_le_bytes()));
+        crate::frame_log::span("t_handles", || self.handles.extend(pass.sections.iter().flat_map(|s| (s.handle | if s.ghost { terrain::GHOST } else { 0 }).to_le_bytes())));
         let mut params = PassParams {
             layer: pass.layer,
             depth_only: pass.depth_only,
