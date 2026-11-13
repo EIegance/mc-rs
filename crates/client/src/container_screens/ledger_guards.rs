@@ -14,23 +14,22 @@ pub const RENAME: i32 = 33;
 /// The height of one guard row (two lines).
 pub const ROW_H: i32 = 20;
 
-const COMPASS8: [&str; 8] = ["North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west"];
-const COMPASS4: [&str; 4] = ["North", "East", "South", "West"];
+/// The 16 directions from east, turning towards south (the server counts a sector from +x towards +z): the eight compass points and the points between them.
+const WIND16: [&str; 16] = ["East", "ESE", "South-east", "SSE", "South", "SSW", "South-west", "WSW", "West", "WNW", "North-west", "NNW", "North", "NNE", "North-east", "ENE"];
 const GEAR: [&str; 4] = ["leather", "chain", "iron", "diamond"];
 
-/// How many sectors the village has: 8 when a patrol is on or pinned to one of the upper four, else 4.
-pub fn sector_count(patrols: &[ch::PatrolRow]) -> i8 {
-    if patrols.iter().any(|p| p.pin >= 4 || p.sector >= 4) {
-        8
-    } else {
-        4
-    }
+/// How many sectors the village has (the server sends it: 4, or 8 for a large village).
+pub fn sector_count(info: &GuardsInfo) -> i8 {
+    i8::try_from(info.sectors.clamp(1, 16)).unwrap_or(4)
 }
 
-/// The name of a sector ("North"), or "none".
+/// The name of a sector by the direction of its middle ("South-east"), or "none".
 pub fn sector_name(sector: i8, count: i8) -> &'static str {
-    let table: &[&str] = if count > 4 { &COMPASS8 } else { &COMPASS4 };
-    usize::try_from(sector).ok().and_then(|i| table.get(i)).copied().unwrap_or("none")
+    if sector < 0 || sector >= count || count < 1 {
+        return "none";
+    }
+    let turns = (f64::from(sector) + 0.5) / f64::from(count);
+    WIND16[(turns * 16.0).round() as usize % 16]
 }
 
 /// The line over the list: the tier, the coverage, the numbers.
@@ -103,7 +102,7 @@ pub fn edit_for(id: i32, village: i32, info: &GuardsInfo, selected: Option<i32>,
         MOVE => edit(ch::PATROL_MOVE, next_patrol(g, &info.patrols)?, -1, ""),
         PIN => {
             let p = info.patrols.iter().find(|p| p.id == g.patrol)?;
-            edit(ch::PATROL_PIN, p.id, next_pin(p.pin, sector_count(&info.patrols)), "")
+            edit(ch::PATROL_PIN, p.id, next_pin(p.pin, sector_count(info)), "")
         }
         GARRISON => {
             let on = garrison.insert(g.entity);
@@ -154,14 +153,16 @@ mod tests {
         assert_eq!(next_patrol(&guard(1, 1, 0), &ps), Some(1), "a guard in no patrol goes to the first");
         assert_eq!(next_patrol(&guard(1, 1, 0), &[]), None);
         assert_eq!([-1, 0, 2, 3].map(|p| next_pin(p, 4)), [0, 1, 3, -1]);
-        assert_eq!(sector_count(&ps), 4);
-        assert_eq!(sector_count(&[patrol(1, 6, -1)]), 8);
-        assert_eq!((sector_name(0, 4), sector_name(1, 4), sector_name(7, 8), sector_name(-1, 8)), ("North", "East", "North-west", "none"));
+        let info = |sectors| GuardsInfo { sectors, ..GuardsInfo::default() };
+        assert_eq!((sector_count(&info(4)), sector_count(&info(8)), sector_count(&info(0))), (4, 8, 1));
+        // sector 0 runs from east towards south: its middle is south-east of a 4-ring; the server counts the same way
+        assert_eq!((sector_name(0, 4), sector_name(1, 4), sector_name(2, 4), sector_name(3, 4)), ("South-east", "South-west", "North-west", "North-east"));
+        assert_eq!((sector_name(0, 8), sector_name(7, 8), sector_name(-1, 8), sector_name(8, 8)), ("ESE", "ENE", "none", "none"));
     }
 
     #[test]
     fn the_buttons_send_their_edits_only_for_a_selected_guard() {
-        let info = GuardsInfo { village: 1, coverage: 50, tier: 1, patrols: vec![patrol(1, -1, 0), patrol(2, -1, 1)], guards: vec![guard(5, 1, 1)] };
+        let info = GuardsInfo { village: 1, coverage: 50, tier: 1, sectors: 4, patrols: vec![patrol(1, -1, 0), patrol(2, -1, 1)], guards: vec![guard(5, 1, 1)] };
         let mut garrison = std::collections::HashSet::new();
         assert_eq!(edit_for(MOVE, 1, &info, None, "", &mut garrison), None);
         assert_eq!(edit_for(MOVE, 1, &info, Some(99), "", &mut garrison), None);
@@ -177,7 +178,7 @@ mod tests {
 
     #[test]
     fn the_header_counts() {
-        let info = GuardsInfo { village: 1, coverage: 75, tier: 2, patrols: vec![patrol(1, -1, 0)], guards: vec![guard(1, 1, 1), guard(2, 0, 1)] };
+        let info = GuardsInfo { village: 1, coverage: 75, tier: 2, sectors: 4, patrols: vec![patrol(1, -1, 0)], guards: vec![guard(1, 1, 1), guard(2, 0, 1)] };
         assert_eq!(header_line(&info), "Town - 2 guards, 1 patrol, 75 % covered");
     }
 }

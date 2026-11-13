@@ -94,6 +94,10 @@ impl World {
     /// reputation falls by 1 (3 for a baby) and a living villager shows its anger (entity event 13).
     pub(super) fn villager_set_attacker(&mut self, e: &EntityBase, l: &LivingBase, a: Attacker) {
         let Some(v) = l.village else { return };
+        // VOX: a bandit is no villager of the village: hitting it makes no aggressor and costs no reputation
+        if self.vox.as_ref().is_some_and(|x| x.snap.get(&e.network_id).is_some_and(|r| r.bandit)) {
+            return;
+        }
         self.village_add_or_update_attacker(v, a.id);
         if a.player {
             let delta = if l.baby { -3 } else { -1 };
@@ -108,8 +112,9 @@ impl World {
     /// `VillagerEntity.die(source)` (before `LivingEntity.die`): a player killer costs reputation 2, a monster stops the village
     /// mating, and so does a death without an attacker with a player within 16 blocks.
     pub(super) fn villager_die_hook(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<Attacker>) {
-        if self.vox.is_some() {
-            self.vox_villager_died(e, l);
+        if self.vox.is_some() && self.vox_villager_died(e, l) {
+            // VOX: a bandit's death costs no reputation (the village does not mourn it)
+            return;
         }
         let Some(v) = l.village else { return };
         match attacker {
@@ -334,6 +339,14 @@ impl World {
         }
         self.living_sound(e, "mob.irongolem.throw", 1.0f32, 1.0f32);
         hit
+    }
+
+    /// VOX: the melee hit of a guard or a bandit (a villager with a melee goal): its ATTACK_DAMAGE attribute (1 for a villager loaded
+    /// from a save without one) on the target, no enchantments, thorns or knockback.
+    pub(super) fn vox_villager_try_damage(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64) -> bool {
+        let amount = l.attack_damage_value().unwrap_or(1.0) as f32;
+        let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
+        self.mob_deal_damage(attacker, target, amount)
     }
 
     // ---- the golem's goals (routed from the villager goals)

@@ -33,13 +33,13 @@ impl World {
     /// `StructurePiece.spawnVillagers`' body for one villager: `setPositionAndAngles(x + 0.5, y, z + 0.5, 0, 0)` and
     /// `addEntity`. The block position is logged in [`World::spawned_villagers`] when its chunk is loaded (the oracle's
     /// `worldvillager` records).
-    pub fn village_spawn_villager(&mut self, x: i32, y: i32, z: i32, profession: i32) {
+    pub fn village_spawn_villager(&mut self, x: i32, y: i32, z: i32, profession: i32) -> Option<u64> {
         let (fx, fy, fz) = (x as f64 + 0.5, y as f64, z as f64 + 0.5);
         if self.is_chunk_loaded_at(floor_d(fx / 16.0), floor_d(fz / 16.0)) {
             self.spawned_villagers.push((x, y, z, profession));
         }
         if !self.populate_entities {
-            return;
+            return None;
         }
         let mut m = self.new_villager(profession, fx, fy, fz);
         Self::set_position_and_angles(&mut m.base, &mut m.living, fx, fy, fz, 0.0, 0.0);
@@ -51,7 +51,7 @@ impl World {
             }
             m.vil.vox = Some(crate::world::vox::share(v));
         }
-        self.add_entity(Entity::PathMob(m));
+        self.add_entity_id(Entity::PathMob(m))
     }
 
     /// The entity ids of a class whose box meets `b`, in `getEntitiesOfType` order.

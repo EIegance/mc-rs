@@ -159,6 +159,10 @@ impl World {
         }
         nav.path = None;
         super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
+        // (the march of a guard is kept against the schedule's writes: its goal clears it when it stops)
+        if ax.vil.vox.as_deref().is_some_and(|v| v.activity == crate::vox_ext::types::act::MARCH) {
+            super::show::set_event_activity(ax, crate::vox_ext::types::act::IDLE);
+        }
     }
 
     pub(in crate::world) fn vox_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {

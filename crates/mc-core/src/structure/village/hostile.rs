@@ -105,6 +105,20 @@ mod tests {
     }
 
     #[test]
+    fn a_start_read_back_from_a_save_knows_its_chunk_so_its_pieces_stay_hostile() {
+        // a hostile village saved with pieces that were not generated yet: `start` is in memory only, the start's chunk is in its NBT
+        let piece = VillagePiece::new(Kind::Start, 0, false, StructureBox::new(2, 64, 2, 7, 78, 7), 0);
+        let start = StructureStart { kind: StartKind::Village, chunk_x: 0, chunk_z: 0, pieces: vec![Piece::Village(piece)], bounds: StructureBox::infinite(), valid: Some(true) };
+        let back = StructureStart::from_nbt(&start.to_nbt(0, 0));
+        let Piece::Village(mut p) = back.pieces.into_iter().next().expect("a piece") else { panic!("a village piece") };
+        assert_eq!(p.start, Some((0, 0)));
+        let (world, _, _) = well(true, true);
+        assert!(p.vox_is_hostile(&world), "decided again from the seed and the start chunk");
+        // the start is never written (a vanilla village's NBT is untouched)
+        assert!(p.to_nbt().get("VoxStart").is_none());
+    }
+
+    #[test]
     fn the_well_draws_the_same_vanilla_random_numbers_hostile_or_not_or_without_the_overhaul() {
         let vanilla = well(false, false).2;
         assert_eq!(vanilla, well(true, false).2);

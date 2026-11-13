@@ -336,7 +336,7 @@ impl World {
         v.need_bits = met as i32;
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
-        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
+        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED);
         ax.vil.vox = Some(Arc::new(v));
     }
 

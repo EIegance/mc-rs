@@ -804,6 +804,15 @@ impl StructureStart {
                 pieces.push(Piece::from_nbt(pc));
             }
         }
+        // (VOX hostile villages: the pieces that have not been post-processed yet know their village's start chunk again, so a hostile village stays
+        // hostile across a save: `start` is in memory only and `create_start` sets it)
+        if kind == StartKind::Village {
+            for p in pieces.iter_mut() {
+                if let Piece::Village(v) = p {
+                    v.start = Some((nbt_int(c, "ChunkX"), nbt_int(c, "ChunkZ")));
+                }
+            }
+        }
         // readValidityNbt: only the village's start has one
         let valid = if kind == StartKind::Village { Some(nbt_bool(c, "Valid")) } else { None };
         StructureStart { kind, chunk_x: nbt_int(c, "ChunkX"), chunk_z: nbt_int(c, "ChunkZ"), pieces, bounds, valid }

@@ -39,7 +39,8 @@ pub fn guards_message(world: &World, vi: usize) -> Option<Message> {
             billeted: g.g.billet.is_some(),
         })
         .collect();
-    Some(Message::Guards { village: v.id, coverage: v.coverage, tier: v.tier, patrols, guards })
+    let sectors = mc_core::vox_ext::ranks::sector_count(&vox.cfg, v.radius.max(16)).clamp(1, 16) as u8;
+    Some(Message::Guards { village: v.id, coverage: v.coverage, tier: v.tier, sectors, patrols, guards })
 }
 
 impl Net {

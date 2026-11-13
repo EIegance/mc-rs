@@ -63,6 +63,11 @@ impl World {
                     self.vox_patrols_muster(&cfg, vi);
                 }
             }
+            if crossed(cfg.guard_patrol_end) {
+                if let Some(vox) = self.vox.as_mut() {
+                    vox.rt.clear_covered();
+                }
+            }
             if crossed(cfg.guard_patrol_start) {
                 for vi in 0..villages {
                     self.vox_patrols_dusk(&cfg, vi);
@@ -254,15 +259,23 @@ impl World {
             let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
             vox.snap.retain(|nid, _| alive.contains(nid));
             vox.chests.retain(|_, (d, _)| *d == day);
+            // the runtime caches of the packages: what has run out is dropped (a missing entry means the same as an expired one)
+            let now = self.time;
+            vox.rt.cleric_cd.retain(|_, t| *t > now);
+            vox.rt.alarm.retain(|_, (ends, again)| (*ends).max(*again) > now);
+            if vox.rt.titles.len() > 16 {
+                let drop = vox.rt.titles.len() - 16;
+                vox.rt.titles.drain(..drop);
+            }
             vox.last_pass_day = day;
         }
     }
 
     /// A villager died (the hook of `villager_die_hook`): its `Vox` waits for the zombie villager that may replace it, and the village mourns it (plan 1.11).
-    pub(in crate::world) fn vox_villager_died(&mut self, e: &EntityBase, l: &LivingBase) {
+    pub(in crate::world) fn vox_villager_died(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
         let (cfg, snap) = match self.vox.as_mut() {
             Some(v) => (v.cfg.clone(), v.snap.remove(&e.network_id)),
-            None => return,
+            None => return false,
         };
         let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
         let bandit = snap.as_ref().filter(|a| a.bandit).map(|a| a.guard.is_some());
@@ -272,11 +285,11 @@ impl World {
         // alpha 2 (E5): a bandit is not mourned; a bandit guard's death counts down to the conquest
         if let Some(guard) = bandit {
             self.vox_bandit_died(e, guard);
-            return;
+            return true;
         }
         let at = l.village.map_or((floor_d(e.x), floor_d(e.y), floor_d(e.z)), |a| self.villages.arena[a].center);
         if !cfg.parts.happiness {
-            return;
+            return false;
         }
         // a guard's death is the half entry of WP-A (3 days); the cap of open entries keeps a mourning from becoming permanent
         let guard = guard_dead;
@@ -285,6 +298,7 @@ impl World {
                 crate::vox_ext::happiness::add_mourning(&mut v.villages[i].mourning, self.time, e.uuid, guard, &cfg);
             }
         }
+        false
     }
 
     /// The zombie villager a killed villager became keeps its `Vox` (plan 1.12).

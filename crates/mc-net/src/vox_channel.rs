@@ -14,7 +14,7 @@
 //! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[invite_only u8][H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
 //! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: create or leave), 7 invite-only on (text `1`) or off (`0`), 8 leave (the sender stops being a member); the server checks the permission, then answers with a fresh VillageInfo |
 //! | C2S | 6 Inspect | `[entity i32]`: the Ledger UI asks for the Needs of one villager of its list (the server answers with a Needs message) |
-//! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
+//! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][sectors u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
 //! | C2S | 8 PatrolEdit | `[village i32][op u8][entity i32][patrol u8][sector i8][name str]`: op 0 move the guard `entity` to `patrol`, 1 pin `patrol` to `sector` (-1 unpin), 2 garrison on (`patrol` 1) or off (0) for the guard `entity`, 3 rename `patrol` to `name`; Kings only; the server answers with a fresh Guards |
 //! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest)][tier u8][name str]` |
 //!
@@ -276,7 +276,7 @@ pub enum Message {
     },
     VillageEdit { village: i32, op: u8, text: String },
     Inspect { entity: i32 },
-    Guards { village: i32, coverage: u8, tier: u8, patrols: Vec<PatrolRow>, guards: Vec<GuardRow> },
+    Guards { village: i32, coverage: u8, tier: u8, sectors: u8, patrols: Vec<PatrolRow>, guards: Vec<GuardRow> },
     PatrolEdit { village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: String },
     Title { kind: u8, tier: u8, name: String },
 }
@@ -421,13 +421,13 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(KIND_INSPECT);
             out.extend_from_slice(&entity.to_be_bytes());
         }
-        Message::Guards { village, coverage, tier, patrols, guards } => {
+        Message::Guards { village, coverage, tier, sectors, patrols, guards } => {
             if patrols.len() > MAX_PATROLS || guards.len() > MAX_GUARDS {
                 return Err(VoxError::Count);
             }
             out.push(KIND_GUARDS);
             out.extend_from_slice(&village.to_be_bytes());
-            out.extend_from_slice(&[*coverage, *tier, patrols.len() as u8]);
+            out.extend_from_slice(&[*coverage, *tier, *sectors, patrols.len() as u8]);
             for p in patrols {
                 out.push(p.id);
                 put_str(&mut out, &p.name)?;
@@ -634,7 +634,7 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
         KIND_INSPECT => Message::Inspect { entity: r.i32()? },
         KIND_GUARDS => {
             let village = r.i32()?;
-            let (coverage, tier) = (r.u8()?, r.u8()?);
+            let (coverage, tier, sectors) = (r.u8()?, r.u8()?, r.u8()?);
             let n = r.u8()? as usize;
             if n > MAX_PATROLS {
                 return Err(VoxError::Count);
@@ -656,7 +656,7 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
                 let merit = u16::from_be_bytes([r.u8()?, r.u8()?]);
                 guards.push(GuardRow { entity, rank, merit, form: r.u8()?, morale: r.u8()?, patrol: r.u8()?, level: r.u8()?, armour: r.u8()?, weapon: r.u8()?, billeted: r.u8()? != 0 });
             }
-            Message::Guards { village, coverage, tier, patrols, guards }
+            Message::Guards { village, coverage, tier, sectors, patrols, guards }
         }
         KIND_PATROL_EDIT => Message::PatrolEdit { village: r.i32()?, op: r.u8()?, entity: r.i32()?, patrol: r.u8()?, sector: r.u8()? as i8, name: r.string()? },
         KIND_TITLE => Message::Title { kind: r.u8()?, tier: r.u8()?, name: r.string()? },
@@ -819,6 +819,7 @@ mod tests {
             village: 7,
             coverage: 75,
             tier: 2,
+            sectors: 8,
             patrols: vec![PatrolRow { id: 1, name: "I Century".into(), pin: -1, sector: 3 }, PatrolRow { id: 2, name: "II Century".into(), pin: 2, sector: -1 }],
             guards: vec![GuardRow { entity: 41, rank: 3, merit: 300, form: 6, morale: 80, patrol: 1, level: 4, armour: 2, weapon: 2, billeted: true }, GuardRow { entity: 42, rank: 0, merit: 0, form: 0, morale: 30, patrol: 0, level: 1, armour: 0, weapon: 0, billeted: false }],
         };
@@ -828,7 +829,7 @@ mod tests {
             assert_eq!(decode(&encode(&m).expect("encodes")), Ok(m));
         }
         // limits and truncation are refused, never a panic
-        let too_many = Message::Guards { village: 1, coverage: 0, tier: 0, patrols: Vec::new(), guards: vec![GuardRow { entity: 1, rank: 0, merit: 0, form: 0, morale: 0, patrol: 0, level: 1, armour: 0, weapon: 0, billeted: false }; MAX_GUARDS + 1] };
+        let too_many = Message::Guards { village: 1, coverage: 0, tier: 0, sectors: 4, patrols: Vec::new(), guards: vec![GuardRow { entity: 1, rank: 0, merit: 0, form: 0, morale: 0, patrol: 0, level: 1, armour: 0, weapon: 0, billeted: false }; MAX_GUARDS + 1] };
         assert_eq!(encode(&too_many), Err(VoxError::Count));
         let bytes = encode(&Message::Title { kind: 1, tier: 0, name: "Vale".into() }).expect("encodes");
         assert_eq!(decode(&bytes[..bytes.len() - 1]), Err(VoxError::Length));

@@ -794,10 +794,10 @@ impl VillagePiece {
                 }
                 self.village_count += 1;
                 let profession = self.profession(i);
-                world.village_spawn_villager(wx, wy, wz, profession);
+                let spawned = world.village_spawn_villager(wx, wy, wz, profession);
                 // (VOX hostile village: the villager just spawned is a bandit; nothing without the overhaul)
                 if self.vox_is_hostile(world) {
-                    world.vox_hostile_spawned(wx, wy, wz);
+                    world.vox_hostile_spawned(wx, wy, wz, spawned);
                 }
             }
         }
