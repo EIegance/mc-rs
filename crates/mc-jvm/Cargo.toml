@@ -5,5 +5,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Pure-Rust fdlibm-style math for the deterministic worldgen math (det_math); pinned so every platform runs the same code.
+libm = "=0.2.16"
+
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }

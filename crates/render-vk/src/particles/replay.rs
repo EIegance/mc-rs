@@ -181,7 +181,7 @@ impl Dump {
         let mut runs = Vec::with_capacity(nr);
         for _ in 0..nr {
             let slot = u8::try_from(r.u32()?).ok().and_then(TextureSlot::from_index).ok_or("texture slot")?;
-            runs.push(Run { texture: slot, first: r.u32()?, count: r.u32()? });
+            runs.push(Run { texture: slot, first: r.u32()?, count: r.u32()?, blend: Default::default() });
         }
         let nt = r.u32()? as usize;
         let mut textures = Vec::with_capacity(nt);

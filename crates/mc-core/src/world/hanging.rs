@@ -158,7 +158,7 @@ impl World {
             HangingKind::ItemFrame { item, .. } => item.is_none(),
             HangingKind::Painting { .. } | HangingKind::CustomPainting { .. } => return,
         };
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if empty {
             if let Some(held) = p.inventory.items[sel].as_mut() {
                 let copy = held.clone();

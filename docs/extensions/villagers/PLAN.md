@@ -476,3 +476,9 @@ interaction; raids (backport, later).
 - Prices: non-members (strangers) pay **+50 %** on top of the size curve; a village with no Ledger treats everyone as a stranger. (Supersedes "same prices for everyone".)
 - A player can be a member of any number of villages. Villages can be grouped into one **Kingdom/Empire** (a name, its villages, its Kings); a village shows "Village name, Kingdom name". Alpha 1: data + Ledger UI to create/join a kingdom by name; alpha 2: kingdom-wide view.
 - Data: `VoxVillage { name, kingdom: Option<KingdomId>, kings: Vec<String>, members: Vec<String>, ledger: Option<BlockPos> }`, `Kingdom { id, name, kings: Vec<String> }` in mcrs_villages.dat (versioned).
+
+## 7. Workstations update (user, 2026-11-11; textures in .gib/Textures, see villager-design-answers.md round 13)
+- Butcher -> BUTCHER BLOCK (no smoker in the game; no player function). Armorer -> KILN (no blast furnace block): cauldron model, user top texture, filled with animated lava, light 13. Mason -> existing stonecutter. Librarian -> enchanting table (no lectern).
+- Barrel: a working container block (chest-like) with the user's open/close sounds. Cartography table: block now, function later.
+- Easel and lathe: new user textures; break faster with axes (wood material).
+- WP-B builds these blocks with the user's textures via the asset manifest `user` source (32x32 face maps decoded per *_Texture_map.txt; JSON models for barrel / fletching / cartography).

@@ -119,6 +119,17 @@ pub enum Rotation {
     Fixed,
 }
 
+/// Whether `id` can fill the columns under a structure: a block world generation can place (`mc_worldgen_config::is_generatable_block`; the ids
+/// 160 to 169 are no block, and the world refuses to place them), and one that makes sense as a solid fill (no block entity, no two-block block, no
+/// liquid, no piston part, no fire or portal).
+pub fn valid_foundation_block(id: i32) -> bool {
+    mc_worldgen_config::is_generatable_block(id)
+        && !matches!(
+            id,
+            8..=11 | 23 | 25 | 26 | 29 | 33 | 34 | 36 | 51 | 52 | 54 | 61 | 62 | 63 | 64 | 68 | 71 | 84 | 90 | 116 | 117 | 119 | 120 | 130 | 137 | 138 | 144 | 146 | 149 | 150 | 151 | 154 | 158
+        )
+}
+
 /// Terrain fit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -249,8 +260,8 @@ impl StructureDef {
         if self.title.chars().count() > 64 || self.title.chars().any(char::is_control) {
             return bad("the title is longer than 64 characters or has control characters".into());
         }
-        if !(1..=173).contains(&self.fit.foundation_block) {
-            return bad(format!("foundation block {} is not a block of this game (1 to 173)", self.fit.foundation_block));
+        if !valid_foundation_block(self.fit.foundation_block) {
+            return bad(format!("foundation block {} is not a block a foundation can be made of (1 to 159 and 170 to 173 are the blocks of this game; no block with a block entity, no two-block or liquid or piston block)", self.fit.foundation_block));
         }
         if !(0..=64).contains(&self.fit.sink) {
             return bad("sink must be 0 to 64".into());
@@ -409,6 +420,22 @@ pub fn name_from(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::pack::Meta;
+
+    #[test]
+    fn a_foundation_block_the_world_cannot_place_is_refused() {
+        let with = |id: i32| {
+            let mut d = StructureDef::default();
+            d.fit.foundation_block = id;
+            d.validate(None)
+        };
+        for ok in [1, 3, 4, 98, 159, 170, 173] {
+            with(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        // 160..=169 are no blocks (placing one panicked the server in population); a chest, a bed, water, a piston extension make no foundation
+        for bad in [0, -1, 160, 165, 169, 174, 255, 54, 26, 9, 36, 52] {
+            assert!(with(bad).unwrap_err().contains("foundation block"), "{bad}");
+        }
+    }
 
     #[test]
     fn a_default_def_round_trips_and_is_valid() {

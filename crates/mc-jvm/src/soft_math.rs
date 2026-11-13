@@ -3,6 +3,11 @@
 //! `Math.cos` there (`MacroAssembler::trigfunc`, see [`crate::java_math`]): the value the x87 unit computes at 64-bit mantissa
 //! precision, rounded to a double by `fstp qword`.
 //!
+//! The port runs this model on every host, x86_64 included: the x87 microcode is not host-independent (an Intel Xeon
+//! returns 1 ulp more than the AMD EPYC that recorded `javamath2.golden` on two of its inputs, pinned in
+//! `java_math::tests::the_x87_range_is_host_independent`). The model is the definition; [`hardware`] keeps the instructions
+//! for the measurement test only.
+//!
 //! aarch64 has no x87 unit, and no libm gives these bits, so the port computes the true sine / cosine in double-double
 //! arithmetic (about 106 bits; only IEEE `+ - * /`, no FMA, no libm: the same bits on every platform), rounds it to a 64-bit
 //! mantissa and then to a 53-bit one (double rounding, exactly like `fld`, `fsin`, `fstp`). The x87 microcode returns the
@@ -161,6 +166,53 @@ pub fn fcos(x: f64) -> f64 {
         return 1.0; // cos x = 1 - x^2/2 with x^2/2 < 2^-55: rounds to 1
     }
     finish(cos_dd(x))
+}
+
+/// The real x87 `fsin` / `fcos` of this CPU, for measuring the model against the hardware
+/// (`float_parity::the_x87_model_matches_the_hardware`). Never call them from game code: their bits depend on the CPU vendor.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod hardware {
+    use core::arch::asm;
+
+    /// `fsin` on the x87 stack at the process' precision control (Linux: extended, 64-bit mantissa), rounded to a
+    /// double by `fstp qword`.
+    pub fn fsin(x: f64) -> f64 {
+        let mut out = core::mem::MaybeUninit::<f64>::uninit();
+        // SAFETY: the pointers are to live locals; the x87 stack is empty on entry and left empty; `fstp qword` writes all 8 bytes.
+        unsafe {
+            asm!(
+                "fld qword ptr [{x}]",
+                "fsin",
+                "fstp qword ptr [{o}]",
+                x = in(reg) &x,
+                o = in(reg) out.as_mut_ptr(),
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+                options(nostack)
+            );
+            out.assume_init()
+        }
+    }
+
+    /// `fcos`, see [`fsin`].
+    pub fn fcos(x: f64) -> f64 {
+        let mut out = core::mem::MaybeUninit::<f64>::uninit();
+        // SAFETY: as in `fsin`.
+        unsafe {
+            asm!(
+                "fld qword ptr [{x}]",
+                "fcos",
+                "fstp qword ptr [{o}]",
+                x = in(reg) &x,
+                o = in(reg) out.as_mut_ptr(),
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+                options(nostack)
+            );
+            out.assume_init()
+        }
+    }
 }
 
 /// exp(t) for |t| <= 0.35 as a double-double (Taylor series, 24 terms).

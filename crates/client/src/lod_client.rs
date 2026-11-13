@@ -471,7 +471,8 @@ impl Drop for LodClient {
     /// Ends the workers on a thread of their own: the service waits for the job that runs and rebuilds the mips, which must not hold a frame.
     fn drop(&mut self) {
         if let Some(ingest) = self.ingest.take() {
-            let _ = std::thread::Builder::new().name("lod-close".into()).spawn(move || drop(ingest));
+            // (the root counts as closing at once: a quick rejoin of the same world waits for the end of this close; THREADS-AUDIT 6)
+            ingest.close_in_background();
         }
     }
 }

@@ -374,3 +374,110 @@ fn the_elevated_step_without_a_launcher_change_starts_no_helper_and_refuses_bad_
     let e = crate::elevated_update::elevated_inner(&inst2, &base2, Some(&key()), Some("mc-launcher.exe"), &mut |_, _| Err("no copy".into())).unwrap_err();
     assert!(e.contains("could not replace itself") && e.contains("no copy"), "{e}");
 }
+
+// ---- update audit 2026-11-11, finding 4: rollback ----
+
+/// An installed record `at` sequence 200, and a host serving an older signed manifest (sequence 100, the one an attacker replays).
+fn rollback_setup(d: &Path, host_version: &str, host_seq: u64, record_seq: u64) -> (PathBuf, Host) {
+    let inst = d.join("install");
+    for (p, data) in V2 {
+        put(&inst, p, data);
+    }
+    let mut rec = manifest("0.6.5", &V2, "");
+    rec.sequence = record_seq;
+    suite::write_installed(&inst, &signed(&SEED, &rec)).unwrap();
+    let mut old = manifest(host_version, &V1, "old build");
+    old.sequence = host_seq;
+    (inst, host_with(&d.join("host"), &old, &V1))
+}
+
+#[test]
+fn an_older_signed_manifest_is_not_an_update_and_is_not_installed() {
+    let d = tempfile::tempdir().unwrap();
+    let (inst, host) = rollback_setup(d.path(), "0.6.4", 100, 200);
+    let base = base_url(&host.base).unwrap();
+    for full in [false, true] {
+        let c = check(&inst, &base, Some(&key()), full).unwrap();
+        let Check::Older(a) = c else { panic!("an older build is not an update: {c:?}") };
+        assert!(a.downgrade && a.version == "0.6.4");
+    }
+    // even when the caller hands the older build to run_update as a plain update, the engine refuses it (the files stay)
+    let Check::Older(mut a) = check(&inst, &base, Some(&key()), true).unwrap() else { panic!() };
+    a.downgrade = false;
+    let e = run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+    assert!(e.contains("older than the installed"), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
+    assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.5");
+}
+
+#[test]
+fn an_older_build_installs_only_when_the_user_asked_for_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (inst, host) = rollback_setup(d.path(), "0.6.4", 100, 200);
+    let base = base_url(&host.base).unwrap();
+    let Check::Older(a) = check(&inst, &base, Some(&key()), true).unwrap() else { panic!() };
+    run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
+    assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.4");
+}
+
+#[test]
+fn the_same_build_and_newer_builds_still_update_and_repair_as_before() {
+    let d = tempfile::tempdir().unwrap();
+    // a newer sequence (also over a legacy record without one) is an update
+    let (inst, host) = rollback_setup(d.path(), "0.6.6", 300, 200);
+    let base = base_url(&host.base).unwrap();
+    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::Available(a) if !a.downgrade));
+    drop(host);
+    let d2 = tempfile::tempdir().unwrap();
+    let (inst2, host2) = rollback_setup(d2.path(), "0.6.6", 5, 0);
+    assert!(matches!(check(&inst2, &base_url(&host2.base).unwrap(), Some(&key()), false).unwrap(), Check::Available(_)), "sequenced beats legacy");
+    // the very same manifest as the record: up to date, and a damaged file is repaired (an equal manifest is not a downgrade)
+    let d3 = tempfile::tempdir().unwrap();
+    let inst3 = install_v1(d3.path(), true);
+    let host3 = host_with(&d3.path().join("host"), &manifest("0.6.1", &V1, ""), &V1);
+    let base3 = base_url(&host3.base).unwrap();
+    put(&inst3, "mc-client.exe", b"client v1 broken");
+    assert!(matches!(check(&inst3, &base3, Some(&key()), true).unwrap(), Check::Available(a) if a.changed == 1 && !a.downgrade));
+}
+
+#[test]
+fn a_replayed_legacy_manifest_without_a_sequence_is_older_than_a_sequenced_record() {
+    let d = tempfile::tempdir().unwrap();
+    let (inst, host) = rollback_setup(d.path(), "0.6.9", 0, 200);
+    assert!(matches!(check(&inst, &base_url(&host.base).unwrap(), Some(&key()), true).unwrap(), Check::Older(_)));
+}
+
+#[test]
+fn the_elevated_step_refuses_an_older_build_unless_it_was_requested() {
+    let d = tempfile::tempdir().unwrap();
+    let (inst, host) = rollback_setup(d.path(), "0.6.4", 100, 200);
+    let base = base_url(&host.base).unwrap();
+    let e = crate::elevated_update::elevated_inner(&inst, &base, Some(&key()), None, &mut |_, _| panic!("no helper")).unwrap_err();
+    assert!(e.contains("older"), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
+    let ok = crate::elevated_update::elevated_inner_with(&inst, &base, Some(&key()), None, &crate::elevated_update::Approved { allow_downgrade: true, manifest_sha256: None }, &mut |_, _| panic!("no helper"));
+    assert_eq!(ok, Ok(false));
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
+}
+
+#[test]
+fn the_elevated_step_installs_only_the_manifest_the_user_approved() {
+    use crate::elevated_update::{elevated_inner_with, Approved};
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m2 = manifest("0.6.2", &V2, "n");
+    let host = host_with(&d.path().join("host"), &m2, &V2);
+    let base = base_url(&host.base).unwrap();
+    // the user approved some other manifest (the host changed its build in between): nothing is touched
+    let wrong = Approved { allow_downgrade: false, manifest_sha256: Some("00".repeat(32)) };
+    let e = elevated_inner_with(&inst, &base, Some(&key()), None, &wrong, &mut |_, _| panic!("no helper")).unwrap_err();
+    assert!(e.contains("changed"), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
+    // the approval of exactly this manifest installs it
+    let Check::Available(a) = check(&inst, &base, Some(&key()), true).unwrap() else { panic!() };
+    let right = Approved::of(&a);
+    assert!(right.manifest_sha256.is_some() && !right.allow_downgrade);
+    assert_eq!(elevated_inner_with(&inst, &base, Some(&key()), None, &right, &mut |_, _| panic!("no helper")), Ok(false));
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
+}

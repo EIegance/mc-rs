@@ -6,6 +6,7 @@
 //!
 //! `GenConfig::default()` (= `GenConfig::vanilla(WorldGeneratorType::Default)`) holds exactly the constants the
 //! generator used before it was parametrised, so a generator built from it makes byte-identical chunks.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 pub use mc_worldgen_config::*;
 

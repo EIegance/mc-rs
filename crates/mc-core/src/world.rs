@@ -27,7 +27,9 @@ mod block_use;
 mod item_use;
 mod village_blocks;
 mod villagers;
+pub mod vox;
 mod trade;
+pub mod vox_view;
 mod tick;
 mod light_engine;
 mod relight_ext;
@@ -85,11 +87,13 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod vox_barrel;
 mod bp_dust;
 mod bp_observer;
 mod jukebox_auto;
 pub mod client_ticks;
 pub mod client_mobs;
+pub mod net_smooth;
 mod potions;
 mod brewing;
 mod mobs;
@@ -296,7 +300,7 @@ static PLACEABLE_MAP: [u64; 64] = id_bitmap(&PLACEABLE);
 /// The blocks `set_block_in_chunk` runs an `onRemoved` for when they are replaced (besides those with a block entity):
 /// every branch of the chain there. Any other old block takes no callback.
 static REMOVED_CALLBACK_MAP: [u64; 64] =
-    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143]);
+    id_bitmap(&[18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143, 203]);
 /// The blocks `set_block_in_chunk` runs an `onAdded` chain for (the arms of that chain; the block entity and the pumpkin
 /// follow it separately).
 static ADDED_CALLBACK_MAP: [u64; 64] = id_bitmap(&[
@@ -517,6 +521,9 @@ impl std::fmt::Debug for BlockBounds {
     }
 }
 
+/// A server player's body that went this tick: its entity id, place and size ([`World::player_finish_removal`]).
+pub type PendingPuffs = (u64, (f64, f64, f64), f32, f32);
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -564,6 +571,8 @@ pub struct World {
     /// false when `isMultiplayer`) and no block changes. The sounds and particles go to [`World::remote_sounds`] /
     /// [`World::remote_particles`] (the caller plays them) instead of the server's events.
     pub remote_mob_move: bool,
+    /// MOB-WALL-SNAP (`entity_net_smooth`, a client's switch; false is vanilla): a remote body is not carried into blocks (see `net_smooth`).
+    pub remote_net_smooth: bool,
     pub remote_sounds: Vec<client_mobs::ClientSound>,
     pub remote_particles: Vec<client_ticks::ClientParticle>,
     /// A client's copy of a block event or a block entity tick runs: the blocks around are not told of the change (most of what they
@@ -646,6 +655,8 @@ pub struct World {
     /// The client-side effects of the server's own tick (an arrow's trail: `world.spawnParticle` is a no-op on a server): kept in
     /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
     pub log_client_particles: bool,
+    /// `entity.hasLiquidCollision()` is false for the player whose water check is running (`PlayerEntity`: flying): `applyLiquidDrag` does not push it.
+    pub(crate) liquid_push_off: bool,
     pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
     /// A client's `World.playerEntities` positions (the own player and the others it was told about), set before
     /// [`World::client_tick_block_entities`]: what `getNearestPlayer` looks at for a spawner's `isNearPlayer`.
@@ -750,6 +761,12 @@ pub struct World {
     pub(crate) jukebox_play: std::collections::BTreeMap<(i32, i32, i32), i64>,
     /// `bp_sponge`: a sponge is soaking up water right now (its removals tell the sponge's neighbours; the nested change is ignored).
     pub(crate) sponge_busy: bool,
+    /// `bp_floor_buttons` / `bp_post_mounts`: a floor or ceiling button, or a lever or button on a post, was placed in this world (kept in the world stamp,
+    /// `mc_backports::stamp::Stamp::mounts`). Such blocks keep working and standing with the switches off; a world without one is 1.6.4's.
+    pub bp_mounts_used: bool,
+    /// `bp_sponge`: the dry sponges that heard of a removal while another sponge was busy; each takes its turn when that one is done (modern lets the second
+    /// sponge run inside the first one's loop).
+    pub(crate) sponge_pending: Vec<(i32, i32, i32)>,
     /// `bp_pet_death`: named pets that died since the last entity tick, told to their owners then ([`crate::bp_ext::pets`]).
     pub pet_deaths: Vec<crate::bp_ext::pets::PetDeathNote>,
     /// `bp_wither_rose`: the entities that stood in a wither rose this tick, given Wither at the next entity tick (`bp_blocks.rs`).
@@ -772,9 +789,17 @@ pub struct World {
     /// The extension `craft-shift-into-grid` (server side): a window click in mode 1 with button 2 puts a stack into the crafting grid first
     /// (`menu::CRAFT_SHIFT_BUTTON`). False (the default here) is vanilla: that button does nothing. A menu without a world (the client's) always allows it.
     pub craft_shift_grid: bool,
+    /// The extension `dry-nether-end` (not a vanilla property): the Nether and the End made at start-up stay dry although the overworld
+    /// rains at that moment. False (the default here) is vanilla: they take the overworld's rain (`World.initWeather` reads the shared
+    /// `DerivedWorldData`) and keep it until the server stops. Read by `World::new_nether_of` / `new_end_of` on the overworld.
+    pub dry_nether_end: bool,
     /// The extension `enderman-griefing` (not a vanilla property): endermen pick up and put down blocks only while this and `mob_griefing`
     /// are on. True (the default) is vanilla.
     pub enderman_griefing: bool,
+    /// The extension `announce-sleep`: the `announceSleep` rule exists and the chat lines are sent ([`World::set_announce_sleep`]). Off is vanilla.
+    pub announce_sleep: bool,
+    /// A server player's body went this tick: its entity id, place and size, for the puffs [`World::player_finish_removal`] draws.
+    pub pending_player_puffs: Option<PendingPuffs>,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits (blazes take
     /// at least 3). 0 (the default) is vanilla; a player's snowball never gets it.
     pub snow_golem_damage: i32,
@@ -784,6 +809,8 @@ pub struct World {
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
     pub do_mob_spawning: bool,
+    /// `ServerWorld.savingDisabled` (`save-off`): `ServerChunkCache.tick` unloads nothing while it is set (the server copies its flag in before each tick).
+    pub saving_disabled: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
@@ -793,6 +820,8 @@ pub struct World {
     pub explosion_drop_all_next: bool,
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): the bedrock damage runtime. `None` (the default) is vanilla.
     pub bedrock_tnt: Option<Box<crate::bedrock_ext::BedrockTnt>>,
+    /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul's runtime. `None` (the default) is vanilla.
+    pub vox: Option<Box<crate::vox_ext::VoxWorld>>,
     /// BEDROCK-TNT: set by primed TNT and a TNT minecart just before they explode (only while `bedrock_tnt` is on); the next
     /// [`World::explode_full`] takes it and counts the blast.
     pub bedrock_blast_next: bool,
@@ -1152,6 +1181,7 @@ impl World {
             sleep_checked: false,
             is_multiplayer: false,
             remote_mob_move: false,
+            remote_net_smooth: false,
             remote_sounds: Vec::new(),
             remote_particles: Vec::new(),
             quiet_neighbors: false,
@@ -1188,6 +1218,7 @@ impl World {
             log_changes: false,
             log_sounds: false,
             log_client_particles: false,
+            liquid_push_off: false,
             client_particles: Vec::new(),
             client_players: Vec::new(),
             heard: Vec::new(),
@@ -1230,6 +1261,8 @@ impl World {
             bp_observer_chunks: std::collections::HashSet::new(),
             jukebox_play: std::collections::BTreeMap::new(),
             sponge_busy: false,
+            bp_mounts_used: false,
+            sponge_pending: Vec::new(),
             pet_deaths: Vec::new(),
             wither_rose_touches: Vec::new(),
             server_relight: false,
@@ -1239,13 +1272,18 @@ impl World {
             band_edits: Vec::new(),
             modern_trapdoors: false,
             craft_shift_grid: false,
+            dry_nether_end: false,
             enderman_griefing: true,
+            announce_sleep: false,
+            pending_player_puffs: None,
             snow_golem_damage: 0,
             bedrock_tnt: None,
+            vox: None,
             bedrock_blast_next: false,
             relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,
+            saving_disabled: false,
             mob_griefing: true,
             explosion_charged_skull: false,
             explosion_drop_all_next: false,
@@ -1262,7 +1300,12 @@ impl World {
             push_ctx: None,
             minecart_listed: false,
             mob_visibility: Default::default(),
-            game_rules: crate::game_rules::GameRules::new(),
+            game_rules: {
+                // (the rule belongs to the extension `announce-sleep`, off here: vanilla has no such rule)
+                let mut r = crate::game_rules::GameRules::new();
+                r.hide("announceSleep");
+                r
+            },
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
             scoreboard_packets: std::collections::VecDeque::new(),
@@ -1907,7 +1950,7 @@ impl World {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Structures);
         let seed = source.seed;
         for f in source.structures.iter_mut() {
-            let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
+            let f = f.as_mut().expect("the structure feature");
             let mut ctx = crate::structure::StartContext { seed, biome_source: &mut source.generator.biome_source, world_random };
             f.generate(seed, cx, cz, &mut ctx);
         }
@@ -2527,6 +2570,12 @@ impl World {
             self.moving_block_on_removed(wx, y, wz);
         } else if old == 77 || old == 143 {
             self.button_on_removed(old, wx, y, wz, old_meta);
+        } else if old == 203 {
+            // ObserverBlock.affectNeighborsAfterRemoval (`bp_observer`): a powered observer that goes (broken, or moved by a piston) tells its output
+            // side that it is off, so what it powered through the block behind it does not stay on
+            if old_meta & 8 != 0 && id != 203 {
+                self.observer_update_back(wx, y, wz, crate::bp_ext::blocks::observer_facing(old_meta));
+            }
         } else if block::has_block_entity(old) {
             // every other provider: its onRemoved (if any) then BlockWithBlockEntity.onRemoved, the block entity goes
             // (36, 149 and 150 are handled above)
@@ -3444,14 +3493,14 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 200 || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || mc_worldgen_config::PLACEABLE_BACKPORT_IDS.contains(&id), "can_place_id {id}");
         }
     }
 
     /// Every id the `onRemoved` / `onAdded` chains of `set_block_in_chunk` test for is in the bitmap that guards the chain.
     #[test]
     fn callback_bitmaps_cover_the_chains() {
-        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143] {
+        for id in [18, 17, 76, 66, 27, 28, 157, 55, 132, 131, 69, 70, 72, 147, 148, 93, 94, 149, 150, 34, 36, 77, 143, 203] {
             assert!(in_bitmap(&REMOVED_CALLBACK_MAP, id), "removed {id}");
         }
         for id in [
@@ -3488,6 +3537,9 @@ mod dormant_tests;
 #[path = "world/deep_hunt_tests.rs"]
 mod deep_hunt_tests;
 #[cfg(test)]
+#[path = "world/enderman_reach_tests.rs"]
+mod enderman_reach_tests;
+#[cfg(test)]
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
 #[cfg(test)]
@@ -3514,6 +3566,9 @@ mod bp_tests;
 #[cfg(test)]
 #[path = "world/bp_baby_tests.rs"]
 mod bp_baby_tests;
+#[cfg(test)]
+#[path = "world/parity_gone_tests.rs"]
+mod parity_gone_tests;
 #[cfg(test)]
 #[path = "world/bp2_tests.rs"]
 mod bp2_tests;
@@ -3579,3 +3634,9 @@ mod bp13_modern_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;
+#[cfg(test)]
+#[path = "world/vox_blocks_tests.rs"]
+mod vox_blocks_tests;
+#[cfg(test)]
+#[path = "world/crash_fix_tests.rs"]
+mod crash_fix_tests;

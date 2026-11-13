@@ -272,7 +272,7 @@ impl InteriorRise {
                     1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
                 }
             }
-            Easing::Exponential => ((5.0 * t).exp() - 1.0) / (5f64.exp() - 1.0),
+            Easing::Exponential => (mc_jvm::det_math::exp(5.0 * t) - 1.0) / (mc_jvm::det_math::exp(5.0) - 1.0),
             Easing::Custom => {
                 if t <= 0.0 {
                     0.0
@@ -289,7 +289,7 @@ impl InteriorRise {
     pub fn factor(&self, d: f64) -> f64 {
         let f = self.eased(d);
         match self.sharpness {
-            Some(s) if s > 0.0 => f.powf(1.0 + 3.0 * s as f64),
+            Some(s) if s > 0.0 => mc_jvm::det_math::powf(f, 1.0 + 3.0 * s as f64),
             _ => f,
         }
     }

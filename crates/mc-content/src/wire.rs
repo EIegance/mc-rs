@@ -325,6 +325,10 @@ impl ClientSession {
         if items.is_empty() || items.len() > MAX_ITEMS {
             return Err(format!("an offer of {} packs", items.len()));
         }
+        // (the server never sends an empty item, so a 0-byte one would be waited for forever: the session would never be ready)
+        if items.iter().any(|i| i.size == 0) {
+            return Err("an offer with an empty pack".into());
+        }
         let total: u64 = items.iter().map(|i| u64::from(i.size)).sum();
         if total > MAX_TOTAL || items.iter().any(|i| u64::from(i.size) > pack::MAX_PACK_BYTES) {
             return Err(format!("an offer of {total} bytes (the limit is {MAX_TOTAL})"));

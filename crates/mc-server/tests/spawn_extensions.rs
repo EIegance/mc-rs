@@ -20,7 +20,7 @@ impl Drop for Temp {
 }
 
 fn config(dir: &Path, monster_spawn_block_light_limit: i32) -> HostConfig {
-    HostConfig { monster_spawn_block_light_limit, ..HostConfig::integrated(dir.join("world"), "spawnext", 0, 0, dir.to_path_buf()) }
+    HostConfig { monster_spawn_block_light_limit, modern_commands: true, ..HostConfig::integrated(dir.join("world"), "spawnext", 0, 0, dir.to_path_buf()) }
 }
 
 #[test]

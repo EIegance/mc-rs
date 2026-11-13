@@ -566,6 +566,10 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                     if let Some(o) = &c.vil.offers {
                         n.put("Offers", Nbt::Compound(crate::village::offers_to_nbt(o)));
                     }
+                    // VOX: the `Vox` compound stays in the file whether or not the extension is on (dormant when off)
+                    if let Some(v) = &c.vil.vox {
+                        n.put("Vox", Nbt::Compound(crate::world::vox::nbt::vox_to_nbt(v)));
+                    }
                 }
                 MobKind::IronGolem => put_bool(&mut n, "PlayerCreated", c.living.golem_player_created),
                 _ => {}
@@ -629,6 +633,9 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                     }
                     if c.zombie_villager {
                         put_bool(&mut n, "IsVillager", true);
+                        if let Some(v) = &c.vil.vox {
+                            n.put("Vox", Nbt::Compound(crate::world::vox::nbt::vox_to_nbt(v)));
+                        }
                     }
                     n.put("ConversionTime", Nbt::Int(c.zombie_conversion));
                     if c.kind == MobKind::ZombiePigman {
@@ -1229,6 +1236,7 @@ impl World {
                         m.vil.offers = crate::village::offers_from_nbt(n.get_compound("Offers")?);
                         assert!(m.vil.offers.is_some(), "a villager's offers with an unregistered item are not ported");
                     }
+                    m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
                 }
                 match kind {
                     MobKind::Sheep => {
@@ -1334,6 +1342,7 @@ impl World {
                         }
                         if get_boolean(n, "IsVillager").ok()? {
                             m.zombie_villager = true;
+                            m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
                         }
                         if n.contains("ConversionTime") && get_int(n, "ConversionTime").ok()? > -1 {
                             let time = get_int(n, "ConversionTime").ok()?;

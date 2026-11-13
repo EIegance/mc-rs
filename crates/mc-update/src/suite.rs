@@ -48,12 +48,49 @@ pub struct SuiteManifest {
     pub version: String,
     pub commit: String,
     pub compat: u32,
-    /// When the build was made (UTC, `YYYY-MM-DDTHH:MM:SSZ`; shown to the user, never compared).
+    /// When the build was made (UTC, `YYYY-MM-DDTHH:MM:SSZ`; shown to the user; the tie-break of [`freshness`] for a manifest without a sequence).
     pub created: String,
+    /// The build's place in the owner's line of builds: it only ever grows (`update_sign.py` writes `max(now, last + 1)`), is signed with the rest
+    /// and is what [`freshness`] compares, so an old signed manifest replayed by a host or a network attacker is recognised as old (update audit
+    /// 2026-11-11, finding 4). 0 = a manifest from before this field existed.
+    #[serde(default)]
+    pub sequence: u64,
+    /// Lowercase hex sha256 of the web setup (`/setup.exe` of the build host), signed with the rest: the setup is the root of trust of a new
+    /// install (it carries the public key), so the host only publishes and serves a `setup.exe` that matches this, and anyone holding the key can
+    /// check a downloaded copy against the signed manifest (update audit 2026-11-11, finding 3). Empty = the build names no setup.
+    #[serde(default)]
+    pub setup_sha256: String,
     pub files: Vec<SuiteFile>,
     /// "What's new" (plain text).
     #[serde(default)]
     pub notes: String,
+}
+
+/// How a manifest compares with the one installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Freshness {
+    Newer,
+    /// The same build (also: same sequence). Files may still differ (a damaged install is repaired from it); it is not an update.
+    Same,
+    /// An older build than the installed one: installing it is a downgrade, never done unless the user asks for it.
+    Older,
+}
+
+/// The numbers of a version name in order (`0.7.10` is `[0, 7, 10]`).
+pub fn version_numbers(v: &str) -> Vec<u64> {
+    v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<u64>().unwrap_or(u64::MAX)).collect()
+}
+
+/// Whether `candidate` is newer than, the same as or older than `installed`: by `sequence` (0 is the lowest, so every sequenced build beats a
+/// legacy one), and for equal sequences (both legacy, or the same build) by `created` (UTC text, sorts as time), then by the version numbers.
+/// The `compat` number is not compared: it is not a build order (it is only bumped when a change breaks the old client).
+pub fn freshness(candidate: &SuiteManifest, installed: &SuiteManifest) -> Freshness {
+    let key = |m: &SuiteManifest| (m.sequence, m.created.clone(), version_numbers(&m.version));
+    match key(candidate).cmp(&key(installed)) {
+        std::cmp::Ordering::Greater => Freshness::Newer,
+        std::cmp::Ordering::Equal => Freshness::Same,
+        std::cmp::Ordering::Less => Freshness::Older,
+    }
 }
 
 /// A manifest whose signature has been checked.
@@ -100,6 +137,9 @@ fn check_manifest(m: &SuiteManifest) -> Result<(), UpdateError> {
     if m.files.is_empty() || m.files.len() > MAX_FILES {
         return bad(format!("{} files", m.files.len()));
     }
+    if !m.setup_sha256.is_empty() && (unhex32(&m.setup_sha256).is_none() || m.setup_sha256 != m.setup_sha256.to_ascii_lowercase()) {
+        return bad("the setup hash is not 64 lowercase hex digits".into());
+    }
     let mut seen = BTreeSet::new();
     let mut total = 0u64;
     for f in &m.files {
@@ -118,6 +158,16 @@ fn check_manifest(m: &SuiteManifest) -> Result<(), UpdateError> {
         return bad(format!("{total} bytes in all"));
     }
     Ok(())
+}
+
+/// Whether `bytes` is the web setup this (verified) manifest names: its `setup_sha256` is set and equals the hash of the bytes.
+pub fn setup_matches(manifest: &SuiteManifest, bytes: &[u8]) -> bool {
+    !manifest.setup_sha256.is_empty() && manifest.setup_sha256 == crate::sha::hex(&crate::sha::sha256(bytes))
+}
+
+/// [`setup_matches`] for a file (streamed; false when it cannot be read).
+pub fn setup_file_matches(manifest: &SuiteManifest, path: &Path) -> bool {
+    !manifest.setup_sha256.is_empty() && crate::bundle::file_sha256(path).is_ok_and(|h| manifest.setup_sha256 == crate::sha::hex(&h))
 }
 
 /// Checks a manifest and its signature (the bytes as stored) against the key, then parses and checks it.
@@ -167,6 +217,8 @@ pub mod testing {
             commit: "abcd1234".into(),
             compat: crate::COMPAT,
             created: "2026-10-31T12:00:00Z".into(),
+            sequence: 0,
+            setup_sha256: String::new(),
             files: files.iter().map(|(p, d)| SuiteFile { path: (*p).into(), size: d.len() as u64, sha256: hex(&sha256(d)) }).collect(),
             notes: "test build".into(),
         }
@@ -284,5 +336,65 @@ mod tests {
         m.format = 2;
         let (b, s) = sign(&SEED, &m);
         assert!(verify(&b, &s, Some(&key(&SEED))).is_err(), "another format");
+    }
+
+    fn at(version: &str, sequence: u64, created: &str) -> SuiteManifest {
+        let mut m = manifest_for(version, &[("a.exe", b"a")]);
+        m.sequence = sequence;
+        m.created = created.into();
+        m
+    }
+
+    #[test]
+    fn the_sequence_orders_builds_and_an_old_signed_manifest_is_older() {
+        let new = at("0.7.5", 200, "2026-11-10T10:00:00Z");
+        let old = at("0.7.4", 100, "2026-11-09T10:00:00Z");
+        assert_eq!(freshness(&new, &old), Freshness::Newer);
+        assert_eq!(freshness(&old, &new), Freshness::Older);
+        assert_eq!(freshness(&new, &new), Freshness::Same);
+        // the sequence wins over a (replayed) later `created` or a bigger version text
+        assert_eq!(freshness(&at("0.7.9", 100, "2026-12-01T00:00:00Z"), &new), Freshness::Older);
+        // a sequenced build beats any legacy one; a legacy one never beats a sequenced one
+        let legacy = at("0.7.5", 0, "2026-11-10T10:00:00Z");
+        assert_eq!(freshness(&old, &legacy), Freshness::Newer);
+        assert_eq!(freshness(&legacy, &old), Freshness::Older);
+    }
+
+    #[test]
+    fn legacy_manifests_without_a_sequence_fall_back_to_created_then_version() {
+        let a = at("0.7.9", 0, "2026-11-09T10:00:00Z");
+        let b = at("0.7.10", 0, "2026-11-09T10:00:00Z");
+        assert_eq!(freshness(&b, &a), Freshness::Newer, "0.7.10 is newer than 0.7.9 by number, not by text");
+        assert_eq!(freshness(&a, &b), Freshness::Older);
+        let c = at("0.7.1", 0, "2026-11-10T00:00:00Z");
+        assert_eq!(freshness(&c, &b), Freshness::Newer, "created first");
+        // a manifest signed before the field existed still parses (sequence 0)
+        let mut j: serde_json::Value = serde_json::to_value(&a).unwrap();
+        j.as_object_mut().unwrap().remove("sequence");
+        let m: SuiteManifest = serde_json::from_value(j).unwrap();
+        assert_eq!(m.sequence, 0);
+    }
+
+    #[test]
+    fn the_signed_manifest_names_the_setup_and_only_that_file_matches() {
+        let mut m = sample();
+        assert!(!setup_matches(&m, b"MZ setup"), "a manifest that names no setup matches none");
+        m.setup_sha256 = crate::sha::hex(&crate::sha::sha256(b"MZ setup"));
+        let v = signed(&SEED, &m);
+        assert!(setup_matches(&v.manifest, b"MZ setup"));
+        assert!(!setup_matches(&v.manifest, b"MZ swapped setup"));
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.exe"), b"MZ setup").unwrap();
+        std::fs::write(d.path().join("b.exe"), b"MZ evil").unwrap();
+        assert!(setup_file_matches(&v.manifest, &d.path().join("a.exe")));
+        assert!(!setup_file_matches(&v.manifest, &d.path().join("b.exe")));
+        assert!(!setup_file_matches(&v.manifest, &d.path().join("missing.exe")));
+        // a garbage hash in a (signed) manifest is a bad manifest, and an old manifest without the field still parses
+        m.setup_sha256 = "XYZ".into();
+        let (b, sg) = sign(&SEED, &m);
+        assert!(matches!(verify(&b, &sg, Some(&key(&SEED))), Err(UpdateError::BadManifest(_))));
+        let mut j = serde_json::to_value(sample()).unwrap();
+        j.as_object_mut().unwrap().remove("setup_sha256");
+        assert_eq!(serde_json::from_value::<SuiteManifest>(j).unwrap().setup_sha256, "");
     }
 }

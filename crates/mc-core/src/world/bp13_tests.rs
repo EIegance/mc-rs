@@ -387,3 +387,49 @@ fn a_note_block_without_observers_schedules_nothing() {
     w.player_start_mining(&mut p, 13, 64, 12);
     assert!(w.bp_observer_chunks.is_empty() && w.ticks.is_empty());
 }
+
+/// An observer (east) -> stone (11) -> lamp (10) in a row: the pulse lights the lamp through the stone.
+fn lamp_through_stone(w: &mut World) {
+    w.set_block_with_metadata(12, 64, 12, OBS, EAST, 3);
+    w.set_block_with_metadata(11, 64, 12, 1, 0, 3);
+    w.set_block_with_metadata(10, 64, 12, 123, 0, 3);
+    w.set_block_with_metadata(13, 64, 12, 1, 0, 3);
+    step(w);
+    step(w);
+    assert!(powered(w, 12, 64, 12));
+    assert_eq!(w.get_block(10, 64, 12), 124, "the lamp is lit through the stone");
+}
+
+#[test]
+fn breaking_a_powered_observer_switches_off_what_it_powered_through_a_block() {
+    let (mut w, _) = plateau(on());
+    lamp_through_stone(&mut w);
+    w.break_block(12, 64, 12);
+    for _ in 0..6 {
+        step(&mut w);
+    }
+    assert_eq!(w.get_block(10, 64, 12), 123, "the lamp goes out");
+}
+
+#[test]
+fn replacing_a_powered_observer_with_a_moving_block_switches_off_what_it_powered() {
+    let (mut w, _) = plateau(on());
+    lamp_through_stone(&mut w);
+    // (a piston's flags-4 write of the moving block over the observer runs the same removal chain)
+    w.set_block_with_metadata(12, 64, 12, 36, 0, 4);
+    for _ in 0..6 {
+        step(&mut w);
+    }
+    assert_eq!(w.get_block(10, 64, 12), 123, "the lamp goes out");
+}
+
+#[test]
+fn breaking_an_unpowered_observer_updates_nothing_extra() {
+    let (mut w, _) = plateau(on());
+    w.set_block_with_metadata(12, 64, 12, OBS, EAST, 3);
+    w.set_block_with_metadata(11, 64, 12, 1, 0, 3);
+    w.set_block_with_metadata(10, 64, 12, 123, 0, 3);
+    w.break_block(12, 64, 12);
+    step(&mut w);
+    assert_eq!(w.get_block(10, 64, 12), 123);
+}

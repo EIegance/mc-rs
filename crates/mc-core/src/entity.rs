@@ -1499,6 +1499,9 @@ pub enum Goal {
     IronGolemLook { villager: Option<u64>, countdown: i32 },
     /// `FormCaravanGoal(villager, speed)`.
     FormCaravan { speed: f64, target: Option<u64>, countdown: i32 },
+    /// VOX (the villager overhaul): the day's schedule goal (work, gather, meal, sleep; `world/vox/schedule.rs`): the phase, the block it is about, the cell
+    /// it walks to, the path timer, the crop a farmer goes to, the ticks it has run.
+    VoxSchedule { phase: u8, target: (i32, i32, i32), goto: (i32, i32, i32), repath: i32, crop: Option<(i32, i32, i32)>, task: i32 },
     /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
     /// the entity looked at and the look timer.
     LookAtEntity { class: LookClass, range: f32, chance: f32, controls: i32, target: Option<u64>, look_time: i32 },
@@ -1545,6 +1548,7 @@ impl Goal {
                 | Goal::MoveTowardsTarget { .. }
                 | Goal::IronGolemLook { .. }
                 | Goal::FormCaravan { .. }
+                | Goal::VoxSchedule { .. }
                 | Goal::LookAtEntity { .. }
         )
     }
@@ -1572,6 +1576,7 @@ impl Goal {
             Goal::RestrictOpenDoor { .. } | Goal::LongDoorInteract { .. } => 0,
             Goal::VillagerMating { .. } | Goal::FollowGolem { .. } | Goal::IronGolemLook { .. } => 3,
             Goal::MoveTowardsTarget { .. } => 1,
+            Goal::VoxSchedule { .. } => 3,
             Goal::LookAtEntity { controls, .. } => *controls,
         }
     }
@@ -1858,6 +1863,9 @@ pub struct DragonState {
     pub restrict_movement: bool,
     /// `target`: the entity id of the player it follows.
     pub target: Option<u64>,
+    /// The `target` object's `x`, `z` and `shape.minY` when the dragon last read them: Java holds the object itself, whose
+    /// fields outlive its leaving the world; the world's table of such objects is bounded, so this is the fallback.
+    pub target_last: Option<(f64, f64, f64)>,
     pub ticks_since_death: i32,
     /// `connectedCrystal`: an entity id.
     pub connected_crystal: Option<u64>,
@@ -1892,6 +1900,7 @@ impl DragonState {
             needs_new_target: false,
             restrict_movement: false,
             target: None,
+            target_last: None,
             ticks_since_death: 0,
             connected_crystal: None,
         }
@@ -2625,10 +2634,16 @@ impl PlayerEntity {
         }
     }
 
+    /// The index the selected item is read at: `PlayerInventory.getSelectedItem` is null unless `0 <= selectedSlot < 9`
+    /// (a saved player file can say anything), and an index of 36 or more reads an empty slot (`MainSlots`).
+    pub fn held_idx(&self) -> usize {
+        if (0..9).contains(&self.selected_slot) { self.selected_slot as usize } else { usize::MAX }
+    }
+
     /// `PlayerEntity.getEquipment(slot)`: 0 the selected hotbar item, 1-4 the armour.
     pub fn equipment(&self, slot: usize) -> Option<&crate::item::ItemStack> {
         if slot == 0 {
-            self.inventory.items.get(self.selected_slot as usize).and_then(|s| s.as_ref())
+            self.inventory.items.get(self.held_idx()).and_then(|s| s.as_ref())
         } else {
             self.inventory.armor[slot - 1].as_ref()
         }

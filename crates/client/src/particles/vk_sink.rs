@@ -1,13 +1,13 @@
 //! The Vulkan particle sink (VK12, feature `vulkan`): the manager's instances become `render-vk`'s 44-byte records in one [`Batch`]
 //! (lit particles first, then layers 0 to 2, with the texture slot of each run); `flush` marks the batch complete. The frame integration
-//! (the emulator's frame, VK6 / VK7) takes the batch from the shared queue where vanilla draws the particles (after the entities, before the
-//! block entities) and gives it to `render_vk::particles::ParticlePass::record` with the frame's state (matrices, fog, lightmap).
+//! (the emulator's frame, VK6 / VK7) takes the batch from the shared queue where vanilla draws the particles (after the entities and the block entities, before the
+//! water) and gives it to `render_vk::particles::ParticlePass::record` with the frame's state (matrices, fog, lightmap).
 //!
 //! Install: `let (sink, queue) = VkParticleSink::new(); manager.sink = Box::new(sink);` once the renderer is Vulkan. The sink looks up the
 //! cell light once per tick (`caches_light`).
 //!
 //! VK7b: [`NativeParticleSink`] is the frame integration. It keeps the same batch, and at `flush` (where vanilla's `render` ends: after the
-//! entities, before the block entities) records `render_vk::particles::ParticlePass` into the GL emulator's frame with the camera, fog and
+//! entities and the block entities) records `render_vk::particles::ParticlePass` into the GL emulator's frame with the camera, fog and
 //! lightmap the game gives it (`set_view`).
 
 use super::fx::ViewVectors;
@@ -16,7 +16,7 @@ use crate::atlas::Atlas;
 use crate::terrain_sink::{FogKind, FogState, ViewState};
 use crate::Ctx;
 use render_gl::gl;
-use render_vk::particles::{Batch, Fog, FogMode, FrameState, Instance, ParticlePass, Shape as VkShape, TextureSlot, View};
+use render_vk::particles::{Batch, Fog, FogMode, FrameState, Instance, ParticlePass, RunBlend, Shape as VkShape, TextureSlot, View};
 use render_vk::terrain::Terrain;
 use std::sync::{Arc, Mutex};
 
@@ -389,6 +389,32 @@ impl ParticleSink for NativeParticleSink {
                 self.push(slot, view, inst);
             }
             None => self.report(path),
+        }
+    }
+
+    fn draw_content(&mut self, ctx: &mut Ctx, batch: &crate::atmos_client::ContentBatch) {
+        use crate::atmos_client::Sheet;
+        if batch.particles.is_empty() {
+            return;
+        }
+        if batch.particles.iter().any(|p| p.sheet == Sheet::Vanilla) {
+            self.ensure_png(ctx, TextureSlot::Sheet, "textures/particle/particles.png");
+        }
+        if let Some((generation, atlas)) = batch.atlas {
+            // (the atlas image goes up once per generation; `forget_textures` makes it again after a resource reload)
+            if !atlas.rgba.is_empty() && self.shared.sent()[TextureSlot::Content.index()] != Some(generation) {
+                self.upload(TextureSlot::Content, crate::atmos_client::ATLAS_SIZE, crate::atmos_client::ATLAS_SIZE, atlas.rgba.clone(), generation);
+            }
+        }
+        self.vectors = Some(view_of(batch.view));
+        for p in batch.particles {
+            let slot = match p.sheet {
+                Sheet::Vanilla => TextureSlot::Sheet,
+                Sheet::Content => TextureSlot::Content,
+            };
+            let inst = Instance::new(p.pos, p.half, p.uv, p.color, Some(p.light), VkShape::Billboard);
+            let inst = if p.rot != 0.0 { inst.with_rotation(p.rot) } else { inst };
+            self.batch.push_blend(slot, if p.additive { RunBlend::Additive } else { RunBlend::Alpha }, inst);
         }
     }
 

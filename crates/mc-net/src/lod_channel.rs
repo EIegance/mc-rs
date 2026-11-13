@@ -1,4 +1,4 @@
-//! `MCRS|Lod` v1 (LOD-SERVER-CACHE, LOD plan slice L5): the server sends distant-terrain sections (`mc-lod`) that it built from its save, so a
+//! `MCRS|Lod` v2 (LOD-SERVER-CACHE, LOD plan slice L5): the server sends distant-terrain sections (`mc-lod`) that it built from its save, so a
 //! client does not build them itself. Our client + server only; the server answers only a client that said Hello, so a vanilla client or an
 //! older Rust client is never sent anything, and a server without the channel is simply silent (the client then builds its own).
 //!
@@ -9,13 +9,13 @@
 //! (`mc_lod::codec`, deflated), so a client puts them in its cache unchanged; one that does not fit a plugin message is split into fragments.
 //!
 //! ```text
-//! C->S Hello     [1][1][distance_chunks u16]
-//! S->C Caps      [1][2][world_uid u64][max_distance_chunks u16][top_level u8]
-//! C->S Want      [1][3][dim i8][n u16][(level u8, x i32, z i32, have u32) * n]
-//! S->C Section   [1][4][key u64][frag u8][frags u8][bytes]
-//! S->C ColumnEnd [1][5][dim i8][level u8][x i32][z i32][version u32][n u8][y i16 * n]
-//! S->C Same      [1][6][dim i8][n u16][(level u8, x i32, z i32) * n]
-//! S->C Dirty     [1][7][dim i8][n u16][(level u8, x i32, z i32) * n]
+//! C->S Hello     [2][1][distance_chunks u16]
+//! S->C Caps      [2][2][world_uid u64][max_distance_chunks u16][top_level u8]
+//! C->S Want      [2][3][dim i8][n u16][(level u8, x i32, z i32, have u32) * n]
+//! S->C Section   [2][4][key u64][frag u8][frags u8][bytes]
+//! S->C ColumnEnd [2][5][dim i8][level u8][x i32][z i32][version u32][n u8][y i16 * n]
+//! S->C Same      [2][6][dim i8][n u16][(level u8, x i32, z i32) * n]
+//! S->C Dirty     [2][7][dim i8][n u16][(level u8, x i32, z i32) * n]
 //! ```
 //! All big endian. Anything that does not decode is ignored.
 
@@ -23,7 +23,10 @@ use std::collections::HashMap;
 
 /// The channel's name (at most 20 characters).
 pub const CHANNEL: &str = "MCRS|Lod";
-pub const VERSION: u8 = 1;
+/// The payload version, the first byte of every message. **Bump it with `mc_lod::codec::FORMAT`** (the section bytes are the store's own, so a
+/// peer of another codec format must not be sent them: a peer of another VERSION ignores every message, the client then builds its own LOD
+/// and the server sends it nothing). v2: codec FORMAT 2.
+pub const VERSION: u8 = 2;
 /// The largest payload a plugin message carries (the length is a signed 16 bit number).
 pub const MAX_PAYLOAD: usize = 32000;
 /// The most nodes one `Want`, `Same` or `Dirty` lists.
@@ -296,20 +299,26 @@ mod tests {
     #[test]
     fn bad_input_is_ignored() {
         assert_eq!(ToServer::decode(&[]), None);
-        assert_eq!(ToServer::decode(&[2, 1, 0, 80]), None, "another version");
-        assert_eq!(ToServer::decode(&[1, 9, 0, 80]), None, "another kind");
-        assert_eq!(ToServer::decode(&[1, 1, 0]), None, "short");
+        assert_eq!(ToServer::decode(&[VERSION + 1, 1, 0, 80]), None, "another version");
+        // v1 peers (codec FORMAT 1) neither send nor are sent anything: their bytes do not decode here
+        assert_eq!(ToServer::decode(&[1, 1, 0, 80]), None, "v1 Hello");
+        assert_eq!(ToClient::decode(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80, 5]), None, "v1 Caps");
+        assert_eq!(ToClient::decode(&[1, 6, 0, 0, 0]), None, "v1 Same");
+        assert!(!ToServer::is_want(&[1, 3]), "a v1 Want is not counted");
+        assert_eq!(ToServer::Hello { distance_chunks: 80 }.encode()[0], 2);
+        assert_eq!(ToServer::decode(&[VERSION, 9, 0, 80]), None, "another kind");
+        assert_eq!(ToServer::decode(&[VERSION, 1, 0]), None, "short");
         let mut w = ToServer::Want { dim: 0, nodes: vec![((0, 1, 1), 5)] }.encode();
         w.push(0);
         assert_eq!(ToServer::decode(&w), None, "trailing byte");
         w.truncate(w.len() - 2);
         assert_eq!(ToServer::decode(&w), None, "cut");
         // a count that promises more than there is
-        assert_eq!(ToServer::decode(&[1, 3, 0, 255, 255]), None);
-        assert_eq!(ToClient::decode(&[1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), None, "zero fragments");
-        assert_eq!(ToClient::decode(&[1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3]), None, "fragment past the count");
-        assert_eq!(ToClient::decode(&[1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200]), None, "too many rows");
-        assert_eq!(ToClient::decode(&[1, 6, 0, 0, 3]), None, "nodes missing");
+        assert_eq!(ToServer::decode(&[VERSION, 3, 0, 255, 255]), None);
+        assert_eq!(ToClient::decode(&[VERSION, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), None, "zero fragments");
+        assert_eq!(ToClient::decode(&[VERSION, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3]), None, "fragment past the count");
+        assert_eq!(ToClient::decode(&[VERSION, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200]), None, "too many rows");
+        assert_eq!(ToClient::decode(&[VERSION, 6, 0, 0, 3]), None, "nodes missing");
     }
 
     #[test]

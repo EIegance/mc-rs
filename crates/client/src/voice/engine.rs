@@ -75,6 +75,12 @@ impl Shared {
         self.whisper_down.store(false, Ordering::Relaxed);
     }
 
+    /// The keys alone (from the window's key event, `voice::key_event`): the game thread sets them at the moment of the key, the engine reads them each pass.
+    pub fn set_keys(&self, key_down: bool, whisper_down: bool) {
+        self.key_down.store(key_down, Ordering::Relaxed);
+        self.whisper_down.store(whisper_down, Ordering::Relaxed);
+    }
+
     pub fn set(&self, s: Settings, key_down: bool, whisper_down: bool, out_gain: f32) {
         *self.settings.lock().unwrap() = s;
         self.key_down.store(key_down, Ordering::Relaxed);
@@ -199,6 +205,25 @@ impl Engine {
     }
 }
 
+/// Drops the engine on a detached "voice-close" thread: its drop joins the voice thread, which can be inside a microphone open (up to 10 s) or
+/// a device close. (The engine runs in place when the thread cannot start.)
+pub fn close_off_thread(e: Engine) {
+    let slot = Arc::new(Mutex::new(Some(e)));
+    let s2 = slot.clone();
+    let started = std::thread::Builder::new().name("voice-close".into()).spawn(move || drop(s2.lock().ok().and_then(|mut g| g.take())));
+    if started.is_err() {
+        drop(slot.lock().ok().and_then(|mut g| g.take()));
+    }
+}
+
+/// How long to wait before the next try to open the microphone after a failed one (THREADS-AUDIT 3: a stuck device was retried every 2 s).
+pub fn next_open_delay(current: Duration) -> Duration {
+    (current * 2).min(MAX_OPEN_DELAY)
+}
+
+const FIRST_OPEN_DELAY: Duration = Duration::from_secs(2);
+const MAX_OPEN_DELAY: Duration = Duration::from_secs(60);
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
@@ -259,6 +284,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut mic: Option<MicInput> = None;
     let mut capture: Option<Capture> = None;
     let mut last_open_try: Option<Instant> = None;
+    let mut open_delay = FIRST_OPEN_DELAY;
     let mut stream = match SpeakerStream::new() {
         Ok(s) => s,
         Err(e) => {
@@ -330,13 +356,14 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         }
 
         // (re)open the microphone when there is none or the device changed
-        if mic.as_ref().is_none_or(|m| m.device != s.device) && last_open_try.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+        if mic.as_ref().is_none_or(|m| m.device != s.device) && last_open_try.is_none_or(|t| t.elapsed() > open_delay) {
             last_open_try = Some(Instant::now());
             mic = None;
             capture = None;
             match MicInput::open(s.device) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
+                    open_delay = FIRST_OPEN_DELAY;
                     shared.mic_state.store(1, Ordering::Relaxed);
                     shared.stats.mic_opens.fetch_add(1, Ordering::Relaxed);
                     crate::flight::event("voice", format_args!("microphone opened: {} ({} Hz)", m.name, m.rate));
@@ -345,6 +372,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 }
                 Err(e) => {
                     eprintln!("[voice] cannot open the microphone: {e}");
+                    open_delay = next_open_delay(open_delay);
                     shared.mic_state.store(2, Ordering::Relaxed);
                 }
             }
@@ -823,5 +851,21 @@ mod ptt_tests {
         assert_eq!(streams, (1, 0, 0), "one stream, never reopened");
         assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.05), "a step in the output across a key press");
         assert!(ms.voice_jump_max_milli.load(Relaxed) < 100, "voice signal step {}", ms.voice_jump_max_milli.load(Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod open_delay_tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_microphone_is_retried_ever_more_slowly_up_to_a_minute() {
+        let mut d = FIRST_OPEN_DELAY;
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(d.as_secs());
+            d = next_open_delay(d);
+        }
+        assert_eq!(seen, [2, 4, 8, 16, 32, 60, 60, 60]);
     }
 }

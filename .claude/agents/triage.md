@@ -17,4 +17,4 @@ game logic.
   spans lines or contains quotes.
 - **Log triage**: report counts, then each failure / survivor in one line with the likely reason, nothing else.
 - **Use-site sweeps**: `grep -rn` with the paths and line numbers, grouped by file.
-- Python always `python -I`; for cargo in bash run `. tools/env.sh` first.
+- Python always `python -I`. Never run cargo on the user's PC; heavy jobs go through `remote.py` (`--vm auto`).

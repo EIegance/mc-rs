@@ -77,13 +77,13 @@ fn players(dir: &Path) -> serde_json::Value {
 }
 
 #[test]
-fn with_custom_art_off_every_art_command_says_so() {
+fn with_custom_art_off_every_art_command_is_unknown() {
     let tmp = Temp::new("off");
     let mut host = open(&tmp.0, false);
     for line in ["art list", "art delete abcdef", "art ban bob", "art reload"] {
         let out = console(&mut host, line);
         assert_eq!(out.len(), 1, "{line}: {out:?}");
-        assert!(out[0].starts_with("Custom Art is off"), "{line}: {out:?}");
+        assert!(out[0].contains("commands.generic.notFound"), "{line}: {out:?}");
     }
     assert!(!tmp.0.join("art").exists(), "nothing was created");
 }
@@ -275,12 +275,12 @@ fn art_mine_is_every_players_own_while_the_rest_of_art_stays_for_operators() {
     assert_eq!(as_player(&mut host, conn, "art mine carol"), 0, "only the bare form is open to everybody");
     // the console says it has no art of its own
     assert!(console(&mut host, "art mine")[0].contains("art list <player>"));
-    // with Custom Art off it says so
+    // with Custom Art off the command does not exist
     let off = Temp::new("mine_off");
     let mut host = open(&off.0, false);
     let idx = host.server.login("carol");
     let conn = host.server.net().players[idx].conn;
-    assert_eq!(as_player(&mut host, conn, "art mine"), 1);
+    assert_eq!(as_player(&mut host, conn, "art mine"), 0);
 }
 
 #[test]

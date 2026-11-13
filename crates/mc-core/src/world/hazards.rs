@@ -112,14 +112,16 @@ fn attack_item_key(name: &str) -> Option<&'static str> {
 /// A player's name as a `&'static str` (the death message and its events carry static names): each distinct name is
 /// leaked once.
 pub(super) fn intern_name(name: &str) -> &'static str {
+    use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
-    static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
-    let mut names = NAMES.get_or_init(|| Mutex::new(Vec::new())).lock().expect("the name table");
-    if let Some(n) = names.iter().find(|n| **n == name) {
+    // (a set, not a list scanned each time: every attack with a renamed item and every team-decorated name comes through here)
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(|| Mutex::new(HashSet::new())).lock().expect("the name table");
+    if let Some(n) = names.get(name) {
         return n;
     }
     let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-    names.push(leaked);
+    names.insert(leaked);
     leaked
 }
 
@@ -211,6 +213,7 @@ impl World {
     /// `LivingEntity.baseTick` (suffocation, drowning, the timers), each damage through `player_take_damage`.
     pub(super) fn player_base_tick(&mut self, p: &mut PlayerEntity) {
         let p_invulnerable = p.abilities.invulnerable;
+        let p_flying = p.abilities.flying;
         {
             let (e, l) = (&mut p.base, &mut p.living);
             l.last_attack_animation_progress = l.attack_animation_progress;
@@ -241,7 +244,10 @@ impl World {
                     self.client_particles.push(cp);
                 }
             }
+            // (PlayerEntity.hasLiquidCollision: a flying player is not pushed by the flow)
+            let before = std::mem::replace(&mut self.liquid_push_off, p_flying);
             self.living_check_water_pub(e, l);
+            self.liquid_push_off = before;
         }
         if self.is_multiplayer {
             // (`Entity.baseTick`: a client's timer is 0, `isOnFire()` reads the synced flag 0 there)
@@ -376,8 +382,8 @@ impl World {
         if l.death_ticks + 1 != 20 {
             return;
         }
-        // getXpDrop: none with keepInventory
-        let mut xp = if self.game_rules.get_bool("keepInventory") { 0 } else { (level * 7).min(100) };
+        // tickPostDeath: only with the doMobLoot rule; getXpDrop: none with keepInventory
+        let mut xp = if !self.game_rules.get_bool("doMobLoot") || self.game_rules.get_bool("keepInventory") { 0 } else { (level * 7).min(100) };
         while xp > 0 {
             let r = crate::entity::XpOrbEntity::round_size(xp);
             xp -= r;
@@ -420,7 +426,7 @@ impl World {
     /// or the distance grown.
     pub fn player_check_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
         if !p.living.in_water {
-            self.living_check_water_pub(&mut p.base, &mut p.living);
+            self.player_check_water(p);
         }
         if on_ground && p.base.fall_distance > 0.0 {
             let (x, y, z, id) = self.block_under_feet_at(&p.base);
@@ -576,7 +582,7 @@ impl World {
     /// player's selected stack, a mob's hand slot (D197).
     fn display_item_name(&self, id: u64) -> Option<&'static str> {
         match self.entity_map.get(&id) {
-            Some(Entity::Player(a)) => a.inventory.items[a.selected_slot as usize].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
+            Some(Entity::Player(a)) => a.inventory.items[a.held_idx()].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
             Some(Entity::PathMob(m)) => m.living.equipment[0].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
             _ => None,
         }
@@ -642,5 +648,20 @@ impl World {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod intern_tests {
+    use super::intern_name;
+
+    #[test]
+    fn a_name_is_leaked_once_however_often_it_is_asked() {
+        let a = intern_name("Alex the Tester");
+        for _ in 0..1000 {
+            assert!(std::ptr::eq(intern_name("Alex the Tester"), a), "the same string every time");
+        }
+        assert_eq!(a, "Alex the Tester");
+        assert!(!std::ptr::eq(intern_name("Alex the Tester 2"), a));
     }
 }

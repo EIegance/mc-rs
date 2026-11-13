@@ -21,6 +21,9 @@ use crate::section::{Section, SectionMeta, Source};
 const MAGIC: &[u8; 8] = b"MCLOD\x01\0\0";
 const REC_HEADER: u64 = 12;
 const TOMBSTONE: u32 = u32::MAX;
+/// Region files kept open (file handle and section index in memory) at most; the least recently used one is closed past that (its
+/// `FileInfo` stays: it is read again on the next access). Memory-growth audit 2026-11-11: every region ever touched used to stay loaded.
+pub const MAX_OPEN_REGIONS: usize = 256;
 /// Dead bytes a file may carry before compaction is considered.
 const COMPACT_SLACK: u64 = 64 * 1024;
 
@@ -39,6 +42,8 @@ struct Region {
     len: u64,
     /// Bytes of live records (header included).
     live: u64,
+    /// `Inner::open_clock` at the last access, for closing the least recently used region.
+    last: u64,
 }
 
 struct FileInfo {
@@ -54,6 +59,8 @@ struct Inner {
     budget: u64,
     clock: u64,
     evicted_files: u64,
+    open_clock: u64,
+    max_open: usize,
 }
 
 pub struct LodStore {
@@ -74,6 +81,11 @@ impl Inner {
     /// Loads the index of an existing region file; false when there is no such file.
     fn ensure_loaded(&mut self, id: RegionId) -> io::Result<bool> {
         if self.regions.contains_key(&id) {
+            self.open_clock += 1;
+            let now = self.open_clock;
+            if let Some(r) = self.regions.get_mut(&id) {
+                r.last = now;
+            }
             return Ok(true);
         }
         if !self.files.contains_key(&id) {
@@ -136,8 +148,23 @@ impl Inner {
             }
         }
         let live = index.values().map(|e| e.len as u64 + REC_HEADER).sum();
-        self.regions.insert(id, Region { file, index, len: pos, live });
+        self.open_clock += 1;
+        self.regions.insert(id, Region { file, index, len: pos, live, last: self.open_clock });
+        self.trim_open(id);
         Ok(true)
+    }
+
+    /// Closes the least recently used regions (never `keep`) while more than `max_open` are loaded.
+    fn trim_open(&mut self, keep: RegionId) {
+        while self.regions.len() > self.max_open.max(1) {
+            let victim = self.regions.iter().filter(|(id, _)| **id != keep).min_by_key(|(_, r)| r.last).map(|(id, _)| *id);
+            match victim {
+                Some(id) => {
+                    self.regions.remove(&id);
+                }
+                None => break,
+            }
+        }
     }
 
     /// Loads or creates the region.
@@ -154,7 +181,9 @@ impl Inner {
         self.clock += 1;
         self.files.insert(id, FileInfo { len: MAGIC.len() as u64, used: self.clock });
         self.total += MAGIC.len() as u64;
-        self.regions.insert(id, Region { file, index: HashMap::new(), len: MAGIC.len() as u64, live: 0 });
+        self.open_clock += 1;
+        self.regions.insert(id, Region { file, index: HashMap::new(), len: MAGIC.len() as u64, live: 0, last: self.open_clock });
+        self.trim_open(id);
         Ok(())
     }
 
@@ -233,7 +262,8 @@ impl Inner {
             self.total = self.total - f.len + pos;
             f.len = pos;
         }
-        self.regions.insert(id, Region { file, index: new_index, len: pos, live });
+        self.open_clock += 1;
+        self.regions.insert(id, Region { file, index: new_index, len: pos, live, last: self.open_clock });
         Ok(())
     }
 
@@ -278,7 +308,7 @@ impl LodStore {
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0 };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
@@ -296,6 +326,21 @@ impl LodStore {
         let mut g = self.lock();
         g.budget = bytes;
         g.enforce_budget(None);
+    }
+
+    /// Regions loaded now (a file handle and the section index each).
+    pub fn open_region_count(&self) -> usize {
+        self.lock().regions.len()
+    }
+
+    /// Caps the loaded regions (at least 1; default [`MAX_OPEN_REGIONS`]): the least recently used ones are closed at once and again as others load.
+    pub fn set_max_open_regions(&self, n: usize) {
+        let mut g = self.lock();
+        g.max_open = n.max(1);
+        let keep = g.regions.iter().max_by_key(|(_, r)| r.last).map(|(id, _)| *id);
+        if let Some(k) = keep {
+            g.trim_open(k);
+        }
     }
 
     /// Bytes on disk over all region files.
@@ -674,6 +719,45 @@ mod tests {
         assert_eq!(st.file_count(), 1);
         drop(st);
         assert_eq!(LodStore::open(dir.path(), 0).unwrap().file_count(), 1);
+    }
+
+    #[test]
+    fn open_regions_are_capped_and_come_back_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        st.set_max_open_regions(4);
+        let keys: Vec<SectionKey> = (0..40).map(|i| SectionKey::new(0, 4, i, 0, 0)).collect();
+        for &k in &keys {
+            st.put(&sect(k, 1, k.x() as usize, &t)).unwrap();
+            assert!(st.open_region_count() <= 4);
+        }
+        assert_eq!(st.file_count(), 40, "closing a region keeps its file");
+        // every section is still there: an unloaded region is read again from its file
+        for &k in &keys {
+            assert!(st.get(k).unwrap().is_some(), "{k:?}");
+            assert!(st.open_region_count() <= 4);
+        }
+        assert_eq!(st.section_count(), 40);
+        assert!(st.open_region_count() <= 4);
+        // a write into a region that was closed appends to the right place (the index is rebuilt from the file first)
+        let again = sect(keys[0], 2, 7, &t);
+        assert!(st.remove(keys[0]).unwrap());
+        assert!(st.put(&again).unwrap());
+        assert_eq!(st.meta(keys[0]), Some(again.meta()));
+        assert!(st.remove(keys[1]).unwrap());
+        assert!(!st.contains(keys[1]) && st.contains(keys[2]));
+        // the least recently used goes first: two regions in use stay while others cycle through
+        st.set_max_open_regions(3);
+        for round in 0..6 {
+            st.get(keys[10]).unwrap();
+            st.get(keys[11]).unwrap();
+            st.get(keys[20 + round]).unwrap();
+        }
+        assert_eq!(st.open_region_count(), 3);
+        drop(st);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert_eq!(st.section_count(), 39);
     }
 
     #[test]

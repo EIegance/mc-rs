@@ -355,3 +355,161 @@ fn a_refused_move_names_the_servers_boat() {
     assert!(w.boat_accept_drive(pid, m(9.0)));
     assert!(w.boat_drive_state(b).is_none(), "the boat itself drives nothing");
 }
+
+// ---- the boat audit (docs/decisions/pending/boats-audit.md) ----
+
+/// A player on the lake looking `yaw` and 60 degrees down, a boat in hand; returns the heading of the boat the world got.
+fn place_boat(b: Backports, yaw: f32) -> f32 {
+    let (mut w, mut p) = lake(b);
+    World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, yaw, 60.0);
+    p.selected_slot = 0;
+    p.inventory.items[0] = Some(crate::item::ItemStack::new(333, 1, 0));
+    assert!(w.player_use_boat(&mut p), "the boat was placed");
+    let boats: Vec<f32> = w.entity_map.values().filter_map(|e| if let Entity::Boat(b) = e { Some(b.base.yaw) } else { None }).collect();
+    assert_eq!(boats.len(), 1);
+    boats[0]
+}
+
+#[test]
+fn a_modern_boat_is_placed_along_the_players_look() {
+    for yaw in [0.0f32, 90.0, 180.0, 270.0, 45.0, -30.0, 133.0] {
+        let h = place_boat(modern(), yaw);
+        // the heading is (cos h, sin h), the look direction (-sin yaw, cos yaw)
+        let (hx, hz) = ((h as f64).to_radians().cos(), (h as f64).to_radians().sin());
+        let (lx, lz) = (-(yaw as f64).to_radians().sin(), (yaw as f64).to_radians().cos());
+        assert!((hx - lx).abs() < 1e-4 && (hz - lz).abs() < 1e-4, "yaw {yaw}: heading {h}");
+    }
+}
+
+#[test]
+fn a_1_6_4_boat_is_placed_as_1_6_4_does() {
+    // the snapped yaw of `BoatItem`: ((floor(yaw * 4 / 360 + 0.5) & 3) - 1) * 90
+    assert_eq!(place_boat(Backports::none(), 0.0), -90.0);
+    assert_eq!(place_boat(Backports::none(), 90.0), 0.0);
+    assert_eq!(place_boat(Backports::none(), 200.0), 90.0);
+}
+
+#[test]
+fn a_dispenser_boat_leaves_along_the_dispensers_facing() {
+    use crate::bp_ext::boats::dispense_heading;
+    assert_eq!(dispense_heading(1, 0), 0.0);
+    assert_eq!(dispense_heading(0, 1), 90.0);
+    assert_eq!(dispense_heading(-1, 0), 180.0);
+    assert_eq!(dispense_heading(0, -1), -90.0);
+}
+
+#[test]
+fn a_boat_three_blocks_under_rises_to_the_surface_and_stays() {
+    // (the lake is 14 deep; the boat's centre starts 3.9 blocks under the surface)
+    let (mut w, _p) = lake(modern());
+    let id = boat_at(&mut w, 8.5, 60.0, 8.5);
+    let mut last = boat(&w, id).base.y;
+    let mut at_surface = None;
+    for t in 0..120 {
+        tick(&mut w, id, 1);
+        let y = boat(&w, id).base.y;
+        if at_surface.is_none() {
+            assert!(y >= last - 1e-9, "it never sinks while rising (tick {t}: {last} -> {y})");
+            if boat(&w, id).base.shape.min_y > SURFACE - 0.2 {
+                at_surface = Some(t);
+            }
+        }
+        last = y;
+    }
+    let t = at_surface.expect("it reached the surface");
+    assert!(t < 60, "about 30 ticks for 3 blocks, got {t}");
+    let min_y = boat(&w, id).base.shape.min_y;
+    assert!((SURFACE - min_y - crate::bp_ext::boats::REST_DEPTH).abs() < 0.05, "it rests on the surface: {}", SURFACE - min_y);
+    assert!(boat(&w, id).base.velocity_y.abs() < 0.01);
+}
+
+#[test]
+fn a_boat_with_water_above_it_is_under_water() {
+    // the top of the box 0.3 into the cell above a lower cell: both are water, so the whole box is under (the lower cell's surface is its top, 1.0)
+    let (mut w, _p) = lake(modern());
+    let id = boat_at(&mut w, 8.5, 60.95 + 0.3, 8.5);
+    tick(&mut w, id, 1);
+    assert_eq!(boat(&w, id).bp_status, crate::bp_ext::boats::Status::UnderWater);
+    // and the pure rules: every submerged status lifts
+    use crate::bp_ext::boats::{float, Status, LAND_FRICTION};
+    for st in [Status::UnderWater, Status::UnderFlowingWater] {
+        assert!(float(st, 0.0, 0.0, 0.6, 0.0, LAND_FRICTION, false).1 > 0.0, "{st:?} rises");
+    }
+}
+
+#[test]
+fn a_boat_dropped_onto_the_water_is_set_on_the_surface() {
+    let (mut w, _p) = lake(modern());
+    let id = boat_at(&mut w, 8.5, 66.0, 8.5);
+    let mut deepest = f64::MAX;
+    for _ in 0..80 {
+        tick(&mut w, id, 1);
+        deepest = deepest.min(boat(&w, id).base.shape.min_y);
+    }
+    assert!(SURFACE - deepest < 0.15, "it did not plunge: {}", SURFACE - deepest);
+    assert!((SURFACE - boat(&w, id).base.shape.min_y - crate::bp_ext::boats::REST_DEPTH).abs() < 0.05);
+}
+
+#[test]
+fn the_speed_follows_the_modern_curve_tick_by_tick() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    drive(&mut w, p, b, 0.0, 0.98);
+    for n in 1..=40 {
+        tick(&mut w, b, 1);
+        // v(n) = 0.9 v(n-1) + 0.04 on the water: 0.4 (1 - 0.9^n)
+        let want = 0.4 * (1.0 - 0.9f64.powi(n));
+        assert!((speed(&w, b) - want).abs() < 0.01, "tick {n}: {} vs {want}", speed(&w, b));
+    }
+}
+
+#[test]
+fn the_turn_rate_follows_the_modern_curve() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    drive(&mut w, p, b, -0.98, 0.0);
+    let (mut d, mut yaw) = (0.0f64, 0.0f64);
+    for n in 1..=40 {
+        tick(&mut w, b, 1);
+        d = d * 0.9 + 1.0;
+        yaw += d;
+        assert!((boat(&w, b).base.yaw as f64 - yaw).abs() < 0.01 * yaw.abs().max(1.0), "tick {n}: {} vs {yaw}", boat(&w, b).base.yaw);
+    }
+}
+
+/// The client predicts the boat with the same physics as the server's own tick: over a scripted drive (turns, throttle, reverse) the two stay together
+/// tick by tick, so nothing snaps when the server takes the boat over (the grace of a lost packet) or compares positions.
+#[test]
+fn the_clients_prediction_and_the_servers_boat_agree_over_a_scripted_drive() {
+    let (mut sw, p) = lake(modern());
+    let sb = boat_at(&mut sw, 8.5, 64.0, 8.5);
+    let pid = drive(&mut sw, p, sb, 0.0, 0.0);
+    let (mut cw, _cp) = lake(modern());
+    let mut cb = BoatEntity::new(8.5, 64.0, 8.5, cw.entity_randoms);
+    cb.empty = false;
+    cb.bp_local = true;
+    cb.bp_modern = true;
+    let mut worst = 0.0f64;
+    for t in 0..200 {
+        let (side, fwd) = match t {
+            0..=29 => (0.0, 0.98),
+            30..=59 => (0.98, 0.98),
+            60..=89 => (-0.98, 0.98),
+            90..=109 => (0.0, -0.98),
+            110..=139 => (0.98, 0.0),
+            _ => (0.0, 0.98),
+        };
+        if let Some(Entity::Player(pp)) = sw.entity_map.get_mut(&pid) {
+            pp.living.sideways_speed = side;
+            pp.living.forward_speed = fwd;
+        }
+        tick(&mut sw, sb, 1);
+        cb.bp_keys = (side, fwd);
+        cw.boat_client_tick(&mut cb, Some((fwd, 0.0)));
+        let s = boat(&sw, sb);
+        let d = (s.base.x - cb.base.x).abs().max((s.base.y - cb.base.y).abs()).max((s.base.z - cb.base.z).abs());
+        worst = worst.max(d);
+        assert!(((s.base.yaw - cb.base.yaw) as f64).abs() < 1e-3, "tick {t}: yaw {} vs {}", s.base.yaw, cb.base.yaw);
+    }
+    assert!(worst < 1e-3, "the client's boat strays {worst} from the server's");
+}

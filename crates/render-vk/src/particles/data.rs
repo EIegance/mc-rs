@@ -18,11 +18,13 @@ pub enum TextureSlot {
     Explosion = 3,
     /// `textures/particle/footprint.png`.
     Footprint = 4,
+    /// ATM-2 (not vanilla): the biome atmosphere's content atlas (the pack particles' strips, shelf-packed).
+    Content = 5,
 }
 
 impl TextureSlot {
-    pub const COUNT: usize = 5;
-    pub const ALL: [TextureSlot; 5] = [TextureSlot::Sheet, TextureSlot::Blocks, TextureSlot::Items, TextureSlot::Explosion, TextureSlot::Footprint];
+    pub const COUNT: usize = 6;
+    pub const ALL: [TextureSlot; 6] = [TextureSlot::Sheet, TextureSlot::Blocks, TextureSlot::Items, TextureSlot::Explosion, TextureSlot::Footprint, TextureSlot::Content];
 
     pub fn index(self) -> usize {
         self as usize
@@ -46,6 +48,13 @@ pub enum Shape {
 /// The `flags` bits of an [`Instance`]: bit 0 the shape, bit 1 "has its own lightmap coordinate" (else the frame's current one).
 pub const FLAG_SHAPE_MASK: u32 = 1;
 pub const FLAG_HAS_LIGHT: u32 = 2;
+/// ATM-2 (not vanilla): the billboard is turned in its plane by the angle in bits 16..31 of the flags (`ROT_STEPS` steps of a full turn).
+/// Vanilla particles never set it, so their corners are the old ones.
+pub const FLAG_ROTATED: u32 = 4;
+/// ATM-2: the instance is drawn with the additive pipeline; its fog fades it out (towards black) instead of mixing in the fog colour.
+pub const FLAG_ADDITIVE: u32 = 8;
+/// The angle's resolution: 65536 steps of a full turn.
+pub const ROT_STEPS: f32 = 65536.0;
 
 /// One particle as the GPU gets it: 44 bytes (the GL path builds 4 vertices of 32 bytes = 128 bytes per particle on the CPU every frame).
 /// The vertex shader builds the quad's corners from it.
@@ -89,6 +98,23 @@ impl Instance {
         }
     }
 
+    /// The same instance turned by `radians` in the billboard plane (ATM-2).
+    pub fn with_rotation(mut self, radians: f32) -> Instance {
+        let turns = (radians / std::f32::consts::TAU).rem_euclid(1.0);
+        let step = ((turns * ROT_STEPS) as u32).min(65535);
+        self.flags = (self.flags & 0xFFFF) | FLAG_ROTATED | (step << 16);
+        self
+    }
+
+    /// The angle of [`with_rotation`](Self::with_rotation) in radians (0 without the flag).
+    pub fn rotation(&self) -> f32 {
+        if self.flags & FLAG_ROTATED == 0 {
+            0.0
+        } else {
+            (self.flags >> 16) as f32 * (std::f32::consts::TAU / ROT_STEPS)
+        }
+    }
+
     /// The lightmap coordinate, or None when the particle takes the frame's current one.
     pub fn own_light(&self) -> Option<i32> {
         (self.flags & FLAG_HAS_LIGHT != 0).then_some(self.light as i32)
@@ -129,12 +155,21 @@ impl Instance {
     }
 }
 
-/// A run of consecutive instances drawn with one texture (one draw call).
+/// How a run blends (ATM-2): vanilla's `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, or additive (`SRC_ALPHA, ONE`) for glows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunBlend {
+    #[default]
+    Alpha,
+    Additive,
+}
+
+/// A run of consecutive instances drawn with one texture and one blend (one draw call).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     pub texture: TextureSlot,
     pub first: u32,
     pub count: u32,
+    pub blend: RunBlend,
 }
 
 /// The particles of one frame in draw order: one instance array and the runs over it. The client's `ParticleSink` fills it; consecutive
@@ -153,11 +188,19 @@ impl Batch {
     }
 
     pub fn push(&mut self, texture: TextureSlot, inst: Instance) {
+        self.push_blend(texture, RunBlend::Alpha, inst);
+    }
+
+    /// [`push`](Self::push) with a blend: a change of texture or blend starts a new run. An additive instance gets [`FLAG_ADDITIVE`].
+    pub fn push_blend(&mut self, texture: TextureSlot, blend: RunBlend, mut inst: Instance) {
+        if blend == RunBlend::Additive {
+            inst.flags |= FLAG_ADDITIVE;
+        }
         let at = self.instances.len() as u32;
         self.instances.push(inst);
         match self.runs.last_mut() {
-            Some(r) if r.texture == texture && r.first + r.count == at => r.count += 1,
-            _ => self.runs.push(Run { texture, first: at, count: 1 }),
+            Some(r) if r.texture == texture && r.blend == blend && r.first + r.count == at => r.count += 1,
+            _ => self.runs.push(Run { texture, first: at, count: 1, blend }),
         }
     }
 
@@ -297,11 +340,17 @@ pub fn corners(inst: &Instance, view: &View) -> [[f32; 3]; 4] {
         Shape::Billboard => {
             const S: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
             const T: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
+            let rotated = inst.flags & FLAG_ROTATED != 0;
+            let (sn, cs) = inst.rotation().sin_cos();
             std::array::from_fn(|i| {
+                let (mut s, mut t) = (S[i], T[i]);
+                if rotated {
+                    (s, t) = (s * cs - t * sn, s * sn + t * cs);
+                }
                 [
-                    px + S[i] * view.dx * h + T[i] * view.forwards * h,
-                    py + T[i] * view.dy * h,
-                    pz + S[i] * view.dz * h + T[i] * view.sideways * h,
+                    px + s * view.dx * h + t * view.forwards * h,
+                    py + t * view.dy * h,
+                    pz + s * view.dz * h + t * view.sideways * h,
                 ]
             })
         }
@@ -505,10 +554,10 @@ mod tests {
         assert_eq!(
             b.runs,
             vec![
-                Run { texture: TextureSlot::Sheet, first: 0, count: 2 },
-                Run { texture: TextureSlot::Explosion, first: 2, count: 1 },
-                Run { texture: TextureSlot::Footprint, first: 3, count: 1 },
-                Run { texture: TextureSlot::Explosion, first: 4, count: 2 },
+                Run { texture: TextureSlot::Sheet, first: 0, count: 2, blend: RunBlend::Alpha },
+                Run { texture: TextureSlot::Explosion, first: 2, count: 1, blend: RunBlend::Alpha },
+                Run { texture: TextureSlot::Footprint, first: 3, count: 1, blend: RunBlend::Alpha },
+                Run { texture: TextureSlot::Explosion, first: 4, count: 2, blend: RunBlend::Alpha },
             ]
         );
         b.clear();
@@ -538,5 +587,62 @@ mod tests {
         assert_eq!((f(160), f(172), f(176)), (0.6, 0.2, -0.1));
         assert_eq!((u(192), u(196)), (1, 0xAB));
         assert_eq!((u(208), u(208 + 255 * 4)), (0x1122_3344, 0xAABB_CCDD));
+    }
+
+    #[test]
+    fn a_rotated_instance_turns_in_the_billboard_plane_and_a_vanilla_one_does_not() {
+        let v = view();
+        let plain = billboard([1.0, 2.0, 3.0], 0.5);
+        assert_eq!(plain.flags & FLAG_ROTATED, 0, "vanilla particles never set the rotation bit");
+        assert_eq!(plain.rotation(), 0.0);
+        // a quarter turn: corner i takes the place of corner i + 3 (the (s, t) -> (-t, s) rotation of the corner signs)
+        let quarter = plain.with_rotation(std::f32::consts::FRAC_PI_2);
+        assert_eq!(quarter.flags & FLAG_ROTATED, FLAG_ROTATED);
+        assert!((quarter.rotation() - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        let (a, b) = (corners(&plain, &v), corners(&quarter, &v));
+        for (i, turned) in b.iter().enumerate() {
+            let old = a[(i + 3) % 4];
+            assert!(turned.iter().zip(old).all(|(t, o)| (t - o).abs() < 1e-4), "corner {i}: {turned:?} vs {old:?}");
+        }
+        // any angle keeps the centre and (with a real camera's orthonormal vectors) the corners' distance from it, and the light / shape bits
+        let (yaw, pitch) = (30.0f32.to_radians(), 20.0f32.to_radians());
+        let v = View { dx: yaw.cos(), dy: pitch.cos(), dz: yaw.sin(), forwards: -yaw.sin() * pitch.sin(), sideways: yaw.cos() * pitch.sin() };
+        let turned = plain.with_rotation(0.7);
+        let c = corners(&turned, &v);
+        let centre = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).sum::<f32>() / 4.0);
+        assert!(centre.iter().zip(plain.pos).all(|(c, p)| (c - p).abs() < 1e-5), "{centre:?}");
+        let dist = |p: &[f32; 3]| ((p[0] - 1.0).powi(2) + (p[1] - 2.0).powi(2) + (p[2] - 3.0).powi(2)).sqrt();
+        let d0 = corners(&plain, &v).map(|p| dist(&p));
+        let d1 = c.map(|p| dist(&p));
+        assert!((0..4).all(|i| (d0[i] - d1[i]).abs() < 1e-3), "{d0:?} {d1:?}");
+        assert_eq!((turned.shape(), turned.own_light()), (Shape::Billboard, Some(0x00F0_00F0)));
+        // a negative angle wraps, 2 pi is none
+        assert!((plain.with_rotation(-0.5).rotation() - (std::f32::consts::TAU - 0.5)).abs() < 1e-3);
+        assert!(plain.with_rotation(std::f32::consts::TAU).rotation().abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_blend_change_starts_a_run_and_additive_instances_are_flagged() {
+        let mut b = Batch::default();
+        let i = billboard([0.0; 3], 1.0);
+        b.push(TextureSlot::Content, i);
+        b.push_blend(TextureSlot::Content, RunBlend::Alpha, i);
+        b.push_blend(TextureSlot::Content, RunBlend::Additive, i);
+        b.push_blend(TextureSlot::Content, RunBlend::Additive, i);
+        b.push_blend(TextureSlot::Sheet, RunBlend::Additive, i);
+        b.push(TextureSlot::Sheet, i);
+        assert_eq!(
+            b.runs,
+            vec![
+                Run { texture: TextureSlot::Content, first: 0, count: 2, blend: RunBlend::Alpha },
+                Run { texture: TextureSlot::Content, first: 2, count: 2, blend: RunBlend::Additive },
+                Run { texture: TextureSlot::Sheet, first: 4, count: 1, blend: RunBlend::Additive },
+                Run { texture: TextureSlot::Sheet, first: 5, count: 1, blend: RunBlend::Alpha },
+            ]
+        );
+        let flags: Vec<bool> = b.instances.iter().map(|x| x.flags & FLAG_ADDITIVE != 0).collect();
+        assert_eq!(flags, [false, false, true, true, true, false]);
+        // the new slot is the sixth and is known by its index
+        assert_eq!((TextureSlot::COUNT, TextureSlot::from_index(5)), (6, Some(TextureSlot::Content)));
     }
 }

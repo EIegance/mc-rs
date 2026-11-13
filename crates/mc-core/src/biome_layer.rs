@@ -3,6 +3,7 @@
 //! Each layer has its own LCG (`Layer.nextInt`: `(chunkSeed >> 24) % bound`), seeded per cell with
 //! `setChunkSeed(x, z)`. `IntCache` reuses arrays with stale contents, but every cell a layer reads was written
 //! first (checked for each layer), so fresh vectors give identical results.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 /// Biome ids used by the layers (`Biome.*.id`).
 pub mod biome {
@@ -416,7 +417,7 @@ impl Layer {
             if s > 1.0 {
                 grow.push(SizeRule { biome, t: s, grow: true, share: 0, table });
             } else {
-                let m = ((1.0 / s).log2().ceil().max(1.0) as i32).min(cfg.biome_zooms.max(0));
+                let m = (mc_jvm::det_math::log2(1.0 / s).ceil().max(1.0) as i32).min(cfg.biome_zooms.max(0));
                 let t = (s * (1u32 << m) as f64).max(1.0);
                 let w: f64 = temperate.iter().filter(|e| e.0 == biome).map(|e| e.1.max(0.0)).sum();
                 let share = if total > 0.0 { (w / total * FIXED as f64).round() as i32 } else { 0 };

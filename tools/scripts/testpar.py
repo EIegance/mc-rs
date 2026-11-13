@@ -226,7 +226,10 @@ def _try_slots(d, n, names=None):
     """The open lock file of the first free slot among `n` (flock, nonblocking), or None. `names` replaces the heavy-<i>.lock
     files (the land lane passes [LAND_LOCK])."""
     for i in range(n):
-        f = open(d / (names[i] if names else f"heavy-{i}.lock"), "a+")
+        try:
+            f = open(d / (names[i] if names else f"heavy-{i}.lock"), "a+")
+        except OSError:
+            continue  # a share hiccup on the lock dir (Windows): this slot counts as busy, the caller polls again
         try:
             if os.name == "nt":
                 import msvcrt
@@ -303,11 +306,16 @@ def heavy_slot(slots=None, cls=CLASS_ALL, poll=5.0):
 
 
 def _take_ticket(qd, cls, now):
-    """Creates this process's ticket file in `qd` and returns its name."""
-    qd.mkdir(parents=True, exist_ok=True)
+    """Creates this process's ticket file in `qd` and returns its name (None when the directory cannot be written)."""
     name = f"{cls}-{int(now * 1000)}-{os.getpid()}"
-    (qd / name).write_text("", encoding="utf-8")
-    return name
+    for attempt in range(5):  # a busy share must not crash a queued job: retry, then wait without a ticket (polled again)
+        try:
+            qd.mkdir(parents=True, exist_ok=True)
+            (qd / name).write_text("", encoding="utf-8")
+            return name
+        except OSError:
+            time.sleep(0.2 * (attempt + 1))
+    return None
 
 
 def free_mb():

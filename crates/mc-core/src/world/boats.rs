@@ -77,12 +77,7 @@ impl World {
     /// What `Entity.move` meant for a boat: the rider's fall (a boat has no fall of its own in 1.6.4), cactus and fire hurting it for 1, the
     /// portals, a burning boat put out by water or rain (`random.fizz` from its own Random). True when its tick ends (the end portal).
     pub(super) fn boat_move_after(&mut self, b: &mut BoatEntity, ops: Vec<crate::entity::HazardOp>, fizz: bool) -> bool {
-        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
-        if b.base.landed_fall > 0.0 {
-            if let Some(r) = b.base.rider {
-                self.rider_take_fall_damage(r, b.base.landed_fall);
-            }
-        }
+        // (the rider's fall damage ran inside the move, before the block collisions: `move_boat`)
         for op in ops {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
@@ -205,7 +200,7 @@ impl World {
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         b.base.in_water = b.in_water;
         b.pre_move_speed = var23;
-        let (ops, fizz) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
+        let (ops, fizz) = self.move_boat(b, vx, vy, vz);
         if self.boat_move_after(b, ops, fizz) {
             return;
         }
@@ -646,7 +641,7 @@ impl World {
     /// [`World::player_use_boat`] on a client world: `entities` are the shapes (and `hasCollision`) of the entities the server told about,
     /// which are not in this world's table; the boat is not added there (`if (!world.isMultiplayer)`), the stack is used all the same.
     pub fn player_use_boat_among(&mut self, p: &mut PlayerEntity, entities: &[(Aabb, bool)]) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held boat");
         let (old_size, old_damage) = (stack.size, stack.metadata);
         self.boat_item_start_using(p, &mut stack, entities);
@@ -720,6 +715,11 @@ impl World {
         }
         let mut boat = BoatEntity::new((bx as f32 + 0.5f32) as f64, (by as f32 + 1.0f32) as f64, (bz as f32 + 0.5f32) as f64, self.entity_randoms);
         boat.base.yaw = (((crate::math_helper::floor_d((p.base.yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3) - 1) * 90) as f32;
+        if crate::bp_ext::boats::on(self.backports) {
+            // (`bp_boats`: the boat faces where the player looks)
+            boat.base.yaw = crate::bp_ext::boats::placement_heading(p.base.yaw);
+            boat.last_yaw = boat.base.yaw;
+        }
         let g = -0.1;
         let probe = boat.base.shape.grown(g, g, g);
         // (`BoatEntity.getCollisionAgainstShape`: the shape of every entity in the grown box; a client world's are `entities` and the player's)

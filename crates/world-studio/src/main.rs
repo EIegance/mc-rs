@@ -756,19 +756,19 @@ impl App {
                 _ => Ok("Nothing picked.".into()),
             },
             A::Remove(file) => match &world {
-                Some(w) => mc_content::world::remove_pack(w, &file).map(|_| format!("Removed {file}; a backup was made. The world keeps what it built.")),
+                Some(w) => content_ui::ensure_closed(w).and_then(|()| mc_content::world::remove_pack(w, &file)).map(|_| format!("Removed {file}; a backup was made. The world keeps what it built.")),
                 None => Err("Open a world folder first.".into()),
             },
             A::Move(file, delta) => match &world {
-                Some(w) => mc_content::world::move_pack(w, &file, delta).map(|()| format!("Moved {file}.")),
+                Some(w) => content_ui::ensure_closed(w).and_then(|()| mc_content::world::move_pack(w, &file, delta)).map(|()| format!("Moved {file}.")),
                 None => Err("Open a world folder first.".into()),
             },
             A::Toggle(file, on) => match &world {
-                Some(w) => mc_content::world::set_enabled(w, &file, on).map(|()| format!("{file} is {}.", if on { "on" } else { "off" })),
+                Some(w) => content_ui::ensure_closed(w).and_then(|()| mc_content::world::set_enabled(w, &file, on)).map(|()| format!("{file} is {}.", if on { "on" } else { "off" })),
                 None => Err("Open a world folder first.".into()),
             },
             A::Restore => match &world {
-                Some(w) => mc_content::world::restore_latest(w).map(|b| format!("Restored the backup {b}.")),
+                Some(w) => content_ui::ensure_closed(w).and_then(|()| mc_content::world::restore_latest(w)).map(|b| format!("Restored the backup {b}.")),
                 None => Err("Open a world folder first.".into()),
             },
             A::Publish => build(self).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {

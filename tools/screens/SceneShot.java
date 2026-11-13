@@ -819,6 +819,73 @@ public final class SceneShot extends Minecraft {
                 this.player.inventory.items[Integer.parseInt(f[0])].setNbt(tag);
             }
         }
+        // invdye=<slot>:<rgb>,... (PARITY-CLIENT): the stack's display.color (a dyed leather piece)
+        if (scene.getProperty("invdye") != null) {
+            for (String it : scene.getProperty("invdye").split(",")) {
+                String[] f = it.trim().split(":");
+                net.minecraft.nbt.NbtCompound tag = new net.minecraft.nbt.NbtCompound();
+                net.minecraft.nbt.NbtCompound display = new net.minecraft.nbt.NbtCompound();
+                display.putInt("color", Integer.parseInt(f[1]));
+                tag.put("display", display);
+                this.player.inventory.items[Integer.parseInt(f[0])].setNbt(tag);
+            }
+        }
+        // invfw=<slot>:<flight>:<type>:<c1>+<c2>:<f1>+<f2>:<trail>:<flicker>,... (PARITY-CLIENT): a firework star (402: Explosion) or a rocket
+        // (401: Fireworks with Flight and that one explosion); an empty colour list is left out
+        if (scene.getProperty("invfw") != null) {
+            for (String it : scene.getProperty("invfw").split(",")) {
+                String[] f = it.trim().split(":", -1);
+                net.minecraft.item.ItemStack st = this.player.inventory.items[Integer.parseInt(f[0])];
+                net.minecraft.nbt.NbtCompound ex = new net.minecraft.nbt.NbtCompound();
+                ex.putByte("Type", Byte.parseByte(f[2]));
+                for (int k = 0; k < 2; k++) {
+                    String list = f[3 + k];
+                    if (list.length() > 0) {
+                        String[] cs = list.split("\\+");
+                        int[] arr = new int[cs.length];
+                        for (int i = 0; i < cs.length; i++) {
+                            arr[i] = Integer.parseInt(cs[i]);
+                        }
+                        ex.putIntArray(k == 0 ? "Colors" : "FadeColors", arr);
+                    }
+                }
+                if (f[5].equals("1")) {
+                    ex.putBoolean("Trail", true);
+                }
+                if (f[6].equals("1")) {
+                    ex.putBoolean("Flicker", true);
+                }
+                net.minecraft.nbt.NbtCompound tag = new net.minecraft.nbt.NbtCompound();
+                if (st.id == 402) {
+                    tag.put("Explosion", ex);
+                } else {
+                    net.minecraft.nbt.NbtCompound fw = new net.minecraft.nbt.NbtCompound();
+                    fw.putByte("Flight", Byte.parseByte(f[1]));
+                    net.minecraft.nbt.NbtList explosions = new net.minecraft.nbt.NbtList("Explosions");
+                    explosions.addElement(ex);
+                    fw.put("Explosions", explosions);
+                    tag.put("Fireworks", fw);
+                }
+                st.setNbt(tag);
+            }
+        }
+        // invstored=<slot>:<id>-<lvl>+<id>-<lvl>,... (PARITY-CLIENT): an enchanted book's StoredEnchantments (the anvil's combination)
+        if (scene.getProperty("invstored") != null) {
+            for (String it : scene.getProperty("invstored").split(",")) {
+                String[] f = it.trim().split(":");
+                net.minecraft.nbt.NbtList list = new net.minecraft.nbt.NbtList("StoredEnchantments");
+                for (String e : f[1].split("\\+")) {
+                    String[] pair = e.split("-");
+                    net.minecraft.nbt.NbtCompound c = new net.minecraft.nbt.NbtCompound();
+                    c.putShort("id", Short.parseShort(pair[0]));
+                    c.putShort("lvl", Short.parseShort(pair[1]));
+                    list.addElement(c);
+                }
+                net.minecraft.nbt.NbtCompound tag = new net.minecraft.nbt.NbtCompound();
+                tag.put("StoredEnchantments", list);
+                this.player.inventory.items[Integer.parseInt(f[0])].setNbt(tag);
+            }
+        }
         // (debug=1 keeps the real GameGui: the F3 lines are its own)
         if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
             // (ingui=chat|sleep: the real GameGui stays, the chat lines and the scroll bar are its)

@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 83] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -75,6 +75,7 @@ pub const KEYS: [&str; 75] = [
     "entity_parallel",
     "far_chunks",
     "announce_achievements",
+    "entity_net_smooth",
     "stats_survival_only",
     "enchanting_rework",
     "illumination_enchant",
@@ -82,7 +83,14 @@ pub const KEYS: [&str; 75] = [
     "enchanting_hints",
     "mob_difficulty",
     "breakable_bedrock",
+    "villager_overhaul",
+    "vox_levels",
+    "vox_economy",
+    "vox_happiness",
+    "vox_guards",
     "fix_traveller_position",
+    "dry_nether_end",
+    "announce_sleep",
     "spectator_mode",
     "modern_commands",
     "world_gen",
@@ -193,7 +201,7 @@ pub struct ExtOptions {
     /// Mesh Inline Cap (`mesh_inline_cap`, not vanilla, default on): when the mesh workers lag, the frame thread meshes at most about 2 ms of the
     /// waiting sections itself per frame, nearest first; the rest waits for the workers. The same meshes, only the frame they appear in moves. Live.
     pub mesh_inline_cap: bool,
-    /// Chunk Apply Cap (`chunk_apply_cap`, not vanilla, default on): at most a few dozen received chunks go into the world per frame (on top of the
+    /// Chunk Apply Cap (`chunk_apply_cap`, not vanilla, default on): a limited number of received chunks go into the world per frame (the budget grows with a slow frame, on top of the
     /// time budget), so a teleport's burst is spread over frames instead of one long one. The same chunks in the same order. Live.
     pub chunk_apply_cap: bool,
     /// HUD Cache (C10, `hud_cache`, not vanilla, default on): the hotbar, crosshair, status bars, items and experience bar are recorded as the
@@ -209,7 +217,14 @@ pub struct ExtOptions {
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
     pub stats_survival_only: bool,
+    /// Smooth Mob Movement (`entity-net-smooth`, MOB-WALL-SNAP; default on): exact positions of the mobs and players the server tracks (`MCRS|Prec`), the
+    /// interpolation and the physics of a remote body never carry it into a block. The single-player server has the same switch. Off is vanilla.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
+    /// The single-player server keeps the Nether and the End dry when the world starts while it rains (`dry-nether-end`; default on, launcher only; off is vanilla).
+    pub dry_nether_end: bool,
+    /// The single-player server has the `announceSleep` game rule (`announce-sleep`; default on): chat lines when a player gets into a bed.
+    pub announce_sleep: bool,
     pub spectator_mode: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
@@ -229,6 +244,14 @@ pub struct ExtOptions {
     /// The single-player server lets a lot of TNT break bedrock (`breakable-bedrock`, BEDROCK-TNT; default on). Its parameters are
     /// `<game dir>/bedrock-tnt.properties`.
     pub breakable_bedrock: bool,
+    /// The single-player server runs the Balanced Villager Overhaul (`villager-overhaul`, VOX; default on). Its parameters are
+    /// `<game dir>/villagers.properties`.
+    pub villager_overhaul: bool,
+    /// The parts under it (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default on).
+    pub vox_levels: bool,
+    pub vox_economy: bool,
+    pub vox_happiness: bool,
+    pub vox_guards: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -345,7 +368,10 @@ impl Default for ExtOptions {
             far_chunks: true,
             announce_achievements: false,
             stats_survival_only: true,
+            entity_net_smooth: true,
             fix_traveller_position: true,
+            dry_nether_end: true,
+            announce_sleep: true,
             spectator_mode: true,
             modern_commands: true,
             enchanting_rework: false,
@@ -353,6 +379,11 @@ impl Default for ExtOptions {
             modern_trapdoors: true,
             mob_difficulty: false,
             breakable_bedrock: true,
+            villager_overhaul: true,
+            vox_levels: true,
+            vox_economy: true,
+            vox_happiness: true,
+            vox_guards: true,
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
@@ -444,7 +475,10 @@ impl ExtOptions {
             "far_chunks" => on_off(self.far_chunks),
             "announce_achievements" => on_off(self.announce_achievements),
             "stats_survival_only" => on_off(self.stats_survival_only),
+            "entity_net_smooth" => on_off(self.entity_net_smooth),
             "fix_traveller_position" => on_off(self.fix_traveller_position),
+            "dry_nether_end" => on_off(self.dry_nether_end),
+            "announce_sleep" => on_off(self.announce_sleep),
             "spectator_mode" => on_off(self.spectator_mode),
             "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
@@ -452,6 +486,11 @@ impl ExtOptions {
             "modern_trapdoors" => on_off(self.modern_trapdoors),
             "mob_difficulty" => on_off(self.mob_difficulty),
             "breakable_bedrock" => on_off(self.breakable_bedrock),
+            "villager_overhaul" => on_off(self.villager_overhaul),
+            "vox_levels" => on_off(self.vox_levels),
+            "vox_economy" => on_off(self.vox_economy),
+            "vox_happiness" => on_off(self.vox_happiness),
+            "vox_guards" => on_off(self.vox_guards),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
@@ -537,7 +576,10 @@ impl ExtOptions {
             "far_chunks" => parse_bool(value).map(|v| self.far_chunks = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
             "stats_survival_only" => parse_bool(value).map(|v| self.stats_survival_only = v).is_some(),
+            "entity_net_smooth" => parse_bool(value).map(|v| self.entity_net_smooth = v).is_some(),
             "fix_traveller_position" => parse_bool(value).map(|v| self.fix_traveller_position = v).is_some(),
+            "dry_nether_end" => parse_bool(value).map(|v| self.dry_nether_end = v).is_some(),
+            "announce_sleep" => parse_bool(value).map(|v| self.announce_sleep = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
@@ -545,6 +587,11 @@ impl ExtOptions {
             "modern_trapdoors" => parse_bool(value).map(|v| self.modern_trapdoors = v).is_some(),
             "mob_difficulty" => parse_bool(value).map(|v| self.mob_difficulty = v).is_some(),
             "breakable_bedrock" => parse_bool(value).map(|v| self.breakable_bedrock = v).is_some(),
+            "villager_overhaul" => parse_bool(value).map(|v| self.villager_overhaul = v).is_some(),
+            "vox_levels" => parse_bool(value).map(|v| self.vox_levels = v).is_some(),
+            "vox_economy" => parse_bool(value).map(|v| self.vox_economy = v).is_some(),
+            "vox_happiness" => parse_bool(value).map(|v| self.vox_happiness = v).is_some(),
+            "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
@@ -920,13 +967,13 @@ pub fn edit(key: &str, value: &str) {
 }
 
 /// The file changed on disk (`settings_store::poll`): `changed` are the keys that differ. Each extension key takes the file's word, or its default
-/// when the file no longer lists it, as an edit does.
+/// (of the renderer that runs) when the file no longer lists it, as an edit does.
 pub fn reapply(changed: &[String]) {
     let store = crate::settings_store::with(|s| s.clone());
     let (old, new) = with_state(|s| {
         let old = s.cur;
         for k in changed.iter().filter(|k| KEYS.contains(&k.as_str())) {
-            let word = store.get(k).map(str::to_string).or_else(|| mc_settings::setting(k).and_then(|d| d.default_value(false, cfg!(feature = "perf-layer"))).map(str::to_string));
+            let word = store.get(k).map(str::to_string).or_else(|| mc_settings::setting(k).and_then(|d| d.default_value(crate::gfx_options::vulkan_running(), cfg!(feature = "perf-layer"))).map(str::to_string));
             if let Some(w) = word {
                 s.cur.set(k, &w);
             }
@@ -1072,7 +1119,10 @@ mod tests {
             far_chunks: false,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
+            announce_sleep: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: true,
@@ -1080,6 +1130,11 @@ mod tests {
             modern_trapdoors: false,
             mob_difficulty: true,
             breakable_bedrock: false,
+            villager_overhaul: false,
+            vox_levels: false,
+            vox_economy: false,
+            vox_happiness: false,
+            vox_guards: false,
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
@@ -1385,7 +1440,10 @@ taau_sharpness=30");
             want.upscale_sharpness = render_scale::DEFAULT_UPSCALE_SHARPNESS;
             // (no launcher flag or file key for it: the game default, on)
             want.stats_survival_only = true;
+            want.entity_net_smooth = true;
             want.fix_traveller_position = true;
+            want.dry_nether_end = true;
+            want.announce_sleep = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
             want.modern_commands = true;
@@ -1439,6 +1497,12 @@ taau_sharpness=30");
             want.server_relight = d.server_relight;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
+            // (nor do the VOX switches: the file above does not list them, the game default is on)
+            want.villager_overhaul = true;
+            want.vox_levels = true;
+            want.vox_economy = true;
+            want.vox_happiness = true;
+            want.vox_guards = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
             want.far_chunks = true;
             want

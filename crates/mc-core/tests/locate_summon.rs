@@ -79,10 +79,27 @@ fn summon_entity_merges_tags_and_refuses_what_does_not_fit() {
     // a spot in a chunk that is not loaded
     assert!(w.summon_entity("Pig", 20_000_000.5, 90.0, 20_000_000.5, &NbtCompound::new()).unwrap_err().contains("not loaded"));
     // every name of the table makes an entity
-    for (name, save) in mc_core::world::summon::ENTITY_NAMES {
-        assert_eq!(mc_core::world::summon::entity_save_id(name), Some(*save));
-        assert_eq!(mc_core::world::summon::entity_save_id(&format!("Minecraft:{}", name.to_uppercase())), Some(*save));
+    for name in mc_core::world::summon::ENTITY_NAMES {
+        assert_eq!(mc_core::world::summon::entity_save_id(name), Some(*name));
+        assert_eq!(mc_core::world::summon::entity_save_id(&format!("Minecraft:{}", name.to_uppercase())), Some(*name));
     }
+    for (alias, save) in mc_core::world::summon::ENTITY_ALIASES {
+        assert_eq!(mc_core::world::summon::entity_save_id(alias), Some(*save), "{alias}");
+        assert!(mc_core::world::summon::ENTITY_NAMES.contains(save), "{alias}: {save} is a shown name");
+        assert!(!mc_core::world::summon::ENTITY_NAMES.contains(alias), "an alias is never a shown name");
+    }
+    // every shown name is in the 1.6.4 `EntityList` (`Entities.register` in the reference: the names of its three tables), and no shown name is modern
+    const ENTITY_LIST_1_6_4: &[&str] = &[
+        "Item", "XPOrb", "LeashKnot", "Painting", "Arrow", "Snowball", "Fireball", "SmallFireball", "ThrownEnderpearl", "EyeOfEnderSignal", "ThrownPotion",
+        "ThrownExpBottle", "ItemFrame", "WitherSkull", "PrimedTnt", "FallingSand", "FireworksRocketEntity", "Boat", "MinecartRideable", "MinecartChest",
+        "MinecartFurnace", "MinecartTNT", "MinecartHopper", "MinecartSpawner", "Mob", "Monster", "Creeper", "Skeleton", "Spider", "Giant", "Zombie", "Slime",
+        "Ghast", "PigZombie", "Enderman", "CaveSpider", "Silverfish", "Blaze", "LavaSlime", "EnderDragon", "WitherBoss", "Bat", "Witch", "Pig", "Sheep", "Cow",
+        "Chicken", "Squid", "Wolf", "MushroomCow", "SnowMan", "Ozelot", "VillagerGolem", "EntityHorse", "Villager", "EnderCrystal",
+    ];
+    for name in mc_core::world::summon::ENTITY_NAMES {
+        assert!(ENTITY_LIST_1_6_4.contains(name), "{name} is not an entity of 1.6.4");
+    }
+    assert!(!mc_core::world::summon::ENTITY_NAMES.iter().any(|n| n.contains('_') && n.chars().all(|c| !c.is_uppercase())));
     assert_eq!(mc_core::world::summon::entity_save_id("PigZombie"), Some("PigZombie"));
     assert_eq!(mc_core::world::summon::entity_save_id("nothing"), None);
 }

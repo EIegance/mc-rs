@@ -105,6 +105,7 @@ impl Net {
         let eid = self.players[idx].eid;
         // PlayerEntity.tick up to the movement; an end portal block touched in it makes the player change dimension (in the middle of
         // `Entity.move`), and the rest of the tick runs in the End
+        let was_removed = matches!(&world.entity_map[&eid], Entity::Player(p) if p.base.removed);
         let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
         let hit = world.end_portal_hit;
         // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
@@ -141,6 +142,13 @@ impl Net {
             self.close_menu(world, idx);
         }
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
+        // `LivingEntity.tickPostDeath` -> `remove()` -> `PlayerEntity.remove()` (death tick 20): the menus close now - the cursor stack and the
+        // crafting grid fall as items, an open chest's viewer count goes down - and the open window stays the player's `menu` (the client's
+        // close packet closes it again; so do the respawn and the quit)
+        if !was_removed && matches!(&world.entity_map[&eid], Entity::Player(p) if p.base.removed) {
+            self.player_removed_menus(world, idx);
+            with_player(world, eid, |w, p| w.player_finish_removal(p));
+        }
         assert!(!world.portal_change_pending, "a player changing dimension outside the server's tick is not ported");
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
@@ -325,7 +333,7 @@ impl Net {
             Entity::Player(p) => (nx - p.base.x, ny - p.base.y, nz - p.base.z, (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z)),
             _ => unreachable!(),
         };
-        let (mx, my, mz) = (dx.abs().min(vel.0.abs()), dy.abs().min(vel.1.abs()), dz.abs().min(vel.2.abs()));
+        let (mx, my, mz) = (mc_jvm::jmin_d(dx.abs(), vel.0.abs()), mc_jvm::jmin_d(dy.abs(), vel.1.abs()), mc_jvm::jmin_d(dz.abs(), vel.2.abs()));
         let speed2 = mx * mx + my * my + mz * mz;
         // (the owner of an integrated world may move as fast as it likes)
         if speed2 > 100.0 && !self.is_owner(&self.players[idx].name) {
@@ -432,6 +440,14 @@ impl Net {
             return;
         }
         let tick = self.ticks;
+        // `ServerPlayerEntity.onDisconnect`: a sleeper is woken (`wakeUp(true, false, false)`: the animation, the bed free, the
+        // teleport) before the 255 goes out. (A rider does not dismount here: `rider.startRiding(this)` of a rider is not ported.)
+        let eid = self.players[idx].eid;
+        if matches!(world.entity_map.get(&eid), Some(Entity::Player(p)) if p.living.sleeping) {
+            with_player(world, eid, |w, pl| w.player_wake_up(pl, true, false, false));
+            self.drain_entity_events(world);
+            self.players[idx].teleported = false;
+        }
         self.send(idx, tick, &mc_net::packets_gen::Disconnect { reason: mc_net::JString::from(reason) });
         // (the connection closes right after the 255: what the removal sends after it is dropped by a memory connection)
         let sent = self.players[idx].outbox.len();
@@ -625,7 +641,11 @@ impl Net {
                 // the Rust port's own skin channel (extension; any other channel is ignored, as `handleCustomPayload` does)
                 if ch == mc_net::skin_channel::REGISTER {
                     // (one REGISTER lists every channel the client listens on: the rework's too, ignored with the switch off)
+                    // (the gated channels first: what the other registrations send may ride them)
+                    let newly = self.channels_register(idx, p.data.as_deref());
+                    self.channels_resend(world, idx, newly);
                     self.ench_register(idx, p.data.as_deref());
+                    self.vox_register(world, idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
@@ -633,12 +653,20 @@ impl Net {
                     self.pace_register(idx, p.data.as_deref());
                     self.far_register(idx, p.data.as_deref());
                     self.voice_register(idx, p.data.as_deref());
+                    let art_before = self.art.is_registered(self.players[idx].conn);
                     self.art_register(idx, p.data.as_deref());
+                    if !art_before && self.art.is_registered(self.players[idx].conn) {
+                        self.art_late_spawns(world, idx);
+                    }
                     self.sugg_register(idx, p.data.as_deref());
+                    self.prec_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
                     return self.ench_message(idx, p.data.as_deref());
+                }
+                if ch == mc_net::vox_channel::CHANNEL {
+                    return self.vox_message(world, idx, p.data.as_deref());
                 }
                 if ch == mc_content::wire::CHANNEL {
                     return self.content_message(idx, p.data.as_deref());

@@ -66,6 +66,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.mip.levels, o.mip.anisotropic, o.mip.effective_anisotropy()), (3, 8, 8));
     assert_eq!(o.aa, crate::aa_options::AaOption::Msaa4);
     assert_eq!(o.light_overlay, crate::light_overlay::OverlayOptions { on: true, mode: crate::light_overlay::Mode::Number, radius: 24, red_max: 3, source: crate::light_overlay::Source::BlockAndSky, hide_safe: true });
+    assert_eq!(o.atmos, crate::atmos_client::AtmosOptions { on: true, particles: crate::atmos_client::ParticleSetting::High });
 }
 
 #[test]
@@ -237,7 +238,8 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     let start = GfxOptions::default();
     assert!(restart_keys(&start, &start).is_empty());
     let mut now = start.clone();
-    now.renderer = "vulkan".into();
+    // (a renderer other than the build's default: the shipped build starts on Vulkan, the default build on GL)
+    now.renderer = if start.renderer == "vulkan" { "gl" } else { "vulkan" }.into();
     now.vk_tier = VkTier::Modern;
     now.client_relight = true;
     now.slab_shading_fix = true;

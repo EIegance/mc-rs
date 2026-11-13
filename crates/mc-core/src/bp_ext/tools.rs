@@ -47,7 +47,12 @@ pub const fn tool_rules_block(block: i32) -> i32 {
     match block {
         200 | 203 => 1,
         205 => 151,
-        other => other,
+        // the VOX workstations (planks, stone or a cauldron) and CUSTOM-ART's Easel and Disc Lathe (planks: an axe digs them at its tier speed)
+        crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => 5,
+        other => match super::vox_blocks::tool_rules_block(other) {
+            Some(rules) => rules,
+            None => other,
+        },
     }
 }
 

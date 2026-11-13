@@ -3,6 +3,7 @@
 //! the chunks round their centres.
 //!
 //! `PRESETS_A_REPORT=1` makes every test stop with its numbers (and small ASCII maps) as the failure message: how the presets were tuned.
+#![allow(clippy::disallowed_methods)] // a test checking against the platform's math; worldgen itself uses mc_jvm::det_math
 
 use mc_core::biome_layer::{Layer, WorldGeneratorType};
 use mc_core::overworld::{survey_regions, OverworldGenerator, RawChunk};

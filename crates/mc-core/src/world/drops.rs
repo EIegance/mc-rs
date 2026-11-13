@@ -53,6 +53,27 @@ enum Drop {
     Gravel,
 }
 
+/// `Block.BY_ID[id].getDropItemMetadata(metadata)`: the damage of the item a block drops as itself (`Block`'s 0; anvils their wear, logs and hay
+/// bales and saplings and leaves `& 3`, slabs `& 7`, the coloured blocks, planks, sandstone, stone bricks, walls and skulls the metadata,
+/// quartz with the chiselled pillars as 2, lapis ore 4).
+pub(super) fn drop_item_metadata(id: i32, meta: i32) -> i32 {
+    match id {
+        145 => meta >> 2,
+        17 | 170 | 18 | 6 => meta & 3,
+        43 | 44 | 125 | 126 => meta & 7,
+        35 | 159 | 171 | 5 | 24 | 98 | 139 | 144 => meta,
+        21 => 4,
+        155 => {
+            if meta != 3 && meta != 4 {
+                meta
+            } else {
+                2
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn drop_rule(id: i32, meta: i32) -> Drop {
     match id {
         // BedBlock: the head drops nothing, the foot the bed item

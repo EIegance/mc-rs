@@ -1,5 +1,7 @@
 //! Minecraft 1.6.4 game logic ported to Rust, bug-for-bug. Every module is verified against golden data
 //! recorded from the original game (`oracle/`, `tools/scripts/oracle.py`); see docs/FIDELITY.md.
+#![allow(clippy::disallowed_methods)] // switched on per worldgen module (clippy.toml: platform libm is banned there)
+
 
 pub mod band_cells;
 pub mod beta;
@@ -43,6 +45,7 @@ pub mod bp_ext;
 pub mod ench_ext;
 pub mod dmd_ext;
 pub mod bedrock_ext;
+pub mod vox_ext;
 pub mod game_rules;
 pub mod gen_timing;
 pub mod item_display_names;

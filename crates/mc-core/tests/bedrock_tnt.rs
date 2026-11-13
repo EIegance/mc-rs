@@ -1,6 +1,7 @@
 //! The extension `breakable-bedrock` (BEDROCK-TNT): a lot of TNT breaks bedrock. One TNT next to a block does 0.10 damage, ten blasts in a row
 //! break it, blasts that go off together add their power (5 at once break it), the cracks heal after 5 minutes, the damage is saved, and with
 //! the extension off bedrock is immune (as in 1.6.4).
+#![allow(clippy::disallowed_methods)] // a test checking against the platform's math; worldgen itself uses mc_jvm::det_math
 
 use mc_core::bedrock_ext::{BedrockConfig, BedrockTnt};
 use mc_core::biome_layer::WorldGeneratorType;

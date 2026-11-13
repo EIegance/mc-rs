@@ -376,7 +376,7 @@ impl Net {
         let mut level = 1;
         let held = {
             let p = self.player_ref(world, idx);
-            p.inventory.items[p.selected_slot as usize].clone()
+            p.inventory.items[p.held_idx()].clone()
         };
         let Some(stack) = held else { return Err(CmdErr::cmd("commands.enchant.noItem", Vec::new())) };
         if enchantment_name(id).is_none() {
@@ -410,7 +410,7 @@ impl Net {
         let (dim, eid) = (self.players[idx].dim, self.players[idx].eid);
         self.in_dim(world, dim, |_, w| {
             with_player(w, eid, |_, p| {
-                let slot = p.selected_slot as usize;
+                let slot = p.held_idx();
                 if let Some(st) = p.inventory.items[slot].as_mut() {
                     mc_core::enchant::add_enchantment(st, id, level);
                 }

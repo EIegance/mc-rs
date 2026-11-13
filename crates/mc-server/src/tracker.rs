@@ -220,7 +220,13 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 // is done: 1.0F), 19, 20 (the white collar's block metadata 14)
                 K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
-                K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
+                K::Villager => {
+                    v.extend([(12, Int(0)), (16, Int(0))]);
+                    if c.vil.vox.is_some() {
+                        // VOX: the profession, level, sleeping and angry flags (`vox_ext::view::pack_meta`)
+                        v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(0)));
+                    }
+                }
                 K::IronGolem => v.push((16, Byte(0))),
                 K::EnderDragon => {}
                 K::SnowGolem => {}
@@ -355,7 +361,12 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
                         (22, Int(h.armor)),
                     ]);
                 }
-                K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
+                K::Villager => {
+                    v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]);
+                    if let Some(x) = c.vil.vox.as_deref() {
+                        v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(mc_core::vox_ext::view::villager_meta(x))));
+                    }
+                }
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
                 K::SnowGolem => {}
                 K::EnderDragon => {}
@@ -659,6 +670,18 @@ impl Net {
         }
     }
 
+    /// The hook and bite state of the bobber `eid` (network id `nid`) to player `pidx` (it tracks it, or it just listed the channels): only what is set.
+    pub(crate) fn bobber_state_to(&mut self, world: &World, pidx: usize, nid: i32, eid: u64) {
+        let tick = self.ticks;
+        let hooked = Self::hooked_nid(world, eid);
+        if hooked >= 0 {
+            self.send(pidx, tick, &hook_packet(nid, hooked));
+        }
+        if Self::bobber_biting(world, eid) {
+            self.send(pidx, tick, &bite_packet(nid, true));
+        }
+    }
+
     /// Whether the fish at the modern bobber `eid` bites now (`bp_fishing`; false for a 1.6.4 bobber).
     fn bobber_biting(world: &World, eid: u64) -> bool {
         matches!(world.entity_map.get(&eid), Some(Entity::Bobber(b)) if b.modern.as_ref().is_some_and(|m| m.biting))
@@ -693,22 +716,41 @@ impl Net {
 
     /// `TrackedEntity.sendPacket(packet)`: to the players tracking it.
     fn tracker_send(&mut self, nid: i32, packet: &dyn Packet) {
-        let tick = self.ticks;
         let players: Vec<i32> = self.tracked_mut(nid).players.key_list();
+        self.send_to_viewers(players, packet);
+    }
+
+    /// [`Net::tracker_send`] for an entry that is out of its slot (see [`Net::tracker_tick`]).
+    fn tracker_send_t(&mut self, t: &Tracked, packet: &dyn Packet) {
+        self.send_to_viewers(t.players.key_list(), packet);
+    }
+
+    /// The packet to each of the viewers `players` (network ids), encoded once.
+    fn send_to_viewers(&mut self, players: Vec<i32>, packet: &dyn Packet) {
+        if players.is_empty() {
+            return;
+        }
+        let tick = self.ticks;
+        let mut o = mc_net::Out { buf: std::mem::take(&mut self.send_scratch) };
+        o.buf.clear();
+        packet.write(&mut o).expect("a server packet encodes");
+        let id = packet.id();
+        let hash = if self.net_mode { 0 } else { crate::fnv(&o.buf) };
         for p in players {
             // (a viewer that left is still in the set until its body is removed: the packet goes to its closed handler, which
             // still logs it - the departed connection's list)
-            if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
-                self.send(idx, tick, packet);
+            if let Some(idx) = self.player_index_of(p) {
+                self.send_encoded(idx, tick, id, &o.buf, hash);
             } else {
-                self.send_departed(p, tick, packet);
+                self.send_departed(p, tick, id, &o.buf, hash);
             }
         }
+        self.recycle_scratch(o.buf);
     }
 
     /// A packet to the handler of a player that left (it is still a viewer of the trackers it was in until its body is swept): logged
     /// in the departed connection's list as the original's closed handler does.
-    fn send_departed(&mut self, nid: i32, tick: i32, packet: &dyn Packet) {
+    fn send_departed(&mut self, nid: i32, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         let tick = self.log_tick.unwrap_or(tick);
         let net_mode = self.net_mode;
         let keep_up_to = self.keep_bytes_up_to;
@@ -716,10 +758,8 @@ impl Net {
         if net_mode {
             return;
         }
-        let mut o = mc_net::Out::new();
-        packet.write(&mut o).expect("a server packet encodes");
-        let keep = o.buf.len() <= keep_up_to;
-        p.sent.push(crate::Sent { tick, id: packet.id(), len: o.buf.len(), hash: crate::fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+        let keep = bytes.len() <= keep_up_to;
+        p.sent.push(crate::Sent { tick, id, len: bytes.len(), hash, bytes: keep.then(|| bytes.to_vec()) });
     }
 
     /// `ServerWorldEventListener.playSound`: `PlayerManager.sendPacket(x, y, z, range, ...)` to every player within the
@@ -841,12 +881,13 @@ impl Net {
         }
     }
 
-    /// `TrackedEntity.sendPacketToAll(packet)`: and to the entity itself if it is a player.
-    fn tracker_send_all(&mut self, world: &World, eid: u64, nid: i32, packet: &dyn Packet) {
-        self.tracker_send(nid, packet);
-        if matches!(world.entity_map.get(&eid), Some(Entity::Player(_))) {
+    /// `TrackedEntity.sendPacketToAll(packet)`: and to the entity itself if it is a player (`is_player`); for an entry that is out of its slot
+    /// (see [`Net::tracker_tick`]).
+    fn tracker_send_all_t(&mut self, t: &Tracked, is_player: bool, nid: i32, packet: &dyn Packet) {
+        self.tracker_send_t(t, packet);
+        if is_player {
             let tick = self.ticks;
-            if let Some(idx) = self.players.iter().position(|q| q.network_id == nid) {
+            if let Some(idx) = self.player_index_of(nid) {
                 self.send(idx, tick, packet);
             }
         }
@@ -1378,14 +1419,11 @@ impl Net {
         }
         // (a viewer that left - a dead player's body still in the world and moving, found by the PT1 soak - has a closed handler: the
         // original's `updatePlayer` on it changes nothing anybody sees)
-        if !self.players.iter().any(|p| p.network_id == player) {
-            return;
-        }
+        let Some(pidx) = self.player_index_of(player) else { return };
         let (range, lx, lz, eid) = {
             let t = self.tracked_mut(nid);
             (t.range, t.last_x, t.last_z, t.eid)
         };
-        let pidx = self.player_by_network_id(player);
         // SPECTATOR (extension `spectator-mode`): a spectator is never sent to a player who is not one (no spawn packet, no movement, no
         // name tag); a viewer who was told about it before it switched is made to forget it
         if self.spectator_mode && Self::hidden_from(world, eid, self.players[pidx].eid) {
@@ -1573,7 +1611,7 @@ impl Net {
     }
 
     /// `TrackedEntity.createAddEntityPacket()`.
-    fn create_add_packet(&mut self, _world: &World, nid: i32, e: &Entity) -> Box<dyn Packet> {
+    pub(crate) fn create_add_packet(&mut self, _world: &World, nid: i32, e: &Entity) -> Box<dyn Packet> {
         let b = e.base();
         let add = |type_: i32, data: i32| -> AddEntity {
             let mut p = AddEntity {
@@ -1735,9 +1773,7 @@ impl Net {
         let keys = self.entity_map.entities.key_list();
         let mut moved_players = Vec::new();
         for nid in keys {
-            self.tracker_tick(world, nid);
-            let t = self.tracked_mut(nid);
-            if t.moved && matches!(world.entity_map.get(&t.eid), Some(Entity::Player(_))) {
+            if self.tracker_tick(world, nid) {
                 moved_players.push(nid);
             }
         }
@@ -1748,12 +1784,32 @@ impl Net {
                 }
             }
         }
+        // (`entity-net-smooth`: this tick's exact positions follow its position packets)
+        self.prec_flush();
     }
 
-    /// `TrackedEntity.tick(players)`.
-    fn tracker_tick(&mut self, world: &mut World, nid: i32) {
-        let eid = self.tracked_mut(nid).eid;
-        let tick = self.ticks;
+    /// The entry of `nid` out of its slot (the slot stays, empty, so the table's structure and order do not change); see
+    /// [`Net::put_tracked`].
+    ///
+    /// While `tracker_tick` runs, `entity_map.entities[nid]` is `None`: `tracked_mut(nid)` and any `.get(&nid).and_then(as_ref)` find nothing (or panic) for
+    /// the entity being ticked. Code reached from the tick (the `MCRS|Prec` noting is the first) gets what it needs from the taken entry as a parameter.
+    fn take_tracked(&mut self, nid: i32) -> Tracked {
+        self.entity_map.entities.get_mut(&nid).and_then(|s| s.take()).expect("a tracked entity")
+    }
+
+    fn put_tracked(&mut self, nid: i32, t: Tracked) {
+        *self.entity_map.entities.get_mut(&nid).expect("the slot of a taken entry") = Some(t);
+    }
+
+    /// `TrackedEntity.tick(players)`: whether the entity is a player that moved (its tracker pass over the others follows).
+    ///
+    /// The entry is taken out of its slot for the tick (one table lookup in, one out; it was about twenty) and the entity is read
+    /// once into locals; it goes back before the two calls that look it up by id (`tracker_update_players`).
+    fn tracker_tick(&mut self, world: &mut World, nid: i32) -> bool {
+        let mut t = self.take_tracked(nid);
+        let eid = t.eid;
+        // the buffer of `current` is the map's, taken out while this tick uses it (no early return below)
+        let mut cur = std::mem::take(&mut self.entity_map.current_buf);
         // the entity's synced data follows its state (see `current`); a flag that changed and changed back since the last
         // look was an `update` each time: the entry is dirty
         let (flag_history, sneak_changed, touched) = {
@@ -1769,11 +1825,9 @@ impl Net {
             };
             (flag_history, sneak_changed, touched)
         };
-        // the buffer of `current` is the map's, taken out while this tick uses it (no early return below)
-        let mut cur = std::mem::take(&mut self.entity_map.current_buf);
-        {
+        // the fields of the entity this tick reads (nothing below writes them but `velocity_dirty` and `damaged`, at the end)
+        let v = {
             let e = &world.entity_map[&eid];
-            let t = self.tracked_mut(nid);
             if !flag_history.is_empty() {
                 let b = e.base();
                 let rest = (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4;
@@ -1783,6 +1837,10 @@ impl Net {
             }
             current_into(e, &mut cur);
             for (id, v) in cur.drain(..) {
+                if id == mc_core::vox_ext::view::META_INDEX as i32 && !t.synced.has(id) {
+                    // VOX: a villager that got its overhaul state after it was registered (a freshly converted one)
+                    t.synced.add(id, 2);
+                }
                 t.synced.update(id, v, false);
             }
             if sneak_changed {
@@ -1858,51 +1916,64 @@ impl Net {
                     t.synced.mark_dirty(10);
                 }
             }
-        }
-        self.entity_map.current_buf = cur;
-        let (b, e_pitch, head) = {
-            let e = &world.entity_map[&eid];
-            (e.base().clone(), pitch_of(e), head_yaw_of(e))
+            let b = e.base();
+            TickView {
+                x: b.x,
+                y: b.y,
+                z: b.z,
+                yaw: b.yaw,
+                width: b.width,
+                vehicle: b.vehicle,
+                vx: b.velocity_x,
+                vy: b.velocity_y,
+                vz: b.velocity_z,
+                velocity_dirty: b.velocity_dirty,
+                damaged: b.damaged,
+                pitch: pitch_of(e),
+                head: head_yaw_of(e),
+                is_arrow: matches!(e, Entity::Arrow(_)),
+                is_frame: matches!(e, Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. })),
+                is_bobber: matches!(e, Entity::Bobber(_)),
+                is_player: matches!(e, Entity::Player(_)),
+                is_living: is_living(e),
+            }
         };
-        let size = size_of(b.width);
-        self.tracked_mut(nid).moved = false;
+        self.entity_map.current_buf = cur;
+        let size = size_of(v.width);
+        t.moved = false;
         let far = {
-            let t = self.tracked_mut(nid);
-            let (dx, dy, dz) = (b.x - t.x, b.y - t.y, b.z - t.z);
+            let (dx, dy, dz) = (v.x - t.x, v.y - t.y, v.z - t.z);
             !t.initialized || dx * dx + dy * dy + dz * dz > 16.0
         };
         if far {
-            let t = self.tracked_mut(nid);
-            t.x = b.x;
-            t.y = b.y;
-            t.z = b.z;
+            t.x = v.x;
+            t.y = v.y;
+            t.z = v.z;
             t.initialized = true;
             t.moved = true;
+            // (it looks the entry up by id)
+            self.put_tracked(nid, t);
             self.tracker_update_players(world, nid);
+            t = self.take_tracked(nid);
         }
-        let (ticks, interval) = {
-            let t = self.tracked_mut(nid);
-            (t.ticks, t.interval)
-        };
-        let vehicle_nid = b.vehicle.map(|v| Self::vehicle_network_id(world, v));
-        if self.tracked_mut(nid).vehicle != vehicle_nid || vehicle_nid.is_some() && ticks % 60 == 0 {
-            self.tracked_mut(nid).vehicle = vehicle_nid;
-            self.tracker_send(nid, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle_nid.unwrap_or(-1) });
+        let (ticks, interval) = (t.ticks, t.interval);
+        let vehicle_nid = v.vehicle.map(|veh| Self::vehicle_network_id(world, veh));
+        if t.vehicle != vehicle_nid || vehicle_nid.is_some() && ticks % 60 == 0 {
+            t.vehicle = vehicle_nid;
+            self.tracker_send_t(&t, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle_nid.unwrap_or(-1) });
         }
         // (a debug trace; the variable is read once per process: reading it per entity per tick was ~2 % of a busy tick)
         static TRACK: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
         if *TRACK.get_or_init(|| std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok())) == Some(nid) {
             let st = self.ticks;
-            let t = self.tracked_mut(nid);
             eprintln!(
                 "tracker tick {}: nid {nid} ticks {} v=({}, {}, {}) tracked v=({}, {}, {}) y={} players={:?}",
-                st, ticks, b.velocity_x, b.velocity_y, b.velocity_z, t.vx, t.vy, t.vz, b.y, t.players.key_list()
+                st, ticks, v.vx, v.vy, v.vz, t.vx, t.vy, t.vz, v.y, t.players.key_list()
             );
         }
-        let dirty = self.tracked_mut(nid).synced.is_dirty();
-        let is_arrow = matches!(world.entity_map[&eid], Entity::Arrow(_));
+        let dirty = t.synced.is_dirty();
         // an item frame every 10th tick: only the map update (maps are not ported) and the data
-        let frame_tick = ticks % 10 == 0 && matches!(&world.entity_map[&eid], Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }));
+        let frame_tick = ticks % 10 == 0 && v.is_frame;
         if frame_tick {
             // ItemFrameEntity holding a map: every player of the world is a holder and gets the map's update packet
             let eids: Vec<u64> = self.players.iter().map(|p| p.eid).collect();
@@ -1911,83 +1982,77 @@ impl Net {
                 let tick = self.ticks;
                 self.send(i, tick, &MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
             }
-            self.send_data_and_attributes(world, eid, nid);
-        } else if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
+            self.send_data_and_attributes_t(world, &mut t, eid, nid, v.is_player, v.is_living);
+        } else if (ticks % interval == 0 || v.velocity_dirty || dirty) && v.vehicle.is_some() {
             // a rider: only its angles, its position is its vehicle's
-            let yaw = floor_f(b.yaw * 256.0f32 / 360.0f32);
-            let pitch = floor_f(e_pitch * 256.0f32 / 360.0f32);
-            let (lyaw, lpitch) = {
-                let t = self.tracked_mut(nid);
-                (t.last_yaw, t.last_pitch)
-            };
+            let yaw = floor_f(v.yaw * 256.0f32 / 360.0f32);
+            let pitch = floor_f(v.pitch * 256.0f32 / 360.0f32);
+            let (lyaw, lpitch) = (t.last_yaw, t.last_pitch);
             if (yaw - lyaw).abs() >= 4 || (pitch - lpitch).abs() >= 4 {
-                self.tracker_send(nid, &EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true });
-                let t = self.tracked_mut(nid);
+                self.tracker_send_t(&t, &EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true });
                 t.last_yaw = yaw;
                 t.last_pitch = pitch;
             }
-            {
-                let t = self.tracked_mut(nid);
-                t.last_x = round_coordinate(size, b.x);
-                t.last_y = floor_d(b.y * 32.0);
-                t.last_z = round_coordinate(size, b.z);
-            }
-            self.send_data_and_attributes(world, eid, nid);
-            let t = self.tracked_mut(nid);
+            t.last_x = round_coordinate(size, v.x);
+            t.last_y = floor_d(v.y * 32.0);
+            t.last_z = round_coordinate(size, v.z);
+            self.send_data_and_attributes_t(world, &mut t, eid, nid, v.is_player, v.is_living);
             t.riding = true;
-            let h = floor_f(head * 256.0f32 / 360.0f32);
+            let h = floor_f(v.head * 256.0f32 / 360.0f32);
             if (h - t.last_head_yaw).abs() >= 4 {
                 t.last_head_yaw = h;
-                self.tracker_send(nid, &EntityHeadAngles { id: nid, headYaw: h as i8 });
+                self.tracker_send_t(&t, &EntityHeadAngles { id: nid, headYaw: h as i8 });
             }
             world.entity_map.get_mut(&eid).unwrap().base_mut().velocity_dirty = false;
-        } else if ticks % interval == 0 || b.velocity_dirty || dirty {
-            {
-                let t = self.tracked_mut(nid);
-                t.ticks_without_vehicle += 1;
-            }
-            let nx = round_coordinate(size, b.x);
-            let ny = floor_d(b.y * 32.0);
-            let nz = round_coordinate(size, b.z);
-            let yaw = floor_f(b.yaw * 256.0f32 / 360.0f32);
-            let pitch = floor_f(e_pitch * 256.0f32 / 360.0f32);
-            let (lx, ly, lz, lyaw, lpitch, twv, riding) = {
-                let t = self.tracked_mut(nid);
-                (t.last_x, t.last_y, t.last_z, t.last_yaw, t.last_pitch, t.ticks_without_vehicle, t.riding)
-            };
+        } else if ticks % interval == 0 || v.velocity_dirty || dirty {
+            t.ticks_without_vehicle += 1;
+            let nx = round_coordinate(size, v.x);
+            let ny = floor_d(v.y * 32.0);
+            let nz = round_coordinate(size, v.z);
+            let yaw = floor_f(v.yaw * 256.0f32 / 360.0f32);
+            let pitch = floor_f(v.pitch * 256.0f32 / 360.0f32);
+            let (lx, ly, lz, lyaw, lpitch, twv, riding) = (t.last_x, t.last_y, t.last_z, t.last_yaw, t.last_pitch, t.ticks_without_vehicle, t.riding);
             let (ddx, ddy, ddz) = (nx.wrapping_sub(lx), ny.wrapping_sub(ly), nz.wrapping_sub(lz));
-            let mut pkt: Option<Box<dyn Packet>> = None;
+            let mut pkt: Option<MovePacket> = None;
             let moved = ddx.abs() >= 4 || ddy.abs() >= 4 || ddz.abs() >= 4 || ticks % 60 == 0;
             let turned = (yaw - lyaw).abs() >= 4 || (pitch - lpitch).abs() >= 4;
-            if ticks > 0 || is_arrow {
+            if ticks > 0 || v.is_arrow {
                 if !(-128..128).contains(&ddx) || !(-128..128).contains(&ddy) || !(-128..128).contains(&ddz) || twv > 400 || riding {
-                    self.tracked_mut(nid).ticks_without_vehicle = 0;
-                    pkt = Some(Box::new(EntityTeleport { id: nid, x: nx, y: ny, z: nz, yaw: yaw as i8, pitch: pitch as i8 }));
+                    t.ticks_without_vehicle = 0;
+                    pkt = Some(MovePacket::Teleport(EntityTeleport { id: nid, x: nx, y: ny, z: nz, yaw: yaw as i8, pitch: pitch as i8 }));
                 } else if moved && turned {
-                    pkt = Some(Box::new(EntityMovePositionAndAngles { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
+                    pkt = Some(MovePacket::PosAngles(EntityMovePositionAndAngles { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
                 } else if moved {
-                    pkt = Some(Box::new(EntityMovePosition { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: 0, pitch: 0, hasAngles: false }));
+                    pkt = Some(MovePacket::Pos(EntityMovePosition { id: nid, dx: ddx as i8, dy: ddy as i8, dz: ddz as i8, yaw: 0, pitch: 0, hasAngles: false }));
                 } else if turned {
-                    pkt = Some(Box::new(EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
+                    pkt = Some(MovePacket::Angles(EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true }));
                 }
             }
-            if self.tracked_mut(nid).sync_velocity {
-                let t = self.tracked_mut(nid);
-                let (dvx, dvy, dvz) = (b.velocity_x - t.vx, b.velocity_y - t.vy, b.velocity_z - t.vz);
+            if t.sync_velocity {
+                let (dvx, dvy, dvz) = (v.vx - t.vx, v.vy - t.vy, v.vz - t.vz);
                 let d2 = dvx * dvx + dvy * dvy + dvz * dvz;
-                if d2 > 0.02 * 0.02 || d2 > 0.0 && b.velocity_x == 0.0 && b.velocity_y == 0.0 && b.velocity_z == 0.0 {
-                    t.vx = b.velocity_x;
-                    t.vy = b.velocity_y;
-                    t.vz = b.velocity_z;
-                    let p = velocity_packet(nid, b.velocity_x, b.velocity_y, b.velocity_z);
-                    self.tracker_send(nid, &p);
+                if d2 > 0.02 * 0.02 || d2 > 0.0 && v.vx == 0.0 && v.vy == 0.0 && v.vz == 0.0 {
+                    t.vx = v.vx;
+                    t.vy = v.vy;
+                    t.vz = v.vz;
+                    let p = velocity_packet(nid, v.vx, v.vy, v.vz);
+                    self.tracker_send_t(&t, &p);
                 }
             }
             if let Some(p) = pkt {
-                self.tracker_send(nid, p.as_ref());
+                match &p {
+                    MovePacket::Teleport(p) => self.tracker_send_t(&t, p),
+                    MovePacket::PosAngles(p) => self.tracker_send_t(&t, p),
+                    MovePacket::Pos(p) => self.tracker_send_t(&t, p),
+                    MovePacket::Angles(p) => self.tracker_send_t(&t, p),
+                }
+                // (`entity-net-smooth`: the exact position the packet rounded off, for the trackers that registered `MCRS|Prec`)
+                if self.entity_net_smooth && matches!(p, MovePacket::Teleport(_) | MovePacket::PosAngles(_) | MovePacket::Pos(_)) {
+                    let viewers = t.players.key_list();
+                    self.prec_note(&viewers, nid, (v.x, v.y, v.z), (nx, ny, nz));
+                }
             }
-            self.send_data_and_attributes(world, eid, nid);
-            let t = self.tracked_mut(nid);
+            self.send_data_and_attributes_t(world, &mut t, eid, nid, v.is_player, v.is_living);
             if moved {
                 t.last_x = nx;
                 t.last_y = ny;
@@ -1998,36 +2063,36 @@ impl Net {
                 t.last_pitch = pitch;
             }
             t.riding = false;
-            let h = floor_f(head * 256.0f32 / 360.0f32);
+            let h = floor_f(v.head * 256.0f32 / 360.0f32);
             if (h - t.last_head_yaw).abs() >= 4 {
                 t.last_head_yaw = h;
-                self.tracker_send(nid, &EntityHeadAngles { id: nid, headYaw: h as i8 });
+                self.tracker_send_t(&t, &EntityHeadAngles { id: nid, headYaw: h as i8 });
             }
             world.entity_map.get_mut(&eid).unwrap().base_mut().velocity_dirty = false;
         }
-        self.tracked_mut(nid).ticks += 1;
+        t.ticks += 1;
         // a bobber's hook changed (bp_rod_pull): `MCRS|Hook` to its trackers
-        if let Entity::Bobber(_) = &world.entity_map[&eid] {
+        if v.is_bobber {
             let hooked = Self::hooked_nid(world, eid);
-            if hooked != self.tracked_mut(nid).hook_nid {
-                self.tracked_mut(nid).hook_nid = hooked;
-                self.tracker_send(nid, &hook_packet(nid, hooked));
+            if hooked != t.hook_nid {
+                t.hook_nid = hooked;
+                self.tracker_send_t(&t, &hook_packet(nid, hooked));
             }
             // a modern bobber's fish starts or stops biting (bp_fishing): `MCRS|Bite`
             let biting = Self::bobber_biting(world, eid);
-            if biting != self.tracked_mut(nid).bite_sent {
-                self.tracked_mut(nid).bite_sent = biting;
-                self.tracker_send(nid, &bite_packet(nid, biting));
+            if biting != t.bite_sent {
+                t.bite_sent = biting;
+                self.tracker_send_t(&t, &bite_packet(nid, biting));
             }
         }
-        let damaged = world.entity_map[&eid].base().damaged;
-        if damaged {
-            let (vx, vy, vz) = (b.velocity_x, b.velocity_y, b.velocity_z);
-            let _ = tick;
-            let p = velocity_packet(nid, vx, vy, vz);
-            self.tracker_send_all(world, eid, nid, &p);
+        if v.damaged {
+            let p = velocity_packet(nid, v.vx, v.vy, v.vz);
+            self.tracker_send_all_t(&t, v.is_player, nid, &p);
             world.entity_map.get_mut(&eid).unwrap().base_mut().damaged = false;
         }
+        let moved_player = t.moved && v.is_player;
+        self.put_tracked(nid, t);
+        moved_player
     }
 
     /// The network id of the vehicle with world id `v` (it may have been removed since: the removed entities are kept for
@@ -2040,18 +2105,20 @@ impl Net {
         }
     }
 
-    /// `TrackedEntity.sendDataAndAttributes()`.
-    fn send_data_and_attributes(&mut self, world: &mut World, eid: u64, nid: i32) {
-        if self.tracked_mut(nid).synced.is_dirty() {
-            let list = self.tracked_mut(nid).synced.collect_dirty();
+    /// `TrackedEntity.sendDataAndAttributes()` for the entry `t` that [`Net::tracker_tick`] holds out of its slot (`is_player` /
+    /// `living`: what the entity is).
+    fn send_data_and_attributes_t(&mut self, world: &mut World, t: &mut Tracked, eid: u64, nid: i32, is_player: bool, living: bool) {
+        if t.synced.is_dirty() {
+            let list = t.synced.collect_dirty();
             let p = EntityData { id: nid, dataEntries: list };
-            self.tracker_send_all(world, eid, nid, &p);
+            self.tracker_send_all_t(t, is_player, nid, &p);
         }
-        if is_living(&world.entity_map[&eid]) {
-            let taken = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs);
+        if living {
+            let taken = std::mem::take(&mut t.tracked_attrs);
+            let e = world.entity_map.get_mut(&eid).expect("the tracked entity");
             // read in place, no clone of the entity: nothing mutates it before these entries are built (the flags below come after)
             let mut entries: Vec<AttrEntry> = {
-                let e = &world.entity_map[&eid];
+                let e = &*e;
                 let living = living_of(e).expect("a living entity");
                 let taken = match (&living.horse, taken.is_empty()) {
                     // the horse's changes since it was tracked (its initialize) are in the set, with the values it has now
@@ -2061,12 +2128,12 @@ impl Net {
                 taken.iter().map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, living, e) }).collect()
             };
             // the movement speed changed since (a sprinting boost added or removed): with its modifiers
-            let changed = match world.entity_map.get_mut(&eid) {
-                Some(Entity::Player(p)) if p.living.speed_dirty => {
+            let changed = match &mut *e {
+                Entity::Player(p) if p.living.speed_dirty => {
                     p.living.speed_dirty = false;
                     Some((p.living.movement_speed, p.living.speed_mods.clone()))
                 }
-                Some(Entity::PathMob(m)) if m.living.speed_dirty => {
+                Entity::PathMob(m) if m.living.speed_dirty => {
                     m.living.speed_dirty = false;
                     Some((m.living.movement_speed, m.living.speed_mods.clone()))
                 }
@@ -2081,13 +2148,13 @@ impl Net {
                 }
             }
             // the maximum health changed (a wolf tamed)
-            let hp_changed = match world.entity_map.get_mut(&eid) {
-                Some(Entity::PathMob(m)) if m.living.max_health_dirty => {
+            let hp_changed = match &mut *e {
+                Entity::PathMob(m) if m.living.max_health_dirty => {
                     m.living.max_health_dirty = false;
                     Some((m.living.max_health_base(), mc_core::entity::java_modifier_order(&m.living.health_mods)))
                 }
                 // a player's Health Boost
-                Some(Entity::Player(p)) if p.living.max_health_dirty => {
+                Entity::Player(p) if p.living.max_health_dirty => {
                     p.living.max_health_dirty = false;
                     Some((p.living.max_health_base(), mc_core::entity::java_modifier_order(&p.living.health_mods)))
                 }
@@ -2119,10 +2186,40 @@ impl Net {
             }
             if !entries.is_empty() {
                 let p = EntityAttributes { id: nid, entries };
-                self.tracker_send_all(world, eid, nid, &p);
+                self.tracker_send_all_t(t, is_player, nid, &p);
             }
         }
     }
+}
+
+/// The entity fields one tracker tick reads, copied once (`EntityBase` is 400 bytes).
+struct TickView {
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    width: f32,
+    vehicle: Option<u64>,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    velocity_dirty: bool,
+    damaged: bool,
+    pitch: f32,
+    head: f32,
+    is_arrow: bool,
+    is_frame: bool,
+    is_bobber: bool,
+    is_player: bool,
+    is_living: bool,
+}
+
+/// The movement packet of a tracker tick (on the stack: one `Box` per moved entity per send interval before).
+enum MovePacket {
+    Teleport(EntityTeleport),
+    PosAngles(EntityMovePositionAndAngles),
+    Pos(EntityMovePosition),
+    Angles(EntityMoveAngles),
 }
 
 /// `new EntityVelocityPacket(id, vx, vy, vz)`.
@@ -2171,5 +2268,79 @@ mod carried_tracking_tests {
             // the player's data waits for the player
             assert!(net.carried_tracking.is_some(), "the carried data is still there for the player");
         });
+    }
+}
+
+#[cfg(test)]
+mod send_once_tests {
+    //! SP3-SEND: a tracker packet is encoded once for all its viewers and the viewers are found by index; what each viewer's log gets is
+    //! what `Net::send` gives it, and the index lookup follows any change of `Net::players`.
+    use super::*;
+    use crate::Server;
+    use mc_core::biome_layer::WorldGeneratorType;
+
+    fn server_with(names: &[&str]) -> (Server, Vec<usize>) {
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let mut world = started.world;
+        world.spawn_animals = false;
+        world.do_mob_spawning = false;
+        let mut server = Server::new(world, 3, 20, 16);
+        let idx = names.iter().map(|n| server.login(n)).collect();
+        (server, idx)
+    }
+
+    #[test]
+    fn the_viewers_get_what_send_gives_each_of_them() {
+        let (mut server, idx) = server_with(&["alice", "bob", "carol"]);
+        let net = server.net();
+        let pkt = EntityHeadAngles { id: 77, headYaw: 5 };
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        // (carol is listed twice and an unknown id is among them: the unknown one has no departed connection and is skipped)
+        let viewers = vec![nids[2], 123_456_789, nids[0], nids[2], nids[1]];
+        let before: Vec<usize> = idx.iter().map(|&i| net.players[i].sent.len()).collect();
+        net.send_to_viewers(viewers.clone(), &pkt);
+        let tick = net.ticks;
+        for &nid in &viewers {
+            if let Some(i) = net.players.iter().position(|p| p.network_id == nid) {
+                net.send(i, tick, &pkt);
+            }
+        }
+        for (k, &i) in idx.iter().enumerate() {
+            let sent = &net.players[i].sent[before[k]..];
+            let times = viewers.iter().filter(|&&v| v == nids[k]).count();
+            assert_eq!(sent.len(), 2 * times, "player {k}");
+            // the first half is the tracker's, the second `send`'s: equal field by field
+            let (a, b) = sent.split_at(times);
+            for (x, y) in a.iter().zip(b) {
+                assert_eq!((x.tick, x.id, x.len, x.hash, &x.bytes), (y.tick, y.id, y.len, y.hash, &y.bytes));
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_lookup_follows_logins_leaves_and_reorders() {
+        let (mut server, idx) = server_with(&["alice", "bob", "carol"]);
+        let net = server.net();
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        for (k, &nid) in nids.iter().enumerate() {
+            assert_eq!(net.player_index_of(nid), Some(idx[k]));
+        }
+        assert_eq!(net.player_index_of(-5), None);
+        // the order of the list changes: the guesses are checked, not trusted
+        net.players.swap(0, 2);
+        for &nid in &nids {
+            let want = net.players.iter().position(|p| p.network_id == nid);
+            assert_eq!(net.player_index_of(nid), want);
+        }
+        // a player leaves the list: its id is unknown, the others shift down
+        let gone = net.players.remove(0);
+        assert_eq!(net.player_index_of(gone.network_id), None);
+        for p in 0..net.players.len() {
+            let nid = net.players[p].network_id;
+            assert_eq!(net.player_index_of(nid), Some(p));
+        }
+        // an empty list
+        net.players.clear();
+        assert_eq!(net.player_index_of(nids[0]), None);
     }
 }

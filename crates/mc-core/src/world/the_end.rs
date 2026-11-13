@@ -158,7 +158,7 @@ impl World {
         self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
         self.entity_notify(EntityEvent::WorldEvent { event: 1002, x: p.base.x as i32, y: self.path_trunc(p.base.y), z: p.base.z as i32, data: 0, except: None });
         if !p.abilities.creative_mode {
-            let sel = p.selected_slot as usize;
+            let sel = p.held_idx();
             let st = p.inventory.items[sel].as_mut().expect("the held stack");
             st.size -= 1;
             if st.size == 0 {
@@ -337,7 +337,8 @@ impl World {
                 if dmg >= 18.0f32 {
                     self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
                 }
-                p.living.last_attacked_mob = Some(target);
+                // setLastAttackedMob(crystal): not a LivingEntity, so null (the time is still set)
+                p.living.last_attacked_mob = None;
                 p.living.last_attack_time = p.base.ticks;
             }
             if !p.abilities.invulnerable {

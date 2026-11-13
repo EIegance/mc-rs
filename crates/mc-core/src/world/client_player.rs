@@ -29,7 +29,7 @@ impl World {
     /// landing `LivingEntity.takeFallDamage`'s sounds (the fall, then the landing block's step sound; the damage is the server's).
     pub fn player_client_check_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
         if !p.living.in_water {
-            self.living_check_water_pub(&mut p.base, &mut p.living);
+            self.player_check_water(p);
         }
         if on_ground {
             if p.base.fall_distance > 0.0 {

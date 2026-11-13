@@ -225,7 +225,8 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let mut raws: Vec<((i32, i32), Vec<u8>)> = Vec::with_capacity(order.len());
     for &(cx, cz) in &order {
         let Some(chunk) = world.chunk(cx, cz) else { continue };
-        let level = chunk.write_nbt(world.time, world.has_sky_light, &ticks);
+        // (the gap flags of the chunks outside the pass above and every `lowestHeight` go along: a vanilla first session holds them in memory)
+        let level = chunk.write_nbt_first_session(world.time, world.has_sky_light, &ticks);
         let mut root = NbtCompound::new();
         root.put("Level", Nbt::Compound(level));
         let raw = nbt::write(&NamedCompound { name: JString::new(), compound: root }).map_err(|e| format!("{e:?}"))?;

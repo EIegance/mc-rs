@@ -135,6 +135,10 @@ pub trait ParticleSink: Send {
 
     /// The world camera's matrices, the fog and the lightmap of the frame's particle pass (a sink that [`wants_view`](Self::wants_view)).
     fn set_view(&mut self, _view: &crate::terrain_sink::ViewState) {}
+
+    /// ATM-2 (not vanilla): the biome atmosphere's particles of the frame, after layers 0 to 2 and before [`flush`](Self::flush). Only the native
+    /// Vulkan pass draws them; the default draws nothing (the GL path is vanilla's).
+    fn draw_content(&mut self, _ctx: &mut Ctx, _batch: &crate::atmos_client::ContentBatch) {}
 }
 
 /// The sink a new manager starts with: the vanilla GL path, or with `MC_PART_DUMP=<dir>` (a `vulkan` build) the GL path that also writes the

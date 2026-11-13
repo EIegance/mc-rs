@@ -43,6 +43,8 @@ struct VsOut {
     @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(1) @interpolate(perspective, centroid) color: vec4<f32>,
     @location(2) @interpolate(perspective, centroid) fog_coord: f32,
+    // ATM-2: 1 for an additive instance (flags bit 3): its fog fades it out instead of mixing in the fog colour
+    @location(3) @interpolate(flat) additive: u32,
 }
 
 fn lm_texel(x: u32, y: u32) -> vec3<f32> {
@@ -82,10 +84,21 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
         let dz = frame.view_a.z;
         let fw = frame.view_a.w;
         let sw = frame.view_b.x;
+        var sv = s[i];
+        var tv = t[i];
+        if ((inst.flags & 4u) != 0u) {
+            // ATM-2: turned in the billboard plane by the angle of flags bits 16..31 (65536 steps of a full turn); vanilla particles never set the bit
+            let ang = f32(inst.flags >> 16u) * (6.283185307179586 / 65536.0);
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let s2 = sv * cs - tv * sn;
+            tv = sv * sn + tv * cs;
+            sv = s2;
+        }
         world = vec3<f32>(
-            inst.pos.x + s[i] * dx * h + t[i] * fw * h,
-            inst.pos.y + t[i] * dy * h,
-            inst.pos.z + s[i] * dz * h + t[i] * sw * h,
+            inst.pos.x + sv * dx * h + tv * fw * h,
+            inst.pos.y + tv * dy * h,
+            inst.pos.z + sv * dz * h + tv * sw * h,
         );
         var us = array<f32, 4>(inst.uv.x, inst.uv.x, inst.uv.y, inst.uv.y);
         var vs = array<f32, 4>(inst.uv.w, inst.uv.z, inst.uv.z, inst.uv.w);
@@ -110,6 +123,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     out.clip = vec4<f32>(c.x, c.y, (c.w - c.z) * 0.5, c.w);
     out.uv = uv;
     out.color = vec4<f32>(inst.color.rgb * lightmap_color(light), inst.color.a);
+    out.additive = (inst.flags >> 3u) & 1u;
     if (frame.misc.x != 0u) {
         out.fog_coord = length(eye.xyz);
     } else {
@@ -165,6 +179,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         f = clamp(exp(-d * d), 0.0, 1.0);
     } else if (mode == 4u) {
         f = clamp(1.0 - fog_curve_amount(in.fog_coord / frame.fog.z), 0.0, 1.0);
+    }
+    if (in.additive != 0u) {
+        return vec4<f32>(col.rgb * f, col.a);
     }
     return vec4<f32>(mix(frame.fog_color.rgb, col.rgb, f), col.a);
 }

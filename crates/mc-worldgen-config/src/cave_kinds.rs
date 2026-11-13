@@ -207,7 +207,7 @@ impl RiftShape {
 pub fn share_threshold(share: f64, octaves: i32) -> f64 {
     let s = if octaves <= 1 { 0.078 } else { 0.062 };
     let f = share.clamp(0.001, 0.999);
-    0.5 - s * (f / (1.0 - f)).ln()
+    0.5 - s * mc_jvm::det_math::ln(f / (1.0 - f))
 }
 
 impl ExtraCarver {

@@ -1,0 +1,99 @@
+//! `villagers.properties` (VOX, the `villager-overhaul` extension): the parameter file next to `server.properties` (the dedicated server) or in the
+//! game directory (single player). Read only when the extension is on, so an off server never creates it. Same rules as
+//! [`crate::ench_config_file`]: a missing file is written with every default; an existing file keeps its text, with each missing key appended at
+//! the end with its default; an unknown key is reported and ignored; an invalid value refuses to start, with the line number.
+
+use mc_core::vox_ext::VoxConfig;
+use mc_settings::ext::{self, ExtDoc};
+use mc_settings::ext_vox;
+use std::path::Path;
+
+pub use mc_settings::ext_vox::FILE_NAME;
+
+/// What loading the file produced: the config (the part switches at their defaults: the caller sets `parts`) and the console lines to print.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: VoxConfig,
+    pub notes: Vec<String>,
+}
+
+/// The file's text for a first start: the header, then every key under its section with its comment (the schema in `mc_settings::ext_vox`).
+pub fn default_file_text() -> String {
+    ext::default_text(ext_vox::HEADER, &ext_vox::keys())
+}
+
+fn with_missing_keys(text: &str, missing: &[String]) -> String {
+    let schema = ext_vox::keys();
+    let mut doc = ExtDoc::parse(text);
+    for key in missing {
+        let k = schema.iter().find(|k| k.key == *key).expect("a documented key");
+        doc.append_key(k, &k.default);
+    }
+    doc.to_text()
+}
+
+/// Loads `path`, creating it or adding its missing keys. `Err` carries one line per problem (`<file>: line N: key: reason`).
+pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
+    let shown = path.display().to_string();
+    let mut notes = Vec::new();
+    if !path.exists() {
+        std::fs::write(path, default_file_text()).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        notes.push(format!("{shown} did not exist: wrote it with the default parameters"));
+        return Ok(Loaded { config: VoxConfig::default(), notes });
+    }
+    let bytes = std::fs::read(path).map_err(|e| vec![format!("{shown}: cannot read: {e}")])?;
+    let text = String::from_utf8(bytes).map_err(|_| vec![format!("{shown}: not UTF-8 text")])?;
+    let parsed = VoxConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    for (line, key) in &parsed.unknown {
+        notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
+    }
+    if !parsed.missing.is_empty() {
+        std::fs::write(path, with_missing_keys(&text, &parsed.missing)).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        notes.push(format!("{shown}: added {} missing key(s) with their defaults", parsed.missing.len()));
+    }
+    Ok(Loaded { config: parsed.config, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mc-vox-cfg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_missing_file_is_written_with_the_defaults_and_reads_back() {
+        let d = dir("create");
+        let f = d.join(FILE_NAME);
+        let l = load_or_create(&f).unwrap();
+        assert_eq!(l.config, VoxConfig::default());
+        assert_eq!(l.notes.len(), 1);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(VoxConfig::parse(&text).unwrap(), VoxConfig::default());
+        let again = load_or_create(&f).unwrap();
+        assert!(again.notes.is_empty(), "{:?}", again.notes);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn missing_keys_are_appended_and_an_invalid_value_refuses() {
+        let d = dir("missing");
+        let f = d.join(FILE_NAME);
+        std::fs::write(&f, "# mine\nlevels.bad-days = 4\nbogus=1").unwrap();
+        let l = load_or_create(&f).unwrap();
+        assert_eq!(l.config.levels_bad_days, 4);
+        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.starts_with("# mine\nlevels.bad-days = 4\nbogus=1\n"), "{text}");
+        assert!(text.contains("\njobs.claim-interval=100\n"));
+        std::fs::write(&f, "levels.bad-days=0\n").unwrap();
+        let errs = load_or_create(&f).unwrap_err();
+        assert!(errs[0].ends_with("line 1: levels.bad-days: 0 is outside 1..=60"), "{}", errs[0]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
