@@ -62,6 +62,15 @@ public final class FlatProbe {
         if (!(Boolean) Names.method(DedicatedServer.class, "init").invoke(server)) throw new IllegalStateException("server init failed");
         List<String> lines = new ArrayList<String>();
         ServerProbe.generationState(server.worlds[0], lines);
+        // the End decorator of a biome-9 world (pillars' crystals, the dragon at 0,128,0), in world.entities order
+        for (Object o : server.worlds[0].entities) {
+            net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+            String k = net.minecraft.entity.Entities.getKey(e);
+            if (!"EnderDragon".equals(k) && !"EnderCrystal".equals(k)) continue;
+            lines.add("worldendent " + k + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.x))
+                    + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z))
+                    + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.yaw)));
+        }
         int sx = server.worlds[0].getData().getSpawnX() >> 4, sz = server.worlds[0].getData().getSpawnZ() >> 4;
         server.shutdown();
         try (Writer w = ServerProbe.openGolden(out)) {
