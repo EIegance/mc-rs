@@ -160,6 +160,7 @@ fn three_days_with_guards_bandits_zombies_and_a_restart_in_the_middle() {
 
     let (mut t, mut nights, mut restarted) = (1000i64, 0usize, false);
     let mut zombies_sent = 0usize;
+    let (clock, mut lowest) = (std::time::Instant::now(), f32::MAX);
     while t < 1000 + 3 * DAY {
         let prev = t;
         t += STEP;
@@ -173,10 +174,13 @@ fn three_days_with_guards_bandits_zombies_and_a_restart_in_the_middle() {
         }
         w.vox_tick();
         w.tick_entities();
+        if let Some(Entity::Player(p)) = w.entity_map.get(&pid) {
+            lowest = lowest.min(p.living.health);
+        }
         if !restarted && t >= 1000 + DAY + DAY / 2 {
             // the bandit beside the player has hurt it by now
-            let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the player") };
-            assert!(p.living.health < 1000.0, "a bandit hit the player in a day and a half");
+            // (the player regenerates: the lowest health seen counts, not the one now)
+            assert!(lowest < 1000.0, "a bandit hit the player in a day and a half: {:?} after {:?}", census(&w), clock.elapsed());
             let before = census(&w);
             let (nw, _) = restart(std::mem::replace(&mut w, blank()), (40.5, 37.5));
             w = nw;

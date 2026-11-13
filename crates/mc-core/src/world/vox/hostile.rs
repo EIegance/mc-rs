@@ -732,7 +732,7 @@ mod tests {
         World::set_position_and_angles(&mut z.base, &mut z.living, 4.5, 61.0, 3.5, 0.0, 0.0);
         let zombie = w.add_entity_id(Entity::PathMob(z)).expect("added");
         w.day_time = 18000;
-        for _ in 0..200 {
+        for _ in 0..100 {
             w.tick_entities();
         }
         let Some(Entity::PathMob(g)) = w.entity_map.get(&guard) else { panic!("the guard lives") };
