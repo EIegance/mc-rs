@@ -2586,7 +2586,7 @@ lazy_animation=on", &none).lazy_animation);
     #[test]
     fn vk_pipeline_cache_takes_its_default_the_file_and_the_environment() {
         assert_eq!(GfxOptions::default().vk_pipeline_cache, VK_PIPELINE_CACHE_DEFAULT);
-        assert!(VK_PIPELINE_CACHE_DEFAULT, "lossless perf: on");
+        const { assert!(VK_PIPELINE_CACHE_DEFAULT, "lossless perf: on") };
         let (o, w) = options("vk_pipeline_cache=off", &[]);
         assert_eq!((o.vk_pipeline_cache, w.len()), (false, 0));
         assert!(options("vk_pipeline_cache=off", &[("MC_GFX_VK_PIPELINE_CACHE", "on")]).0.vk_pipeline_cache);
