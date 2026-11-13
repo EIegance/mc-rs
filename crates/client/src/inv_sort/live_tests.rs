@@ -31,6 +31,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         mob_caps: mc_core::world::MobCaps::VANILLA,
         mob_difficulty: None,
         breakable_bedrock: None,
+        villagers: None,
         worldgen: None,
         worldgen_bounds: None,
         content_packs: false,

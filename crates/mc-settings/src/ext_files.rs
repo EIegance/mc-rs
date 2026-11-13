@@ -48,6 +48,16 @@ pub const SPECS: &[ExtSpec] = &[
         header: "",
         cross: None,
     },
+    ExtSpec {
+        id: "villager-overhaul",
+        title: "Villager Overhaul",
+        file: crate::ext_vox::FILE_NAME,
+        enable_key: "villager-overhaul",
+        blurb: "Villagers get professions with workstations, needs, five levels, a village economy and guards.",
+        schema: Some(crate::ext_vox::keys),
+        header: crate::ext_vox::HEADER,
+        cross: Some(crate::ext_vox::cross_check),
+    },
 ];
 
 /// The known file with this name.

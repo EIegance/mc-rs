@@ -746,6 +746,9 @@ impl World {
             if !a.player && a.living {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
+                if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
+                    self.vox_guard_kill(a.id);
+                }
             }
         }
         l.dead = true;
@@ -3418,6 +3421,11 @@ impl World {
         }
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
+        if ax.kind == MobKind::Villager && self.vox.is_some() {
+            // VOX: the schedule goal joins the villager's goals
+            self.vox_ensure_goal(g);
+            self.vox_ensure_guard(g, ts, ax);
+        }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
         let leaping = match ax.dmd.as_mut() {
@@ -4100,6 +4108,7 @@ impl World {
             | Goal::MoveTowardsTarget { .. }
             | Goal::IronGolemLook { .. }
             | Goal::FormCaravan { .. }
+            | Goal::VoxSchedule { .. }
             | Goal::LookAtEntity { .. } => self.vil_goal_can_start(e, l, nav, goal, ax),
             Goal::AvoidSunlight => self.ambient_darkness < 4,
             // EscapeSunlightGoal: sunny, burning, under the open sky; a shaded spot the mob favours (10 tries)

@@ -21,14 +21,24 @@ pub const SPRITE_BASE: u16 = 0x8000;
 /// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
 /// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
-/// other side, bottom).
-pub static SPRITES: [&str; 43] = [
+/// other side, bottom), 43.. the VOX workstations' (`vox_blocks::SPRITE_FIRST`: the user's textures, in the manifest's order).
+pub static SPRITES: [&str; 77] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
     "bp_wither_rose",
     "bp_observer_front", "bp_observer_back", "bp_observer_back_on", "bp_observer_side", "bp_observer_top",
     "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_bottom",
+    "vox_butcher_top", "vox_butcher_bottom", "vox_butcher_front", "vox_butcher_side",
+    "vox_composter_side", "vox_composter_top",
+    "vox_easel_side", "vox_easel_top", "vox_easel_bottom", "vox_lathe_top",
+    "vox_grindstone_top", "vox_grindstone_bottom", "vox_grindstone_front", "vox_grindstone_side",
+    "vox_smithing_top", "vox_smithing_bottom", "vox_smithing_front", "vox_smithing_side",
+    "vox_fletching_top", "vox_fletching_front", "vox_fletching_side",
+    "vox_carto_top", "vox_carto_north", "vox_carto_south", "vox_carto_side",
+    "vox_loom_bottom", "vox_loom_front", "vox_loom_side", "vox_loom_top",
+    "vox_barrel_front", "vox_barrel_front_open", "vox_barrel_back", "vox_barrel_side",
+    "vox_kiln_top",
 ];
 
 const STONECUTTER_FIRST: usize = 39;
@@ -141,7 +151,7 @@ pub fn sprite_name(i: u16) -> Option<&'static str> {
 }
 
 /// The index that names the backport sprite `name` in a [`BlockRender`].
-fn sprite_index(name: &str) -> u16 {
+pub(crate) fn sprite_index(name: &str) -> u16 {
     SPRITE_BASE + SPRITES.iter().position(|s| *s == name).expect("a name of SPRITES") as u16
 }
 
@@ -197,6 +207,8 @@ fn rows() -> &'static [(i32, BlockRender)] {
     static R: OnceLock<Vec<(i32, BlockRender)>> = OnceLock::new();
     R.get_or_init(|| {
         let mut v: Vec<(i32, BlockRender)> = vec![stonecutter_row(), stained_row(201, 20), stained_row(202, 102), observer_row()];
+        // (the VOX workstations)
+        v.extend(crate::vox_blocks::rows());
         v.extend(SPECS.iter().map(|s| {
             let base = table::by_id(s.like).expect("the vanilla row a backport block copies");
             let mut sprites = base.sprites;
@@ -413,7 +425,7 @@ pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
         204 => Some(&WITHER_ROSE_GUI),
         201 => stained().0.get((meta & 15) as usize),
         202 => stained().1.get((meta & 15) as usize),
-        _ => None,
+        _ => crate::vox_blocks::item_gui(id),
     }
 }
 
@@ -424,7 +436,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
         200 => Some(&STONECUTTER_BLOCK_GUI),
         203 => Some(&OBSERVER_BLOCK_GUI),
         201 => stained().2.get((meta & 15) as usize),
-        _ => None,
+        _ => crate::vox_blocks::block_gui(id),
     }
 }
 
@@ -481,6 +493,8 @@ pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
             list.insert(at + meta as usize, (id, meta, None));
         }
     }
+    // (the VOX workstations follow the stonecutter, which is in the list by now)
+    crate::vox_blocks::creative_after(b, tab, list);
 }
 
 #[cfg(test)]
@@ -501,7 +515,7 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(206).is_none() && render(199).is_none());
+        assert!(render(213).is_none() && render(199).is_none());
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
         assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);
@@ -596,7 +610,7 @@ mod tests {
     fn the_item_has_a_name_a_gui_entry_and_a_3d_block() {
         assert_eq!(item_gui(205, 0).map(|g| g.id), Some(205));
         assert_eq!(block_gui(205, 0).map(|g| g.sprites[1]), Some(Some("bp_daylight_detector_inverted_top")));
-        assert!(item_gui(151, 0).is_none() && block_gui(206, 0).is_none());
+        assert!(item_gui(151, 0).is_none() && block_gui(213, 0).is_none());
         let lang = crate::lang::Lang::load(b"");
         assert_eq!(lang.translate("tile.bp.invertedDaylightDetector.name"), "Inverted Daylight Sensor");
         // the pick gives the normal detector (modern: one block with a state)

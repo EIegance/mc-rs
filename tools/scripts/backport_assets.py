@@ -5,7 +5,8 @@ backport_assets.py - fetches the modern Mojang files the backports need (BP-0, d
 The committed manifest crates/mc-backports/assets.tsv lists every file: where it goes under vendor-private/backports/ (`dest`,
 already in 1.6.4's layout), where it comes from (`source`: `jar` = a path inside the client jar of a Mojang version, `index` = a
 sound object of that version's asset index, `bedrock` = a file of Mojang's bedrock-samples repository at a tag, `user` = one of the user's own textures under
-vendor-private/textures/, never pinned and re-copied when the user's file changes), the sha1 of the
+vendor-private/textures/, never pinned and re-copied when the user's file changes; a path `x.tl.png` / `.tr.png` / `.bl.png` / `.br.png` is the
+top-left, top-right, bottom-left or bottom-right 16x16 face of the user's 32x32 face map `x.png`, cut out when it is copied), the sha1 of the
 source file (`-` until `--pin`), the vanilla fallback the game uses when the file is absent, and the setting that needs it.
 
 The tool downloads the version jars and asset indexes itself, from Mojang's own servers only (the piston-meta version manifest ->
@@ -26,11 +27,13 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import sys
 import time
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -64,6 +67,87 @@ class Entry(NamedTuple):
 
 class ToolError(Exception):
     pass
+
+
+# ---- the user's face maps ------------------------------------------------------------------------------------------------------
+
+FACE_QUARTERS = {"tl": (0, 0), "tr": (16, 0), "bl": (0, 16), "br": (16, 16)}
+
+
+def png_quarter(data, which):
+    """The 16x16 face `which` (tl, tr, bl, br) of a PNG (8 bit, not interlaced, any colour type) as an RGBA PNG. A map that is 32 wide and 16 tall has
+    only the top faces."""
+    x0, y0 = FACE_QUARTERS[which]
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    width = height = depth = ctype = interlace = None
+    palette, trns, idat = b"", b"", []
+    pos = 8
+    while pos + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+        if kind == b"IHDR":
+            width, height, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+        elif kind == b"PLTE":
+            palette = body
+        elif kind == b"tRNS":
+            trns = body
+        elif kind == b"IDAT":
+            idat.append(body)
+    if width is None or depth != 8 or interlace != 0 or ctype not in (0, 2, 3, 4, 6):
+        raise ValueError("only 8 bit, non-interlaced PNGs are cut")
+    if x0 + 16 > width or y0 + 16 > height:
+        raise ValueError(f"the {which} face is outside this {width}x{height} image")
+    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    raw = zlib.decompress(b"".join(idat))
+    stride = width * bpp
+    rows, prev = [], bytearray(stride)
+    for y in range(height):
+        ft = raw[y * (stride + 1)]
+        cur = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = cur[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 1:
+                cur[i] = (cur[i] + a) & 255
+            elif ft == 2:
+                cur[i] = (cur[i] + b) & 255
+            elif ft == 3:
+                cur[i] = (cur[i] + (a + b) // 2) & 255
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pred) & 255
+            elif ft != 0:
+                raise ValueError("bad PNG filter")
+        rows.append(cur)
+        prev = cur
+    out = bytearray()
+    for y in range(y0, y0 + 16):
+        out.append(0)
+        for x in range(x0, x0 + 16):
+            px = rows[y][x * bpp:(x + 1) * bpp]
+            if ctype == 6:
+                rgba = bytes(px)
+            elif ctype == 2:
+                rgba = bytes(px) + b"\xff"
+            elif ctype == 0:
+                rgba = bytes([px[0]] * 3) + b"\xff"
+            elif ctype == 4:
+                rgba = bytes([px[0]] * 3) + bytes([px[1]])
+            else:
+                i = px[0]
+                rgba = palette[i * 3:i * 3 + 3] + bytes([trns[i] if i < len(trns) else 255])
+            out += rgba
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(out), 9)) + chunk(b"IEND", b"")
 
 
 # ---- the manifest ----------------------------------------------------------------------------------------------------------
@@ -297,13 +381,27 @@ class Sources:
         write_atomic(cached, data)
         return data
 
-    def user_bytes(self, path):
+    def user_file(self, path):
+        """(file, quarter): the user's file of a manifest path, and the face (`tl` ...) to cut from it when the path is `x.tl.png` of a map `x.png`."""
         f = self.user_dir / path
+        if not f.is_file() and path.endswith(".png"):
+            stem, _, quarter = path[:-4].rpartition(".")
+            if quarter in FACE_QUARTERS:
+                return self.user_dir / (stem + ".png"), quarter
+        return f, None
+
+    def user_bytes(self, path):
+        f, quarter = self.user_file(path)
         if not f.is_file():
             raise ToolError(f"{f} is missing (your own texture; copy it into {self.user_dir})")
         data = f.read_bytes()
         if len(data) > MAX_FILE:
             raise ToolError(f"{f} is {len(data)} bytes (limit {MAX_FILE})")
+        if quarter:
+            try:
+                data = png_quarter(data, quarter)
+            except (ValueError, zlib.error, struct.error) as err:
+                raise ToolError(f"{f}: {err}") from err
         return data
 
     def fetch(self, e):
@@ -318,7 +416,7 @@ class Sources:
     def have(self, e):
         """Whether the source of an entry is already on this PC (no network, no hashing): for --dry-run."""
         if e.source == "user":
-            return (self.user_dir / e.path).is_file()
+            return self.user_file(e.path)[0].is_file()
         if e.source == "bedrock":
             return (self.cache / "bedrock-samples" / e.version / e.path).is_file()
         jar = self.cache / e.version / f"{e.version}.jar"

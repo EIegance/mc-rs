@@ -19,6 +19,28 @@ pub const OBSERVER: u16 = 203;
 pub const WITHER_ROSE: u16 = 204;
 pub const INVERTED_DAYLIGHT_DETECTOR: u16 = 205;
 
+/// VOX (`docs/extensions/villagers/PLAN.md` 2.4, the Balanced Villager Overhaul): the workstation and village blocks 206-218. WP-B registers all of them
+/// in [`BLOCKS`] but the bell (216: no texture, no function yet) and the unused 213; the rows, shapes, recipes and the switch (`bp_vox_blocks`) are in
+/// `mc_core::bp_ext::vox_blocks`.
+pub const COMPOSTER: u16 = 206;
+pub const BARREL: u16 = 207;
+/// The armorer's workstation (plan 7; replaces the blast furnace): a cauldron model with lava, light 13.
+pub const KILN: u16 = 208;
+/// The butcher's workstation (plan 7; replaces the smoker): no player function.
+pub const BUTCHER_BLOCK: u16 = 209;
+pub const CARTOGRAPHY_TABLE: u16 = 210;
+pub const FLETCHING_TABLE: u16 = 211;
+pub const LOOM: u16 = 212;
+// 213 is unused (the lectern of plan 2.4 was dropped by plan 7: the librarian uses the enchanting table)
+pub const GRINDSTONE: u16 = 214;
+pub const SMITHING_TABLE: u16 = 215;
+pub const BELL: u16 = 216;
+pub const GUARD_POST: u16 = 217;
+/// The Ledger (plan section 6.1; the town hall): the Consul's workstation and where players join a village; player-built, never generated.
+pub const LEDGER: u16 = 218;
+/// The VOX block ids, in id order.
+pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=LEDGER;
+
 /// Enchantments: 1.7's own ids for Luck of the Sea and Lure.
 pub const ENCHANT_LUCK_OF_THE_SEA: u8 = 61;
 pub const ENCHANT_LURE: u8 = 62;
@@ -48,14 +70,25 @@ pub struct BlockDef {
     pub feature: Feature,
 }
 
-/// The blocks, in id order.
-pub const BLOCKS: [BlockDef; 6] = [
+/// The blocks, in id order. The VOX workstations (206..) are behind `bp_vox_blocks` ([`Feature::VoxBlocks`]).
+pub const BLOCKS: [BlockDef; 17] = [
     BlockDef { key: "stonecutter", id: STONECUTTER, name: "Stonecutter", feature: Feature::Stonecutter },
     BlockDef { key: "stained_glass", id: STAINED_GLASS, name: "Stained Glass", feature: Feature::StainedGlass },
     BlockDef { key: "stained_glass_pane", id: STAINED_GLASS_PANE, name: "Stained Glass Pane", feature: Feature::StainedGlass },
     BlockDef { key: "observer", id: OBSERVER, name: "Observer", feature: Feature::Observer },
     BlockDef { key: "wither_rose", id: WITHER_ROSE, name: "Wither Rose", feature: Feature::WitherRose },
     BlockDef { key: "inverted_daylight_detector", id: INVERTED_DAYLIGHT_DETECTOR, name: "Inverted Daylight Sensor", feature: Feature::InvertedDetector },
+    BlockDef { key: "composter", id: COMPOSTER, name: "Composter", feature: Feature::VoxBlocks },
+    BlockDef { key: "barrel", id: BARREL, name: "Barrel", feature: Feature::VoxBlocks },
+    BlockDef { key: "kiln", id: KILN, name: "Kiln", feature: Feature::VoxBlocks },
+    BlockDef { key: "butcher_block", id: BUTCHER_BLOCK, name: "Butcher Block", feature: Feature::VoxBlocks },
+    BlockDef { key: "cartography_table", id: CARTOGRAPHY_TABLE, name: "Cartography Table", feature: Feature::VoxBlocks },
+    BlockDef { key: "fletching_table", id: FLETCHING_TABLE, name: "Fletching Table", feature: Feature::VoxBlocks },
+    BlockDef { key: "loom", id: LOOM, name: "Loom", feature: Feature::VoxBlocks },
+    BlockDef { key: "grindstone", id: GRINDSTONE, name: "Grindstone", feature: Feature::VoxBlocks },
+    BlockDef { key: "smithing_table", id: SMITHING_TABLE, name: "Smithing Table", feature: Feature::VoxBlocks },
+    BlockDef { key: "guard_post", id: GUARD_POST, name: "Guard Post", feature: Feature::VoxBlocks },
+    BlockDef { key: "ledger", id: LEDGER, name: "Ledger", feature: Feature::VoxBlocks },
 ];
 
 /// The backport enchantments: `(world stamp key, id)`.
@@ -99,7 +132,25 @@ mod tests {
     #[test]
     fn the_ids_are_frozen() {
         // worlds store these numbers; changing one is a world format change
-        let want = [("stonecutter", 200), ("stained_glass", 201), ("stained_glass_pane", 202), ("observer", 203), ("wither_rose", 204), ("inverted_daylight_detector", 205)];
+        let want = [
+            ("stonecutter", 200),
+            ("stained_glass", 201),
+            ("stained_glass_pane", 202),
+            ("observer", 203),
+            ("wither_rose", 204),
+            ("inverted_daylight_detector", 205),
+            ("composter", 206),
+            ("barrel", 207),
+            ("kiln", 208),
+            ("butcher_block", 209),
+            ("cartography_table", 210),
+            ("fletching_table", 211),
+            ("loom", 212),
+            ("grindstone", 214),
+            ("smithing_table", 215),
+            ("guard_post", 217),
+            ("ledger", 218),
+        ];
         let got: Vec<(&str, u16)> = BLOCKS.iter().map(|b| (b.key, b.id)).collect();
         assert_eq!(got, want);
         assert_eq!((ENCHANT_LUCK_OF_THE_SEA, ENCHANT_LURE, WINDOW_STONECUTTER), (61, 62, 12));
@@ -114,7 +165,7 @@ mod tests {
             assert_eq!(block_by_key(b.key).unwrap().id, b.id);
             assert!(is_backport_block(b.id));
         }
-        assert!(!is_backport_block(1) && !is_backport_block(173) && !is_backport_block(206));
+        assert!(!is_backport_block(1) && !is_backport_block(173) && !is_backport_block(213) && !is_backport_block(216), "the lectern and the bell have no block");
         assert!(block_by_key("stone").is_none() && block_by_id(0).is_none());
     }
 

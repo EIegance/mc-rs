@@ -4096,7 +4096,8 @@ mod tests {
         let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
         let mut full = flat.world.chunk_map().clone();
         full.retain(|k, _| (k.0 - spawn.0).abs() <= 1 && (k.1 - spawn.1).abs() <= 1);
-        let ids = [200, 201, 202, 203, 204, 205, 232, 233];
+        // (206..218: VOX WP-B's workstations, the kiln's cauldron model included)
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 206, 207, 208, 209, 210, 211, 212, 214, 215, 217, 218];
         // (x, y, z) in the chunk: the middle, the corners of the chunk, the top and the bottom cell of a section
         let spots = [(8, 5, 8), (0, 5, 0), (15, 5, 15), (15, 15, 0), (8, 16, 8), (0, 31, 15)];
         for neighbours in [true, false] {
@@ -4145,7 +4146,7 @@ mod tests {
         let mut full = flat.world.chunk_map().clone();
         let spawn = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
         let mut rng = Lcg(0x5eed_0200);
-        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 1, 20, 9, 5];
+        let ids = [200, 201, 202, 203, 204, 205, 232, 233, 207, 208, 209, 1, 20, 9, 5];
         let mut keys: Vec<(i32, i32)> = full.keys().copied().filter(|&(x, z)| (x - spawn.0).abs() <= 1 && (z - spawn.1).abs() <= 1).collect();
         keys.sort_unstable();
         for k in &keys {

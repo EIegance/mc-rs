@@ -44,6 +44,8 @@ impl World {
     /// The hook of every block or metadata change at `(x, y, z)`: the observers that watch the cell hear of it.
     #[inline(always)]
     pub(super) fn observers_saw(&mut self, x: i32, y: i32, z: i32) {
+        // VOX: the point-of-interest index follows the change
+        self.vox_poi_hook(x, y, z);
         if self.bp_observer_chunks.is_empty() {
             return;
         }

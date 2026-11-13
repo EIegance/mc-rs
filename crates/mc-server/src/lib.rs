@@ -38,6 +38,7 @@ pub mod interact;
 pub mod achievement_ext;
 pub mod stats_survival;
 pub mod ench_config_file;
+pub mod vox_config_file;
 pub mod dmd_config_file;
 pub mod bedrock_config_file;
 pub mod chat;
@@ -48,6 +49,7 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod vox_net;
 pub mod ext_net;
 pub mod spectator;
 pub mod chan_gate;
@@ -242,6 +244,8 @@ pub struct ServerPlayer {
     /// `MCRS|Ench` (ENCH-4, extension): the client registered the channel and was sent the Config; it acknowledged it (ext-capable).
     pub ench_registered: bool,
     pub ench_capable: bool,
+    /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
+    pub vox_registered: bool,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -329,6 +333,7 @@ impl ServerPlayer {
             furnace_props: [0; 3],
             skin_channel: false,
             ench_registered: false,
+            vox_registered: false,
             ench_capable: false,
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
@@ -1727,6 +1732,18 @@ impl Server {
             let sub = if o.world.dimension == -1 { "DIM-1" } else { "DIM1" };
             let file = dir.map(|d| d.join(sub).join("bedrock-tnt.dat"));
             make(&mut o.world, file);
+        }
+    }
+
+    /// The extension `villager-overhaul` (VOX): sets [`World::vox`] on the overworld, the Nether and the End. `None` is vanilla: every world's `vox`
+    /// stays `None` and no villager code path changes. Call after the dimensions exist.
+    pub fn set_villager_overhaul(&mut self, cfg: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>) {
+        let make = |w: &mut mc_core::world::World| {
+            w.vox = cfg.as_ref().map(|c| Box::new(mc_core::vox_ext::VoxWorld::new(c.clone())));
+        };
+        make(&mut self.world);
+        for o in self.net().others.iter_mut() {
+            make(&mut o.world);
         }
     }
 

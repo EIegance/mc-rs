@@ -27,7 +27,9 @@ mod block_use;
 mod item_use;
 mod village_blocks;
 mod villagers;
+pub mod vox;
 mod trade;
+pub mod vox_view;
 mod tick;
 mod light_engine;
 mod relight_ext;
@@ -85,6 +87,7 @@ mod fishing;
 mod fishing_modern;
 mod bp_sponge;
 mod bp_blocks;
+mod vox_barrel;
 mod bp_dust;
 mod bp_observer;
 mod jukebox_auto;
@@ -802,6 +805,8 @@ pub struct World {
     pub explosion_drop_all_next: bool,
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): the bedrock damage runtime. `None` (the default) is vanilla.
     pub bedrock_tnt: Option<Box<crate::bedrock_ext::BedrockTnt>>,
+    /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul's runtime. `None` (the default) is vanilla.
+    pub vox: Option<Box<crate::vox_ext::VoxWorld>>,
     /// BEDROCK-TNT: set by primed TNT and a TNT minecart just before they explode (only while `bedrock_tnt` is on); the next
     /// [`World::explode_full`] takes it and counts the blast.
     pub bedrock_blast_next: bool,
@@ -1254,6 +1259,7 @@ impl World {
             enderman_griefing: true,
             snow_golem_damage: 0,
             bedrock_tnt: None,
+            vox: None,
             bedrock_blast_next: false,
             relight_ext: Default::default(),
             spawn_monsters: false,
@@ -3462,7 +3468,7 @@ mod wg_perf1_tests {
         for id in -5..4200 {
             assert_eq!(in_bitmap(&REMOVABLE_MAP, id), REMOVABLE.contains(&id), "removable {id}");
             assert_eq!(in_bitmap(&PLACEABLE_MAP, id), PLACEABLE.contains(&id), "placeable {id}");
-            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || id == 200 || id == 201 || id == 202 || id == 203 || id == 204 || id == 205, "can_place_id {id}");
+            assert_eq!(World::can_place_id(id), PLACEABLE.contains(&id) || mc_worldgen_config::PLACEABLE_BACKPORT_IDS.contains(&id), "can_place_id {id}");
         }
     }
 
@@ -3600,3 +3606,6 @@ mod bp13_modern_tests;
 #[cfg(test)]
 #[path = "world/bp12_tests.rs"]
 mod bp12_tests;
+#[cfg(test)]
+#[path = "world/vox_blocks_tests.rs"]
+mod vox_blocks_tests;

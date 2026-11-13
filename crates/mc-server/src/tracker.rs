@@ -220,7 +220,13 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 // is done: 1.0F), 19, 20 (the white collar's block metadata 14)
                 K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
-                K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
+                K::Villager => {
+                    v.extend([(12, Int(0)), (16, Int(0))]);
+                    if c.vil.vox.is_some() {
+                        // VOX: the profession, level, sleeping and angry flags (`vox_ext::view::pack_meta`)
+                        v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(0)));
+                    }
+                }
                 K::IronGolem => v.push((16, Byte(0))),
                 K::EnderDragon => {}
                 K::SnowGolem => {}
@@ -355,7 +361,12 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
                         (22, Int(h.armor)),
                     ]);
                 }
-                K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
+                K::Villager => {
+                    v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]);
+                    if let Some(x) = c.vil.vox.as_deref() {
+                        v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(mc_core::vox_ext::view::villager_meta(x))));
+                    }
+                }
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
                 K::SnowGolem => {}
                 K::EnderDragon => {}
@@ -1825,8 +1836,12 @@ impl Net {
                 }
             }
             current_into(e, &mut cur);
-            for (id, val) in cur.drain(..) {
-                t.synced.update(id, val, false);
+            for (id, v) in cur.drain(..) {
+                if id == mc_core::vox_ext::view::META_INDEX as i32 && !t.synced.has(id) {
+                    // VOX: a villager that got its overhaul state after it was registered (a freshly converted one)
+                    t.synced.add(id, 2);
+                }
+                t.synced.update(id, v, false);
             }
             if sneak_changed {
                 // sneaking was set and cleared since the last look: every change was an update, the entry is dirty

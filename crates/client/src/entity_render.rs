@@ -777,7 +777,9 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::Zombie => (Kind::Zombie { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::ZombiePigman => (Kind::ZombiePigman { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
-                MobKind::Villager => (Kind::Villager { profession: m.vil.profession }, m.age < 0),
+                // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
+                MobKind::Villager if m.vil.vox.as_deref().is_some_and(|v| v.prof == mc_core::vox_ext::types::Prof::Guard) => (Kind::ZombieVillager { converting: false }, m.age < 0),
+                MobKind::Villager => (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0) }, m.age < 0),
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
@@ -1266,7 +1268,8 @@ enum Kind {
     Mooshroom,
     Wolf(WolfKind),
     Horse(HorseKind),
-    Villager { profession: i32 },
+    /// `sleeping`: VOX, the villager lies in its bed (metadata index 17).
+    Villager { profession: i32, sleeping: bool },
     /// `getAttackTicksLeft`, `getLookingAtVillagerTicks`.
     IronGolem { attack_ticks: i32, looking_ticks: i32 },
     SnowGolem,
@@ -1326,7 +1329,7 @@ impl Kind {
             Kind::ZombieVillager { .. } => "textures/entity/zombie/zombie_villager.png",
             Kind::ZombiePigman { .. } => "textures/entity/zombie_pigman.png",
             // VillagerRenderer.getTextureLocation
-            Kind::Villager { profession } => match profession {
+            Kind::Villager { profession, .. } => match profession {
                 0 => "textures/entity/villager/farmer.png",
                 1 => "textures/entity/villager/librarian.png",
                 2 => "textures/entity/villager/priest.png",
@@ -2067,6 +2070,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
                 let mut rot_yaw = body_yaw;
                 rot_yaw += zombie_shake(&k, base.ticks);
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
+                // VOX: a sleeping villager lies on its side in its bed (the same roll a dying mob ends on)
+                if let Kind::Villager { sleeping: true, .. } = k {
+                    gl::Translatef(0.0, 0.1, 0.0);
+                    gl::Rotatef(90.0, 0.0, 0.0, 1.0);
+                }
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
                     let mut var6 = var5.sqrt();

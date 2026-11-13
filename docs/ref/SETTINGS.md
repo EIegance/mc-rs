@@ -2,7 +2,11 @@
 
 # Settings reference
 
+<<<<<<< HEAD
 Every key of the settings registry: 311 rows on 9 pages, in registry order, one table per page with its category rows.
+=======
+Every key of the settings registry: 314 rows on 9 pages, in registry order, one table per page with its category rows.
+>>>>>>> coord-villagers-a1
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -218,6 +222,12 @@ Every key of the settings registry: 311 rows on 9 pages, in registry order, one 
 | `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla. |
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
+| **Villagers** | | | | | | | |
+| `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
+| `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
+| `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
+| `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
+| `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
@@ -377,6 +387,7 @@ Every key of the settings registry: 311 rows on 9 pages, in registry order, one 
 | `bp_wither_rose` | Wither Roses | `on` | on / off | - | Next world | - | Mobs killed by a wither leave a wither rose, which poisons with wither on touch. |
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
+| `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe. |
 
 ## Server
 

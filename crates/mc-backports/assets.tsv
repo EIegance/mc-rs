@@ -99,3 +99,41 @@ sound/bp/lead/tied2.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/leash2.og
 sound/bp/lead/untied2.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/unleash2.ogg	3e1c63a265eb5d14c4b76e342455370cd4b428a3	none	bp_leads
 sound/bp/lead/tied3.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/leash3.ogg	1d0f4d6fcd3329385e035f810e66da970cd35ef3	none	bp_leads
 sound/bp/lead/untied3.ogg	index	1.21.7	minecraft/sounds/entity/leashknot/unleash3.ogg	40791b42d490bbf7aba949dbccdc29cf2389922b	none	bp_leads
+# VOX workstation blocks (VOX WP-B, docs/extensions/villagers/PLAN.md section 7): the user's own textures (vendor-private/textures/), no pin. A 32x32 face map is cut into
+# its 16x16 faces by the tool (`x.tl.png` = the top-left face of x.png; the maps' *_Texture_map.txt: top-left, top-right, bottom-left, bottom-right = top, bottom, side A (the front), side B)
+textures/blocks/vox_butcher_top.png	user	user	butcher block/butcher_block.tl.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_butcher_bottom.png	user	user	butcher block/butcher_block.tr.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_butcher_front.png	user	user	butcher block/butcher_block.bl.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_butcher_side.png	user	user	butcher block/butcher_block.br.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_composter_side.png	user	user	Composter/composter.tl.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_composter_top.png	user	user	Composter/composter.tr.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_easel_side.png	user	user	easel/easel.tl.png	-	sprite:planks_birch	bp_vox_blocks
+textures/blocks/vox_easel_top.png	user	user	easel/easel.tr.png	-	sprite:planks_birch	bp_vox_blocks
+textures/blocks/vox_easel_bottom.png	user	user	easel/easel.bl.png	-	sprite:planks_birch	bp_vox_blocks
+textures/blocks/vox_lathe_top.png	user	user	lathe/Disc_Lathe_Top.png	-	sprite:noteblock	bp_vox_blocks
+textures/blocks/vox_grindstone_top.png	user	user	Grindstone/Grindstone.tl.png	-	sprite:stone	bp_vox_blocks
+textures/blocks/vox_grindstone_bottom.png	user	user	Grindstone/Grindstone.tr.png	-	sprite:stone	bp_vox_blocks
+textures/blocks/vox_grindstone_front.png	user	user	Grindstone/Grindstone.bl.png	-	sprite:stone	bp_vox_blocks
+textures/blocks/vox_grindstone_side.png	user	user	Grindstone/Grindstone.br.png	-	sprite:stone	bp_vox_blocks
+textures/blocks/vox_smithing_top.png	user	user	smithing table/smithing_table_front.tl.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_smithing_bottom.png	user	user	smithing table/smithing_table_front.tr.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_smithing_front.png	user	user	smithing table/smithing_table_front.bl.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_smithing_side.png	user	user	smithing table/smithing_table_front.br.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_fletching_top.png	user	user	fletching table/fletching_table_top.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_fletching_front.png	user	user	fletching table/fletching_table_front.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_fletching_side.png	user	user	fletching table/fletching_table_side.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_carto_top.png	user	user	cartography table/cartography_table_top.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_carto_north.png	user	user	cartography table/cartography_table_north.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_carto_south.png	user	user	cartography table/cartography_table_south.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_carto_side.png	user	user	cartography table/cartography_table_side.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_loom_bottom.png	user	user	loom/loom_bottom.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_loom_front.png	user	user	loom/loom_front.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_loom_side.png	user	user	loom/loom_side.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_loom_top.png	user	user	loom/loom_top.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_barrel_front.png	user	user	barrel/barrel_top.png	-	sprite:planks_spruce	bp_vox_blocks
+textures/blocks/vox_barrel_front_open.png	user	user	barrel/barrel_top_open.png	-	sprite:planks_spruce	bp_vox_blocks
+textures/blocks/vox_barrel_back.png	user	user	barrel/barrel_bottom.png	-	sprite:planks_spruce	bp_vox_blocks
+textures/blocks/vox_barrel_side.png	user	user	barrel/barrel_side.png	-	sprite:planks_spruce	bp_vox_blocks
+textures/blocks/vox_kiln_top.png	user	user	kiln/kiln_top.png	-	sprite:cauldron_top	bp_vox_blocks
+sound/bp/barrel/open.ogg	user	user	barrel/chest_open.ogg	-	sound:random.chestopen	bp_vox_blocks
+sound/bp/barrel/close.ogg	user	user	barrel/chest_close.ogg	-	sound:random.chestclosed	bp_vox_blocks
