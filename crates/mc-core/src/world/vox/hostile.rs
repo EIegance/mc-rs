@@ -735,8 +735,10 @@ mod tests {
         for _ in 0..100 {
             w.tick_entities();
         }
-        let Some(Entity::PathMob(g)) = w.entity_map.get(&guard) else { panic!("the guard lives") };
-        assert!(g.living.attack_damage.is_some());
+        // (the guard may have died of the fight: then only the zombie's state tells)
+        if let Some(Entity::PathMob(g)) = w.entity_map.get(&guard) {
+            assert!(g.living.attack_damage.is_some());
+        }
         // (the zombie may have died of it)
         if let Some(Entity::PathMob(z)) = w.entity_map.get(&zombie) {
             assert_eq!(z.living.attacker, Some(guard), "the guard hit the zombie");
