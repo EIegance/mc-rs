@@ -184,7 +184,7 @@ mod tests {
         let mut p = w.new_server_player("t", (8, y, 8), 0, 0);
         World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, y as f64, 8.5, 0.0, 0.0);
         p.spawn_protection_ticks = 0;
-        w.add_player_entity(Entity::Player(p))
+        w.add_player_entity(Entity::Player(Box::new(p)))
     }
 
     fn speed_of(w: &World, id: u64) -> Option<i32> {
