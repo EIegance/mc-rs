@@ -2,12 +2,10 @@
 //! beyond the light at night, hunts monsters (not creepers), has a morale that is a need (kills up, each dawn down), and wears the gear its village's smiths
 //! can forge, unlocked by a barracks (no ingots from players). Ranks and patrol groups are alpha 2.
 
-use super::schedule::vox_mut;
 use super::DawnV;
 use super::*;
 use crate::entity::{Goal, GoalSelector, TargetGoal, TargetSelector};
-use crate::vox_ext::types::{flag, VoxGuardState};
-use super::super::ai::Navigation;
+use crate::vox_ext::types::VoxGuardState;
 
 /// Maximum health by level (plan 1.8: 20 / 24 / 28 / 32 / 40).
 pub fn health_of(cfg: &VoxConfig, level: i32) -> f32 {
@@ -55,24 +53,49 @@ impl World {
         }
     }
 
-    /// The guard's dawn slot (E1 fills ranks, merit and form; alpha 1: the morale): a guard that was not allowed out last night (no way out of the village)
-    /// loses no morale (review 12).
+    /// The guard's dawn slot (alpha 1: the morale; E1: the merit of a night patrolled, the Peaceful freeze): a guard that was not allowed out last night (no way
+    /// out of the village) loses no morale (review 12). The form rolls over and the ranks overtake in the village's dawn slot (`patrols.rs`), after this.
     pub(in crate::world) fn vox_guard_dawn(&mut self, d: &DawnV, v: &mut VoxVillager) {
         let allowed = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
         let mut g = v.guard.take().unwrap_or_else(|| new_guard(d.cfg, d.day));
-        g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed);
+        let patrols = d.cfg.parts.patrols_on();
+        if patrols && g.patrol != 0 && !g.garrison && allowed && g.morale >= d.cfg.patrol_morale_min {
+            // a night patrolled and returned alive
+            g.merit = g.merit.saturating_add(d.cfg.merit_night.max(0) as u16);
+        }
+        if patrols && (self.difficulty == 0 || !self.game_rules.get_bool("doMobSpawning")) {
+            // nothing spawns: the morale is frozen at 50
+            g.morale = 50;
+        } else {
+            g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed);
+        }
         v.guard = Some(g);
     }
 
-    /// What a guard does now (E1 owns the muster, the patrol groups and the guards' sleep; alpha 1: by day at the post; at night a guard with morale and a way
-    /// out patrols the ring, plan 1.8). The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
+    /// What a guard does now (alpha 1: by day at the post; at night a guard with morale and a way out patrols the ring, plan 1.8). With `vox_patrols` (E1): the
+    /// guards sleep from `patrol.sleep-start` to `patrol.sleep-end` (in the billet or their bed; it counts as slept), and a member of a patrol musters at the
+    /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
     pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> (u8, (i32, i32, i32)) {
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
-        let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
+        let g = v.guard.as_ref();
+        let morale = g.map_or(cfg.morale_start, |g| g.morale);
         let out = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
         let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
-        if let (true, Some(c)) = (tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
+        let patrols = cfg.parts.patrols_on();
+        if patrols {
+            if tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end {
+                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                    return (super::schedule::PHASE_SLEEP, pos(b));
+                }
+            }
+            let member = g.is_some_and(|g| g.patrol != 0 && super::patrols::eligible(cfg, g));
+            if let (true, true, Some(c)) = (member && out, tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_start, v.bell.map(pos).or(centre)) {
+                return (super::schedule::PHASE_MUSTER, c);
+            }
+        }
+        let garrison = patrols && g.is_some_and(|g| g.garrison);
+        if let (true, Some(c)) = (!garrison && tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
             return (super::schedule::PHASE_PATROL, c);
         }
         v.job.map_or(none, |j| (super::schedule::PHASE_WORK, pos(j)))
@@ -80,57 +103,14 @@ impl World {
 
     /// The kill of a monster by a mob: if the killer is a guard its morale goes up at its next tick.
     pub(in crate::world) fn vox_guard_kill(&mut self, killer: u64) {
-        let Some(vox) = self.vox.as_mut() else { return };
-        *vox.kills.entry(killer).or_insert(0) += 1;
+        self.vox_guard_kill_by(killer, false);
     }
 
-    /// The patrol (plan 1.8): every `guard-patrol-interval` ticks a spot in the ring around the village where the block light is low, then the walk there;
-    /// back to the centre beyond `go-home-distance`.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::world) fn vox_patrol_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, center: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
-        if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
-            // a guard that patrols the night has not slept: the night counts as its rest
-            vox_mut(ax).flags |= flag::SLEPT;
-        }
-        *timer -= 1;
-        let radius = self.vox_village_at(center.0, center.1, center.2).and_then(|i| self.vox.as_ref().map(|v| v.villages[i].radius)).unwrap_or(32).max(16);
-        let far = {
-            let (dx, dz) = (e.x - center.0 as f64, e.z - center.2 as f64);
-            (dx * dx + dz * dz).sqrt()
-        };
-        if far > (radius + cfg.guard_go_home_distance) as f64 {
-            *spot = None;
-            if nav.is_done() {
-                self.nav_move_to(e, l, nav, center.0 as f64 + 0.5, center.1 as f64, center.2 as f64 + 0.5, 0.6, ax.safe_fall);
-            }
-            return;
-        }
-        if spot.is_some() && *timer > 0 {
-            return;
-        }
-        *timer = cfg.guard_patrol_interval;
-        for _ in 0..8 {
-            let ang = l.random.next_float() as f64 * std::f64::consts::TAU;
-            let d = radius as f64 + l.random.next_float() as f64 * cfg.guard_ring_margin as f64;
-            let (x, z) = (center.0 + (ang.cos() * d) as i32, center.2 + (ang.sin() * d) as i32);
-            let mut found = None;
-            for dy in (-8..=8).rev() {
-                let y = center.1 + dy;
-                let (below, feet, head) = (self.vox_block(x, y - 1, z), self.vox_block(x, y, z), self.vox_block(x, y + 1, z));
-                if below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && feet == 0 && head == 0 {
-                    found = Some(y);
-                    break;
-                }
-            }
-            let Some(y) = found else { continue };
-            if self.block_light_at(x, y, z) >= cfg.guard_light_max {
-                continue;
-            }
-            if self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.6, ax.safe_fall) {
-                *spot = Some((x, y, z));
-                return;
-            }
-        }
+    /// The same, told whether the victim was a witch (E1: a witch kill earns 2 merit; counted as 1000 extra in the entry, which only `vox_patrols` reads back).
+    pub(in crate::world) fn vox_guard_kill_by(&mut self, killer: u64, witch: bool) {
+        let Some(vox) = self.vox.as_mut() else { return };
+        let extra = if witch && vox.cfg.parts.patrols_on() { 1000 } else { 0 };
+        *vox.kills.entry(killer).or_insert(0) += 1 + extra;
     }
 }
 

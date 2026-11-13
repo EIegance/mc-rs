@@ -757,7 +757,7 @@ impl World {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
                 if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
-                    self.vox_guard_kill(a.id);
+                    self.vox_guard_kill_by(a.id, matches!(l.loot, Loot::Witch));
                 }
             }
         }

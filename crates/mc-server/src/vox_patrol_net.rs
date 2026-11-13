@@ -1,20 +1,76 @@
 //! The server's side of the Guards tab (alpha 2, package E1; `mc_net::vox_channel` kinds 7 Guards and 8 PatrolEdit, `docs/extensions/villagers/ALPHA2.md` E1).
-//! E0 holds the signatures: `vox_net.rs` calls them, so E1 edits this file alone. Only Kings may edit (`mc_core::vox_ext::ledger::role_of`).
+//! `vox_net.rs` calls these. Only Kings may edit (`mc_core::vox_ext::ledger::role_of`).
 
+use mc_core::vox_ext::ledger::{self, Role};
 use mc_core::world::World;
-use mc_net::vox_channel::Message;
+use mc_net::vox_channel::{self as ch, GuardRow, Message, PatrolRow};
 
 use crate::Net;
 
+/// How close (blocks) to the village's Ledger a King must stand to edit its patrols.
+const EDIT_REACH: f64 = 48.0;
+
 /// The Guards message of village `vi` (record index): the patrols, the guards with their rank, merit, form, morale, gear and billet. `None` while the village has
-/// no patrols or `vox_patrols` is off (E1 fills it).
-pub fn guards_message(_world: &World, _vi: usize) -> Option<Message> {
-    None
+/// no patrols or `vox_patrols` is off.
+pub fn guards_message(world: &World, vi: usize) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    if !vox.cfg.parts.patrols_on() {
+        return None;
+    }
+    let v = vox.villages.get(vi)?;
+    if v.patrols.is_empty() {
+        return None;
+    }
+    let patrols = v.patrols.iter().take(ch::MAX_PATROLS).map(|q| PatrolRow { id: q.id, name: q.name.clone(), pin: q.pin, sector: q.sector }).collect();
+    let guards = world
+        .vox_guards_of(vi)
+        .iter()
+        .take(ch::MAX_GUARDS)
+        .map(|g| GuardRow {
+            entity: g.nid,
+            rank: g.g.rank,
+            merit: g.g.merit,
+            form: g.g.form_sum().clamp(0, 255) as u8,
+            morale: g.g.morale.clamp(0, 100) as u8,
+            patrol: g.g.patrol,
+            level: g.level.clamp(1, 5) as u8,
+            armour: g.g.armour_tier.clamp(0, 3) as u8,
+            weapon: g.g.weapon_tier.clamp(0, 3) as u8,
+            billeted: g.g.billet.is_some(),
+        })
+        .collect();
+    Some(Message::Guards { village: v.id, coverage: v.coverage, tier: v.tier, patrols, guards })
 }
 
 impl Net {
     /// A PatrolEdit of player `idx` (move a guard to a patrol, pin a patrol to a sector, garrison on/off, rename): refused for non-Kings, with a chat line; the answer
-    /// is a fresh Guards message (E1 fills it).
+    /// is a fresh Guards message.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn vox_patrol_edit(&mut self, _world: &mut World, _idx: usize, _village: i32, _op: u8, _entity: i32, _patrol: u8, _sector: i8, _name: &str) {}
+    pub(crate) fn vox_patrol_edit(&mut self, world: &mut World, idx: usize, village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: &str) {
+        let Some(vox) = world.vox.as_ref() else { return };
+        let Some(vi) = vox.villages.iter().position(|v| v.id == village) else { return };
+        let player = self.players[idx].name.clone();
+        let rec = &vox.villages[vi];
+        if ledger::role_of(rec, &player) != Role::King {
+            self.vox_chat(idx, "Only a King of this village may command its guards.");
+            return;
+        }
+        // the King is at the Ledger (as for the village edits)
+        let near = rec.ledger.is_none_or(|l| {
+            world.entity_map.get(&self.players[idx].eid).is_some_and(|p| {
+                let (dx, dz) = (p.base().x - f64::from(l.x), p.base().z - f64::from(l.z));
+                dx * dx + dz * dz <= EDIT_REACH * EDIT_REACH
+            })
+        });
+        if !near {
+            self.vox_chat(idx, "You are too far from the Ledger.");
+            return;
+        }
+        if let Err(e) = world.vox_patrol_edit_apply(vi, op, entity, patrol, sector, name) {
+            self.vox_chat(idx, e);
+        }
+        if let Some(m) = guards_message(world, vi) {
+            self.vox_send(idx, &m);
+        }
+    }
 }
