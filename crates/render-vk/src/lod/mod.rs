@@ -1154,7 +1154,7 @@ impl Inner {
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
         let attributes = [vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32_UINT).offset(0)];
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_FAN);
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
         // (the viewport's negative height keeps GL's winding: counter-clockwise is front)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
@@ -1491,7 +1491,7 @@ impl Inner {
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pc);
                 let mut drawn = 0;
                 for run in &it.runs[..it.n as usize] {
-                    d.cmd_draw(cmd, cull::QUAD_VERTICES, run[1], 0, it.first + run[0]);
+                    d.cmd_draw(cmd, 6, run[1], 0, it.first + run[0]);
                     drawn += run[1];
                 }
                 stats.drawn += 1;

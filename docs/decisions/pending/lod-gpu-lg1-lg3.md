@@ -17,15 +17,17 @@ The old arenas (`HostBuffer`, `CpuToGpu`) live in **device-local, host-visible m
   auto choice leaves this PC on the old path (no risk); drop commit `9c36897fd` + `ed1e04e55` if it is not wanted.
 - Not done: the LK-4 tint clipmap buffer (`tints`) is still `CpuToGpu` (not in this branch's base).
 
-## LG-1
-Triangle strip of 4 vertices per quad instead of a 6-vertex list (`lod.wgsl` `place`: corner order 1, 2, 0, 3 gives the triangles (1,2,0) and (0,2,3): the old
-(0,1,2) and (0,2,3) with the same winding and diagonal; `lod_cull.wgsl` writes vertexCount 4; `cull::QUAD_VERTICES`). No index buffer needed. The box pass keeps its list.
-Measured, 3 interleaved rounds, medians, vs the LG-3 build: `gpu_gate.py` LOD pass `#gp_lod` 0.41 -> 0.37 ms at RD 16 (lod 256) and 0.39 -> 0.36 ms at RD 32
-(base was 0.40 / 0.42); stress frame GPU `lod256` 1.17 -> 1.13 ms (-3 %), `lodfly32` (new scenario, RD 32 flying, lod 256) 1.43 -> 1.37 ms (-5 %), better in every round.
-The RTX 4060 Ti at 1080p is nowhere near GPU-bound here (frame 1.1 ms); the gain scales with quads, a weak iGPU is the target.
+## LG-1: SHELVED (branch `lod-lg1-fan-shelved`, commits `f43ec000d` strip, `c3dc10ffb` fan)
+4 vertices per quad (a triangle strip with the corner order 1, 2, 0, 3, then a fan 0, 1, 2, 3 whose triangles keep the list's vertex order) instead of 6-vertex lists;
+`lod_cull.wgsl` vertexCount 4 (`cull::QUAD_VERTICES`). GPU, interleaved, RTX 4060 Ti 1080p: `gpu_gate.py` LOD pass `#gp_lod` 0.40 / 0.42 ms (base, RD 16 / 32) -> 0.37 / 0.36
+(strip); stress frame GPU `lod256` 1.17 -> 1.13 ms, `lodfly32` 1.43 -> 1.37 ms. A small win (the GPU is far from the limit here).
+**Not landed: the picture is not proven identical.** The pinned test (below) taken on the base commit gives the same 8 hashes on two VMs (gcp, ibm), but strip and fan
+both change poses 0, 3 and 4 (the camera inside / next to the merged ground quads: near-plane clipped triangles) identically on lavapipe, the other 5 poses are equal.
+So lavapipe's primitive assembly / clipper does not give a bit-identical result for a strip or a fan; whether NVIDIA does is unknown (the look rig is too noisy to say).
+Way to a byte-identical LG-1: an **indexed** draw (indices 0,1,2,0,2,3 over 4 vertices, `vkCmdDrawIndexedIndirectCount`, 20-byte commands: `cull.rs` CMD_BYTES, `lod_cull.wgsl`
+`w = pos * 5`, the readback / reference types of the tests, a 12-byte index buffer), which keeps every triangle's vertex order; worth trying only if the pinned hashes then match.
 
-## Picture proof
-The look rig (`lod_look_shots.py`, scenes E and N, base / LG-3 / LG-1) is not deterministic: base vs LG-3 (a pure memory change) already differs in 3-4 % of the pixels
-(leaf noise of the real chunks, streaming), so it cannot prove 0 pixels. The proof is `render-vk/tests/lod.rs` `the_pictures_of_a_fixed_scene_are_pinned_on_host_and_device_local_arenas`:
-eight poses of a fixed scene, FNV hashes taken on the base commit (before both changes, lavapipe), asserted equal on the new code with host and with staged arenas.
-A strip with the corner order 1, 2, 0, 3 draws the old triangles (cyclic vertex rotation), so equal hashes are expected; a hash mismatch would show in the VM test run.
+## Picture check
+The look rig (`lod_look_shots.py`, scenes E and N) is not deterministic: base vs LG-3 (a memory change only) already differs in 3-4 % of the pixels (leaf noise of the real chunks,
+streaming). The guard is `render-vk/tests/lod.rs` `the_pictures_of_a_fixed_scene_are_pinned_on_host_and_device_local_arenas`: eight poses of a fixed scene, FNV hashes taken
+on the base commit `bb1244930`, asserted equal with host and with staged (device-local) arenas.

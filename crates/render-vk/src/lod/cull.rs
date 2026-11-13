@@ -10,7 +10,7 @@
 //! **A pass** (one per layer a frame, compute, outside the rendering scope): `cs_cull` tests every table slot against the frustum and the range and
 //! counts the survivors per key (`arena * BINS + distance bin`, the bin reversed for the water so it is drawn far to near); `cs_scan` turns the counts
 //! into start offsets inside each arena's segment of the command buffer; `cs_scatter` writes one `VkDrawIndirectCommand` per survivor at its place.
-//! A section is one command: 4 vertices (LG-1: a triangle fan), one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
+//! A section is one command: 6 vertices, one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
 //! the table from it), `firstInstance = first`. The draw is one `vkCmdDrawIndirectCount` per arena over the arena's segment.
 //!
 //! **Face culling (LOD-G6).** The opaque pass is back-face culled by the hardware, so a face direction whose plane the camera is behind can never show. `cs_cull`
@@ -55,8 +55,6 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
-/// LG-1: the vertices of a quad's draw: a triangle fan of its four corners (the fan's triangles (0, 1, 2) and (0, 2, 3) are the old list's, vertex order included).
-pub const QUAD_VERTICES: u32 = 4;
 /// Commands a section can need: runs of contiguous visible faces among six faces are at most three.
 pub const CMDS_PER_SECTION: usize = 3;
 /// Commands the command buffer holds.
@@ -608,7 +606,7 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) ->
 
 /// The commands of an arena as the buffer holds them (`[vertexCount, instanceCount, firstVertex, firstInstance]`), in the reference order.
 pub fn reference_commands(r: &Reference, arena: usize) -> Vec<[u32; 4]> {
-    r.per_arena[arena].iter().flat_map(|(_, slot, first, runs)| runs.iter().map(move |run| [QUAD_VERTICES, run[1], slot * ENTRY_WORDS as u32, first + run[0]])).collect()
+    r.per_arena[arena].iter().flat_map(|(_, slot, first, runs)| runs.iter().map(move |run| [6, run[1], slot * ENTRY_WORDS as u32, first + run[0]])).collect()
 }
 
 /// The segments of a layer's arenas: the command buffer room of arena `i` is [`CMDS_PER_SECTION`] commands for each live section, one after another.
@@ -749,7 +747,7 @@ mod tests {
         w.slots = 3;
         let water = reference_commands(&reference(&table, &w, &NodeSet::default()), 0);
         assert_eq!(water.iter().map(|c| c[2] / 16).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
-        assert_eq!(solid[0], [QUAD_VERTICES, 2, 16, 0]);
+        assert_eq!(solid[0], [6, 2, 16, 0]);
     }
 
     #[test]
@@ -1106,7 +1104,7 @@ mod tests {
         assert_eq!((r.quads, r.all_quads, r.visible), (50, 60, 1));
         assert_eq!(r.counts.iter().sum::<u32>(), 2, "two commands");
         let cmds = reference_commands(&r, 0);
-        assert_eq!(cmds, vec![[QUAD_VERTICES, 30, 0, 40], [QUAD_VERTICES, 20, 0, 80]], "(firstInstance = the part's first quad + the range's start)");
+        assert_eq!(cmds, vec![[6, 30, 0, 40], [6, 20, 0, 80]], "(firstInstance = the part's first quad + the range's start)");
         // a section with only +Z quads seen from the front: nothing visible, not kept
         let back = pack_entry([-16, 0, 100], 0, P(0, 0, 6), P(0, 0, 0), 0, [0, 0, 0, 6, 6]);
         assert!(reference_slot(&back, &p, &NodeSet::default()).is_none(), "its only face looks away");
