@@ -141,6 +141,8 @@ fn three_days_with_guards_bandits_zombies_and_a_restart_in_the_middle() {
         spawn(&mut w, -33.5 + i as f64, -30.5, |m| {
             let mut v = VoxVillager::fresh(-1);
             v.prof = Prof::Guard;
+            // (no guard post in the fixture: a locked profession is not given up at the dawn)
+            v.locked = true;
             v.guard = Some(super::guards::new_guard(&cfg, 0));
             m.vil.vox = Some(share(v));
             m.living.attack_damage = None;
