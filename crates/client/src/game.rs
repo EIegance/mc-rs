@@ -591,6 +591,8 @@ pub struct Game {
     tick_pick: Option<Hit>,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
+    /// CLIENT-PERF-6 A: the inputs of the last culls (`cull_memo`).
+    cull_memo: crate::cull_memo::CullMemo,
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
     #[cfg(feature = "perf-layer")]
     mesh_ahead: Option<crate::mesh_ahead::MeshAhead>,
@@ -964,6 +966,7 @@ impl Game {
             target: None,
             tick_pick: None,
             mesh,
+            cull_memo: Default::default(),
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
             #[cfg(feature = "perf-layer")]
@@ -2173,6 +2176,17 @@ impl Game {
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
     fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
         let frustum = Frustum::current();
+        // CLIENT-PERF-6 A: a cull that cannot change a flag (the same frustum, camera, columns and section states for 16 culls) is not made
+        if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
+            let columns = crate::cull_memo::column_signature(w.chunk_map().keys().copied());
+            let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
+            let key = crate::cull_memo::Key::new(&frustum, cam, columns, self.mesh.span(), self.mesh.state_rev(), flags);
+            if self.cull_memo.skip(key) {
+                self.mesh.skip_cull();
+                crate::frame_log::count("#cull_skipped", 1);
+                return frustum;
+            }
+        }
         let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)

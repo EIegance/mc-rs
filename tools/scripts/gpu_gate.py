@@ -36,6 +36,8 @@ import perf_bench as pb  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 PASSES = ["#gp_terrain", "#gp_lod", "#gp_water", "#gp_ent", "#gp_part"]
+# CLIENT-PERF-6: the frame thread's and the render thread's CPU (ms) and the spans of the world stage the work moves (medians; the frame log's span columns are ms)
+CPU_SPANS = ["cull", "t_vis", "t_render", "t_sink", "t_wsort"]
 SETTLE = 40
 
 LOCK_HELP = """Locking the RTX's clocks (needs an administrator shell; this script never does it):
@@ -80,7 +82,7 @@ def one(a, label, exe, keys, view, rnd):
     (g / "rust-graphics.txt").write_text("".join(f"{k}={v}\n" for k, v in gfx.items()), encoding="utf-8")
     x, z = cb.spawn()
     spec = WORK / f"spec-gate-{label}-{view}.txt"
-    spec.write_text(f"x={x}\ny=80\nz={z}\nwarm={a.warm}\nspin={a.spin}\nfly=0\ntail=0\n")
+    spec.write_text(f"x={x}\ny=80\nz={z}\nwarm={a.warm}\nspin={0 if a.still else a.spin}\nfly=0\ntail={a.spin if a.still else 0}\n")
     frames = cb.RESULTS / f"gate-{label}-{view}-{rnd}.frames"
     cb.RESULTS.mkdir(parents=True, exist_ok=True)
     frames.unlink(missing_ok=True)
@@ -105,6 +107,10 @@ def one(a, label, exe, keys, view, rnd):
          "gpu_p50": cb.q(gpu, 0.5), "gpu_p99": cb.q(gpu, 0.99), "cpu_p50": cb.q([c.get("cpu_total", 0.0) for _, c in rows], 0.5), "cpu_load_before": load}
     for k in PASSES:
         r[k] = cb.q(col(k), 0.5)
+    r["main_cpu"] = r["cpu_p50"]
+    r["rt_cpu"] = cb.q([c.get("emu_worker_cpu", 0.0) for _, c in rows], 0.5)
+    for k in CPU_SPANS:
+        r[k] = cb.q([c.get(k, 0.0) for _, c in rows], 0.5)
     r["rest"] = max(0.0, r["gpu_p50"] - sum(r[k] for k in PASSES))
     return r
 
@@ -128,6 +134,7 @@ def run(a):
                     print(f"  round {rnd} {label:10} rd{view:2d}: {r['fps']:6.0f} fps  gpu p50 {r['gpu_p50']:6.2f} p99 {r['gpu_p99']:6.2f} ms  "
                           + " ".join(f"{k[4:]} {r[k]:.2f}" for k in PASSES) + f"  rest {r['rest']:.2f}  cpu p50 {r['cpu_p50']:.2f}  (cpu load {r['cpu_load_before']} %)", flush=True)
     table(head, out, [l for l, _, _ in sides])
+    cpu_table(out, [l for l, _, _ in sides])
     res = cb.RESULTS / f"gate-{time.strftime('%Y%m%d-%H%M%S')}.json"
     res.write_text(json.dumps({"head": head, "runs": {f"{l}/{v}": rs for (l, v), rs in out.items()}}, indent=1), encoding="utf-8")
     print("results:", res)
@@ -146,6 +153,17 @@ def table(head, out, labels):
             print(f"{v:3d} {l:10} {m('fps'):6.0f} {m('gpu_p50'):8.2f} {m('gpu_p99'):6.2f} {m('#gp_terrain'):8.2f} {m('#gp_lod'):6.2f} {m('#gp_water'):6.2f} {m('#gp_ent'):6.2f} {m('#gp_part'):6.2f} {m('rest'):6.2f} {m('cpu_p50'):8.2f}")
 
 
+def cpu_table(out, labels):
+    print("\nCPU ms (medians): main = the frame thread's CPU per frame, rt = the render thread's; spans of the frame thread")
+    print(f"{'rd':>3} {'side':10} {'main':>7} {'rt':>7} " + " ".join(f"{k:>8}" for k in CPU_SPANS))
+    for v in sorted({v for (_, v) in out}):
+        for l in labels:
+            rs = out.get((l, v))
+            if rs:
+                m = lambda k: statistics.median(r[k] for r in rs)  # noqa: E731
+                print(f"{v:3d} {l:10} {m('main_cpu'):7.3f} {m('rt_cpu'):7.3f} " + " ".join(f"{m(k):8.3f}" for k in CPU_SPANS))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -157,6 +175,7 @@ def main():
     r.add_argument("--rounds", type=int, default=2)
     r.add_argument("--warm", type=int, default=900)
     r.add_argument("--spin", type=int, default=400)
+    r.add_argument("--still", action="store_true", help="CLIENT-PERF-6: the measured window stands still instead of spinning (camera, world and section states do not change)")
     r.add_argument("--timeout", type=int, default=1800)
     r.add_argument("--env", action="append", default=[], help="KEY=VALUE for the client")
     sub.add_parser("lock-help")

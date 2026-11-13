@@ -166,6 +166,7 @@ mod mob_models;
 mod name_target;
 mod occlusion;
 mod cull_async;
+mod cull_memo;
 mod section_graph;
 mod occlusion_audit;
 mod multiplayer;
