@@ -1424,9 +1424,9 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
         .at(U::Server, "Server"),
-    slider("max-connections-per-ip", Server, "Connections per Address", 0, 100, 1, "", "32", Restart)
+    slider("max-connections-per-ip", Server, "Connections per IP", 0, 100, 1, "", "32", Restart)
         .dedicated()
-        .hint("The most connections one address may have open at once; 0 is no limit. Loopback (a local proxy) is never limited.")
+        .hint("The most connections one address may have open at once, 0 for no limit; loopback is never limited.")
         .at(U::Server, "Server"),
     slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
         .dedicated()
