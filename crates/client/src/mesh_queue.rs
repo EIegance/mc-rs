@@ -194,31 +194,82 @@ struct VisTable {
     overflow: bool,
 }
 
-/// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`).
+/// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`): what [`MeshQueue::cull_classified_part`] decides per column, made without writing,
+/// so that two threads can each plan half of the columns; [`MeshQueue::apply_cull_plans`] then makes the writes (one thread).
 pub struct CullView<'a> {
     vis: &'a VisTable,
+    state: &'a HashMap<(i32, i32), ColStates>,
     min: i32,
     rows: i32,
+    count: i32,
+    step: i32,
+    pending: bool,
+}
+
+/// What a cull does to one column: the sections it tests (`need`, a bit per section from the queue's lowest) and the flag each gets (`show`).
+pub struct CullPlan {
+    x: i32,
+    z: i32,
+    need: u64,
+    show: u64,
 }
 
 impl CullView<'_> {
-    /// The columns of `columns` that [`MeshQueue::cull_classified_part`] would not leave at its first test: a column wholly out of the frustum with no visible
-    /// section to hide, or wholly in with none to show, is not listed. The part then needs only the listed columns (a column it skips is skipped by the
-    /// same test there).
-    pub fn filter(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, out: &mut Vec<(i32, i32)>) {
+    /// The plan of each of `columns` that the cull does something for, in `out`: exactly the tests and flags of `cull_classified_part` (a column it leaves
+    /// alone has no plan; a column that has no mirror entry gets one even when no section is tested, for the mirror's store).
+    pub fn plan(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, visible_in: &(impl Fn(Key) -> bool + ?Sized), out: &mut Vec<CullPlan>) {
         let (min, rows) = (self.min, self.rows);
         let all = (1u64 << rows) - 1;
+        let default = ColStates::default();
         for &(x, z) in columns {
+            let mut mirrored = false;
+            let mut whole = None;
             if let Some(e) = self.vis.get(x, z) {
+                mirrored = true;
                 let (live, dead) = (e.ne & !e.hidden & all, e.ne & e.hidden & all);
                 if live == 0 || dead == 0 {
                     let c = class_of(x, z, min, min + rows);
                     if (c == Class::Outside && live == 0) || (c == Class::Inside && dead == 0) {
                         continue;
                     }
+                    whole = Some(c);
                 }
             }
-            out.push((x, z));
+            let states = self.state.get(&(x, z)).unwrap_or(&default);
+            let (sx, sz) = (x.rem_euclid(self.count), z.rem_euclid(self.count));
+            let mut need = 0u64;
+            for (sy, st) in states.iter().take(rows as usize).enumerate() {
+                let idx = (sz * rows + sy as i32) * self.count + sx;
+                if !st.is_empty() && (!st.visible || (self.pending && !st.compiled) || (idx.wrapping_add(self.step) & 15) == 0) {
+                    need |= 1 << sy;
+                }
+            }
+            if need == 0 {
+                if !mirrored {
+                    out.push(CullPlan { x, z, need: 0, show: 0 });
+                }
+                continue;
+            }
+            let whole = whole.unwrap_or_else(|| class_of(x, z, min, min + rows));
+            let mut show = 0u64;
+            for q in 0..(rows + 3) / 4 {
+                if (need >> (q * 4)) & 15 == 0 {
+                    continue;
+                }
+                let end = (q * 4 + 4).min(rows);
+                let group = if whole == Class::Straddle { class_of(x, z, min + q * 4, min + end) } else { whole };
+                for sy in q * 4..end {
+                    if need & (1 << sy) != 0 {
+                        let seen = match group {
+                            Class::Inside => true,
+                            Class::Outside => false,
+                            Class::Straddle => visible_in((x, sy + min, z)),
+                        };
+                        show |= u64::from(seen) << sy;
+                    }
+                }
+            }
+            out.push(CullPlan { x, z, need, show });
         }
     }
 }
@@ -1664,7 +1715,21 @@ impl MeshQueue {
 
     /// CLIENT-PERF-6 A: the read-only part of a cull, which two threads can share.
     pub fn cull_view(&self) -> CullView<'_> {
-        CullView { vis: &self.vis, min: self.sy_min, rows: self.sy_count }
+        CullView { vis: &self.vis, state: &self.state, min: self.sy_min, rows: self.sy_count, count: self.count, step: self.cull_step, pending: self.pending_cull }
+    }
+
+    /// CLIENT-PERF-6 A: the writes of the plans [`CullView::plan`] made (from this queue, unchanged since): what `cull_classified_part` writes for those columns.
+    pub fn apply_cull_plans(&mut self, plans: impl Iterator<Item = CullPlan>) {
+        let rows = self.sy_count;
+        for p in plans {
+            let states = self.state.entry((p.x, p.z)).or_default();
+            for sy in 0..rows {
+                if p.need >> sy & 1 != 0 {
+                    states[sy as usize].visible = p.show >> sy & 1 != 0;
+                }
+            }
+            self.vis.store(p.x, p.z, states, rows as usize);
+        }
     }
 
     /// `cullStep++`: the end of a cull made of [`MeshQueue::cull_classified_part`]s.

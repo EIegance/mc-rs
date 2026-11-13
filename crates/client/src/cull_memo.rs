@@ -21,20 +21,18 @@ pub const CONVERGED_AFTER: u32 = 16;
 pub struct Key {
     matrices: [u32; 32],
     cam: [u64; 3],
-    /// The number of loaded columns and a sum of a hash of each one's coordinates (the set, not its order).
-    columns: (usize, u64),
     span: (i32, i32),
     state_rev: u64,
     flags: u8,
 }
 
 impl Key {
-    pub fn new(frustum: &Frustum, cam: (f64, f64, f64), columns: (usize, u64), span: (i32, i32), state_rev: u64, flags: u8) -> Self {
+    pub fn new(frustum: &Frustum, cam: (f64, f64, f64), span: (i32, i32), state_rev: u64, flags: u8) -> Self {
         let mut matrices = [0u32; 32];
         for (d, s) in matrices.iter_mut().zip(frustum.model().iter().chain(frustum.projection())) {
             *d = s.to_bits();
         }
-        Self { matrices, cam: [cam.0.to_bits(), cam.1.to_bits(), cam.2.to_bits()], columns, span, state_rev, flags }
+        Self { matrices, cam: [cam.0.to_bits(), cam.1.to_bits(), cam.2.to_bits()], span, state_rev, flags }
     }
 }
 
@@ -56,19 +54,30 @@ pub fn column_signature(keys: impl Iterator<Item = (i32, i32)>) -> (usize, u64) 
 #[derive(Default)]
 pub struct CullMemo {
     last: Option<Key>,
+    /// The loaded columns' number and a sum of a hash of each one's coordinates (the set, not its order) at the last cull, once a second cull had the same
+    /// key (a moving camera never pays for it).
+    columns: Option<(usize, u64)>,
     runs: u32,
 }
 
 impl CullMemo {
-    /// Whether the cull of these inputs can be skipped; when not, it counts as run (the caller runs it).
-    pub fn skip(&mut self, key: Key) -> bool {
+    /// Whether the cull of these inputs can be skipped; when not, it counts as run (the caller runs it). `columns` is the signature of the loaded columns
+    /// ([`column_signature`]), asked only when everything else is as it was.
+    pub fn skip(&mut self, key: Key, columns: impl FnOnce() -> (usize, u64)) -> bool {
         if self.last.as_ref() == Some(&key) {
-            if self.runs >= CONVERGED_AFTER {
-                return true;
+            let now = columns();
+            if self.columns == Some(now) {
+                if self.runs >= CONVERGED_AFTER {
+                    return true;
+                }
+                self.runs += 1;
+            } else {
+                self.columns = Some(now);
+                self.runs = 1;
             }
-            self.runs += 1;
         } else {
             self.last = Some(key);
+            self.columns = None;
             self.runs = 1;
         }
         false
@@ -98,24 +107,24 @@ mod tests {
 
     fn key(cam: f64, rev: u64) -> Key {
         let f = Frustum::from_matrices(&mat(1.0), &mat(2.0));
-        Key::new(&f, (cam, 0.0, 0.0), (1, 2), (0, 16), rev, 0)
+        Key::new(&f, (cam, 0.0, 0.0), (0, 16), rev, 0)
     }
 
     #[test]
     fn skips_after_sixteen_runs_under_the_same_key_and_starts_over_on_a_change() {
         let mut m = CullMemo::default();
-        for i in 0..CONVERGED_AFTER {
-            assert!(!m.skip(key(1.0, 0)), "run {i} is made");
+        for i in 0..=CONVERGED_AFTER {
+            assert!(!m.skip(key(1.0, 0), || (1, 2)), "run {i} is made");
         }
-        assert!(m.skip(key(1.0, 0)) && m.skip(key(1.0, 0)));
-        assert!(!m.skip(key(1.0, 1)), "a state change runs again");
-        for _ in 1..CONVERGED_AFTER {
-            assert!(!m.skip(key(1.0, 1)));
+        assert!(m.skip(key(1.0, 0), || (1, 2)) && m.skip(key(1.0, 0), || (1, 2)));
+        assert!(!m.skip(key(1.0, 1), || (1, 2)), "a state change runs again");
+        for _ in 0..CONVERGED_AFTER {
+            assert!(!m.skip(key(1.0, 1), || (1, 2)));
         }
-        assert!(m.skip(key(1.0, 1)));
-        assert!(!m.skip(key(1.5, 1)), "a camera change runs again");
+        assert!(m.skip(key(1.0, 1), || (1, 2)));
+        assert!(!m.skip(key(1.5, 1), || (1, 2)), "a camera change runs again");
         m.reset();
-        assert!(!m.skip(key(1.5, 1)));
+        assert!(!m.skip(key(1.5, 1), || (1, 2)));
     }
 
     #[test]
@@ -180,8 +189,8 @@ mod tests {
                 _ => {}
             }
             cull(&mut full, &cols, c, r);
-            let key = Key::new(&Frustum::from_matrices(&mat(c as f32), &mat(r as f32)), (0.0, 0.0, 0.0), column_signature(cols.iter().copied()), skip.span(), skip.state_rev(), 0);
-            if memo.skip(key) {
+            let key = Key::new(&Frustum::from_matrices(&mat(c as f32), &mat(r as f32)), (0.0, 0.0, 0.0), skip.span(), skip.state_rev(), 0);
+            if memo.skip(key, || column_signature(cols.iter().copied())) {
                 skip.end_cull();
                 skipped += 1;
             } else {
@@ -195,16 +204,19 @@ mod tests {
 
     /// The class of a column's sections for `sees`: whole columns are in or out (the walk's frustum does not look at y).
     fn class(c: i32, r: i32, x: i32, z: i32) -> crate::frustum::Class {
-        if (x - c).abs() <= r && (z - c).abs() <= r {
+        if (x - c).abs().max((z - c).abs()) == r {
+            // (the rim is left to the per-section test, which says inside)
+            crate::frustum::Class::Straddle
+        } else if (x - c).abs() <= r && (z - c).abs() <= r {
             crate::frustum::Class::Inside
         } else {
             crate::frustum::Class::Outside
         }
     }
 
-    /// The columns the read-only filter leaves for the cull's part (CLIENT-PERF-6 A, the two-thread cull) give the flags of the cull of every column.
+    /// The two-thread cull's plans (CLIENT-PERF-6 A: read-only plans of two halves, then the writes) give the flags of the cull of every column.
     #[test]
-    fn a_filtered_cull_leaves_the_flags_of_the_whole_cull() {
+    fn planned_halves_leave_the_flags_of_the_whole_cull() {
         let cols: Vec<(i32, i32)> = (0..7).flat_map(|x| (0..7).map(move |z| (x, z))).collect();
         let mut full = MeshQueue::new(8);
         let mut part = MeshQueue::new(8);
@@ -228,13 +240,14 @@ mod tests {
                 _ => {}
             }
             full.cull_classified(cols.iter().copied(), |x, z, _, _| class(c, r, x, z), |k| sees(c, r, k));
-            // (two halves, as the frame's two threads filter them, then the part for what is left)
+            // (two halves, as the frame's two threads plan them, then the writes)
             let view = part.cull_view();
             let (a, b) = cols.split_at(cols.len() / 2);
-            let (mut wa, mut wb) = (Vec::new(), Vec::new());
-            view.filter(a, |x, z, _, _| class(c, r, x, z), &mut wa);
-            view.filter(b, |x, z, _, _| class(c, r, x, z), &mut wb);
-            part.cull_classified_part(wa.into_iter().chain(wb), |x, z, _, _| class(c, r, x, z), |k| sees(c, r, k));
+            let (mut pa, mut pb) = (Vec::new(), Vec::new());
+            let vis_in = |k| sees(c, r, k);
+            view.plan(a, |x, z, _, _| class(c, r, x, z), &vis_in, &mut pa);
+            view.plan(b, |x, z, _, _| class(c, r, x, z), &vis_in, &mut pb);
+            part.apply_cull_plans(pa.into_iter().chain(pb));
             part.end_cull();
             assert_eq!(flags(&full, &cols), flags(&part, &cols), "frame {frame}: camera {c}, reach {r}");
             assert_eq!(full.visible_epoch(), part.visible_epoch());

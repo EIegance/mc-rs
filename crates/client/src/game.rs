@@ -2178,10 +2178,9 @@ impl Game {
         let frustum = Frustum::current();
         // CLIENT-PERF-6 A: a cull that cannot change a flag (the same frustum, camera, columns and section states for 16 culls) is not made
         if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
-            let columns = crate::cull_memo::column_signature(w.chunk_map().keys().copied());
             let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
-            let key = crate::cull_memo::Key::new(&frustum, cam, columns, self.mesh.span(), self.mesh.state_rev(), flags);
-            if self.cull_memo.skip(key) {
+            let key = crate::cull_memo::Key::new(&frustum, cam, self.mesh.span(), self.mesh.state_rev(), flags);
+            if self.cull_memo.skip(key, || crate::cull_memo::column_signature(w.chunk_map().keys().copied())) {
                 self.mesh.skip_cull();
                 crate::frame_log::count("#cull_skipped", 1);
                 return frustum;
@@ -2219,15 +2218,19 @@ impl Game {
                         all.extend(chunks.keys().copied());
                         let (a, b) = all.split_at(all.len() / 2);
                         let (view, fr) = (self.mesh.cull_view(), &frustum);
-                        let filter = |part: &[(i32, i32)]| {
+                        let vis_in = |key| {
+                            let (lo, hi) = mesh_queue::bounds(key);
+                            fr.is_visible(cam, lo, hi)
+                        };
+                        let plan = |part: &[(i32, i32)]| {
                             let mut rc = crate::region_cull::RegionCuller::new(fr, cam).with_span(smin, scount);
                             let mut out = Vec::new();
-                            view.filter(part, |x, z, y0, y1| rc.class(x, z, y0, y1), &mut out);
+                            view.plan(part, |x, z, y0, y1| rc.class(x, z, y0, y1), &vis_in, &mut out);
                             out
                         };
-                        let (wa, wb) = crate::frame_log::span("cull_filter", || crate::fork_join::join(|| filter(a), || filter(b)));
+                        let (pa, pb) = crate::frame_log::span("cull_filter", || crate::fork_join::join(|| plan(a), || plan(b)));
                         COLS_ALL.with(|c| *c.borrow_mut() = all);
-                        crate::frame_log::span("cull_apply", || self.mesh.cull_classified_part(wa.into_iter().chain(wb), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible));
+                        crate::frame_log::span("cull_apply", || self.mesh.apply_cull_plans(pa.into_iter().chain(pb)));
                     } else {
                     // (PERF-GEN-2: the loaded columns first, from the map itself; the cull gives each flags, so that more columns with flags than
                     // loaded ones are the ones whose chunk is gone, which are looked for (a hash lookup per column) only then)
