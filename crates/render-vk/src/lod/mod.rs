@@ -1154,7 +1154,7 @@ impl Inner {
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
         let attributes = [vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32_UINT).offset(0)];
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_FAN);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
         // (the viewport's negative height keeps GL's winding: counter-clockwise is front)
         let raster = vk::PipelineRasterizationStateCreateInfo::default()

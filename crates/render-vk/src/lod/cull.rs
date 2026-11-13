@@ -10,7 +10,7 @@
 //! **A pass** (one per layer a frame, compute, outside the rendering scope): `cs_cull` tests every table slot against the frustum and the range and
 //! counts the survivors per key (`arena * BINS + distance bin`, the bin reversed for the water so it is drawn far to near); `cs_scan` turns the counts
 //! into start offsets inside each arena's segment of the command buffer; `cs_scatter` writes one `VkDrawIndirectCommand` per survivor at its place.
-//! A section is one command: 4 vertices (LG-1: a triangle strip), one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
+//! A section is one command: 4 vertices (LG-1: a triangle fan), one instance per quad, `firstVertex = slot * 8` (the vertex shader finds the section's origin and level in
 //! the table from it), `firstInstance = first`. The draw is one `vkCmdDrawIndirectCount` per arena over the arena's segment.
 //!
 //! **Face culling (LOD-G6).** The opaque pass is back-face culled by the hardware, so a face direction whose plane the camera is behind can never show. `cs_cull`
@@ -55,7 +55,7 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
-/// LG-1: the vertices of a quad's draw: a triangle strip of four corners (`lod.wgsl` `place` orders them so the strip's triangles are the old list's).
+/// LG-1: the vertices of a quad's draw: a triangle fan of its four corners (the fan's triangles (0, 1, 2) and (0, 2, 3) are the old list's, vertex order included).
 pub const QUAD_VERTICES: u32 = 4;
 /// Commands a section can need: runs of contiguous visible faces among six faces are at most three.
 pub const CMDS_PER_SECTION: usize = 3;
