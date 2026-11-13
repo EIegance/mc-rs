@@ -189,7 +189,7 @@ class SlotQueue(unittest.TestCase):
             testpar.heavy_slot(slots=1, cls=cls, poll=0.01)
 
         q = self.dir / "q"
-        with unittest.mock.patch.object(testpar, "_try_slots", fake_slots):
+        with unittest.mock.patch.object(testpar, "_try_slots", fake_slots), unittest.mock.patch.dict(os.environ, {"MCR_NO_K_LANE": "1"}):  # the ticket order itself, without the short lane
             threads = []
             for name, cls in (("workspace", 3), ("subset", 2), ("k", 1)):  # arrival order: the high class first
                 th = threading.Thread(target=waiter, args=(cls,), name=name, daemon=True)
@@ -236,6 +236,70 @@ class SlotQueue(unittest.TestCase):
         testpar.heavy_slot(slots=1, cls=testpar.CLASS_K, poll=0.01)
         self.assertEqual(testpar._SLOT.slot_index, 0)
         testpar._SLOT.close()
+
+    def test_k_job_takes_a_short_lane_while_every_heavy_slot_is_busy(self):
+        holder = testpar._try_slots(self.dir, 1)  # the only heavy slot is held by a full run
+        self.addCleanup(holder.close)
+        testpar.heavy_slot(slots=1, cls=testpar.CLASS_K, poll=0.01)  # returns at once: k-0
+        self.assertTrue((self.dir / "k-0.lock").exists())
+        self.assertFalse((self.dir / "q").exists() and os.listdir(self.dir / "q"))  # no ticket
+        k0 = testpar._SLOT
+        testpar._SLOT = None
+        testpar.heavy_slot(slots=1, cls=testpar.CLASS_K, poll=0.01)  # the second -k job: k-1
+        self.assertTrue((self.dir / "k-1.lock").exists())
+        testpar._SLOT.close()
+        k0.close()
+
+    def test_a_full_run_never_takes_a_short_lane(self):
+        import threading
+        holder = testpar._try_slots(self.dir, 1)  # the heavy slot is held; both short lanes are free
+        self.addCleanup(holder.close)
+        th = threading.Thread(target=testpar.heavy_slot, kwargs={"slots": 1, "cls": testpar.CLASS_ALL, "poll": 0.01}, daemon=True)
+        th.start()
+        th.join(0.3)
+        self.assertTrue(th.is_alive())  # still waiting for a heavy slot
+        holder.close()
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        testpar._SLOT.close()
+
+    def test_k_job_with_both_lanes_busy_takes_a_free_heavy_slot(self):
+        held = [testpar._try_slots(self.dir, 2, ["k-0.lock", "k-1.lock"]), None]
+        held[1] = testpar._try_slots(self.dir, 2, ["k-0.lock", "k-1.lock"])
+        self.assertTrue(all(held))
+        for h in held:
+            self.addCleanup(h.close)
+        testpar.heavy_slot(slots=1, cls=testpar.CLASS_K, poll=0.01)
+        self.assertTrue((self.dir / "heavy-0.lock").exists())
+        testpar._SLOT.close()
+
+    def test_default_workers_cap_the_k_job(self):
+        self.assertEqual([testpar.default_workers(3, 16), testpar.default_workers(1, 16), testpar.default_workers(1, 3)], [14, 4, 1])
+
+    def test_a_queued_job_without_a_follower_gives_up_but_a_fresh_lease_keeps_it(self):
+        lease = self.dir / "lease"
+        lease.write_text("", encoding="utf-8")
+        with unittest.mock.patch.dict(os.environ, {"MCR_JOB_LEASE": str(lease)}):
+            testpar._queue_wait(0.0)  # fresh: just sleeps
+            old = time.time() - testpar.LEASE_TTL_S - 60
+            os.utime(lease, (old, old))
+            with self.assertRaises(SystemExit) as cm:
+                testpar._queue_wait(0.0)
+            self.assertEqual(cm.exception.code, 75)
+        self.assertFalse(testpar.queue_lease_expired("", time.time()))  # no lease (a local run): never expires
+
+    def test_expired_lease_ends_a_waiting_job_and_drops_its_ticket(self):
+        holder = testpar._try_slots(self.dir, 1)
+        self.addCleanup(holder.close)
+        lease = self.dir / "lease"
+        lease.write_text("", encoding="utf-8")
+        old = time.time() - testpar.LEASE_TTL_S - 60
+        os.utime(lease, (old, old))
+        with unittest.mock.patch.dict(os.environ, {"MCR_JOB_LEASE": str(lease)}):
+            with self.assertRaises(SystemExit):
+                testpar.heavy_slot(slots=1, cls=testpar.CLASS_ALL, poll=0.01)
+        q = self.dir / "q"
+        self.assertEqual(os.listdir(q) if q.exists() else [], [])
 
     def test_tickets_vanish_when_the_wait_ends(self):
         holder = testpar._try_slots(self.dir, 1)  # the only slot is held
