@@ -120,9 +120,7 @@ fn add_player(body: &[u8]) -> Option<Vec<u8>> {
 fn block_update(body: &[u8]) -> Option<Vec<u8>> {
     let at = 9;
     let b = i32::from(u16::from_be_bytes([*body.get(at)?, *body.get(at + 1)?]));
-    if strip_block(b).is_none() {
-        return None;
-    }
+    strip_block(b)?;
     let mut o = body.to_vec();
     o[at..at + 2].copy_from_slice(&(STAND_IN as u16).to_be_bytes());
     *o.get_mut(at + 2)? = 0;
