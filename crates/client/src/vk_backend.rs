@@ -588,8 +588,10 @@ mod real {
         uncapped: bool,
     ) -> Result<VkState, String> {
         let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
-        // PIPELINE-CACHE: the file lives in the game directory's `cache` (`vk_pipeline_cache`); read when the device is made
-        render_vk::pipeline_cache::configure(Some(std::path::PathBuf::from("cache")), crate::gfx_options::get().vk_pipeline_cache);
+        // PIPELINE-CACHE: the file lives in the game directory's `cache` (`vk_pipeline_cache`; `MC_VK_PIPELINE_CACHE_DIR` names another directory: a bench keeps
+        // the cache across runs that each get a fresh game directory); read when the device is made
+        let cache_dir = std::env::var_os("MC_VK_PIPELINE_CACHE_DIR").map_or_else(|| std::path::PathBuf::from("cache"), std::path::PathBuf::from);
+        render_vk::pipeline_cache::configure(Some(cache_dir), crate::gfx_options::get().vk_pipeline_cache);
         let options = RendererOptions {
             validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
             // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
