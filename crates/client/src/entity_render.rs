@@ -788,7 +788,7 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 MobKind::EnderDragon => {
                     if let Some(state) = m.living.dragon.as_deref() {
                         // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
-                        boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", false);
+                        boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", &m.living.custom_name, false);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
                         crate::vehicle_render::render_dragon(ctx.full(), &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
@@ -796,7 +796,7 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 }
                 MobKind::Wither => {
                     // WitherRenderer.render: BossBar.update(entity, true)
-                    boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", true);
+                    boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", &m.living.custom_name, true);
                     let w = m.living.wither.as_deref().cloned().unwrap_or_default();
                     // WitherEntity.isAtHalfHealth: health <= maxHealth / 2
                     let half = m.living.health <= m.living.max_health / 2.0;
@@ -1072,16 +1072,34 @@ fn post_render(ctx: &mut Ec, e: &Entity, d: (f64, f64, f64), v: &View) {
 thread_local! {
     /// `BossBar.health` and `BossBar.timer` (the static fields a boss' renderer sets, `GameGui.renderBossBars` reads).
     static BOSS_BAR: std::cell::Cell<(f32, i32)> = const { std::cell::Cell::new((0.0, 0)) };
-    /// `BossBar.name`: the language key of the boss' name.
-    static BOSS_NAME: std::cell::Cell<&'static str> = const { std::cell::Cell::new("entity.EnderDragon.name") };
+    /// `BossBar.name`: `getDisplayName()` of the boss: its custom name when it has one, else the language key of its kind's name.
+    static BOSS_NAME: std::cell::RefCell<BossName> = const { std::cell::RefCell::new(BossName::Key("entity.EnderDragon.name")) };
     /// `BossBar.modifiesSkyColor`.
     static BOSS_SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction and a timer of 100 (the name is the dragon's).
-pub fn boss_bar_update(health: f32, name: &'static str, modifies_sky_color: bool) {
+/// The text over the boss bar: a language key (translated when drawn) or a custom name (drawn as it is).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BossName {
+    Key(&'static str),
+    Custom(String),
+}
+
+/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction, a timer of 100 and the boss' display name (`custom` when not
+/// empty, else the language key `key`).
+pub fn boss_bar_update(health: f32, key: &'static str, custom: &mc_jvm::JString, modifies_sky_color: bool) {
     BOSS_BAR.with(|b| b.set((health, 100)));
-    BOSS_NAME.with(|n| n.set(name));
+    BOSS_NAME.with(|n| {
+        let mut n = n.borrow_mut();
+        if custom.is_empty() {
+            *n = BossName::Key(key);
+        } else {
+            let text = custom.to_string_lossy();
+            if !matches!(&*n, BossName::Custom(old) if *old == text) {
+                *n = BossName::Custom(text.to_string());
+            }
+        }
+    });
     BOSS_SKY.with(|s| s.set(modifies_sky_color));
 }
 
@@ -1090,9 +1108,17 @@ pub fn take_boss_sky() -> bool {
     BOSS_SKY.with(|s| s.replace(false))
 }
 
-/// `BossBar.name` (a language key).
-pub fn boss_bar_name() -> &'static str {
-    BOSS_NAME.with(|n| n.get())
+/// `BossBar.name`.
+pub fn boss_bar_name() -> BossName {
+    BOSS_NAME.with(|n| n.borrow().clone())
+}
+
+/// `BossBar.name` as drawn: a custom name as it is, a key through `translate`.
+pub fn boss_bar_text(translate: impl FnOnce(&str) -> String) -> String {
+    match boss_bar_name() {
+        BossName::Key(k) => translate(k),
+        BossName::Custom(c) => c,
+    }
 }
 
 /// `GameGui.renderBossBars`' `BossBar.timer--`: the bar to draw (the health fraction), while the timer is above 0.
@@ -4290,6 +4316,28 @@ mod tests {
         assert_eq!(rotated_angle(350.0, 10.0, 0.5), 360.0);
         assert_eq!(rotated_angle(10.0, 350.0, 0.5), 0.0);
         assert_eq!(rotated_angle(0.0, 90.0, 1.0), 90.0);
+    }
+
+    #[test]
+    fn the_boss_bar_shows_the_custom_name_else_the_translated_kind() {
+        let none = mc_jvm::JString::from("");
+        boss_bar_update(1.0, "entity.WitherBoss.name", &none, true);
+        assert_eq!(boss_bar_name(), BossName::Key("entity.WitherBoss.name"));
+        assert_eq!(boss_bar_text(|k| format!("<{k}>")), "<entity.WitherBoss.name>");
+        // a name-tagged wither: the name, untranslated
+        boss_bar_update(0.5, "entity.WitherBoss.name", &mc_jvm::JString::from("Withy"), true);
+        assert_eq!(boss_bar_name(), BossName::Custom("Withy".to_string()));
+        assert_eq!(boss_bar_text(|_| panic!("a custom name is not a key")), "Withy");
+        // the next boss without one: the key again
+        boss_bar_update(1.0, "entity.EnderDragon.name", &none, false);
+        assert_eq!(boss_bar_name(), BossName::Key("entity.EnderDragon.name"));
+        // and a scene wither carries its name into the bar
+        let mut e = crate::scene_entities::build(&["wither 0 4 0".to_string()]).remove(0);
+        if let mc_core::entity::Entity::PathMob(m) = &mut e {
+            m.living.custom_name = mc_jvm::JString::from("Boss Bob");
+            boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", &m.living.custom_name, true);
+        }
+        assert_eq!(boss_bar_text(|k| k.to_string()), "Boss Bob");
     }
 }
 
