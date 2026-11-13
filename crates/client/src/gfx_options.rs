@@ -1014,6 +1014,7 @@ pub enum SolidSplit {
 
 impl SolidSplit {
     /// Whether the split is on; `auto_pick` is what the graphics card test picked for `auto` (`gpu_bench::word`).
+    #[cfg(any(feature = "vulkan", test))]
     pub fn resolve(self, auto_pick: bool) -> bool {
         match self {
             SolidSplit::Auto => auto_pick,
