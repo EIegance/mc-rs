@@ -14,19 +14,17 @@ mod stage;
 /// `probes`: (tick, the area is out of memory then).
 fn soak(name: &str, ticks: usize, probes: &[(i32, bool)]) {
     let mut cells: Option<cells::Cells> = None;
-    let mut lc_offset: Option<i32> = None;
+    // (the loaded chunks after the previous tick)
+    let mut last_loaded = 0i32;
     // (tick, out, loaded chunks, entities)
     let mut counts: Vec<(i32, bool, usize, usize)> = Vec::new();
     stage::run_stage(&format!("world{name}.golden"), ticks, name, |run, t| {
-        // `lc i:tick i:size`: `ServerChunkCache.size()` (the probe's save-off variant)
-        // (compared only while saving is off, ticks 250..=350 and 620..=700: the 441 chunks round the contraption stay loaded; the start
-        // (tick 40: +163 chunks in the port) and the unload queue draining after save-on (tick 355: 41 fewer in the port) differ and are
-        // open, see the integration-b3 decision file; the first sample sets the constant offset of the port to the probe)
-        let off_window = !(250..=350).contains(&t) && !(620..=700).contains(&t);
-        if let Some(r) = run.records.at_tick(t).find(|r| r.op == "lc" && r.v(0).i() == t && !off_window).cloned() {
-            let diff = run.server.world.loaded_chunk_count() as i32 - r.v(1).i();
-            assert_eq!(diff, *lc_offset.get_or_insert(diff), "loaded chunks after tick {t} (port minus original)");
+        // `lc i:tick i:size`: `ServerChunkCache.size()` (the probe's save-off variant), taken at the START of the probe's iteration `tick`:
+        // the state after tick - 1 (before the second player's login at 40; 4 ticks of the unload queue after the 350 `save-on` at 355)
+        if let Some(r) = run.records.at_tick(t).find(|r| r.op == "lc" && r.v(0).i() == t).cloned() {
+            assert_eq!(last_loaded, r.v(1).i(), "loaded chunks after tick {} (port, original)", t - 1);
         }
+        last_loaded = run.server.world.loaded_chunk_count() as i32;
         let c = cells.get_or_insert_with(|| cells::Cells::new(run));
         c.check(run, t, ticks as i32);
         if let Some(&(_, out)) = probes.iter().find(|p| p.0 == t) {

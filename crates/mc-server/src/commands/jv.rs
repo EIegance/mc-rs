@@ -160,74 +160,14 @@ pub fn parse_double(s: &str) -> Option<f64> {
     body.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// `Double.toString(v)`.
+/// `Double.toString(v)` (JDK 8's `FloatingDecimal`, not the shortest digits).
 pub fn double_to_string(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
-    }
-    if v == 0.0 {
-        return if v.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
-    }
-    // the shortest digits that round-trip, as "d.ddde<exp>"
-    let e = format!("{:e}", v.abs());
-    let (mant, exp) = e.split_once('e').expect("an exponent");
-    let exp: i32 = exp.parse().expect("an exponent");
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let sign = if v < 0.0 { "-" } else { "" };
-    let a = v.abs();
-    if (1e-3..1e7).contains(&a) {
-        // plain decimal, at least one digit on each side of the point
-        if exp >= 0 {
-            let int_len = exp as usize + 1;
-            let mut d = digits.clone();
-            while d.len() < int_len {
-                d.push('0');
-            }
-            let (i, f) = d.split_at(int_len);
-            format!("{sign}{i}.{}", if f.is_empty() { "0" } else { f })
-        } else {
-            let zeros = (-exp - 1) as usize;
-            format!("{sign}0.{}{digits}", "0".repeat(zeros))
-        }
-    } else {
-        let (first, rest) = digits.split_at(1);
-        format!("{sign}{first}.{}E{exp}", if rest.is_empty() { "0" } else { rest })
-    }
+    mc_jvm::jdouble::double_to_string(v)
 }
 
-/// `Float.toString(v)` for the values the commands print (a float widened from a shortest decimal).
+/// `Float.toString(v)`.
 pub fn float_to_string(v: f32) -> String {
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    if v == 0.0 {
-        return if v.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
-    }
-    let a = v.abs();
-    let e = format!("{:e}", a);
-    let (mant, exp) = e.split_once('e').expect("an exponent");
-    let exp: i32 = exp.parse().expect("an exponent");
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let sign = if v < 0.0 { "-" } else { "" };
-    if (1e-3..1e7).contains(&a) {
-        if exp >= 0 {
-            let int_len = exp as usize + 1;
-            let mut d = digits.clone();
-            while d.len() < int_len {
-                d.push('0');
-            }
-            let (i, f) = d.split_at(int_len);
-            format!("{sign}{i}.{}", if f.is_empty() { "0" } else { f })
-        } else {
-            format!("{sign}0.{}{digits}", "0".repeat((-exp - 1) as usize))
-        }
-    } else {
-        let (first, rest) = digits.split_at(1);
-        format!("{sign}{first}.{}E{exp}", if rest.is_empty() { "0" } else { rest })
-    }
+    mc_jvm::jdouble::float_to_string(v)
 }
 
 /// `AbstractCommand.doesStringStartWith(region, s)`: `s.regionMatches(true, 0, region, 0, region.length())`.

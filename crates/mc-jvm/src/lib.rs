@@ -11,6 +11,7 @@
 pub mod det_math;
 pub mod hash_map;
 pub mod io;
+pub mod jdouble;
 pub mod java_math;
 pub mod jstring;
 pub mod random;

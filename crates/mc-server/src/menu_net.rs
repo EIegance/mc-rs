@@ -62,6 +62,15 @@ fn drain_gone(grid: &mut [Option<mc_core::item::ItemStack>]) {
     }
 }
 
+/// The same for a block container (furnace, brewing stand, dispenser, dropper, hopper): `breakBlock` leaves the drained stacks in the
+/// block entity's array with size 0, and the open menu's slots hold those objects: a ghost stack keeps its item and has size 0 (it is
+/// not null: the viewer's `WindowItems` after a rejected click carries it, `id damage` with count 0).
+fn ghost_gone(grid: &mut [Option<mc_core::item::ItemStack>]) {
+    for s in grid.iter_mut().flatten() {
+        s.size = 0;
+    }
+}
+
 impl Net {
     /// The network id of the player's current menu.
     pub(crate) fn menu_id(&self, idx: usize) -> i32 {
@@ -130,14 +139,14 @@ impl Net {
             if let Some((x, y, z)) = furnace {
                 match w.furnace_state(x, y, z) {
                     Some((items, ..)) => menu.grid = items,
-                    None => drain_gone(&mut menu.grid),
+                    None => ghost_gone(&mut menu.grid),
                 }
             }
             let brewing = if let MenuKind::Brewing(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = brewing {
                 match w.brewing_state(x, y, z) {
                     Some((items, _)) => menu.grid = items,
-                    None => drain_gone(&mut menu.grid),
+                    None => ghost_gone(&mut menu.grid),
                 }
             }
             // a dispenser, dropper or hopper menu likewise
@@ -148,7 +157,7 @@ impl Net {
             if let Some((x, y, z)) = simple {
                 match w.simple_container_contents(x, y, z) {
                     Some(items) => menu.grid = items,
-                    None => drain_gone(&mut menu.grid),
+                    None => ghost_gone(&mut menu.grid),
                 }
             }
             w.enchant_prepare(menu);
@@ -521,19 +530,19 @@ impl Net {
             if let MenuKind::Furnace(x, y, z) = m.kind {
                 match world.furnace_state(x, y, z) {
                     Some((items, ..)) => m.grid = items,
-                    None => drain_gone(&mut m.grid),
+                    None => ghost_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) = m.kind {
                 match world.simple_container_contents(x, y, z) {
                     Some(items) => m.grid = items,
-                    None => drain_gone(&mut m.grid),
+                    None => ghost_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Brewing(x, y, z) = m.kind {
                 match world.brewing_state(x, y, z) {
                     Some((items, _)) => m.grid = items,
-                    None => drain_gone(&mut m.grid),
+                    None => ghost_gone(&mut m.grid),
                 }
             }
         }
@@ -544,7 +553,8 @@ impl Net {
     /// 1: `addListener`'s unconditional send as well.
     pub(crate) fn brewing_properties(&mut self, world: &mut World, idx: usize, p: &mc_core::entity::PlayerEntity, mode: i32) {
         let Some(MenuKind::Brewing(x, y, z)) = p.open_menu.as_ref().map(|m| m.kind.clone()) else { return };
-        let Some((_, timer)) = world.brewing_state(x, y, z) else { return };
+        // (a stand that is gone: the menu holds the removed object, with the brew time it had when it left the world)
+        let Some(timer) = world.brewing_state(x, y, z).map(|s| s.1).or_else(|| world.gone_brewing(x, y, z)) else { return };
         let tick = self.ticks;
         let id = self.players[idx].open_id;
         if self.players[idx].furnace_props[0] != timer {
@@ -604,7 +614,8 @@ impl Net {
     /// changed (`onDataChanged` is not held back by `useItemCooldown`). `all` sends the three (`addListener`).
     pub(crate) fn furnace_properties(&mut self, world: &mut World, idx: usize, p: &mc_core::entity::PlayerEntity, all: bool) {
         let Some(MenuKind::Furnace(x, y, z)) = p.open_menu.as_ref().map(|m| m.kind.clone()) else { return };
-        let Some((_, cook, fuel, total)) = world.furnace_state(x, y, z) else { return };
+        // (a furnace that is gone: the menu holds the removed object, with the times it had when it left the world)
+        let Some((cook, fuel, total)) = world.furnace_state(x, y, z).map(|s| (s.1, s.2, s.3)).or_else(|| world.gone_furnace(x, y, z)) else { return };
         let tick = self.ticks;
         let id = self.players[idx].open_id;
         let last = self.players[idx].furnace_props;
@@ -646,12 +657,16 @@ impl Net {
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 39];
+        // (the new menu's cook / fuel / total fuel time fields start at 0)
+        sp.furnace_props = [0; 3];
         self.send_menu_contents(world, idx);
         self.menu_update_listeners(world, idx);
         let p = match &world.entity_map[&eid] {
             Entity::Player(p) => p.clone(),
             _ => unreachable!(),
         };
+        // addListener: `updateListeners` (the properties that differ from the menu's 0), then the three unconditionally
+        self.furnace_properties(world, idx, &p, false);
         self.furnace_properties(world, idx, &p, true);
     }
 

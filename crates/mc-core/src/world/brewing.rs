@@ -57,6 +57,11 @@ fn find_has_potion(inv: &[Option<ItemStack>]) -> i32 {
 }
 
 impl World {
+    /// The brew time of the brewing stand block entity that left the world at (x, y, z) last: an open menu of it still reads it.
+    pub fn gone_brewing(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        self.gone_stands.iter().find(|g| g.0 == (x, y, z)).map(|g| g.1)
+    }
+
     /// The brewing stand's four slots and its timer.
     pub fn brewing_state(&mut self, x: i32, y: i32, z: i32) -> Option<(Vec<Option<ItemStack>>, i32)> {
         match self.get_block_entity(x, y, z) {
