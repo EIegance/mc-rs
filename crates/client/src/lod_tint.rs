@@ -28,8 +28,6 @@ pub const STEP: i32 = 16;
 pub const KINDS: usize = 3;
 /// Words of one layer.
 pub const LAYER_WORDS: usize = (EDGE * EDGE) as usize;
-/// Words before the layers in the renderer's buffer: the origins of the six windows (x, z), padded to 16.
-pub const HEADER_WORDS: usize = 16;
 /// The plains' id (the biome of a column nothing knows).
 const PLAINS: u8 = 1;
 const UNKNOWN: u16 = 0xFFFF;
@@ -359,17 +357,17 @@ impl TintClip {
             let x = ox + t;
             let s = (x & 255) as usize;
             if child_ok(x * 2, z * 2) {
-                for kind in 0..KINDS {
+                for (kind, o) in out.iter_mut().enumerate() {
                     let layer = (k - 1) * KINDS + kind;
                     let at = |dx: i32, dz: i32| self.colours[layer * LAYER_WORDS + slot(x * 2 + dx, z * 2 + dz)] as i32;
                     let c4 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                     let sum = |sh: i32| c4.iter().map(|c| (c >> sh) & 255).sum::<i32>();
-                    out[kind][s] = 0xFF00_0000 | biome_blend::join(sum(16), sum(8), sum(0), 4) as u32;
+                    o[s] = 0xFF00_0000 | biome_blend::join(sum(16), sum(8), sum(0), 4) as u32;
                 }
             } else {
                 let b = self.effective(k, x, z);
-                for kind in 0..KINDS {
-                    out[kind][s] = 0xFF00_0000 | self.table_colour(b, kind);
+                for (kind, o) in out.iter_mut().enumerate() {
+                    o[s] = 0xFF00_0000 | self.table_colour(b, kind);
                 }
             }
         }
@@ -415,11 +413,13 @@ impl TintClip {
     }
 
     /// Rows still to compute.
+    #[cfg(test)]
     pub fn pending(&self) -> usize {
         self.dirty.iter().map(|d| d.len()).sum()
     }
 
     /// The colour of column `(x, z)` at level `k`, kind 0..3 (tests).
+    #[cfg(test)]
     pub fn colour(&self, k: usize, kind: usize, x: i32, z: i32) -> u32 {
         self.colours[(k * KINDS + kind) * LAYER_WORDS + slot(x, z)] & 0xFF_FFFF
     }

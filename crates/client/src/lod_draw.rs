@@ -317,7 +317,7 @@ mod real {
             }
             t.set_radius(crate::biome_blend::radius());
             t.move_to(a.pos.0.floor() as i32, a.pos.2.floor() as i32);
-            if t.wants_feed() || self.age % crate::lod_tint::FEED_EVERY == 0 {
+            if t.wants_feed() || self.age.is_multiple_of(crate::lod_tint::FEED_EVERY) {
                 if let Some((ox, oz)) = t.origin(0) {
                     for cz in (oz >> 4)..=((oz + crate::lod_tint::EDGE - 1) >> 4) {
                         for cx in (ox >> 4)..=((ox + crate::lod_tint::EDGE - 1) >> 4) {
