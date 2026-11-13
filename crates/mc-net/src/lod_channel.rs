@@ -25,8 +25,8 @@ use std::collections::HashMap;
 pub const CHANNEL: &str = "MCRS|Lod";
 /// The payload version, the first byte of every message. **Bump it with `mc_lod::codec::FORMAT`** (the section bytes are the store's own, so a
 /// peer of another codec format must not be sent them: a peer of another VERSION ignores every message, the client then builds its own LOD
-/// and the server sends it nothing). v2: codec FORMAT 2.
-pub const VERSION: u8 = 2;
+/// and the server sends it nothing). v2: codec FORMAT 2; v3: codec FORMAT 3 (LK-3 leaf fill).
+pub const VERSION: u8 = 3;
 /// The largest payload a plugin message carries (the length is a signed 16 bit number).
 pub const MAX_PAYLOAD: usize = 32000;
 /// The most nodes one `Want`, `Same` or `Dirty` lists.
