@@ -248,13 +248,13 @@ impl World {
                     let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
                     let walk = self.vox_walk(j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072);
                     let exit = walk.unknown || walk.capped || walk.far > vill_radius + 2;
-                    let chest = self.vox_tally(cfg, j).s.chest >= 1;
+                    let billeted = v.guard.as_ref().is_some_and(|g| g.billet.is_some());
                     let worked = flags & flag::WORKED != 0;
                     rep(&mut report, &mut met, Need::GuardMorale, morale >= cfg.role_guard_morale, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale);
                     rep(&mut report, &mut met, Need::GuardOutside, exit, hint::NO_WAY_OUT, 0, 0);
                     let basic = morale >= cfg.role_guard_morale && exit;
                     rep(&mut report, &mut met, Need::RoleBasic, basic && worked, if basic { hint::COULD_NOT_REACH_WORKSTATION } else { hint::GUARD_MORALE_LOW }, morale, cfg.role_guard_morale);
-                    rep(&mut report, &mut met, Need::RoleAdvanced, basic && morale >= cfg.role_guard_morale_adv && chest, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale_adv);
+                    rep(&mut report, &mut met, Need::RoleAdvanced, basic && morale >= cfg.role_guard_morale_adv && billeted, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale_adv);
                 }
                 (p, Some(j)) => {
                     role_pos = Some((p, j));

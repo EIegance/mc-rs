@@ -345,7 +345,9 @@ impl World {
         }
         let v = vox_mut(ax);
         v.work_day = day;
-        add_item(cfg, &mut v.inventory, ItemStack::new(350, 3, 0));
+        // alpha 2 (`vox_village_life`): `1 + level` cooked fish; alpha 1: 3
+        let n = if cfg.parts.village_life { 1 + v.level.max(1) } else { 3 };
+        add_item(cfg, &mut v.inventory, ItemStack::new(350, n, 0));
     }
 
     /// Villagers within a box (not the one that asks: it is out of the map while it ticks).

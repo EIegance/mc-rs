@@ -76,6 +76,11 @@ impl World {
     /// guards sleep from `patrol.sleep-start` to `patrol.sleep-end` (in the billet or their bed; it counts as slept), and a member of a patrol musters at the
     /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
     pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> (u8, (i32, i32, i32)) {
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_events_guard_pick(cfg, v, ax, tod) {
+                return r;
+            }
+        }
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let g = v.guard.as_ref();

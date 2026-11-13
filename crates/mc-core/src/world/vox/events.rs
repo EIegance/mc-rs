@@ -290,6 +290,31 @@ impl World {
         None
     }
 
+    /// The guards' part of an event, called first in `vox_guard_pick` (E1's pick): while the alarm rings the garrison guards, and the billeted guards in their sleep
+    /// hours, converge on the bell (`PHASE_EVENT`: walk there and stand); at a promotion the members of a patrol line up at the bell behind their Centurion
+    /// (`PHASE_MUSTER`, E1's group walk). `None` leaves the guard's own pick.
+    pub(in crate::world) fn vox_events_guard_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let g = v.guard.as_ref()?;
+        let vox = self.vox.as_ref()?;
+        if vox.rt.show.is_empty() && vox.rt.alarm.is_empty() {
+            return None;
+        }
+        let ri = self.vox_rec_of_arena(ax.vil.village?)?;
+        let vid = vox.villages[ri].id;
+        let bell = v.bell?;
+        let pos = (bell[0], bell[1], bell[2]);
+        if ev::alarm_active(vox.rt.alarm.get(&vid).copied(), self.time) {
+            let asleep = tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end;
+            return (g.garrison || (g.billet.is_some() && asleep)).then_some((super::schedule::PHASE_EVENT, pos));
+        }
+        let (kind, end) = vox.rt.show.get(&vid).copied()?;
+        let (from, to) = ev::window(kind, cfg);
+        if kind == show_kind::PROMOTION && g.patrol != 0 && super::patrols::eligible(cfg, g) && self.time < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
+            return Some((super::schedule::PHASE_MUSTER, pos));
+        }
+        None
+    }
+
     /// The goal tick of `PHASE_EVENT` (`spot` and `timer` are the goal's scratch fields): the walk to the bell, then the activity and the sounds of the show.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_event_tick(

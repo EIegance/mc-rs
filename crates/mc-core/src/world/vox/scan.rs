@@ -405,7 +405,7 @@ impl World {
             Prof::Cleric => (s.cauldron >= 1, l.wart >= cfg.role_cleric_wart_adv, s.cauldron, 1),
             Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith => (
                 s.anvil >= 1 && s.furnace >= 1,
-                l.furnace >= cfg.role_smith_furnaces_adv && s.chest >= 1,
+                l.furnace >= cfg.role_smith_furnaces_adv && l.water >= 1,
                 s.anvil.min(1) + s.furnace.min(1),
                 2,
             ),

@@ -424,12 +424,12 @@ impl World {
         self.vox.as_ref()?.villages.iter().find(|r| d2(r.center) <= lim)
     }
 
-    /// The village happiness (50 for a village with no record yet) and the mourning production loss, for the stock of a re-roll.
-    fn vox_village_state(&self, village: Option<usize>) -> (i32, f64) {
-        let Some(vw) = self.vox.as_ref() else { return (50, 0.0) };
+    /// The village happiness (50 for a village with no record yet), the mourning production loss and the festival's extra rare roll, for a re-roll.
+    fn vox_village_state(&self, village: Option<usize>) -> (i32, f64, bool) {
+        let Some(vw) = self.vox.as_ref() else { return (50, 0.0, false) };
         match self.vox_village_record(village) {
-            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time, &vw.cfg)),
-            None => (50, 0.0),
+            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time, &vw.cfg), r.extra_rare),
+            None => (50, 0.0, false),
         }
     }
 
@@ -454,7 +454,7 @@ impl World {
     /// dawn of a new cycle and at a level change; `villager_get_offers` calls it for a villager that has none yet.
     pub fn vox_reroll_offers(&self, vid: u64, uuid: (i64, i64), village: Option<usize>, state: &mut VoxVillager) {
         let Some(vw) = self.vox.as_ref() else { return };
-        let (h, mourning) = self.vox_village_state(village);
+        let (h, mourning, extra_rare) = self.vox_village_state(village);
         let cycle = vox_trades::cycle_of(self.time / 24000, &vw.cfg);
         let ctx = vox_trades::RollCtx {
             world_seed: self.source.as_ref().map_or(0, |s| s.seed),
@@ -463,6 +463,7 @@ impl World {
             cycle,
             happiness: h,
             mourning,
+            extra_rare,
             fishing: crate::bp_ext::fishing::enchants_active(),
             cfg: &vw.cfg,
         };

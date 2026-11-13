@@ -422,6 +422,8 @@ pub struct RollCtx<'a> {
     pub happiness: i32,
     /// The mourning production loss, 0.0 ..= 0.6 ([`happiness::mourning_factor`]).
     pub mourning: f64,
+    /// A festival is remembered (E4): the rare roll is drawn twice ([`happiness::rare_chance_festival`]).
+    pub extra_rare: bool,
     /// `bp_fishing_enchants` is on (Luck of the Sea and Lure books).
     pub fishing: bool,
     pub cfg: &'a VoxConfig,
@@ -475,7 +477,7 @@ fn make_offer(e: &Entry, tier: i32, rng: &JavaRandom, ctx: &RollCtx) -> VoxOffer
 
 fn book_offer(tier: i32, rng: &JavaRandom, taken: &mut Vec<usize>, ctx: &RollCtx) -> VoxOffer {
     let cfg = ctx.cfg;
-    let p = books::pick(rng, tier, happiness::rare_chance(ctx.happiness, cfg), ctx.fishing, taken, cfg);
+    let p = books::pick(rng, tier, happiness::rare_chance_festival(ctx.happiness, ctx.extra_rare, cfg), ctx.fishing, taken, cfg);
     taken.push(p.ench);
     VoxOffer {
         a: ItemStack::new(EMERALD, books::pick_price(&p, cfg), 0),
@@ -508,7 +510,7 @@ pub fn roll(p: Prof, level: i32, ctx: &RollCtx) -> Vec<VoxOffer> {
             normal.swap(j, pick);
             out.push(make_offer(&normal[j], tier, &rng, ctx));
         }
-        if !rares.is_empty() && tier >= cfg.books_rare_from_level && rng.next_double() < happiness::rare_chance(ctx.happiness, cfg) {
+        if !rares.is_empty() && tier >= cfg.books_rare_from_level && rng.next_double() < happiness::rare_chance_festival(ctx.happiness, ctx.extra_rare, cfg) {
             let r = &rares[rng.next_int_bounded(rares.len() as i32) as usize];
             out.push(make_offer(r, tier, &rng, ctx));
         }
@@ -678,7 +680,7 @@ mod tests {
     }
 
     fn ctx(c: &VoxConfig, cycle: i32) -> RollCtx<'_> {
-        RollCtx { world_seed: 7, uuid: (11, 22), cycle, happiness: 50, mourning: 0.0, fishing: false, cfg: c }
+        RollCtx { world_seed: 7, uuid: (11, 22), cycle, happiness: 50, mourning: 0.0, extra_rare: false, fishing: false, cfg: c }
     }
 
     fn key(o: &VoxOffer) -> (i32, i32, i32, i32, i32) {

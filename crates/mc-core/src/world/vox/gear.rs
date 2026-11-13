@@ -28,7 +28,12 @@ impl World {
         let (cap_a, cap_w) = village.and_then(|i| self.vox.as_ref().and_then(|w| w.villages.get(i))).map_or((0, 0), |r| (r.forge_armour as i32, r.forge_weapon as i32));
         let (at, wt) = guard_gear(billeted, cap_a, cap_w);
         let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
-        let max = health_of(cfg, v.level);
+        let mut max = health_of(cfg, v.level);
+        if cfg.parts.village_life {
+            // E4 clothing: the village's leatherworker level adds max health (a guard's max health is set here, not by a modifier)
+            let cl = village.and_then(|i| self.vox.as_ref().and_then(|w| w.villages.get(i))).map_or(0, |r| r.clothing_level);
+            max += super::clothing::health_bonus(cfg, cl);
+        }
         if (l.max_health - max).abs() > f32::EPSILON {
             l.max_health = max;
             l.max_health_dirty = true;
