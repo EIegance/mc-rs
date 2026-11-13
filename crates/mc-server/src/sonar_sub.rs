@@ -17,7 +17,7 @@ use mc_net::proto2::{BandSections, BlockChangeV2, BlocksChangeV2};
 use mc_net::{In, NetItem, Out, Packet};
 
 /// The note block (`strip_block(SONAR)`).
-const STAND_IN: i32 = 25;
+const STAND_IN: i32 = mc_core::fallback::SONAR_STAND_IN;
 
 /// Whether a packet of this id may carry a Sonar (the cheap test before any decoding).
 #[inline]

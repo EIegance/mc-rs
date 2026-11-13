@@ -134,12 +134,12 @@ pub fn crafts(id: i32) -> bool {
 
 /// The block a world that leaves the feature turns a Sonar into (a note block: the block entity is the caller's, like Custom Art's jukebox).
 pub fn strip_block(id: i32) -> Option<i32> {
-    (id == SONAR).then_some(25)
+    (id == SONAR).then(|| crate::fallback::stand_in_block(id)).flatten()
 }
 
 /// The stack a Sonar item becomes (a note block, same count); `None` for any other stack.
 pub fn strip_stack(s: &ItemStack) -> Option<ItemStack> {
-    (s.id == SONAR).then(|| ItemStack::new(25, s.size, 0))
+    (s.id == SONAR).then(|| crate::fallback::stand_in_item(s.id)).flatten().map(|to| ItemStack::new(to, s.size, 0))
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the block entity

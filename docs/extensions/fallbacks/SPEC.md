@@ -126,3 +126,23 @@ does is observable, and a vanilla client is helped, not changed. Rule 3 exceptio
 **Order:** B3B-LAND first (F3 builds on `sonar_sub.rs`). Then F1; then F2, F3, F4, F5 in parallel (disjoint files; F2 and F5 meet only at
 `set_world_rows`, defined in F1); then F6. Then bump COMPAT, build, mark it the rollback floor in `docs/BUILDS.md`. From then on every new
 block/item/entity/window adds its row in the same commit (the F1 test fails otherwise).
+
+## Decisions (user 2026-11-13)
+
+- Fallbacks are **always on**: no settings row (section 6 stands).
+- The stand-ins are the closest vanilla block / item / entity for each new id (the rows of section 3, built as `mc-core/src/fallback.rs` `BLOCKS` / `ITEMS`);
+  the user can change any row later.
+- The first build that contains F1-F5 is the **rollback floor** (`fallback::FLOOR_LEVEL` = `mc_update::COMPAT` 32 when F1 landed).
+
+## F1 as built (for F2-F5)
+
+- `mc_core::fallback`: `BLOCKS` (20 rows), `ITEMS` (23 rows), `WINDOWS` (3), `entity_fallback` / `mob_fallback` / `be_fallback` (exhaustive), the helpers `block_for(id, meta,
+  level)`, `item_for(id, damage, level) -> ItemFor`, `window_allowed`, `client_level(announced, ext, sonar)`, levels `VANILLA 0 / LEGACY 30 / SONAR 31 / FLOOR 32`.
+- Placeholders: `UNKNOWN_BLOCK` (id -1) and `unknown_block_for(id)` (the same props with the real id, for `block::by_id`), `UNKNOWN_ITEM` / `unknown_item_for(id)`,
+  `is_placeholder_block` / `is_placeholder_item` (pure predicates over today's `by_id`: F2 changes `by_id` to answer them), `unknown_sprite()` (16x16 RGBA drawn by code,
+  sprite name `UNKNOWN_SPRITE` = `mcrs_unknown`: F4 registers it in the atlas), `unknown_item_name(id)`.
+- A client below `FLOOR_LEVEL` gets a placeholder id as bedrock (`PLACEHOLDER_STAND_IN` 7); a world row (`set_world_rows`, F5) replaces that by the declared stand-in.
+- `mc_net::ids_channel` (`MCRS|Ids`, `[1][level u32]`): `encode` / `decode` / `registers` / `level(register_data, announced)`. Nothing sends or reads it yet (F3).
+- The Sonar and Custom Art strip routines already read the table (`stand_in_block` / `stand_in_item`); `sonar_sub.rs` still has its own packet walk (F3 replaces it with
+  `block_for` / `item_for`).
+- Not rows: the vanilla sub-ids (19:1, 99/100:14-15: harmless meta values), enchantments, statistics.
