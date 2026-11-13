@@ -88,7 +88,7 @@ CLIENT = {
                   "path": {"warm": 900, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
     "forest16": {"title": "dense jungle forest (natural jungle + 576 planted oaks, leaf decay), RD 16", "world": "forest", "cam": cam_forest, "view": 16, "gfx": {},
                  "path": {"warm": 400, "spin": 0, "fly": 500, "tail": 0, "speed": 0.35, "flyyaw": -90, "back": 1}},
-    "mobs420": {"title": "420 creepers in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {},
+    "mobs420": {"title": "420 creepers in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {}, "options": {"difficulty": "2"},
                 "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": -90, "back": 0}},
     "redstone": {"title": "48 redstone clocks + 96 pistons, RD 16", "world": "clocks", "cam": cam_clocks, "view": 16, "gfx": {},
                  "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": 0, "back": 0}},
@@ -423,7 +423,7 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=
     import setup_reference as s
     sc = CLIENT[name]
     g = SCRATCH / f"game-{label}-{name}"  # (a game folder a side and scenario: the LOD cache is kept between rounds)
-    pb.write_options(g, {"viewDistance": "0"})
+    pb.write_options(g, {"viewDistance": "0", **sc.get("options", {})})  # (options.txt of the bench is Peaceful: the mob scenario needs its hostile mobs)
     for f in ("rust-extensions.txt", "rust-extensions.txt.old", "rust-graphics.txt.old"):
         (g / f).unlink(missing_ok=True)
     save = g / "saves" / "bench"

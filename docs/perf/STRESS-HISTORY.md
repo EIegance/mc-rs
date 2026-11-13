@@ -14,4 +14,4 @@ the VM's load). Scenarios and recipes: the header of `tools/scripts/stress.py`. 
 
 | date | commit | machine | note | flyover32 | forest16 | mobs420 | redstone | tnt | native80 | lod256 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-13 | dbe0dc50f | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | x2 | 856/227/0.8/0.8/1.1 | 1019/289/0.5/0.8/0.9 | 1292/375/0.5/0.4/0.7 | 890/196/0.6/1.0/1.1 | 906/118/0.6/0.8/0.9 | - | 260/68/0.8/3.5/3.0 |
+| 2026-11-13 | dbe0dc50f | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x2 (tnt/mobs shared the GPU with 1-2 other clients) | 856/227/0.8/0.8/1.1 | 1019/289/0.5/0.8/0.9 | 617/127/1.5/0.2/0.5 | 890/196/0.6/1.0/1.1 | 906/118/0.6/0.8/0.9 | - | 260/68/0.8/3.5/3.0 |
