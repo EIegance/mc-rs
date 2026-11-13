@@ -478,7 +478,7 @@ fn run() {
             "--far-boat" => far_boat = true,
             // STRESS suite (tools/scripts/stress.py): `--hoppers N` adds N rows of 24 hoppers (a chest at the end, the first hopper full) to the
             // farm / hall phases; `--fuse N` is the fuse of the primed TNT the `tntbuild` phase leaves in the saved world
-            // `--open`: the farm / hall pen has no roof and no slit (3-high walls) and holds cows, pigs, sheep and chickens (daylight-proof, visible from above)
+            // `--open`: the farm / hall pen has no roof and no slit (3-high walls) and holds creepers (daylight-proof, visible from above)
             "--open" => open_pen = true,
             "--hoppers" => hoppers = args.next().unwrap().parse().unwrap(),
             "--fuse" => fuse = args.next().unwrap().parse().unwrap(),
@@ -717,10 +717,8 @@ fn run() {
                         let r = if n == 1 { 0.0 } else { (half as f64 + 0.15) * ((i as f64 + 0.5) / n as f64).sqrt() };
                         let (x, z) = (cx as f64 + 0.5 + r * a.cos(), cz as f64 + 0.5 + r * a.sin());
                         let kind = match (open_pen, i % 4) {
-                            (true, 0) => mc_core::entity::MobKind::Cow,
-                            (true, 1) => mc_core::entity::MobKind::Pig,
-                            (true, 2) => mc_core::entity::MobKind::Sheep,
-                            (true, _) => mc_core::entity::MobKind::Chicken,
+                            // (creepers: the one hostile mob that does not burn in the daylight a client world has)
+                            (true, _) => mc_core::entity::MobKind::Creeper,
                             (_, 2) => mc_core::entity::MobKind::Skeleton,
                             (_, 3) => mc_core::entity::MobKind::Creeper,
                             _ => mc_core::entity::MobKind::Zombie,

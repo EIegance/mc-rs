@@ -145,6 +145,10 @@ class Tables(unittest.TestCase):
             b = json.loads(p.read_text(encoding="utf-8"))
             self.assertEqual(b["client"]["scenarios"], self.RES)
             self.assertIn("srv-farm", b["server"]["scenarios"])
+            stress.store_baseline("client", "def", "pc", {"tnt": {"fps": 1.0}}, p, merge=True)  # a subset run replaces only its scenarios
+            c = json.loads(p.read_text(encoding="utf-8"))["client"]
+            self.assertEqual(set(c["scenarios"]), {"flyover32", "tnt"})
+            self.assertEqual(c["commit"], "def")
 
 
 class Doctests(unittest.TestCase):

@@ -88,7 +88,7 @@ CLIENT = {
                   "path": {"warm": 900, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
     "forest16": {"title": "dense jungle forest (natural jungle + 576 planted oaks, leaf decay), RD 16", "world": "forest", "cam": cam_forest, "view": 16, "gfx": {},
                  "path": {"warm": 400, "spin": 0, "fly": 500, "tail": 0, "speed": 0.35, "flyyaw": -90, "back": 1}},
-    "mobs420": {"title": "420 animals in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {},
+    "mobs420": {"title": "420 creepers in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {},
                 "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": -90, "back": 0}},
     "redstone": {"title": "48 redstone clocks + 96 pistons, RD 16", "world": "clocks", "cam": cam_clocks, "view": 16, "gfx": {},
                  "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": 0, "back": 0}},
@@ -329,10 +329,12 @@ def load_baseline(path=None):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
-def store_baseline(kind, commit, machine, results, path=None):
+def store_baseline(kind, commit, machine, results, path=None, merge=False):
+    """Stores a run as the kind's baseline; with `merge` (a --scenarios subset) only those scenarios are replaced in the stored one."""
     p = Path(path or BASELINE)
     b = load_baseline(p)
-    b[kind] = {"commit": commit, "date": datetime.date.today().isoformat(), "machine": machine, "scenarios": results}
+    old = b.get(kind, {}).get("scenarios", {}) if merge else {}
+    b[kind] = {"commit": commit, "date": datetime.date.today().isoformat(), "machine": machine, "scenarios": {**old, **results}}
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(b, indent=1) + "\n", encoding="utf-8")
 
@@ -534,7 +536,7 @@ def report(kind, a, head, results, compare_label, machine):
         HISTORY.write_text(append_history(HISTORY.read_text(encoding="utf-8") if HISTORY.exists() else "", kind, row), encoding="utf-8")
         print(f"history row appended: {HISTORY}")
     if a.set_baseline or (not compare_label and base is None):
-        store_baseline(kind, head, machine, results[new_lab])
+        store_baseline(kind, head, machine, results[new_lab], merge=bool(a.scenarios))
         print(f"baseline stored: {BASELINE}")
 
 
