@@ -2688,7 +2688,7 @@ impl Inner {
     /// Publishes which GPU paths are in use now (`Terrain::ghosts_needed`). Call after each change of `opts` or `gpu_failed`.
     fn publish_ghost_mask(&self) {
         let usable = !self.gpu_failed && self.dev.has_indirect_count();
-        let m = u8::from(self.opts.gpu_cull && usable) * GHOST_FREE_CULL | u8::from(self.opts.gpu_translucent && usable) * GHOST_FREE_ORDERED;
+        let m = (u8::from(self.opts.gpu_cull && usable) * GHOST_FREE_CULL) | (u8::from(self.opts.gpu_translucent && usable) * GHOST_FREE_ORDERED);
         self.ghost_mask.store(m, Ordering::Relaxed);
     }
 
