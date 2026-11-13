@@ -480,7 +480,7 @@ impl World {
         let patrols: Vec<u8> = rec.patrols.iter().map(|q| q.id).collect();
         let s_n = ranks::sector_count(&cfg, rec.radius.max(16));
         match op {
-            0..=2 => {
+            0 | 2 => {
                 let guards = self.vox_guards_of(vi);
                 let Some(g) = guards.iter().find(|g| g.nid == nid) else { return Err("That guard is not here.") };
                 let eid = g.eid;

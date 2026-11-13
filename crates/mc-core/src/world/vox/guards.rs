@@ -102,6 +102,7 @@ impl World {
     }
 
     /// The kill of a monster by a mob: if the killer is a guard its morale goes up at its next tick.
+    #[allow(dead_code)] // (the alpha-1 entry; the tests count kills through it)
     pub(in crate::world) fn vox_guard_kill(&mut self, killer: u64) {
         self.vox_guard_kill_by(killer, false);
     }
