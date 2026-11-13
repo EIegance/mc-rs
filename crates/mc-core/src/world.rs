@@ -3607,6 +3607,9 @@ mod np4b_fall_tests;
 #[path = "world/bp6_tests.rs"]
 mod bp6_tests;
 #[cfg(test)]
+#[path = "world/f2_unknown_ids_tests.rs"]
+mod f2_unknown_ids_tests;
+#[cfg(test)]
 #[path = "world/bp7_tests.rs"]
 mod bp7_tests;
 #[cfg(test)]
