@@ -1,7 +1,6 @@
 # Stress-suite history
 
-One row per `python -I tools/scripts/stress.py` run (newest last), appended by the script. Client cells: `fps avg / 1% low fps / main-thread CPU ms /
-render-thread CPU ms / GPU ms` per frame. Server cells: `tick wall ms / tick-thread CPU ms / Minsn per tick` (judge by the instructions: wall time follows
+One row per `python -I tools/scripts/stress.py` run (newest last), appended by the script. Client cells from the 2026-11-13 re-record: `fps avg / 1% low fps / main-thread CPU ms / render-thread work ms / render-thread fence wait ms / acquire+present ms / GPU ms / LOD GPU ms / LOD CPU ms` per frame. Work = the render thread's eight busy tags minus the fence wait, acquire and present (what it really does; the wait is the GPU being the limit). LOD GPU = `#gp_lod` (timestamps round the distant terrain's two draws), LOD CPU = `#rt_lod_us` (the render thread recording them; a share of the terrain tag). Rows before the re-record have 5 cells `fps / 1% low / main / render-thread frame tag / GPU`: that 4th cell is the `frame` tag alone, which includes the fence wait, so it was mostly GPU waiting, not work (docs/decisions/pending/lod-render-thread.md). Server cells: `tick wall ms / tick-thread CPU ms / Minsn per tick` (judge by the instructions: wall time follows
 the VM's load). Scenarios and recipes: the header of `tools/scripts/stress.py`. The stored baseline is `stress-baseline.json`.
 
 ## Server
