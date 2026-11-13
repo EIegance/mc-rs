@@ -94,7 +94,7 @@ fn chunk_part(w: &World) -> Vec<u8> {
     bytes(&out)
 }
 
-fn items_of<'a>(w: &'a World) -> Vec<&'a ItemEntity> {
+fn items_of(w: &World) -> Vec<&ItemEntity> {
     w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i) } else { None }).collect()
 }
 
