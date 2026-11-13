@@ -36,7 +36,7 @@ pub fn hash(seed: i64, salt: u64, a: i64, b: i64, c: i64) -> u64 {
 
 /// Whether the village that starts in chunk (cx, cz) is a hostile one: 1 in `one_in`, by the hash of the seed and the start chunk.
 pub fn start_is_hostile(seed: i64, cx: i32, cz: i32, one_in: i32) -> bool {
-    one_in > 0 && hash(seed, SALT_START, cx as i64, cz as i64, 0) % one_in as u64 == 0
+    one_in > 0 && hash(seed, SALT_START, cx as i64, cz as i64, 0).is_multiple_of(one_in as u64)
 }
 
 /// What a villager spawned at a cell of a hostile village is.
@@ -48,7 +48,7 @@ pub enum Role {
 
 /// The role of a villager spawned at (x, y, z): 1 in `hostile.guard-one-in` is a bandit guard.
 pub fn role_at(seed: i64, x: i32, y: i32, z: i32, cfg: &VoxConfig) -> Role {
-    if cfg.hostile_guard_one_in > 0 && hash(seed, SALT_ROLE, x as i64, y as i64, z as i64) % cfg.hostile_guard_one_in as u64 == 0 {
+    if cfg.hostile_guard_one_in > 0 && hash(seed, SALT_ROLE, x as i64, y as i64, z as i64).is_multiple_of(cfg.hostile_guard_one_in as u64) {
         Role::Guard
     } else {
         Role::Bandit
