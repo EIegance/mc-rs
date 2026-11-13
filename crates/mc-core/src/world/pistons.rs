@@ -863,9 +863,25 @@ impl World {
         self.be_list_remove(x, y, z);
         let key = BlockPos { x: x & 15, y, z: z & 15 };
         let chunk = self.chunk_at(x >> 4, z >> 4);
-        if let Some(BlockEntity::Piston(m)) = chunk.block_entities.remove(&key) {
-            m.lock().unwrap().removed = true;
+        match chunk.block_entities.remove(&key) {
+            Some(BlockEntity::Piston(m)) => m.lock().unwrap().removed = true,
+            Some(BlockEntity::Furnace(f)) => {
+                self.gone_furnaces.retain(|g| g.0 != (x, y, z));
+                if self.gone_furnaces.len() >= 16 {
+                    self.gone_furnaces.remove(0);
+                }
+                self.gone_furnaces.push(((x, y, z), (f.cook_time, f.fuel_time, f.total_fuel_time)));
+            }
+            Some(BlockEntity::BrewingStand(b)) => {
+                self.gone_stands.retain(|g| g.0 != (x, y, z));
+                if self.gone_stands.len() >= 16 {
+                    self.gone_stands.remove(0);
+                }
+                self.gone_stands.push(((x, y, z), b.timer));
+            }
+            _ => {}
         }
+        let chunk = self.chunk_at(x >> 4, z >> 4);
         // a kept block entity (an id the port does not read) leaves with the block entity at its position
         chunk.forget_kept_block_entity(x, y, z);
     }
