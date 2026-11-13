@@ -111,7 +111,7 @@ fn push_bytes(src: (u32, u32), dst: (u32, u32), mode: u32, con: f32) -> [u8; PUS
 
 /// A full-screen-triangle pipeline for `module` (`vs_main` / `fs_main`) writing one `color_format` attachment; `depth`: the pass runs in the
 /// frame's scope, which has a depth attachment that it neither tests nor writes.
-fn fullscreen_pipeline(d: &ash::Device, module: vk::ShaderModule, layout: vk::PipelineLayout, color_format: vk::Format, depth: bool) -> Result<vk::Pipeline, VkError> {
+fn fullscreen_pipeline(d: &ash::Device, cache: vk::PipelineCache, module: vk::ShaderModule, layout: vk::PipelineLayout, color_format: vk::Format, depth: bool) -> Result<vk::Pipeline, VkError> {
     let stages = [
         vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(module).name(c"vs_main"),
         vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(c"fs_main"),
@@ -144,7 +144,7 @@ fn fullscreen_pipeline(d: &ash::Device, module: vk::ShaderModule, layout: vk::Pi
         .dynamic_state(&dynamic)
         .layout(layout)];
     // SAFETY: every object the create info points at is alive for the call
-    Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
+    Ok(unsafe { d.create_graphics_pipelines(cache, &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
 }
 
 /// FSR 1's EASU pass (LOWEND-4): its shader, layout (the upscale pass's descriptor set, 64 bytes of push constants) and two pipelines, one for
@@ -157,7 +157,7 @@ struct Easu {
 }
 
 impl Easu {
-    fn new(d: &ash::Device, set_layout: vk::DescriptorSetLayout, color_format: vk::Format) -> Result<Easu, VkError> {
+    fn new(d: &ash::Device, cache: vk::PipelineCache, set_layout: vk::DescriptorSetLayout, color_format: vk::Format) -> Result<Easu, VkError> {
         let mut me = Easu { shader: vk::ShaderModule::null(), layout: vk::PipelineLayout::null(), into_image: vk::Pipeline::null(), into_frame: vk::Pipeline::null() };
         let made = (|| -> Result<(), VkError> {
             let spirv = fsr_easu_spirv();
@@ -166,8 +166,8 @@ impl Easu {
             let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).offset(0).size(64)];
             me.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
                 .ctx("vkCreatePipelineLayout")?;
-            me.into_image = fullscreen_pipeline(d, me.shader, me.layout, color_format, false)?;
-            me.into_frame = fullscreen_pipeline(d, me.shader, me.layout, color_format, true)?;
+            me.into_image = fullscreen_pipeline(d, cache, me.shader, me.layout, color_format, false)?;
+            me.into_frame = fullscreen_pipeline(d, cache, me.shader, me.layout, color_format, true)?;
             Ok(())
         })();
         match made {
@@ -315,7 +315,7 @@ impl WorldTargets {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        self.pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        self.pipeline = unsafe { d.create_graphics_pipelines(self.device.pipeline_cache(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         // (the slots' images are made by `resize`)
         self.slots = (0..frames)
             .map(|_| WorldSlot {
@@ -422,7 +422,7 @@ impl WorldTargets {
     fn ensure_fsr(&mut self, frame: (u32, u32)) -> Result<(), VkError> {
         let d = self.device.raw().clone();
         if self.easu.is_none() {
-            self.easu = Some(Easu::new(&d, self.set_layout, self.color_format)?);
+            self.easu = Some(Easu::new(&d, self.device.pipeline_cache(), self.set_layout, self.color_format)?);
         }
         if self.fsr_size == frame {
             return Ok(());

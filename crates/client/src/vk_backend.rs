@@ -213,6 +213,11 @@ mod real {
         });
     }
 
+    /// PIPELINE-CACHE (`vk_pipeline_cache`): whether the cache file is read (at the next device) and written (at the next save: after the first minute and at exit).
+    pub fn set_pipeline_cache(on: bool) {
+        render_vk::pipeline_cache::set_enabled(on);
+    }
+
     /// Draws that carried the early alpha test since the start.
     pub fn early_alpha_count() -> u64 {
         render_vk::emu::state::early_alpha_draws()
@@ -597,6 +602,10 @@ mod real {
         uncapped: bool,
     ) -> Result<VkState, String> {
         let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
+        // PIPELINE-CACHE: the file lives in the game directory's `cache` (`vk_pipeline_cache`; `MC_VK_PIPELINE_CACHE_DIR` names another directory: a bench keeps
+        // the cache across runs that each get a fresh game directory); read when the device is made
+        let cache_dir = std::env::var_os("MC_VK_PIPELINE_CACHE_DIR").map_or_else(|| std::path::PathBuf::from("cache"), std::path::PathBuf::from);
+        render_vk::pipeline_cache::configure(Some(cache_dir), crate::gfx_options::get().vk_pipeline_cache);
         let options = RendererOptions {
             validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
             // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
@@ -1119,7 +1128,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1299,6 +1308,9 @@ mod none {
     /// No Vulkan in this build: nothing to switch.
     pub fn set_chunk_audit(_mode: crate::gfx_options::ChunkAudit) {}
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_pipeline_cache(_on: bool) {}
+
     /// No Vulkan in this build.
     pub fn early_alpha_count() -> u64 {
         0
@@ -1416,7 +1428,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

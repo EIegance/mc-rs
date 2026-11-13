@@ -232,6 +232,8 @@ pub struct GfxOptions {
     pub be_cheap_culling: bool,
     /// `chunk_audit` (RENDER-AUDIT self-check; the Vulkan renderer's terrain audit and the client's graph audit read it; GL keeps the light check).
     pub chunk_audit: ChunkAudit,
+    /// `vk_pipeline_cache` (PIPELINE-CACHE; the Vulkan renderer only): the driver's compiled pipelines are kept in a file between runs.
+    pub vk_pipeline_cache: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -351,6 +353,7 @@ impl Default for GfxOptions {
             vk_early_alpha: VK_EARLY_ALPHA_DEFAULT,
             be_cheap_culling: BE_CHEAP_CULLING_DEFAULT,
             chunk_audit: CHUNK_AUDIT_DEFAULT,
+            vk_pipeline_cache: VK_PIPELINE_CACHE_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix(default_renderer()),
             lazy_animation: default_lazy_animation(default_renderer()),
@@ -535,6 +538,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_early_alpha = resolve_switch(&value, "vk_early_alpha", VK_EARLY_ALPHA_DEFAULT, warnings);
     o.be_cheap_culling = resolve_switch(&value, "be_cheap_culling", BE_CHEAP_CULLING_DEFAULT, warnings);
     o.chunk_audit = resolve_chunk_audit(&value, warnings);
+    o.vk_pipeline_cache = resolve_switch(&value, "vk_pipeline_cache", VK_PIPELINE_CACHE_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -769,6 +773,7 @@ fn apply_live(o: &GfxOptions) {
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
     CHUNK_AUDIT_LIVE.store(o.chunk_audit as u8, Ordering::Relaxed);
     crate::vk_backend::set_chunk_audit(o.chunk_audit);
+    crate::vk_backend::set_pipeline_cache(o.vk_pipeline_cache);
 }
 
 fn install() -> &'static GfxOptions {
@@ -1158,6 +1163,10 @@ pub const VK_SKY_AFTER_OPAQUE_DEFAULT: bool = true;
 /// The default of `vk_early_alpha` (PERF-RAIN): on. The fragment stage of a draw with the alpha test GREATER / GEQUAL tests colour x texture 0 alpha before it
 /// samples the lightmap and discards when the lightmap (alpha in [0, 1]) cannot lift it over the reference; the picture is the same (`MC_GFX_DIFF=vk_early_alpha`).
 pub const VK_EARLY_ALPHA_DEFAULT: bool = true;
+/// The default of `vk_pipeline_cache` (PIPELINE-CACHE): on. The renderer keeps one `VkPipelineCache` and saves it in `cache/vk-pipeline-<vendor>-<device>-<driver>.bin` (after the first
+/// minute and at exit); the next run starts from it, so the pipelines the emulator makes when a state first shows up are found, not compiled. A file of another card, driver or build
+/// is not read. The pictures are the same. Only the Vulkan renderer reads it.
+pub const VK_PIPELINE_CACHE_DEFAULT: bool = true;
 /// The default of `be_cheap_culling` (GP-2): on. A chest, sign or skull's line-of-sight proof is capped at 150 probes (the full proof is 3000; a failing one cost 10 us a block
 /// entity in a farm scene, its draw 0.3 us, so a block entity drawn although hidden is the cheaper side), and its verdict is kept while the eye bits and the renderer's
 /// `Source::mask_epoch` are those it was made for (`MC_BE_MEMO_CHECK=1` proves every kept verdict again, `MC_GFX_DIFF=be_cheap_culling` compares the frames).
@@ -1610,7 +1619,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_gpu_pose", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_gpu_pose", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "vk_pipeline_cache", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1723,6 +1732,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
         ChunkAudit::Full => "full",
     }
     .into()));
+    v.push(("vk_pipeline_cache".into(), onoff(o.vk_pipeline_cache)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -2649,6 +2659,22 @@ lazy_animation=on", &none).lazy_animation);
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("chunk_audit"), at("be_cheap_culling") + 1);
+    }
+
+    #[test]
+    fn vk_pipeline_cache_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_pipeline_cache, VK_PIPELINE_CACHE_DEFAULT);
+        const { assert!(VK_PIPELINE_CACHE_DEFAULT, "lossless perf: on") };
+        let (o, w) = options("vk_pipeline_cache=off", &[]);
+        assert_eq!((o.vk_pipeline_cache, w.len()), (false, 0));
+        assert!(options("vk_pipeline_cache=off", &[("MC_GFX_VK_PIPELINE_CACHE", "on")]).0.vk_pipeline_cache);
+        let (o, w) = options("vk_pipeline_cache=maybe", &[]);
+        assert_eq!((o.vk_pipeline_cache, w.len()), (VK_PIPELINE_CACHE_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_pipeline_cache: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_pipeline_cache".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_pipeline_cache"), at("chunk_audit") + 1);
     }
 
     #[test]

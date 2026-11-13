@@ -46,6 +46,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.vk_early_alpha, !VK_EARLY_ALPHA_DEFAULT);
     assert_eq!(o.be_cheap_culling, !BE_CHEAP_CULLING_DEFAULT);
     assert_eq!(o.chunk_audit, ChunkAudit::Off);
+    assert_eq!(o.vk_pipeline_cache, !VK_PIPELINE_CACHE_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -279,6 +280,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_early_alpha = !start.vk_early_alpha;
     live.be_cheap_culling = !start.be_cheap_culling;
     live.chunk_audit = ChunkAudit::Full;
+    live.vk_pipeline_cache = !start.vk_pipeline_cache;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;

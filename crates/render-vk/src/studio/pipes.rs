@@ -79,7 +79,7 @@ impl Pipes {
         let cull_info = [vk::ComputePipelineCreateInfo::default()
             .stage(vk::PipelineShaderStageCreateInfo::default().stage(S::COMPUTE).module(scene_module).name(c"cs_cull"))
             .layout(scene_layout)];
-        let cull = unsafe { d.raw().create_compute_pipelines(vk::PipelineCache::null(), &cull_info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
+        let cull = unsafe { d.raw().create_compute_pipelines(device.pipeline_cache(), &cull_info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
 
         let pb = |layout: vk::PipelineLayout, module: vk::ShaderModule, vs: &'static std::ffi::CStr, fs: &'static std::ffi::CStr| PipeBuilder {
             device: d,

@@ -60,6 +60,14 @@ pub struct Device {
     max_anisotropy: f32,
     /// What was retired while frames that may still use it were in flight ([`Device::retire`]).
     grave: Mutex<Grave>,
+    /// PIPELINE-CACHE: the one `VkPipelineCache` every pipeline of the renderer is made with (loaded from the cache file at start; null when
+    /// the driver refused to make one).
+    pipeline_cache: vk::PipelineCache,
+    cache_ident: crate::pipeline_cache::Ident,
+    /// The size of the blob last written (a save of the same size is skipped), and the start time (the warm-up save comes one minute in).
+    cache_saved_len: std::sync::atomic::AtomicUsize,
+    cache_warm_saved: std::sync::atomic::AtomicBool,
+    born: std::time::Instant,
 }
 
 type DeadFn = Box<dyn FnOnce(&Device) + Send>;
@@ -365,6 +373,7 @@ impl Device {
                 return Err(VkError::Alloc(e.to_string()));
             }
         };
+        let (pipeline_cache, cache_ident) = make_pipeline_cache(&instance, &raw);
         Ok(Arc::new(Device {
             khr_dynamic_rendering: use_khr.then(|| ash::khr::dynamic_rendering::Device::new(instance.raw(), &raw)),
             eds1_ext: use_eds1_ext.then(|| ash::ext::extended_dynamic_state::Device::new(instance.raw(), &raw)),
@@ -384,7 +393,56 @@ impl Device {
             bindless,
             max_anisotropy,
             grave: Mutex::new(Grave::default()),
+            pipeline_cache,
+            cache_ident,
+            cache_saved_len: std::sync::atomic::AtomicUsize::new(0),
+            cache_warm_saved: std::sync::atomic::AtomicBool::new(false),
+            born: std::time::Instant::now(),
         }))
+    }
+
+    /// The pipeline cache to pass to every `vkCreate*Pipelines` (PIPELINE-CACHE).
+    pub fn pipeline_cache(&self) -> vk::PipelineCache {
+        self.pipeline_cache
+    }
+
+    /// Writes the pipeline cache to its file (`vk_pipeline_cache` on, a cache directory set, something new since the last save); the write
+    /// goes to a helper thread unless `wait` (the shutdown, which must finish before the process ends). Returns whether a file was written
+    /// or handed to the writer.
+    pub fn save_pipeline_cache(&self, wait: bool) -> bool {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = crate::pipeline_cache::dir() else { return false };
+        if self.pipeline_cache == vk::PipelineCache::null() {
+            return false;
+        }
+        let Ok(blob) = (unsafe { self.raw.get_pipeline_cache_data(self.pipeline_cache) }) else { return false };
+        if blob.len() == self.cache_saved_len.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.cache_saved_len.store(blob.len(), Ordering::Relaxed);
+        let id = self.cache_ident;
+        let write = move || {
+            if let Err(e) = crate::pipeline_cache::save(&dir, &id, crate::pipeline_cache::build_tag(), &blob) {
+                eprintln!("[vk] pipeline cache not saved: {e}");
+            }
+        };
+        if wait {
+            write();
+        } else if std::thread::Builder::new().name("vk-pipeline-cache-save".into()).spawn(write).is_err() {
+            return false;
+        }
+        true
+    }
+
+    /// Called once a frame: one minute after the device was made the cache is saved (the lazily made pipelines of a first session are
+    /// in by then), so a crash or a kill later keeps them.
+    pub fn save_pipeline_cache_when_warm(&self) {
+        use std::sync::atomic::Ordering;
+        if self.cache_warm_saved.load(Ordering::Relaxed) || self.born.elapsed() < std::time::Duration::from_secs(60) {
+            return;
+        }
+        self.cache_warm_saved.store(true, Ordering::Relaxed);
+        self.save_pipeline_cache(false);
     }
 
     pub fn instance(&self) -> &Arc<Instance> {
@@ -691,12 +749,34 @@ impl Device {
     }
 }
 
+/// The device's pipeline cache, started from the cache file when the setting is on and the file is this card's and this build's.
+fn make_pipeline_cache(instance: &Instance, raw: &ash::Device) -> (vk::PipelineCache, crate::pipeline_cache::Ident) {
+    let props = unsafe { instance.raw().get_physical_device_properties(instance.physical_device()) };
+    let ident = crate::pipeline_cache::Ident {
+        vendor_id: props.vendor_id,
+        device_id: props.device_id,
+        driver_version: props.driver_version,
+        uuid: props.pipeline_cache_uuid,
+    };
+    let initial = crate::pipeline_cache::dir().and_then(|dir| crate::pipeline_cache::load(&dir, &ident, crate::pipeline_cache::build_tag()));
+    let make = |data: &[u8]| unsafe { raw.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(data), None) };
+    let cache = match initial {
+        Some(blob) => make(&blob).or_else(|_| make(&[])),
+        None => make(&[]),
+    };
+    (cache.unwrap_or(vk::PipelineCache::null()), ident)
+}
+
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe {
             let _ = self.raw.device_wait_idle();
         }
         self.drain_retired();
+        self.save_pipeline_cache(true);
+        if self.pipeline_cache != vk::PipelineCache::null() {
+            unsafe { self.raw.destroy_pipeline_cache(self.pipeline_cache, None) };
+        }
         if let Ok(mut a) = self.allocator.lock() {
             *a = None;
         }

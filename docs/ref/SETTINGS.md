@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 326 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 327 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -158,6 +158,7 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |
+| `vk_pipeline_cache` | Pipeline Cache | `on` | on / off | `MC_GFX_VK_PIPELINE_CACHE` | Live | Saves time | The card's compiled pipelines are kept in a file, so rain, water and menus stall less after the first run; same picture. |
 | **Vulkan Optimisations** | | | | | | | |
 | `vk_gpu_translucent` | GPU Translucent | `on` | on / off | `MC_GFX_VK_GPU_TRANSLUCENT` | Live | Saves time | The water, ice and glass pass is made by the compute shader too, in the same near-to-far order. |
 | `vk_opaque_front_to_back` | Near-to-Far Terrain | `on` | on / off | `MC_GFX_VK_OPAQUE_FRONT_TO_BACK` | Live | Saves time | The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same. |
