@@ -156,13 +156,15 @@ pub enum ArenaMode {
 }
 
 impl ArenaMode {
-    /// `MC_LOD_ARENA`, else the device-local copy path on a discrete GPU and direct writes everywhere else.
+    /// `MC_LOD_ARENA`, else the device-local copy path on a discrete GPU without resizable BAR (its host-visible window is 256 MB: the rest of a host-written
+    /// buffer is system memory) and direct writes everywhere else.
     pub fn auto(device: &Device) -> ArenaMode {
         match std::env::var("MC_LOD_ARENA").as_deref() {
             Ok("host") => ArenaMode::Host,
             Ok("device") => ArenaMode::Device,
             Ok("sysmem") => ArenaMode::Sysmem,
-            _ if device.instance().caps().device_type == "DISCRETE_GPU" => ArenaMode::Device,
+            // (a discrete GPU with resizable BAR: a host-written buffer already lives in VRAM, a copy would gain nothing: measured equal on an RTX 4060 Ti)
+            _ if device.instance().caps().device_type == "DISCRETE_GPU" && !device.instance().caps().memory.rebar => ArenaMode::Device,
             _ => ArenaMode::Host,
         }
     }
