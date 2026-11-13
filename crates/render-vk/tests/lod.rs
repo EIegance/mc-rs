@@ -1134,7 +1134,7 @@ fn fnv64(bytes: &[u8]) -> u64 {
 const PINNED: [u64; 8] = [
     0xa10f_24fc_c801_a86d,
     0x2982_7c61_5b8d_a84a,
-    0x8331_499b_ad6e_9379,
+    0x63b6_6b46_4942_96d9, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
     0xce8d_4bde_4b1a_5a7a,
     0xae2d_f8cc_84b4_3af3,
     0x9faa_6596_e524_8c53,
