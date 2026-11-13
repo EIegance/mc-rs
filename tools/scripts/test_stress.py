@@ -117,7 +117,7 @@ class Tables(unittest.TestCase):
         t = stress.compare_table("client", self.RES, base, "baseline abc")
         self.assertIn("flyover32", t)
         self.assertIn("100.0 (+100%)", t)
-        self.assertIn("4.0 (+50%)", t)
+        self.assertIn("4.00 (+50%)", t)
         self.assertIn("(percent: positive = better than baseline abc)", t)
         self.assertNotIn("%)", stress.compare_table("client", self.RES, None))
 

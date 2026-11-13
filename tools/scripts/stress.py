@@ -101,6 +101,10 @@ CLIENT = {
     "lod256": {"title": "distant terrain at its maximum distance (256), RD 16, look-around", "world": "bench", "cam": cam_bench, "view": 16,
                "gfx": {"lod": "on", "lod_distance": "256"},
                "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
+    # (the clipmap churn of LK-4: a window of level 0 moves every 16 blocks, the sections of the new ring stream in while it flies)
+    "lodfly256": {"title": "distant terrain at 256, RD 16, flight at 1 block a tick (streaming sections, the tint clipmap's windows moving)", "world": "bench", "cam": cam_bench,
+                  "view": 16, "gfx": {"lod": "on", "lod_distance": "256"},
+                  "path": {"warm": 1200, "spin": 0, "fly": 600, "tail": 0, "speed": 1.0, "flyyaw": -90, "back": 1}},
 }
 
 # (probe args, the phase whose numbers are the scenario's) a row each; one `remote.py perf` call per group
@@ -114,7 +118,7 @@ SERVER_GROUPS = {
     "farm": {"phases": ["hall"], "probe_args": "--mobs 420 --hoppers 20 --busy 600"},
 }
 
-CLIENT_METRICS = [("fps", "fps avg", True), ("low1", "1% low", True), ("main_ms", "main ms", False), ("rt_work", "rt work ms", False), ("rt_fence", "rt fence ms", False),
+CLIENT_METRICS = [("fps", "fps avg", True), ("low1", "1% low", True), ("main_ms", "main ms", False), ("main_p99", "main p99 ms", False), ("rt_work", "rt work ms", False), ("work_p99", "rt work p99 ms", False), ("rt_fence", "rt fence ms", False),
                   ("rt_swap", "rt acq+pres ms", False), ("gpu_ms", "gpu ms", False), ("lod_gpu", "lod gpu ms", False), ("lod_cpu", "lod cpu ms", False)]
 SERVER_METRICS = [("wall_ms", "tick ms", False), ("cpu_ms", "cpu ms", False), ("p99_ms", "cpu p99", False), ("minsn", "Minsn/tick", False)]
 
@@ -272,7 +276,7 @@ def compare_table(kind, results, base, base_label="base"):
     rows = [head]
     for name, r in results.items():
         b = (base or {}).get(name) or {}
-        rows.append([name] + [cell(r[k], b.get(k), hb, 2 if k in ("minsn",) else 1) if k in r else "-" for k, _, hb in metrics])
+        rows.append([name] + [cell(r[k], b.get(k), hb, 1 if k in ("fps", "low1") else 2) if k in r else "-" for k, _, hb in metrics])
     w = [max(len(r[i]) for r in rows) for i in range(len(head))]
     lines = ["  ".join(c.ljust(w[i]) for i, c in enumerate(r)) for r in rows]
     lines.insert(1, "  ".join("-" * x for x in w))

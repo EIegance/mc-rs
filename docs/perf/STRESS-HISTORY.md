@@ -11,6 +11,10 @@ the VM's load). Scenarios and recipes: the header of `tools/scripts/stress.py`. 
 
 ## Client
 
-| date | commit | machine | note | flyover32 | forest16 | mobs420 | redstone | tnt | native80 | lod256 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-13 | dbe0dc50f | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x2 (tnt/mobs shared the GPU with 1-2 other clients) | 856/227/0.8/0.8/1.1 | 1019/289/0.5/0.8/0.9 | 617/127/1.5/0.2/0.5 | 890/196/0.6/1.0/1.1 | 906/118/0.6/0.8/0.9 | - | 260/68/0.8/3.5/3.0 |
+| date | commit | machine | note | flyover32 | forest16 | mobs420 | redstone | tnt | native80 | lod256 | lodfly256 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-13 | dbe0dc50f | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x2 (tnt/mobs shared the GPU with 1-2 other clients) | 856/227/0.8/0.8/1.1 | 1019/289/0.5/0.8/0.9 | 617/127/1.5/0.2/0.5 | 890/196/0.6/1.0/1.1 | 906/118/0.6/0.8/0.9 | - | 260/68/0.8/3.5/3.0 | - |
+| 2026-11-13 | 83ca0ee4-LK4fix | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | LK-4 cost fix vs 3dbf6fea (LK-4 before) x3; round 2 shared the GPU | 844/331/0.8/0.5/0.6/0.0/1.1/0.0/0.00 | - | - | - | - | - | 833/434/0.4/0.4/0.8/0.0/1.0/0.3/0.03 | 921/397/0.4/0.3/0.7/0.0/0.9/0.4/0.03 |
+| 2026-11-13 | main-c3880a42e | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x3 (origin/main c3880a42e + LOD CPU counter only; another client shared the GPU: superseded by the next rows) | 424/236/1.0/0.7/1.6/0.0/2.2/0.0/0.00 | - | - | - | - | - | 724/366/0.4/0.3/1.0/0.0/1.2/0.5/0.03 | 963/410/0.4/0.3/0.7/0.0/0.8/0.3/0.03 |
+| 2026-11-13 | main-c3880a42e | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x3 (flyover32 alone on the GPU) | 844/314/0.8/0.5/0.6/0.0/1.1/0.0/0.00 | - | - | - | - | - | 637/239/0.4/0.3/1.2/0.0/1.4/0.6/0.03 | - |
+| 2026-11-13 | main-c3880a42e | DESKTOP-0LV7FHC / NVIDIA GeForce RTX 4060 Ti | baseline x3 (lod256: another agent's client on the GPU, 830 fps when alone) | - | - | - | - | - | - | 710/365/0.4/0.3/1.0/0.0/1.2/0.5/0.03 | - |
