@@ -1011,3 +1011,66 @@ fn device_local_arenas_draw_the_same_picture_as_host_arenas() {
     drop((host, dev, dev2, one));
     e.finish();
 }
+
+fn fnv64(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// The pictures of one fixed scene (levels 0 and 1, ground and water, eight poses from tier A to tier C) as hashes taken on the code before LG-1 (4-vertex quad strips
+/// instead of 6-vertex lists) and LG-3 (device-local arenas): neither changes a pixel, so they must stay (the VMs' software rasteriser made these numbers).
+const PINNED: [u64; 8] = [
+    0xa10f_24fc_c801_a86d,
+    0x2982_7c61_5b8d_a84a,
+    0x8331_499b_ad6e_9379,
+    0xce8d_4bde_4b1a_5a7a,
+    0xae2d_f8cc_84b4_3af3,
+    0x9faa_6596_e524_8c53,
+    0x9ee5_6e56_0cc0_6c72,
+    0x9ee9_fa3a_d9b1_8bf8,
+];
+
+fn pinned_scene_hashes(e: &Env, mode: lod::ArenaMode) -> [u64; 8] {
+    let mut r = rig_with(e, mode);
+    let lm = [0xFFFF_FFFFu32; 256];
+    for gx in 0..3 {
+        for gz in 0..2 {
+            let top = 4 + ((gx * 2 + gz) * 3) % 5;
+            upload(&r, &ground_section(SectionKey::new(0, 0, gx, 0, gz), top as usize, 8));
+        }
+    }
+    upload(&r, &ground_section(SectionKey::new(0, 1, 1, 0, 0), 3, 3));
+    let poses: [((f64, f64, f64), [f32; 3]); 8] = [
+        ((48.0, 12.0, -30.0), [0.0, -0.25, 1.0]),
+        ((16.0, 60.0, -60.0), [0.2, -0.6, 1.0]),
+        ((100.0, 90.0, -150.0), [-0.3, -0.5, 1.0]),
+        ((-30.0, 20.0, 16.0), [1.0, -0.2, 0.1]),
+        ((48.0, 6.0, 80.0), [0.1, -0.1, -1.0]),
+        ((48.0, 200.0, 16.0), [0.01, -1.0, 0.02]),
+        ((10.0, 10.0, 10.0), [1.0, 0.3, 1.0]),
+        ((200.0, 30.0, 200.0), [-1.0, -0.3, -1.0]),
+    ];
+    let mut got = [0u64; 8];
+    for (i, (cam, dir)) in poses.iter().enumerate() {
+        let p = params(*cam, *dir, &lm);
+        let (f, stats) = r.render(SKY, &p).unwrap();
+        save(&format!("pinned{i}.png"), &f);
+        assert!(stats[0].drawn > 0, "pose {i} draws sections");
+        got[i] = fnv64(&f.rgba);
+    }
+    got
+}
+
+#[test]
+fn the_pictures_of_a_fixed_scene_are_pinned_on_host_and_device_local_arenas() {
+    let Some(e) = env() else { return };
+    let host = pinned_scene_hashes(&e, lod::ArenaMode::Host);
+    assert_eq!(host, PINNED, "host arenas (actual: {host:x?})");
+    let dev = pinned_scene_hashes(&e, lod::ArenaMode::Device);
+    assert_eq!(dev, PINNED, "device-local arenas (actual: {dev:x?})");
+    e.finish();
+}
