@@ -181,7 +181,12 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     n
 }
 
-/// Reads a `Vox` compound; None for an unknown version or a broken one (the villager is then seen as new).
+/// Whether a `Vox` compound was written by a newer build (`V` above [`VERSION`]): kept raw on the villager and written back as it was, never read or rewritten.
+pub fn is_newer_version(n: &NbtCompound) -> bool {
+    gi(n, "V").is_some_and(|v| v > VERSION)
+}
+
+/// Reads a `Vox` compound; None for an unknown version or a broken one (the villager is then seen as new, unless the version is newer: see [`is_newer_version`]).
 pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     let version = gi(n, "V")?;
     if version > VERSION {

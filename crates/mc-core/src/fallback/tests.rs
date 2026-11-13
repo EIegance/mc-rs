@@ -8,7 +8,7 @@ use crate::item;
 fn every_registered_non_vanilla_block_has_a_row() {
     let mut missing = Vec::new();
     for id in (block::MAX_VANILLA_BLOCK_ID + 1)..4096 {
-        if block::by_id(id).is_some() && block_row(id).is_none() {
+        if block::registered(id).is_some() && block_row(id).is_none() {
             missing.push(id);
         }
     }
@@ -19,7 +19,7 @@ fn every_registered_non_vanilla_block_has_a_row() {
 fn every_registered_non_vanilla_item_has_a_row() {
     let mut missing = Vec::new();
     for id in 0..=32000 {
-        if item::by_id(id).is_some() && !is_vanilla_item(id) && item_row(id).is_none() {
+        if item::registered(id).is_some() && !is_vanilla_item(id) && item_row(id).is_none() {
             missing.push(id);
         }
     }
@@ -35,11 +35,11 @@ fn rows_name_registered_ids_once_and_in_order() {
         assert!(w[0].id < w[1].id, "ITEMS out of order at {}", w[1].id);
     }
     for r in &BLOCKS {
-        assert!(block::by_id(r.id).is_some(), "stale block row {} ({})", r.id, r.key);
+        assert!(block::registered(r.id).is_some(), "stale block row {} ({})", r.id, r.key);
         assert!(r.id > block::MAX_VANILLA_BLOCK_ID);
     }
     for r in &ITEMS {
-        assert!(item::by_id(r.id).is_some() && !is_vanilla_item(r.id), "stale item row {} ({})", r.id, r.key);
+        assert!(item::registered(r.id).is_some() && !is_vanilla_item(r.id), "stale item row {} ({})", r.id, r.key);
     }
 }
 
@@ -47,7 +47,7 @@ fn rows_name_registered_ids_once_and_in_order() {
 fn stand_ins_are_vanilla() {
     for r in &BLOCKS {
         assert!((1..=block::MAX_VANILLA_BLOCK_ID).contains(&r.to), "{}: stand-in {} is not a vanilla block", r.key, r.to);
-        assert!(block::by_id(r.to).is_some());
+        assert!(block::registered(r.to).is_some());
         assert!(r.since > VANILLA_LEVEL);
     }
     for r in &ITEMS {

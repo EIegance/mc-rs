@@ -573,6 +573,11 @@ impl Chunk {
                 b.removed = false;
             }
             self.block_entities.insert(key, be);
+        } else if id != 0 && crate::fallback::is_placeholder_block(id) {
+            // F2: a block entity of a block this build lacks (a newer build's barrel holding a `Chest`): kept, not dropped with its contents; written back as it was
+            let mut be = be;
+            self.forget_kept_block_entity(x, y, z);
+            self.kept_block_entities.push(KeptBlockEntity { x, y, z, nbt: be.write_nbt(x, y, z) });
         }
         Ok(())
     }

@@ -229,7 +229,7 @@ fn block_alias(block: i32) -> Option<i32> {
 
 /// The item whose icon and name a Blocks row shows: its alias, else the block's own item.
 pub fn block_icon(block: i32) -> Option<i32> {
-    block_alias(block).or_else(|| mc_core::item::by_id(block).map(|_| block))
+    block_alias(block).or_else(|| mc_core::item::registered(block).map(|_| block))
 }
 
 /// The items and blocks with a count above zero in any column. Plain: vanilla's Blocks list (the mined list) and Items list (the used list)
@@ -247,11 +247,11 @@ pub fn item_rows(stats: &PlayerStats, name_of: &dyn Fn(i32) -> String, tab: Tab,
         return ids.into_iter().filter_map(|item| build(item, item, None)).collect();
     }
     if tab == Tab::Blocks {
-        return (1..256).filter(|&b| mc_core::block::by_id(b).is_some()).filter_map(|b| build(b, block_icon(b)?, Some(b))).collect();
+        return (1..256).filter(|&b| mc_core::block::registered(b).is_some()).filter_map(|b| build(b, block_icon(b)?, Some(b))).collect();
     }
     // (an item that stands for a block: its counts are the Blocks tab's)
     let standing: Vec<i32> = (1..256).filter_map(block_alias).collect();
-    (256..bs::KIND).filter(|&i| mc_core::item::by_id(i).is_some() && !standing.contains(&i)).filter_map(|i| build(i, i, None)).collect()
+    (256..bs::KIND).filter(|&i| mc_core::item::registered(i).is_some() && !standing.contains(&i)).filter_map(|i| build(i, i, None)).collect()
 }
 
 /// One row of the Mobs table.

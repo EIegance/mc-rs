@@ -23,6 +23,8 @@ use std::sync::{OnceLock, RwLock};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unknown_ids_tests;
 
 // ---------------------------------------------------------------------------------------------------------------- levels
 
@@ -246,12 +248,12 @@ pub fn is_vanilla_item(id: i32) -> bool {
 
 /// A block id above vanilla that this build does not register (F2 gives it [`UNKNOWN_BLOCK`] behaviour).
 pub fn is_placeholder_block(id: i32) -> bool {
-    (crate::block::MAX_VANILLA_BLOCK_ID + 1..4096).contains(&id) && crate::block::by_id(id).is_none()
+    (crate::block::MAX_VANILLA_BLOCK_ID + 1..4096).contains(&id) && crate::block::registered(id).is_none()
 }
 
 /// An item id outside vanilla that this build does not register: 174..=255 and 2300.. (the vanilla gaps 422..2255 and 2268..2299 stay unregistered).
 pub fn is_placeholder_item(id: i32) -> bool {
-    ((174..=255).contains(&id) || (2300..=32000).contains(&id)) && crate::item::by_id(id).is_none()
+    ((174..=255).contains(&id) || (2300..=32000).contains(&id)) && crate::item::registered(id).is_none()
 }
 
 /// What a client of `level` is sent for a block `(id, meta)`: the stand-in when a row (built-in, else the world's) applies, bedrock for a placeholder id of a client below
@@ -425,6 +427,16 @@ pub fn unknown_block_for(id: i32) -> Option<&'static BlockProps> {
 /// [`UNKNOWN_ITEM`] with the real id.
 pub fn unknown_item_for(id: i32) -> ItemProps {
     ItemProps { id, ..UNKNOWN_ITEM }
+}
+
+/// [`UNKNOWN_ITEM`] with the real id, as a reference (`item::by_id`): `Some` only for a placeholder id ([`is_placeholder_item`]'s ranges, 174..=255 and 2300..=32000).
+pub fn unknown_item_ref(id: i32) -> Option<&'static ItemProps> {
+    static TABLE: OnceLock<Vec<ItemProps>> = OnceLock::new();
+    if !((174..=255).contains(&id) || (2300..=32000).contains(&id)) {
+        return None;
+    }
+    let t = TABLE.get_or_init(|| (174..=32000).map(unknown_item_for).collect());
+    t.get((id - 174) as usize)
 }
 
 /// The name an unknown item shows.

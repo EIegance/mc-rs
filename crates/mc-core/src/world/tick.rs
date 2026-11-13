@@ -779,7 +779,16 @@ impl World {
             if self.is_area_loaded_box(t.x, t.y, t.z, t.x, t.y, t.z) {
                 let id = self.get_block(t.x, t.y, t.z);
                 if id > 0 && blocks_equal(id, t.block) {
-                    self.tick_block(id, t.x, t.y, t.z, None);
+                    if id > block::MAX_VANILLA_BLOCK_ID && crate::fallback::is_placeholder_block(id) {
+                        // F2: a pending tick of a block this build lacks is never fired: it waits (at least one tick) and is saved back with the chunk
+                        let mut keep = t;
+                        keep.time = keep.time.max(self.time + 1);
+                        let tid = self.next_tick_id;
+                        self.next_tick_id += 1;
+                        self.insert_tick(keep, tid);
+                    } else {
+                        self.tick_block(id, t.x, t.y, t.z, None);
+                    }
                 }
             } else {
                 self.schedule_tick(t.x, t.y, t.z, t.block, 0, 0);
