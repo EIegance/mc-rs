@@ -352,7 +352,7 @@ pub fn display_name(id: i32, meta: i32) -> String {
     // (the backports' block items, `bp_ext::blocks`)
     // (CUSTOM-ART's blocks and items, `custom_art`)
     let Ok(k) = NAMES.binary_search_by_key(&id, |e| e.0) else {
-        return crate::bp_ext::blocks::display_name_meta(id, meta).or_else(|| crate::custom_art::display_name(id)).map_or_else(|| format!("item.{id}.name"), str::to_string);
+        return crate::bp_ext::blocks::display_name_meta(id, meta).or_else(|| crate::custom_art::display_name(id)).or_else(|| crate::sonar::display_name(id)).map_or_else(|| format!("item.{id}.name"), str::to_string);
     };
     match &NAMES[k].1 {
         Names::One(s) => (*s).to_string(),

@@ -35,7 +35,7 @@ pub fn by_id(id: i32) -> Option<&'static ItemProps> {
         Ok(i) => Some(&ITEMS[i]),
         // (the backports' block items, 200..=231, in `bp_ext::blocks`)
         // (CUSTOM-ART's blocks and items, `custom_art`)
-        Err(_) => crate::bp_ext::blocks::item_props(id).or_else(|| crate::custom_art::item_props(id)),
+        Err(_) => crate::bp_ext::blocks::item_props(id).or_else(|| crate::custom_art::item_props(id)).or_else(|| crate::sonar::item_props(id)),
     }
 }
 

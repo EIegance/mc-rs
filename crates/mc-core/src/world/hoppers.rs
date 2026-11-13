@@ -49,6 +49,8 @@ enum Kind {
     Hopper,
     Brewing,
     Beacon,
+    /// SPAWN-SONAR: the Sonar's one fuel slot (redstone dust only, any side).
+    Sonar,
     /// `bp_jukebox_automation`: a jukebox's one slot (the record).
     Jukebox,
 }
@@ -93,6 +95,7 @@ impl World {
                 Some(BlockEntity::EnderChest(_)) => 6,
                 Some(BlockEntity::Beacon { .. }) => 7,
                 Some(BlockEntity::MobSpawner(_)) => 8,
+                Some(BlockEntity::Sonar(_)) => 9,
                 _ => 0,
             };
             match kind {
@@ -106,6 +109,7 @@ impl World {
                 6 => self.ender_chest_tick(x, y, z),
                 7 => self.beacon_tick(x, y, z),
                 8 => self.mob_spawner_tick(x, y, z),
+                9 => self.sonar_tick(x, y, z),
                 _ => {}
             }
         }
@@ -193,6 +197,7 @@ impl World {
             Some(BlockEntity::Hopper(_)) => Kind::Hopper,
             Some(BlockEntity::BrewingStand(_)) => Kind::Brewing,
             Some(BlockEntity::Beacon { .. }) => Kind::Beacon,
+            Some(BlockEntity::Sonar(_)) => Kind::Sonar,
             Some(BlockEntity::RecordPlayer(_)) => Kind::Jukebox,
             other => panic!("not an inventory: {other:?}"),
         }
@@ -219,7 +224,7 @@ impl World {
 
     /// `getSize()` of one container.
     fn slot_count(&mut self, p: (i32, i32, i32)) -> usize {
-        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. }) | Some(BlockEntity::RecordPlayer(_))) {
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. }) | Some(BlockEntity::RecordPlayer(_)) | Some(BlockEntity::Sonar(_))) {
             return 1;
         }
         self.slots_mut(p).len()
@@ -231,6 +236,13 @@ impl World {
             assert!(s == 0, "a beacon has one slot");
             return match self.get_block_entity(p.0, p.1, p.2) {
                 Some(BlockEntity::Beacon { inventory, .. }) => inventory,
+                _ => unreachable!("checked above"),
+            };
+        }
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Sonar(_))) {
+            assert!(s == 0, "a sonar has one slot");
+            return match self.get_block_entity(p.0, p.1, p.2) {
+                Some(BlockEntity::Sonar(so)) => &mut so.fuel,
                 _ => unreachable!("checked above"),
             };
         }
@@ -385,6 +397,10 @@ impl World {
             // BrewingStandBlockEntity.isItemAllowed
             return if slot == 3 { crate::potion::is_potion_ingredient(item.id) } else { item.id == 373 || item.id == 374 };
         }
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Sonar {
+            // SPAWN-SONAR: redstone dust only, while the switch is on, up to a full stack
+            return crate::sonar::active() && item.id == crate::sonar::REDSTONE && self.inv_get(inv, 0).is_none_or(|s| s.size < crate::sonar::FUEL_MAX);
+        }
         if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Beacon {
             // BeaconBlockEntity.isItemAllowed: emerald, diamond, gold ingot, iron ingot
             return matches!(item.id, 388 | 264 | 266 | 265);
@@ -408,6 +424,10 @@ impl World {
 
     /// `HopperBlockEntity.canPullItem`: from a furnace's bottom, the fuel slot only gives up empty buckets.
     fn can_pull(&mut self, inv: &Inv, item: &ItemStack, slot: usize, face: i32) -> bool {
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Sonar {
+            // SPAWN-SONAR: the fuel stays in (a hopper under a sonar does not empty it)
+            return false;
+        }
         if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Jukebox {
             // `bp_jukebox_automation` (modern `canTakeItem`): not while its song is running
             let (x, y, z) = inv[0];
@@ -502,7 +522,7 @@ impl World {
         let kind = match self.get_block_entity(bx, by, bz) {
             Some(BlockEntity::Chest(_)) => 1,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) | Some(BlockEntity::Furnace(_)) | Some(BlockEntity::Hopper(_)) => 2,
-            Some(BlockEntity::BrewingStand(_)) | Some(BlockEntity::Beacon { .. }) => 2,
+            Some(BlockEntity::BrewingStand(_)) | Some(BlockEntity::Beacon { .. }) | Some(BlockEntity::Sonar(_)) => 2,
             // `bp_jukebox_automation`: the jukebox is an inventory of one slot
             Some(BlockEntity::RecordPlayer(_)) if jukebox_auto => 2,
             _ => 0,

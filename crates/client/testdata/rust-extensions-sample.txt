@@ -50,6 +50,7 @@ modern_commands=off
 world_gen=on
 content_packs=off
 ca_enabled=off
+sonar_block=off
 snow_golem_damage=5
 enderman_griefing=off
 monster_spawn_max_light=9

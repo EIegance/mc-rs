@@ -9,6 +9,7 @@ use crate::block_render_table::{self as table, BlockRender};
 use crate::item_gui_table::{BlockGui, Entry, ItemGui};
 use mc_core::custom_art::{BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_LATHE, EASEL};
 use mc_core::custom_art::tag::{DiscLook, DiscTag};
+use mc_core::sonar::SONAR;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -32,14 +33,25 @@ fn writer_row() -> (i32, BlockRender) {
     (DISC_LATHE, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
 }
 
+/// SPAWN-SONAR's block (placeholder look): a note block's sides with an iron block's top.
+fn sonar_row() -> (i32, BlockRender) {
+    let base = table::by_id(25).expect("the note block's row");
+    let iron = table::by_id(42).expect("the iron block's row");
+    let mut sprites = base.sprites;
+    for faces in sprites.iter_mut() {
+        faces[1] = iron.sprites[0][0];
+    }
+    (SONAR, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: base.shape, sprites })
+}
+
 fn rows() -> &'static [(i32, BlockRender)] {
     static R: OnceLock<Vec<(i32, BlockRender)>> = OnceLock::new();
-    R.get_or_init(|| vec![easel_row(), writer_row()])
+    R.get_or_init(|| vec![easel_row(), writer_row(), sonar_row()])
 }
 
 /// The render row of an art block id (`None` for any other id).
 pub fn render(id: i32) -> Option<&'static BlockRender> {
-    if !mc_core::custom_art::is_block(id) {
+    if !mc_core::custom_art::is_block(id) && !mc_core::sonar::is_block(id) {
         return None;
     }
     rows().iter().find(|r| r.0 == id).map(|r| &r.1)
@@ -89,6 +101,7 @@ macro_rules! flat_item {
 
 static EASEL_GUI: ItemGui = block_item!(EASEL, "vox_easel_top", "tile.ca.easel.name");
 static LATHE_GUI: ItemGui = block_item!(DISC_LATHE, "vox_lathe_top", "tile.ca.discLathe.name");
+static SONAR_GUI: ItemGui = block_item!(SONAR, "noteblock", "tile.ca.sonar.name");
 static PAINTING_GUI: ItemGui = flat_item!(CUSTOM_PAINTING, "painting", 0xb0d8ffu32, 15, 64, "item.ca.customPainting.name");
 static BLANK_GUI: ItemGui = flat_item!(BLANK_DISC, "record_13", 0x606060u32, 15, 64, "item.ca.blankDisc.name");
 
@@ -134,6 +147,15 @@ static EASEL_BLOCK_GUI: BlockGui = BlockGui {
     sprites_meta: [Some("vox_easel_bottom"), Some("vox_easel_top"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side")],
     sprites: [Some("vox_easel_bottom"), Some("vox_easel_top"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side"), Some("vox_easel_side")],
 };
+static SONAR_BLOCK_GUI: BlockGui = BlockGui {
+    id: SONAR,
+    meta: 0,
+    render_type: 0,
+    color: 0xffffffu32 as i32,
+    bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    sprites_meta: [Some("noteblock"), Some("iron_block"), Some("noteblock"), Some("noteblock"), Some("noteblock"), Some("noteblock")],
+    sprites: [Some("noteblock"), Some("iron_block"), Some("noteblock"), Some("noteblock"), Some("noteblock"), Some("noteblock")],
+};
 static LATHE_BLOCK_GUI: BlockGui = BlockGui {
     id: DISC_LATHE,
     meta: 0,
@@ -149,6 +171,7 @@ pub fn item_gui(id: i32) -> Option<&'static ItemGui> {
     match id {
         EASEL => Some(&EASEL_GUI),
         DISC_LATHE => Some(&LATHE_GUI),
+        SONAR => Some(&SONAR_GUI),
         CUSTOM_PAINTING => Some(&PAINTING_GUI),
         BLANK_DISC => Some(&BLANK_GUI),
         CUSTOM_DISC => Some(disc_gui_for(DiscLook::default())),
@@ -161,6 +184,7 @@ pub fn block_gui(id: i32) -> Option<&'static BlockGui> {
     match id {
         EASEL => Some(&EASEL_BLOCK_GUI),
         DISC_LATHE => Some(&LATHE_BLOCK_GUI),
+        SONAR => Some(&SONAR_BLOCK_GUI),
         _ => None,
     }
 }
@@ -170,6 +194,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
     match key {
         "tile.ca.easel.name" => Some("Easel"),
         "tile.ca.discLathe.name" => Some("Disc Lathe"),
+        "tile.ca.sonar.name" => Some("Sonar"),
         "item.ca.customPainting.name" => Some("Custom Painting"),
         "item.ca.blankDisc.name" => Some("Blank Disc"),
         "item.ca.customDisc.name" => Some("Custom Disc"),
@@ -181,7 +206,10 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 
 /// Where the creative inventory lists an art id: `(tab, after this entry, id)`. Tab 1 is Decorations, 4 Misc and 5 the search (`item_gui_table::TABS`): the
 /// Easel follows the crafting table, the Disc Lathe the jukebox, the Blank Disc the last record.
-const CREATIVE: [(i32, Entry, i32); 6] = [
+const CREATIVE: [(i32, Entry, i32); 8] = [
+    // SPAWN-SONAR: after the note block in Redstone and in the search
+    (2, (25, 0, None), SONAR),
+    (5, (25, 0, None), SONAR),
     (1, (58, 0, None), EASEL),
     (5, (58, 0, None), EASEL),
     (1, (84, 0, None), DISC_LATHE),
@@ -193,7 +221,7 @@ const CREATIVE: [(i32, Entry, i32); 6] = [
 /// The creative list of `tab` with the art content while `ca_enabled` is on, each after its vanilla sibling (appended when the sibling is not there).
 pub fn creative_after(tab: i32, list: &mut Vec<Entry>) {
     for (t, after, id) in CREATIVE {
-        if t != tab || !mc_core::custom_art::in_creative(id) {
+        if t != tab || !(mc_core::custom_art::in_creative(id) || mc_core::sonar::in_creative(id)) {
             continue;
         }
         let at = list.iter().position(|e| *e == after).map_or(list.len(), |i| i + 1);

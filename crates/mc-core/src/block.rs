@@ -109,7 +109,7 @@ pub fn by_id(id: i32) -> Option<&'static BlockProps> {
     // (ids 256..4095 are never registered; the backports' own blocks, 200..=231, are in `bp_ext::blocks`, asked only for an id this table lacks)
     let k = *INDEX.get(id as usize)?;
     // (CUSTOM-ART's blocks, 232..=239, are in `custom_art`: asked after the backports', only for an id this table lacks)
-    if k < 0 { crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)) } else { Some(&BLOCKS[k as usize]) }
+    if k < 0 { crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)).or_else(|| crate::sonar::block_props(id)) } else { Some(&BLOCKS[k as usize]) }
 }
 
 /// All registered blocks in id order.
@@ -158,6 +158,11 @@ macro_rules! id_bits {
             }
             i += 1;
         }
+        // (SPAWN-SONAR's block, `sonar`: always answered, whatever the switch)
+        if crate::sonar::ROWS[0].$field {
+            let id = crate::sonar::ROWS[0].id as usize;
+            m[id >> 6] |= 1u64 << (id & 63);
+        }
         m
     }};
 }
@@ -192,6 +197,9 @@ macro_rules! id_bytes {
             t[crate::custom_art::ROWS[i].id as usize] = v as u8;
             i += 1;
         }
+        let v = crate::sonar::ROWS[0].$field;
+        assert!(v >= 0 && v <= 255);
+        t[crate::sonar::ROWS[0].id as usize] = v as u8;
         t
     }};
 }

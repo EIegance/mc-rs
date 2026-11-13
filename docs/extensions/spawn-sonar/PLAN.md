@@ -196,3 +196,18 @@ Tests (feature lane: the feature's own tests, `preland.py --quick`; no oracle):
    for pigmen / ghasts, the fortress lists).
 7. **Sound**: (a) a vanilla sound for now (`note.pling` at a low pitch), the user's own sound file later (recommended); (b) silent.
 8. **What a ping shows**: (a) only underground cells, sky light 0 (recommended: the cave finder); (b) also the dark surface at night.
+
+## 10. User decisions 2026-11-11 (override sections 1-9 where they differ; SN-1 and SN-2 built on them)
+
+- **Form**: the craftable block (1a). **Computed by the server** with the spawner's own rules (2a). **Recipe**: `I N I / R Q R / I R I` (4 iron, 3 redstone, note block,
+  nether quartz; 4a). **Sound**: a low-pitched `note.pling` (7a). **Overworld and the Deep only** (6a). **Only underground dark pockets**, sky light 0 (8a).
+  **OpenGL**: graphics features are Vulkan only, so the OpenGL client may draw nothing (3b).
+- **No cooldown; redstone dust is the fuel** (replaces the 20 s cooldown and the `sonar_cooldown` setting). The block has a fuel slot (block entity "Sonar"): a right-click
+  with dust in hand loads the stack (up to 64), a hopper fills it like a furnace (dust only, any side; a hopper below does not take it out). A ping needs a burning dust:
+  one dust burns `BURN_TICKS` = 600 ticks (30 s); while it burns the sonar pings again every `REPING_TICKS` = 160 ticks (8 s = the show time) and every right-click or
+  redstone edge pings at once, free. With nothing burning, a ping takes the next dust, or is a dull click without one. A sonar that is **powered** takes the next dust
+  when one is used up (a hopper-fed powered sonar projects for good). The rates are constants in `mc_core::sonar`; the user can retune them.
+- Settings: `sonar_block` (World Rules, server property `sonar-block`, default on, single-player switch through `.integrated`). `sonar_cooldown` is dropped; the radius stays 128 (a constant);
+  `sonar_show` belongs to SN-3 (the client).
+- Not in SN-1/SN-2: the client state, the Vulkan pass and the ring (SN-3). A multiplayer client does not learn the server's switch yet, so its creative list does not
+  offer the Sonar (survival crafting works: the server sends the result).

@@ -173,6 +173,8 @@ fn main() {
     mc_core::illum::set_active(s.illumination_enchant);
     // the extension `ca-enabled` (CUSTOM-ART): the Easel and the Disc Lathe (recipes) are offered in this process
     mc_core::custom_art::set_active(s.ca_enabled);
+    // the extension `sonar-block` (SPAWN-SONAR): the Sonar block and its ping
+    mc_core::sonar::set_active(s.sonar);
     mc_server::art_net::set_config(s.art.clone());
     // the extension `breakable-bedrock` (BEDROCK-TNT): its parameter file sits next to server.properties, read only when the switch is on
     let breakable_bedrock = s.breakable_bedrock.then(|| {

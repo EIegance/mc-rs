@@ -513,5 +513,9 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
     if let Some(r) = crate::custom_art::craft(&g) {
         return Some(r);
     }
+    // (SPAWN-SONAR: the Sonar while `sonar` is on)
+    if let Some(r) = crate::sonar::craft(&g) {
+        return Some(r);
+    }
     crate::bp_ext::recipes::dye_wool(backports, items)
 }

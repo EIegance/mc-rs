@@ -837,6 +837,8 @@ impl World {
                     crate::block_entity::BlockEntity::BrewingStand(_) => {}
                     // furnaces tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::Furnace(_) => {}
+                    // sonars tick for real (tick_be_list)
+                    crate::block_entity::BlockEntity::Sonar(_) => {}
                     // nothing happens when these tick (the ones with animation need a player nearby)
                     _ => {}
                 }
@@ -1928,7 +1930,7 @@ impl World {
             // stained glass (`bp_ext::blocks`): a full cube like glass; the observer (203) too
             151 | 205 | 200 | 201 | 203 => Some(table(&props.shape)),
             // CUSTOM-ART's Easel and Disc Lathe: full cubes
-            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => Some(table(&props.shape)),
+            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE | crate::sonar::SONAR => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             // a block of ours without an arm above: its bounds when it is a cube, else nothing to collide with
             other if block::is_extension_block(other) => if props.is_cube { Some(table(&props.shape)) } else { None },
