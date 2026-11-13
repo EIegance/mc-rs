@@ -724,6 +724,9 @@ fn run() {
                             _ => mc_core::entity::MobKind::Zombie,
                         };
                         let mut m = w.new_animal(kind, x, by as f64, z);
+                        if open_pen {
+                            m.living.persistent = true; // (a client's world must not despawn them: the player is far from the pen at the first ticks)
+                        }
                         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, by as f64, z, 0.0, 0.0);
                         let _ = w.add_entity(Entity::PathMob(m));
                     }
