@@ -33,6 +33,7 @@ import hashlib
 import json
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -87,6 +88,53 @@ def pgo_note(path):
         return json.loads(p.read_text())
     except (OSError, ValueError):
         return {}
+
+
+PGO_STALE_COMMITS = 200  # warn when the profile was recorded this many commits before the commit being built
+RUSTC_KEYS = ("release:", "commit-hash:", "LLVM version:")  # the lines of `rustc -vV` that decide whether a profile's format is readable
+
+
+def rustc_key(text):
+    """The part of a `rustc -vV` text that matters for a profile (release, commit hash, LLVM version), or None when `text` has none of it."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip().startswith(RUSTC_KEYS)]
+    return "\n".join(lines) or None
+
+
+def vm_rustc(vm):
+    """`rustc -vV` of the VM's toolchain (what the cross build uses), or None when the VM does not answer."""
+    try:
+        rc, out, _ = remote.ssh(vm, "cd ~/mc-rs && . tools/env.sh >/dev/null 2>&1; rustc -vV", check=False)
+    except (SystemExit, OSError):
+        return None
+    return out.decode(errors="replace") if rc == 0 else None
+
+
+def commits_since(commit, sha):
+    """How many commits `sha` is ahead of `commit` (the profile's), or None when the history does not tell."""
+    if not commit:
+        return None
+    try:
+        return int(remote.git("rev-list", "--count", f"{commit}..{sha}"))
+    except (SystemExit, ValueError, OSError, subprocess.CalledProcessError):
+        return None
+
+
+def pgo_check(note, vm_rustc_text, behind):
+    """(use the profile?, warnings): a profile recorded with another rustc than the VM's is not used (the build would fail on the newer profdata
+    format, or ignore it); a profile without a rustc record or an unreachable VM toolchain is used with a warning; an old profile only warns."""
+    warns = []
+    rec, now = rustc_key(note.get("rustc")), rustc_key(vm_rustc_text)
+    if rec and now and rec != now:
+        warns.append("the profile was merged with another rustc than the VM's (" + rec.replace("\n", ", ") + " vs " + now.replace("\n", ", ")
+                     + "): building WITHOUT PGO; collect again (pgo_collect.py merge on this VM)")
+        return False, warns
+    if not rec:
+        warns.append("the profile has no rustc record (merged before it was kept): its format is not checked")
+    elif not now:
+        warns.append("the VM's rustc could not be read: the profile's format is not checked")
+    if behind is not None and behind > PGO_STALE_COMMITS:
+        warns.append(f"the profile is {behind} commits older than this build (more than {PGO_STALE_COMMITS}): code since then runs without profile; collect again")
+    return True, warns
 
 
 def cargo_args(profile, packages=PACKAGES):
@@ -219,6 +267,7 @@ def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icon
     profile = "release" if fast else "dist"
     env_extra = dict(env_extra or {})
     extra_info = {}
+    auto_pgo = pgo == "auto" and not (fast or pgo_gen or "RUSTFLAGS" in env_extra)
     if pgo == "auto":
         pgo = None if (fast or pgo_gen or "RUSTFLAGS" in env_extra) else pgo_default()
     if pgo_gen:
@@ -243,12 +292,20 @@ def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icon
     t0 = time.time()
     remote.sync(vm, [sha])
     have_icons = push_icons(vm) if icons else False
+    if pgo is None and auto_pgo:
+        print("[cross] WARNING: no PGO profile (vendor-private/pgo/mc.profdata): building without PGO", flush=True)
     if pgo:
         pgo = Path(pgo)
         if not pgo.is_file():
             raise SystemExit(f"[cross] no profile data at {pgo}: tools/scripts/pgo_collect.py (or --no-pgo)")
-        digest = sha256(pgo)[:16]
         note = pgo_note(pgo)
+        use, warns = pgo_check(note, vm_rustc(vm), commits_since(note.get("commit"), sha))
+        for w in warns:
+            print(f"[cross] WARNING: {w}", flush=True)
+        if not use:
+            pgo = None
+    if pgo:
+        digest = sha256(pgo)[:16]
         remote.ssh(vm, "mkdir -p " + PGO_VM_DIR)
         remote.scp_to(vm, pgo, f"mcwt/pgo/{digest}.profdata")
         env_extra["RUSTFLAGS"] = (env_extra.get("RUSTFLAGS", "") + " " + PGO_USE_FLAGS.format(path=f"{PGO_VM_DIR}/{digest}.profdata")).strip()

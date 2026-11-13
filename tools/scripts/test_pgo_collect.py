@@ -25,6 +25,39 @@ class PgoTests(unittest.TestCase):
             Path(str(p) + ".json").write_text(json.dumps({"commit": "abc"}))
             self.assertEqual(cross_build.pgo_note(p)["commit"], "abc")
 
+    RUSTC_A = "rustc 1.90.0" + chr(10) + "commit-hash: aaa" + chr(10) + "host: x86_64-unknown-linux-gnu" + chr(10) + "release: 1.90.0" + chr(10) + "LLVM version: 20.1.0" + chr(10)
+    RUSTC_B = RUSTC_A.replace("20.1.0", "21.1.0").replace("aaa", "bbb")
+
+    def test_rustc_key_keeps_release_hash_and_llvm(self):
+        self.assertEqual(cross_build.rustc_key(self.RUSTC_A), "commit-hash: aaa" + chr(10) + "release: 1.90.0" + chr(10) + "LLVM version: 20.1.0")
+        self.assertIsNone(cross_build.rustc_key(None))
+        self.assertIsNone(cross_build.rustc_key("garbage"))
+
+    def test_other_rustc_builds_without_pgo(self):
+        use, warns = cross_build.pgo_check({"rustc": self.RUSTC_A}, self.RUSTC_B, 5)
+        self.assertFalse(use)
+        self.assertTrue(any("WITHOUT PGO" in w for w in warns))
+
+    def test_same_rustc_uses_the_profile_quietly(self):
+        self.assertEqual(cross_build.pgo_check({"rustc": self.RUSTC_A}, self.RUSTC_A, 5), (True, []))
+        self.assertEqual(cross_build.pgo_check({"rustc": self.RUSTC_A}, self.RUSTC_A, None), (True, []))
+
+    def test_unknown_rustc_uses_the_profile_with_a_warning(self):
+        use, warns = cross_build.pgo_check({}, self.RUSTC_A, 0)  # an old sidecar without a record
+        self.assertTrue(use and len(warns) == 1)
+        use, warns = cross_build.pgo_check({"rustc": self.RUSTC_A}, None, 0)  # the VM did not answer
+        self.assertTrue(use and len(warns) == 1)
+
+    def test_an_old_profile_warns_past_the_threshold(self):
+        n = cross_build.PGO_STALE_COMMITS
+        self.assertEqual(cross_build.pgo_check({"rustc": self.RUSTC_A}, self.RUSTC_A, n), (True, []))
+        use, warns = cross_build.pgo_check({"rustc": self.RUSTC_A}, self.RUSTC_A, n + 1)
+        self.assertTrue(use and any("commits older" in w for w in warns))
+
+    def test_commits_since_without_a_commit_is_none(self):
+        self.assertIsNone(cross_build.commits_since(None, "HEAD"))
+        self.assertIsNone(cross_build.commits_since("0" * 40, "HEAD"))
+
     def test_final_tick_line_is_parsed(self):
         with tempfile.TemporaryDirectory() as d:
             files = Path(d) / "files"

@@ -225,7 +225,11 @@ def merge(a):
     if not remote.scp_from(vm, f"{d}/mc.profdata", dest / cross_build.PGO_NAME):
         raise SystemExit("[pgo] could not fetch mc.profdata")
     commit = a.commit or remote.git("rev-parse", "HEAD")
-    (dest / (cross_build.PGO_NAME + ".json")).write_text(json.dumps({"commit": commit, "recorded": time.strftime("%Y-%m-%d %H:%M:%S"),
+    # the compiler that merged it: cross_build.pgo_check compares it with the VM's before every build that uses the profile
+    rustc = cross_build.vm_rustc(vm)
+    if not cross_build.rustc_key(rustc):
+        log("WARNING: could not read `rustc -vV` on the VM; the profile is stored without a rustc record")
+    (dest / (cross_build.PGO_NAME + ".json")).write_text(json.dumps({"commit": commit, "rustc": rustc, "recorded": time.strftime("%Y-%m-%d %H:%M:%S"),
                                                                        "raw": {f.name: f.stat().st_size for f in files},
                                                                        "scenes": json.loads((raw / "scenes.json").read_text()) if (raw / "scenes.json").exists() else None}, indent=1) + "\n")
     log(f"profile -> {dest / cross_build.PGO_NAME} ({(dest / cross_build.PGO_NAME).stat().st_size / 1e6:.1f} MB)")
