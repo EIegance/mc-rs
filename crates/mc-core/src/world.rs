@@ -948,6 +948,10 @@ pub struct World {
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
+    /// What `Entities.createSilently` took at the moment a queued transfer's entity touched the portal (`Entity.changeDimension` makes its copy
+    /// right there, not when the server carries the entity over): by the entity's world id, the Random seed, the network id and the
+    /// `Math.random()` state the copy is constructed with (see [`World::push_transfer`]).
+    pub portal_copies: HashMap<u64, (i64, i32, JavaRandom)>,
     /// A piston's moving block is moving entities (`MovingBlockEntity.moveEntities`): an entity that touches an end portal block then is only
     /// moved on in the destination, its own tick is not run there (`EntityBase::move_only_tail`).
     pub piston_moving_entity: bool,
@@ -1351,6 +1355,7 @@ impl World {
             explosion_depth: 0,
             carts_in_flight: Vec::new(),
             pending_transfers: Vec::new(),
+            portal_copies: HashMap::new(),
             piston_moving_entity: false,
             portal_resume: false,
             end_portal_snapshot: None,
@@ -1711,26 +1716,21 @@ impl World {
     pub fn insert_chunk(&mut self, mut chunk: Chunk) {
         chunk.adopt_bounds(self.bounds);
         self.backfill_deep_cells(&mut chunk);
-        // WorldChunk.load -> World.loadBlockEntities: the moving blocks of the chunk join the ticking (or pending) list
-        let moving: Vec<_> = chunk
-            .block_entities
-            .values()
-            .filter_map(|be| if let crate::block_entity::BlockEntity::Piston(m) = be { Some(m.clone()) } else { None })
-            .collect();
-        if self.ticking_block_entities {
-            self.moving_pending.extend(moving);
-        } else {
-            self.moving_list.extend(moving);
-        }
-        // ... and the other block entities join World.blockEntities in the chunk map's (HashMap) order
+        // WorldChunk.load -> World.loadBlockEntities: the chunk's block entities join World.blockEntities in the chunk map's (HashMap)
+        // order, the moving blocks among them (a moving block joins the pending list while block entities tick)
         let (cx, cz) = (chunk.x, chunk.z);
-        let others: Vec<(i32, i32, i32)> = chunk
-            .block_entities
-            .iter()
-            .filter(|(_, be)| !matches!(be, crate::block_entity::BlockEntity::Piston(_)))
-            .map(|(p, _)| (cx * 16 + p.x, p.y, cz * 16 + p.z))
-            .collect();
-        self.be_list.extend(others);
+        for (p, be) in chunk.block_entities.iter() {
+            match be {
+                crate::block_entity::BlockEntity::Piston(m) => {
+                    if self.ticking_block_entities {
+                        self.moving_pending.push(m.clone());
+                    } else {
+                        self.moving_list_push(m.clone());
+                    }
+                }
+                _ => self.be_list.push((cx * 16 + p.x, p.y, cz * 16 + p.z)),
+            }
+        }
         self.chunk_list.push((chunk.x, chunk.z));
         // `bp_observer`: a loaded chunk with observers joins the index
         if !self.is_multiplayer && Self::chunk_has_observer(&chunk) {

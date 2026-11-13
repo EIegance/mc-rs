@@ -174,6 +174,21 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 assert!(w.add_entity(Entity::Item(it)));
             });
         }
+        // an item at rest and falling sand the probe made in the Nether (`nitem i:tick d:x d:y d:z i:id i:count i:damage`, `nsand i:tick d:x d:y d:z i:block
+        // i:meta`: ScenarioPortalidle)
+        for r in run.records.at_tick(t).filter(|r| r.op == "nitem" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z, id, count, dmg) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+            run.server.world_edit_in_at(-1, t, |w| {
+                let it = mc_core::entity::ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(id, count, dmg));
+                assert!(w.add_entity(Entity::Item(it)));
+            });
+        }
+        for r in run.records.at_tick(t).filter(|r| r.op == "nsand" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z, block, meta) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).i(), r.v(5).i());
+            run.server.world_edit_in_at(-1, t, |w| {
+                assert!(w.add_entity(Entity::FallingBlock(mc_core::entity::FallingBlockEntity::new(x, y, z, block, meta))));
+            });
+        }
         // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
         for r in run.records.at_tick(t).filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());

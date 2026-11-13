@@ -20,7 +20,7 @@ impl World {
             let to = if self.dimension == -1 { 0 } else { -1 };
             let mut old = it.clone();
             old.base.dimension = to;
-            self.pending_transfers.push((Entity::Item(old), to));
+            self.push_transfer(Entity::Item(old), to);
             it.base.removed = true;
             return;
         }

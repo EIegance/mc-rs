@@ -240,7 +240,7 @@ impl Net {
     /// `Entity.changeDimension(1)` of an item or an experience orb in the End (the exit portal): `PlayerManager.changeDimension`
     /// puts the object at the overworld's spawn point in the End and does not add it to the destination; a new entity made from its
     /// NBT is placed on the overworld's surface at the spawn point and added there, and the old one is removed.
-    fn transfer_from_end(&mut self, world: &mut World, mut old: Entity) {
+    fn transfer_from_end(&mut self, world: &mut World, mut old: Entity, reserved: Option<PortalCopy>) {
         assert!(self.has_dimension(world, 0), "the overworld exists");
         let spawn = self.with_dimension(world, 0, |w| w.spawn_point);
         old.base_mut().removed = false;
@@ -254,7 +254,7 @@ impl Net {
         self.swap_to(world, 0);
         if let Some(nbt) = nbt {
             let surface = world.get_surface_height(spawn.0, spawn.2);
-            let mut new = world.read_entity(&nbt).expect("the entity reads back");
+            let mut new = world.read_portal_copy(reserved, &nbt).expect("the entity reads back");
             new.base_mut().portal_cooldown = old.base().portal_cooldown;
             new.base_mut().facing = old.base().facing;
             let yaw = new.base().yaw;
@@ -287,7 +287,7 @@ impl Net {
     /// loaded), puts it there again (`entity.y` is now 50 plus its yOffset: the second `setPositionAndAngles` adds the offset
     /// again), and the End's `PortalForcer` builds the 5 x 5 obsidian platform under it and places it; a copy made from its NBT
     /// is added and the original is removed. What was left of its tick is not run.
-    fn transfer_to_end(&mut self, world: &mut World, mut old: Entity) {
+    fn transfer_to_end(&mut self, world: &mut World, mut old: Entity, reserved: Option<PortalCopy>) {
         assert!(self.has_dimension(world, 1), "the End is not enabled: an end portal block was used");
         assert!(!old.base().removed, "a dead entity changing dimension is not ported: {}", format!("{old:?}").chars().take(60).collect::<String>());
         // (a mob dying is not `isAlive()`: it is neither added to the End nor placed by its forcer, only copied)
@@ -318,7 +318,7 @@ impl Net {
         }
         let nbt = mc_core::entity_nbt::write_entity(&old);
         let new = nbt.map(|nbt| {
-            let mut new = world.read_entity(&nbt).expect("the entity reads back");
+            let mut new = world.read_portal_copy(reserved, &nbt).expect("the entity reads back");
             new.base_mut().portal_cooldown = old.base().portal_cooldown;
             new.base_mut().facing = old.base().facing;
             new
@@ -350,13 +350,25 @@ impl Net {
         }
     }
 
-    fn transfer_entity(&mut self, world: &mut World, mut old: Entity, to: i32) {
+    /// `Entity.changeDimension` of a queued entity (see [`Net::process_transfers`]), then its tail: `fromWorld.resetIdleTimeout();
+    /// toWorld.resetIdleTimeout()` - a world nobody is in (1200 ticks without a player) ticks its entities and block entities again.
+    fn transfer_entity(&mut self, world: &mut World, old: Entity, to: i32) {
+        let from = world.dimension;
+        // (the copy's Random seed, network id and Math.random() state were taken when the entity touched the portal)
+        let reserved = world.portal_copies.remove(&old.base().id);
+        let dest = if from == 1 && to == 0 { 0 } else { to };
+        self.transfer_entity_inner(world, old, to, reserved);
+        world.idle_timeout = 0;
+        self.with_dimension(world, dest, |w| w.idle_timeout = 0);
+    }
+
+    fn transfer_entity_inner(&mut self, world: &mut World, mut old: Entity, to: i32, reserved: Option<PortalCopy>) {
         if world.dimension == 1 && to == 0 {
             // (an end portal block in the End: `Entity.changeDimension(1)` with `dimension == 1` goes to the overworld)
-            return self.transfer_from_end(world, old);
+            return self.transfer_from_end(world, old, reserved);
         }
         if to == 1 {
-            return self.transfer_to_end(world, old);
+            return self.transfer_to_end(world, old, reserved);
         }
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let from = world.dimension;
@@ -407,7 +419,7 @@ impl Net {
         // entity with no registry key, an egg, has none: nothing is made)
         let nbt = mc_core::entity_nbt::write_entity(&old);
         let new = nbt.map(|nbt| {
-            let mut new = world.read_entity(&nbt).expect("the entity reads back");
+            let mut new = world.read_portal_copy(reserved, &nbt).expect("the entity reads back");
             new.base_mut().portal_cooldown = old.base().portal_cooldown;
             new.base_mut().facing = old.base().facing;
             new
@@ -451,3 +463,7 @@ impl Net {
         e.place_at(x, y, z, yaw, pitch);
     }
 }
+
+/// What `Entity.changeDimension` took for the copy it makes (`Entities.createSilently`): the entity Random seed, the network id and the
+/// `Math.random()` state, as `World::push_transfer` reserved them at the portal touch.
+type PortalCopy = (i64, i32, mc_jvm::JavaRandom);
