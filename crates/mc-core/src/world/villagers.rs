@@ -473,7 +473,7 @@ impl World {
         let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
-            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav),
+            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav, ax),
             Goal::StopFollowingCustomer => ax.vil.customer = None,
             Goal::StayIndoors { door, x, y } => {
                 let d = &self.villages.doors[door.expect("started with a door")];

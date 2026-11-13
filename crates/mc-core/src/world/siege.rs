@@ -53,6 +53,12 @@ impl World {
                 return;
             }
             self.siege.ready = true;
+            if self.vox.is_some() {
+                // VOX (alpha 2, E4): a siege starting is the alarm bell's cue
+                if let Some(v) = self.siege.village {
+                    self.vox_events_alarm(v);
+                }
+            }
         }
         if self.siege.cooldown > 0 {
             self.siege.cooldown -= 1;

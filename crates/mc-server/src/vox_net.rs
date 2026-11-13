@@ -162,20 +162,20 @@ pub fn edit_of(op: u8, text: &str) -> Option<Edit> {
     })
 }
 
-/// The parts bits of Hello (bit 0 levels, 1 economy, 2 happiness, 3 guards).
+/// The parts bits of Hello (bit 0 levels, 1 economy, 2 happiness, 3 guards, 4 patrols, 5 cleric magic, 6 village life, 7 hostile).
 pub fn parts_bits(p: mc_core::vox_ext::VoxParts) -> u8 {
-    u8::from(p.levels) | u8::from(p.economy) << 1 | u8::from(p.happiness) << 2 | u8::from(p.guards) << 3
+    p.bits()
 }
 
 impl Net {
-    fn vox_send(&mut self, to: usize, m: &Message) {
+    pub(crate) fn vox_send(&mut self, to: usize, m: &Message) {
         let Ok(data) = ch::encode(m) else { return };
         let tick = self.ticks;
         let size = data.len() as i32;
         self.send(to, tick, &CustomPayload { channel: JString::from(ch::CHANNEL), size, data: Some(data) });
     }
 
-    fn vox_chat(&mut self, idx: usize, text: &str) {
+    pub(crate) fn vox_chat(&mut self, idx: usize, text: &str) {
         let json = crate::commands::Tx::lit(text).to_json();
         let tick = self.ticks;
         self.send_chat(idx, tick, &ChatMessage { message: JString::from(json.as_str()), system: true });
@@ -232,6 +232,33 @@ impl Net {
         if let Some(m) = village_info_message(world, vi, &name) {
             self.vox_send(idx, &m);
         }
+        // alpha 2: the Guards tab's rows (E1; nothing without patrols)
+        if let Some(m) = crate::vox_patrol_net::guards_message(world, vi) {
+            self.vox_send(idx, &m);
+        }
+    }
+
+    /// Sends the titles the world queued (a village's tier-up, a conquest) to the registered players within 64 blocks of the village.
+    pub(crate) fn vox_flush_titles(&mut self, world: &mut World) {
+        let Some(vox) = world.vox.as_mut() else { return };
+        if vox.rt.titles.is_empty() {
+            return;
+        }
+        let titles = std::mem::take(&mut vox.rt.titles);
+        for (kind, tier, name, at) in titles {
+            for idx in 0..self.players.len() {
+                if !self.players[idx].vox_registered {
+                    continue;
+                }
+                let near = world.entity_map.get(&self.players[idx].eid).is_some_and(|p| {
+                    let (dx, dz) = (p.base().x - f64::from(at.0), p.base().z - f64::from(at.2));
+                    dx * dx + dz * dz <= 64.0 * 64.0
+                });
+                if near {
+                    self.vox_send(idx, &Message::Title { kind, tier, name: name.clone() });
+                }
+            }
+        }
     }
 
     /// `MCRS|Vox` from player `idx`: a Pick, a VillageEdit or an Inspect. Anything that does not decode, comes from a player the Hello was never sent to, or
@@ -253,12 +280,13 @@ impl Net {
                 }
             }
             Message::VillageEdit { village, op, text } => self.vox_edit(world, idx, village, op, &text),
+            Message::PatrolEdit { village, op, entity, patrol, sector, name } => self.vox_patrol_edit(world, idx, village, op, entity, patrol, sector, &name),
             _ => {}
         }
     }
 
     /// Whether the player is within a Ledger UI's reach of the entity.
-    fn vox_near(&self, world: &World, idx: usize, eid: u64) -> bool {
+    pub(crate) fn vox_near(&self, world: &World, idx: usize, eid: u64) -> bool {
         let (Some(p), Some(e)) = (world.entity_map.get(&self.players[idx].eid), world.entity_map.get(&eid)) else { return false };
         let (dx, dz) = (p.base().x - e.base().x, p.base().z - e.base().z);
         dx * dx + dz * dz <= EDIT_REACH * EDIT_REACH * 4.0

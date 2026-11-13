@@ -50,6 +50,7 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod vox_net;
+pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
 pub mod chan_gate;
@@ -2183,6 +2184,7 @@ impl Server {
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
+        self.with_net(|net, world| net.vox_flush_titles(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)

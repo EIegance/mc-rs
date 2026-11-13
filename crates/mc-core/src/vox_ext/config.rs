@@ -1442,4 +1442,26 @@ mod tests {
         assert_eq!(p.unknown, vec![(1, "nope".to_string())]);
         assert!(!p.missing.is_empty());
     }
+
+    #[test]
+    fn the_part_switches_travel_in_the_hello_bits() {
+        let all = VoxParts::default();
+        assert_eq!(all.bits(), 0xFF);
+        for bit in 0..8u8 {
+            let p = VoxParts::from_bits(0xFF & !(1 << bit));
+            assert_eq!(p.bits(), 0xFF & !(1 << bit), "bit {bit}");
+            assert_ne!(p, all);
+        }
+        // patrols run only under the guards
+        assert!(all.patrols_on() && !VoxParts { guards: false, ..all }.patrols_on() && !VoxParts { patrols: false, ..all }.patrols_on());
+    }
+
+    #[test]
+    fn the_alpha_2_keys_are_bounded_and_cross_checked() {
+        let c = VoxConfig::default();
+        assert_eq!((c.patrol_size_min, c.patrol_size_max, c.hostile_one_in, c.tier_town_adults), (3, 6, 20, 20));
+        let bad = VoxConfig::parse("patrol.size-min=7\n").unwrap_err();
+        assert!(bad.iter().any(|e| e.key == "patrol.size-min"), "{bad:?}");
+        assert!(VoxConfig::parse("hostile.one-in=0\n").is_err());
+    }
 }
