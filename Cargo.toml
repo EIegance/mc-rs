@@ -38,6 +38,8 @@ debug = 0
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+# Measured 2026-11-13 (docs/decisions/pending/build-perf.md): fat LTO and target-cpu x86-64-v2 / v3 gave nothing; panic=abort is impossible (catch_unwind).
+# What does win is PGO: tools/scripts/cross_build.py adds -Cprofile-use=vendor-private/pgo/mc.profdata to this profile's build when the file exists.
 
 [profile.dist.package.launcher]
 debug = 0
