@@ -14,8 +14,10 @@ the entity loop; the port carries the entity over after the loop. `World::push_t
 of the entity at the touch (events muted) and keeps the entity-Random seed, network id and `Math.random()` state that copy was
 constructed with (`World::portal_copies`); the later real read (`World::read_portal_copy`) is built from those and leaves the
 statics as they are. An entity created later in the same loop (the same probe: sand that lands on a torch drops an item in the
-tick of the touch) takes the id after the copy, as in vanilla. Not covered: entities the old object's own tick in the destination
-creates (vanilla makes them before the copy; none known in play).
+tick of the touch) takes the id after the copy, as in vanilla. Only for items, orbs, mobs and bats: `changeDimension` ticks the old
+object once in the destination BEFORE it makes the copy, so a kind whose tick there makes entities (falling sand that lands on the
+End platform and drops an item: `oracle_pistend`, which failed with the reservation for every kind) takes the copy's ids at the
+transfer, as before. Left: an item/mob whose destination tick makes an entity (a chicken's egg) and a later entity of the loop.
 
 **3. One block-entity list.** On a server world a moving piston block now has an entry in `be_list` (marker position
 `(i32::MIN, addr_hi, addr_lo)`, `World::moving_mark`) and ticks at its place in `World::tick_be_list`, not in a separate pass after

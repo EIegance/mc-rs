@@ -362,10 +362,14 @@ impl World {
 
     /// `Entity.changeDimension` queued for `e`: the entity as it is now goes over. Vanilla makes the copy (`Entities.createSilently`: the
     /// constructor takes the next entity Random seed, the next network id and its `Math.random()` calls) right there, in the middle of
-    /// the entity loop, while the server here carries the entity over after the loop: the statics are taken now, the copy is read with them
-    /// later ([`World::read_portal_copy`]). A client world only shows what the server tells it: nothing is made.
+    /// the entity loop, while the server here carries the entity over after the loop: for the kinds whose tick in the destination makes
+    /// no entity the statics are taken now and the copy is read with them later ([`World::read_portal_copy`]). A client world only shows what the server tells it: nothing is made.
     pub(super) fn push_transfer(&mut self, e: Entity, to: i32) {
-        if !self.empty_for_missing {
+        // (`changeDimension` ticks the old object once in the destination before it makes the copy: an entity whose tick there can make
+        // another one - falling sand that lands and drops its item - takes its ids first, so those kinds are left to the transfer, which
+        // runs the same steps in that order; items, orbs, mobs and bats make none)
+        let copy_first = matches!(e, Entity::Item(_) | Entity::XpOrb(_) | Entity::PathMob(_) | Entity::Bat(_));
+        if !self.empty_for_missing && copy_first {
             if let Some(nbt) = crate::entity_nbt::write_entity(&e) {
                 let before = (self.entity_randoms, self.next_network_id, self.math_random.clone());
                 let (log_changes, log_sounds) = (self.log_changes, self.log_sounds);
