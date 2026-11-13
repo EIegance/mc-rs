@@ -62,7 +62,7 @@ impl World {
         let mut shape = e.shape.contract(EPS, EPS, EPS);
         let mut boxes = std::mem::take(&mut self.collide_buf);
         boxes.clear();
-        self.block_collisions_into(&shape.expanded(dx, dy, dz), &mut boxes);
+        self.block_collisions_into(&shape.expanded(dx, dy, dz), &mut boxes, false);
         if boxes.is_empty() {
             self.collide_buf = boxes;
             e.set_position(x, y, z);
@@ -98,7 +98,7 @@ impl World {
         let probe = e.shape.grown(EPS * 10.0, EPS * 10.0, EPS * 10.0);
         let mut boxes = std::mem::take(&mut self.collide_buf);
         boxes.clear();
-        self.block_collisions_into(&probe, &mut boxes);
+        self.block_collisions_into(&probe, &mut boxes, false);
         let centre = |b: &Aabb| ((b.min_x + b.max_x) * 0.5, (b.min_y + b.max_y) * 0.5, (b.min_z + b.max_z) * 0.5);
         let (ex, ey, ez) = centre(&e.shape);
         let (feet, step) = (e.shape.min_y, e.step_height as f64);

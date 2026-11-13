@@ -127,7 +127,7 @@ impl World {
         b.pitch = 0.0;
         b.base.in_water = b.in_water;
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
-        self.move_entity_ex(&mut b.base, vx, vy, vz, false, true)
+        self.move_boat(b, vx, vy, vz)
     }
 
     /// `BoatEntity.tick()` of the server for `bp_boats`, after the base tick, the lead and the damage timers.

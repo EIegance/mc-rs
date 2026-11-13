@@ -77,12 +77,7 @@ impl World {
     /// What `Entity.move` meant for a boat: the rider's fall (a boat has no fall of its own in 1.6.4), cactus and fire hurting it for 1, the
     /// portals, a burning boat put out by water or rain (`random.fizz` from its own Random). True when its tick ends (the end portal).
     pub(super) fn boat_move_after(&mut self, b: &mut BoatEntity, ops: Vec<crate::entity::HazardOp>, fizz: bool) -> bool {
-        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
-        if b.base.landed_fall > 0.0 {
-            if let Some(r) = b.base.rider {
-                self.rider_take_fall_damage(r, b.base.landed_fall);
-            }
-        }
+        // (the rider's fall damage ran inside the move, before the block collisions: `move_boat`)
         for op in ops {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
@@ -205,7 +200,7 @@ impl World {
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         b.base.in_water = b.in_water;
         b.pre_move_speed = var23;
-        let (ops, fizz) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
+        let (ops, fizz) = self.move_boat(b, vx, vy, vz);
         if self.boat_move_after(b, ops, fizz) {
             return;
         }

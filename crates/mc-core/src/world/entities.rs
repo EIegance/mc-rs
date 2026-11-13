@@ -1085,12 +1085,8 @@ impl World {
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
-        let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
-        // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
-        if f.base.landed_fall > 0.0 {
-            let d = f.base.landed_fall;
-            self.falling_block_fall(f, d);
-        }
+        // (takeFallDamage runs inside the move, before the block collisions)
+        let (damage, fizz) = self.move_falling_block(f, vx, vy, vz);
         self.falling_tick_rest(f, damage, fizz, lx, lz);
     }
 
@@ -1253,14 +1249,66 @@ impl World {
     ///
     /// With `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`); without, it is refused.
     pub(super) fn move_entity_ex(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool, portal_ok: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+        let clipped = self.move_entity_begin(e, dx, dy, dz);
+        self.move_entity_finish(e, portal_ok, clipped)
+    }
+
+    /// `Entity.move` of a boat: the rider takes the fall (`checkFallDamage` -> `takeFallDamage`) before the block collisions.
+    pub(super) fn move_boat(&mut self, b: &mut crate::entity::BoatEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut b.base, dx, dy, dz);
+        if b.base.landed_fall > 0.0 {
+            if let Some(r) = b.base.rider {
+                self.rider_take_fall_damage(r, b.base.landed_fall);
+            }
+        }
+        self.move_entity_finish(&mut b.base, true, clipped)
+    }
+
+    /// `Entity.move` of a minecart: a TNT cart goes off in its fall damage and the rider takes it, before the block collisions.
+    pub(super) fn move_minecart(&mut self, m: &mut crate::entity::MinecartEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut m.base, dx, dy, dz);
+        if m.base.landed_fall > 0.0 {
+            // TntMinecartEntity.takeFallDamage: from 3 blocks, it goes off with the distance squared over 100
+            if m.variant == 3 && m.base.landed_fall >= 3.0f32 {
+                let v = m.base.landed_fall / 10.0f32;
+                self.tnt_cart_explode(m, (v * v) as f64, None);
+            }
+            if let Some(r) = m.base.rider {
+                self.rider_take_fall_damage(r, m.base.landed_fall);
+            }
+        }
+        self.move_entity_finish(&mut m.base, true, clipped)
+    }
+
+    /// `Entity.move` of a falling block: an anvil hurts what it lands on (`takeFallDamage`) before the block collisions.
+    pub(super) fn move_falling_block(&mut self, f: &mut crate::entity::FallingBlockEntity, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        let clipped = self.move_entity_begin(&mut f.base, dx, dy, dz);
+        if f.base.landed_fall > 0.0 {
+            let d = f.base.landed_fall;
+            self.falling_block_fall(f, d);
+        }
+        self.move_entity_finish(&mut f.base, true, clipped)
+    }
+
+    /// The first half of `Entity.move`: the collision-clipped move, `checkFallDamage` (`landed_fall`: the caller's `takeFallDamage` runs
+    /// right after, before the block collisions of [`World::move_entity_finish`]) and the velocity zeroing. False for a no-clip entity.
+    pub(super) fn move_entity_begin(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64) -> bool {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
-            return (Vec::new(), false);
+            return false;
         }
         let m = self.move_collide(e, dx, dy, dz);
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
-        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+        true
+    }
+
+    /// The second half of `Entity.move` ([`World::move_tail`]: block collisions, fire).
+    pub(super) fn move_entity_finish(&mut self, e: &mut EntityBase, portal_ok: bool, clipped: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+        if !clipped {
+            return (Vec::new(), false);
+        }
         let r = self.move_tail(e, e.in_water, 0);
         assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported");
         r
@@ -1581,7 +1629,8 @@ impl World {
     }
 
     fn get_collisions_into_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb, out: &mut Vec<Aabb>) {
-        self.block_collisions_into(b, out);
+        // (`LilyPadBlock.addCollisions`: a boat mover is left out of the lily pad's box: `BoatEntity.tick` breaks the pad itself)
+        self.block_collisions_into(b, out, mover_kind == Some(2));
         // (a boat or minecart mover is not in the world yet when it is placed: `BoatItem.startUsing` tests the new boat's box
         // before adding it, and `BoatEntity.getCollisionAgainstShape` returns every entity's shape, so the entities count even
         // with no vehicle in the world)
@@ -1616,7 +1665,7 @@ impl World {
     fn block_collisions_list(&mut self, b: &Aabb) -> Vec<Aabb> {
         // (room for the usual few boxes: the list grew by doubling from nothing, every call)
         let mut out = Vec::with_capacity(8);
-        self.block_collisions_into(b, &mut out);
+        self.block_collisions_into(b, &mut out, false);
         out
     }
 
@@ -1641,7 +1690,7 @@ impl World {
     }
 
     /// [`World::block_collisions_list`] appending to `out`.
-    pub(super) fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>) {
+    pub(super) fn block_collisions_into(&mut self, b: &Aabb, out: &mut Vec<Aabb>, boat_mover: bool) {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
@@ -1674,7 +1723,9 @@ impl World {
                         let mut yy = seg.start;
                         while let Some((y, id)) = self.next_block_in_column(x, z, yy, seg.end) {
                             yy = y + 1;
-                            if id == 85 || id == 113 {
+                            if id == 111 && boat_mover {
+                                // (LilyPadBlock.addCollisions: no box for a boat)
+                            } else if id == 85 || id == 113 {
                                 self.fence_collisions(id, x, y, z, b, out);
                             } else if block::is_stairs(id) {
                                 self.stairs_collisions(x, y, z, b, out);
