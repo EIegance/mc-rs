@@ -11,6 +11,16 @@ use std::sync::Arc;
 
 /// The food points of every food item of the plan (bread, vegetables) and of the fish and meat the food roles bring (round 17).
 pub fn points_of(cfg: &VoxConfig, item: i32) -> i32 {
+    if cfg.parts.village_life {
+        // alpha 2 (E3, round 17): the points come from the settings (cooked fish 2, chicken 3, pork 4, steak 4)
+        return match item {
+            350 => cfg.food_points_fish,
+            366 => cfg.food_points_chicken,
+            320 => cfg.food_points_pork,
+            364 => cfg.food_points_steak,
+            i => rules::food_points(cfg, i),
+        };
+    }
     match item {
         // cooked fish, cooked porkchop, steak, cooked chicken
         350 => 3,
@@ -61,9 +71,36 @@ pub fn eat_points(cfg: &VoxConfig, inv: &mut Vec<ItemStack>, want: i32) -> i32 {
     eaten
 }
 
+/// What a food role puts into the bell chest at the end of work (alpha 2, E3): wheat becomes bread first; a farmer keeps `chest_farmer_keep` food points and
+/// deposits the rest, a fisherman and a butcher deposit all their food (the chest feeds them at the meal). Returns (what it keeps, what it deposits).
+pub fn deposit_split(cfg: &VoxConfig, prof: Prof, inv: &[ItemStack]) -> (Vec<ItemStack>, Vec<ItemStack>) {
+    let mut keep_inv = inv.to_vec();
+    tidy(cfg, &mut keep_inv);
+    let mut give: Vec<ItemStack> = Vec::new();
+    if !matches!(prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) {
+        return (keep_inv, give);
+    }
+    let keep = if prof == Prof::Farmer { cfg.chest_farmer_keep } else { 0 };
+    loop {
+        let total = inventory_points(cfg, &keep_inv);
+        let pick = keep_inv.iter().enumerate().filter(|(_, s)| points_of(cfg, s.id) > 0 && total - points_of(cfg, s.id) >= keep).min_by_key(|(_, s)| points_of(cfg, s.id)).map(|(i, _)| i);
+        let Some(i) = pick else { break };
+        let one = ItemStack::new(keep_inv[i].id, 1, keep_inv[i].metadata);
+        keep_inv[i].size -= 1;
+        if keep_inv[i].size <= 0 {
+            keep_inv.remove(i);
+        }
+        match give.iter_mut().find(|g| g.id == one.id && g.metadata == one.metadata) {
+            Some(g) => g.size += 1,
+            None => give.push(one),
+        }
+    }
+    (keep_inv, give)
+}
+
 impl World {
     /// The chest near a bell (within 8 blocks, 3 vertically), cached for the day.
-    fn vox_bell_chest(&mut self, bell: (i32, i32, i32)) -> Option<[i32; 3]> {
+    pub(in crate::world) fn vox_bell_chest(&mut self, bell: (i32, i32, i32)) -> Option<[i32; 3]> {
         let day = self.day_time / 24000;
         let key = [bell.0, bell.1, bell.2];
         if let Some((d, c)) = self.vox.as_ref().and_then(|v| v.chests.get(&key)) {
@@ -71,6 +108,7 @@ impl World {
                 return *c;
             }
         }
+        let village_life = self.vox.as_ref().is_some_and(|v| v.cfg.parts.village_life);
         let mut found = None;
         'scan: for r in 1..=8i32 {
             for dy in -3..=3 {
@@ -80,7 +118,7 @@ impl World {
                             continue;
                         }
                         let id = self.vox_block(bell.0 + dx, bell.1 + dy, bell.2 + dz);
-                        if id == 54 || id == 146 {
+                        if id == 54 || id == 146 || (village_life && id == 207) {
                             found = Some([bell.0 + dx, bell.1 + dy, bell.2 + dz]);
                             break 'scan;
                         }
@@ -95,7 +133,7 @@ impl World {
     }
 
     /// Takes up to `points` food points out of a chest into `inv`; returns the points taken.
-    fn vox_chest_take(&mut self, cfg: &VoxConfig, c: [i32; 3], inv: &mut Vec<ItemStack>, points: i32) -> i32 {
+    pub(in crate::world) fn vox_chest_take(&mut self, cfg: &VoxConfig, c: [i32; 3], inv: &mut Vec<ItemStack>, points: i32) -> i32 {
         let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c[0], c[1], c[2]) else { return 0 };
         let mut got = 0;
         for slot in ch.inventory.iter_mut() {
@@ -118,7 +156,7 @@ impl World {
         got
     }
 
-    fn vox_chest_put(&mut self, c: [i32; 3], stack: ItemStack) -> bool {
+    pub(in crate::world) fn vox_chest_put(&mut self, c: [i32; 3], stack: ItemStack) -> bool {
         let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c[0], c[1], c[2]) else { return false };
         for s in ch.inventory.iter_mut().flatten() {
             if s.id == stack.id && s.metadata == stack.metadata && s.size + stack.size <= 64 {
@@ -340,6 +378,6 @@ mod tests {
     fn points_count_bread_carrots_and_the_food_roles_output() {
         let cfg = VoxConfig::default();
         let inv = vec![ItemStack::new(297, 2, 0), ItemStack::new(391, 3, 0), ItemStack::new(350, 1, 0), ItemStack::new(1, 5, 0)];
-        assert_eq!(inventory_points(&cfg, &inv), 8 + 3 + 3);
+        assert_eq!(inventory_points(&cfg, &inv), 8 + 3 + 2);
     }
 }
