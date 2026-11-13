@@ -153,7 +153,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     let cl = frame.proj * eye;
     var out: VsOut;
     // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2
-    out.clip = vec4<f32>(cl.x, cl.y, (cl.w - cl.z) * 0.5, cl.w);
+    out.clip = vec4<f32>(cl.x, cl.y, reverse_z_depth(frame.proj, eye, cl), cl.w);
     out.uvb = vec2<f32>(cu * w, cv * h) * scale;
     out.word1 = q.y;
     out.face = face;

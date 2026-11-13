@@ -120,7 +120,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     }
     var out: VsOut;
     // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2
-    out.clip = vec4<f32>(c.x, c.y, (c.w - c.z) * 0.5, c.w);
+    out.clip = vec4<f32>(c.x, c.y, reverse_z_depth(frame.projection, eye, c), c.w);
     out.uv = uv;
     out.color = vec4<f32>(inst.color.rgb * lightmap_color(light), inst.color.a);
     out.additive = (inst.flags >> 3u) & 1u;

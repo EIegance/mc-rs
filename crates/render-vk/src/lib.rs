@@ -7,6 +7,7 @@
 //! draws, drawn through the frame's `WorldPass` hook.
 
 pub mod bindless;
+pub mod depth;
 pub mod caps;
 pub mod device;
 pub mod entities;
