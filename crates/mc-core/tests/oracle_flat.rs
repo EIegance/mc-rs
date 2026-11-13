@@ -174,7 +174,7 @@ fn check_with(file: &str, seed: i64, options: &str, structures: bool) -> usize {
     let ours_end: Vec<(String, u64, u64, u64, u32)> =
         world.end_entities.iter().map(|(n, x, y, z, yaw)| (n.clone(), x.to_bits(), y.to_bits(), z.to_bits(), yaw.to_bits())).collect();
     assert_eq!(ours_end, want_end, "{file}: ender crystals and dragon");
-    if want_end.len() > 0 {
+    if !want_end.is_empty() {
         eprintln!("{file}: {} end entities identical", want_end.len());
     }
     // no animals: FlatChunkGenerator does not run NaturalSpawner.populateChunk
