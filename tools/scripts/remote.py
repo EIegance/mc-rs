@@ -1657,6 +1657,7 @@ def cmd_perf(a):
             raise SystemExit(f"[remote] could not fetch the probe's world to {dest}")
         shutil.rmtree(dest, ignore_errors=True)
         (dest.parent / (dest.name + ".tmp")).rename(dest)
+        scp_from(a.vm, f"mcwt/perfbench/{name}/run-{side}-1.txt", dest.parent / (dest.name + ".log"))  # the probe's log: spawn, notes
     if a.callgraph:  # the collapsed stacks (tools/scripts/perf_stacks.py reads them)
         dest = REPORTS / f"perf-{name}-{a.vm}-stacks"
         dest.mkdir(parents=True, exist_ok=True)

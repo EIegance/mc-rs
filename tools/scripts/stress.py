@@ -51,10 +51,10 @@ SERVER_VM = "oracle"
 
 # The probe recipes of the scenario worlds: (probe phases, probe args). `--busy N` is the ticks the probe plays the phase before it saves.
 WORLDS = {
-    "forest": (["forest", "save"], "--busy 200"),
-    "hall": (["hall", "save"], "--mobs 420 --busy 120"),
-    "clocks": (["clocks", "save"], ""),
-    "tnt": (["tntbuild", "save"], "--fuse 500"),
+    "forest": (["forest", "save"], "--seed 4242 --busy 200"),
+    "hall": (["hall", "save"], "--seed 4242 --mobs 420 --busy 120"),
+    "clocks": (["clocks", "save"], "--seed 4242"),
+    "tnt": (["tntbuild", "save"], "--seed 4242 --fuse 500"),
 }
 
 
@@ -401,6 +401,14 @@ def ensure_world(name):
     meta = parse_probe_meta(log.read_text(encoding="utf-8", errors="replace"))
     if "spawn" not in meta or (name == "tnt" and "cube" not in meta):
         raise SystemExit(f"stress: {log} has no spawn / cube line: {meta}")
+    # the probe's world is region files only: the bench world's level.dat (seed 4242, the same spawn) makes it a save the client opens
+    lvl = cb.WORLD / "level.dat"
+    if not lvl.exists():
+        raise SystemExit(f"stress: no level.dat in the bench world {cb.WORLD} (the scenario worlds borrow it)")
+    shutil.copy2(lvl, wdir / "level.dat")
+    bx, bz = cb.spawn()
+    if abs(meta["spawn"][0] - bx) > 2 or abs(meta["spawn"][2] - bz) > 2:
+        print(f"[stress] warning: the {name} world's spawn {meta['spawn']} is not the bench world's ({bx}, {bz})", flush=True)
     meta["recipe"] = recipe
     meta_p.write_text(json.dumps(meta), encoding="utf-8")
     return wdir, meta
@@ -450,7 +458,8 @@ def client_half(a, head_sha, exes):
     import chunk_insert_bench as cb
     names = pick(CLIENT, a.scenarios)
     size = tuple(int(v) for v in a.size.split("x"))
-    worlds = {w: ensure_world(w) for w in dict.fromkeys(CLIENT[n]["world"] for n in names)}
+    wanted = sorted({CLIENT[n]["world"] for n in names}, key=lambda w: w != "bench")  # (the bench world first: the others borrow its level.dat)
+    worlds = {w: ensure_world(w) for w in wanted}
     reach = {lab: rd_max(subprocess.run(["git", "-C", str(ROOT), "show", f"{sha}:crates/mc-settings/src/registry.rs"], capture_output=True, text=True).stdout) for lab, _, sha in exes}
     for n in names:
         for lab, _, _ in exes:

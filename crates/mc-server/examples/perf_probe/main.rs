@@ -1088,6 +1088,7 @@ fn run() {
                     }
                 });
                 let mut head_ticks = 0usize;
+                let (mut lit_ticks, mut moved_ticks) = (0usize, 0usize);
                 for _ in 0..300 {
                     let c = mark();
                     server.tick();
@@ -1095,8 +1096,10 @@ fn run() {
                     p.rec(c);
                     p.ticks += 1;
                     head_ticks += pistons.iter().filter(|&&(x, py, z)| server.world.get_block(x, py - 1, z) == 34).count();
+                    lit_ticks += pistons.iter().filter(|&&(x, py, z)| server.world.get_block_metadata(x, py + 1, z) > 0).count();
+                    moved_ticks += pistons.iter().filter(|&&(x, py, z)| server.world.get_block(x, py - 1, z) != 4).count();
                 }
-                p.notes.push(format!("{} pistons, head_ticks {head_ticks}, entities {}", pistons.len(), server.world.entity_map.len()));
+                p.notes.push(format!("{} pistons, head_ticks {head_ticks}, lit_dust_ticks {lit_ticks}, changed_below_ticks {moved_ticks}, entities {}", pistons.len(), server.world.entity_map.len()));
             }
             "tntbuild" => {
                 // STRESS: the `tnt` phase's cube, lit, but nothing ticks: every primed TNT gets fuse `--fuse` (600) and the world is saved by
