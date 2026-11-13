@@ -382,6 +382,22 @@ class RemoteSplit(unittest.TestCase):
             self.assertIn("clean-agent", args)
             self.assertEqual(args[args.index("--vm") + 1], "aws")
 
+    def test_failed_preland_keeps_target_dirs_for_an_incremental_rerun(self):
+        """main() passes keep=True, failed=True when a part failed: nothing is deleted, the note names clean-agent."""
+        import io
+        import contextlib
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td, "t.log")
+            log.write_text("[remote] gcp job test-0101-120000 (abc12345)\n", encoding="utf-8")
+            out = io.StringIO()
+            with unittest.mock.patch.object(pl.subprocess, "run") as run, contextlib.redirect_stdout(out):
+                pl.clean_agent_targets([log], keep=True, failed=True)
+            run.assert_not_called()
+            self.assertIn("preland failed", out.getvalue())
+            self.assertIn("clean-agent", out.getvalue())
+        src = Path(pl.__file__).read_text(encoding="utf-8")
+        self.assertIn("a.keep or bool(bad)", src)  # the call site: keep on any failed part, delete only on a pass
+
     def test_remote_plan_puts_dry_run_before_the_separator(self):
         done = subprocess.CompletedProcess([], 0, "[remote] auto -> oracle (x)\n", "")
         with unittest.mock.patch.object(pl.subprocess, "run", return_value=done) as run:

@@ -340,7 +340,8 @@ def start_job(vm, kind, snapname, sha, body, env=None):
     plain mkdir: an id already in use fails the start (ssh exits non-zero) instead of overwriting that job's script."""
     job = job_id(kind)
     exports = "".join(f'export {k}="{v}"\n' for k, v in {"MCR_GOLDEN_OVERLAY": overlay_mode(), **(env or {})}.items())
-    script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + exports + SNAP_PREP + body +
+    lease = f'export MCR_JOB_LEASE="$HOME/mcwt/jobs/{job}/lease"; touch "$MCR_JOB_LEASE"\n'  # the follower's polls renew it; testpar's queue wait ends when it ages (queue_lease_expired)
+    script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + exports + lease + SNAP_PREP + body +
               "\n")
     d = f"$HOME/mcwt/jobs/{job}"
     wrapper = (f"mkdir -p $HOME/mcwt/jobs && mkdir {d} && cat > {d}/job.sh && cd {d} && "
@@ -365,7 +366,7 @@ def poll_cmd(job, off=0, tail_bytes=None):
     `RUN 1` while a process has the job dir as its cwd (the job's wrapper always does) or `RUN 0` when none does."""
     d = job_dir(job)
     tail = f"tail -c {tail_bytes} {d}/log" if tail_bytes is not None else f"tail -c +{off + 1} {d}/log"
-    return (f'd="{d}"; if [ -e "$d/done" ]; then printf "DONE %s\\n" "$(cat "$d/done" 2>/dev/null)"; else '
+    return (f'd="{d}"; touch "$d/lease" 2>/dev/null; if [ -e "$d/done" ]; then printf "DONE %s\\n" "$(cat "$d/done" 2>/dev/null)"; else '
             f'w=$(readlink -f "$d" 2>/dev/null); a=0; for p in /proc/[0-9]*; do '
             f'if [ -n "$w" ] && [ "$(readlink "$p/cwd" 2>/dev/null)" = "$w" ]; then a=1; break; fi; done; '
             f'printf "RUN %s\\n" "$a"; fi; {tail} 2>/dev/null; true')
@@ -1041,8 +1042,8 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'gcp'
     >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True, **go)[0]  # GCP down: Oracle
     'oracle'
-    >>> busy = {"gcp": {"free": 400 * GB, "goldens": 640, "target": False, "jobs": 24, "load": 66.0, "cores": 16},
-    ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 1, "load": 0.3, "cores": 20}}
+    >>> busy = {"gcp": {"free": 400 * GB, "goldens": 640, "target": False, "jobs": 24, "load": 66.0},
+    ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 1, "load": 0.3}}
     >>> choose_vm(busy, 10, True, **go)[0]  # the loaded gcp has the room, the idle oracle gets the job
     'oracle'
     >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True, **go)[0]  # its dir is on gcp, but 12 jobs/slot vs 0.5: move
@@ -1573,6 +1574,24 @@ def clippy_body(name, passes, jobs=JOB_JOBS):
             "[ \"${lrc:-0}\" -ne 99 ] || echo '[clippy] FAILED: the clippy lock was not free within the wait'; exit ${lrc:-0}")
 
 
+def test_workers_sh(slots, args, env=None):
+    """The shell prefix of a `remote.py test` job that sets J = the VM's nproc / its heavy slots (2 x 8 workers on 16 vCPU instead
+    of 2 x 14: load 50-66 bought no throughput). Empty for a job that names its own -j, for a `-k` job (testpar caps it at
+    K_LANE_J: it runs in the short lane) and for the land's class 0 (MCR_HEAVY_CLASS=0); the caller adds `-j "$J"` only then.
+    >>> test_workers_sh(2, ["--profile", "release"], {})
+    'J=$(( $(nproc) / 2 )); [ "$J" -ge 1 ] || J=1; '
+    >>> [test_workers_sh(2, x, {}) for x in (["-k", "a"], ["-j", "3"], ["-j4"])]
+    ['', '', '']
+    >>> test_workers_sh(2, [], {"MCR_HEAVY_CLASS": "0"})
+    ''
+    """
+    e = os.environ if env is None else env
+    if e.get("MCR_HEAVY_CLASS", "").strip() == "0" or "-k" in args \
+            or any(x == "-j" or (x.startswith("-j") and x[2:].isdigit()) for x in args):
+        return ""
+    return f'J=$(( $(nproc) / {max(1, slots)} )); [ "$J" -ge 1 ] || J=1; '
+
+
 def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm auto|azure|oracle|aws] [--no-goldens] [--dry-run] -- <testpar args>")
@@ -1584,9 +1603,11 @@ def cmd_test(a):
     sha = snapshot_commit()
     sync(vm, [sha])
     args = " ".join(shlex.quote(x) for x in a.args)
+    wsh = test_workers_sh(vm_slots(vm), a.args)
+    jflag = '-j "$J" ' if wsh else ""
     job, rc = run(vm, "test", name, sha,
-                  f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
-                  f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
+                  f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
     return rc
