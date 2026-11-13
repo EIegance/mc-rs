@@ -302,7 +302,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
-        .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only.")
+        .hint("Vanilla keeps the original fog, Preset uses Fog Start, and Custom Curve (Vulkan only) draws its own curve.")
         .at(U::Graphics, "Fog").cost(C::NoCost),
     choice("fog_start", FogSkyClouds, "Fog Start", FOG_STARTS, "0.8", Live)
         .env(&["MC_GFX_FOG_START"])
@@ -525,7 +525,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("chunk_audit", Vulkan, "Chunk Self-Check", CHUNK_AUDITS, "light", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_AUDIT"])
-        .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
+        .hint("Light checks the drawn sections and heals losses, Off checks nothing, and Full checks the whole table at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
     // GPU-MICROBENCH (MB-2, docs/extensions/perf/GPU-MICROBENCH-PLAN.md): the one-time measurement of the card; this screen shows it and measures again
     Setting::new("gpu_bench_screen", Vulkan, "Graphics Card Test...", Control::Editor("gpu_bench"), Fixed(""), Live)
@@ -557,7 +557,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_OCCLUSION"])
-        .hint("Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same.")
+        .hint("Terrain hidden behind other terrain is not drawn, and its section boxes are tested on the GPU with the same picture.")
         .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
@@ -729,11 +729,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_denoise", VoiceChat, "Noise Suppression", "off", Live)
         .needs("voice_enabled")
-        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default.")
+        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
         .needs("voice_enabled")
-        .hint("Evens out how loud you are, quiet voices up and shouts down; off by default.")
+        .hint("Evens out how loud you are, quiet voices up and shouts down.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
         .needs("voice_enabled")
@@ -1054,7 +1054,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Statistics"),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
-        .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties.")
+        .hint("Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file.")
         .at(U::Gameplay, "Enchanting"),
     tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
         .integrated("illumination-enchant")
@@ -1062,7 +1062,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
-        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase.")
         .at(U::Gameplay, "Mobs"),
     // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
     tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
@@ -1092,7 +1092,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
-        .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties.")
+        .hint("TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once.")
         .at(U::World, "Rules"),
     tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
         .integrated("fix-traveller-position")
@@ -1138,11 +1138,11 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Gameplay > Mobs, Mob Caps (SP-SERVER-ROWS: the single-player server reads these; the dedicated server has the same keys in server.properties) ----
     tog("enderman_griefing", MobRules, "Enderman Griefing", "on", NextWorld)
         .integrated("enderman-griefing")
-        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; on is vanilla.")
+        .hint("Endermen pick up and put down blocks, and off stops it as the mobGriefing rule does (on is vanilla).")
         .at(U::Gameplay, "Mobs"),
     slider("monster_spawn_max_light", MobRules, "Monster Spawn Light", 0, 15, 1, "", "7", NextWorld)
         .integrated("monster-spawn-max-light")
-        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla.")
+        .hint("Hostile mobs spawn only where torch and lava light is at most this (the night sky does not count), and 7 is vanilla.")
         .at(U::Gameplay, "Mobs"),
     tog("deep_hunt", MobRules, "Deep Hunt", "on", NextWorld)
         .integrated("deep-hunt")
