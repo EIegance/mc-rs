@@ -506,6 +506,12 @@ impl World {
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
     pub(super) fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
+        // AnimalEntity.takeDamage (any damage, an attacker-less one included: fire, lava, the void, a wall, drowning, a cactus,
+        // poison, a fall): the invulnerable return first, then the flee cooldown, no walk target and out of love, even when the
+        // damage is refused afterwards. The mob tick applies the flag (`animal_fall_reset`) for an animal.
+        if !e.invulnerable {
+            l.animal_fall_hit = true;
+        }
         let hit = Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None);
         // ZombieEntity.takeDamage (B2): the end of it runs for every damage, a fall or a fire included - a hurt zombie with a target
         // draws its reinforcement roll (hard difficulty)
@@ -2799,6 +2805,9 @@ impl World {
         c.living.view_attack_target = c.mob.attack_target;
         c.living.view_walk_target = c.mob.walk_target;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        // AnimalEntity.takeDamage in the base tick (fire, lava, void, a wall, drowning, poison) or from outside the tick: the reset
+        // is made before the AI sees the love timer
+        Self::animal_fall_reset(c.kind, &mut c.living, &mut c.in_love, &mut c.fast_movement_cooldown, &mut c.mob);
         self.portal_resume = false;
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(to): `dimension` is the destination at once; the entity leaves this world (removed). The
@@ -4029,7 +4038,8 @@ impl World {
                 let mut found = None;
                 for id in self.entities_in_box_of(Some(e.id), &b, section_class::MOB) {
                     let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
-                    if o.kind != ax.kind || o.age < 0 {
+                    // getEntitiesOfType(childAnimal.getClass()): isAssignableFrom - a calf also finds the adult mooshrooms (a subclass)
+                    if !(o.kind == ax.kind || (ax.kind == MobKind::Cow && o.kind == MobKind::MushroomCow)) || o.age < 0 {
                         continue;
                     }
                     let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
