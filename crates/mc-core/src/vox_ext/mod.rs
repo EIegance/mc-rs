@@ -65,6 +65,9 @@ pub struct VoxWorld {
     pub rt: VoxRuntime,
 }
 
+/// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
+pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
+
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
 #[derive(Clone, Debug, Default)]
 pub struct VoxRuntime {
@@ -80,7 +83,7 @@ pub struct VoxRuntime {
     /// E5: villages whose bandits already surrendered while unloaded ones wait for their chunk (village id -> pending count).
     pub surrender_pending: std::collections::HashMap<i32, i32>,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
-    pub titles: Vec<(u8, u8, String, (i32, i32, i32))>,
+    pub titles: Vec<VoxTitle>,
 }
 
 impl VoxWorld {

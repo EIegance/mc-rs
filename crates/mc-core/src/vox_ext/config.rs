@@ -1448,8 +1448,8 @@ mod tests {
         let all = VoxParts::default();
         assert_eq!(all.bits(), 0xFF);
         for bit in 0..8u8 {
-            let p = VoxParts::from_bits(0xFF & !(1 << bit));
-            assert_eq!(p.bits(), 0xFF & !(1 << bit), "bit {bit}");
+            let p = VoxParts::from_bits(!(1u8 << bit));
+            assert_eq!(p.bits(), !(1u8 << bit), "bit {bit}");
             assert_ne!(p, all);
         }
         // patrols run only under the guards

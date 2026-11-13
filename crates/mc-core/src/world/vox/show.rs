@@ -34,6 +34,7 @@ pub(in crate::world) fn set_activity(ax: &mut AnimalCtx, next: u8) {
 }
 
 /// Sets an event activity ([`act::MOURN`] .. [`act::SURRENDER`], or [`act::IDLE`] to clear it): the owner of the event calls this.
+#[allow(dead_code)] // (E4 and E1 call it)
 pub(in crate::world) fn set_event_activity(ax: &mut AnimalCtx, next: u8) {
     if ax.vil.vox.as_deref().is_some_and(|v| v.activity != next) {
         super::schedule::vox_mut(ax).activity = next;
