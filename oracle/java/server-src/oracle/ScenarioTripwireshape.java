@@ -15,7 +15,7 @@ import net.minecraft.util.math.MathHelper;
  * 0.156), the suspended 0..0.5 box does;</li>
  * <li>row z +4 (control): a ground string, the item on the floor in the string's own cell (both press).</li>
  * </ul>
- * Records {@code wfill i:tick x0 y0 z0 x1 y1 z1 id meta flags} (flags 2) and {@code twitem i:tick d:x d:y d:z}. 60 ticks, one player.
+ * A stone block stands behind each hook. Records {@code wfill i:tick x0 y0 z0 x1 y1 z1 id meta flags} (flags 2) and {@code twitem i:tick d:x d:y d:z}. 60 ticks, one player.
  */
 final class ScenarioTripwireshape extends Scenario {
     int px, py, pz;
@@ -34,6 +34,9 @@ final class ScenarioTripwireshape extends Scenario {
     }
 
     void row(Ctx c, int z, int stringMeta) {
+        // stone behind each hook (a hook without support breaks at the first neighbour update)
+        fill(c, px, py, z, px, py, z, 1, 0);
+        fill(c, px + 6, py, z, px + 6, py, z, 1, 0);
         fill(c, px + 1, py, z, px + 1, py, z, 131, 3);
         fill(c, px + 5, py, z, px + 5, py, z, 131, 1);
         fill(c, px + 2, py, z, px + 4, py, z, 132, stringMeta);

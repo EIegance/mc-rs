@@ -54,6 +54,10 @@ fn tripwire_shape_matches_oracle() {
     }
     // what the scenario is about: row 1 pressed (hook powered, bit 8), row 2 not, the control pressed
     let powered: Vec<bool> = hooks.iter().map(|&(x, y, z)| run.server.world.get_block_metadata(x, y, z) & 8 != 0).collect();
+    for &(x, y, z) in &hooks {
+        let w = &mut run.server.world;
+        eprintln!("row z {z}: hooks {} {}, strings {} {} {}", w.get_block_metadata(x, y, z), w.get_block_metadata(x + 4, y, z), w.get_block_metadata(x + 1, y, z), w.get_block_metadata(x + 2, y, z), w.get_block_metadata(x + 3, y, z));
+    }
     assert_eq!(powered, vec![true, false, true], "hook states (ground string on snow, suspended string on snow, control)");
     eprintln!("tripwireshape: {total} packets in {ticks} ticks identical");
 }
