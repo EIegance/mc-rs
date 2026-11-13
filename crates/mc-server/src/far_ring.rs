@@ -53,6 +53,8 @@ struct Job {
     cx: i32,
     cz: i32,
     has_sky: bool,
+    /// ZSTD-WIRE: the viewer reads zstd frames.
+    zstd: bool,
     /// A look at a chunk sent before: its save time then (nothing is read when the file still says so).
     known: Option<i32>,
 }
@@ -178,7 +180,7 @@ fn run_job(reader: &mut FarReader, job: &Job) -> Outcome {
     match reader.read(job.cx, job.cz, job.has_sky) {
         FarRead::Absent => Outcome::Absent,
         FarRead::Chunk { chunk, saved } => {
-            let (packet, raw) = data::far_chunk_packet(&chunk, job.cx, job.cz, job.has_sky);
+            let (packet, raw) = data::far_chunk_packet(&chunk, job.cx, job.cz, job.has_sky, job.zstd);
             Outcome::Chunk { packet: Box::new(packet), saved, raw }
         }
     }
@@ -490,7 +492,7 @@ impl Net {
         }
         let pool = self.far_pool.get_or_insert_with(|| Arc::new(FarPool::new(self.far_threads))).clone();
         let dir = storage.dir.join("region");
-        let (eid, epoch, has_sky) = (self.players[idx].eid, st.epoch, world.has_sky_light);
+        let (eid, epoch, has_sky, zstd) = (self.players[idx].eid, st.epoch, world.has_sky_light, self.wire_zstd(idx));
         let mut scanned = 0;
         while st.inflight.len() + st.ready.len() < MAX_AHEAD && st.cursor < st.cells.len() && scanned < SCAN_PER_TICK {
             let key = st.cells[st.cursor];
@@ -504,7 +506,7 @@ impl Net {
             }
             st.inflight.insert(key);
             self.far_stats.reads += 1;
-            pool.submit(Job { eid, epoch, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, known: None });
+            pool.submit(Job { eid, epoch, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: None });
         }
         // the whole ring was looked at: start over after a while (a miss may have been saved since)
         if st.cursor >= st.cells.len() && tick - st.wrapped_at >= ABSENT_RETRY_TICKS / 2 {
@@ -526,7 +528,7 @@ impl Net {
                 }
                 st.inflight.insert(key);
                 self.far_stats.reads += 1;
-                pool.submit(Job { eid, epoch, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, known: Some(known) });
+                pool.submit(Job { eid, epoch, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: Some(known) });
             }
         }
     }

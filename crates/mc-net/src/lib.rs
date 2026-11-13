@@ -20,6 +20,7 @@ pub mod ench_channel;
 pub mod ext_channel;
 pub mod dust_channel;
 pub mod prec_channel;
+pub mod zstd_channel;
 pub mod far_ring;
 pub mod hook_channel;
 pub mod keepalive;

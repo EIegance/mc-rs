@@ -265,6 +265,8 @@ pub struct ServerPlayer {
     pub channels: u8,
     /// `MCRS|Prec` (MOB-WALL-SNAP): the client registered the channel; the residuals of this tick (see `prec_net`).
     pub prec: prec_net::PrecLink,
+    /// `MCRS|Zstd` (ZSTD-WIRE): the client registered the channel, so its chunk data may be zstd frames.
+    pub zstd_wire: bool,
     pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
@@ -347,6 +349,7 @@ impl ServerPlayer {
             sugg_registered: false,
             channels: 0,
             prec: Default::default(),
+            zstd_wire: false,
             sugg_budget: (i32::MIN, 0),
             content: Default::default(),
             content_offer: None,
@@ -606,6 +609,8 @@ pub struct Net {
     /// that is sent the same bytes (see `shared_chunks`). Not vanilla, identical on the wire.
     pub(crate) chunk_memo: std::sync::Arc<shared_chunks::Shared>,
     pub(crate) band_memo: std::sync::Arc<shared_chunks::Shared>,
+    /// ZSTD-WIRE: a player that registered `MCRS|Zstd` is sent zstd chunk data (default on; `MC_CHUNK_CODEC=zlib` = zlib to everyone, as before).
+    pub zstd_wire_on: bool,
     /// SHARED-CHUNK-PACKETS: false = every packet is compressed again for each player (the bench's A/B arm, `MC_SHARED_CHUNKS=off`).
     pub shared_chunk_packets: bool,
 }
@@ -753,6 +758,7 @@ impl Net {
             deferred_packets: Default::default(),
             chunk_memo: Default::default(),
             band_memo: Default::default(),
+            zstd_wire_on: !mc_core::compression::env_forces_zlib(),
             shared_chunk_packets: std::env::var("MC_SHARED_CHUNKS").map_or(true, |v| v != "off"),
         }
     }
@@ -1296,7 +1302,7 @@ impl Net {
                     let (mut pkt, all) = data::chunks_packet_parts(world, &list);
                     self.chunks_raw_last = all.len();
                     // (HZ-4: a memory connection gets the bytes as they are)
-                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { self.bulk_compressed_inline(all) };
+                    let body = if self.raw_chunks_for(idx) { data::store_uncompressed(&all) } else { self.bulk_compressed_inline(idx, all) };
                     data::finish_chunks_packet(&mut pkt, body);
                     self.send(idx, tick, &pkt);
                 }

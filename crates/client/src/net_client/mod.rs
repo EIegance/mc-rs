@@ -867,6 +867,8 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            // (ZSTD-WIRE: this client inflates zstd chunk data; a server that knows the channel may send it)
+            channels.push(mc_net::zstd_channel::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
             // (the extension channels the server sends only to a client that listed them: the spectator list, the dust crosses, the bobber's hook and bite)
             channels.push(mc_net::spec_channel::CHANNEL);

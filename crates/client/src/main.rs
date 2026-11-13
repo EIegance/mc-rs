@@ -5360,6 +5360,8 @@ const MARKER_VULKAN: &[u8] = if cfg!(feature = "vulkan") { b"mc-rs-feature:vulka
 const MARKER_PERF_LAYER: &[u8] = if cfg!(feature = "perf-layer") { b"mc-rs-feature:perf-layer;" } else { b"" };
 
 fn main() {
+    // ZSTD-WIRE: region chunks and chunk packets as zstd unless MC_CHUNK_CODEC=zlib (the library default is zlib: the oracle tests)
+    mc_core::compression::init_codec_from_env();
     std::hint::black_box((MARKER_VULKAN, MARKER_PERF_LAYER));
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
     // SRV-UPDATE: the `.old` files of a finished update (a running executable could not be deleted then)
