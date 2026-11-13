@@ -20,7 +20,7 @@ fn float(min: f64, max: f64) -> ExtKind {
 
 /// Every key of the file, in the order the file lists them (grouped by section).
 pub fn keys() -> Vec<ExtKey> {
-    let mut v: Vec<ExtKey> = Vec::with_capacity(163);
+    let mut v: Vec<ExtKey> = Vec::with_capacity(290);
     let mut add = |section: &str, key: &str, kind: ExtKind, default: &str, help: &[&str]| v.push(ExtKey::new(section, key, kind, default, help));
     add("Jobs and beds", "jobs.claim-interval", int(1, 24000), "100", &["Ticks between the workstation searches of a jobless villager (staggered by entity id).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Jobs and beds", "jobs.search-radius", int(8, 128), "48", &["Horizontal blocks around a villager in which it looks for a workstation.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -184,6 +184,133 @@ pub fn keys() -> Vec<ExtKey> {
     add("Guards", "gear.diamond-diamonds", int(0, 1000), "24", &["Diamonds a diamond set costs.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "gear.iron-sword-iron", int(0, 1000), "2", &["Iron an iron sword costs.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "gear.diamond-sword-diamonds", int(0, 1000), "2", &["Diamonds a diamond sword costs.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Patrols and ranks", "patrol.group-min", int(2, 12), "3", &["Guards from which patrol groups form (fewer: one solo patrol each, as in alpha 1).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.size-min", int(1, 12), "3", &["Fewest guards of a patrol group.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.size-max", int(2, 24), "6", &["Most guards of a patrol group; a village fields ceil(guards / size-max) patrols.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.morale-min", int(0, 100), "30", &["Morale a guard needs to be sent on a patrol.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.muster-start", int(0, 24000), "12000", &["Time of day at which patrols muster at the bell.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.sleep-start", int(0, 24000), "23500", &["Time of day at which patrolling guards go to bed.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.sleep-end", int(0, 24000), "5000", &["Time of day at which the guards' sleep ends.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.leader-scan", int(5, 200), "20", &["Ticks between two target scans of a patrol leader.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.slot-slack", int(1, 16), "3", &["Blocks a follower may stand off its slot before it repaths.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.regroup-distance", int(8, 64), "24", &["Blocks from the leader at which a follower paths straight to the leader.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.leash", int(4, 64), "12", &["Blocks around the leader in which patrol members fight.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.path-max-optio", int(8, 256), "64", &["Longest path to a hunting spot while an Optio is alive (guard.path-max otherwise).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.sectors", int(2, 16), "4", &["Ring sectors of a village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.sectors-large", int(2, 32), "8", &["Ring sectors of a large village (radius from patrol.large-radius).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.large-radius", int(16, 256), "48", &["Village radius from which patrol.sectors-large applies.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.band-width", int(4, 64), "16", &["Width of the band outside the village radius in which a covered sector refuses spawns.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "patrol.spawn-refuse", int(0, 100), "50", &["Percent of hostile spawn attempts refused in the band of a covered sector.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.optio-health", int(0, 100), "2", &["Extra maximum health of an Optio.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.optio-damage", float(0.0, 10.0), "0.5", &["Extra melee damage of an Optio.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.centurion-health", int(0, 100), "4", &["Extra maximum health of a Centurion.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.centurion-damage", float(0.0, 10.0), "1.0", &["Extra melee damage of a Centurion.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.aura-radius", int(1, 64), "12", &["Blocks around its Centurion in which members get the aura.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.aura-damage", float(1.0, 10.0), "1.1", &["Damage factor of a member inside its Centurion's aura.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.aura-retreat", float(0.0, 1.0), "0.25", &["Health fraction below which an aura member retreats (otherwise guard.go-home-health).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.overtake-margin", int(1, 100), "2", &["Form (kills of the last 3 nights) a lower rank needs over the holder to swap places.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "merit.kill", int(0, 100), "1", &["Merit per hostile kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "merit.witch-kill", int(0, 100), "2", &["Merit per witch kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "merit.group-radius", int(1, 64), "16", &["Blocks within which patrol members share the merit and morale of a kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "merit.night", int(0, 100), "1", &["Merit for a night patrolled and returned alive.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "morale.group-kill", int(0, 100), "5", &["Morale a patrol member gains from a kill of another member within merit.group-radius.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "morale.night-cap", int(0, 1000), "30", &["Most morale a guard can gain in one night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.day-range", int(1, 64), "10", &["Blocks around a cleric in which it defends the village by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.day-min-level", int(1, 5), "2", &["Cleric level from which the day magic works.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.day-cooldown", int(1, 24000), "200", &["Ticks between two day splashes on a hostile mob (before the level discount).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.heal-cooldown", int(1, 24000), "400", &["Ticks between two day regeneration splashes (before the level discount).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.heal-below", float(0.0, 1.0), "0.75", &["Health fraction below which a villager gets regeneration by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.cooldown-per-level", float(0.0, 0.5), "0.1", &["Cooldown discount per level above 1 (0.1: 10 % shorter per level).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-min-level", int(1, 5), "4", &["Cleric level from which it supports a patrol at night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-cooldown", int(1, 24000), "40", &["Ticks between any two splashes of a night cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-heal-below", float(0.0, 1.0), "0.5", &["Health fraction below which a patrol member gets instant health.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-regen-below", float(0.0, 1.0), "0.8", &["Health fraction below which a patrol member without regeneration gets it.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-heal-cooldown-4", int(1, 24000), "300", &["Instant health cooldown of a level 4 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-heal-cooldown-5", int(1, 24000), "200", &["Instant health cooldown of a level 5 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-regen-cooldown-4", int(1, 24000), "600", &["Regeneration cooldown of a level 4 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-regen-cooldown-5", int(1, 24000), "400", &["Regeneration cooldown of a level 5 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-strength-cooldown-4", int(1, 24000), "1200", &["Strength cooldown of a level 4 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-strength-cooldown-5", int(1, 24000), "800", &["Strength cooldown of a level 5 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-speed-cooldown-4", int(1, 24000), "1200", &["Speed cooldown of a level 4 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-speed-cooldown-5", int(1, 24000), "800", &["Speed cooldown of a level 5 cleric.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Cleric magic", "cleric.night-speed-distance", int(4, 128), "24", &["Blocks the patrol must move from the cleric to get a speed splash.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "forge.q2-furnaces", int(1, 32), "3", &["Furnaces and kilns a quality 2 forge needs (plus an anvil and a water source).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "forge.q3-furnaces", int(1, 64), "6", &["Furnaces and kilns a quality 3 forge needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "forge.q3-kilns", int(0, 64), "2", &["Kilns among them for quality 3.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "barracks.min-beds", int(1, 64), "4", &["Beds a barracks needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "barracks.floor-per-bed", int(1, 64), "8", &["Effective floor cells per bed a barracks needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Forge and barracks", "barracks.flood-cap", int(64, 4096), "512", &["Cells of the room flood of a barracks.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.radius", int(1, 32), "8", &["Horizontal blocks around the bell in which a chest or barrel is the bell chest.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.vertical", int(0, 16), "3", &["Vertical blocks around the bell for the bell chest.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.max", int(1, 8), "2", &["Bell chests per village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.deposit-start", int(0, 24000), "9000", &["Time of day at which villagers deposit food in the bell chest.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.farmer-keep", int(0, 256), "24", &["Food points a farmer keeps; the rest goes to the bell chest.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "chest.fisher-base", int(0, 64), "1", &["Cooked fish a working fisherman deposits per day, plus its level.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "food.points-fish", int(0, 64), "2", &["Food points of cooked fish.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "food.points-chicken", int(0, 64), "3", &["Food points of cooked chicken.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "food.points-pork", int(0, 64), "4", &["Food points of cooked porkchop.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "food.points-steak", int(0, 64), "4", &["Food points of steak.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.target-butcher", int(1, 64), "4", &["Animals of each kind a butcher keeps.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.target-shepherd", int(1, 64), "8", &["Sheep a shepherd keeps.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.target-fletcher", int(1, 64), "8", &["Chickens a fletcher keeps.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.target-leatherworker", int(1, 64), "8", &["Cows a leatherworker keeps.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.over-target", int(0, 16), "2", &["Animals above the target at which breeding stops.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.min-kept", int(1, 16), "4", &["Animals of a kind a butcher never slaughters below.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.love-ticks", int(20, 24000), "600", &["Ticks of love a breeding villager gives its animals.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "pens.path-max", int(4, 64), "16", &["Longest path to the animals a breeding villager walks to.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "moving.candidates", int(1, 16), "4", &["Free beds compared per village per dawn when a villager considers moving.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "moving.cooldown-days", int(1, 30), "2", &["Days between two moves of a villager.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "moving.radius", int(8, 128), "48", &["Blocks in which a villager looks for a better home.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "moving.space-score", int(0, 100), "10", &["Score of a home that has enough space (decor categories add up to moving.decor-cap).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "moving.decor-cap", int(0, 7), "4", &["Decor categories that count towards a home's score.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.show-range", int(8, 256), "64", &["Blocks around the bell within which a player must be for shows and alarms.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.funeral-tolls", int(1, 20), "3", &["Bell tolls of a funeral.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.funeral-saved-days", int(0, 7), "1", &["Days a funeral with a cleric takes off the mourning.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.feast-food", int(1, 1000), "60", &["Food points in the bell chest a feast needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.feast-kinds", int(1, 10), "3", &["Kinds of food in the bell chest a feast needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.feast-interval", int(1, 100), "8", &["Days between two feasts.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.feast-take", float(0.0, 1.0), "0.25", &["Share of the bell chest food a feast eats.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.feast-leisure-days", int(1, 10), "2", &["Days the feast's leisure bonus lasts.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.festival-happiness", int(0, 100), "75", &["Happiness a village needs on three dawns in a row for a festival.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.festival-streak", int(1, 10), "3", &["Dawns in a row at festival happiness.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.festival-interval", int(1, 100), "16", &["Days between two festivals.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.alarm-cooldown", int(0, 24000), "1200", &["Ticks between two alarm bells of a village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.alarm-end", int(20, 24000), "200", &["Ticks after the last hostile mob at which the alarm ends.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.alarm-rings", int(1, 20), "3", &["Rings of the alarm bell.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.alarm-range", int(4, 128), "32", &["Blocks from the bell within which a villager runs to ring it.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.village-adults", int(2, 1000), "10", &["Adults from which a settlement is a Village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.town-adults", int(2, 1000), "20", &["Adults from which a settlement is a Town.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.town-professions", int(1, 16), "6", &["Professions a Town needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.town-happiness", int(0, 100), "50", &["Happiness a Town needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.city-adults", int(2, 1000), "35", &["Adults from which a settlement is a City.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.city-professions", int(1, 16), "10", &["Professions a City needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.city-patrols", int(0, 32), "2", &["Patrols a City needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.city-happiness", int(0, 100), "70", &["Happiness a City needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "tier.down-dawns", int(1, 30), "3", &["Dawns below a tier's needs before the village drops a tier.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "happy.safety-coverage", int(0, 25), "5", &["Safety points of full patrol coverage.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "happy.leisure-clothing", int(0, 25), "2", &["Leisure points per level of the best leatherworker.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "happy.leisure-clothing-cap", int(0, 25), "8", &["Most leisure points clothing gives.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "happy.leisure-feast", int(0, 25), "3", &["Leisure points while a feast is remembered.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "clothing.health-per-level", int(0, 10), "1", &["Maximum health a leatherworker level adds to every villager and guard of the village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "clothing.armour-l3", int(0, 10), "1", &["Armour points from leatherworker level 3.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "clothing.armour-l5", int(0, 10), "2", &["Armour points from leatherworker level 5.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.one-in", int(1, 1000), "20", &["One in this many new villages is held by bandits.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.vault-min", int(4, 64), "8", &["Nearest distance of the vault from the well.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.vault-max", int(4, 96), "24", &["Farthest distance of the vault from the well.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.guard-one-in", int(1, 100), "3", &["One in this many villagers of a hostile village is a bandit guard.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.guards-min", int(1, 20), "2", &["Fewest bandit guards of a hostile village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.guards-max", int(1, 20), "6", &["Most bandit guards of a hostile village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.bandit-health", int(1, 200), "20", &["Health of a bandit.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.attack-range", int(1, 64), "8", &["Blocks within which a bandit attacks a player in the village bounds.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.guard-hunt", int(1, 64), "16", &["Blocks within which a bandit guard hunts players by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.guard-hunt-night", int(1, 64), "24", &["The same at night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.cure-ticks", int(20, 24000), "1200", &["Ticks a weakened bandit fed a golden apple needs to turn passive.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.emerald-min", int(0, 64), "6", &["Fewest emerald blocks in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.emerald-max", int(0, 64), "10", &["Most emerald blocks in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.books", int(0, 27), "3", &["Enchanted books in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.gear-level", int(1, 50), "30", &["Enchantment level of the vault's diamond piece.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.iron-min", int(0, 64), "8", &["Fewest iron ingots in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "vault.iron-max", int(0, 64), "16", &["Most iron ingots in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Performance", "dawn.reads-per-tick", int(64, 1000000), "4096", &["Block reads per tick the dawn evaluation may use.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     v
 }
@@ -208,6 +335,26 @@ pub fn cross_check(get: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
             out.push(("food.share-take".to_string(), format!("{a} is above food.share-give ({b})")));
         }
     }
+    if let (Some(a), Some(b)) = (int("patrol.size-min"), int("patrol.size-max")) {
+        if a > b {
+            out.push(("patrol.size-min".to_string(), format!("{a} is above patrol.size-max ({b})")));
+        }
+    }
+    if let (Some(a), Some(b)) = (int("hostile.guards-min"), int("hostile.guards-max")) {
+        if a > b {
+            out.push(("hostile.guards-min".to_string(), format!("{a} is above hostile.guards-max ({b})")));
+        }
+    }
+    if let (Some(a), Some(b)) = (int("hostile.vault-min"), int("hostile.vault-max")) {
+        if a > b {
+            out.push(("hostile.vault-min".to_string(), format!("{a} is above hostile.vault-max ({b})")));
+        }
+    }
+    if let (Some(a), Some(b), Some(c)) = (int("tier.village-adults"), int("tier.town-adults"), int("tier.city-adults")) {
+        if a > b || b > c {
+            out.push(("tier.village-adults".to_string(), "the tiers must grow: village <= town <= city adults".to_string()));
+        }
+    }
     if let (Some(a), Some(b)) = (int("morale.low"), int("morale.high")) {
         if a > b {
             out.push(("morale.low".to_string(), format!("{a} is above morale.high ({b})")));
@@ -224,7 +371,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 163);
+        assert_eq!(keys.len(), 290);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

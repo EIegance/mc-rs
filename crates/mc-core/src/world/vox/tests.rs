@@ -196,6 +196,8 @@ fn the_family_limit_and_the_free_villager() {
     let a = spawn_villager(&mut w, 5.5, 5.5);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&a) {
         m.vil.profession = 0;
+        // (a villager with 1.6.4 offers has traded: it keeps its family; one without is free, review 10)
+        m.vil.offers = Some(Vec::new());
     }
     run(&mut w, 3000, 250);
     assert_eq!(vox_of(&w, a).job, None);
@@ -455,7 +457,7 @@ fn a_guards_gear_follows_the_smiths_and_the_barracks_and_its_health_its_level() 
     let mut v = VoxVillager::fresh(-1);
     v.prof = Prof::Guard;
     v.level = 3;
-    v.guard = Some(guards::new_guard(&cfg));
+    v.guard = Some(guards::new_guard(&cfg, 0));
     // no barracks: leather and wood whatever the smiths forge
     assert_eq!(w.vox_guard_stats(&cfg, &mut living, &v, Some(0), false), (0, 0));
     assert_eq!(living.equipment[0].as_ref().map(|s| s.id), Some(268));
@@ -483,4 +485,69 @@ fn a_guard_kill_is_counted_for_its_next_tick() {
     w.vox_guard_kill(7);
     w.vox_guard_kill(7);
     assert_eq!(w.vox.as_ref().unwrap().kills.get(&7), Some(&2));
+}
+
+#[test]
+fn a_villager_that_never_traded_has_no_family_limit() {
+    let mut w = flat();
+    vox(&mut w);
+    put(&mut w, 12, 61, 6, 200, 0);
+    let a = spawn_villager(&mut w, 5.5, 5.5);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&a) {
+        m.vil.profession = 0;
+    }
+    run(&mut w, 3000, 250);
+    assert_eq!(vox_of(&w, a).family, -1);
+    assert_eq!(vox_of(&w, a).job, Some([12, 61, 6]));
+}
+
+#[test]
+fn the_vox_compound_survives_a_session_with_the_overhaul_off() {
+    // a villager with a record, saved by a VOX world...
+    let mut on = flat();
+    vox(&mut on);
+    let id = spawn_villager(&mut on, 5.5, 5.5);
+    if let Some(Entity::PathMob(m)) = on.entity_map.get_mut(&id) {
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Librarian;
+        v.level = 4;
+        m.vil.vox = Some(share(v));
+    }
+    let saved = crate::entity_nbt::write_entity(&on.entity_map[&id]).expect("saved");
+    assert!(saved.get_compound("Vox").is_some());
+    // ...loaded and saved by a world with the overhaul off: the compound is kept untouched, nothing of VOX runs
+    let mut off = flat();
+    let e = off.read_entity(&saved).expect("loads");
+    let Entity::PathMob(m) = &e else { panic!("a mob") };
+    assert!(m.vil.vox.is_none() && m.vil.vox_raw.is_some());
+    let again = crate::entity_nbt::write_entity(&e).expect("saved");
+    let (a, b) = (saved.get_compound("Vox").expect("Vox"), again.get_compound("Vox").expect("the compound is written back"));
+    assert_eq!(crate::world::vox::nbt::vox_from_nbt(a).map(|v| (v.prof, v.level)), crate::world::vox::nbt::vox_from_nbt(b).map(|v| (v.prof, v.level)));
+    // ...and a world with the overhaul on reads it again
+    let mut on2 = flat();
+    vox(&mut on2);
+    let Some(Entity::PathMob(m)) = on2.read_entity(&again) else { panic!("loads") };
+    let v = m.vil.vox.as_deref().expect("the record is back");
+    assert_eq!((v.prof, v.level), (Prof::Librarian, 4));
+}
+
+#[test]
+fn the_alpha_2_hooks_are_quiet_stubs_across_the_muster_and_the_march_out() {
+    // every part on, then every alpha-2 part off: the clock passes 12000 and 13000 over a village record; the hooks run (or not) without a panic or a flag
+    for off in [false, true] {
+        let mut w = flat();
+        vox(&mut w);
+        if let Some(v) = w.vox.as_mut() {
+            v.villages.push(VoxVillage { id: 1, ..Default::default() });
+            if off {
+                let mut cfg = (*v.cfg).clone();
+                cfg.parts = crate::vox_ext::VoxParts { patrols: false, cleric_magic: false, village_life: false, hostile: false, ..cfg.parts };
+                v.cfg = Arc::new(cfg);
+            }
+        }
+        let a = spawn_villager(&mut w, 5.5, 5.5);
+        run(&mut w, 11_990, 1_100);
+        assert!(w.vox.as_ref().expect("vox").rt.covered_chunks.is_empty());
+        assert!(vox_of(&w, a).activity <= crate::vox_ext::act::SIT);
+    }
 }

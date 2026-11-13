@@ -190,7 +190,7 @@ pub struct DedicatedSettings {
     /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul, parameters in `villagers.properties` next to
     /// `server.properties`. Default TRUE (the user's; the core keeps `World.vox = None`); read (and never written back) only when the file has it.
     pub villager_overhaul: bool,
-    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default true, read only when the file has them).
+    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`, and alpha 2's `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default true, read only when the file has them).
     pub vox_parts: mc_core::vox_ext::VoxParts,
     /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
     /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
@@ -422,6 +422,10 @@ impl DedicatedSettings {
             economy: vox_part("vox-economy"),
             happiness: vox_part("vox-happiness"),
             guards: vox_part("vox-guards"),
+            patrols: vox_part("vox-patrols"),
+            cleric_magic: vox_part("vox-cleric-magic"),
+            village_life: vox_part("vox-village-life"),
+            hostile: vox_part("vox-hostile-villages"),
         };
         let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);

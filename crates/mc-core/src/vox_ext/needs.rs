@@ -228,7 +228,7 @@ pub fn role_check(prof: Prof, tier: RoleTier, a: &AreaCounts, claimants: i32, cf
                 reqs.push(flag(a.armoury_chest));
             }
         }
-        Prof::Unemployed | Prof::Nitwit | Prof::Consul => {}
+        Prof::Unemployed | Prof::Nitwit | Prof::Consul | Prof::Bandit => {}
     }
     match reqs.iter().find(|(have, want)| have < want) {
         Some(&(have, want)) => RoleCheck { ok: false, have, want },

@@ -7,13 +7,16 @@
 //!
 //! | dir | kind | body |
 //! |---|---|---|
-//! | S2C | 0 Hello | `[u8 parts bits]` (bit 0 levels, 1 economy, 2 happiness, 3 guards) |
+//! | S2C | 0 Hello | `[u8 parts bits]` (bit 0 levels, 1 economy, 2 happiness, 3 guards, 4 patrols, 5 cleric magic, 6 village life, 7 hostile) |
 //! | S2C | 1 Offers | `[window i8][entity i32][prof u8][level u8][count u8]{slot A, slot B, slot R, uses i16, max i16, tier u8}` |
 //! | S2C | 2 Needs | `[entity i32][prog f32][days_next u8][bad u8][n u8]{need u8, state u8, hint u8, have i16, want i16}[H u8][size_pct i16][happy_pct i16][mourn_pct u8][mourn_days u8][days_to_reroll u8][supply iron i16, diamond i16]` |
 //! | C2S | 3 Pick | `[window i8][offer u8]` (click-to-fill: the server moves the payment from the inventory into slots 0 and 1) |
 //! | S2C | 4 VillageInfo | the Ledger UI (plan section 6.1): `[village i32][role u8 (0 stranger, 1 member, 2 king)][name str][kingdom str (empty: none)][k u8]{king str}[n u8]{member str}[has_ledger u8]{x i32, y i32, z i32}[invite_only u8][H u8][population i16][size_pct i16][mourn_pct u8][mourn_days u8][guard_morale i8 (-1: no guards)][m u8]{entity i32, prof u8, level u8, days_next u8, bad u8, need_bits u16}` |
 //! | C2S | 5 VillageEdit | `[village i32][op u8][text str]`: op 0 rename, 1 add a King, 2 remove a King, 3 add a member, 4 remove a member, 5 join (the sender becomes a member; the first claimer of the Ledger becomes King), 6 set the kingdom by name (empty: create or leave), 7 invite-only on (text `1`) or off (`0`), 8 leave (the sender stops being a member); the server checks the permission, then answers with a fresh VillageInfo |
 //! | C2S | 6 Inspect | `[entity i32]`: the Ledger UI asks for the Needs of one villager of its list (the server answers with a Needs message) |
+//! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
+//! | C2S | 8 PatrolEdit | `[village i32][op u8][entity i32][patrol u8][sector i8][name str]`: op 0 move the guard `entity` to `patrol`, 1 pin `patrol` to `sector` (-1 unpin), 2 garrison on (`patrol` 1) or off (0) for the guard `entity`, 3 rename `patrol` to `name`; Kings only; the server answers with a fresh Guards |
+//! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest)][tier u8][name str]` |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
 
@@ -38,6 +41,22 @@ pub const KIND_PICK: u8 = 3;
 pub const KIND_VILLAGE_INFO: u8 = 4;
 pub const KIND_VILLAGE_EDIT: u8 = 5;
 pub const KIND_INSPECT: u8 = 6;
+pub const KIND_GUARDS: u8 = 7;
+pub const KIND_PATROL_EDIT: u8 = 8;
+pub const KIND_TITLE: u8 = 9;
+
+/// The PatrolEdit ops.
+pub const PATROL_MOVE: u8 = 0;
+pub const PATROL_PIN: u8 = 1;
+pub const PATROL_GARRISON: u8 = 2;
+pub const PATROL_RENAME: u8 = 3;
+
+/// The Title kinds.
+pub const TITLE_TIER_UP: u8 = 0;
+pub const TITLE_CONQUEST: u8 = 1;
+
+pub const MAX_GUARDS: usize = 128;
+pub const MAX_PATROLS: usize = 32;
 
 /// The operations of a VillageEdit.
 pub const EDIT_RENAME: u8 = 0;
@@ -75,6 +94,10 @@ pub mod hint {
     pub const COULD_NOT_REACH_WORKSTATION: u8 = 11;
     pub const GUARD_MORALE_LOW: u8 = 12;
     pub const LEVEL_WARNING: u8 = 13;
+    /// Alpha 2: the guards' barracks (beds, roof, floor), the smiths' forge, the bell chest.
+    pub const BARRACKS: u8 = 14;
+    pub const FORGE: u8 = 15;
+    pub const BELL_CHEST: u8 = 16;
 }
 
 /// The `REGISTER` message that announces this channel alone.
@@ -181,6 +204,34 @@ pub struct VillagerRow {
     pub need_bits: u16,
 }
 
+/// One patrol of a Guards message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatrolRow {
+    pub id: u8,
+    pub name: String,
+    /// The sector a King pinned it to (-1: none) and tonight's sector (-1: none).
+    pub pin: i8,
+    pub sector: i8,
+}
+
+/// One guard of a Guards message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardRow {
+    pub entity: i32,
+    /// 0 none, 1 Legionary, 2 Optio, 3 Centurion.
+    pub rank: u8,
+    pub merit: u16,
+    /// The kills of the last three nights added up.
+    pub form: u8,
+    pub morale: u8,
+    /// 0: in no patrol.
+    pub patrol: u8,
+    pub level: u8,
+    pub armour: u8,
+    pub weapon: u8,
+    pub billeted: bool,
+}
+
 /// A decoded message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -225,6 +276,9 @@ pub enum Message {
     },
     VillageEdit { village: i32, op: u8, text: String },
     Inspect { entity: i32 },
+    Guards { village: i32, coverage: u8, tier: u8, patrols: Vec<PatrolRow>, guards: Vec<GuardRow> },
+    PatrolEdit { village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: String },
+    Title { kind: u8, tier: u8, name: String },
 }
 
 /// Why a payload was refused.
@@ -366,6 +420,39 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
         Message::Inspect { entity } => {
             out.push(KIND_INSPECT);
             out.extend_from_slice(&entity.to_be_bytes());
+        }
+        Message::Guards { village, coverage, tier, patrols, guards } => {
+            if patrols.len() > MAX_PATROLS || guards.len() > MAX_GUARDS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_GUARDS);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.extend_from_slice(&[*coverage, *tier, patrols.len() as u8]);
+            for p in patrols {
+                out.push(p.id);
+                put_str(&mut out, &p.name)?;
+                out.extend_from_slice(&[p.pin as u8, p.sector as u8]);
+            }
+            out.push(guards.len() as u8);
+            for g in guards {
+                out.extend_from_slice(&g.entity.to_be_bytes());
+                out.push(g.rank);
+                out.extend_from_slice(&g.merit.to_be_bytes());
+                out.extend_from_slice(&[g.form, g.morale, g.patrol, g.level, g.armour, g.weapon, u8::from(g.billeted)]);
+            }
+        }
+        Message::PatrolEdit { village, op, entity, patrol, sector, name } => {
+            out.push(KIND_PATROL_EDIT);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(*op);
+            out.extend_from_slice(&entity.to_be_bytes());
+            out.extend_from_slice(&[*patrol, *sector as u8]);
+            put_str(&mut out, name)?;
+        }
+        Message::Title { kind, tier, name } => {
+            out.push(KIND_TITLE);
+            out.extend_from_slice(&[*kind, *tier]);
+            put_str(&mut out, name)?;
         }
         Message::VillageEdit { village, op, text } => {
             out.push(KIND_VILLAGE_EDIT);
@@ -545,6 +632,34 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
         }
         KIND_INSPECT => Message::Inspect { entity: r.i32()? },
+        KIND_GUARDS => {
+            let village = r.i32()?;
+            let (coverage, tier) = (r.u8()?, r.u8()?);
+            let n = r.u8()? as usize;
+            if n > MAX_PATROLS {
+                return Err(VoxError::Count);
+            }
+            let mut patrols = Vec::with_capacity(n);
+            for _ in 0..n {
+                let id = r.u8()?;
+                let name = r.string()?;
+                patrols.push(PatrolRow { id, name, pin: r.u8()? as i8, sector: r.u8()? as i8 });
+            }
+            let m = r.u8()? as usize;
+            if m > MAX_GUARDS {
+                return Err(VoxError::Count);
+            }
+            let mut guards = Vec::with_capacity(m);
+            for _ in 0..m {
+                let entity = r.i32()?;
+                let rank = r.u8()?;
+                let merit = u16::from_be_bytes([r.u8()?, r.u8()?]);
+                guards.push(GuardRow { entity, rank, merit, form: r.u8()?, morale: r.u8()?, patrol: r.u8()?, level: r.u8()?, armour: r.u8()?, weapon: r.u8()?, billeted: r.u8()? != 0 });
+            }
+            Message::Guards { village, coverage, tier, patrols, guards }
+        }
+        KIND_PATROL_EDIT => Message::PatrolEdit { village: r.i32()?, op: r.u8()?, entity: r.i32()?, patrol: r.u8()?, sector: r.u8()? as i8, name: r.string()? },
+        KIND_TITLE => Message::Title { kind: r.u8()?, tier: r.u8()?, name: r.string()? },
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
@@ -696,5 +811,28 @@ mod tests {
         assert!(registers(&register_payload()));
         assert!(registers(b"MCRS|Ench\0MCRS|Vox"));
         assert!(!registers(b"MCRS|Ench"));
+    }
+
+    #[test]
+    fn the_alpha_2_messages_round_trip() {
+        let g = Message::Guards {
+            village: 7,
+            coverage: 75,
+            tier: 2,
+            patrols: vec![PatrolRow { id: 1, name: "I Century".into(), pin: -1, sector: 3 }, PatrolRow { id: 2, name: "II Century".into(), pin: 2, sector: -1 }],
+            guards: vec![GuardRow { entity: 41, rank: 3, merit: 300, form: 6, morale: 80, patrol: 1, level: 4, armour: 2, weapon: 2, billeted: true }, GuardRow { entity: 42, rank: 0, merit: 0, form: 0, morale: 30, patrol: 0, level: 1, armour: 0, weapon: 0, billeted: false }],
+        };
+        let e = Message::PatrolEdit { village: 7, op: PATROL_PIN, entity: 41, patrol: 2, sector: -1, name: String::new() };
+        let t = Message::Title { kind: TITLE_TIER_UP, tier: 2, name: "Oakham".into() };
+        for m in [g, e, t, Message::Hello { parts: 0xFF }] {
+            assert_eq!(decode(&encode(&m).expect("encodes")), Ok(m));
+        }
+        // limits and truncation are refused, never a panic
+        let too_many = Message::Guards { village: 1, coverage: 0, tier: 0, patrols: Vec::new(), guards: vec![GuardRow { entity: 1, rank: 0, merit: 0, form: 0, morale: 0, patrol: 0, level: 1, armour: 0, weapon: 0, billeted: false }; MAX_GUARDS + 1] };
+        assert_eq!(encode(&too_many), Err(VoxError::Count));
+        let bytes = encode(&Message::Title { kind: 1, tier: 0, name: "Vale".into() }).expect("encodes");
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), Err(VoxError::Length));
+        // the kinds do not collide with the alpha-1 ones
+        assert_eq!([KIND_INSPECT, KIND_GUARDS, KIND_PATROL_EDIT, KIND_TITLE], [6, 7, 8, 9]);
     }
 }

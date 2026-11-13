@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 83] = [
+pub const KEYS: [&str; 87] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -88,6 +88,10 @@ pub const KEYS: [&str; 83] = [
     "vox_economy",
     "vox_happiness",
     "vox_guards",
+    "vox_patrols",
+    "vox_cleric_magic",
+    "vox_village_life",
+    "vox_hostile",
     "fix_traveller_position",
     "dry_nether_end",
     "announce_sleep",
@@ -252,6 +256,11 @@ pub struct ExtOptions {
     pub vox_economy: bool,
     pub vox_happiness: bool,
     pub vox_guards: bool,
+    /// Alpha 2 (`vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default on).
+    pub vox_patrols: bool,
+    pub vox_cleric_magic: bool,
+    pub vox_village_life: bool,
+    pub vox_hostile: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -384,6 +393,10 @@ impl Default for ExtOptions {
             vox_economy: true,
             vox_happiness: true,
             vox_guards: true,
+            vox_patrols: true,
+            vox_cleric_magic: true,
+            vox_village_life: true,
+            vox_hostile: true,
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
@@ -491,6 +504,10 @@ impl ExtOptions {
             "vox_economy" => on_off(self.vox_economy),
             "vox_happiness" => on_off(self.vox_happiness),
             "vox_guards" => on_off(self.vox_guards),
+            "vox_patrols" => on_off(self.vox_patrols),
+            "vox_cleric_magic" => on_off(self.vox_cleric_magic),
+            "vox_village_life" => on_off(self.vox_village_life),
+            "vox_hostile" => on_off(self.vox_hostile),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
@@ -592,6 +609,10 @@ impl ExtOptions {
             "vox_economy" => parse_bool(value).map(|v| self.vox_economy = v).is_some(),
             "vox_happiness" => parse_bool(value).map(|v| self.vox_happiness = v).is_some(),
             "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
+            "vox_patrols" => parse_bool(value).map(|v| self.vox_patrols = v).is_some(),
+            "vox_cleric_magic" => parse_bool(value).map(|v| self.vox_cleric_magic = v).is_some(),
+            "vox_village_life" => parse_bool(value).map(|v| self.vox_village_life = v).is_some(),
+            "vox_hostile" => parse_bool(value).map(|v| self.vox_hostile = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
@@ -1135,6 +1156,10 @@ mod tests {
             vox_economy: false,
             vox_happiness: false,
             vox_guards: false,
+            vox_patrols: false,
+            vox_cleric_magic: false,
+            vox_village_life: false,
+            vox_hostile: false,
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
@@ -1503,6 +1528,10 @@ taau_sharpness=30");
             want.vox_economy = true;
             want.vox_happiness = true;
             want.vox_guards = true;
+            want.vox_patrols = true;
+            want.vox_cleric_magic = true;
+            want.vox_village_life = true;
+            want.vox_hostile = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
             want.far_chunks = true;
             want

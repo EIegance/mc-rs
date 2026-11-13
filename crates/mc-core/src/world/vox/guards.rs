@@ -3,35 +3,11 @@
 //! can forge, unlocked by a barracks (no ingots from players). Ranks and patrol groups are alpha 2.
 
 use super::schedule::vox_mut;
+use super::DawnV;
 use super::*;
 use crate::entity::{Goal, GoalSelector, TargetGoal, TargetSelector};
 use crate::vox_ext::types::{flag, VoxGuardState};
 use super::super::ai::Navigation;
-
-/// Armour item ids by tier (leather, chain, iron, diamond), helmet first.
-const ARMOUR: [i32; 4] = [298, 302, 306, 310];
-/// Sword ids by tier (wood, stone, iron, diamond).
-const SWORDS: [i32; 4] = [268, 272, 267, 276];
-
-/// The armour tier the best armorer level forges (plan 1.8): none or L1 leather, L2-3 chain, L4 iron, L5 diamond.
-pub fn armour_tier(smith_level: i32) -> i32 {
-    match smith_level {
-        ..=1 => 0,
-        2 | 3 => 1,
-        4 => 2,
-        _ => 3,
-    }
-}
-
-/// The weapon tier of the best weaponsmith level: none wood, L1-2 stone, L3-4 iron, L5 diamond.
-pub fn weapon_tier(smith_level: i32) -> i32 {
-    match smith_level {
-        ..=0 => 0,
-        1 | 2 => 1,
-        3 | 4 => 2,
-        _ => 3,
-    }
-}
 
 /// Maximum health by level (plan 1.8: 20 / 24 / 28 / 32 / 40).
 pub fn health_of(cfg: &VoxConfig, level: i32) -> f32 {
@@ -77,6 +53,29 @@ impl World {
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {
             ts.goals.push((3, TargetGoal::ActiveMonster { check_visibility: false, check_can_navigate: true, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
         }
+    }
+
+    /// The guard's dawn slot (E1 fills ranks, merit and form; alpha 1: the morale): a guard that was not allowed out last night (no way out of the village)
+    /// loses no morale (review 12).
+    pub(in crate::world) fn vox_guard_dawn(&mut self, d: &DawnV, v: &mut VoxVillager) {
+        let allowed = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
+        let mut g = v.guard.take().unwrap_or_else(|| new_guard(d.cfg, d.day));
+        g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed);
+        v.guard = Some(g);
+    }
+
+    /// What a guard does now (E1 owns the muster, the patrol groups and the guards' sleep; alpha 1: by day at the post; at night a guard with morale and a way
+    /// out patrols the ring, plan 1.8). The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
+    pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> (u8, (i32, i32, i32)) {
+        let none = (super::schedule::PHASE_NONE, (0, 0, 0));
+        let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
+        let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
+        let out = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
+        let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
+        if let (true, Some(c)) = (tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
+            return (super::schedule::PHASE_PATROL, c);
+        }
+        v.job.map_or(none, |j| (super::schedule::PHASE_WORK, pos(j)))
     }
 
     /// The kill of a monster by a mob: if the killer is a guard its morale goes up at its next tick.
@@ -133,49 +132,16 @@ impl World {
             }
         }
     }
-
-    /// The guard's morale, health, damage and gear at dawn (plan 1.8, round 17): the gear tier is the village smiths' forge tier, capped to leather and wood
-    /// until a barracks (4 or more beds within 10 blocks of the post) stands.
-    pub(in crate::world) fn vox_guard_stats(&mut self, cfg: &VoxConfig, l: &mut LivingBase, v: &VoxVillager, village: Option<usize>, barracks: bool) -> (i32, i32) {
-        let (smith_a, smith_w) = village.and_then(|i| self.vox.as_ref().map(|w| (w.villages[i].smith_armour, w.villages[i].smith_weapon))).unwrap_or((0, 0));
-        let cap = if barracks { 3 } else { 0 };
-        let (at, wt) = (armour_tier(smith_a).min(cap), weapon_tier(smith_w).min(cap));
-        let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
-        let max = health_of(cfg, v.level);
-        if (l.max_health - max).abs() > f32::EPSILON {
-            l.max_health = max;
-            l.max_health_dirty = true;
-        }
-        l.health = l.health.min(max);
-        l.attack_damage = Some(damage_of(cfg, v.level, wt, morale));
-        l.equipment[0] = Some(ItemStack::new(SWORDS[wt as usize], 1, 0));
-        for slot in 1..=4usize {
-            l.equipment[slot] = Some(ItemStack::new(ARMOUR[at as usize] + (4 - slot as i32), 1, 0));
-        }
-        l.drop_chances = [0.0; 5];
-        (at, wt)
-    }
-
-    /// Whether 4 or more beds stand within 10 blocks of the post (a barracks).
-    pub(in crate::world) fn vox_barracks(&mut self, post: [i32; 3]) -> bool {
-        self.vox_poi_near(post[0], post[1], post[2], 10, 6, |id| id == 26).len() >= 4
-    }
 }
 
 /// A new guard's record.
-pub fn new_guard(cfg: &VoxConfig) -> VoxGuardState {
-    VoxGuardState { morale: cfg.morale_start, armour_tier: 0, weapon_tier: 0, loot: Vec::new() }
+pub fn new_guard(cfg: &VoxConfig, day: i64) -> VoxGuardState {
+    VoxGuardState { morale: cfg.morale_start, hired: day, ..Default::default() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tiers_follow_the_smiths_levels() {
-        assert_eq!([0, 1, 2, 3, 4, 5].map(armour_tier), [0, 0, 1, 1, 2, 3]);
-        assert_eq!([0, 1, 2, 3, 4, 5].map(weapon_tier), [0, 1, 1, 2, 2, 3]);
-    }
 
     #[test]
     fn health_damage_and_morale_follow_the_plan() {

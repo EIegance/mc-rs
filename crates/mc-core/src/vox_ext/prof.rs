@@ -9,7 +9,7 @@ use super::types::Prof;
 /// Consul) may take any profession except the nitwit, which nobody takes.
 pub fn can_take(family: i32, converted: bool, p: Prof) -> bool {
     match p {
-        Prof::Unemployed | Prof::Nitwit => false,
+        Prof::Unemployed | Prof::Nitwit | Prof::Bandit => false,
         // the Consul's workstation (the Ledger) is open to every villager
         Prof::Consul => true,
         _ => !converted || family == 5 || p.family() == family,
@@ -28,7 +28,7 @@ pub fn is_locked(level: i32, traded: bool) -> bool {
 
 /// Whether the profession has levels, offers and a workstation role (the nitwit, the unemployed and the Consul have no trades).
 pub fn trades(p: Prof) -> bool {
-    !matches!(p, Prof::Unemployed | Prof::Nitwit | Prof::Consul)
+    !matches!(p, Prof::Unemployed | Prof::Nitwit | Prof::Consul | Prof::Bandit)
 }
 
 #[cfg(test)]

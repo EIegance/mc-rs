@@ -225,6 +225,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                     if c.vil.vox.is_some() {
                         // VOX: the profession, level, sleeping and angry flags (`vox_ext::view::pack_meta`)
                         v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(0)));
+                        v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(0)));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(0))),
@@ -365,6 +366,7 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
                     v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]);
                     if let Some(x) = c.vil.vox.as_deref() {
                         v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(mc_core::vox_ext::view::villager_meta(x))));
+                        v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(mc_core::vox_ext::view::villager_activity(x))));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
@@ -1840,6 +1842,9 @@ impl Net {
                 if id == mc_core::vox_ext::view::META_INDEX as i32 && !t.synced.has(id) {
                     // VOX: a villager that got its overhaul state after it was registered (a freshly converted one)
                     t.synced.add(id, 2);
+                }
+                if id == mc_core::vox_ext::view::META_ACTIVITY as i32 && !t.synced.has(id) {
+                    t.synced.add(id, 0);
                 }
                 t.synced.update(id, v, false);
             }

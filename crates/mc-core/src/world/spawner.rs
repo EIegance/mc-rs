@@ -409,6 +409,10 @@ impl World {
         if self.is_solid_block(x, y, z) || self.get_material(x, y, z) != material {
             return;
         }
+        // VOX (alpha 2, E1): the inner band of a patrolled sector refuses half of the hostile attempts (a hash, never the world Random)
+        if category == Category::Monster && self.vox.as_ref().is_some_and(|v| !v.rt.covered_chunks.is_empty()) && self.vox_patrols_spawn_refused(x, y, z) {
+            return;
+        }
         let mut spawned = 0;
         for _ in 0..3 {
             let (mut x1, mut y1, mut z1) = (x, y, z);

@@ -198,7 +198,9 @@ pub fn on_message(data: &[u8]) {
             s.open_ledger = true;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } => {}
+        // (alpha 2, E6 fills these: the Guards tab rows and the titles)
+        ch::Message::Guards { .. } | ch::Message::Title { .. } => {}
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } => {}
     });
 }
 

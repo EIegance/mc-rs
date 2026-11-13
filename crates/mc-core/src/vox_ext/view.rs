@@ -4,19 +4,54 @@
 use super::types::{flag, Need, NeedState, Prof, VoxVillage, VoxVillager, LEVEL_NAMES};
 use super::VoxConfig;
 
-/// The bits of the villager metadata index 17 (`int` = prof | level << 8 | sleeping << 12 | angry << 13).
+/// The bits of the villager metadata index 17 (`int` = prof | level << 8 | sleeping << 12 | angry << 13 | rank << 14 (2 bits) | bandit << 16).
 pub const META_INDEX: u8 = 17;
+/// Metadata index 18 (a byte): the villager's activity ([`super::types::act`]).
+pub const META_ACTIVITY: u8 = 18;
 const SLEEPING: i32 = 1 << 12;
 const ANGRY: i32 = 1 << 13;
+const RANK_SHIFT: i32 = 14;
+const BANDIT: i32 = 1 << 16;
 
-/// The value of metadata index 17.
+/// The value of metadata index 17 without rank and bandit.
 pub fn pack_meta(prof: Prof, level: i32, sleeping: bool, angry: bool) -> i32 {
-    i32::from(prof.id()) | (level.clamp(1, 5) << 8) | if sleeping { SLEEPING } else { 0 } | if angry { ANGRY } else { 0 }
+    pack_meta_ex(prof, level, sleeping, angry, 0, false)
+}
+
+/// The value of metadata index 17 (`rank`: 0 none, 1 Legionary, 2 Optio, 3 Centurion).
+pub fn pack_meta_ex(prof: Prof, level: i32, sleeping: bool, angry: bool, rank: u8, bandit: bool) -> i32 {
+    i32::from(prof.id())
+        | (level.clamp(1, 5) << 8)
+        | if sleeping { SLEEPING } else { 0 }
+        | if angry { ANGRY } else { 0 }
+        | (i32::from(rank.min(3)) << RANK_SHIFT)
+        | if bandit { BANDIT } else { 0 }
 }
 
 /// The value of metadata index 17 of a villager with overhaul state.
 pub fn villager_meta(v: &VoxVillager) -> i32 {
-    pack_meta(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0)
+    let rank = v.guard.as_ref().map_or(0, |g| g.rank);
+    pack_meta_ex(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0, rank, v.bandit)
+}
+
+/// The value of metadata index 18.
+pub fn villager_activity(v: &VoxVillager) -> i8 {
+    v.activity.min(super::types::act::MAX) as i8
+}
+
+/// What metadata index 17 says, all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meta {
+    pub prof: u8,
+    pub level: u8,
+    pub sleeping: bool,
+    pub angry: bool,
+    pub rank: u8,
+    pub bandit: bool,
+}
+
+pub fn unpack_meta_ex(v: i32) -> Meta {
+    Meta { prof: (v & 0xFF) as u8, level: ((v >> 8) & 0xF) as u8, sleeping: v & SLEEPING != 0, angry: v & ANGRY != 0, rank: ((v >> RANK_SHIFT) & 3) as u8, bandit: v & BANDIT != 0 }
 }
 
 /// What metadata index 17 says: the profession id, the level (1 to 5; 0 only when the byte was never set), sleeping, angry.
@@ -27,7 +62,7 @@ pub fn unpack_meta(v: i32) -> (u8, u8, bool, bool) {
 /// The title of a trader or villager row: "Journeyman Librarian"; the Consul, the nitwit and the unemployed have no level in their title.
 pub fn title(prof: Prof, level: i32) -> String {
     match prof {
-        Prof::Unemployed | Prof::Nitwit | Prof::Consul => prof.name().to_string(),
+        Prof::Unemployed | Prof::Nitwit | Prof::Consul | Prof::Bandit => prof.name().to_string(),
         _ => format!("{} {}", LEVEL_NAMES[(level.clamp(1, 5) - 1) as usize], prof.name()),
     }
 }
